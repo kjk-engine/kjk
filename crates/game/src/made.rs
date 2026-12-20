@@ -737,7 +737,8 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
-        for (name, texture) in prop.textures {
+        for (name, mut texture) in prop.textures {
+            crate::viewer::strip_texture_pixels(&mut texture);
             scene.textures.entry(name).or_insert(texture);
         }
         (roots[0], first..scene.models.len())
@@ -1131,7 +1132,8 @@ fn spawned(
     let body = roots[view.body - first];
     spawner.animate();
     drop(spawner);
-    for (name, texture) in textures {
+    for (name, mut texture) in textures {
+        crate::viewer::strip_texture_pixels(&mut texture);
         scene.textures.entry(name).or_insert(texture);
     }
     (view, arms, body, first..scene.models.len())

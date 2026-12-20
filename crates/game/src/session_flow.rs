@@ -1290,6 +1290,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     crate::teardown::run(world, crate::teardown::Step::Scene);
 
     // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.
+    crate::stream_loader::StreamLoader::global().cancel_all();
     crate::lighting_bakes::return_to_menu();
     crate::crash::clear_session();
     crate::temporal::retry_dlss(world);

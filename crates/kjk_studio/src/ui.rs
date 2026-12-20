@@ -462,6 +462,7 @@ pub(crate) fn pointer_over_3d_viewport(
 pub fn install(app: &mut App, state: EditorState, headless: bool) {
     app.insert_resource(state)
         .insert_resource(crate::file::Headless(headless))
+        .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
         // Enhanced lighting by default, plus `ForceHdrTarget(true)` so even if
         // the user switches to Classic lighting, the scene camera keeps its HDR
         // target and `bevy_egui` (`Rgba8UnormSrgb`) never mismatches Classic's

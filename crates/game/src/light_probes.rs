@@ -1121,33 +1121,61 @@ pub fn bake_rooms(
     let margin = Vec3::splat(SIGHT_REACH.max(FLOOR_REACH) + CELL);
     let level = Level::new(surfaces, (reached.0 - margin, reached.1 + margin));
     const CHUNK: usize = 64;
-    let threads = std::thread::available_parallelism()
+    let default_threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(places.len().div_ceil(CHUNK))
         .max(1);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     let taken = AtomicUsize::new(0);
-    let mut lit: Vec<(usize, Probe)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let first = taken.fetch_add(CHUNK, Ordering::Relaxed);
-                        if first >= places.len() {
-                            return out;
+    let inherited = rules::task_budget::current();
+    let mut lit: Vec<(usize, Probe)> = if threads <= 1 {
+        let mut out = Vec::with_capacity(places.len());
+        for &(room, at) in &places {
+            if rules::task_budget::is_cancelled() {
+                break;
+            }
+            out.push((room, light_probe(&level, maps, at)));
+        }
+        out
+    } else {
+        let taken_ref = &taken;
+        let places_ref = &places;
+        let level_ref = &level;
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    let inherited = inherited.clone();
+                    scope.spawn(move || {
+                        let _guard = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        let mut out = Vec::new();
+                        loop {
+                            if rules::task_budget::is_cancelled() {
+                                return out;
+                            }
+                            let first = taken_ref.fetch_add(CHUNK, Ordering::Relaxed);
+                            if first >= places_ref.len() {
+                                return out;
+                            }
+                            for &(room, at) in
+                                &places_ref[first..(first + CHUNK).min(places_ref.len())]
+                            {
+                                if rules::task_budget::is_cancelled() {
+                                    return out;
+                                }
+                                out.push((room, light_probe(level_ref, maps, at)));
+                            }
                         }
-                        for &(room, at) in &places[first..(first + CHUNK).min(places.len())] {
-                            out.push((room, light_probe(&level, maps, at)));
-                        }
-                    }
+                    })
                 })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
-            .collect()
-    });
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
+                .collect()
+        })
+    };
     lit.sort_by_key(|a| a.0);
     let mut rooms: Vec<Vec<Probe>> = vec![Vec::new(); floors.len()];
     for (room, probe) in lit {

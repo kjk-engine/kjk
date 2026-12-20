@@ -941,6 +941,7 @@ enum JobMessage {
 pub(crate) struct Job {
     pub request: Request,
     receiver: Mutex<Receiver<JobMessage>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     pub started: Instant,
     /// A `module` command asked for it.
     commanded: bool,
@@ -952,10 +953,17 @@ pub(crate) struct Job {
     hints: Mutex<Option<sim::script::Hints>>,
 }
 
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Job {
-    /// Starts planning `request` with `installer` on a thread of its own
-    /// (with its scene when `scene`, `delay` late), and shows the loading
-    /// screen for it, with a hint when `ask` is given.
+    /// Starts planning `request` with `installer` through `StreamLoader` at
+    /// `P0Critical` (with its scene when `scene`, `delay` late), and shows the
+    /// loading screen for it, with a hint when `ask` is given.
     pub(crate) fn spawn(
         installer: Arc<Installer>,
         request: Request,
@@ -966,16 +974,30 @@ impl Job {
     ) -> Job {
         let (sender, receiver) = channel();
         let job_request = request.clone();
-        std::thread::spawn(move || {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = crate::stream_loader::CellKey::module(installer.game, &request.module);
+        let loader = Arc::clone(crate::stream_loader::StreamLoader::global());
+        let cancel_worker = Arc::clone(&cancel);
+        let loader_for_work = Arc::clone(&loader);
+        loader.spawn_foreground(key, delay, Arc::clone(&cancel), move |warm, _budget| {
             let mut ask = ask;
+            // Always compute loading screen and hints fresh from live world
+            // state at transition start (never from a speculative preload).
             let screen = installer.loading_screen(&job_request.module, ask.as_mut());
             let hints = ask.map(|ask| ask.hints);
             let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
             let progress = sender.clone();
-            std::thread::sleep(delay);
-            let prepared = installer.prepare_with(&job_request, scene, &move |done| {
-                let _ = progress.send(JobMessage::Progress(done));
-            });
+            let prepared = crate::stream_loader::prepare_foreground(
+                &loader_for_work,
+                &installer,
+                &job_request,
+                scene,
+                warm,
+                &cancel_worker,
+                &move |done| {
+                    let _ = progress.send(JobMessage::Progress(done));
+                },
+            );
             let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
         });
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
@@ -995,6 +1017,7 @@ impl Job {
         Job {
             request,
             receiver: Mutex::new(receiver),
+            cancel,
             started: Instant::now(),
             commanded: false,
             expect: None,
@@ -1100,6 +1123,7 @@ struct Authority {
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
+    preload: crate::preload::PreloadController,
     /// Transitions that failed to plan, as (module, arrival): not asked
     /// for again while the step still asks for one, so a player pressing
     /// into a door does not reload it every step. A step that asks for none
@@ -1681,6 +1705,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
+            preload: crate::preload::PreloadController::new(),
             declined: Vec::new(),
             installs: Vec::new(),
             generation: 0,
@@ -2667,6 +2692,7 @@ impl Authority {
         if !commanded && expect.is_none() && self.declined.contains(&key) {
             return false;
         }
+        self.preload.on_transition(&request.module);
         let installer = lifecycle.installer.clone();
         let scene = lifecycle.body.is_some();
         info!(
@@ -2677,18 +2703,17 @@ impl Authority {
             "planning"
         );
         self.solo.installing(&request);
-        self.job = Some(Job {
-            commanded,
-            expect,
-            ..Job::spawn(
-                installer,
-                request,
-                Some(ask),
-                scene,
-                Duration::ZERO,
-                loading,
-            )
-        });
+        let mut job = Job::spawn(
+            installer,
+            request,
+            Some(ask),
+            scene,
+            Duration::ZERO,
+            loading,
+        );
+        job.commanded = commanded;
+        job.expect = expect;
+        self.job = Some(job);
         true
     }
 
@@ -3335,6 +3360,8 @@ fn reload_start(
          or the save is not in one.",
     )?;
     info!(target: "saves", id, module = %request.module, "reloading");
+    authority.preload.clear();
+    crate::stream_loader::StreamLoader::global().cancel_all();
     let ask = HintAsk {
         hints: save.script.hints,
         visited: save.snapshot.visited(&request.module),
@@ -4587,6 +4614,25 @@ fn advance(
         // see.
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
+    }
+    // Opportunistic KOTOR transition preloading (PR 1.3): disabled during
+    // replays, paused in combat on Potato, respects low-memory floor.
+    if authority.job.is_none()
+        && let Some(lifecycle) = &authority.lifecycle
+    {
+        let is_replay = matches!(authority.source, Source::Replay { .. });
+        let want_scene = lifecycle.body.is_some();
+        let installer = lifecycle.installer.clone();
+        let snapshot = authority.last.clone();
+        let seat = authority.seat;
+        authority.preload.tick(
+            &installer,
+            &snapshot,
+            &swap.level,
+            seat,
+            is_replay,
+            want_scene,
+        );
     }
     // Where the play is, for a crash's report.
     let last = &authority.last;

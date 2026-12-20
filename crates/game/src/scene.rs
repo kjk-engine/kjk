@@ -51,6 +51,12 @@ pub struct FrameSize(pub u32, pub u32);
 #[derive(Resource)]
 pub struct SceneContent(pub Box<LoadedScene>);
 
+/// Marker inserted by tools such as `kjk_studio` that inspect or edit
+/// `LoadedScene::textures` pixels live after scene spawn, disabling
+/// post-spawn CPU pixel pruning.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct KeepSceneTexturePixels;
+
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
 #[derive(Component)]

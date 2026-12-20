@@ -1,0 +1,359 @@
+//! Cross-platform hardware budget tiers for world streaming and asset caches.
+//!
+//! Computes each limit independently from the resource that constrains it:
+//! - RAM caps derive continuously from `MemAvailable` at startup (clamped by
+//!   `MemTotal`) so 4 GiB, 8 GiB, 12 GiB, 16 GiB, 20 GiB, and 32+ GiB machines
+//!   all receive sensible limits with no table gaps.
+//! - Background loader thread counts derive from `available_parallelism()`
+//!   (which respects Linux `taskset` CPU affinity and cgroup quotas), while
+//!   leaving `P0Critical` foreground loading thread counts identical to
+//!   `origin/main`.
+//! - VRAM is intentionally decoupled from M1 CPU-side caches (and
+//!   `shadows::detected_low_vram` is untouched).
+//!
+//! QA and users can override presets with `KJK_STREAM_TIER=potato|standard|high`
+//! and `KJK_STREAM_PRELOAD=0|1`.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+
+/// Low-memory safety floor: skip speculative preloads when live available RAM
+/// drops below 1.5 GiB.
+pub const DEFAULT_LOW_MEM_FLOOR_BYTES: u64 = 1536 * MIB;
+
+/// User-facing / QA streaming tier preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamingTier {
+    Potato,
+    Standard,
+    High,
+}
+
+impl StreamingTier {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "potato" | "low" => Some(Self::Potato),
+            "standard" | "medium" | "mid" => Some(Self::Standard),
+            "high" | "ultra" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Potato => "potato",
+            Self::Standard => "standard",
+            Self::High => "high",
+        }
+    }
+}
+
+/// Process-wide streaming and asset-cache resource budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareBudget {
+    pub tier: StreamingTier,
+    pub mem_total_bytes: u64,
+    pub mem_available_bytes: u64,
+    pub cores: usize,
+    /// Byte cap for `session::AreaCache` (collision + nav LRU).
+    pub area_cache_bytes: usize,
+    /// Byte cap for `viewer::TEXTURES`.
+    pub texture_lru_bytes: usize,
+    /// Byte cap for `viewer::COMPANION_TEXTURES`.
+    pub companion_texture_lru_bytes: usize,
+    /// Byte cap for `viewer::PARSED_MODELS`.
+    pub parsed_models_bytes: usize,
+    /// Byte cap for `viewer::MODEL_IRS`.
+    pub model_irs_bytes: usize,
+    /// Byte cap for `viewer::MODEL_FX`.
+    pub model_fx_bytes: usize,
+    /// Maximum concurrent runnable threads across background (`P1..P3`) work.
+    pub bg_workers: usize,
+    /// Whether background preloads may also warm `PreparedRender` (textures/meshes).
+    pub speculative_render: bool,
+    /// Whether proximity door/trigger speculative preloading is enabled by default.
+    pub speculative_exits: bool,
+    /// Minimum live `MemAvailable` required before starting speculative work.
+    pub low_mem_floor_bytes: u64,
+}
+
+impl HardwareBudget {
+    /// Returns the process-wide detected (or env-overridden) budget.
+    pub fn current() -> &'static HardwareBudget {
+        static BUDGET: OnceLock<HardwareBudget> = OnceLock::new();
+        BUDGET.get_or_init(detect)
+    }
+
+    /// Computes budgets purely from observed system resources and optional
+    /// environment overrides. Deterministic and unit-testable at every boundary.
+    pub fn from_system(
+        mem_total_bytes: u64,
+        mem_available_bytes: u64,
+        cores: usize,
+        tier_override: Option<StreamingTier>,
+        preload_override: Option<bool>,
+    ) -> HardwareBudget {
+        let cores = cores.max(1);
+        let mem_total = mem_total_bytes.max(1);
+        // Some containers/VMs report available == 0; fall back to half of total.
+        let mem_avail = if mem_available_bytes > 0 {
+            mem_available_bytes.min(mem_total)
+        } else {
+            mem_total / 2
+        };
+
+        if let Some(tier) = tier_override {
+            return Self::preset(tier, mem_total, mem_avail, cores, preload_override);
+        }
+
+        // Continuous RAM scaling from MemAvailable, clamped by MemTotal.
+        let area_from_avail = (mem_avail / 100).saturating_mul(3);
+        let area_from_total = (mem_total / 100).saturating_mul(4);
+        let area_cache_bytes = area_from_avail
+            .min(area_from_total)
+            .clamp(96 * MIB, 512 * MIB) as usize;
+
+        // Keep at least 128 MiB per texture LRU so A <-> B revisits of a large
+        // area don't thrash decoded textures on every crossing.
+        let tex_from_avail = (mem_avail / 100).saturating_mul(4);
+        let tex_from_total = (mem_total / 100).saturating_mul(5);
+        let tex_cap = tex_from_avail
+            .min(tex_from_total)
+            .clamp(128 * MIB, 384 * MIB) as usize;
+
+        let (parsed_models_bytes, model_irs_bytes, model_fx_bytes) = if mem_total <= 8 * GIB {
+            (32 * MIB as usize, 64 * MIB as usize, 16 * MIB as usize)
+        } else if mem_total <= 20 * GIB {
+            (64 * MIB as usize, 128 * MIB as usize, 32 * MIB as usize)
+        } else {
+            (96 * MIB as usize, 192 * MIB as usize, 48 * MIB as usize)
+        };
+
+        // Background thread budget derives strictly from available_parallelism.
+        let bg_workers = match cores {
+            0..=4 => 1,
+            5..=8 => 2,
+            9..=12 => 3,
+            _ => 4,
+        };
+
+        let tier = if cores <= 4 || mem_total <= 8 * GIB || mem_avail < 3 * GIB {
+            StreamingTier::Potato
+        } else if cores <= 8 || mem_total < 24 * GIB || mem_avail < 8 * GIB {
+            StreamingTier::Standard
+        } else {
+            StreamingTier::High
+        };
+
+        let default_speculative = mem_avail >= 2560 * MIB && cores >= 5;
+        let speculative_exits = preload_override.unwrap_or(default_speculative);
+        let speculative_render = speculative_exits && mem_avail >= 2560 * MIB && cores >= 5;
+
+        HardwareBudget {
+            tier,
+            mem_total_bytes: mem_total,
+            mem_available_bytes: mem_avail,
+            cores,
+            area_cache_bytes,
+            texture_lru_bytes: tex_cap,
+            companion_texture_lru_bytes: tex_cap,
+            parsed_models_bytes,
+            model_irs_bytes,
+            model_fx_bytes,
+            bg_workers,
+            speculative_render,
+            speculative_exits,
+            low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+        }
+    }
+
+    /// Explicit preset envelope for `KJK_STREAM_TIER=potato|standard|high`.
+    pub fn preset(
+        tier: StreamingTier,
+        mem_total_bytes: u64,
+        mem_available_bytes: u64,
+        cores: usize,
+        preload_override: Option<bool>,
+    ) -> HardwareBudget {
+        let cores = cores.max(1);
+        match tier {
+            StreamingTier::Potato => HardwareBudget {
+                tier,
+                mem_total_bytes,
+                mem_available_bytes,
+                cores,
+                area_cache_bytes: 96 * MIB as usize,
+                texture_lru_bytes: 128 * MIB as usize,
+                companion_texture_lru_bytes: 128 * MIB as usize,
+                parsed_models_bytes: 32 * MIB as usize,
+                model_irs_bytes: 64 * MIB as usize,
+                model_fx_bytes: 16 * MIB as usize,
+                bg_workers: 1,
+                speculative_render: false,
+                speculative_exits: preload_override.unwrap_or(false),
+                low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+            },
+            StreamingTier::Standard => HardwareBudget {
+                tier,
+                mem_total_bytes,
+                mem_available_bytes,
+                cores,
+                area_cache_bytes: 256 * MIB as usize,
+                texture_lru_bytes: 192 * MIB as usize,
+                companion_texture_lru_bytes: 192 * MIB as usize,
+                parsed_models_bytes: 64 * MIB as usize,
+                model_irs_bytes: 128 * MIB as usize,
+                model_fx_bytes: 32 * MIB as usize,
+                bg_workers: cores.clamp(1, 2),
+                speculative_render: preload_override.unwrap_or(true),
+                speculative_exits: preload_override.unwrap_or(true),
+                low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+            },
+            StreamingTier::High => HardwareBudget {
+                tier,
+                mem_total_bytes,
+                mem_available_bytes,
+                cores,
+                area_cache_bytes: 512 * MIB as usize,
+                texture_lru_bytes: 384 * MIB as usize,
+                companion_texture_lru_bytes: 384 * MIB as usize,
+                parsed_models_bytes: 96 * MIB as usize,
+                model_irs_bytes: 192 * MIB as usize,
+                model_fx_bytes: 48 * MIB as usize,
+                bg_workers: cores.clamp(1, 4),
+                speculative_render: preload_override.unwrap_or(true),
+                speculative_exits: preload_override.unwrap_or(true),
+                low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+            },
+        }
+    }
+
+    /// Whether live available system memory is currently above the safety floor
+    /// required to launch or continue speculative preloading.
+    pub fn has_memory_headroom(&self) -> bool {
+        live_mem_available_bytes() >= self.low_mem_floor_bytes
+    }
+}
+
+/// Optional atomic override for live available memory (bytes, 0 = disabled),
+/// used by Spike 8 low-memory chaos tests.
+static TEST_MEM_AVAILABLE_OVERRIDE: AtomicU64 = AtomicU64::new(0);
+
+/// Sets (or clears with `None`) a synthetic `live_mem_available_bytes()` value
+/// for tests and probes.
+pub fn set_test_mem_available_override(bytes: Option<u64>) {
+    TEST_MEM_AVAILABLE_OVERRIDE.store(bytes.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Queries live available system RAM across Windows, macOS, and Linux.
+pub fn live_mem_available_bytes() -> u64 {
+    let test_override = TEST_MEM_AVAILABLE_OVERRIDE.load(Ordering::Relaxed);
+    if test_override > 0 {
+        return test_override;
+    }
+    if let Ok(raw) = std::env::var("KJK_TEST_MEM_AVAIL_MIB")
+        && let Ok(mib) = raw.trim().parse::<u64>()
+    {
+        return mib.saturating_mul(MIB);
+    }
+    let mut sys = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    );
+    sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    let avail = sys.available_memory();
+    if avail > 0 { avail } else { sys.free_memory() }
+}
+
+fn parse_bool_env(name: &str) -> Option<bool> {
+    let raw = std::env::var(name).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn detect() -> HardwareBudget {
+    let mut sys = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    );
+    sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    let mem_total = sys.total_memory();
+    let mem_avail = {
+        let a = sys.available_memory();
+        if a > 0 { a } else { sys.free_memory() }
+    };
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    let tier_override = std::env::var("KJK_STREAM_TIER")
+        .ok()
+        .and_then(|v| StreamingTier::parse(&v));
+    let preload_override = parse_bool_env("KJK_STREAM_PRELOAD");
+    HardwareBudget::from_system(mem_total, mem_avail, cores, tier_override, preload_override)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuous_coverage_across_all_ram_and_core_boundaries() {
+        for &gib in &[2u64, 4, 8, 12, 16, 20, 24, 32, 64] {
+            for &cores in &[1usize, 2, 4, 5, 8, 9, 12, 16] {
+                let total = gib * GIB;
+                let avail = (total * 3) / 4;
+                let b = HardwareBudget::from_system(total, avail, cores, None, None);
+                assert!(b.area_cache_bytes >= 96 * MIB as usize);
+                assert!(b.area_cache_bytes <= 512 * MIB as usize);
+                assert!(b.texture_lru_bytes >= 128 * MIB as usize);
+                assert!(b.texture_lru_bytes <= 384 * MIB as usize);
+                assert!(b.bg_workers >= 1 && b.bg_workers <= 4);
+                if cores <= 4 {
+                    assert_eq!(b.bg_workers, 1);
+                    assert_eq!(b.tier, StreamingTier::Potato);
+                    assert!(!b.speculative_render);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steam_deck_and_mid_laptop_not_penalized_by_missing_vram() {
+        // 16 GiB RAM, 12 GiB available, 8 threads (Steam Deck / APU / mid laptop):
+        let b = HardwareBudget::from_system(16 * GIB, 12 * GIB, 8, None, None);
+        assert_eq!(b.tier, StreamingTier::Standard);
+        assert_eq!(b.bg_workers, 2);
+        assert!(b.speculative_exits);
+        assert!(b.speculative_render);
+    }
+
+    #[test]
+    fn low_available_ram_disables_speculative_render() {
+        // 16 GiB total, but only 2 GiB free because user has Chrome open:
+        let b = HardwareBudget::from_system(16 * GIB, 2 * GIB, 8, None, None);
+        assert_eq!(b.tier, StreamingTier::Potato);
+        assert!(!b.speculative_render);
+        assert!(!b.speculative_exits);
+    }
+
+    #[test]
+    fn presets_and_preload_overrides_work() {
+        let p =
+            HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, Some(StreamingTier::Potato), None);
+        assert_eq!(p.tier, StreamingTier::Potato);
+        assert_eq!(p.area_cache_bytes, 96 * MIB as usize);
+        assert_eq!(p.bg_workers, 1);
+        assert!(!p.speculative_exits);
+        assert!(!p.speculative_render);
+
+        let forced_off = HardwareBudget::from_system(32 * GIB, 24 * GIB, 16, None, Some(false));
+        assert!(!forced_off.speculative_exits);
+        assert!(!forced_off.speculative_render);
+    }
+}

@@ -2806,8 +2806,43 @@ pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
 /// `WarmupStart`). A texture that no
 /// material took is then freed, as it was before the spawner published
 /// them.
-fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {
+fn forget_scene_textures(
+    mut textures: ResMut<SceneTextures>,
+    scene: Option<ResMut<SceneContent>>,
+    animated: Option<Res<AnimatedMaterials>>,
+    keep_pixels: Option<Res<kjk_game::scene::KeepSceneTexturePixels>>,
+) {
     textures.0.clear();
+    if keep_pixels.is_some() {
+        return;
+    }
+    let Some(mut scene) = scene else { return };
+    // Mutate via `bypass_change_detection()` so `spawn_scene` and `game_grass`
+    // (which gate on `resource_exists_and_changed::<SceneContent>`) do NOT
+    // re-trigger on the next frame.
+    let loaded = scene.bypass_change_detection().0.as_mut();
+    loaded.stored_lightmaps.clear();
+    let mut keep_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(grass) = &loaded.grass {
+        keep_keys.insert(grass.texture.clone());
+        for patch in &grass.patches {
+            if let Some(lm) = &patch.lightmap {
+                keep_keys.insert(lm.clone());
+            }
+        }
+    }
+    if let Some(animated) = animated {
+        for entry in &animated.mode_swapped {
+            if let Some((name, _)) = &entry.rescaled_diffuse {
+                keep_keys.insert(name.clone());
+            }
+        }
+    }
+    for (name, tex) in &mut loaded.textures {
+        if !keep_keys.contains(name.as_str()) {
+            kjk_game::viewer::strip_texture_pixels(tex);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2819,6 +2854,7 @@ pub(crate) fn spawn_scene(
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
     mut scene_textures: ResMut<SceneTextures>,
+    mut animated: Option<ResMut<AnimatedMaterials>>,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
@@ -3316,9 +3352,13 @@ pub(crate) fn spawn_scene(
             "bytes": spawner.cutouts.bytes,
         }),
     );
-    let mut animated = AnimatedMaterials::default();
-    animated.adopt(&mut spawner);
-    commands.insert_resource(animated);
+    let mut next_animated = AnimatedMaterials::default();
+    next_animated.adopt(&mut spawner);
+    if let Some(animated) = animated.as_deref_mut() {
+        *animated = next_animated;
+    } else {
+        commands.insert_resource(next_animated);
+    }
     facts.0.insert(
         "effects".into(),
         serde_json::json!(loaded.effects.items.len()),
@@ -3769,6 +3809,9 @@ fn sync_lighting_mode_materials(
                 let stock = scene
                     .as_ref()
                     .and_then(|s| s.0.textures.get(name))
+                    .filter(|t| {
+                        !t.mips.is_empty() || !t.faces.is_empty() || !t.frame_mips.is_empty()
+                    })
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
                     // The shared images give each texture's images once, so

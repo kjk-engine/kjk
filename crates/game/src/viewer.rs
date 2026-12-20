@@ -2,9 +2,11 @@
 //! or every room of a module at its layout position (`kjk module`), with the
 //! textures their meshes name.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-use std::sync::{Arc, Mutex};
+use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::creature;
@@ -924,76 +926,337 @@ type TextureKey = (LocationKey, Option<LocationKey>);
 type ModelFileKey = (LocationKey, Option<LocationKey>);
 type ModelFxKey = (ModelFileKey, Vec<Option<ModelFileKey>>);
 
+struct LruNode<K, V> {
+    key: K,
+    value: V,
+    bytes: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// O(1) lookup, promotion, insertion and eviction LRU cache with optional byte
+/// cap and non-reordering `peek()` for speculative background reads.
 struct LruCache<K, V> {
-    entries: Vec<(K, V, usize)>,
+    index: HashMap<K, usize>,
+    slots: Vec<Option<LruNode<K, V>>>,
+    free: Vec<usize>,
+    /// Least recently used node index.
+    head: Option<usize>,
+    /// Most recently used node index.
+    tail: Option<usize>,
+    len: usize,
     total_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
 }
 
-impl<K: PartialEq, V> LruCache<K, V> {
-    const fn new(max_entries: usize, max_bytes: usize) -> Self {
+/// Telemetry snapshot for a single viewer LRU cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LruStats {
+    pub entries: usize,
+    pub total_bytes: usize,
+    pub max_entries: usize,
+    pub max_bytes: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+/// Telemetry snapshot across all process-wide viewer LRU caches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewerCacheStats {
+    pub parsed_models: LruStats,
+    pub model_irs: LruStats,
+    pub model_fx: LruStats,
+    pub textures: LruStats,
+    pub companion_textures: LruStats,
+}
+
+impl ViewerCacheStats {
+    pub fn total_bytes(&self) -> usize {
+        self.parsed_models.total_bytes
+            + self.model_irs.total_bytes
+            + self.model_fx.total_bytes
+            + self.textures.total_bytes
+            + self.companion_textures.total_bytes
+    }
+
+    pub fn total_evictions(&self) -> u64 {
+        self.parsed_models.evictions
+            + self.model_irs.evictions
+            + self.model_fx.evictions
+            + self.textures.evictions
+            + self.companion_textures.evictions
+    }
+}
+
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: Vec::new(),
+            index: HashMap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            len: 0,
             total_bytes: 0,
             max_entries,
             max_bytes,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
         }
+    }
+
+    fn stats(&self) -> LruStats {
+        LruStats {
+            entries: self.len,
+            total_bytes: self.total_bytes,
+            max_entries: self.max_entries,
+            max_bytes: self.max_bytes,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&K, &V, usize)> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|n| (&n.key, &n.value, n.bytes)))
+    }
+
+    /// Non-reordering O(1) lookup for speculative reads (never refreshes LRU
+    /// recency of entries the active area may no longer use).
+    fn peek(&self, key: &K) -> Option<&V> {
+        let &slot = self.index.get(key)?;
+        self.slots[slot].as_ref().map(|n| &n.value)
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let node = self.slots[idx].as_mut().expect("live LRU slot");
+            let prev = node.prev.take();
+            let next = node.next.take();
+            (prev, next)
+        };
+        match prev {
+            Some(p) => self.slots[p].as_mut().expect("prev LRU slot").next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => self.slots[n].as_mut().expect("next LRU slot").prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_tail(&mut self, idx: usize) {
+        let old_tail = self.tail;
+        {
+            let node = self.slots[idx].as_mut().expect("live LRU slot");
+            node.prev = old_tail;
+            node.next = None;
+        }
+        match old_tail {
+            Some(t) => self.slots[t].as_mut().expect("tail LRU slot").next = Some(idx),
+            None => self.head = Some(idx),
+        }
+        self.tail = Some(idx);
+    }
+
+    fn pop_head(&mut self) -> Option<LruNode<K, V>> {
+        let idx = self.head?;
+        self.detach(idx);
+        let node = self.slots[idx].take().expect("head LRU slot");
+        self.index.remove(&node.key);
+        self.free.push(idx);
+        self.len -= 1;
+        self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+        Some(node)
     }
 
     fn get(&mut self, key: &K) -> Option<&V> {
-        let pos = self.entries.iter().position(|(k, ..)| k == key)?;
-        let last = self.entries.len() - 1;
-        if pos != last {
-            let entry = self.entries.remove(pos);
-            self.entries.push(entry);
+        let Some(&idx) = self.index.get(key) else {
+            self.misses += 1;
+            return None;
+        };
+        self.hits += 1;
+        if self.tail != Some(idx) {
+            self.detach(idx);
+            self.push_tail(idx);
         }
-        Some(&self.entries[last].1)
+        self.slots[idx].as_ref().map(|n| &n.value)
     }
 
     fn retain_keys(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        let mut kept_bytes = 0usize;
-        self.entries.retain(|(k, _, bytes)| {
-            let ok = keep(k);
-            if ok {
-                kept_bytes = kept_bytes.saturating_add(*bytes);
+        let mut cursor = self.head;
+        while let Some(idx) = cursor {
+            let next = self.slots[idx].as_ref().expect("live LRU slot").next;
+            let should_keep = keep(&self.slots[idx].as_ref().expect("live LRU slot").key);
+            if !should_keep {
+                self.detach(idx);
+                let node = self.slots[idx].take().expect("live LRU slot");
+                self.index.remove(&node.key);
+                self.free.push(idx);
+                self.len -= 1;
+                self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
             }
-            ok
-        });
-        self.total_bytes = kept_bytes;
+            cursor = next;
+        }
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
+        self.index.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
+        self.len = 0;
         self.total_bytes = 0;
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if let Some(pos) = self.entries.iter().position(|(k, ..)| k == &key) {
-            let (_, _, old_bytes) = self.entries.remove(pos);
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        if let Some(&idx) = self.index.get(&key) {
+            self.detach(idx);
+            if let Some(node) = self.slots[idx].as_mut() {
+                self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+                node.value = value;
+                node.bytes = bytes;
+                self.total_bytes = self.total_bytes.saturating_add(bytes);
+            }
+            self.push_tail(idx);
         } else {
-            while self.entries.len() >= self.max_entries
+            while self.len >= self.max_entries
                 || (self.max_bytes > 0
-                    && !self.entries.is_empty()
+                    && self.len > 0
                     && self.total_bytes.saturating_add(bytes) > self.max_bytes)
             {
-                let (_, _, removed_bytes) = self.entries.remove(0);
-                self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+                if self.pop_head().is_some() {
+                    self.evictions += 1;
+                } else {
+                    break;
+                }
+            }
+            let node = LruNode {
+                key: key.clone(),
+                value,
+                bytes,
+                prev: None,
+                next: None,
+            };
+            let idx = if let Some(free_idx) = self.free.pop() {
+                self.slots[free_idx] = Some(node);
+                free_idx
+            } else {
+                self.slots.push(Some(node));
+                self.slots.len() - 1
+            };
+            self.index.insert(key, idx);
+            self.len += 1;
+            self.total_bytes = self.total_bytes.saturating_add(bytes);
+            self.push_tail(idx);
+        }
+        // If an updated entry pushed total_bytes over max_bytes, trim older entries.
+        while self.max_bytes > 0 && self.len > 1 && self.total_bytes > self.max_bytes {
+            if self.pop_head().is_some() {
+                self.evictions += 1;
+            } else {
+                break;
             }
         }
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.push((key, value, bytes));
     }
 }
 
-static PARSED_MODELS: Mutex<LruCache<ModelFileKey, Arc<Model>>> = Mutex::new(LruCache::new(96, 0));
-static MODEL_IRS: Mutex<LruCache<ModelFileKey, Arc<ModelIr>>> = Mutex::new(LruCache::new(512, 0));
-static MODEL_FX: Mutex<LruCache<ModelFxKey, Arc<ModelFx>>> = Mutex::new(LruCache::new(256, 0));
-static TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
-    Mutex::new(LruCache::new(1024, 384 * 1024 * 1024));
-static COMPANION_TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
-    Mutex::new(LruCache::new(1024, 384 * 1024 * 1024));
+/// Thread-local scratch caches used during `SpeculativeLocal` preloading so
+/// background loads read global LRUs via `peek()` (non-reordering) and never
+/// insert into or evict active-area entries from global caches.
+#[derive(Default)]
+struct SpeculativeScratch {
+    parsed_models: HashMap<ModelFileKey, Arc<Model>>,
+    model_irs: HashMap<ModelFileKey, Arc<ModelIr>>,
+    model_fx: HashMap<ModelFxKey, Arc<ModelFx>>,
+    textures: HashMap<TextureKey, Arc<TextureIr>>,
+    companion_textures: HashMap<TextureKey, Arc<TextureIr>>,
+}
+
+thread_local! {
+    static SPECULATIVE_SCRATCH: RefCell<Option<SpeculativeScratch>> = const { RefCell::new(None) };
+}
+
+/// RAII guard enabling ticket-local speculative caching on the current thread.
+pub(crate) struct SpeculativeCacheGuard {
+    prev: Option<SpeculativeScratch>,
+}
+
+impl Drop for SpeculativeCacheGuard {
+    fn drop(&mut self) {
+        SPECULATIVE_SCRATCH.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
+/// Enters `SpeculativeLocal` cache mode on the current thread: global LRUs are
+/// checked with non-reordering `peek()`, and misses stay thread-local.
+pub(crate) fn enter_speculative_cache() -> SpeculativeCacheGuard {
+    let prev =
+        SPECULATIVE_SCRATCH.with(|cell| cell.borrow_mut().replace(SpeculativeScratch::default()));
+    SpeculativeCacheGuard { prev }
+}
+
+fn is_speculative_cache_active() -> bool {
+    SPECULATIVE_SCRATCH.with(|cell| cell.borrow().is_some())
+}
+
+/// Monotonic counter incremented on every `forget` / `forget_all` call so
+/// preloaded `SceneInputs` detect Studio/hot-reload invalidation immediately.
+static FORGET_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn forget_generation() -> u64 {
+    FORGET_GENERATION.load(Ordering::Acquire)
+}
+
+static PARSED_MODELS: LazyLock<Mutex<LruCache<ModelFileKey, Arc<Model>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().parsed_models_bytes;
+    Mutex::new(LruCache::new(96, cap))
+});
+static MODEL_IRS: LazyLock<Mutex<LruCache<ModelFileKey, Arc<ModelIr>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().model_irs_bytes;
+    Mutex::new(LruCache::new(512, cap))
+});
+static MODEL_FX: LazyLock<Mutex<LruCache<ModelFxKey, Arc<ModelFx>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().model_fx_bytes;
+    Mutex::new(LruCache::new(256, cap))
+});
+static TEXTURES: LazyLock<Mutex<LruCache<TextureKey, Arc<TextureIr>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().texture_lru_bytes;
+    Mutex::new(LruCache::new(1024, cap))
+});
+static COMPANION_TEXTURES: LazyLock<Mutex<LruCache<TextureKey, Arc<TextureIr>>>> =
+    LazyLock::new(|| {
+        let cap = crate::hardware_budget::HardwareBudget::current().companion_texture_lru_bytes;
+        Mutex::new(LruCache::new(1024, cap))
+    });
+
+/// Returns live byte, entry, hit/miss and eviction statistics across all
+/// global viewer LRU caches.
+pub fn cache_stats() -> ViewerCacheStats {
+    fn read<K: Eq + Hash + Clone, V>(lock: &Mutex<LruCache<K, V>>) -> LruStats {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats()
+    }
+    ViewerCacheStats {
+        parsed_models: read(&PARSED_MODELS),
+        model_irs: read(&MODEL_IRS),
+        model_fx: read(&MODEL_FX),
+        textures: read(&TEXTURES),
+        companion_textures: read(&COMPANION_TEXTURES),
+    }
+}
 
 fn same_disk_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     if a == b {
@@ -1032,6 +1295,7 @@ pub fn forget(paths: &[std::path::PathBuf]) {
     if paths.is_empty() {
         return;
     }
+    FORGET_GENERATION.fetch_add(1, Ordering::Release);
     let mut normalized: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len() * 2);
     for path in paths {
         normalized.push(path.clone());
@@ -1044,7 +1308,7 @@ pub fn forget(paths: &[std::path::PathBuf]) {
     }
     let mut evicted_ids = Vec::new();
     if let Ok(mut cache) = MODEL_IRS.lock() {
-        for (k, ir, _) in &cache.entries {
+        for (k, ir, _) in cache.iter() {
             if pair_matches_any(k, &normalized) && ir.id != 0 {
                 evicted_ids.push(ir.id);
             }
@@ -1091,6 +1355,7 @@ pub fn forget(paths: &[std::path::PathBuf]) {
 
 /// Clears all process-wide viewer asset caches.
 pub fn forget_all() {
+    FORGET_GENERATION.fetch_add(1, Ordering::Release);
     if let Ok(mut cache) = PARSED_MODELS.lock() {
         cache.clear();
     }
@@ -1123,10 +1388,48 @@ pub fn forget_all() {
     }
 }
 
-fn texture_byte_size(tex: &TextureIr) -> usize {
+/// Approximate heap byte footprint of `tex`'s decoded pixel buffers.
+pub fn texture_byte_size(tex: &TextureIr) -> usize {
     tex.mips.iter().map(Vec::len).sum::<usize>()
         + tex.faces.iter().flatten().map(Vec::len).sum::<usize>()
         + tex.frame_mips.iter().flatten().map(Vec::len).sum::<usize>()
+}
+
+/// Drops CPU pixel buffers from `tex` while keeping `tex.facts` (blending,
+/// dimensions, tuning) intact for post-spawn metadata queries such as door
+/// glow classification (`model_fx::glows`).
+pub fn strip_texture_pixels(tex: &mut TextureIr) {
+    tex.mips.clear();
+    tex.mips.shrink_to_fit();
+    tex.faces.clear();
+    tex.faces.shrink_to_fit();
+    tex.frame_mips.clear();
+    tex.frame_mips.shrink_to_fit();
+}
+
+/// Approximate heap byte footprint of a [`ModelIr`] for LRU budgeting.
+fn model_ir_byte_size(ir: &ModelIr) -> usize {
+    let mesh_bytes: usize = ir
+        .meshes
+        .iter()
+        .chain(&ir.folded)
+        .map(|m| {
+            m.positions.len() * 12
+                + m.normals.len() * 12
+                + m.uv1.len() * 8
+                + m.uv2.len() * 8
+                + m.indices.len() * 4
+                + 256
+        })
+        .sum();
+    mesh_bytes + ir.nodes.len() * 160 + ir.animations.len() * 1024 + 512
+}
+
+/// Approximate heap byte footprint of a [`ModelFx`] for LRU budgeting.
+fn model_fx_byte_size(fx: &ModelFx) -> usize {
+    let surfaces: usize = fx.surfaces.values().map(|m| m.len() * 128 + 64).sum();
+    let lights: usize = fx.lights.values().map(|m| m.len() * 128 + 64).sum();
+    surfaces + lights + fx.emitters.len() * 512 + 256
 }
 
 /// The session crate's parallel map, which keeps the results in order.
@@ -1139,11 +1442,27 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
 /// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     let key = resolver.texture_cache_key(name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = TEXTURES.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Some(Arc::clone(hit));
+    let speculative = is_speculative_cache_active();
+    if let Some(key) = key.as_ref() {
+        if speculative {
+            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|s| s.textures.get(key).cloned())
+            });
+            if let Some(hit) = local_hit {
+                return Some(hit);
+            }
+            if let Ok(cache) = TEXTURES.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Some(Arc::clone(hit));
+            }
+        } else if let Ok(mut cache) = TEXTURES.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Some(Arc::clone(hit));
+        }
     }
     let parsed = resolver.read_texture(name)?;
     let decoded = (parsed.as_ref().ok()).and_then(|texture| {
@@ -1166,11 +1485,17 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
     let result = fitted.or(decoded)?;
     let arc = Arc::new(result);
-    if let Some(key) = key
-        && let Ok(mut cache) = TEXTURES.lock()
-    {
-        let bytes = texture_byte_size(&arc);
-        cache.insert(key, Arc::clone(&arc), bytes);
+    if let Some(key) = key {
+        if speculative {
+            SPECULATIVE_SCRATCH.with(|cell| {
+                if let Some(scratch) = cell.borrow_mut().as_mut() {
+                    scratch.textures.insert(key, Arc::clone(&arc));
+                }
+            });
+        } else if let Ok(mut cache) = TEXTURES.lock() {
+            let bytes = texture_byte_size(&arc);
+            cache.insert(key, Arc::clone(&arc), bytes);
+        }
     }
     Some(arc)
 }
@@ -1194,11 +1519,27 @@ pub fn companion_texture_arc(
     settle_key: Option<&str>,
 ) -> Option<Arc<TextureIr>> {
     let key = resolver.mod_only_texture_cache_key(name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Some(Arc::clone(hit));
+    let speculative = is_speculative_cache_active();
+    if let Some(key) = key.as_ref() {
+        if speculative {
+            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|s| s.companion_textures.get(key).cloned())
+            });
+            if let Some(hit) = local_hit {
+                return Some(hit);
+            }
+            if let Ok(cache) = COMPANION_TEXTURES.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Some(Arc::clone(hit));
+            }
+        } else if let Ok(mut cache) = COMPANION_TEXTURES.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Some(Arc::clone(hit));
+        }
     }
     let (texture, txi) = match resolver.read_mod_only_texture(name)? {
         Ok(read) => read,
@@ -1219,11 +1560,17 @@ pub fn companion_texture_arc(
         crate::material_maps::settle_rm_map(skey, &mut fitted);
     }
     let arc = Arc::new(fitted);
-    if let Some(key) = key
-        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
-    {
-        let bytes = texture_byte_size(&arc);
-        cache.insert(key, Arc::clone(&arc), bytes);
+    if let Some(key) = key {
+        if speculative {
+            SPECULATIVE_SCRATCH.with(|cell| {
+                if let Some(scratch) = cell.borrow_mut().as_mut() {
+                    scratch.companion_textures.insert(key, Arc::clone(&arc));
+                }
+            });
+        } else if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+            let bytes = texture_byte_size(&arc);
+            cache.insert(key, Arc::clone(&arc), bytes);
+        }
     }
     Some(arc)
 }
@@ -2789,21 +3136,44 @@ pub fn model(resolver: &Resolver, name: &str) -> Result<Option<ModelIr>, String>
 
 pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<ModelIr>>, String> {
     let key = model_cache_key(resolver, name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = MODEL_IRS.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Ok(Some(Arc::clone(hit)));
+    let speculative = is_speculative_cache_active();
+    if let Some(key) = key.as_ref() {
+        if speculative {
+            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|s| s.model_irs.get(key).cloned())
+            });
+            if let Some(hit) = local_hit {
+                return Ok(Some(hit));
+            }
+            if let Ok(cache) = MODEL_IRS.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Ok(Some(Arc::clone(hit)));
+            }
+        } else if let Ok(mut cache) = MODEL_IRS.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Ok(Some(Arc::clone(hit)));
+        }
     }
     let Some(base) = parsed_alone_arc(resolver, name)? else {
         return Ok(None);
     };
     if !has_references(&base.root) {
         let ir = Arc::new(ModelIr::from_model(&base));
-        if let Some(key) = key
-            && let Ok(mut cache) = MODEL_IRS.lock()
-        {
-            cache.insert(key, Arc::clone(&ir), 0);
+        if let Some(key) = key {
+            if speculative {
+                SPECULATIVE_SCRATCH.with(|cell| {
+                    if let Some(scratch) = cell.borrow_mut().as_mut() {
+                        scratch.model_irs.insert(key, Arc::clone(&ir));
+                    }
+                });
+            } else if let Ok(mut cache) = MODEL_IRS.lock() {
+                let bytes = model_ir_byte_size(&ir);
+                cache.insert(key, Arc::clone(&ir), bytes);
+            }
         }
         return Ok(Some(ir));
     }
@@ -2858,21 +3228,44 @@ pub(crate) fn fx_through_chain_cached(
             .collect();
         (self_key, parent_keys)
     });
-    if let Some(key) = fx_key.as_ref()
-        && let Ok(mut cache) = MODEL_FX.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Arc::clone(hit);
+    let speculative = is_speculative_cache_active();
+    if let Some(key) = fx_key.as_ref() {
+        if speculative {
+            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|s| s.model_fx.get(key).cloned())
+            });
+            if let Some(hit) = local_hit {
+                return hit;
+            }
+            if let Ok(cache) = MODEL_FX.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Arc::clone(hit);
+            }
+        } else if let Ok(mut cache) = MODEL_FX.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Arc::clone(hit);
+        }
     }
     let mut fx = ModelFx::read(model);
     for parent in &parents {
         fx.add_clips(parent, model);
     }
     let arc = Arc::new(fx);
-    if let Some(key) = fx_key
-        && let Ok(mut cache) = MODEL_FX.lock()
-    {
-        cache.insert(key, Arc::clone(&arc), 0);
+    if let Some(key) = fx_key {
+        if speculative {
+            SPECULATIVE_SCRATCH.with(|cell| {
+                if let Some(scratch) = cell.borrow_mut().as_mut() {
+                    scratch.model_fx.insert(key, Arc::clone(&arc));
+                }
+            });
+        } else if let Ok(mut cache) = MODEL_FX.lock() {
+            let bytes = model_fx_byte_size(&arc);
+            cache.insert(key, Arc::clone(&arc), bytes);
+        }
     }
     arc
 }
@@ -2929,26 +3322,49 @@ fn parsed_under(
 
 fn parsed_alone_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Model>>, String> {
     let key = model_cache_key(resolver, name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = PARSED_MODELS.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Ok(Some(Arc::clone(hit)));
+    let speculative = is_speculative_cache_active();
+    if let Some(key) = key.as_ref() {
+        if speculative {
+            let local_hit = SPECULATIVE_SCRATCH.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|s| s.parsed_models.get(key).cloned())
+            });
+            if let Some(hit) = local_hit {
+                return Ok(Some(hit));
+            }
+            if let Ok(cache) = PARSED_MODELS.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Ok(Some(Arc::clone(hit)));
+            }
+        } else if let Ok(mut cache) = PARSED_MODELS.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Ok(Some(Arc::clone(hit)));
+        }
     }
-    let Some(model) = parsed_alone(resolver, name)? else {
+    let Some((model, approx_bytes)) = parsed_alone_sized(resolver, name)? else {
         return Ok(None);
     };
     let arc = Arc::new(model);
-    if let Some(key) = key
-        && let Ok(mut cache) = PARSED_MODELS.lock()
-    {
-        cache.insert(key, Arc::clone(&arc), 0);
+    if let Some(key) = key {
+        if speculative {
+            SPECULATIVE_SCRATCH.with(|cell| {
+                if let Some(scratch) = cell.borrow_mut().as_mut() {
+                    scratch.parsed_models.insert(key, Arc::clone(&arc));
+                }
+            });
+        } else if let Ok(mut cache) = PARSED_MODELS.lock() {
+            cache.insert(key, Arc::clone(&arc), approx_bytes);
+        }
     }
     Ok(Some(arc))
 }
 
-/// A model's MDL and MDX as parsed, its reference nodes left empty.
-fn parsed_alone(resolver: &Resolver, name: &str) -> Result<Option<Model>, String> {
+/// A model's MDL and MDX as parsed, its reference nodes left empty, along with
+/// an approximate parsed memory size (bytes) for LRU budgeting.
+fn parsed_alone_sized(resolver: &Resolver, name: &str) -> Result<Option<(Model, usize)>, String> {
     let Some(found) = resolver.find(name, ResType::MDL) else {
         return Ok(None);
     };
@@ -2958,9 +3374,13 @@ fn parsed_alone(resolver: &Resolver, name: &str) -> Result<Option<Model>, String
         .map(|mdx| mdx.location.read().map_err(|error| error.to_string()))
         .transpose()?
         .unwrap_or_else(Vec::new);
-    Model::parse(&mdl, &mdx)
-        .map(Some)
-        .map_err(|error| format!("{name}.mdl: {error}"))
+    let approx_bytes = mdl
+        .len()
+        .saturating_add(mdx.len())
+        .saturating_mul(2)
+        .max(1024);
+    let model = Model::parse(&mdl, &mdx).map_err(|error| format!("{name}.mdl: {error}"))?;
+    Ok(Some((model, approx_bytes)))
 }
 
 /// Makes the last keys of a model's clip its rest pose: each keyed node
@@ -3057,7 +3477,12 @@ pub fn textures<'m>(
             }
             todo.push(name);
         }
-        let decoded = par_map(&todo, |name| texture(resolver, name));
+        let decoded = par_map(&todo, |name| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            texture(resolver, name)
+        });
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
                 Some(tex) => {
@@ -3141,7 +3566,12 @@ pub fn textures<'m>(
         .flat_map(|name| crate::material_maps::companions(name))
         .filter(|(file, _)| resolver.mod_only_texture(file))
         .collect();
-    let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+    let decoded = par_map(&companions, |(file, _)| {
+        if rules::task_budget::is_cancelled() {
+            return None;
+        }
+        companion_texture(resolver, file)
+    });
     for ((_, key), tex) in companions.into_iter().zip(decoded) {
         if let Some(tex) = tex {
             textures.insert(key, tex);
@@ -3183,7 +3613,12 @@ pub fn textures_incremental<'m>(
         if todo.is_empty() {
             return;
         }
-        let decoded = par_map(&todo, |name| texture(resolver, name));
+        let decoded = par_map(&todo, |name| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            texture(resolver, name)
+        });
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
                 Some(tex) => {
@@ -3262,7 +3697,12 @@ pub fn textures_incremental<'m>(
         })
         .collect();
     if !companions.is_empty() {
-        let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+        let decoded = par_map(&companions, |(file, _)| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            companion_texture(resolver, file)
+        });
         for ((_, key), tex) in companions.into_iter().zip(decoded) {
             if let Some(mut tex) = tex {
                 crate::material_maps::settle_rm_map(&key, &mut tex);
@@ -3706,7 +4146,9 @@ pub fn module_scene_with(
     // The options' Enhanced Lightmaps and Classic lighting as the load begins.
     let lightmaps = crate::lighting_bakes::next_area();
     let classic = crate::light_mode::classic();
-    crate::lighting_bakes::note_played(game);
+    if !is_speculative_cache_active() {
+        crate::lighting_bakes::note_played(game);
+    }
     let candidates = candidate_bakes_for(
         module,
         &area.resref,
@@ -3747,6 +4189,9 @@ pub fn module_scene_with(
     let has_grass =
         grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
     let room_results = par_map(&area.rooms, |room| {
+        if rules::task_budget::is_cancelled() {
+            return (None, Vec::new(), None);
+        }
         let built = parsed_or_left_out_arc(resolver, &room.model).map(|parsed| {
             let grass_tufts = if let Some(placing) = grass_placing
                 && has_grass
@@ -3770,6 +4215,9 @@ pub fn module_scene_with(
         };
         (built, floor_faces, floor_error)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     for (room, (built, floor_faces, floor_error)) in area.rooms.iter().zip(room_results) {
         let room_idx = rooms.len();
         let index = match built {
@@ -3879,6 +4327,9 @@ pub fn module_scene_with(
         }
     }
     let decoded_models = par_map(&unique_models, |(name, kind)| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None, None, None, None);
+        }
         let parsed = parsed_or_left_out_arc(resolver, name);
         let ir = parsed.as_ref().map(|p| ModelIr::from_model(p));
         let door_fx = (*kind == Kind::Door)
@@ -3907,6 +4358,9 @@ pub fn module_scene_with(
             .flatten();
         (name.clone(), ir, door_fx, placeable_fx, lit)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     let mut placeable_fx_parts = BTreeMap::new();
     for (name, ir, dfx, pfx, plit) in decoded_models {
         if let Some(dfx) = dfx {
@@ -4096,6 +4550,9 @@ pub fn module_scene_with(
         .filter(|name| !creatures.models.contains_key(name))
         .collect();
     let decoded_creature_models = par_map(&creature_model_names, |name| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None, None);
+        }
         let ir = model_arc(resolver, name)
             .ok()
             .flatten()
@@ -4118,6 +4575,9 @@ pub fn module_scene_with(
         };
         (name.clone(), ir, body_fx)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     for (name, ir, body_fx) in decoded_creature_models {
         if unique_creature_bodies.contains(&name) {
             creatures.emitters.entry(name.clone()).or_insert(body_fx);
@@ -4142,6 +4602,9 @@ pub fn module_scene_with(
         }
         let frontier_names: Vec<String> = frontier.into_iter().collect();
         let decoded_supers = par_map(&frontier_names, |name| {
+            if rules::task_budget::is_cancelled() {
+                return (name.clone(), None);
+            }
             (
                 name.clone(),
                 model_arc(resolver, name)
@@ -4150,6 +4613,9 @@ pub fn module_scene_with(
                     .map(|a| (*a).clone()),
             )
         });
+        if rules::task_budget::is_cancelled() {
+            return Err("cancelled".to_string());
+        }
         for (name, ir) in decoded_supers {
             creatures.models.entry(name).or_insert(ir);
         }
@@ -4158,7 +4624,15 @@ pub fn module_scene_with(
         .into_iter()
         .filter(|name| !creatures.cries.contains_key(name))
         .collect();
-    let decoded_cries = par_map(&cry_names, |name| (name.clone(), cry_clip(resolver, name)));
+    let decoded_cries = par_map(&cry_names, |name| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None);
+        }
+        (name.clone(), cry_clip(resolver, name))
+    });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     for (name, clip) in decoded_cries {
         creatures.cries.insert(name, clip);
     }
@@ -4262,6 +4736,9 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let (mut textures, mut missing) = textures(resolver, &models);
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     if let Some(default_env) = creatures.default_envmap.as_deref()
         && !textures.contains_key(default_env)
         && textures.values().any(|tex| {

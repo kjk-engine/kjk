@@ -128,6 +128,7 @@ const GROUPS: &[Group] = &[
     ("lobby", session::lobby::probes),
     ("lobby host", kjk_game::lobby_host::probes),
     ("save copies", saves::copies::probes),
+    ("world streaming m1", kjk_game::stream_probes::probes),
     ("save refusals", saves::refusal_probes),
     ("save safety", saves::safety_probes),
     ("save story", saves::story_probes),

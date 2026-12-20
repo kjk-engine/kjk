@@ -125,6 +125,7 @@ mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
+pub mod hardware_budget;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
@@ -200,6 +201,7 @@ pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
+pub mod preload;
 pub mod prepasses;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
@@ -215,6 +217,9 @@ mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
 pub mod splash;
+pub mod stream_loader;
+#[cfg(feature = "probes")]
+pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;

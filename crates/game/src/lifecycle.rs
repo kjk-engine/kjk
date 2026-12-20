@@ -331,6 +331,7 @@ impl Installer {
             None => installs::open(discovery, game)?,
         };
         let areas = crate::import_verbs::area_cache(&install, imported);
+        areas.set_max_bytes(crate::hardware_budget::HardwareBudget::current().area_cache_bytes);
         Ok(Installer {
             game,
             install,
@@ -524,6 +525,170 @@ impl Installer {
         self.prepare_with(request, scene, &|_| {})
     }
 
+    /// Direct read-only access to the underlying `AreaCache` (for telemetry and
+    /// battle-test spikes).
+    pub fn area_cache(&self) -> &session::AreaCache {
+        &self.areas
+    }
+
+    /// Optional `--bake <folder>` override for scenes loaded by this installer.
+    pub fn bake_folder(&self) -> Option<&std::path::Path> {
+        self.bake_folder.as_deref()
+    }
+
+    /// Stable pointer identity of the merged Studio `LevelData` snapshot.
+    pub fn level_data_identity(&self) -> usize {
+        Arc::as_ptr(self.install.level_data()) as usize
+    }
+
+    /// Lightweight stamp of loose files in `override/` (size + live mtime) so
+    /// edits to override files invalidate warm speculative scenes (`SceneInputs`).
+    pub fn loose_override_stamp(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let files = self.install.index.files_in("override");
+        if let Some((_, first_path)) = files.first()
+            && let Some(dir) = first_path.parent()
+            && let Ok(meta) = std::fs::metadata(dir)
+            && let Ok(mod_time) = meta.modified()
+            && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+        {
+            hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        for (rel, path) in files {
+            for &b in rel.as_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            if let Ok(meta) = std::fs::metadata(path) {
+                hash = (hash ^ meta.len()).wrapping_mul(0x0100_0000_01b3);
+                if let Ok(mod_time) = meta.modified()
+                    && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+                {
+                    hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        hash
+    }
+
+    /// Schedules background cache-warming for `module` on the global
+    /// `StreamLoader` at `priority`.
+    pub fn plan_ahead(
+        self: &Arc<Self>,
+        module: &str,
+        priority: crate::stream_loader::StreamPriority,
+        want_scene: bool,
+    ) -> crate::stream_loader::PlanTicket {
+        crate::stream_loader::StreamLoader::global().plan_ahead(
+            crate::stream_loader::PlanTarget {
+                installer: Arc::clone(self),
+                key: crate::stream_loader::CellKey::module(self.game, module),
+                want_scene,
+            },
+            priority,
+        )
+    }
+
+    /// Warms `AreaCache` (collision + nav) and `StaticExtras` on a fresh
+    /// ticket-private `Resolver` (never shared across tickets).
+    pub(crate) fn warm_area_with_resolver(
+        &self,
+        module: &str,
+    ) -> Result<(Resolver, ModuleIr, usize, bool), session::PlanError> {
+        let resolver = self.resolver(module).map_err(session::PlanError::Data)?;
+        let request = self.request(module, None, 1);
+        let additions = self.area_additions(module);
+        let (ir, area, was_cached) =
+            self.areas
+                .warm_area(&ResolverSource(&resolver), &request, additions.as_ref())?;
+        Ok((resolver, ir, area, was_cached))
+    }
+
+    /// Builds a `LoadedScene` + `ambience::Preread` from an already-parsed
+    /// `ModuleIr`, honoring background `TaskBudget` thread limits.
+    pub(crate) fn build_scene_from_ir(
+        &self,
+        resolver: &Resolver,
+        ir: &ModuleIr,
+        area: usize,
+    ) -> Result<(LoadedScene, f64), String> {
+        let started = Instant::now();
+        let module = ir.name.as_str();
+        let resref = &ir.areas[area].resref;
+        let (scene, sound) = if rules::task_budget::is_background() {
+            let helper = rules::task_budget::try_acquire_one_helper();
+            if let Some(_permit) = helper {
+                let inherited = rules::task_budget::current();
+                std::thread::scope(|scope| {
+                    let sound = scope.spawn(move || {
+                        let _g = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        crate::launch_times::timed("kotor stage/sound", || {
+                            crate::ambience::preread(resolver, module, resref)
+                        })
+                    });
+                    let scene = viewer::module_scene_with(
+                        resolver,
+                        self.game,
+                        ir,
+                        area,
+                        Arc::clone(self.install.level_data()),
+                        self.bake_folder.as_deref(),
+                    );
+                    (
+                        scene,
+                        sound.join().expect("the sound's thread does not panic"),
+                    )
+                })
+            } else {
+                // Potato bg_workers == 1: run strictly on the calling worker thread.
+                let scene = viewer::module_scene_with(
+                    resolver,
+                    self.game,
+                    ir,
+                    area,
+                    Arc::clone(self.install.level_data()),
+                    self.bake_folder.as_deref(),
+                );
+                let sound = if rules::task_budget::is_cancelled() {
+                    None
+                } else {
+                    crate::launch_times::timed("kotor stage/sound", || {
+                        crate::ambience::preread(resolver, module, resref)
+                    })
+                };
+                (scene, sound)
+            }
+        } else {
+            let inherited = rules::task_budget::current();
+            std::thread::scope(|scope| {
+                let sound = scope.spawn(move || {
+                    let _g = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
+                    crate::launch_times::timed("kotor stage/sound", || {
+                        crate::ambience::preread(resolver, module, resref)
+                    })
+                });
+                let scene = viewer::module_scene_with(
+                    resolver,
+                    self.game,
+                    ir,
+                    area,
+                    Arc::clone(self.install.level_data()),
+                    self.bake_folder.as_deref(),
+                );
+                (
+                    scene,
+                    sound.join().expect("the sound's thread does not panic"),
+                )
+            })
+        };
+        let mut scene = scene?;
+        scene.sound = sound;
+        Ok((scene, started.elapsed().as_secs_f64() * 1000.0))
+    }
+
     /// The same, saying how far it got (0 to 1) as it goes.
     pub fn prepare_with(
         &self,
@@ -531,15 +696,37 @@ impl Installer {
         scene: bool,
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
+        self.prepare_with_warm_scene(request, scene, None, progress)
+    }
+
+    /// Like `prepare_with`, optionally consuming a pre-validated warm
+    /// `(LoadedScene, scene_ms)` from `StreamLoader` while always running the
+    /// exact normal `session::plan_with_additions` for `request`.
+    pub(crate) fn prepare_with_warm_scene(
+        &self,
+        request: &Request,
+        scene: bool,
+        warm_scene: Option<(LoadedScene, f64)>,
+        progress: &dyn Fn(f32),
+    ) -> Result<Prepared, String> {
         let started = Instant::now();
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
         let additions = self.area_additions(&request.module);
-        // The scene needs only the module's IR, read again for it (a few
-        // milliseconds): it is built beside the plan rather than after.
-        let ((plan, plan_ms), scene) = std::thread::scope(|scope| {
-            let scene = scene.then(|| scope.spawn(|| self.scene(&resolver, &request.module)));
+        let need_scene_build = scene && warm_scene.is_none();
+        let inherited = rules::task_budget::current();
+        let resolver_ref = &resolver;
+        let ((plan, plan_ms), built_scene) = std::thread::scope(|scope| {
+            let scene_handle = need_scene_build.then(|| {
+                let inherited = inherited.clone();
+                scope.spawn(move || {
+                    let _g = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
+                    self.scene(resolver_ref, &request.module)
+                })
+            });
             let started = Instant::now();
             let plan = session::plan_with_additions(
                 &ResolverSource(&resolver),
@@ -551,9 +738,9 @@ impl Installer {
                 &|done| progress(OPENED + done * (PLANNED - OPENED)),
             );
             let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let scene =
-                scene.map(|building| building.join().expect("the scene's thread does not panic"));
-            ((plan, plan_ms), scene)
+            let built_scene = scene_handle
+                .map(|building| building.join().expect("the scene's thread does not panic"));
+            ((plan, plan_ms), built_scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
         plan.level = plan
@@ -565,13 +752,21 @@ impl Installer {
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
-        let (scene, scene_ms) = match scene {
-            Some(built) => {
-                let (mut scene, ms) = built?;
-                scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
-                (Some(scene), ms)
+        let (scene, scene_ms) = if let Some((mut warm, ms)) = warm_scene {
+            // Warm speculative scenes skipped `note_played` so cancelled
+            // preloads never mutate global state; record it now on commit.
+            crate::lighting_bakes::note_played(self.game);
+            warm.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+            (Some(warm), ms)
+        } else {
+            match built_scene {
+                Some(built) => {
+                    let (mut scene, ms) = built?;
+                    scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+                    (Some(scene), ms)
+                }
+                None => (None, 0.0),
             }
-            None => (None, 0.0),
         };
         progress(PLANNED);
         Ok(Prepared {
@@ -615,7 +810,6 @@ impl Installer {
     /// `module`'s entry area as a scene, with its sound read, and how long
     /// it took (ms).
     fn scene(&self, resolver: &Resolver, module: &str) -> Result<(LoadedScene, f64), String> {
-        let started = Instant::now();
         let ir = ModuleIr::build(module, &ResolverSource(resolver))
             .map_err(|refusal| format!("{module}: {refusal:?}"))?;
         // The plan's entry area (`session::plan_with`).
@@ -625,29 +819,7 @@ impl Installer {
             .position(|area| area.resref == ir.entry_area)
             .or((!ir.areas.is_empty()).then_some(0))
             .ok_or(format!("{module}: no area"))?;
-        let resref = &ir.areas[area].resref;
-        let (scene, sound) = std::thread::scope(|scope| {
-            let sound = scope.spawn(|| {
-                crate::launch_times::timed("kotor stage/sound", || {
-                    crate::ambience::preread(resolver, module, resref)
-                })
-            });
-            let scene = viewer::module_scene_with(
-                resolver,
-                self.game,
-                &ir,
-                area,
-                Arc::clone(self.install.level_data()),
-                self.bake_folder.as_deref(),
-            );
-            (
-                scene,
-                sound.join().expect("the sound's thread does not panic"),
-            )
-        });
-        let mut scene = scene?;
-        scene.sound = sound;
-        Ok((scene, started.elapsed().as_secs_f64() * 1000.0))
+        self.build_scene_from_ir(resolver, &ir, area)
     }
 
     /// The level an announcement names, built here and checked against it.
