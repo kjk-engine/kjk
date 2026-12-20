@@ -160,19 +160,110 @@ fn bake_module(
     let built =
         ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let mut reader = Reader::new(&resolver, module);
+    let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
+    bake_areas((install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
+}
+
+/// The first word of each line `serve` answers with on its output.
+pub const SERVE_TAG: &str = "detail-bake-serve";
+
+/// Runs `kjk detail-bake --serve`: a bake that stays open for its module,
+/// so that each bake after the first reuses what did not change
+/// (`gpu::Kept`). It reads one request a line on its input, with tabs
+/// between the words: `bake`, the lights' dump, the output folder, a levels
+/// file or nothing, and the file for the levels it works out or nothing.
+/// The options are those of the command line. It answers each request with
+/// one line, `detail-bake-serve`, then `baked` and the seconds it took, or
+/// `failed` and why. It writes `detail-bake-serve ready` first, and ends at
+/// the end of its input or at the line `quit`.
+pub fn serve(
+    discovery: &Discovery,
+    module: &str,
+    game: Option<&str>,
+    profile: Option<&LoadedProfile>,
+    options: &GpuOptions,
+) -> ExitCode {
+    use std::io::{BufRead as _, Write as _};
+    let module = module.to_ascii_lowercase();
+    let answer = |words: &[&str]| {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{SERVE_TAG}\t{}", words.join("\t"));
+        let _ = out.flush();
+    };
+    let (_game, install) = match install_with(discovery, &module, game, profile) {
+        Ok(found) => found,
+        Err(error) => {
+            answer(&["failed", &error]);
+            return ExitCode::FAILURE;
+        }
+    };
+    let opened = install.resolver(Some(&module)).and_then(|resolver| {
+        let built = ModuleIr::build(&module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
+        Ok((resolver, built))
+    });
+    let (resolver, built) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            answer(&["failed", &error]);
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut reader = Reader::new(&resolver, &module);
+    let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
+    answer(&["ready"]);
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let words: Vec<&str> = line.split('\t').collect();
+        match words.as_slice() {
+            ["quit"] => break,
+            ["bake", lights, out, levels, levels_out] => {
+                let started = std::time::Instant::now();
+                let mut asked = options.clone();
+                asked.levels = (!levels.is_empty()).then(|| PathBuf::from(levels));
+                if let Some(levels_of) = asked.levels_of.as_mut() {
+                    levels_of.out = (!levels_out.is_empty()).then(|| PathBuf::from(levels_out));
+                }
+                let result = bake_areas(
+                    (&install, &resolver, &built, &mut reader),
+                    Path::new(lights),
+                    &asked,
+                    Path::new(out),
+                    &mut kept,
+                );
+                match result {
+                    Ok(()) => answer(&["baked", &format!("{:.3}", started.elapsed().as_secs_f64())]),
+                    Err(error) => answer(&["failed", &error.replace(['\t', '\n'], " ")]),
+                }
+            }
+            _ => answer(&["failed", &format!("not a request: {line}")]),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Bakes each area of the module `built` from the lights in `lights` into
+/// `out`, reusing what `kept` holds for each area.
+fn bake_areas(
+    (install, resolver, built, reader): (&Install, &Resolver, &ModuleIr, &mut Reader),
+    lights: &Path,
+    options: &GpuOptions,
+    out: &Path,
+    kept: &mut [gpu::Kept],
+) -> Result<(), String> {
     // A light that reaches farther than `FAR_LIGHT` is no lamp of a room.
     let (far, fitted): (Vec<Fitted>, Vec<Fitted>) =
         read_fitted(lights)?.into_iter().partition(|light| light.radius > FAR_LIGHT);
-    let _ = SWITCHED.set(read_switched(lights)?);
-    for area in &built.areas {
+    set_switched(read_switched(lights)?);
+    for (area, kept) in built.areas.iter().zip(kept) {
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let report = gpu::bake_lights(
-            (&mut reader, &resolver, install.level_data()),
+            (reader, resolver, install.level_data()),
             area,
             (&fitted, &far),
             options,
             &folder,
+            kept,
         )?;
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
@@ -180,7 +271,7 @@ fn bake_module(
         // Each set the bake wrote gets the fingerprint of the files it was
         // made from, so that the game shows it only over those files. Each
         // set's exact lines name the lightmaps of its own PNGs.
-        let current = kjk_game::bake_fingerprint::current(&resolver, area);
+        let current = kjk_game::bake_fingerprint::current(resolver, area);
         for set in [folder.clone(), folder.join("a"), folder.join("b")] {
             if holds_lightmaps(&set) {
                 stamp_set(&set, &current)?;
@@ -1019,8 +1110,8 @@ fn texels(
                 });
             // A lamp that the game switches on glows too, on its tubes
             // alone (`SWITCHED_TUBES`).
-            let switched = (SWITCHED.get())
-                .and_then(|switched| switched.get(&(ir.name.to_ascii_lowercase(), index)))
+            let switched = (SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref())
+                .and_then(|switched| switched.get(&(ir.name.to_ascii_lowercase(), index)).copied())
                 .map_or(0.0, |share| share * SWITCHED_TUBES);
             let glow = (Vec3::from_array(mesh.self_illum).max(Vec3::ZERO))
                 .max(Vec3::splat(switched))
@@ -1666,7 +1757,23 @@ struct Fitted {
 /// them to glow (`fitted_lights::switched_on`), from the `switched` lines of
 /// the file that `--lights` names: how much each shines, by its model's
 /// name in lower case and the number of its mesh.
-static SWITCHED: std::sync::OnceLock<HashMap<(String, usize), f32>> = std::sync::OnceLock::new();
+/// A bake that stays open sets them again for each bake.
+static SWITCHED: std::sync::Mutex<Option<HashMap<(String, usize), f32>>> = std::sync::Mutex::new(None);
+
+fn set_switched(switched: HashMap<(String, usize), f32>) {
+    *SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(switched);
+}
+
+/// The switched lamps as they are set now, in a fixed order, so that two
+/// bakes can tell whether they are the same.
+fn switched_now() -> Vec<((String, usize), u32)> {
+    let mut switched: Vec<((String, usize), u32)> = (SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter())
+        .flatten()
+        .map(|(key, share)| (key.clone(), share.to_bits()))
+        .collect();
+    switched.sort();
+    switched
+}
 /// How much of a switched lamp's mesh glows: its tubes do, and its housing
 /// does not. The game shows the glow on the mesh's bright texels alone.
 const SWITCHED_TUBES: f32 = 0.5;

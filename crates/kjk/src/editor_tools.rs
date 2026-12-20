@@ -82,8 +82,9 @@ pub(crate) struct DetailBakeArgs {
     #[arg(long)]
     pub(crate) game: Option<String>,
     /// The fitted lights to bake from: a file the game writes when
-    /// KJK_FITTED_DUMP names it. Every bake needs it
-    #[arg(long, required_unless_present_any = ["fingerprint", "stamp"])]
+    /// KJK_FITTED_DUMP names it. Every bake needs it, and a bake that
+    /// stays open (--serve) takes it with each request
+    #[arg(long, required_unless_present_any = ["fingerprint", "stamp", "serve"])]
     pub(crate) lights: Option<std::path::PathBuf>,
     /// The bake always runs on the graphics card. The flag is still
     /// taken, so older command lines keep working
@@ -241,6 +242,11 @@ pub(crate) struct DetailBakeArgs {
     /// a whole bake's
     #[arg(long)]
     pub(crate) b_only: bool,
+    /// Stay open for the module and bake once for each request on the
+    /// input, reusing what did not change. --lights, --out, --levels and
+    /// --levels-out come with each request (`detail_bake::serve`)
+    #[arg(long)]
+    pub(crate) serve: bool,
     /// The folder the files are written to
     #[arg(long, default_value_os_t = detail_bake::default_out())]
     pub(crate) out: std::path::PathBuf,
@@ -290,6 +296,7 @@ pub(crate) fn detail_bake(
         levels_out,
         gpu_fields,
         b_only,
+        serve,
         out,
     } = args;
     if fingerprint || stamp.is_some() {
@@ -339,9 +346,13 @@ pub(crate) fn detail_bake(
             return ExitCode::from(2);
         }
     };
-    let Some(lights) = lights else {
-        eprintln!("detail-bake: give the fitted lights with --lights");
-        return ExitCode::from(2);
+    let lights = match lights {
+        Some(lights) => lights,
+        None if serve => std::path::PathBuf::new(),
+        None => {
+            eprintln!("detail-bake: give the fitted lights with --lights");
+            return ExitCode::from(2);
+        }
     };
     let levels_of = match levels_of.as_deref() {
         None => None,
@@ -392,6 +403,9 @@ pub(crate) fn detail_bake(
         gpu_fields,
         b_only,
     };
+    if serve {
+        return detail_bake::serve(&discover(), &module, game.as_deref(), profile, &options);
+    }
     detail_bake::run(
         &discover(),
         &module,

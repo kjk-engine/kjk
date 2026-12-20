@@ -36,8 +36,8 @@ pub(super) enum Smooth {
 }
 
 /// The passes, their buffers and the table of cells.
-pub(super) struct FieldPasses<'g> {
-    gpu: &'g Gpu,
+pub(super) struct FieldPasses {
+    gpu: std::rc::Rc<Gpu>,
     scatter: wgpu::ComputePipeline,
     fill: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
@@ -106,20 +106,20 @@ fn cells(points: &[Point], counts: &[bool]) -> Cells {
     Cells { keys, starts, items, mask }
 }
 
-impl<'g> FieldPasses<'g> {
+impl FieldPasses {
     /// Sets up the passes for the texels `points`, whose fields are laid
     /// out as `map_words` says (`gpu.rs`). `places` and `results` are the
     /// bounce pass's buffers, and `field_a` and `field_b` the fields it
     /// reads.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        gpu: &'g Gpu,
+        gpu: std::rc::Rc<Gpu>,
         (maps, points, counts): (&[Stored], &[Point], &[bool]),
         (map_words, field_size): (&[u32], usize),
         (places, results, map_buffer): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer),
         (field_a, field_b): (&wgpu::Buffer, &wgpu::Buffer),
         sky_bounce_gain: f32,
-    ) -> FieldPasses<'g> {
+    ) -> FieldPasses {
         let count = points.len();
         let info: Vec<[f32; 4]> = (points.iter().zip(counts))
             .map(|(point, &counts)| {
@@ -268,7 +268,7 @@ impl<'g> FieldPasses<'g> {
             })
         };
         FieldPasses {
-            gpu,
+            gpu: gpu.clone(),
             scatter: pipeline("scatter"),
             fill: pipeline("fill"),
             smooth: pipeline("smooth_bounce"),
