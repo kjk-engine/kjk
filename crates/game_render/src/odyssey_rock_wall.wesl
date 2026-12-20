@@ -309,17 +309,25 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     wall_foot_share = 0.0;
     if has_floor && foot > 0.001 {
         wall_foot_share = foot;
+        var bed_face = face;
+@if(!BARK && !OWN_SURFACE) {
+        // At the toe the displaced wall meets the floor at an angle.
+        // Ease the relief and wet highlights onto the ramp together.
+        // Leave vertical faces and overhangs in their original frame.
+        let toe = (1.0 - smoothstep(0.025, 0.22, contact)) * smoothstep(0.25, 0.75, face.y);
+        bed_face = normalize(mix(face, vec3<f32>(0.0, 1.0, 0.0), toe));
+}
         let floor_px = ground_surface_at(
             world,
             lit,
             flat_game,
             across,
             along,
-            face,
+            bed_face,
             eye,
-            smoothstep(0.35, 0.75, face.y),
+            smoothstep(0.35, 0.75, bed_face.y),
         );
-        let floor_normal = ground_shading_normal(face, floor_px.normal);
+        let floor_normal = ground_shading_normal(bed_face, floor_px.normal);
         out.colour = mix(out.colour, floor_px.colour, foot);
         out.roughness = mix(out.roughness, floor_px.roughness, foot);
         out.occlusion = mix(out.occlusion, floor_px.occlusion, foot);
