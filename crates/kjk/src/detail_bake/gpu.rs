@@ -1106,11 +1106,12 @@ fn make_scene(
     })
 }
 
-/// Bakes one area from the fitted lights in `lights` into `folder/a` and
-/// `folder/b` on the graphics card, reusing what `kept` holds.
+/// Bakes one area of the module `module` from the fitted lights in `lights`
+/// into `folder/a` and `folder/b` on the graphics card, reusing what `kept`
+/// holds.
 pub(super) fn bake_lights(
     (reader, resolver, game, level_data): (&mut Reader, &Resolver, vfs::Game, &kjk_game::level_data::LevelData),
-    area: &AreaIr,
+    (module, area): (&str, &AreaIr),
     (lights, far): (&[Fitted], &[Fitted]),
     options: &GpuOptions,
     folder: &Path,
@@ -2355,9 +2356,11 @@ pub(super) fn bake_lights(
             stated.extend(own);
         }
         // The levels of the area's light file come before the --levels
-        // file's (`fitted_lights::remaster_levels`).
+        // file's (`fitted_lights::remaster_levels`). The light file is named
+        // after the module, as the game and Studio read it: tat_m18aa's
+        // only area is m18aa.
         let remastered = game_render::fitted_lights::remaster_levels(
-            &kjk_game::area_data::AreaData::load(level_data, &area.resref),
+            &kjk_game::area_data::AreaData::load(level_data, module),
         );
         if !remastered.is_empty() {
             outln!("{}: {} room levels from the light file", area.resref, remastered.len());
