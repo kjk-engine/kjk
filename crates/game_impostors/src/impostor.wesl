@@ -371,7 +371,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // see less sky than those on the outside of the crown.
     let to_eye = normalize(in.eye - in.at);
     let reflected = reflect(-to_eye, look.normal);
-    let exposed = top * inside * params.light.w;
+    // Low understorey sees less open sky than an emergent crown.
+    let open_sky = smoothstep(3.0, 13.0, in.at.z * in.tree.y);
+    let exposed = top * inside * params.light.w * mix(0.48, 1.0, open_sky);
     // A thin film on a leaf reflects more of the sky at grazing angles.
     // Keep a narrow lobe for the brightest patch of overcast sky.
     let grazing = 1.0 - clamp(dot(to_eye, look.normal), 0.0, 1.0);
@@ -380,8 +382,12 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         + fresnel * smoothstep(0.36, 0.90, reflected.z)) * exposed;
     let rain = select(0.0, clamp(rain_map_params.weather.z, 0.0, 1.0),
         rain_map_params.weather.w > 0.5);
-    let wet = params.light.rgb * vec3<f32>(0.67, 0.87, 1.0)
-        * (0.003 * exposed + 0.86 * rain * sheen);
+    // Catch the cool horizon on the outermost, upward tilted leaves.
+    let rim = smoothstep(0.72, 0.97, height) * open_sky * exposed
+        * smoothstep(0.28, 0.82, grazing) * smoothstep(0.18, 0.68, reflected.z);
+    let wet = params.light.rgb * vec3<f32>(0.53, 0.81, 1.0) * (0.21 * rain * rim)
+        + params.light.rgb * vec3<f32>(0.67, 0.87, 1.0)
+            * (0.003 * exposed + 0.86 * rain * sheen);
     if linear_main {
         colour += wet;
     } else {
