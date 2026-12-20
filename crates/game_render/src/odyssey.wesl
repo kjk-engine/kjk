@@ -748,7 +748,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let value = dot(wet_rgb, LUMA);
             let moss = smoothstep(0.0, 0.12, wet_rgb.g - wet_rgb.r);
             let tint = mix(vec3<f32>(0.81, 0.85, 0.88), vec3<f32>(0.66, 0.82, 0.65), moss);
-            let shoulder = 1.0 / (1.0 + 1.8 * max(0.0, value - 0.12));
+            // Retain the texture of shaded rock beside sunlit grass while
+            // rolling off bright, rain-polished faces.
+            let shoulder = 1.0 / (1.0 + 2.45 * max(0.0, value - 0.12));
             // Mud wicks up the buried edge. Leave moss rougher than the
             // exposed wet facets so only the bare stone carries sharp glints.
 @if(MATERIAL_WEATHER) {
@@ -759,7 +761,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let stain = 1.0 - smoothstep(0.25, 0.96, contact);
             let soaked = mix(0.69, 0.48, stain);
             let mineral = mix(vec3<f32>(value), wet_rgb, 0.13) * tint * shoulder;
-            ground_px.colour = mineral * mix(1.0, soaked, rain);
+            let toe = (1.0 - smoothstep(0.025, 0.15, value)) * (1.0 - 0.68 * stain);
+            let slate = vec3<f32>(0.018, 0.023, 0.020) * toe;
+            ground_px.colour = mineral * mix(1.0, soaked, rain) + rain * slate;
             let film_r = 0.14 + 0.14 * ground_px.roughness + 0.18 * moss;
             ground_px.roughness = mix(ground_px.roughness, min(ground_px.roughness, film_r), rain);
             ground_px.occlusion *= 1.0 - 0.32 * rain * stain;
@@ -1110,8 +1114,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if ground_on && ground.water_look.y > 0.5 {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
             let soil_value = dot(base.rgb, LUMA);
-            let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55)
-                / (1.0 + 2.7 * max(0.0, soil_value - 0.23));
+            // Pale exposed clay absorbs more light as it saturates.
+            let clay = smoothstep(0.095, 0.24, soil_value);
+            let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55) * (1.0 - 0.22 * clay)
+                / (1.0 + 4.2 * max(0.0, soil_value - 0.18));
             base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
             // Water fills the small pores. Keep the larger changes of
             // slope in the normal and the litter's own roughness.
