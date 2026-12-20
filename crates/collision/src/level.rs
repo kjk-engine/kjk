@@ -428,9 +428,13 @@ impl<T: Copy> Answers<T> {
         self.newer.insert(key, answer);
     }
 
-    #[cfg(feature = "probes")]
     fn len(&self) -> usize {
         self.newer.len() + self.older.len()
+    }
+
+    fn memory_bytes(&self) -> usize {
+        let entry = std::mem::size_of::<MemoKey>() + std::mem::size_of::<T>() + 1;
+        (self.newer.capacity() + self.older.capacity()).saturating_mul(entry)
     }
 }
 
@@ -587,11 +591,57 @@ impl Stated<'_> {
     }
 }
 
+impl Built {
+    /// Approximate heap memory footprint (bytes) of the static collision BVH,
+    /// brushes, planes, and entity state tables.
+    pub fn memory_bytes(&self) -> usize {
+        self.brushes.capacity() * std::mem::size_of::<Brush>()
+            + self.planes.capacity() * std::mem::size_of::<Plane>()
+            + self.nodes.capacity() * std::mem::size_of::<Node>()
+            + self.order.capacity() * std::mem::size_of::<u32>()
+            + self.entities.capacity() * std::mem::size_of::<u32>()
+            + self.states.capacity() * std::mem::size_of::<u8>()
+            + std::mem::size_of::<Built>()
+    }
+}
+
 impl Level {
     #[cfg(feature = "probes")]
     pub(crate) fn remembered_answers(&self) -> usize {
+        self.remembered_answers_count()
+    }
+
+    /// Number of trace/fit answers currently cached inside this level's
+    /// runtime `Remembered` memo.
+    pub fn remembered_answers_count(&self) -> usize {
         let memo = (self.remembered().0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         memo.traces.len() + memo.fits.len()
+    }
+
+    /// Replaces the runtime trace/fit memo with an empty default, releasing
+    /// the generational `HashMap` allocations (~25 MiB after play) when an
+    /// area becomes inactive inside `AreaCache`.
+    pub fn forget_answers(&self) {
+        let mut memo =
+            (self.remembered().0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *memo = Memo::default();
+    }
+
+    /// Approximate heap memory footprint (bytes). When `include_memo` is
+    /// `false` (for an active level with `Arc::strong_count > 1`), skips
+    /// locking the `Remembered` mutex so sim traces never contend.
+    pub fn memory_bytes(&self, include_memo: bool) -> usize {
+        let static_bytes = (**self).memory_bytes();
+        if !include_memo {
+            return static_bytes;
+        }
+        let memo = (self.remembered().0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let states_bytes: usize = memo
+            .states
+            .iter()
+            .map(|(_, s)| s.len() + std::mem::size_of::<(u32, Box<[u8]>)>())
+            .sum();
+        static_bytes + states_bytes + memo.traces.memory_bytes() + memo.fits.memory_bytes()
     }
 }
 

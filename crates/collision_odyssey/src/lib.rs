@@ -507,22 +507,29 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     if items.len() <= 1 {
         return items.iter().map(f).collect();
     }
-    let workers = std::thread::available_parallelism()
+    let default_workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .min(items.len())
         .min(12);
+    let (workers, _permits) = collision::task_budget::acquire_workers(default_workers);
+    let workers = workers.min(items.len());
     if workers <= 1 {
         return items.iter().map(f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    let inherited = collision::task_budget::current();
     std::thread::scope(|scope| {
         let f = &f;
         let next = &next;
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
+            let inherited = inherited.clone();
             handles.push(scope.spawn(move || {
+                let _guard = inherited
+                    .as_ref()
+                    .map(collision::task_budget::TaskBudget::enter);
                 let mut local = Vec::new();
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

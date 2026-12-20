@@ -87,6 +87,23 @@ pub struct Obstacle {
 }
 
 impl Obstacle {
+    /// Approximate heap memory footprint (bytes) of this obstacle's outlines.
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let walls_bytes: usize = self
+            .walls
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.walls.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        let widened_bytes: usize = self
+            .widened
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.widened.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        walls_bytes + widened_bytes
+    }
+
     /// The obstacle made of `walls`, for a walker of `radius` metres.
     pub(super) fn new(walls: Vec<Vec<Vec2>>, low: f32, high: f32, radius: f32) -> Obstacle {
         let widened: Vec<Vec<Vec2>> = walls.iter().map(|wall| grown(wall, radius)).collect();

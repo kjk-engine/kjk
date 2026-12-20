@@ -517,11 +517,29 @@ fn build_static_library(
         let body_clips = stored_body_clips(source, &rows, bakes);
         (played, rounds, body_clips)
     };
-    let (catalog_part, talents_part, tables_part, anim_part) = if parallel {
+    let (bg_workers, _bg_permits) = if parallel && rules::task_budget::is_background() {
+        rules::task_budget::acquire_workers(4)
+    } else {
+        (4, None)
+    };
+    let (catalog_part, talents_part, tables_part, anim_part) = if parallel && bg_workers > 1 {
+        let inherited = rules::task_budget::current();
         std::thread::scope(|scope| {
-            let catalog = scope.spawn(catalog_part);
-            let talents = scope.spawn(talents_part);
-            let tables = scope.spawn(tables_part);
+            let i1 = inherited.clone();
+            let catalog = scope.spawn(move || {
+                let _g = i1.as_ref().map(rules::task_budget::TaskBudget::enter);
+                catalog_part()
+            });
+            let i2 = inherited.clone();
+            let talents = scope.spawn(move || {
+                let _g = i2.as_ref().map(rules::task_budget::TaskBudget::enter);
+                talents_part()
+            });
+            let i3 = inherited.clone();
+            let tables = scope.spawn(move || {
+                let _g = i3.as_ref().map(rules::task_budget::TaskBudget::enter);
+                tables_part()
+            });
             let anim = anim_part();
             (
                 catalog.join().expect("catalog thread does not panic"),
