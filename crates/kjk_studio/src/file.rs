@@ -45,6 +45,9 @@ pub(crate) struct FileState {
     pub(crate) asking: Option<Leave>,
     /// Action ready to execute once the frame completes.
     pub(crate) leaving: Option<Leave>,
+    /// The frames since the drawn scene was let go of for the level or
+    /// project that `leaving` opens (`leave`), or `None`.
+    released: Option<u8>,
     /// Name typed for a new map while its dialog is open.
     pub(crate) new_map: Option<String>,
     /// Inline validation error shown inside the New map modal (finding 58).
@@ -476,6 +479,35 @@ pub(crate) fn leave(
     let Some(leave) = ui_state.file.leaving.take() else {
         return;
     };
+    // A level or project that opens is drawn after the drawn scene is let
+    // go of, as an area drawn again is (`scene_build::redraw`): otherwise
+    // both are held whole while the new one is made and uploaded.
+    if matches!(
+        leave,
+        Leave::OpenProject { .. } | Leave::SwitchLevel { .. } | Leave::NewMap { .. }
+    ) {
+        match ui_state.file.released {
+            None => {
+                *content.0 = kjk_game::viewer::LoadedScene {
+                    name: state.editor.project.module.clone(),
+                    game: Some(state.setup.game),
+                    ..Default::default()
+                };
+                ui_state.file.released = Some(0);
+                ui_state.file.leaving = Some(leave);
+                // The editor stays awake through the frames it waits.
+                state.quiet = 0;
+                return;
+            }
+            Some(frames) if frames < crate::state::RELEASE_FRAMES => {
+                ui_state.file.released = Some(frames + 1);
+                ui_state.file.leaving = Some(leave);
+                state.quiet = 0;
+                return;
+            }
+            Some(_) => ui_state.file.released = None,
+        }
+    }
     // Viewer mode holds across the change, and the new level is drawn once
     // in it, without the editor's outlines and boxes.
     let viewer = state.viewer;
@@ -524,6 +556,8 @@ pub(crate) fn leave(
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
+                    // The level's scene was let go of above.
+                    state.reload_asked = true;
                     state.say(format!("Failed to open project: {why}"));
                 }
             }
@@ -547,6 +581,8 @@ pub(crate) fn leave(
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
+                    // The level's scene was let go of above.
+                    state.reload_asked = true;
                     state.say(format!("Failed to switch to level {module}: {why}"));
                 }
             }
@@ -572,6 +608,8 @@ pub(crate) fn leave(
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
+                    // The level's scene was let go of above.
+                    state.reload_asked = true;
                     state.say(format!("Failed to create new map {name}: {why}"));
                 }
             }

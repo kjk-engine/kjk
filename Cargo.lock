@@ -7907,6 +7907,8 @@ dependencies = [
  "game_impostors",
  "game_water",
  "kjk_studio",
+ "libc",
+ "wgpu",
 ]
 
 [[package]]

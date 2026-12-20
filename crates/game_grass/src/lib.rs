@@ -244,12 +244,22 @@ const WARMUP_PAIRS: &[&str] = &["grass 0", "grass 1", "grass 2"];
 
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
-/// light list.
+/// light list. Only a material whose flash differs is changed, because a
+/// changed material is prepared again in the render world.
 fn flash(flash: Res<game_render::weather::Flash>, mut grass: ResMut<Assets<GrassMaterial>>) {
     let (at, colour) = (flash.at.extend(flash.radius), flash.colour.extend(0.0));
-    for (_, material) in grass.iter_mut() {
-        material.params.flash_at = at;
-        material.params.flash_colour = colour;
+    let stale: Vec<AssetId<GrassMaterial>> = grass
+        .iter()
+        .filter(|(_, material)| {
+            material.params.flash_at != at || material.params.flash_colour != colour
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut material) = grass.get_mut(id) {
+            material.params.flash_at = at;
+            material.params.flash_colour = colour;
+        }
     }
 }
 

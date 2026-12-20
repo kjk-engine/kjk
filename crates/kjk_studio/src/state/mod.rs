@@ -545,6 +545,9 @@ pub struct EditorState {
     /// output arrives.
     pub(crate) audit_job: Option<(std::time::Instant, AuditResult)>,
     pub(crate) redraws: u32,
+    /// The frames since the drawn scene was let go of for a drawing that
+    /// is about to be made (`scene_build::redraw`), or `None`.
+    pub(crate) released: Option<u8>,
     /// A conversation changed since the creatures' markers were read
     /// (`creature_talks`), with the scene kept as it is drawn.
     talks_stale: bool,
@@ -715,6 +718,7 @@ impl EditorState {
             keys: crate::keys::Keys::standard(),
             audit_job: None,
             redraws: 0,
+            released: None,
             talks_stale: false,
             timings: Timings::default(),
             bake_seen: Default::default(),

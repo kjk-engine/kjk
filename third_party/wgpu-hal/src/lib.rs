@@ -256,6 +256,9 @@ pub mod gles;
 /// Metal API internals.
 #[cfg(metal)]
 pub mod metal;
+/// kjk's tally of the graphics card's memory by label (`KJK_GPU_TALLY`).
+#[cfg(metal)]
+pub mod tally;
 /// A dummy API implementation.
 // TODO(https://github.com/gfx-rs/wgpu/issues/7120): this should have a cfg
 pub mod noop;

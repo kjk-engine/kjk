@@ -1012,10 +1012,16 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
 }
 
 /// The scene drawn again once the edits have stopped for a moment.
+/// How many frames a drawing waits after letting go of the drawn scene, so
+/// that the graphics card's copy of it is freed before the new one is
+/// handed over (`redraw`).
+pub(crate) const RELEASE_FRAMES: u8 = 6;
+
 pub(crate) fn redraw(
     mut commands: Commands,
     mut state: ResMut<EditorState>,
     time: Option<Res<Time>>,
+    shown: Option<Res<SceneContent>>,
 ) {
     if let Some(time) = time {
         state.timings.frame(time.delta_secs() * 1000.0);
@@ -1155,6 +1161,34 @@ pub(crate) fn redraw(
     if !asked && state.draw_failed.as_ref() == Some(&wanted) {
         return;
     }
+    // The drawn scene is let go of first, and the drawing waits a few
+    // frames for the graphics card's copy of it to be freed. Otherwise the
+    // old scene stayed whole, in main memory and on the graphics card,
+    // while the new one was made and handed over: in 402dxn on 2026-12-20
+    // Studio's footprint reached 28.3 GB in the drawing that the baked
+    // light asked for, against 21.9 GB in the first drawing. The view
+    // shows nothing for those frames, and the drawing blocks the editor
+    // anyway.
+    if shown.is_some() {
+        match state.released {
+            None => {
+                let empty = kjk_game::viewer::LoadedScene {
+                    name: state.editor.project.module.clone(),
+                    game: Some(state.setup.game),
+                    ..Default::default()
+                };
+                commands.insert_resource(SceneContent(Box::new(empty)));
+                state.released = Some(0);
+                return;
+            }
+            Some(frames) if frames < RELEASE_FRAMES => {
+                state.released = Some(frames + 1);
+                return;
+            }
+            Some(_) => {}
+        }
+    }
+    state.released = None;
     match draw(&mut state) {
         Ok(scene) => {
             state.draw_failed = None;

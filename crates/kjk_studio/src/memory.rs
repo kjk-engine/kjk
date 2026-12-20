@@ -4,6 +4,13 @@
 //! changed since the step before, and the highest it reached in between.
 //! `live.json` gives the footprint now and the highest since Studio started.
 //! On macOS the footprint counts the graphics card's allocations.
+//!
+//! The highest figures come from the system's own count of the highest
+//! footprint (`console::Memory::highest`), not only from readings taken
+//! once a frame. A drawing's peak comes in the frame that hands the new
+//! scene to the graphics card and lasts less than a second, so a reading
+//! once a frame missed it: on 2026-12-20 Studio said 20,827 MB in 402dxn
+//! while the kernel saw 28,286 MB.
 
 use std::time::{Duration, Instant};
 
@@ -26,6 +33,8 @@ pub(crate) struct Noted {
     pending: Option<(Vec<&'static str>, Instant)>,
     last_mb: Option<u64>,
     peak_since_mb: u64,
+    /// The system's highest footprint at the last note.
+    highest_at_note_mb: u64,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -48,11 +57,17 @@ pub(crate) fn note(
         return;
     };
     let now_mb = memory.footprint / MB;
-    let peak_mb = state.memory_mb.1.max(now_mb);
+    let highest_mb = memory.highest / MB;
+    let peak_mb = state.memory_mb.1.max(now_mb).max(highest_mb);
     if state.memory_mb != (now_mb, peak_mb) {
         state.memory_mb = (now_mb, peak_mb);
     }
     noted.peak_since_mb = noted.peak_since_mb.max(now_mb);
+    // The system's highest rose since the last note: its new value was
+    // reached in between.
+    if highest_mb > noted.highest_at_note_mb {
+        noted.peak_since_mb = noted.peak_since_mb.max(highest_mb);
+    }
     let steps = Steps {
         drawings: state.drawings(),
         flora: flora.map_or(0, |flora| flora.0),
@@ -101,5 +116,6 @@ pub(crate) fn note(
     );
     noted.last_mb = Some(now_mb);
     noted.peak_since_mb = now_mb;
+    noted.highest_at_note_mb = highest_mb;
     noted.pending = None;
 }
