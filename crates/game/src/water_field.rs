@@ -152,7 +152,9 @@ pub struct GpuLiquid {
     pub contact_iri: Vec4,
     /// `rgb` frozen/crystalline solid frost colour (linear), `a` frost strength.
     pub solid_col: Vec4,
-    /// `x` crystal facet scale (m), `y` solid translucency (0 to 1), `zw` unused.
+    /// `x` crystal facet scale (m), `y` solid translucency (0 to 1), `z` 1
+    /// when a river's raindrop rings stay in place in the world
+    /// (`rain_in_world`), `w` unused.
     pub solid_cfg: Vec4,
 }
 

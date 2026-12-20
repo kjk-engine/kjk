@@ -154,7 +154,7 @@ fn pack(liquid: &Liquid, deep: Vec3) -> GpuLiquid {
         solid_cfg: Vec4::new(
             liquid.solid_crystal_m.max(0.1),
             liquid.solid_translucency.clamp(0.0, 1.0),
-            0.0,
+            f32::from(u8::from(liquid.rain_in_world)),
             0.0,
         ),
     }

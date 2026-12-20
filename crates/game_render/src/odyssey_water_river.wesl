@@ -589,10 +589,10 @@ fn water_river(
     }
 
     // Optional raindrop rings for outdoor rain-swept streams.
-    // A jitter-free rain field stays in world space. Advecting its
-    // coordinates by the varying bank velocity times elapsed time would
-    // shear circular impacts into ever thinner stripes.
-    let fixed_rain = liq.waves_cfg.w == 0.0;
+    // A liquid with `rain_in_world` keeps its rain field in world space.
+    // Advecting its coordinates by the varying bank velocity times elapsed
+    // time would shear circular impacts into ever thinner stripes.
+    let fixed_rain = liq.solid_cfg.z > 0.5;
     let rain_flow = select(flow, vec2<f32>(0.0), fixed_rain);
     var drops = river_rain_rings(wxz, rain_flow, liq.glow_light.w, t, cam_dist);
     if fixed_rain && cam_dist < 18.0 && liq.glow_light.w > 0.0 {

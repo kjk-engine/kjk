@@ -327,6 +327,11 @@ pub struct Liquid {
     pub iridescence_nm: f32,
     /// Strength of slow raindrop rings on outdoor liquids, from 0 to 1.
     pub rain_ripples: f32,
+    /// Whether a river's raindrop rings stay in place in the world instead
+    /// of drifting with the current, which stretches them into stripes
+    /// along a bank. Fixed rings also get small impacts between them near
+    /// the camera, and a rim that catches the sky.
+    pub rain_in_world: bool,
     /// Density of rising GPU mist, steam, or fume puffs over the liquid, from
     /// 0 (none) to 1.
     pub fumes: f32,
@@ -417,6 +422,7 @@ impl Default for Liquid {
             iridescence: 0.0,
             iridescence_nm: 420.0,
             rain_ripples: 0.0,
+            rain_in_world: false,
             fumes: 0.0,
             fume_colour: None,
             fume_rise: 0.5,
