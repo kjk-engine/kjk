@@ -236,6 +236,11 @@ pub(crate) struct DetailBakeArgs {
     /// there too, with the same rules as on the CPU
     #[arg(long)]
     pub(crate) gpu_fields: bool,
+    /// Bake set b alone, as the editor shows it: no set a, no probes as
+    /// text, and the fastest compression. Set b holds the same texels as
+    /// a whole bake's
+    #[arg(long)]
+    pub(crate) b_only: bool,
     /// The folder the files are written to
     #[arg(long, default_value_os_t = detail_bake::default_out())]
     pub(crate) out: std::path::PathBuf,
@@ -284,6 +289,7 @@ pub(crate) fn detail_bake(
         ceiling,
         levels_out,
         gpu_fields,
+        b_only,
         out,
     } = args;
     if fingerprint || stamp.is_some() {
@@ -384,6 +390,7 @@ pub(crate) fn detail_bake(
         sky_bounce_gain,
         levels_of,
         gpu_fields,
+        b_only,
     };
     detail_bake::run(
         &discover(),
