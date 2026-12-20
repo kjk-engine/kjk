@@ -3468,6 +3468,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
             }
 }
+@if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
+            // Grazing sky reflections on a raised bank break into small
+            // glints. Preserve the level wet floor and the exposed cliff.
+            let grazing_bank = wall.params.blend.x * wall_foot_share
+                * (1.0 - smoothstep(0.12, 0.59, abs(dot(geom_normal, view_dir))))
+                * (1.0 - smoothstep(0.85, 0.99, geom_normal.y));
+            ssr_refl *= 1.0 - 0.76 * grazing_bank;
+            ssr_rough = mix(ssr_rough, max(ssr_rough, 0.31), grazing_bank);
+}
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
                 // A puddle is tagged with its bin plus `PUDDLE_TAG`, which

@@ -135,7 +135,13 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let foot = 1.0 - smoothstep(0.45, 0.78, bark_contact - 0.2 * ragged - 0.15 * (0.5 - height));
     bark_foot_share = foot;
 } @else {
-    let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    // Break the line of deposited earth where it climbs into rock
+    // recesses. Fade the variation out below the slope and above the bank.
+    let bank_shoulder = smoothstep(0.23, 0.46, contact) * (1.0 - smoothstep(0.72, 0.96, contact));
+    let fragments = ground_value_noise(flat_game * 5.3 + vec2<f32>(world.y * 3.2, 0.0));
+    let bank_drift = ground_value_noise(flat_game * 1.6) - 0.5;
+    let deposit = wall.params.blend.x * bank_shoulder * (0.37 * bank_drift + 0.19 * (fragments - 0.5));
+    let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height) - deposit);
 }
     let has_floor = ground.blend.z > 0.5;
     // Fallback soil texture for rock ledges (and for the foot when an area has

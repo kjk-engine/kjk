@@ -5,6 +5,8 @@
 //! `ground/<area>.water.toml`, in the mod folder that holds the ground file,
 //! or in `--out`. Opens no window.
 
+mod silt;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -17,8 +19,9 @@ pub fn run(
     (game, module): (&str, &str),
     profile: Option<&LoadedProfile>,
     out: Option<&Path>,
+    silt_rule: Option<&str>,
 ) -> ExitCode {
-    match bake(discovery, (game, module), profile, out) {
+    match bake(discovery, (game, module), profile, out, silt_rule) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("bake-floor: {why}");
@@ -32,6 +35,7 @@ fn bake(
     (game, module): (&str, &str),
     profile: Option<&LoadedProfile>,
     out: Option<&Path>,
+    silt_rule: Option<&str>,
 ) -> Result<(), String> {
     let started = Instant::now();
     let (scene, walk) = viewer::module_floor_rooms(discovery, game, module, profile)?;
@@ -43,9 +47,11 @@ fn bake(
             "no mod folder of the profile has the area's ground file; name the folder to write into with --out",
         )?,
     };
-    let (bake, water, report) =
-        floor_bake::bake(&scene.rooms, &scene.models, &scene.area_data, &walk)?;
     let file = floor_bake::file_in(&folder, &area);
+    let (bake, water, report) = match silt_rule {
+        Some(rule) => silt::raise(&scene, &file, rule)?,
+        None => floor_bake::bake(&scene.rooms, &scene.models, &scene.area_data, &walk)?,
+    };
     let bytes = bake.encode();
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -80,7 +86,7 @@ fn bake(
     // green the walkmesh's slope (255 at 1 in 4), blue the water's depth
     // (0.4 mm a step), black off the shaped part; its first row is the
     // lowest Y.
-    if let Ok(debug) = std::env::var("KJK_FLOOR_DEBUG") {
+    if let Ok(debug) = std::env::var("KJK_FLOOR_DEBUG") && !water.relief.is_empty() {
         let mut pixels = Vec::with_capacity(water.depth.len() * 3);
         for ((h, d), g) in water.relief.iter().zip(&water.depth).zip(&water.slope) {
             let red = if h.is_nan() { 0 } else { ((h + 0.02) / 0.08 * 255.0).clamp(1.0, 255.0) as u8 };

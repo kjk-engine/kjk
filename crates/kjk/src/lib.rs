@@ -681,6 +681,10 @@ enum Command {
         /// The mod folder to write `ground/` into
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// Raise silt around pieces of this rule in the profile's existing
+        /// floor bake. Write to a separate mod folder with --out.
+        #[arg(long, requires = "out")]
+        silt_rule: Option<String>,
     },
     /// Compute the 3D wall and trunk surface measures for hanging plants
     /// (`flora/<area>.hanging.toml`) and write the field cache
@@ -2157,7 +2161,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 profile.as_deref(),
             )
         }
-        Some(Command::BakeFloor { module, game, out }) => {
+        Some(Command::BakeFloor { module, game, out, silt_rule }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,
                 Err(code) => return code,
@@ -2167,6 +2171,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 (&game, &module),
                 profile.as_deref(),
                 out.as_deref(),
+                silt_rule.as_deref(),
             )
         }
         Some(Command::BakeHanging { module, game, out }) => {
