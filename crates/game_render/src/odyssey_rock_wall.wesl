@@ -189,6 +189,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
 }
     out.colour = mix(out.colour, soil.colour, 0.85 * dirt);
     out.roughness = mix(out.roughness, soil.roughness, dirt);
+@if(!BARK) {
     // Lichen: pale grey-green crusts in round patches a hand to half a
     // metre across, on the rock that stays dry. It takes the bumps that
     // stand out, and keeps off the stains, the soil, the ledges and the
@@ -205,6 +206,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         out.colour = mix(out.colour, pale, 0.75 * share);
         out.roughness = mix(out.roughness, 0.92, share);
     }
+}
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
@@ -256,6 +258,26 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         let moss_normal = normalize(face + moss.bent);
         normal = normalize(mix(shaded, moss_normal, share));
     }
+@if(BARK) {
+    // Cool crusts spread over the exposed plates beside the moss. Sample
+    // across and up the bark so the colonies follow the trunk around a bend.
+    if wall.params.wall_wet.x > 0.0 {
+        let tile = wall.params.tiles.x / bark_repeat_scale();
+        let p = bark_hit.xy * vec2<f32>(1.0, wall.params.shade[1].x) / tile;
+        let flake = ground_value_noise(p * 33.0 + vec2<f32>(1.7, 9.4));
+        let colony = ground_value_noise(p * 4.7 + vec2<f32>(3.6, 8.2));
+        let edge = ground_value_noise(p * 13.0) - 0.5;
+        let side = smoothstep(-0.65, 0.72, dot(face.xz, BARK_DAMP_SIDE));
+        let low = 1.0 - smoothstep(1.4, 5.2, bark_rise);
+        let plate = smoothstep(0.24, 0.62, height) * (1.0 - 0.82 * bark_px_moss);
+        let field = colony + 0.28 * edge + 0.23 * (flake - 0.5) + 0.12 * low * side;
+        let coverage = smoothstep(0.63, 0.75, field) * plate * (1.0 - dirt)
+            * wall.params.wall_wet.x * mix(0.34, 1.0, low);
+        let grey = clamp(0.24 + 0.73 * dot(out.colour, LUMA) + 0.12 * flake, 0.0, 0.69);
+        out.colour = mix(out.colour, grey * vec3<f32>(0.87, 0.99, 0.97), coverage);
+        out.roughness = mix(out.roughness, 0.91, coverage);
+    }
+}
     // Over tens of metres the rock's colour and roughness wander, so its
     // repeats do not line up far away. (The ground shader already wanders its
     // own soil, so this runs on the rock before blending the floor in.)
