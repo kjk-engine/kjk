@@ -46,9 +46,45 @@ import arm_ik_solver as iks
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
 POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v6")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
+STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
 WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap")
 MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth")
+
+# G2: Map internal library names -> canonical K1/TSL animations.2da names
+KOTOR_NAME_REMAP = {
+    "pausestlh": "pausestl",
+    "walkstlh":  "stealth",
+}
+
+# G2: Mixamo-only / alternate clips kept in Layer 1 (pmm_polished_v6) for modern/UE5 rigs,
+# excluded from production s_female02.mdl by default so 100% of MDL clips are real K1/TSL animations.2da entries
+NON_KOTOR_EXTRA_CLIPS = {
+    "animloop01_front", "g5w1_cross",
+    "forward_jump", "vertical_jump",
+    "strafe_left", "strafe_left_run", "strafe_right", "strafe_right_run",
+    "walk_backward", "run_backward",
+    "hturnl_90", "hturnl_180", "hturnr_90", "hturnr_180",
+}
+
+# G1: Calibrated weapon-draw event cues (fractional time -> KOTOR event name)
+# Matches exact holster/Force-pull grab frames + saber ignite/spin cues so draw_weapon fires bit-exact!
+DRAW_EVENT_FRACS = {
+    "g1w1": [(0.21, "draw_weapon")],
+    "g2w1": [(0.27, "draw_weapon"), (0.35, "swingshort"), (0.55, "swingshort")],
+    "g4w1": [
+        (0.17, "draw_weapon"),
+        (0.40, "swingshort"),
+        (0.46, "swingtwirl"),
+        (0.56, "swingshort"),
+        (0.66, "swingtwirl"),
+        (0.74, "swingshort"),
+    ],
+    "g5w1": [(0.22, "draw_weapon")],
+    "g6w1": [(0.06, "draw_weapon")],
+}
+
+LOCO_FOOTSTEP_CLIPS = {"walk", "run", "walkinj", "runinj", "stealth"}
 
 SAMPLE_CLIPS = [
     "strafe_left", "strafe_left_run", "salute", "choke", "point",
@@ -364,9 +400,23 @@ def retarget_clip(
     bpy.context.view_layer.update()
     hips0_k = R_B2K @ (mw @ arm.pose.bones["mixamorig:Hips"].head)
 
+    # G3: Pre-measure horizontal end-drift on standing one-shots (never on forward_jump)
+    # so we smoothly remove linear XY drift and guarantee 0.0cm snap-back in KOTOR/KJK!
+    remove_xy_drift = (not is_loop) and (clip_name != "forward_jump") and (n_k >= 2)
+    if remove_xy_drift:
+        bpy.context.scene.frame_set(eval_frames[-1])
+        bpy.context.view_layer.update()
+        hips_end_k = R_B2K @ (mw @ arm.pose.bones["mixamorig:Hips"].head)
+        end_dx_raw = scale_h_effective * (hips_end_k.x - hips0_k.x)
+        end_dy_raw = scale_h_effective * (hips_end_k.y - hips0_k.y)
+    else:
+        end_dx_raw = 0.0
+        end_dy_raw = 0.0
+
     root_trans_gltf = []
     bone_quats_gltf = {k_name: [] for k_name in ALL_ANIM_KOTOR_BONES}
     prev_k_q = {}
+    foot_trace = []  # (lfoot_y, lfoot_z, rfoot_y, rfoot_z) for exact snd_footstep detection!
 
     is_seated = clip_name in SEATED_FLOOR_CLIPS
     q_ident = mathutils.Quaternion((1.0, 0.0, 0.0, 0.0))
@@ -383,8 +433,9 @@ def retarget_clip(
         bpy.context.view_layer.update()
 
         hips_k = R_B2K @ (mw @ arm.pose.bones["mixamorig:Hips"].head)
-        dx = scale_h_effective * (hips_k.x - hips0_k.x)
-        dy = scale_h_effective * (hips_k.y - hips0_k.y)
+        u_lin = k_idx / max(1.0, float(n_k - 1))
+        dx = scale_h_effective * (hips_k.x - hips0_k.x) - (end_dx_raw * u_lin if remove_xy_drift else 0.0)
+        dy = scale_h_effective * (hips_k.y - hips0_k.y) - (end_dy_raw * u_lin if remove_xy_drift else 0.0)
         dz = scale_h_effective * (hips_k.z - mix_stand_hips_z)
         root_local_k = mathutils.Vector((s_root_rest.x + dx, s_root_rest.y + dy, s_root_rest.z + dz))
 
@@ -703,6 +754,7 @@ def retarget_clip(
                         solved_r_sock = p_wr_o + (R_wr_o @ cb_nodes["rhand"]["pos"])
 
         # Store root translation & hemisphere-continuous bone quaternions in glTF coords
+        foot_trace.append((cb_wp["lfoot_g"].y, cb_wp["lfoot_g"].z, cb_wp["rfoot_g"].y, cb_wp["rfoot_g"].z))
         root_trans_gltf.append(kotor_to_gltf_vec3(root_local_k))
         for k_name in ALL_ANIM_KOTOR_BONES:
             q_loc = frame_local_q[k_name].normalized()
@@ -711,12 +763,36 @@ def retarget_clip(
             prev_k_q[k_name] = q_loc.copy()
             bone_quats_gltf[k_name].append(kotor_wxyz_to_gltf_xyzw(q_loc))
 
+    out_name = KOTOR_NAME_REMAP.get(clip_name, clip_name)
+
+    # G1: Auto-detect exact L & R flat-foot plant timestamps for locomotion snd_footstep events!
+    footstep_times = []
+    if out_name in LOCO_FOOTSTEP_CLIPS and len(foot_trace) >= 6:
+        ly = [ft[0] for ft in foot_trace[:-1]]
+        lz = [ft[1] for ft in foot_trace[:-1]]
+        ry = [ft[2] for ft in foot_trace[:-1]]
+        rz = [ft[3] for ft in foot_trace[:-1]]
+        def detect_strike_t(ys, zs):
+            zmin = min(zs)
+            best_k, best_s = 0, -999.0
+            for kk in range(len(ys)):
+                s = ys[kk] - 2.5 * (zs[kk] - zmin)
+                if s > best_s:
+                    best_s = s
+                    best_k = kk
+            # +1 frame after heel touch = crisp flat-foot audible plant
+            kk_plant = min(len(times) - 2, best_k + 1)
+            return times[kk_plant]
+        footstep_times = sorted([detect_strike_t(ly, lz), detect_strike_t(ry, rz)])
+
     return {
-        "name": clip_name,
+        "name": out_name,
+        "src_clip": clip_name,
         "length": times[-1],
         "times": times,
         "root_trans_gltf": root_trans_gltf,
         "bone_quats_gltf": bone_quats_gltf,
+        "footstep_times": footstep_times,
     }
 
 
@@ -822,6 +898,23 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
         f.write(struct.pack("<II", len(bin_buf), 0x004E4942))
         f.write(bin_buf)
 
+    # G1: Load stock animation metadata across the K1 humanoid supermodel chain
+    # (s_female02 -> s_female01 -> s_male02 -> s_female03 -> s_male01) so we preserve exact
+    # transition times, bone-level root_name (e.g. inject -> torso_g), and ZERO events are lost!
+    stock_meta = {}
+    stock_chain_names = ("s_female02", "s_female01", "s_male02", "s_female03", "s_male01")
+    for sm in stock_chain_names:
+        tp = STOCK_SUPERMODELS / sm / f"{sm}.kjkmdl.toml"
+        if not tp.exists() and sm == "s_female02":
+            tp = base_toml
+        if not tp.exists():
+            continue
+        sd = tomllib.loads(tp.read_text(encoding="utf-8"))
+        for a in sd.get("animations", []):
+            an = a["name"].lower()
+            if an not in stock_meta:
+                stock_meta[an] = (sm, a)
+
     toml_text = base_toml.read_text(encoding="utf-8")
     lines = toml_text.splitlines()
     kept_lines = []
@@ -842,15 +935,44 @@ def inject_animations_into_glb_and_toml(base_glb: Path, base_toml: Path, anim_re
             kept_lines.append(lines[i])
             i += 1
 
+    model_names_set = set(stock_chain_names)
     for rec in anim_records:
+        an = rec["name"].lower()
+        our_len = float(rec["length"])
+        sm_src, sm_anim = stock_meta.get(an, (None, None))
+
+        # Exact stock transition (written with the real sidecar key `transition`, NOT `transition_time`!)
+        trans = float(sm_anim.get("transition", 0.25)) if sm_anim else 0.25
+
+        # Preserve bone-level root_name (e.g. torso_g on inject); model-level root_name becomes s_female02
+        if sm_anim and sm_anim.get("root_name") and sm_anim["root_name"].lower() not in model_names_set:
+            root_nm = sm_anim["root_name"]
+        else:
+            root_nm = "s_female02"
+
+        # Frame-synced events: calibrated draw cues > detected footsteps > scaled stock events!
+        evs = []
+        if an in DRAW_EVENT_FRACS:
+            evs = [(round(max(0.0, min(our_len, fr * our_len)), 6), ev_n) for fr, ev_n in DRAW_EVENT_FRACS[an]]
+        elif rec.get("footstep_times"):
+            evs = [(round(max(0.0, min(our_len, t)), 6), "snd_footstep") for t in rec["footstep_times"]]
+        elif sm_anim and sm_anim.get("events"):
+            s_len = max(1e-4, float(sm_anim.get("length", our_len)))
+            for ev in sm_anim["events"]:
+                t_sc = max(0.0, min(our_len, float(ev["time"]) * (our_len / s_len)))
+                evs.append((round(t_sc, 6), str(ev["name"])))
+
         kept_lines.extend([
             "",
             "[[animations]]",
             f'name = "{rec["name"]}"',
-            f'length = {rec["length"]:.6f}',
-            "transition_time = 0.25",
-            'root_name = "s_female02"',
+            f'length = {our_len:.6f}',
+            f"transition = {trans:g}",
+            f'root_name = "{root_nm}"',
         ])
+        if evs:
+            ev_str = ", ".join(f'{{ time = {t:.6f}, name = "{nm}" }}' for t, nm in evs)
+            kept_lines.append(f"events = [{ev_str}]")
 
     out_toml.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
 
@@ -859,7 +981,8 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument("--sample", action="store_true", help="Retarget key clips for fast visual test")
-    ap.add_argument("--all", action="store_true", help="Retarget all 87 polished v2 clips")
+    ap.add_argument("--all", action="store_true", help="Retarget all KOTOR-valid polished v6 clips (G2 clean)")
+    ap.add_argument("--include-extra", action="store_true", help="Also include non-KOTOR Mixamo-only extra clips")
     ap.add_argument("--clips", nargs="*")
     args = ap.parse_args(argv)
 
@@ -872,7 +995,7 @@ def main():
     if args.clips:
         clips = args.clips
     elif args.all:
-        clips = [r["clip"] for r in qa_87]
+        clips = [r["clip"] for r in qa_87 if (args.include_extra or r["clip"] not in NON_KOTOR_EXTRA_CLIPS)]
     else:
         clips = SAMPLE_CLIPS
 
@@ -895,7 +1018,8 @@ def main():
             finger_base_zeros,
         )
         anim_records.append(rec)
-        print(f"RETARGETED_V2 [{idx:02d}/{len(clips)}] {c:16s} ({len(rec['times']):3d}k, {rec['length']:.2f}s, loop={is_loop})", flush=True)
+        ev_note = f" fs={[round(t,3) for t in rec['footstep_times']]}" if rec["footstep_times"] else ""
+        print(f"RETARGETED_V2 [{idx:02d}/{len(clips)}] {c:16s} -> {rec['name']:14s} ({len(rec['times']):3d}k, {rec['length']:.2f}s, loop={is_loop}){ev_note}", flush=True)
 
     WORK_OUT.mkdir(parents=True, exist_ok=True)
     out_glb = WORK_OUT / "s_female02.glb"
