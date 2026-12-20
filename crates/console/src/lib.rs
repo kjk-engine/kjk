@@ -153,6 +153,28 @@ pub struct PathPlaying(pub Option<CameraPath>);
 #[derive(Resource, Default, Debug)]
 pub struct RainSet(pub Option<RainRamp>);
 
+/// A lightning flash a script asked for, which the storm starts once the
+/// film clock reaches its time (at once for a time of 0), and then clears.
+#[derive(Resource, Default, Debug)]
+pub struct LightningAsked(pub Option<LightningStrike>);
+
+/// A flash's clip (1 to 3), how far its light stands off the controlled
+/// character along X and Y (metres), and when it strikes on the film clock
+/// (`Timeline`, seconds; 0 for at once).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightningStrike {
+    pub clip: u8,
+    pub aside: [f32; 2],
+    pub at: f32,
+}
+
+impl LightningStrike {
+    /// Whether it strikes now, with the film clock at `clock`.
+    pub fn due(&self, clock: Option<f64>) -> bool {
+        self.at <= 0.0 || clock.is_some_and(|clock| clock >= f64::from(self.at))
+    }
+}
+
 /// A camera placement the scene applies on its next frame, then clears.
 #[derive(Resource, Default, Debug)]
 pub struct CameraRequest(pub Option<CameraPose>);
@@ -243,6 +265,7 @@ impl Plugin for ConsolePlugin {
         .init_resource::<Timeline>()
         .init_resource::<PathPlaying>()
         .init_resource::<RainSet>()
+        .init_resource::<LightningAsked>()
         .insert_resource(AnimationTime(
             std::env::var("KJK_ANIM_HOLD")
                 .ok()
@@ -504,12 +527,13 @@ fn run_queue(
         ResMut<FrameMinimized>,
         ResMut<EditRequests>,
     ),
-    (time, mut step, mut timeline, mut path, mut rain): (
+    (time, mut step, mut timeline, mut path, mut rain, mut lightning): (
         Res<Time>,
         ResMut<bevy::time::TimeUpdateStrategy>,
         ResMut<Timeline>,
         ResMut<PathPlaying>,
         ResMut<RainSet>,
+        ResMut<LightningAsked>,
     ),
 ) {
     if let Some(clock) = &mut timeline.0 {
@@ -613,6 +637,7 @@ fn run_queue(
                     timeline.0 = None;
                 }
             }
+            Command::Lightning(strike) => lightning.0 = Some(*strike),
             Command::Rain(ramp) => {
                 rain.0 = *ramp;
                 if ramp.is_some() {
@@ -774,6 +799,7 @@ fn run_queue(
         | Command::Edit(_)
         | Command::Path(_)
         | Command::Rain(_)
+        | Command::Lightning(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,

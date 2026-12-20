@@ -36,6 +36,11 @@ pub enum Command {
     /// another over a time (`rain 0 1 30 8`: from 0 to 1 over 30 s, 8 s in),
     /// or hands the rain back to the weather (`rain off`).
     Rain(Option<crate::rain::RainRamp>),
+    /// Starts a lightning flash (`lightning 2`, clip 1 to 3), with its
+    /// light that many metres off the controlled character along X and Y
+    /// (`lightning 2 4 -6`), in an area that has lightning: now, or at a
+    /// time on the film clock (`lightning 2 4 -6 5.5`).
+    Lightning(crate::LightningStrike),
     /// Writes the runtime's state to `<name>.json` in the run folder.
     Dump(String),
     /// Puts the camera at a point (game space, metres) looking along a yaw
@@ -133,6 +138,7 @@ const CLIP_FPS: u32 = 12;
 
 const RAIN_USAGE: &str =
     "rain takes from, to, seconds and a start in seconds (rain 0 1 30 8), or off";
+const LIGHTNING_USAGE: &str = "lightning takes a flash clip from 1 to 3, metres along X and Y off the character, and a time on the film clock in seconds";
 const CAMERA_USAGE: &str = "camera takes five or six numbers: x y z yaw pitch [fov]";
 const SIZE_USAGE: &str =
     "size takes a width and a height in pixels, each from 1 to 8192, or 0 0 for a minimized window";
@@ -180,6 +186,11 @@ impl fmt::Display for Command {
                 ramp.from, ramp.to, ramp.seconds, ramp.start
             ),
             Command::Rain(None) => f.write_str("rain off"),
+            Command::Lightning(strike) => write!(
+                f,
+                "lightning {} {} {} {}",
+                strike.clip, strike.aside[0], strike.aside[1], strike.at
+            ),
             Command::Dump(name) => write!(f, "dump {name}"),
             Command::Camera(pose) => {
                 write!(
@@ -473,6 +484,30 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 Command::Rain(Some(ramp))
             }
             ("rain", _) => return Err(error(RAIN_USAGE)),
+            ("lightning", words) if words.len() <= 4 => {
+                let number = |word: &str| word.parse::<f32>().ok().filter(|v| v.is_finite());
+                let clip = match words.first() {
+                    None => Some(1),
+                    Some(word) => word
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|clip| (1..=3).contains(clip)),
+                };
+                let x = words.get(1).map_or(Some(0.0), |word| number(word));
+                let y = words.get(2).map_or(Some(0.0), |word| number(word));
+                let at = words.get(3).map_or(Some(0.0), |word| number(word));
+                match (clip, x, y, at) {
+                    (Some(clip), Some(x), Some(y), Some(at)) => {
+                        Command::Lightning(crate::LightningStrike {
+                            clip,
+                            aside: [x, y],
+                            at: at.max(0.0),
+                        })
+                    }
+                    _ => return Err(error(LIGHTNING_USAGE)),
+                }
+            }
+            ("lightning", _) => return Err(error(LIGHTNING_USAGE)),
             ("dump", []) => {
                 dumps += 1;
                 Command::Dump(format!("dump-{dumps}"))

@@ -231,6 +231,18 @@ impl Storm {
         })
     }
 
+    /// Starts flash `clip` now, its light `aside` metres off along X and Y,
+    /// over any flash that plays, for a script (`lightning`).
+    pub(crate) fn force(&mut self, clip: u8, aside: [f32; 2]) -> Strike {
+        let offset = Vec3::new(aside[0], aside[1], FLASH_LIFT_M);
+        self.flash = Some((clip, 0.0, offset));
+        Strike::Flash {
+            clip,
+            offset,
+            thunder: 1,
+        }
+    }
+
     /// The flash playing: its clip, the time into it and its offset.
     pub(crate) fn flash(&self) -> Option<(u8, f32, Vec3)> {
         self.flash
@@ -323,6 +335,10 @@ fn storm(
     (scene, presented): (Option<Res<SceneContent>>, Option<Res<PresentedSnapshot>>),
     (time, animation): (Res<Time>, Res<AnimationTime>),
     (mut flash, cues): (ResMut<Flash>, Option<ResMut<Cues>>),
+    (asked, timeline): (
+        Option<ResMut<console::LightningAsked>>,
+        Option<Res<console::Timeline>>,
+    ),
 ) {
     let Some(scene) = scene else { return };
     let ms = clock_ms(presented.as_deref(), &time, &animation);
@@ -344,7 +360,11 @@ fn storm(
     let storm = held
         .storm
         .get_or_insert_with(|| Storm::new(area_key(&scene.0.weather.resref)));
-    if let Some(strike) = storm.step(dt, now.weather.lightning, length) {
+    let clock = timeline.and_then(|timeline| timeline.0);
+    let forced = asked
+        .and_then(|mut asked| asked.0.take_if(|ask| ask.due(clock)))
+        .map(|ask| storm.force(ask.clip, ask.aside));
+    if let Some(strike) = forced.or_else(|| storm.step(dt, now.weather.lightning, length)) {
         if matches!(strike, Strike::Flash { .. }) {
             now.flashes += 1;
         }
