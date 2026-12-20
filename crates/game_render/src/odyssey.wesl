@@ -1066,6 +1066,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // How much of a floor a puddle covers here, and whether the floor lies
     // where puddles may form (`wet_surface`).
     var puddle_mask = 0.0;
+    var deep_soil = 0.0;
+    var ring_slope = vec2<f32>(0.0);
     var puddle_deck = 0.0;
 }
 @if(ENHANCED_LIGHTING) {
@@ -1114,11 +1116,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if ground_on && ground.water_look.y > 0.5 {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
             let soil_value = dot(base.rgb, LUMA);
+            deep_soil = smoothstep(0.015, 0.025, ground.blend.w);
             // Pale exposed clay absorbs more light as it saturates.
             let clay = smoothstep(0.095, 0.24, soil_value);
             let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55) * (1.0 - 0.22 * clay)
                 / (1.0 + 4.2 * max(0.0, soil_value - 0.18));
             base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
+            // Wet earth in deep crevices sees less of the sky than the
+            // raised grains. Retain the colour of the buried leaf litter.
+            if deep_soil > 0.0 {
+                let pore = 1.0 - smoothstep(0.32, 0.98, pbr.cavity);
+                let stain = mix(vec3<f32>(0.72, 0.65, 0.61), vec3<f32>(0.39, 0.36, 0.34), pore);
+                base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), stain, deep_soil * soak), base.a);
+            }
             // Water fills the small pores. Keep the larger changes of
             // slope in the normal and the litter's own roughness.
             pbr.roughness = mix(pbr.roughness, min(0.19, pbr.roughness * 0.56), soak);
@@ -1172,7 +1182,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
                         // Let the shallow bed show through. Suspended silt
                         // softens its grain and fills its small shadows.
-                        let silt = 0.48 * smoothstep(0.0, 0.025, baked_water) * puddle_mask;
+                        let silt = mix(0.48, 0.16, deep_soil) * smoothstep(0.0, 0.025, baked_water) * puddle_mask;
                         base = vec4<f32>(mix(base.rgb, bed, silt), base.a);
                         pbr.cavity = mix(pbr.cavity, 1.0, silt);
                     }
@@ -1198,12 +1208,26 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if baked {
                         // Drops ring only where rain falls, and only on water
                         // deep enough to carry a small wave.
-                        ripple_fade *= exp_rain * smoothstep(0.0012, 0.0045, baked_water);
+                        let depth_gate = mix(vec2<f32>(0.0012, 0.0045), vec2<f32>(0.0007, 0.0028), deep_soil);
+                        ripple_fade *= exp_rain * smoothstep(depth_gate.x, depth_gate.y, baked_water);
+                        // Broader rings in the deeper hollows, without
+                        // roughening the thin water on raised soil.
+                        ripple_fade *= 1.0 + 1.55 * deep_soil * smoothstep(0.002, 0.008, baked_water);
                     }
                     if ripple_fade > 0.005 {
                         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);
-                        let rip = rain_ripples::rings_lod(in.world_position.xz, globals.time, drops, cam_d_rain) * ripple_fade;
+                        var rip = rain_ripples::rings_lod(in.world_position.xz, globals.time, drops, cam_d_rain) * ripple_fade;
+                        // Larger impacts from the canopy survive beyond the
+                        // little rings. Keep both sizes fixed in world space.
+                        if deep_soil > 0.0 && drops > 0.0 {
+                            let p = in.world_position.xz;
+                            let a = rain_ripples::ring_layer(p * 0.87, globals.time * 0.83, 6.7, drops);
+                            let b = rain_ripples::ring_layer(p * 1.17 + vec2<f32>(5.7, 8.6), globals.time, 3.2, drops);
+                            let mid = smoothstep(2.0, 7.0, cam_d_rain);
+                            rip += (a + b * 0.83) * mix(0.055, 0.115, mid) * deep_soil * ripple_fade;
+                        }
                         pool_n = normalize(pool_n + vec3<f32>(rip.x, 0.0, rip.y));
+                        ring_slope = rip * deep_soil;
                     }
                     shade_normal = pool_n;
                     // The floor between the puddles can stay rough enough
@@ -1288,6 +1312,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         // Thin films follow the grain close to the eye.
                         // A filled hollow already has its level normal.
                         keep_relief = max(keep_relief, 0.78 * (1.0 - smoothstep(2.0, 5.0, cam_d_rain)));
+                        // The wet pass narrows highlights after the dry
+                        // normal filter. On deep relief, restore the slope
+                        // variance lost under that thin film. A filled pool
+                        // has its own level normal and roughness.
+                        if ground.blend.w > 0.015 && ground.wander.w > 0.0 {
+                            let churn = smoothstep(0.015, 0.025, ground.blend.w);
+                            let slopes = smoothstep(0.08, 0.52, normal_px);
+                            let film_aa = ground.wander.w * churn * dry * wet;
+                            let variance = mix(0.001, 0.084, slopes);
+                            pbr.roughness = sqrt(pbr.roughness * pbr.roughness + variance * film_aa);
+                            keep_relief *= 1.0 - 0.77 * film_aa * slopes;
+                        }
                     }
 }
                     shade_normal = normalize(mix(ws.normal, shade_normal, keep_relief));
@@ -2273,9 +2309,25 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // original roughness before the continuous rain film smooths it.
             let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
             let facet = smoothstep(0.48, 0.92, sky_ray.y);
-            let grain = mix(0.014, 0.092, slick * facet);
+            let grain = mix(0.014, 0.092, slick * facet) * (1.0 - 0.48 * deep_soil);
             let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
             pbr_spec += incident * (film * share * broad * broad);
+            // The two sides of a ring face different parts of the sky.
+            // Retain that difference when a blurred reflection or the
+            // packed screen normal cannot resolve the moving crest.
+            if deep_soil > 0.0 {
+                let crest = max(0.0, dot(ring_slope, view_dir.xz));
+                let mid = smoothstep(2.0, 8.0, length(view.world_position - in.world_position.xyz));
+                let rim = min(0.62, (5.6 * crest + 2.7 * length(ring_slope)) * (1.0 + mid));
+                // Smooth wet ridges and ring crests reflect a wider patch of
+                // sky than shaded grit. Preserve the trough between crests.
+                let sky = max(incident, decode_22(params.fog_color.rgb) * 0.38);
+                let ridge = slick * facet * share * nearby * deep_soil;
+                let bead = 0.28 * ridge * ridge * (1.0 - ground_stamp_out);
+                let gloss = deep_soil * smoothstep(0.2, 0.8, shade_normal.y)
+                    * (0.012 * share + 0.035 * puddle_mask * broad);
+                pbr_spec += sky * vec3<f32>(0.72, 0.92, 1.0) * (rim + bead + gloss);
+            }
         }
 }
         if baked_room && pbr_on && has_normal {
@@ -2724,6 +2776,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let surface_vis = contact_vis;
         let hdr_over = (baked_over + hybrid_over) * contact_vis;
         pbr_spec = pbr_spec * contact_vis;
+}
+@if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
+        // Saturate isolated direct glints from steep wet grains before
+        // adding the continuous sky reflection. Leave the hue intact.
+        if ground_on && ground.water_look.y > 0.5 && ground.blend.w > 0.015 {
+            let wet_grain = smoothstep(0.015, 0.025, ground.blend.w)
+                * ground.wander.w * clamp(weather.rain.z, 0.0, 1.0);
+            let peak = max(0.0, dot(pbr_spec, LUMA) - 0.012);
+            pbr_spec /= 1.0 + 34.0 * wet_grain * peak;
+        }
 }
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
@@ -3307,6 +3369,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // grazing is then not counted twice.
                     let pd_rise = select(pd_fresnel, 1.0, weather.light.y > 0.0);
                     ssr_refl = clamp(puddle_mask * pd_rise * 0.86 * unrest, 0.0, 0.84);
+                    // See the bed through the shallows from above. At
+                    // grazing angles keep the full reflected canopy.
+                    ssr_refl *= 1.0 - 0.35 * deep_soil * smoothstep(0.18, 0.72, pd_ndotv);
                     puddle_refl = ssr_refl;
                 }
                 // The film between the puddles gives a dimmer, blurred
@@ -3340,7 +3405,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // there, from a slope of about 28 degrees to 45.
                     let thin = select(0.0, clamp(1.0 - wet_film.x / max(wet_sheen_share, 1e-4), 0.0, 1.0), wet_sheen_share > 0.0);
                     let level = smoothstep(0.70, 0.88, shade_normal.y);
-                    let film_all = wet_sheen_share * WET_FILM_COVER * mix(1.0, sheen, thin) * level;
+                    let film_all = wet_sheen_share * WET_FILM_COVER * mix(1.0, sheen, thin) * level
+                        * (1.0 - 0.62 * deep_soil * smoothstep(0.18, 0.72, dot(geom_normal, view_dir)));
                     if puddle_refl < ssr_refl {
                         ssr_refl = puddle_refl;
                         ssr_rough = pbr.roughness;
