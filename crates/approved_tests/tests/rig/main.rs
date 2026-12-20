@@ -4,5 +4,7 @@
 
 mod dismemberment_cuts;
 mod look_files;
+mod replacement_models;
 mod return_to_menu;
+mod room_parts;
 mod studio_baselines;

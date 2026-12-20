@@ -249,6 +249,7 @@ pub(super) fn proving_ground_scene(
         baked: false,
         lighting_mode,
         level_data,
+        area_data: Default::default(),
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
         water_sdf: None,

@@ -172,6 +172,7 @@ pub mod made;
 mod map_view;
 pub mod material_maps;
 mod menu_figure;
+pub mod model_glb;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
@@ -215,6 +216,7 @@ pub mod project_props;
 pub mod quad_batch;
 pub mod ragdolls;
 pub mod recoil;
+pub mod replacement;
 pub mod report;
 pub mod report_perf;
 mod rulebook_text;
