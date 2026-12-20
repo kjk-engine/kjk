@@ -60,6 +60,7 @@ var<private> ground_stamp_out: f32;
 var<private> ground_pool_out: f32;
 var<private> ground_boot: f32;
 var<private> ground_rim: f32;
+var<private> boot_water: f32;
 var<private> ground_print_debug: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
@@ -243,6 +244,7 @@ fn ground_surface_at(
         let pool = st.pool * (1.0 - wall * (1.0 - 0.95 * deep)) * (1.0 - 0.65 * loose);
         ground_rim = st.rim * (0.63 + 0.37 * grit);
         ground_boot = st.boot;
+        boot_water = st.water_depth * st.boot * (1.0 - wall * (1.0 - deep));
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
         out.roughness = mix(out.roughness, 0.06 + 0.13 * st.boot, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;

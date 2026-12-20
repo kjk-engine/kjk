@@ -282,3 +282,15 @@ The rim comes from the difference between two blurred copies of the sole. The so
 The 14 mm rim now breaks into clumps. The two sides of each clump face different ways, so only part of the rim reflects the sky at a time. The floor takes four extra samples of the blurred sole along the two ground axes where the rim rises. The canvas needs only the height and skips those samples.
 
 At a puddle's edge, the water on the ground used to reach into a fresh print as soon as the boot lowered the bed. The puddle now follows the higher of the original soil and the raised bank inside the boot's outline. Water that was already there stays visible. Water in the new dent rises on the print's four-second clock.
+
+## Round 5
+
+The water rising through the tread now reaches the same shader that draws the puddles on the track. Where the two meet, the shader uses the greater depth. The boot still sets the level inside the print. A raised clump above that level breaks up the reflection of the sky.
+
+As the water covers the mud, the thin film of rain on the grains stops reflecting light a second time. Silt darkens the bed. The surface still catches light from the canopy, especially when seen from low down. Loose leaves and stones keep their own reflections.
+
+## Round 6
+
+The bright stripe in the corridor stayed in place with all dynamic prints switched off. It crossed a shallow puddle. The floor used to soften bright glints only where its relief exceeded 15 mm. The corridor uses 14 mm.
+
+The floor now checks for an exposed boot rim and for standing water even on shallow relief. Both sides of the rim scatter light until the water covers the inside slope. The wet grains away from the print and the puddle keep their own sheen. In deeper soil, water in a print reflects more sky and catches light on the ripples. The water level and its four-second rise stay the same.

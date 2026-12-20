@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_boot, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_boot, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -143,6 +143,7 @@ var<private> wet_film: vec3<f32>;
 // The film's share before it thins with distance and in the hollows
 // (`WetSurface::film_whole`), for the broad sheen of wet ground.
 var<private> wet_sheen_share: f32;
+var<private> print_sky: vec3<f32>;
 }
 
 @if(PARTICLE_SURFACE) {
@@ -1167,6 +1168,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(GROUND_LAYERS) {
             if ground_on {
                 baked_water = ground_water_depth(in.world_position.xyz, weather.area.x);
+                // Let the same basin shader shade both kinds of standing
+                // water. Only the water level comes from the boot.
+                let risen = boot_water * (1.0 - ground_stamp_out);
+                if risen > 0.0 {
+                    baked_water = max(baked_water, risen);
+                }
                 bed = ground_bed;
             }
 }
@@ -1392,9 +1399,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // Water seeping back through the tread restores a smoother surface.
     if ground_on && ground_boot > 0.0 && pbr_on {
         let pressed_soil = ground_boot * (1.0 - ground_stamp_out);
-        let rough = mix(0.56, 0.36, ground_pool_out);
+        // The pool reflects the sky once. Leave the rain film on the
+        // grains that still stand above the water.
+        let flooded = pressed_soil * ground_pool_out;
+        wet_film.x *= 1.0 - flooded;
+        wet_sheen_share *= 1.0 - flooded;
+        let rough = mix(0.56, 0.16, ground_pool_out);
         pbr.roughness = mix(pbr.roughness, max(pbr.roughness, rough), pressed_soil);
-        coat.x *= 1.0 - pressed_soil * (0.97 - 0.06 * ground_pool_out);
+        coat.x *= 1.0 - pressed_soil * (0.97 + 0.03 * ground_pool_out);
     }
 }
 @if(WATER_WET) {
@@ -2352,12 +2364,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
             let facet = smoothstep(0.48, 0.92, sky_ray.y);
             let grain = mix(0.014, 0.092, slick * facet) * (1.0 - 0.48 * deep_soil);
-            // The cloudy water scatters some canopy light even when the
-            // sharp reflection misses the sky. The grooves fill first.
             let seep = ground_boot * ground_pool_out * (1.0 - ground_stamp_out);
             let crest = ground_rim * (1.0 - ground_stamp_out);
-            pbr_spec += incident * (0.008 * seep * broad + crest * (0.005 + 0.12 * broad * broad * broad));
-            let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
+            print_sky = incident;
+            pbr_spec += incident * (crest * (0.0015 + 0.055 * broad * broad * broad));
+            let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out)) * (1.0 - seep);
             pbr_spec += soil_share * incident * (film * share * broad * broad);
             // The two sides of a ring face different parts of the sky.
             // Retain that difference when a blurred reflection or the
@@ -2370,7 +2381,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // sky than shaded grit. Preserve the trough between crests.
                 let sky = max(incident, decode_22(params.fog_color.rgb) * 0.38);
                 let ridge = slick * facet * share * nearby * deep_soil;
-                let bead = 0.28 * ridge * ridge * (1.0 - ground_stamp_out);
+                let bead = 0.28 * ridge * ridge * (1.0 - ground_stamp_out) * (1.0 - seep);
                 let gloss = deep_soil * smoothstep(0.2, 0.8, shade_normal.y)
                     * (0.012 * share + 0.035 * puddle_mask * broad);
                 pbr_spec += soil_share * sky * vec3<f32>(0.72, 0.92, 1.0) * (rim + bead + gloss);
@@ -2825,17 +2836,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         pbr_spec = pbr_spec * contact_vis;
 }
 @if(WET_SURFACE && GROUND_LAYERS && !BARK && !OWN_SURFACE) {
-        // Saturate isolated direct glints from steep wet grains before
-        // adding the continuous sky reflection. Leave the hue intact.
-        if ground_on && soil_share > 0.001 && ground.water_look.y > 0.5 && ground.blend.w > 0.015 {
-            let wet_grain = smoothstep(0.015, 0.025, ground.blend.w)
-                * ground.wander.w * clamp(weather.rain.z, 0.0, 1.0);
+        // A thin puddle or a raised boot rim can catch a sharp glint
+        // even where the surrounding soil has very little relief.
+        if ground_on && soil_share > 0.001 && ground.water_look.y > 0.5 {
+            let wet_grain = deep_soil * ground.wander.w * clamp(weather.rain.z, 0.0, 1.0);
             let peak = max(0.0, dot(pbr_spec, LUMA) - 0.012);
             pbr_spec /= 1.0 + 34.0 * soil_share * wet_grain * peak;
-            // Fine sediment diffuses the sharp overhead reflection. A low
-            // view still sees the reflection on the surface of the water.
-            let overhead = smoothstep(0.28, 0.85, dot(geom_normal, view_dir));
-            pbr_spec *= 1.0 - 0.58 * overhead * ground_pool_out * ground_boot * (1.0 - ground_stamp_out);
+            // Keep the inner slope of the dent rough until submerged.
+            // The outer clumps and the water scatter light differently.
+            let edge = max(ground_rim, ground_boot * (1.0 - ground_pool_out));
+            let bank = smoothstep(0.025, 0.38, edge);
+            let pool = smoothstep(0.03, 0.8, puddle_mask) * (1.0 - deep_soil);
+            let scatter = mix(175.0 * pool, 85.0 * bank, smoothstep(0.01, 0.3, max(ground_boot, ground_rim)));
+            let glare = max(0.0, dot(pbr_spec, LUMA) - mix(0.002, 0.005, bank));
+            pbr_spec /= 1.0 + scatter * (1.0 - ground_stamp_out) * glare;
         }
 }
         if surface_vis < 0.999 {
@@ -3090,6 +3104,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
     }
+@if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
+    // At the bottom of the print silt absorbs light from the bed.
+    // The thin water surface above it reflects the overcast sky.
+    if ground_on && linear_output && ground_pool_out > 0.0 && ground_boot > 0.0 {
+        let water_share = ground_pool_out * ground_boot * (1.0 - ground_stamp_out);
+        let ndv = clamp(dot(geom_normal, view_dir), 0.0, 1.0);
+        let grazing = pow(1.0 - ndv, 5.0);
+        let sky = max(print_sky, decode_22(params.fog_color.rgb));
+        let reflected_up = reflect(-view_dir, shade_normal).y;
+        let facet = smoothstep(0.90, 0.99, reflected_up);
+        let glint = sky * (0.005 + 0.014 * facet + 0.025 * grazing);
+        // Shallow water near the shore reflects the open sky between ripples.
+        let open_sky = sky * vec3<f32>(0.62, 0.84, 1.0) * deep_soil;
+        let ripple = smoothstep(0.0, 0.035, length(ring_slope));
+        let muddy_bed = colour * vec3<f32>(0.68, 0.61, 0.53) / (1.0 + 115.0 * max(0.0, dot(colour, LUMA)));
+        colour = mix(colour, muddy_bed + glint + open_sky * (0.008 + 0.016 * ripple), water_share);
+    }
+}
 @if(HAS_EMISSIVE_MAP) {
     colour = add_glow(colour, uv, linear_output, enhanced);
 }
@@ -3505,9 +3537,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
 @if(GROUND_LAYERS && !BARK && !OWN_SURFACE) {
             if ground_on && soil_share > 0.001 && ground.water_look.y > 0.5 && weather.light.y > 0.0 {
-                // Where water fills the pores, take the film across the
-                // print rims. Loose pieces keep their own surface response.
-                let cover = soil_share * clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out)
+                // The raised clumps break up the film of rainwater.
+                let cover = soil_share * clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out) * (1.0 - ground_rim)
                     * smoothstep(0.70, 0.88, shade_normal.y);
                 ssr_refl = max(ssr_refl, 0.62 * cover);
                 ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
@@ -3517,12 +3548,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Both the rain film and the pool see the sky. Limit their
             // combined reflection where the boot stirred up fine soil.
             // At a grazing angle the surface reflects more of the sky.
-            if ground_on && ground_boot > 0.0 {
-                let boot = ground_boot * (1.0 - ground_stamp_out);
+            if ground_on && (ground_boot > 0.0 || ground_rim > 0.0) {
+                // Even a shallow lug is under the same water as the
+                // middle of the sole. A faint press mask must not bring
+                // the full rain reflection back along one end.
+                let boot = smoothstep(0.01, 0.24, max(ground_boot, ground_rim)) * (1.0 - ground_stamp_out);
                 let grazing = pow(1.0 - clamp(dot(geom_normal, view_dir), 0.0, 1.0), 3.0);
-                let mirror = mix(0.03, 0.085, ground_pool_out) + 0.36 * grazing;
+                let film = smoothstep(0.30, 0.93, ground_pool_out) * ground_boot;
+                // Water in deep soil reflects the same patch of sky as
+                // the pool beside it. Keep the rough lip out of the mirror.
+                let mirror = mix(0.03, 0.10 + 0.34 * max(deep_soil, grazing), film);
                 ssr_refl = mix(ssr_refl, min(ssr_refl, mirror), boot);
-                let muddy = mix(0.48, 0.36, ground_pool_out) - 0.15 * grazing;
+                let muddy = mix(0.48, 0.125, film);
                 ssr_rough = mix(ssr_rough, max(ssr_rough, muddy), boot);
             }
 }
