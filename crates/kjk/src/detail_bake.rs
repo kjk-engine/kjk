@@ -263,7 +263,7 @@ fn bake_areas(
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let report = gpu::bake_lights(
             (reader, resolver, install.level_data()),
-            area,
+            (&built.name, area),
             (&fitted, &far),
             options,
             &folder,
