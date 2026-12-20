@@ -35,7 +35,8 @@
 // tiles are across. hex: each layer's hexagons, in repeats of its picture
 // (0 samples it plainly). hex_look: x how far each hexagon may turn, as a
 // share of a full turn, y how sharply the higher picture wins where
-// hexagons meet. wander: x the metres of the colour's and the roughness's
+// hexagons meet, zw the wind over loose sand in game XY metres per second.
+// wander: x the metres of the colour's and the roughness's
 // wandering patches, y how far the roughness wanders, z how much the relief
 // fades between the distances of `far` (`far_fade`), w how much the glints widen with
 // the pixel's footprint (`specular_aa`). wall_wet: x how wet the whole rock is, y how much more

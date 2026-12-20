@@ -12,6 +12,7 @@ import kjk::odyssey_helpers::{safe_normalize};
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
 };
+@if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
@@ -343,6 +344,12 @@ fn ground_surface_at(
     if ground.far.w > 0.0 {
         let large = ground_wander(flat_game * (9.0 / max(ground.far.z, 5.0))) * 2.0 - 1.0;
         out.colour *= 1.0 + ground.far.w * large;
+    }
+    // A nonzero sand wind opts this floor into drifting grains. The
+    // relief stays fixed while fine streamers cross it in broader gusts.
+    let wind = ground.hex_look.zw;
+    if dot(wind, wind) > 0.0001 && !covered {
+        out.colour *= sand_drift(flat_game, wind, face.y, max(length(across), length(along)), globals.time);
     }
     return out;
 }
