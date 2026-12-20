@@ -2926,3 +2926,95 @@ fn record_changes_of_two_mods_make_one_warning() {
     );
     assert_eq!(conflict.fixes[0].commands, ["move r1 after r2"]);
 }
+
+/// The folder in the library that the profile's mod `name` loads.
+fn library_folder(kjk: &Kjk, name: &str) -> PathBuf {
+    let layer = (kjk.profile().layers.into_iter())
+        .find(|layer| layer.name == name)
+        .expect("the mod");
+    kjk.paths().profiles().join(layer.path.expect("a path"))
+}
+
+#[test]
+fn every_issue_has_a_body_and_keeps_paths_out_of_its_text() {
+    let kjk = kjk("m2-bodies");
+    // The files of alpha go missing, and the mod.toml of broken breaks.
+    kjk.add("alpha");
+    write_files(&kjk.download("broken"), &[("override/feat.2da", b"x")]);
+    kjk.add("broken");
+    fs::remove_dir_all(library_folder(&kjk, "alpha")).expect("removes alpha's files");
+    fs::write(
+        library_folder(&kjk, "broken").join("mod.toml"),
+        "not toml [",
+    )
+    .expect("breaks the manifest");
+    let mut all = issues::offline(&kjk.profile(), &kjk.paths().profiles());
+    all.extend(issues::patch_failures([(
+        "patch",
+        false,
+        "the error at /home/someone/x",
+    )]));
+    all.extend(issues::purity(&vfs::profile::InstallPurity::Dirty {
+        modified: vec!["a.2da".into()],
+        extra: vec!["b.2da".into(), "c.2da".into()],
+    }));
+    all.extend(issues::replacement_warnings(
+        [
+            replaced_file("M202", "alpha", "beta", "a.2da"),
+            replaced_file("M207", "patch", "beta", "b.2da"),
+            replaced_file("M208", "alpha", "beta", "k_a.ncs"),
+            replaced_file("M208", "alpha", "beta", "k_b.ncs"),
+        ],
+        |_| true,
+    ));
+    let shown: Vec<String> = (all.iter())
+        .map(|issue| format!("{} | {} | {}", issue.code, issue.title, issue.body))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "M109 | The files of alpha are missing. | kjk pauses alpha, and the game starts without it. Add the mod again, or remove it from the profile.",
+            "M109 | kjk cannot read the mod broken. | kjk pauses broken, and the game starts without it. Add a new copy of the mod, or remove it from the profile.",
+            "M107 | The installer of patch failed. | kjk pauses patch, and the game starts without it. Pick another install option for the mod, or turn it off.",
+            "M205 | The game folder has files from before kjk. | 1 game file was changed, and 2 files were added. kjk never changes or deletes files in the game folder. Turn off the Override folder in the profile to leave out its files.",
+            "M202 | beta replaces 1 file of alpha. | Both mods ship this file with different contents. The game uses the copy of beta, because it loads later.",
+            "M207 | beta replaces 1 file that the installer of patch changed. | The game uses the copy of beta, so it does not get the changes that the installer of patch made to this file. When beta loads first, the installer changes the copies of beta instead.",
+            "M208 | beta replaces 2 compiled scripts of alpha. | Both mods ship these scripts with different contents. The game runs the scripts of beta, because it loads later. kjk cannot merge compiled scripts.",
+        ]
+    );
+    // The path and the error text stay out of the title and the body, and
+    // they come in their own fields of untrusted_metadata.
+    let temp = kjk.temp.0.display().to_string();
+    for issue in &all {
+        let text = format!("{} {}", issue.title, issue.body);
+        assert!(!text.contains(&temp), "{text}");
+        assert!(!text.contains("/home/someone"), "{text}");
+        let json = serde_json::to_value(issue).expect("JSON");
+        let shown = &json["untrusted_metadata"];
+        assert_eq!(shown["body"], issue.body.as_str(), "{json}");
+        for key in ["body", "path", "error"] {
+            assert!(json.get(key).is_none(), "{key} outside: {json}");
+        }
+        // The metadata cleans the text, so the line breaks of an error
+        // become spaces.
+        for (key, text) in [("path", &issue.path), ("error", &issue.error)] {
+            let cleaned = text.as_deref().map(untrusted::clean);
+            assert_eq!(shown[key].as_str(), cleaned.as_deref(), "{json}");
+        }
+    }
+    let missing = all[0].path.as_deref().expect("the missing mod's path");
+    assert!(missing.starts_with(&temp), "{missing}");
+    assert!(all[1].error.is_some());
+    assert_eq!(
+        all[2].error.as_deref(),
+        Some("the error at /home/someone/x")
+    );
+    let text = query::issues_text(&all);
+    for line in [
+        format!("  The path is {missing}"),
+        "  The error is: the error at /home/someone/x".to_string(),
+        "  The file is a.2da.".to_string(),
+    ] {
+        assert!(text.lines().any(|each| each == line), "{line}: {text}");
+    }
+}

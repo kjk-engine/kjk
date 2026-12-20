@@ -23,6 +23,8 @@ use crate::{Error, Paths, Result, fsio};
 struct Kept {
     code: String,
     title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    body: String,
     mods: Vec<String>,
     paused: Option<String>,
     /// The one file of an issue that a check before 19 December 2026
@@ -31,6 +33,10 @@ struct Kept {
     file: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     fixes: Vec<(String, Vec<String>)>,
 }
 
@@ -56,8 +62,11 @@ impl Scan {
             .iter()
             .filter_map(|kept| {
                 let code = issues::known_code(&kept.code)?;
-                let mut issue = Issue::new(code, kept.title.clone(), kept.mods.clone());
+                let mut issue = Issue::new(code, kept.title.clone(), kept.mods.clone())
+                    .with_body(kept.body.clone());
                 issue.paused = kept.paused.clone();
+                issue.path = kept.path.clone();
+                issue.error = kept.error.clone();
                 issue.files = kept.files.clone();
                 issue.files.extend(kept.file.clone());
                 for (label, commands) in &kept.fixes {
@@ -130,10 +139,13 @@ pub fn save(
             .map(|issue| Kept {
                 code: issue.code.to_string(),
                 title: issue.title.clone(),
+                body: issue.body.clone(),
                 mods: issue.mods.clone(),
                 paused: issue.paused.clone(),
                 file: None,
                 files: issue.files.clone(),
+                path: issue.path.clone(),
+                error: issue.error.clone(),
                 fixes: (issue.fixes.iter())
                     .map(|fix| (fix.label.clone(), fix.commands.clone()))
                     .collect(),

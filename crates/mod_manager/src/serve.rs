@@ -93,6 +93,10 @@ pub fn start_error_line(error: &Error) -> String {
 ///   the same mods. An issue lists its files in `untrusted_metadata.files`,
 ///   and `file_count` says how many files it names. `explain` takes an
 ///   optional `file`.
+/// - `issue_bodies`: each issue has a `body` in `untrusted_metadata`, the
+///   second line of its card. A path on this computer goes in `path`, and
+///   the error text of a mod's file or installer goes in `error`, so the
+///   title and the body never show them.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -102,6 +106,7 @@ pub const FEATURES: &[&str] = &[
     "groups",
     "titles",
     "pair_warnings",
+    "issue_bodies",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

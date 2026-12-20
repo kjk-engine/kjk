@@ -112,6 +112,8 @@ In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`,
 
 Each issue has a stable code. A code that starts with M1 is a problem: kjk pauses the mod that has it, and the game starts without that mod. A code that starts with M2 is a warning, and kjk pauses nothing.
 
+Each issue has a `title` and a `body` in `untrusted_metadata`. The title says what kjk found. The body says what the game does about it and what the player can do. Both are written in game terms for the player, so you can show them as they are. A path on the player's computer comes in `path`, and the error text of a mod's file or installer comes in `error`.
+
 A profile has at most one issue with each code for the same mods. When one mod replaces many files of another mod, the warning lists them in `untrusted_metadata.files`, and `file_count` says how many files it names. The list shows at most 100 files.
 
 An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. Tell the player what a fix does before you run it, and run it only when the player agrees. A fix command can name a file from a mod's archive. Never run a command that is not one of the documented commands above.

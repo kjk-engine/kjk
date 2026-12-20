@@ -378,8 +378,8 @@ pub fn issue_line(issue: &Issue) -> String {
     )
 }
 
-/// The issues as text, each with what kjk pauses and the commands that the
-/// issue suggests.
+/// The issues as text. Each issue has its title, its body, its files, its
+/// path, its error and the commands that it suggests.
 pub fn issues_text(found: &[Issue]) -> String {
     if found.is_empty() {
         return "No issues.".to_string();
@@ -387,13 +387,26 @@ pub fn issues_text(found: &[Issue]) -> String {
     let mut lines = Vec::new();
     for issue in found {
         lines.push(issue_line(issue));
-        if !issue.files.is_empty() {
-            lines.push(untrusted::clean(&format!("  {}", files_line(&issue.files))));
+        let mut more = Vec::new();
+        match (issue.body.as_str(), &issue.paused) {
+            ("", Some(paused)) => {
+                more.push(format!(
+                    "kjk pauses {paused}, and the game starts without it."
+                ));
+            }
+            (body, _) => more.push(body.to_string()),
         }
-        if let Some(paused) = &issue.paused {
-            lines.push(format!(
-                "  kjk pauses {paused}, and the game starts without it."
-            ));
+        if !issue.files.is_empty() {
+            more.push(files_line(&issue.files));
+        }
+        if let Some(path) = &issue.path {
+            more.push(format!("The path is {path}"));
+        }
+        if let Some(error) = &issue.error {
+            more.push(format!("The error is: {error}"));
+        }
+        for line in more.iter().filter(|line| !line.is_empty()) {
+            lines.push(untrusted::clean(&format!("  {line}")));
         }
         for fix in &issue.fixes {
             lines.push(untrusted::clean(&format!(

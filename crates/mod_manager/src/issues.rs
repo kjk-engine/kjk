@@ -1,12 +1,20 @@
 //! Issues with stable codes (plan section 8.2). A problem (`M1xx`) pauses
 //! the mod that has it, and the game starts without that mod. A warning
-//! (`M2xx`) pauses nothing. The text here names files and layers. Wording in
-//! game terms comes in milestone M7.
+//! (`M2xx`) pauses nothing.
+//!
+//! Each issue has a title and a body in game terms (plan section 8.3). The
+//! title says what kjk found, and the body says what the game does about it
+//! and what the player can do. Both state only what kjk can prove from the
+//! files and the load order. They name mods and count files, and they never
+//! show a path on this computer or a tool's error text. Those go in the
+//! issue's `path` and `error`. The names of conversations, tables and
+//! scripts in game terms come in milestone M7.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use vfs::Game;
 use vfs::profile::{InstallPurity, LayerKind, Profile, ProfileLayer, ProfileMount};
 
 use crate::text::quote;
@@ -38,16 +46,21 @@ pub const PREFER_LIMIT: usize = 16;
 
 /// One issue of a profile.
 ///
-/// In JSON, the title and the files go in `untrusted_metadata`, because a
-/// title can quote a mod's error text and a file name comes from a mod's
-/// archive (plan section 9.5). The code, the mods and the fixes are kjk's
+/// In JSON, the title, the body, the files, the path and the error go in
+/// `untrusted_metadata`, because the text names mods, an error quotes a
+/// mod's tool and a file name comes from a mod's archive (plan section 9.5). The code, the mods and the fixes are kjk's
 /// own: mod names are slugs, and each fix is a command that kjk wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     /// The stable code, such as `M202`.
     pub code: &'static str,
     pub severity: Severity,
+    /// What kjk found, in one sentence.
     pub title: String,
+    /// What the game does about it and what the player can do, in plain
+    /// sentences. It is empty in an issue of a full check that kjk stored
+    /// before 19 December 2026.
+    pub body: String,
     /// The layer names the issue is about.
     pub mods: Vec<String>,
     /// The layer that kjk turns off for the run, for a problem.
@@ -56,6 +69,11 @@ pub struct Issue {
     /// replaces files of another mod lists each of those files, and a record
     /// conflict lists the files of the later mod that change the records.
     pub files: Vec<String>,
+    /// A folder or file on this computer that the issue is about, such as
+    /// the place where kjk looked for a missing mod.
+    pub path: Option<String>,
+    /// The error text of a mod's file or installer, word for word.
+    pub error: Option<String>,
     pub fixes: Vec<Fix>,
 }
 
@@ -89,10 +107,18 @@ impl Serialize for Issue {
             crate::untrusted::KEY,
             &crate::untrusted::metadata([
                 ("title", self.title.clone().into()),
+                (
+                    "body",
+                    Some(self.body.clone())
+                        .filter(|body| !body.is_empty())
+                        .into(),
+                ),
                 // `file` is the first file, as replies before 19 December
                 // 2026 sent it.
                 ("file", self.files.first().cloned().into()),
                 ("files", shown(&self.files)),
+                ("path", self.path.clone().into()),
+                ("error", self.error.clone().into()),
             ]),
         )?;
         map.end()
@@ -124,11 +150,28 @@ impl Issue {
             code,
             severity,
             title,
+            body: String::new(),
             mods,
             paused: None,
             files: Vec::new(),
+            path: None,
+            error: None,
             fixes: Vec::new(),
         }
+    }
+
+    /// This issue with the body `body`.
+    pub fn with_body(mut self, body: impl Into<String>) -> Issue {
+        self.body = body.into();
+        self
+    }
+
+    /// This issue as a problem that pauses the mod `layer`. The body starts
+    /// with a sentence that says so, and `then` follows it.
+    pub fn pausing(mut self, layer: &str, then: &str) -> Issue {
+        self.paused = Some(layer.to_string());
+        let paused = format!("kjk pauses {layer}, and the game starts without it.");
+        self.with_body(join([paused.as_str(), then]))
     }
 
     /// This issue with one more way to fix it.
@@ -160,6 +203,26 @@ fn shown(files: &[String]) -> serde_json::Value {
         .cloned()
         .collect::<Vec<_>>()
         .into()
+}
+
+/// The sentences of `parts` that are not empty, with a space between them.
+fn join<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join(" ")
+}
+
+/// The name of `game` that the player knows.
+pub fn game_name(game: Game) -> &'static str {
+    match game {
+        Game::Kotor1 => "KOTOR",
+        Game::Kotor2 => "KOTOR II",
+        Game::JediAcademy => "Jedi Academy",
+    }
+}
+
+/// `one` when `n` is 1, and `many` for any other number.
+fn one_or_many<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
 }
 
 /// `n` and the word `what`, with an `s` when `n` is not 1, such as `3 files`.
@@ -336,15 +399,15 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
         if !present {
             let mut issue = Issue::new(
                 "M109",
-                format!(
-                    "The files of {} are missing at {}.",
-                    layer.name,
-                    path.display()
-                ),
+                format!("The files of {} are missing.", layer.name),
                 vec![layer.name.clone()],
             )
+            .pausing(
+                &layer.name,
+                "Add the mod again, or remove it from the profile.",
+            )
             .fix("Remove it", &[format!("remove {}", quote(&layer.name))]);
-            issue.paused = Some(layer.name.clone());
+            issue.path = Some(crate::paths::clean(&path).display().to_string());
             issues.push(issue);
             continue;
         }
@@ -372,13 +435,15 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
             Err(error) => {
                 let mut issue = Issue::new(
                     "M109",
-                    format!(
-                        "kjk cannot read the mod {}, so it pauses the mod. The error is: {error}",
-                        layer.name
-                    ),
+                    format!("kjk cannot read the mod {}.", layer.name),
                     vec![layer.name.clone()],
-                );
-                issue.paused = Some(layer.name.clone());
+                )
+                .pausing(
+                    &layer.name,
+                    "Add a new copy of the mod, or remove it from the profile.",
+                )
+                .fix("Remove it", &[format!("remove {}", quote(&layer.name))]);
+                issue.error = Some(error.to_string());
                 issues.push(issue);
             }
         }
@@ -420,6 +485,9 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
                 ),
                 vec![earlier.clone(), later.clone()],
             )
+            .with_body(format!(
+                "The game uses the values of {later}, because it loads later."
+            ))
             .fix(
                 format!("Use the values of {earlier}"),
                 &[format!("move {} after {}", quote(&earlier), quote(&later))],
@@ -436,11 +504,17 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
     for (position, solved_mod) in solved.mods.iter().enumerate() {
         if !sim.contains(&position) {
             let layer = named(&solved_mod.manifest.id);
-            issues.push(Issue::new(
-                "M206",
-                format!("{layer} changes only what this computer shows, so co-op partners do not get it."),
-                vec![layer],
-            ));
+            let body = format!(
+                "Co-op partners do not get the changes of {layer}, and they do not need the mod to play together."
+            );
+            issues.push(
+                Issue::new(
+                    "M206",
+                    format!("{layer} changes only what this computer shows."),
+                    vec![layer],
+                )
+                .with_body(body),
+            );
         }
     }
     drop_ignored(profile, &mut issues);
@@ -479,12 +553,13 @@ fn solve_issue(
         E::Cycle(cycle) => cycle.iter().map(|id| named(id)).collect(),
     };
     let paused = pause.entry.map(|entry| named(&entries[entry].manifest.id));
-    let reason = solve_reason(error, named);
-    let title = match &paused {
-        Some(layer) => format!("kjk pauses {layer}. {reason}"),
-        None => reason,
-    };
+    let title = solve_reason(error, named);
+    let then = solve_advice(error, named);
     let mut issue = Issue::new(error.code(), title, mods);
+    issue = match &paused {
+        Some(layer) => issue.pausing(layer, &then),
+        None => issue.with_body(then),
+    };
     // A missing mod can be turned on only when the profile has it.
     if let E::MissingDependency { requires, .. } = error
         && let Some(layer) = profile
@@ -503,8 +578,36 @@ fn solve_issue(
             &[format!("disable {}", quote(layer))],
         );
     }
-    issue.paused = paused;
     issue
+}
+
+/// What the player can do about what the solver found, after the sentence
+/// that says which mod kjk pauses.
+fn solve_advice(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> String {
+    use record::SolveError as E;
+    match error {
+        E::DuplicateMod(_) => "Remove one of the two copies from the profile.".to_string(),
+        E::WrongGame { mod_id, found, .. } => format!(
+            "Use {} in a profile for {}.",
+            named(mod_id),
+            game_name(*found)
+        ),
+        E::MissingDependency { requires, .. } => {
+            format!("Add {requires} to the profile, or turn it on.")
+        }
+        E::MissingInterface { interface, .. } => {
+            format!("Add a mod that provides {interface}, or turn one on.")
+        }
+        E::DuplicateProvider { .. } | E::Conflict { .. } => {
+            "Turn off one of the two mods.".to_string()
+        }
+        E::NonOverridableInterface { overrider, .. } => {
+            format!("Turn off {}.", named(overrider))
+        }
+        E::Cycle(_) => {
+            "kjk pauses no mod. It keeps the order of the list and leaves out the rules that form the cycle.".to_string()
+        }
+    }
 }
 
 /// What the solver found, in plain sentences with the mods' layer names.
@@ -519,8 +622,8 @@ fn solve_reason(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> S
         } => format!(
             "{} is a mod for {}, and the profile is for {}.",
             named(mod_id),
-            found.key(),
-            expected.key()
+            game_name(*found),
+            game_name(*expected)
         ),
         E::MissingDependency { mod_id, requires } => format!(
             "{} needs the mod {requires}, which is missing or turned off.",
@@ -569,15 +672,16 @@ pub fn purity(purity: &InstallPurity) -> Option<Issue> {
     let InstallPurity::Dirty { modified, extra } = purity else {
         return None;
     };
-    Some(Issue::new(
-        "M205",
-        format!(
-            "The game folder has {} changed and {} extra files from before kjk.",
-            modified.len(),
-            extra.len()
-        ),
-        Vec::new(),
-    ))
+    let (changed, added) = (modified.len(), extra.len());
+    let body = format!(
+        "{} {} changed, and {} {} added. kjk never changes or deletes files in the game folder. Turn off the Override folder in the profile to leave out its files.",
+        count(changed, "game file"),
+        one_or_many(changed, "was", "were"),
+        count(added, "file"),
+        one_or_many(added, "was", "were"),
+    );
+    let title = "The game folder has files from before kjk.".to_string();
+    Some(Issue::new("M205", title, Vec::new()).with_body(body))
 }
 
 /// `M107` for each `tsl_patch` layer that failed or panicked: its name,
@@ -595,14 +699,18 @@ pub fn patch_failures<'a>(
             };
             let mut issue = Issue::new(
                 "M107",
-                format!("The installer of {layer} {what}, so kjk pauses it. The error is: {error}"),
+                format!("The installer of {layer} {what}."),
                 vec![layer.to_string()],
+            )
+            .pausing(
+                layer,
+                "Pick another install option for the mod, or turn it off.",
             )
             .fix(
                 format!("Turn off {layer}"),
                 &[format!("disable {}", quote(layer))],
             );
-            issue.paused = Some(layer.to_string());
+            issue.error = Some(error.to_string());
             issue
         })
         .collect()
@@ -830,7 +938,25 @@ fn replaced(
         ),
         _ => format!("{winner} replaces {} of {loser}.", count(n, "file")),
     };
-    let mut issue = Issue::new(code, title, vec![loser.to_string(), winner.to_string()]);
+    let (these, copies) = (
+        one_or_many(n, "this file", "these files"),
+        one_or_many(n, "the copy", "the copies"),
+    );
+    let body = match code {
+        "M208" => format!(
+            "Both mods ship {} with different contents. The game runs {} of {winner}, because it loads later. kjk cannot merge compiled scripts.",
+            one_or_many(n, "this script", "these scripts"),
+            one_or_many(n, "the script", "the scripts"),
+        ),
+        "M207" => format!(
+            "The game uses {copies} of {winner}, so it does not get the changes that the installer of {loser} made to {these}. When {winner} loads first, the installer changes the copies of {winner} instead."
+        ),
+        _ => format!(
+            "Both mods ship {these} with different contents. The game uses {copies} of {winner}, because it loads later."
+        ),
+    };
+    let mut issue =
+        Issue::new(code, title, vec![loser.to_string(), winner.to_string()]).with_body(body);
     if code == "M207" {
         issue = issue.fix(
             format!("Load {winner} first"),

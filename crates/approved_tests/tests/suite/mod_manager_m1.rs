@@ -724,9 +724,12 @@ fn keeping_an_order_hides_its_warnings_until_a_mod_changes() {
                 code,
                 severity: Severity::Warning,
                 title: String::new(),
+                body: String::new(),
                 mods: mods.split(',').map(String::from).collect(),
                 paused: None,
                 files: vec!["appearance.2da".into()],
+                path: None,
+                error: None,
                 fixes: Vec::new(),
             }
         }));
