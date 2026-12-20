@@ -1013,7 +1013,7 @@ impl GroundMask {
             },
             TextureDimension::D2,
             TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::default(),
+            RenderAssetUsages::RENDER_WORLD,
         );
         image.data = Some(self.data.clone());
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -1124,7 +1124,11 @@ impl TextureArray {
             },
             TextureDimension::D2,
             TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::default(),
+            // Only the graphics card reads it. The area keeps its own copy
+            // of the pixels (`Surfaces`, `Cover`), from which it is made
+            // again when the scene changes or a redo asks, so a copy kept
+            // in the main world too held about 1 GB for nothing in 402dxn.
+            RenderAssetUsages::RENDER_WORLD,
         );
         image.texture_descriptor.mip_level_count = self.mips;
         image.data = Some(self.data.clone());
@@ -1550,7 +1554,7 @@ fn water_image(water: &crate::floor_bake::Water) -> Image {
         },
         TextureDimension::D2,
         TextureFormat::R8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.data = Some(water.depth.clone());
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {

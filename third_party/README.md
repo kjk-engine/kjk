@@ -335,8 +335,19 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    when the device has the extension. A surface made through DXGI returns
    `false` and is not changed.
 
-The change can be removed once upstream `wgpu-hal` lets an application
-extend the swapchain's create info.
+2. `src/tally.rs`, `src/lib.rs` and `src/metal/device.rs`: a tally of the
+   graphics card's memory by label. When the environment variable
+   `KJK_GPU_TALLY` is set, the Metal backend notes each buffer, texture and
+   acceleration structure it makes, with its label and the bytes Metal
+   allocated for it (`allocatedSize`), and forgets it when it is destroyed.
+   `wgpu_hal::tally::report` sums the live ones by kind and label. kjk
+   Studio's heap profiler (`crates/studio`, feature `heap-profile`) sets
+   the variable and writes the report beside its heap snapshots. Without
+   the variable, each creation and destruction only reads a flag.
+
+The first change can be removed once upstream `wgpu-hal` lets an application
+extend the swapchain's create info. The second can be removed if wgpu gains
+its own memory report on Metal.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer

@@ -41,7 +41,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use console::AnimationTime;
 use kjk_game::area_builds::AreaBuilder;
-use kjk_game::impostor::{self, Loaded};
+use kjk_game::impostor::{self, BakeInfo};
 use kjk_game::impostor_band::{self, Band, Strip, Tree};
 use kjk_game::scene::{self, BackgroundStrip, Culling, SceneContent, SceneRoot};
 use kjk_game::viewer::LoadedScene;
@@ -90,8 +90,68 @@ pub struct AreaBand {
     pub band: Band,
     /// The band's kinds (`Band::kind_names`), each with its bake when it is
     /// there and fresh.
-    pub kinds: Vec<(String, Option<Arc<Loaded>>)>,
+    pub kinds: Vec<(String, Option<KindBake>)>,
     pub trees: Vec<Tree>,
+}
+
+/// A kind's bake as the band draws it: its numbers and its two atlases.
+pub struct KindBake {
+    pub info: BakeInfo,
+    atlases: std::sync::Mutex<Atlases>,
+}
+
+/// A kind's colour and normal atlases. They are made with their mipmaps
+/// when the band is made, and handed to the asset store the first time the
+/// band is spawned. Every later spawn draws with the same images.
+///
+/// The band used to keep the decoded bake for as long as the area was
+/// loaded, and every spawn made both atlases again with their mipmaps and
+/// uploaded them as new images. A scene change, a light view and a change
+/// of the band's files each spawn the band. In 402dxn the full bakes are
+/// about 1.9 GB decoded, so the band held that much in main memory all the
+/// time, and each spawn added about 2.5 GB more until the old images were
+/// freed.
+struct Atlases {
+    /// The images not handed over yet.
+    made: Option<[Image; 2]>,
+    /// The images in the asset store.
+    handles: Option<[Handle<Image>; 2]>,
+}
+
+impl KindBake {
+    fn new(loaded: impostor::Loaded) -> Self {
+        let impostor::Loaded {
+            info,
+            color,
+            normal,
+        } = loaded;
+        let made = [
+            atlas_image(color, info.frame_px, info.frames),
+            atlas_image(normal, info.frame_px, info.frames),
+        ];
+        Self {
+            info,
+            atlases: std::sync::Mutex::new(Atlases {
+                made: Some(made),
+                handles: None,
+            }),
+        }
+    }
+
+    /// The colour and normal atlases' images, handed to `images` the first
+    /// time.
+    fn images(&self, images: &mut Assets<Image>) -> Option<[Handle<Image>; 2]> {
+        let mut atlases = self
+            .atlases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if atlases.handles.is_none()
+            && let Some([color, normal]) = atlases.made.take()
+        {
+            atlases.handles = Some([images.add(color), images.add(normal)]);
+        }
+        atlases.handles.clone()
+    }
 }
 
 /// Reads the area's background file and its kinds' bakes, and places the
@@ -130,7 +190,7 @@ fn make_band(scene: &LoadedScene) -> Option<Arc<AreaBand>> {
                     None
                 }
                 Some(Ok(kind)) => match impostor::load(&kind, &mods, area) {
-                    Ok(loaded) => Some(Arc::new(loaded)),
+                    Ok(loaded) => Some(KindBake::new(loaded)),
                     Err(why) => {
                         warn!("tree background: {area}: {why}");
                         None
@@ -321,15 +381,21 @@ struct BandOf {
 struct Clock(Handle<ShaderBuffer>);
 
 /// The images of a kind's two atlases, with a level of detail of their
-/// own for each view, so a view never takes its neighbours' texels.
-fn atlas_image(picture: &impostor::Picture, frame_px: u32, frames: u32) -> Image {
+/// own for each view, so a view never takes its neighbours' texels. The
+/// levels are written one after the other into the picture's own pixels.
+fn atlas_image(picture: impostor::Picture, frame_px: u32, frames: u32) -> Image {
     let side = frame_px * frames;
-    let mut levels = vec![picture.rgba.clone()];
+    let mut data = picture.rgba;
+    data.reserve(data.len() / 3 + 64);
+    let mut last_start = 0;
+    let mut levels = 1;
     let mut px = frame_px;
     while px > 4 {
-        let last = levels[levels.len() - 1].clone();
         let (from_side, to_side) = ((px * frames) as usize, (px / 2 * frames) as usize);
-        let mut next = vec![0u8; to_side * to_side * 4];
+        let next_start = data.len();
+        data.resize(next_start + to_side * to_side * 4, 0);
+        let (before, next) = data.split_at_mut(next_start);
+        let last = &before[last_start..];
         for y in 0..to_side {
             for x in 0..to_side {
                 for c in 0..4 {
@@ -342,7 +408,8 @@ fn atlas_image(picture: &impostor::Picture, frame_px: u32, frames: u32) -> Image
                 }
             }
         }
-        levels.push(next);
+        last_start = next_start;
+        levels += 1;
         px /= 2;
     }
     let mut image = Image::new_uninit(
@@ -355,8 +422,8 @@ fn atlas_image(picture: &impostor::Picture, frame_px: u32, frames: u32) -> Image
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_descriptor.mip_level_count = levels.len() as u32;
-    image.data = Some(levels.concat());
+    image.texture_descriptor.mip_level_count = levels;
+    image.data = Some(data);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
@@ -478,6 +545,9 @@ fn spawn(
     let wind = Vec2::ONE.normalize() * wind;
     for (index, (name, bake)) in area_band.kinds.iter().enumerate() {
         let Some(bake) = bake else { continue };
+        let Some([color, normal]) = bake.images(&mut images) else {
+            continue;
+        };
         let info = &bake.info;
         let material = materials.add(ImpostorMaterial {
             params: ImpostorParams {
@@ -496,8 +566,8 @@ fn spawn(
                 }),
                 wind: Vec4::new(wind.x, wind.y, band.lean_m, 0.0),
             },
-            color: images.add(atlas_image(&bake.color, info.frame_px, info.frames)),
-            normal: images.add(atlas_image(&bake.normal, info.frame_px, info.frames)),
+            color,
+            normal,
             clock: clock.clone(),
             rain_map_params: game_render::rain::RAIN_MAP_PARAMS,
         });

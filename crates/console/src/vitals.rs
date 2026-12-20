@@ -491,18 +491,24 @@ pub struct Memory {
     /// footprint, GPU allocations included; elsewhere the resident set).
     pub footprint: u64,
     pub resident: u64,
+    /// The highest footprint the system saw since the process started
+    /// (macOS: the kernel's lifetime maximum of the physical footprint;
+    /// Windows: the peak of the private bytes; Linux: the peak resident
+    /// set). It catches a peak that lasts less than a frame, which a
+    /// reading of `footprint` once a frame misses.
+    pub highest: u64,
 }
 
 /// This process's memory now, where the platform says.
 #[cfg(target_os = "macos")]
 pub fn memory() -> Option<Memory> {
-    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
-    // SAFETY: `info` is a rusage_info_v2, the flavour asked for, and lives
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: `info` is a rusage_info_v4, the flavour asked for, and lives
     // through the call.
     let ok = unsafe {
         libc::proc_pid_rusage(
             std::process::id() as i32,
-            libc::RUSAGE_INFO_V2,
+            libc::RUSAGE_INFO_V4,
             info.as_mut_ptr().cast(),
         )
     } == 0;
@@ -511,6 +517,7 @@ pub fn memory() -> Option<Memory> {
     Some(Memory {
         footprint: info.ri_phys_footprint,
         resident: info.ri_resident_size,
+        highest: info.ri_lifetime_max_phys_footprint.max(info.ri_phys_footprint),
     })
 }
 
@@ -519,13 +526,15 @@ pub fn memory() -> Option<Memory> {
 pub fn memory() -> Option<Memory> {
     // In kilobytes, whatever the page size.
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmRSS:"))?;
-    let resident = line.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+    let kilobytes = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name))?;
+        Some(line.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
+    };
+    let resident = kilobytes("VmRSS:")?;
     Some(Memory {
         footprint: resident,
         resident,
+        highest: kilobytes("VmHWM:").unwrap_or(resident).max(resident),
     })
 }
 
@@ -568,6 +577,7 @@ pub fn memory() -> Option<Memory> {
     (ok != 0).then_some(Memory {
         footprint: counters.private_usage as u64,
         resident: counters.working_set_size as u64,
+        highest: (counters.peak_pagefile_usage as u64).max(counters.private_usage as u64),
     })
 }
 

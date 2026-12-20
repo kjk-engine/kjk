@@ -486,6 +486,14 @@ impl crate::Device for super::Device {
             if let Some(label) = desc.label {
                 raw.setLabel(Some(&NSString::from_str(label)));
             }
+            if crate::tally::on() {
+                crate::tally::add(
+                    Retained::as_ptr(&raw) as *const () as usize,
+                    crate::tally::Kind::Buffer,
+                    desc.label,
+                    raw.allocatedSize() as u64,
+                );
+            }
             self.counters.buffers.add(1);
             Ok(super::Buffer {
                 raw,
@@ -493,7 +501,10 @@ impl crate::Device for super::Device {
             })
         })
     }
-    unsafe fn destroy_buffer(&self, _buffer: super::Buffer) {
+    unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
+        if crate::tally::on() {
+            crate::tally::remove(Retained::as_ptr(&buffer.raw) as *const () as usize);
+        }
         self.counters.buffers.sub(1);
     }
 
@@ -590,6 +601,14 @@ impl crate::Device for super::Device {
             if let Some(label) = desc.label {
                 raw.setLabel(Some(&NSString::from_str(label)));
             }
+            if crate::tally::on() {
+                crate::tally::add(
+                    Retained::as_ptr(&raw) as *const () as usize,
+                    crate::tally::Kind::Texture,
+                    desc.label,
+                    raw.allocatedSize() as u64,
+                );
+            }
 
             self.counters.textures.add(1);
 
@@ -605,7 +624,10 @@ impl crate::Device for super::Device {
         })
     }
 
-    unsafe fn destroy_texture(&self, _texture: super::Texture) {
+    unsafe fn destroy_texture(&self, texture: super::Texture) {
+        if crate::tally::on() {
+            crate::tally::remove(Retained::as_ptr(&texture.raw) as *const () as usize);
+        }
         self.counters.textures.sub(1);
     }
 
@@ -2103,20 +2125,30 @@ impl crate::Device for super::Device {
     ) -> Result<super::AccelerationStructure, crate::DeviceError> {
         // self.counters.acceleration_structures.add(1);
         autoreleasepool(|_| {
-            Ok(super::AccelerationStructure {
-                raw: self
-                    .shared
-                    .device
-                    .newAccelerationStructureWithSize(descriptor.size as usize)
-                    .ok_or(crate::DeviceError::OutOfMemory)?,
-            })
+            let raw = self
+                .shared
+                .device
+                .newAccelerationStructureWithSize(descriptor.size as usize)
+                .ok_or(crate::DeviceError::OutOfMemory)?;
+            if crate::tally::on() {
+                crate::tally::add(
+                    Retained::as_ptr(&raw) as *const () as usize,
+                    crate::tally::Kind::AccelerationStructure,
+                    descriptor.label,
+                    raw.allocatedSize() as u64,
+                );
+            }
+            Ok(super::AccelerationStructure { raw })
         })
     }
 
     unsafe fn destroy_acceleration_structure(
         &self,
-        _acceleration_structure: super::AccelerationStructure,
+        acceleration_structure: super::AccelerationStructure,
     ) {
+        if crate::tally::on() {
+            crate::tally::remove(Retained::as_ptr(&acceleration_structure.raw) as *const () as usize);
+        }
         // self.counters.acceleration_structures.sub(1);
     }
 

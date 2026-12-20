@@ -22,10 +22,20 @@ game_grass = { path = "../game_grass" }
 game_effects.workspace = true
 game_water.workspace = true
 game_impostors.workspace = true
+# The sampling heap profiler (`heap-profile`, `src/heap_profile.rs`).
+libc = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The graphics card's resources by label for the heap profiler
+# (`third_party/wgpu-hal/src/tally.rs`).
+wgpu = { version = "30", default-features = false, optional = true }
 
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
 disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_impostors/disk-shaders"]
+# A sampling heap profiler, started by `KJK_HEAP_PROFILE=<folder>`, that
+# writes what holds the memory by call stack (macOS only, `src/heap_profile.rs`).
+heap-profile = ["dep:libc", "dep:wgpu"]
 
 [lints]
 workspace = true
