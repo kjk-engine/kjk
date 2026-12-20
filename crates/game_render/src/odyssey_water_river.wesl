@@ -589,7 +589,18 @@ fn water_river(
     }
 
     // Optional raindrop rings for outdoor rain-swept streams.
-    slope = slope + river_rain_rings(wxz, flow, liq.glow_light.w, t, cam_dist);
+    // A jitter-free rain field stays in world space. Advecting its
+    // coordinates by the varying bank velocity times elapsed time would
+    // shear circular impacts into ever thinner stripes.
+    let fixed_rain = liq.waves_cfg.w == 0.0;
+    let rain_flow = select(flow, vec2<f32>(0.0), fixed_rain);
+    var drops = river_rain_rings(wxz, rain_flow, liq.glow_light.w, t, cam_dist);
+    if fixed_rain && cam_dist < 18.0 && liq.glow_light.w > 0.0 {
+        // Small impacts interleave the broader, older rings in the channel.
+        let fine = river_rain_rings(wxz * 1.85, rain_flow, liq.glow_light.w, t * 1.28, cam_dist);
+        drops += fine * (0.58 * (1.0 - smoothstep(10.0, 18.0, cam_dist)));
+    }
+    slope += drops;
 
     // Waterfall foot heave rings & boiling foam integration (`odyssey_water_fall.wesl`).
     slope = slope + vec2<f32>(feet.z, feet.w);
@@ -735,6 +746,11 @@ fn water_river(
     );
 
     var out_rgb = mix(water_col, refl, fresnel) + spec;
+    if fixed_rain {
+        let crest = max(0.0, dot(drops, v_dir.xz));
+        let rim = min(0.32, 1.18 * crest + 0.48 * length(drops));
+        out_rgb += liq.crest.rgb * env_level * rim;
+    }
     out_rgb = mix(out_rgb, foam_lit, foam);
 
     // Soft organic shoreline & obstacle edge feathering (no hard polygon cuts,
