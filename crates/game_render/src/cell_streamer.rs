@@ -100,6 +100,7 @@ pub struct UploadQueueMetrics {
     pub churn_capped_frames: u64,
     pub textures_uploaded: u64,
     pub textures_pool_hit: u64,
+    pub oversized_deferred: u64,
     pub bytes_uploaded: u64,
     pub bytes_discarded: u64,
     pub full_adoptions: u64,
@@ -458,6 +459,10 @@ impl CellUploadQueue {
                 Skip {
                     more_frames: bool,
                 },
+                DeferOversized {
+                    more_frames: bool,
+                },
+                StopFrame,
                 WarmGone,
             }
 
@@ -505,6 +510,55 @@ impl CellUploadQueue {
                         );
                     }
 
+                    // H2: Estimate GPU upload bytes BEFORE building the image
+                    // so a single oversized texture (e.g. 12 MiB 2K cubemap)
+                    // never exceeds `max_bytes` in a gameplay frame, and a
+                    // second texture never pushes `frame_bytes` past `max_bytes`.
+                    let est_bytes = if frame_step == 0 {
+                        kjk_game::vram_pool::texture_ir_gpu_bytes(
+                            tex,
+                            ImageBuilder::Material,
+                            cur_blocks,
+                            cur_side,
+                        )
+                    } else if let Some(mips) = tex.frame_mips.get(frame_step - 1) {
+                        if mips.is_empty() || mips[0].is_empty() {
+                            return UnitAction::Skip { more_frames };
+                        }
+                        if cur_blocks
+                            || matches!(
+                                tex.encoding,
+                                asset_odyssey::texture::Encoding::Rgba8
+                                    | asset_odyssey::texture::Encoding::Rgba16Float
+                            )
+                        {
+                            mips.iter().map(Vec::len).sum()
+                        } else {
+                            // Decoded RGBA8 estimate for a 2D flipbook frame.
+                            let mut w = tex.width.max(1);
+                            let mut h = tex.height.max(1);
+                            let mut total = 0usize;
+                            for _ in 0..mips.len() {
+                                total = total.saturating_add((w as usize) * (h as usize) * 4);
+                                w = (w / 2).max(1);
+                                h = (h / 2).max(1);
+                            }
+                            total
+                        }
+                    } else {
+                        return UnitAction::Skip { more_frames: false };
+                    };
+
+                    if est_bytes > max_bytes {
+                        // Leave oversized assets to the synchronous load path
+                        // instead of hitching a gameplay frame.
+                        return UnitAction::DeferOversized { more_frames };
+                    }
+                    if units_done >= 1 && frame_bytes.saturating_add(est_bytes) > max_bytes {
+                        // Do not exceed `max_bytes` in this frame; continue next frame.
+                        return UnitAction::StopFrame;
+                    }
+
                     let img = if frame_step == 0 {
                         material_image(tex)
                     } else if let Some(mips) = tex.frame_mips.get(frame_step - 1) {
@@ -539,6 +593,20 @@ impl CellUploadQueue {
                 UnitAction::WarmGone => {
                     self.cancel_active(ledger);
                     break;
+                }
+                UnitAction::StopFrame => {
+                    break;
+                }
+                UnitAction::DeferOversized { more_frames } => {
+                    self.metrics.oversized_deferred += 1;
+                    if let Some(active) = self.active.as_mut() {
+                        if more_frames {
+                            active.next_frame += 1;
+                        } else {
+                            active.next_idx += 1;
+                            active.next_frame = 0;
+                        }
+                    }
                 }
                 UnitAction::Skip { more_frames } => {
                     if let Some(active) = self.active.as_mut() {
@@ -621,6 +689,7 @@ impl CellUploadQueue {
             "churn_capped_frames": self.metrics.churn_capped_frames,
             "textures_uploaded": self.metrics.textures_uploaded,
             "textures_pool_hit": self.metrics.textures_pool_hit,
+            "oversized_deferred": self.metrics.oversized_deferred,
             "bytes_uploaded": self.metrics.bytes_uploaded,
             "bytes_discarded": self.metrics.bytes_discarded,
             "full_adoptions": self.metrics.full_adoptions,

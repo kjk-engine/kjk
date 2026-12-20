@@ -1089,6 +1089,8 @@ pub(crate) struct Spawner<'t> {
     pub(crate) look: Option<Arc<kjk_game::look_file::Look>>,
     /// Render streaming slot tagged onto spawned `RayRoom` meshes (`PR 2.3`).
     pub(crate) ray_slot: Option<kjk_game::vram_pool::StreamSlot>,
+    /// Advisory vertex/index byte total of newly uploaded meshes in this spawn (`H3`).
+    pub(crate) mesh_bytes_added: usize,
 }
 
 /// Builds the cut-out images that spawns of this frame reserved and use
@@ -1372,6 +1374,7 @@ impl<'t> Spawner<'t> {
             maps: kjk_game::material_maps::AreaMaps::default(),
             look: None,
             ray_slot: None,
+            mesh_bytes_added: 0,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -1440,6 +1443,9 @@ impl<'t> Spawner<'t> {
             } else {
                 false
             };
+            self.mesh_bytes_added = self
+                .mesh_bytes_added
+                .saturating_add(kjk_game::vram_pool::mesh_vram_bytes(&mesh));
             let handle = stores.meshes.add(mesh);
             self.mesh_cache.insert(key, (handle.clone(), culled));
             (handle, culled)
@@ -1449,6 +1455,9 @@ impl<'t> Spawner<'t> {
             } else {
                 false
             };
+            self.mesh_bytes_added = self
+                .mesh_bytes_added
+                .saturating_add(kjk_game::vram_pool::mesh_vram_bytes(&mesh));
             (stores.meshes.add(mesh), culled)
         }
     }
@@ -3636,6 +3645,11 @@ pub(crate) fn spawn_scene(
         active: None,
     });
     commands.insert_resource(kjk_game::shadows::RoomSurfaces(surfaces));
+    if let Some(ledger) = streaming.ledger.as_deref_mut()
+        && spawner.mesh_bytes_added > 0
+    {
+        ledger.add_slot_mesh_bytes_advisory(new_slot, spawner.mesh_bytes_added);
+    }
     let models_ms = t_models_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     facts.0.insert(

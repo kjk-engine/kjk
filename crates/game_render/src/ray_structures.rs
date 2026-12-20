@@ -1143,8 +1143,8 @@ fn gather_rooms(
     for slot in slots_to_check {
         let mut entries = per_slot.remove(&slot).unwrap_or_else(Vec::new);
         // Sort spatially within the slot (with Entity tie-break) so chunks
-        // built at `geometries_per` keep tight spatial AABBs (`H6`).
-        entries.sort_unstable_by_key(|(entity, draw)| {
+        // built at `geometries_per` keep tight spatial AABBs (`H6`, `L7`).
+        entries.sort_by_cached_key(|(entity, draw)| {
             (spatial_sort_key(draw.placed.w_axis.truncate()), *entity)
         });
         let made: Vec<RoomDraw> = entries.into_iter().map(|(_, draw)| draw).collect();
@@ -1751,6 +1751,12 @@ fn settle_rooms(
         if entry.built == Some(wanted) || frame.wrapping_sub(entry.since) < STABLE_FRAMES {
             continue;
         }
+        // M4.2: Check the non-primary per-frame build cap BEFORE clearing the
+        // slot's existing BLAS parts so a capped neighbor keeps its old BLAS
+        // until a frame with budget arrives.
+        if !is_primary && non_primary_built_this_frame >= non_primary_cap {
+            continue;
+        }
 
         if !entry.parts.is_empty() {
             BLAS_DROPPED.fetch_add(entry.parts.len() as u64, Ordering::Relaxed);
@@ -1758,11 +1764,12 @@ fn settle_rooms(
         entry.parts.clear();
         entry.built_rooms.clear();
         entry.meshes.clear();
+        // M4.3: Always clear stale progressive chunk state on rebuild/promotion
+        // so demoting a slot later never double-registers old chunks in the TLAS.
+        entry.pending_chunks.clear();
+        entry.in_progress = None;
 
         if is_primary || inputs.len() <= per {
-            if !is_primary && non_primary_built_this_frame >= non_primary_cap {
-                continue;
-            }
             let chunk_size = per.max(1);
             let mut input_iter = inputs.into_iter();
             let mut room_iter = kept_rooms.into_iter();
@@ -1836,7 +1843,21 @@ fn settle_rooms(
         let mut geom_bytes = Vec::new();
         let mut tri_bytes = Vec::new();
 
-        for (&slot, slot_merged) in &mut merged.slots {
+        // M4.1: Pack the primary slot FIRST so `ROOM_GEOMS` (8192) truncation
+        // never cuts the primary cell's rooms when neighbor slots are loaded.
+        let mut pack_order: Vec<StreamSlot> = Vec::with_capacity(merged.slots.len());
+        if merged.slots.contains_key(&primary_slot) {
+            pack_order.push(primary_slot);
+        }
+        for &slot in merged.slots.keys() {
+            if slot != primary_slot {
+                pack_order.push(slot);
+            }
+        }
+        for slot in pack_order {
+            let Some(slot_merged) = merged.slots.get_mut(&slot) else {
+                continue;
+            };
             let is_primary = slot == primary_slot;
             let mut room_offset = 0usize;
             for part in &mut slot_merged.parts {

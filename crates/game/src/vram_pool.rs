@@ -306,7 +306,7 @@ struct DormantEntry {
 ///   pinning of runtime Peragus creature spawns).
 /// - **Bounded dormant LRU** (`dormant`) holding strong handles ONLY for
 ///   departing static scene textures when `effective_dormant_pool_bytes > 0`.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct AssetTexturePool {
     live: HashMap<TexturePoolKey, (AssetId<Image>, usize)>,
     by_asset: HashMap<AssetId<Image>, TexturePoolKey>,
@@ -314,6 +314,7 @@ pub struct AssetTexturePool {
     dormant_order: BTreeMap<u64, TexturePoolKey>,
     dormant_bytes: usize,
     next_seq: u64,
+    forget_generation: u64,
     pub hits: u64,
     pub live_hits: u64,
     pub dormant_hits: u64,
@@ -323,10 +324,40 @@ pub struct AssetTexturePool {
     pub bypassed: u64,
 }
 
+impl Default for AssetTexturePool {
+    fn default() -> Self {
+        Self {
+            live: HashMap::new(),
+            by_asset: HashMap::new(),
+            dormant: HashMap::new(),
+            dormant_order: BTreeMap::new(),
+            dormant_bytes: 0,
+            next_seq: 0,
+            forget_generation: crate::viewer::forget_generation(),
+            hits: 0,
+            live_hits: 0,
+            dormant_hits: 0,
+            misses: 0,
+            evictions: 0,
+            invalidations: 0,
+            bypassed: 0,
+        }
+    }
+}
+
 impl AssetTexturePool {
     /// Applies any pending in-place mutation invalidations recorded by
-    /// `SharedImages::replace*`.
+    /// `SharedImages::replace*` and flushes the pool if `viewer::forget_all()`
+    /// advanced `forget_generation` (e.g. archive replaced in place).
     pub fn drain_mutations(&mut self) {
+        let cur_gen = crate::viewer::forget_generation();
+        if cur_gen != self.forget_generation {
+            self.forget_generation = cur_gen;
+            self.evict_all_dormant();
+            self.live.clear();
+            self.by_asset.clear();
+            self.invalidations += 1;
+        }
         for id in drain_mutated_image_assets() {
             self.invalidate_asset(id);
         }
@@ -344,7 +375,11 @@ impl AssetTexturePool {
             self.dormant_order.remove(&entry.seq);
             self.dormant_bytes = self.dormant_bytes.saturating_sub(entry.bytes);
             let id = entry.handle.id();
-            self.live.insert(key.clone(), (id, entry.bytes));
+            if let Some((old_id, _)) = self.live.insert(key.clone(), (id, entry.bytes))
+                && old_id != id
+            {
+                self.by_asset.remove(&old_id);
+            }
             self.by_asset.insert(id, key.clone());
             self.hits += 1;
             self.dormant_hits += 1;
@@ -422,14 +457,21 @@ impl AssetTexturePool {
             if bytes == 0 || bytes > dormant_budget {
                 continue;
             }
+            let id = handle.id();
             if let Some(prev) = self.dormant.remove(&key) {
                 self.dormant_order.remove(&prev.seq);
                 self.dormant_bytes = self.dormant_bytes.saturating_sub(prev.bytes);
+                if prev.handle.id() != id {
+                    self.by_asset.remove(&prev.handle.id());
+                }
             }
             self.next_seq = self.next_seq.wrapping_add(1);
             let seq = self.next_seq;
-            let id = handle.id();
-            self.live.insert(key.clone(), (id, bytes));
+            if let Some((old_id, _)) = self.live.insert(key.clone(), (id, bytes))
+                && old_id != id
+            {
+                self.by_asset.remove(&old_id);
+            }
             self.by_asset.insert(id, key.clone());
             self.dormant
                 .insert(key.clone(), DormantEntry { handle, bytes, seq });

@@ -80,7 +80,6 @@ struct StaticGuard {
 
 impl StaticGuard {
     fn capture() -> Self {
-        reset_upload_fallback_count();
         Self {
             blocks: BLOCKS_ON_GPU.load(Ordering::Relaxed),
             side: texture_side(),
@@ -340,11 +339,16 @@ fn spike_m2_1_provenance_and_builder_aliasing() -> Result<String, String> {
     }
 
     // 5. Fallback non-poisoning: 0-pixel texture triggers fallback and is NEVER registered in pool.
+    let before_fb = upload_fallback_count();
+    if before_fb != 0 {
+        return Err(format!(
+            "prior probe group leaked non-zero upload_fallback_count={before_fb}"
+        ));
+    }
     let mut stripped = make_rgba_tex(16, 16, [10, 20, 30, 255], false);
     stripped.mips.clear();
     let shared_e = SharedImages::default();
     shared_e.set_provenance("t_poison", vfs_prov("mod_x.erf", 42, 64));
-    let before_fb = upload_fallback_count();
     let (h_fb, _, pkey_fb) =
         shared_e.image_pooled("t_poison", &stripped, &mut images, Some(&mut pool), false);
     if upload_fallback_count() != before_fb + 1 || pkey_fb.is_some() {
@@ -362,7 +366,7 @@ fn spike_m2_1_provenance_and_builder_aliasing() -> Result<String, String> {
         return Err("real image after fallback was not 16x16".into());
     }
 
-    // Reset fallback counter after this intentional fallback-guard test.
+    // Reset the single intentional fallback tested above (after proving prior count was 0).
     reset_upload_fallback_count();
     Ok(format!(
         "aliasing & Bc1Holes & aniso & fallback poison guards passed (hits={}, misses={})",
@@ -731,7 +735,8 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
         return Err("250 ms dwell gate failed to suppress premature upload".into());
     }
 
-    // Step after dwell until complete (must finish in finite frames with forward progress).
+    // Step after dwell until complete (must finish in finite frames with forward progress
+    // AND strictly obey `last_frame_bytes <= upload_budget_bytes_normal` on every frame — H2).
     let mut now = created + STAGE_DWELL + Duration::from_millis(10);
     let mut steps = 0usize;
     while steps < 200 {
@@ -749,6 +754,12 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
             &mut slot_alloc,
             now,
         );
+        if queue.metrics.last_frame_bytes > budget.upload_budget_bytes_normal {
+            return Err(format!(
+                "H2 violation: frame {} uploaded {} bytes > cap {}",
+                steps, queue.metrics.last_frame_bytes, budget.upload_budget_bytes_normal
+            ));
+        }
         now += Duration::from_millis(16);
         steps += 1;
         if queue.status().is_some_and(|(_, _, _, done)| done) {
@@ -761,8 +772,11 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
             queue.status()
         ));
     }
-    if queue.metrics.debt_skipped_frames == 0 {
-        return Err("oversized 12 MiB cubemap failed to trigger carry-over skip debt".into());
+    if queue.metrics.oversized_deferred != 1 {
+        return Err(format!(
+            "expected oversized 12 MiB cubemap to be deferred (1), got {}",
+            queue.metrics.oversized_deferred
+        ));
     }
 
     // Verify WarmScene was 100% read-only (digest untouched!).
@@ -773,18 +787,32 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
         return Err("CellUploadQueue mutated WarmScene pixels!".into());
     }
 
-    // Adopt into arriving scene and verify 100% base + 32 flipbook frame reuse (0 new images.add).
+    // Adopt into arriving scene and verify 100% reuse of all 53 within-budget handles
+    // (20 walls + 1 flipbook base + 32 flipbook frames), while the deferred 12 MiB cubemap
+    // builds cleanly on the synchronous load path with 0 fallbacks.
     let live_shared = SharedImages::default();
     live_shared.adopt_provenance(expected_prov);
     let adopted = queue
         .adopt_for_scene(&expected_textures, &live_shared, &mut ledger)
         .ok_or("adopt_for_scene returned None")?;
-    // 20 walls + 1 flipbook base + 32 flipbook frames + 1 cubemap = 54 handles.
-    if !adopted.was_complete || adopted.reused_count != 54 {
+    if !adopted.was_complete || adopted.reused_count != 53 {
         return Err(format!(
-            "expected full adoption of 54 handles (incl. 32 flipbook frames), got complete={}, reused={}",
+            "expected full adoption of 53 within-budget handles (incl. 32 flipbook frames), got complete={}, reused={}",
             adopted.was_complete, adopted.reused_count
         ));
+    }
+    let cube_tex = expected_textures
+        .get("sky_cube2k")
+        .ok_or("sky_cube2k missing from expected_textures")?;
+    let (cube_h, cube_bytes, cube_pk) =
+        live_shared.image_pooled("sky_cube2k", cube_tex, &mut images, Some(&mut pool), false);
+    if cube_bytes < 10 * MIB as usize || cube_pk.is_none() || images.get(cube_h.id()).is_none() {
+        return Err(format!(
+            "deferred 12 MiB cubemap failed clean sync build on arrival: bytes={cube_bytes}"
+        ));
+    }
+    if upload_fallback_count() != 0 {
+        return Err("M2-4 unexpectedly hit fallback texture".into());
     }
     let images_before_spawn = images.len();
     let (_spawner, _) = Spawner::sharing_pooled(
@@ -812,8 +840,10 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
         ));
     }
     Ok(format!(
-        "54 staged handles (incl. 32-frame flipbook & 2K cubemap), debt_skips={}, 0 re-uploads, WarmScene read-only",
-        queue.metrics.debt_skipped_frames
+        "53 staged handles (incl. 32-frame flipbook), oversized_deferred={} (max_frame_bytes={} KiB <= {} KiB), 0 re-uploads, WarmScene read-only",
+        queue.metrics.oversized_deferred,
+        queue.metrics.max_frame_bytes / 1024,
+        budget.upload_budget_bytes_normal / 1024
     ))
 }
 
@@ -1526,6 +1556,69 @@ fn build_minimal_spawn_app(gpu_class: GpuStreamingClass) -> App {
     app
 }
 
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+/// Computes a sorted multiset of content hashes across every live `SceneEntity`'s
+/// `OdysseyMaterial` bound image slots (`base`, `lightmap`, `envmap`, `sphere_envmap`,
+/// `bump_normal`, `pbr_rm`, `dir_lightmap`), hashing dimensions, format, mip count,
+/// sampler descriptor, and raw pixel bytes (`M1` aliasing/content parity oracle).
+fn collect_material_texture_digests(app: &mut App) -> Vec<u64> {
+    let mat_ids: Vec<AssetId<OdysseyMaterial>> = app
+        .world_mut()
+        .query::<&MeshMaterial3d<OdysseyMaterial>>()
+        .iter(app.world())
+        .map(|m| m.0.id())
+        .collect();
+    let materials = app.world().resource::<Assets<OdysseyMaterial>>();
+    let images = app.world().resource::<Assets<Image>>();
+    let mut digests = Vec::with_capacity(mat_ids.len());
+    for mat_id in mat_ids {
+        let Some(mat) = materials.get(mat_id) else {
+            continue;
+        };
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let slots = [
+            &mat.base,
+            &mat.lightmap,
+            &mat.envmap,
+            &mat.sphere_envmap,
+            &mat.bump_normal,
+            &mat.pbr_rm,
+            &mat.dir_lightmap,
+        ];
+        for (idx, slot) in slots.iter().enumerate() {
+            h = fnv1a_update(h, &[idx as u8]);
+            if let Some(handle) = slot
+                && let Some(img) = images.get(handle.id())
+            {
+                h = fnv1a_update(h, &[1]);
+                let d = &img.texture_descriptor;
+                h = fnv1a_update(h, &d.size.width.to_le_bytes());
+                h = fnv1a_update(h, &d.size.height.to_le_bytes());
+                h = fnv1a_update(h, &d.size.depth_or_array_layers.to_le_bytes());
+                h = fnv1a_update(h, &d.mip_level_count.to_le_bytes());
+                h = fnv1a_update(h, format!("{:?}", d.format).as_bytes());
+                h = fnv1a_update(h, format!("{:?}", img.sampler).as_bytes());
+                if let Some(data) = img.data.as_deref() {
+                    h = fnv1a_update(h, &(data.len() as u64).to_le_bytes());
+                    h = fnv1a_update(h, data);
+                }
+            } else {
+                h = fnv1a_update(h, &[0]);
+            }
+        }
+        digests.push(h);
+    }
+    digests.sort_unstable();
+    digests
+}
+
 fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, String> {
     let _guard = StaticGuard::capture();
     BLOCKS_ON_GPU.store(true, Ordering::Relaxed);
@@ -1617,6 +1710,10 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         .query_filtered::<Entity, With<SceneEntity>>()
         .iter(app_potato.world())
         .count();
+    let potato_b_digests = collect_material_texture_digests(&mut app_potato);
+    if potato_b_digests.is_empty() {
+        return Err("M2-10 potato end_m01ab produced 0 material texture digests".into());
+    }
 
     if potato_hits_ab == 0 {
         return Err("expected shared textures between end_m01aa and end_m01ab to hit AssetTexturePool on Potato!".into());
@@ -1664,46 +1761,151 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         .query_filtered::<Entity, With<SceneEntity>>()
         .iter(app_cold.world())
         .count();
+    let cold_b_digests = collect_material_texture_digests(&mut app_cold);
 
     if staged_b_facts != cold_b_facts
         || staged_b_lights != cold_b_lights
         || staged_b_ents != cold_b_ents
+        || potato_b_digests != cold_b_digests
     {
         return Err(format!(
-            "pooled vs cold end_m01ab parity mismatch: lights={staged_b_lights} vs {cold_b_lights}, ents={staged_b_ents} vs {cold_b_ents}"
+            "pooled vs cold end_m01ab parity mismatch: lights={staged_b_lights} vs {cold_b_lights}, ents={staged_b_ents} vs {cold_b_ents}, material_digests={} vs {}",
+            potato_b_digests.len(),
+            cold_b_digests.len()
         ));
     }
 
-    // 3. Standard dGPU dormant pool A -> B -> A revisit: verify dormant LRU
-    //    caches departing static textures and scores dormant_hits > 0 on revisit.
+    // 3. Standard dGPU background-staged (`CellUploadQueue` + `adopt_for_scene`)
+    //    AND dormant pool A -> B -> A revisit: verify real KOTOR 1 `adopt_for_scene`
+    //    produces 100% bit-identical material-texture digests vs cold sync (`M1`),
+    //    mesh advisory bytes are tracked (`H3`), and dormant LRU hits on revisit.
     let prep_d_a1 = installer
         .prepare(&req_a, true)
         .map_err(|e| format!("prepare dgpu a1: {e}"))?;
+    let prep_d_b_warm = installer
+        .prepare(&req_b, true)
+        .map_err(|e| format!("prepare dgpu b warm: {e}"))?;
     let prep_d_b = installer
         .prepare(&req_b, true)
         .map_err(|e| format!("prepare dgpu b: {e}"))?;
     let prep_d_a2 = installer
         .prepare(&req_a, true)
         .map_err(|e| format!("prepare dgpu a2: {e}"))?;
-    let mut app_dgpu = build_minimal_spawn_app(GpuStreamingClass::from_adapter(
+    let dgpu_class = GpuStreamingClass::from_adapter(
         GpuDeviceClass::Discrete,
         Some(8 * GIB),
         None,
         true,
         8192,
-        None,
+        Some(true),
         false,
         Some(192 * MIB as usize),
         None,
-    ));
+    );
+    let mut app_dgpu = build_minimal_spawn_app(dgpu_class);
     app_dgpu.world_mut().insert_resource(SceneContent(Box::new(
         prep_d_a1.scene.ok_or("dgpu a1 missing")?,
     )));
     app_dgpu.update();
+
+    // Stage end_m01ab via CellUploadQueue before entering it, then spawn & adopt!
+    let stage_loader = StreamLoader::new(1);
+    let created = Instant::now();
+    let warm_inputs = SceneInputs {
+        game: Game::Kotor1,
+        module: "end_m01ab".into(),
+        enhanced_lightmaps: false,
+        classic_lighting: false,
+        chosen_lighting: None,
+        bake_override: None,
+        level_data_ptr: 0,
+        forget_gen: kjk_game::viewer::forget_generation(),
+        loose_override_stamp: 0,
+        profile_stamp: 0,
+        odyssey_only: false,
+    };
+    stage_loader.publish_warm_scene_for_probe(
+        CellKey::module(Game::Kotor1, "end_m01ab"),
+        warm_inputs,
+        prep_d_b_warm.scene.ok_or("dgpu b warm missing")?,
+        created,
+    );
+    let stage_budget = standard_budget();
+    let mut step_now = created + STAGE_DWELL + Duration::from_millis(10);
+    for _ in 0..120 {
+        let mut queue = app_dgpu
+            .world_mut()
+            .remove_resource::<CellUploadQueue>()
+            .ok_or("CellUploadQueue missing")?;
+        let mut pool = app_dgpu
+            .world_mut()
+            .remove_resource::<AssetTexturePool>()
+            .ok_or("AssetTexturePool missing")?;
+        let mut ledger = app_dgpu
+            .world_mut()
+            .remove_resource::<CellVramLedger>()
+            .ok_or("CellVramLedger missing")?;
+        let mut slot_alloc = app_dgpu
+            .world_mut()
+            .remove_resource::<StreamSlotAllocator>()
+            .ok_or("StreamSlotAllocator missing")?;
+        let done = {
+            let mut images = app_dgpu.world_mut().resource_mut::<Assets<Image>>();
+            queue.step_with_loader(
+                &stage_loader,
+                &stage_budget,
+                &dgpu_class,
+                Some(2000),
+                false,
+                false,
+                false,
+                &mut images,
+                &mut pool,
+                &mut ledger,
+                &mut slot_alloc,
+                step_now,
+            );
+            queue.status().is_some_and(|(_, _, _, d)| d)
+        };
+        app_dgpu.world_mut().insert_resource(queue);
+        app_dgpu.world_mut().insert_resource(pool);
+        app_dgpu.world_mut().insert_resource(ledger);
+        app_dgpu.world_mut().insert_resource(slot_alloc);
+        step_now += Duration::from_millis(16);
+        if done {
+            break;
+        }
+    }
+
     app_dgpu.world_mut().insert_resource(SceneContent(Box::new(
         prep_d_b.scene.ok_or("dgpu b missing")?,
     )));
     app_dgpu.update();
+    let dgpu_adopted = app_dgpu
+        .world()
+        .resource::<CellUploadQueue>()
+        .metrics
+        .adoptions_reused_textures;
+    if dgpu_adopted == 0 {
+        return Err("real K1 end_m01ab failed to adopt background-staged textures!".into());
+    }
+    let dgpu_b_digests = collect_material_texture_digests(&mut app_dgpu);
+    if dgpu_b_digests != cold_b_digests {
+        return Err(format!(
+            "background-staged adopt_for_scene end_m01ab material-texture digest mismatch vs cold! ({} vs {})",
+            dgpu_b_digests.len(),
+            cold_b_digests.len()
+        ));
+    }
+    let dgpu_mesh_bytes = app_dgpu
+        .world()
+        .resource::<CellVramLedger>()
+        .total_mesh_bytes_advisory();
+    if dgpu_mesh_bytes == 0 {
+        return Err(
+            "H3: CellVramLedger.total_mesh_bytes_advisory was 0 after real K1 spawn".into(),
+        );
+    }
     let dgpu_dormant_after_ab = app_dgpu
         .world()
         .resource::<AssetTexturePool>()
@@ -1727,7 +1929,9 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
     }
 
     Ok(format!(
-        "K1 end_m01aa->ab->aa: timing={timing_a1}, potato_live_hits={potato_hits_ab}->{potato_hits_aba} (dormant=0), dgpu_dormant_hits={dgpu_dormant_hits}, 100% parity (lights={cold_b_lights}, ents={cold_b_ents}), fallbacks=0"
+        "K1 end_m01aa->ab->aa: timing={timing_a1}, potato_live_hits={potato_hits_ab}->{potato_hits_aba} (dormant=0), dgpu_adopted={dgpu_adopted}, dgpu_dormant_hits={dgpu_dormant_hits}, mesh_vram={} KiB, 100% material-texture content parity ({} mats, lights={cold_b_lights}, ents={cold_b_ents}), fallbacks=0",
+        dgpu_mesh_bytes / 1024,
+        cold_b_digests.len()
     ))
 }
 

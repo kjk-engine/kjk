@@ -228,13 +228,13 @@ impl GpuStreamingClass {
         if let Some(forced) = self.stage_override {
             return forced;
         }
+        // Note: `self.low_vram` already enforces `dedicated_vram_bytes > LOW_VRAM_LIMIT_BYTES`
+        // AND treats unknown VRAM (`None`) as `low_vram = true` unless explicitly overridden
+        // via `KJK_LOW_VRAM=0` (`L3`: consistent with `effective_dormant_pool_bytes`).
         budget.speculative_render
             && budget.tier != StreamingTier::Potato
             && self.device_class == GpuDeviceClass::Discrete
             && !self.low_vram
-            && self
-                .dedicated_vram_bytes
-                .is_some_and(|bytes| bytes > crate::shadows::LOW_VRAM_LIMIT_BYTES)
     }
 
     /// Effective byte cap for dormant (unpinned) strong texture handles in
