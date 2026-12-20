@@ -1064,7 +1064,13 @@ fn spawn_strands_and_leaves(
                 .try_normalize()
                 .unwrap_or_else(|| n.cross(Vec3::X).normalize());
             let side = n.cross(up_wall).normalize();
-            let turn = (hash_f32(h.seed, 41) - 0.5) * 1.6;
+            // The woody runner follows a nearly horizontal rock seam. Its shoots
+            // share the hold and seed, so both meshes need the same small tilt.
+            let turn_span = match kind.name.as_str() {
+                "ivy-fork" | "ivy-shoots" => 0.28,
+                _ => 1.6,
+            };
+            let turn = (hash_f32(h.seed, 41) - 0.5) * turn_span;
             let (st, ct) = turn.sin_cos();
             ((up_wall * ct + side * st).normalize(), n)
         } else {
