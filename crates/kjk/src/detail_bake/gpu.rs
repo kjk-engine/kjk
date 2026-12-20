@@ -1413,7 +1413,9 @@ pub(super) fn bake_lights(
             }
         }
     }
-    smooth_shadows(&maps, &points, &counts, &mut shadowed, &open);
+    // The counted texels by their place, for every smoothing of the bake.
+    let places = Places::new(&points, &counts);
+    smooth_shadows(&maps, &points, &counts, &places, &mut shadowed, &open);
     lap("smoothing the shadows".into(), &mut times);
     let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
     let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
@@ -1501,10 +1503,7 @@ pub(super) fn bake_lights(
             sunlit = Some(shares);
             // The sky's light changes slowly over a surface, so the noise
             // of its random rays is smoothed away.
-            let sky = smooth_values(
-                &maps,
-                &points,
-                &counts,
+            let sky = smooth_values(&maps, &points, &counts, &places,
                 &seen.iter().map(|[_, sky]| Vec3::splat(*sky)).collect::<Vec<_>>(),
             );
             for (dir, sky_dir) in sky_dir_weighted.iter_mut().zip(&sky_dirs) {
@@ -1686,16 +1685,10 @@ pub(super) fn bake_lights(
             let gathered = gather(&from_a, &from_b, MODE_BOUNCE_NEW, 10 + pass as u32)?;
             // Bounced light changes slowly over a surface, so the noise of
             // its random rays is smoothed away over the texels around.
-            bounce_a = smooth_values(
-                &maps,
-                &points,
-                &counts,
+            bounce_a = smooth_values(&maps, &points, &counts, &places,
                 &gathered.iter().map(|[a, _, _, _]| *a).collect::<Vec<_>>(),
             );
-            bounce_b = smooth_values(
-                &maps,
-                &points,
-                &counts,
+            bounce_b = smooth_values(&maps, &points, &counts, &places,
                 &gathered.iter().map(|[_, b, glow, _]| *b + *glow).collect::<Vec<_>>(),
             );
             if pass + 1 == BOUNCES {
@@ -1766,10 +1759,7 @@ pub(super) fn bake_lights(
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
             let gain = options.sky_bounce_gain;
-            bounced = smooth_values(
-                &maps,
-                &points,
-                &counts,
+            bounced = smooth_values(&maps, &points, &counts, &places,
                 &gathered.iter().map(|[_, b, _, _]| *b * gain).collect::<Vec<_>>(),
             );
             if pass + 1 == sky_bounces {
@@ -1887,13 +1877,9 @@ pub(super) fn bake_lights(
         }
         lap("fitting the sun".into(), &mut times);
     }
-    let base: Vec<Vec3> = (points.iter())
-        .map(|point| (stored_at(point) / 2.0).powf(GAMMA))
-        .collect();
+    let base: Vec<Vec3> = super::parallel(count, |i| (stored_at(&points[i]) / 2.0).powf(GAMMA));
     let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
-    let shown_live: Vec<Vec3> = (0..count)
-        .map(|i| stored_level(base[i] + unshadowed[i]))
-        .collect();
+    let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
     // A prop's texels take their room's level and do not count toward it.
     let counted: Vec<usize> = (0..count)
         .filter(|&i| points[i].inside && counts[i] && maps[points[i].map].prop.is_none())
@@ -1904,7 +1890,7 @@ pub(super) fn bake_lights(
     // What each texel counts for in its room's level (`GpuOptions::weigh`).
     let even_weights = vec![1.0f32; count];
     let lit_weights: Vec<f32> = if options.weigh {
-        points[..count].iter().map(|point| luma(stored_at(point))).collect()
+        super::parallel(count, |i| luma(stored_at(&points[i])))
     } else {
         even_weights.clone()
     };
@@ -2360,7 +2346,7 @@ pub(super) fn bake_lights(
             (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
         })
         .collect();
-    let smoothed_dir = smooth_values(&maps, &points, &counts, &raw_dir);
+    let smoothed_dir = smooth_values(&maps, &points, &counts, &places, &raw_dir);
     lap("pictures: smoothing the light's ways".into(), &mut times);
     let mut dir_vecs = Vec::with_capacity(count);
     let mut dir_strengths = Vec::with_capacity(count);
@@ -3437,14 +3423,27 @@ fn nearest_texels(
 ) -> Vec<Option<usize>> {
     const CELL: f32 = 0.5;
     const RINGS: i32 = 8;
-    let rooms: Vec<String> = maps.iter().map(room_name).collect();
+    // Each lightmap's room as a number: lightmaps of the same room share it.
+    let mut numbers: HashMap<String, usize> = HashMap::new();
+    let rooms: Vec<usize> = (maps.iter())
+        .map(|map| {
+            let next = numbers.len();
+            *numbers.entry(room_name(map)).or_insert(next)
+        })
+        .collect();
     let mut grid: HashMap<IVec3, Vec<usize>> = HashMap::new();
     for &i in counted {
         grid.entry((points[i].at / CELL).floor().as_ivec3()).or_default().push(i);
     }
-    (at.iter().zip(map_of))
-        .map(|(at, map)| {
-            let map = (*map)?;
+    // A probe's six places stand at one point, so each run of places with
+    // the same point and lightmap is searched once.
+    let firsts: Vec<usize> = (0..at.len())
+        .filter(|&k| k == 0 || at[k] != at[k - 1] || map_of[k] != map_of[k - 1])
+        .collect();
+    let found: Vec<Option<usize>> = super::parallel(firsts.len(), |run| {
+            let k = firsts[run];
+            let (at, map) = (&at[k], map_of[k]);
+            let map = map?;
             let room = &rooms[map];
             let key = (*at / CELL).floor().as_ivec3();
             let mut best: Option<(f32, usize)> = None;
@@ -3479,6 +3478,14 @@ fn nearest_texels(
                 }
             }
             best.map(|(_, i)| i)
+        });
+    let mut run = 0;
+    (0..at.len())
+        .map(|k| {
+            if run + 1 < firsts.len() && firsts[run + 1] == k {
+                run += 1;
+            }
+            found[run]
         })
         .collect()
 }
@@ -3498,10 +3505,10 @@ fn smooth_shadows(
     maps: &[Stored],
     points: &[Point],
     counts: &[bool],
+    places: &Places,
     shadowed: &mut [Vec3],
     open: &[Vec3],
 ) {
-    let places = Places::new(points, counts);
     let share = |i: usize| -> Vec3 {
         let o = open[i];
         let s = shadowed[i];
@@ -3713,9 +3720,9 @@ fn room_levels(
     points: &[Point],
     (counted, weights): (&[usize], &[f32]),
     (base, added): (&[Vec3], &[Vec3]),
-    target: &dyn Fn(&[usize]) -> f32,
+    target: &(dyn Fn(&[usize]) -> f32 + Sync),
     range: Option<(f32, f32)>,
-    level: &dyn Fn(Vec3) -> Vec3,
+    level: &(dyn Fn(Vec3) -> Vec3 + Sync),
 ) -> RoomLevels {
     let mut by_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
     for &i in counted {
@@ -3724,9 +3731,9 @@ fn room_levels(
             .or_default()
             .push(i);
     }
-    let mut scale_of_room: HashMap<String, f32> = HashMap::new();
-    let mut rooms = Vec::new();
-    for (name, texels) in by_room {
+    // Each room is worked out on a thread of its own. A room's sums run in
+    // the same order as one room after the other.
+    let work = |(name, texels): (&String, &Vec<usize>)| {
         let weight = texels.iter().map(|&i| weights[i]).sum::<f32>().max(1e-9);
         let mean = |k: f32| {
             texels
@@ -3756,16 +3763,24 @@ fn room_levels(
         } else {
             1.0
         };
-        rooms.push(RoomLevel {
+        RoomLevel {
             name: name.clone(),
             texels: texels.len(),
             target: live_mean,
             before: mean(1.0),
             after: mean(scale),
             scale,
-        });
-        scale_of_room.insert(name, scale);
-    }
+        }
+    };
+    let work = &work;
+    let rooms: Vec<RoomLevel> = std::thread::scope(|scope| {
+        let running: Vec<_> = by_room.iter().map(|room| scope.spawn(move || work(room))).collect();
+        running
+            .into_iter()
+            .map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    let scale_of_room: HashMap<String, f32> = rooms.iter().map(|room| (room.name.clone(), room.scale)).collect();
     let scale = (maps.iter())
         .map(|map| scale_of_room.get(&room_name(map)).copied().unwrap_or(1.0))
         .collect();
@@ -4146,8 +4161,7 @@ fn lamps(
 /// The values of the texels, each the mean of its neighbours on the same
 /// surface as far as `BOUNCE_RINGS` texels around it (`Places::mean`),
 /// weighted to fall off with distance.
-fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3]) -> Vec<Vec3> {
-    let places = Places::new(points, counts);
+fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], places: &Places, values: &[Vec3]) -> Vec<Vec3> {
     super::parallel(points.len(), |index| {
         if !counts[index] {
             return values[index];
