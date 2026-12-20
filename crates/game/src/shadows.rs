@@ -1940,7 +1940,7 @@ fn kept_lights(
 
 /// Writes the casters nearest the camera and their capsules for the
 /// shader.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn upload(
     (casters, boxes, mut plan): (Res<Casters>, Res<Boxes>, ResMut<TilePlan>),
     mut slots: ResMut<CasterSlots>,

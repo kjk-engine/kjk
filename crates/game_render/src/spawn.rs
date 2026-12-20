@@ -43,7 +43,7 @@ use kjk_game::scene::{
     add_cut_culling, animate, animation_seconds, animator, blade_mesh, cull_rooms, fill_variant,
     find_controlled, flipbook_images, fly, game_to_bevy, local_bounds, local_triangles,
     material_image, minimized_frame, odyssey_mesh, placement, primary_scene_changed,
-    reserve_variant, room_at, sync_primary_rev, to_bevy_world, to_game_world, to_mat4, within,
+    reserve_variant, room_at, to_game_world, to_mat4, within,
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::Placed;
@@ -163,7 +163,6 @@ impl Plugin for ScenePlugin {
                 // `tick_cell_teardown_queue` drains departing cells (immediately for
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
-                    sync_primary_rev,
                     apply_render_origin_rebase,
                     spawn_cells.in_set(SceneSpawn),
                     activate_area,
@@ -180,6 +179,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<PrimarySceneRev>()
             .init_resource::<RenderOrigin>()
             .init_resource::<ActiveWaterSdfParams>()
+            .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
@@ -3015,23 +3015,44 @@ impl SceneTextures {
     }
 }
 
-/// Lets go of transient `SceneTextures` handles once `SceneSpawn`..`WarmupStart`
-/// consumers (`scene_fx`) have read them, and prunes CPU pixel buffers for each
-/// spawned cell whose pixels have not yet been pruned — mutating `ActiveScenes`
-/// directly WITHOUT bumping `PrimarySceneRev` and WITHOUT `bypass_change_detection()`.
-fn forget_scene_textures(
+/// Lets go of transient `SceneTextures` handles for the active primary cell
+/// once `SceneSpawn`..`WarmupStart` consumers (`scene_fx`) have read them, and
+/// prunes CPU pixel buffers ONLY for `CellRenderState::Active` cells (`H4`) —
+/// keeping `ResidentHidden` cells' `SceneTextures` and pixels intact until they
+/// are promoted and laid out, and bypassing `ActiveScenes` change detection
+/// (`L1`).
+pub(crate) fn forget_scene_textures(
     mut textures: ResMut<SceneTextures>,
     scenes: Option<ResMut<ActiveScenes>>,
     animated: Option<Res<AnimatedMaterials>>,
     keep_pixels: Option<Res<kjk_game::scene::KeepSceneTexturePixels>>,
 ) {
-    textures.0.clear();
+    let Some(mut scenes) = scenes else {
+        textures.0.clear();
+        return;
+    };
+    let active_cells: Vec<RenderCell> = scenes
+        .iter()
+        .filter(|(_, entry)| entry.state == CellRenderState::Active)
+        .map(|(&cell, _)| cell)
+        .collect();
+    // Retain `SceneTextures` entries for `ResidentHidden` / `PendingSpawn` cells
+    // so `scene_fx::spawn_laid_out` finds them upon later promotion (`H4`).
+    for &cell in &active_cells {
+        textures.0.remove(&cell);
+    }
     if keep_pixels.is_some() {
         return;
     }
-    let Some(mut scenes) = scenes else { return };
+    let any_to_prune = scenes
+        .iter()
+        .any(|(_, entry)| !entry.pixels_pruned && entry.state == CellRenderState::Active);
+    if !any_to_prune {
+        return;
+    }
+    let scenes = scenes.bypass_change_detection();
     for (&cell, entry) in scenes.iter_mut() {
-        if entry.pixels_pruned || matches!(entry.state, CellRenderState::PendingSpawn { .. }) {
+        if entry.pixels_pruned || entry.state != CellRenderState::Active {
             continue;
         }
         entry.pixels_pruned = true;
@@ -3082,8 +3103,10 @@ pub(crate) fn init_streaming_resources(app: &mut App) {
         .init_resource::<crate::cell_streamer::CellTeardownQueue>()
         .init_resource::<kjk_game::scene::ActiveScenes>()
         .init_resource::<kjk_game::scene::PrimarySceneRev>()
+        .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
-        .init_resource::<kjk_game::scene::TeardownPolicy>();
+        .init_resource::<kjk_game::scene::TeardownPolicy>()
+        .init_resource::<ActiveFittedGrid>();
 }
 
 /// Bundled streaming resources for [`spawn_cells`] (keeping system param count
@@ -3131,7 +3154,7 @@ pub(crate) fn spawn_cells(
         .render_origin
         .as_deref()
         .copied()
-        .unwrap_or_default();
+        .unwrap_or(RenderOrigin::default());
     let bypass_pool = streaming.keep_pixels.is_some();
     let enhanced = lighting.is_some_and(|l| l.enhanced());
 
@@ -3223,7 +3246,9 @@ pub(crate) fn spawn_cells(
         spawner.ray_slot = Some(slot);
 
         let cell_root_pos = origin.cell_root_translation(origin_mm);
-        // Lights in shifted Bevy world space (model offset + cell root offset).
+        // Lights stored in unshifted module-local Bevy space (`H2`) so hidden
+        // cells never go stale across `RenderOrigin` rebases; `activate_area`
+        // applies `cell_root_translation(entry.origin_mm)` exactly once.
         let mut lights = Vec::new();
         let mut light_rooms = Vec::new();
         let mut flagged = 0usize;
@@ -3255,7 +3280,7 @@ pub(crate) fn spawn_cells(
             }) {
                 let local =
                     to_mat4(&placed.ir.nodes[light.node].world).transform_point3(Vec3::ZERO);
-                let position = cell_root_pos + game_to_bevy() * frame.transform_point3(local);
+                let position = game_to_bevy() * frame.transform_point3(local);
                 let key = format!(
                     "type {}{}",
                     light.dynamic_type,
@@ -3279,8 +3304,7 @@ pub(crate) fn spawn_cells(
         }
         if let Some(sun) = &loaded.sun {
             let gpu = GpuLight {
-                position_radius: (cell_root_pos + game_to_bevy() * Vec3::from_array(sun.at))
-                    .extend(sun.radius),
+                position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
                 color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
                 kind: UVec4::new(0, 2, 0, 0),
                 ..Default::default()
@@ -3330,8 +3354,7 @@ pub(crate) fn spawn_cells(
                             .unwrap_or(Vec3::ZERO);
                         let cone = light["cone"].as_f64().unwrap_or(0.0) as f32;
                         lights.push(GpuLight {
-                            position_radius: (cell_root_pos + game_to_bevy() * at)
-                                .extend(radius as f32),
+                            position_radius: (game_to_bevy() * at).extend(radius as f32),
                             color_multiplier: colour.extend(1.0),
                             kind: UVec4::new(
                                 0,
@@ -3719,15 +3742,16 @@ pub(crate) use activate_area as spawn_scene;
 pub(crate) fn add_spawn_systems(app: &mut App) {
     app.init_resource::<ActiveScenes>()
         .init_resource::<PrimarySceneRev>()
+        .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
         .init_resource::<ActiveWaterSdfParams>()
+        .init_resource::<ActiveFittedGrid>()
         .add_message::<CellAdded>()
         .add_message::<CellRemoved>()
         .add_message::<PrimaryCellChanged>()
         .add_systems(
             Update,
             (
-                kjk_game::scene::sync_primary_rev,
                 apply_render_origin_rebase,
                 spawn_cells.in_set(SceneSpawn),
                 activate_area,
@@ -3742,6 +3766,12 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct ActiveWaterSdfParams(pub kjk_game::water_sdf::WaterSdfParams);
 
+/// Active shifted fitted-lights GPU grid buffer (`M7`) so `apply_render_origin_rebase`
+/// shifts `frame.xy` and light positions directly on the CPU without precision-losing
+/// `position + world_origin` math inside shaders.
+#[derive(Resource, Default, Clone)]
+pub(crate) struct ActiveFittedGrid(pub Vec<u8>);
+
 /// Bundled resources updated atomically by [`apply_render_origin_rebase`].
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct RebaseResources<'w> {
@@ -3754,6 +3784,7 @@ pub(crate) struct RebaseResources<'w> {
     scene_lights: Option<ResMut<'w, SceneLights>>,
     area_lights: Option<ResMut<'w, kjk_game::lights::AreaLights>>,
     fitted_vol: Option<ResMut<'w, crate::volumetrics::FittedVolumeLights>>,
+    fitted_grid: Option<ResMut<'w, ActiveFittedGrid>>,
     fog_grid_area: Option<ResMut<'w, crate::fog_grid::FogGridArea>>,
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
     rain_params: Option<ResMut<'w, crate::rain::MapParams>>,
@@ -3763,7 +3794,7 @@ pub(crate) struct RebaseResources<'w> {
 /// Applies a snapped [`RenderOrigin`] floating-origin rebase atomically across
 /// every mounted cell root, unparented camera/atmosphere entity, cached CPU
 /// coordinate (culling, occlusion queries, dangly/cloth/hair history), light
-/// buffers, and world-space shader parameter uniforms (`B6`, `B7`, `H2`, `H3`).
+/// buffers, and world-space shader parameter uniforms (`B6`, `B7`, `H2`, `H3`, `M3`, `M7`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn apply_render_origin_rebase(
     origin: Option<Res<RenderOrigin>>,
@@ -3776,19 +3807,16 @@ pub(crate) fn apply_render_origin_rebase(
     mut danglies: Query<&mut kjk_game::dangly::Dangly>,
     mut res: RebaseResources,
     mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
-    mut last_gen: Local<u64>,
+    mut last_origin_mm: Local<[i64; 3]>,
 ) {
     let Some(origin) = origin else {
         return;
     };
-    if origin.generation == *last_gen {
+    if origin.origin_mm == *last_origin_mm {
         return;
     }
-    *last_gen = origin.generation;
-    if origin.generation == 0 {
-        return;
-    }
-    let shift_bevy = origin.last_shift_bevy();
+    let shift_bevy = origin.delta_bevy_from(*last_origin_mm);
+    *last_origin_mm = origin.origin_mm;
     let origin_bevy = origin.origin_bevy();
     let wrapped_phase = origin.wrapped_phase_bevy();
 
@@ -3854,6 +3882,14 @@ pub(crate) fn apply_render_origin_rebase(
                 light.position_radius.x -= shift_bevy.x;
                 light.position_radius.y -= shift_bevy.y;
                 light.position_radius.z -= shift_bevy.z;
+            }
+        }
+        if let Some(grid) = res.fitted_grid.as_deref_mut()
+            && !grid.0.is_empty()
+        {
+            crate::fitted_lights::shift_grid_bytes(&mut grid.0, -shift_bevy);
+            if let Some(buffers) = buffers.as_deref_mut() {
+                crate::fitted_lights::fill_grid(buffers, grid.0.clone());
             }
         }
         if let Some(fog_area) = res.fog_grid_area.as_deref_mut() {
@@ -3936,6 +3972,7 @@ pub(crate) struct ActivateAreaState<'w> {
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
+    fitted_grid: Option<ResMut<'w, ActiveFittedGrid>>,
     area_lights: Option<ResMut<'w, kjk_game::lights::AreaLights>>,
     primary_slot: Option<ResMut<'w, kjk_game::vram_pool::PrimaryStreamSlot>>,
     primary_ray_slot: Option<ResMut<'w, crate::ray_structures::PrimaryRaySlot>>,
@@ -3970,22 +4007,29 @@ pub(crate) fn activate_area(
     cell_members: Query<(Entity, &CellMember)>,
     mut state: ActivateAreaState,
 ) {
-    scenes.flush_messages(&mut msg_added, &mut msg_removed, &mut msg_primary);
-    let rev_now = scenes.primary_rev();
-    if primary_rev.0 != rev_now {
-        primary_rev.0 = rev_now;
+    if scenes.has_pending_messages() {
+        scenes.bypass_change_detection().flush_messages(
+            &mut msg_added,
+            &mut msg_removed,
+            &mut msg_primary,
+        );
     }
     if !scenes.needs_activate() {
         return;
     }
     let primary_cell = scenes.primary_cell();
-    // Wait until the primary cell has been spawned by `spawn_cells`.
+    // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
+    // do NOT bump `PrimarySceneRev` until activation actually runs.
     if let Some(p) = primary_cell
         && scenes
             .entry(p)
             .is_some_and(|e| matches!(e.state, CellRenderState::PendingSpawn { .. }))
     {
         return;
+    }
+    let rev_now = scenes.primary_rev();
+    if primary_rev.0 != rev_now {
+        primary_rev.0 = rev_now;
     }
 
     // Update `SceneRoot`, `DormantCell`, and root `Visibility` across all mounted cells.
@@ -4046,13 +4090,19 @@ pub(crate) fn activate_area(
             .origin
             .as_deref()
             .map_or(Vec3::ZERO, RenderOrigin::origin_bevy);
+        // Exact shifted render-space offset for this cell (`cell_origin - render_origin`,
+        // `H2`), applied ONCE to every module-space area resource.
+        let cell_offset_bevy = state.origin.as_deref().map_or_else(
+            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
+            |o| o.cell_root_translation(entry.origin_mm),
+        );
         if let Some(culling) = state.culling.as_deref_mut() {
             *culling = area.culling.clone();
+            if cell_offset_bevy != Vec3::ZERO {
+                culling.shift_origin(-cell_offset_bevy);
+            }
             if let Some(queries) = state.queries.as_deref_mut() {
                 queries.reset(culling.bounds());
-                if origin_bevy != Vec3::ZERO {
-                    queries.shift_origin(origin_bevy);
-                }
             }
         }
         if let Some(warmup_module) = state.warmup_module.as_deref_mut()
@@ -4065,10 +4115,10 @@ pub(crate) fn activate_area(
             Some((img, params)) => (img.clone(), *params),
             None => kjk_game::water_sdf::build_area_water_sdf(loaded),
         };
-        if sdf_params.info.y > 0.5 && origin_bevy != Vec3::ZERO {
-            sdf_params.bounds.x -= origin_bevy.x;
-            sdf_params.bounds.y -= origin_bevy.z;
-            sdf_params.info.x -= origin_bevy.y;
+        if sdf_params.info.y > 0.5 && cell_offset_bevy != Vec3::ZERO {
+            sdf_params.bounds.x += cell_offset_bevy.x;
+            sdf_params.bounds.y += cell_offset_bevy.z;
+            sdf_params.info.x += cell_offset_bevy.y;
         }
         if let Some(water) = state.water_sdf.as_deref_mut() {
             water.0 = sdf_params;
@@ -4090,7 +4140,7 @@ pub(crate) fn activate_area(
         commands.insert_resource(AreaFogColor(rgb));
         commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
         // Camera far plane
-        kjk_game::scene_camera::apply_area_far_plane(area.view_far, &mut cameras);
+        kjk_game::scene_camera::apply_area_far_plane(loaded, &mut cameras);
 
         // Lighting mode & fitted lights grid
         let fitted_before = kjk_game::light_mode::in_shaders();
@@ -4116,17 +4166,24 @@ pub(crate) fn activate_area(
                 info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
                 crate::fitted_lights::prebuild_from_lights(loaded, &area.culling.fight, &fitted)
             };
-            if origin_bevy != Vec3::ZERO {
+            if cell_offset_bevy != Vec3::ZERO {
                 for light in &mut prebuilt.placed {
-                    light.position_radius.x -= origin_bevy.x;
-                    light.position_radius.y -= origin_bevy.y;
-                    light.position_radius.z -= origin_bevy.z;
+                    light.position_radius.x += cell_offset_bevy.x;
+                    light.position_radius.y += cell_offset_bevy.y;
+                    light.position_radius.z += cell_offset_bevy.z;
                 }
+                crate::fitted_lights::shift_grid_bytes(&mut prebuilt.grid, cell_offset_bevy);
+            }
+            if let Some(active_grid) = state.fitted_grid.as_deref_mut() {
+                active_grid.0 = prebuilt.grid.clone();
             }
             crate::fitted_lights::fill_grid(&mut buffers, prebuilt.grid);
             kjk_game::light_mode::note_grid(true);
             commands.insert_resource(crate::volumetrics::FittedVolumeLights(prebuilt.placed));
         } else {
+            if let Some(active_grid) = state.fitted_grid.as_deref_mut() {
+                active_grid.0.clear();
+            }
             commands.insert_resource(crate::volumetrics::FittedVolumeLights::default());
             if kjk_game::light_mode::note_grid(false)
                 && let Some(mut buffer) = buffers.get_mut(&crate::fitted_lights::GRID)
@@ -4140,11 +4197,11 @@ pub(crate) fn activate_area(
 
         commands.insert_resource(LiveBlades(vec![LiveBlade::default(); area.blades_count]));
         let mut shifted_lights = area.lights.clone();
-        if origin_bevy != Vec3::ZERO {
+        if cell_offset_bevy != Vec3::ZERO {
             for light in &mut shifted_lights {
-                light.position_radius.x -= origin_bevy.x;
-                light.position_radius.y -= origin_bevy.y;
-                light.position_radius.z -= origin_bevy.z;
+                light.position_radius.x += cell_offset_bevy.x;
+                light.position_radius.y += cell_offset_bevy.y;
+                light.position_radius.z += cell_offset_bevy.z;
             }
         }
         commands.insert_resource(SceneLights {

@@ -1127,6 +1127,7 @@ fn gather_rooms(
         ),
     >,
     mut removed: RemovedComponents<RayRoom>,
+    mut removed_dormant: RemovedComponents<kjk_game::scene::DormantCell>,
     mut list: ResMut<RayRooms>,
 ) {
     for (cell_root, xf) in &cell_roots {
@@ -1154,6 +1155,20 @@ fn gather_rooms(
                 .is_some_and(|d| d.0.contains(&old_slot));
             if !is_dead {
                 dirty_slots.insert(old_slot);
+            }
+        }
+    }
+    // Promoting a hidden cell removes `DormantCell` (which does NOT fire
+    // `Changed<DormantCell>`). Mark its slot dirty so its rooms re-enter the
+    // TLAS immediately (`H3`).
+    for entity in removed_dormant.read() {
+        if let Ok((_, _, _, _, _, ray_slot, dormant)) = rooms.get(entity)
+            && !dormant
+        {
+            let slot = ray_slot.map_or(default_slot, |s| s.0);
+            let is_dead = dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot));
+            if !is_dead {
+                dirty_slots.insert(slot);
             }
         }
     }
@@ -1187,6 +1202,7 @@ fn gather_rooms(
             dirty_slots.insert(prev_slot);
         }
         if dormant {
+            list.entity_slot.remove(&entity);
             if list.slots.contains_key(&slot) {
                 dirty_slots.insert(slot);
             }
@@ -1224,6 +1240,7 @@ fn gather_rooms(
     for (entity, mesh, placed, ray_room, tri_surf, ray_slot, dormant) in &rooms {
         let slot = ray_slot.map_or(default_slot, |s| s.0);
         if dormant || dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
+            list.entity_slot.remove(&entity);
             continue;
         }
         let prev = list.entity_slot.insert(entity, slot);

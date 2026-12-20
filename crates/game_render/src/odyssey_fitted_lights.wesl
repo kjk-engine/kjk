@@ -213,9 +213,8 @@ fn fitted_lights(
     if head.x == 0u {
         return none;
     }
-    let unshifted_pos = position + lights.world_origin.xyz;
     let frame = bitcast<vec4<f32>>(fitted[1]);
-    let cell = floor((unshifted_pos.xz - frame.xy) * frame.z);
+    let cell = floor((position.xz - frame.xy) * frame.z);
     if cell.x < 0.0 || cell.y < 0.0 || cell.x >= f32(head.x) || cell.y >= f32(head.y) {
         return none;
     }
@@ -244,7 +243,7 @@ fn fitted_lights(
     var spec_sum = vec3<f32>(0.0);
     for (var i = 0u; i < count; i++) {
         let place = bitcast<vec4<f32>>(fitted[first + 2u * i]);
-        let away = place.xyz - unshifted_pos;
+        let away = place.xyz - position;
         if dot(away, away) >= place.w * place.w {
             continue;
         }

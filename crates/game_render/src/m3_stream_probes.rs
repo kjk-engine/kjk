@@ -77,7 +77,7 @@ use kjk_game::water_sdf::{WATER_SDF_PARAMS, WaterSdfParams};
 use vfs::Game;
 
 use crate::atmosphere::{LightBeam, SteamPuff, TrafficStreak};
-use crate::cell_streamer::{CellTeardownQueue, TeardownMetrics};
+use crate::cell_streamer::CellTeardownQueue;
 use crate::fog_grid::FogGridArea;
 use crate::material::OdysseyMaterial;
 use crate::rain::{MapParams, RAIN_MAP_PARAMS, RainExposure, RainMapParams, update_rain_map};
@@ -520,11 +520,16 @@ fn spike_m3_1_identity_handles_and_zero_spurious_resets() -> Result<String, Stri
             forget_scene_textures,
         ),
     );
-    // Clear initial change tick from mount, then run 2 frames with mutations only.
+    // Run once with Gate(true) BEFORE any swap so `Local last` initializes to
+    // `rev_after_mount` (not 0), proving `changed_since` catches the later swap
+    // after skipped ticks (`H9`, `L2`).
+    app.world_mut().resource_mut::<Gate>().0 = true;
     app.update();
+    app.world_mut().resource_mut::<Gate>().0 = false;
     app.world_mut()
         .resource_mut::<Observed>()
         .rev_changed_on_mut = 0;
+    app.world_mut().resource_mut::<Observed>().delayed_saw_swap = 0;
     {
         let mut scenes = app.world_mut().resource_mut::<ActiveScenes>();
         let _ = scenes.push_model(cell_a, mk_placed());
@@ -547,10 +552,11 @@ fn spike_m3_1_identity_handles_and_zero_spurious_resets() -> Result<String, Stri
     }
     app.world_mut().resource_mut::<Gate>().0 = true;
     app.update();
-    if app.world().resource::<Observed>().delayed_saw_swap == 0 {
-        return Err(
-            "H9: PrimaryScene::changed_since missed primary swap after 5 skipped frames!".into(),
-        );
+    if app.world().resource::<Observed>().delayed_saw_swap != 1 {
+        return Err(format!(
+            "H9: PrimaryScene::changed_since expected 1 trigger after 5 skipped frames, got {}",
+            app.world().resource::<Observed>().delayed_saw_swap
+        ));
     }
 
     Ok(format!(
@@ -627,6 +633,7 @@ fn spike_m3_3_prepared_resolver_zero_stall() -> Result<String, String> {
     let Some(installer) = open_k1_installer()? else {
         return Ok(not_installed(Game::Kotor1));
     };
+    let opens_before = kjk_game::dialogue_view::main_thread_resolver_opens();
     let mut total_us = 0.0f64;
     for module in ["end_m01aa", "end_m01ab"] {
         let req = installer.request(module, None, 1);
@@ -650,6 +657,12 @@ fn spike_m3_3_prepared_resolver_zero_stall() -> Result<String, String> {
                 "M2: SceneSwap::resolver lookup took {us:.1} us (> 50 us)"
             ));
         }
+    }
+    let opens_after = kjk_game::dialogue_view::main_thread_resolver_opens();
+    if opens_after != opens_before {
+        return Err(format!(
+            "M2: main-thread resolver opens incremented ({opens_before} -> {opens_after})!"
+        ));
     }
     Ok(format!(
         "Prepared::resolver populated off-thread for end_m01aa & end_m01ab, lookup total {total_us:.2} us (0 main-thread opens)"
@@ -788,9 +801,15 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
             "Frame 0 AnimatedMaterials prune mismatch: b_anim={b_anim_f0}, b_swapped={b_swapped_f0}, a={a_anim_f0} (expected {a_anim_before})"
         ));
     }
-    if !b_root_hidden || !b_root_dormant {
+    let non_dormant_b = app
+        .world_mut()
+        .query_filtered::<&CellMember, Without<DormantCell>>()
+        .iter(app.world())
+        .filter(|m| m.0 == cell_b)
+        .count();
+    if !b_root_hidden || !b_root_dormant || non_dormant_b != 0 {
         return Err(format!(
-            "Frame 0 root not hidden/dormant: hidden={b_root_hidden}, dormant={b_root_dormant}"
+            "M5: Frame 0 departing cell not fully dormant: hidden={b_root_hidden}, root_dormant={b_root_dormant}, non_dormant_members={non_dormant_b}"
         ));
     }
 
@@ -852,10 +871,10 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
         ));
     }
 
-    let metrics = *app.world().resource::<TeardownMetrics>();
+    let metrics = app.world().resource::<CellTeardownQueue>().metrics.clone();
     Ok(format!(
-        "600+ entities sliced over {frames} frames (max {max_per_frame}/frame <= 64, max_slice_us={}), Frame-0 DeadRaySlots+AnimPrune+LedgerHold verified, Potato 1-frame replace verified",
-        metrics.max_slice_us
+        "600+ entities sliced over {frames} frames (max {max_per_frame}/frame <= 64, max_frame_us={}), Frame-0 DeadRaySlots+AnimPrune+DormantAll+LedgerHold verified, Potato 1-frame replace verified",
+        metrics.max_frame_us
     ))
 }
 
@@ -878,7 +897,7 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
         3,
         [0.1, 0.2, 0.3],
     );
-    let scene_b = make_synthetic_scene(
+    let mut scene_b = make_synthetic_scene(
         "iso_b",
         "iso_tex_b",
         [30, 220, 30, 255],
@@ -886,8 +905,26 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
         5,
         [0.9, 0.8, 0.7],
     );
+    // Add a real point light on Cell B so we can assert exact shifted light &
+    // culling coordinates after rebase + promote (`H2`, `L3`).
+    scene_b.models[0]
+        .ir
+        .lights
+        .push(asset_odyssey::model::LightIr {
+            node: 0,
+            color: [1.0, 0.8, 0.6],
+            radius: 12.0,
+            multiplier: 2.0,
+            ambient_only: false,
+            dynamic_type: 0,
+            shadow: false,
+        });
 
     let cell_a = set_primary_scene_world(app.world_mut(), Box::new(scene_a));
+    app.add_systems(
+        Update,
+        forget_scene_textures.after(crate::spawn::activate_area),
+    );
     app.update();
 
     // Snapshot 15+ area-wide globals for Cell A.
@@ -916,7 +953,7 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
     };
     let before = snap(app.world_mut());
 
-    // Mount Cell B hidden (`mount_hidden`).
+    // Mount Cell B hidden at `origin_mm = [144_000, 0, 0]` (`+144 m` on X).
     let cell_b = {
         let mut alloc = app
             .world_mut()
@@ -924,7 +961,7 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
             .unwrap();
         let mut scenes = app.world_mut().remove_resource::<ActiveScenes>().unwrap();
         let b = scenes.allocate_cell(Some(&mut alloc));
-        scenes.mount_hidden(b, None, Box::new(scene_b), [72_000, 0, 0]);
+        scenes.mount_hidden(b, None, Box::new(scene_b), [144_000, 0, 0]);
         app.world_mut().insert_resource(alloc);
         app.world_mut().insert_resource(scenes);
         b
@@ -935,6 +972,25 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
     if before != after_hidden {
         return Err(format!(
             "B4 violation: mounting Cell B hidden mutated Cell A area globals!\nbefore={before:?}\nafter={after_hidden:?}"
+        ));
+    }
+
+    // Verify `H4`: `forget_scene_textures` MUST NOT strip hidden Cell B's pixels
+    // or clear Cell B's `SceneTextures` entry while Cell B is `ResidentHidden`.
+    let b_pixels_intact = app
+        .world()
+        .resource::<ActiveScenes>()
+        .get(cell_b)
+        .and_then(|s| s.textures.get("iso_tex_b"))
+        .is_some_and(|t| !t.mips.is_empty() && !t.mips[0].is_empty());
+    let b_scene_tex_kept = app
+        .world()
+        .resource::<SceneTextures>()
+        .for_cell(cell_b)
+        .is_some_and(|m| m.contains_key("iso_tex_b"));
+    if !b_pixels_intact || !b_scene_tex_kept {
+        return Err(format!(
+            "H4 violation: forget_scene_textures stripped hidden Cell B (pixels={b_pixels_intact}, scene_tex={b_scene_tex_kept})!"
         ));
     }
 
@@ -952,6 +1008,15 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
         ));
     }
 
+    // Rebase `RenderOrigin` by `[72_000, 0, 0]` (`+72 m` X) WHILE Cell B is hidden
+    // (`origin_mm = [144_000, 0, 0]` -> expected shifted offset `+72 m` X), THEN promote Cell B (`H2`, `L3`)!
+    {
+        let mut origin = app.world_mut().resource_mut::<RenderOrigin>();
+        origin.enabled = true;
+        origin.rebase_by_mm([72_000, 0, 0]);
+    }
+    app.update();
+
     // Promote Cell B (`demote_old_to_hidden = true`).
     app.world_mut()
         .resource_mut::<ActiveScenes>()
@@ -963,11 +1028,36 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
         || after_promote.1 != 3
         || after_promote.2 != cell_b.slot()
         || after_promote.3 != cell_b.slot()
+        || after_promote.7 != 1
         || after_promote.10 != [0.9, 0.8, 0.7]
         || after_promote.12 != 1
     {
         return Err(format!(
             "promote_primary(Cell B) failed to switch area globals cleanly: {after_promote:?}"
+        ));
+    }
+    // Verify `H2`: Cell B's light & culling bounds are shifted by `+72 m` X
+    // (`144 m - 72 m = +72 m`), NOT double-shifted or left at 0!
+    let promoted_light_pos = app.world().resource::<SceneLights>().all[0]
+        .position_radius
+        .truncate();
+    let expected_light_pos = Vec3::new(72.0, 0.0, 0.0);
+    if promoted_light_pos.distance(expected_light_pos) > 1e-3 {
+        return Err(format!(
+            "H2 violation: promoted Cell B light at {promoted_light_pos:?}, expected {expected_light_pos:?}"
+        ));
+    }
+    let b_cull_r0 = app
+        .world()
+        .resource::<Culling>()
+        .bounds()
+        .first()
+        .and_then(|b| *b)
+        .ok_or("H2: promoted Cell B room 0 culling bounds missing")?;
+    if (b_cull_r0.0.x - 72.0).abs() > 1e-2 {
+        return Err(format!(
+            "H2 violation: promoted Cell B room 0 culling min.x = {}, expected ~72.0",
+            b_cull_r0.0.x
         ));
     }
     let a_root = app
@@ -1831,19 +1921,33 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
         if app.world().resource::<CellTeardownQueue>().is_empty() {
             return Err("M3-14(1): expected active teardown before uninstall".into());
         }
+        // Call real `kjk_game::scene::uninstall` + `abort_on_uninstall` (`M9`).
         crate::cell_streamer::abort_on_uninstall(app.world_mut());
-        app.world_mut().resource_mut::<ActiveScenes>().clear_all();
-        let ents: Vec<Entity> = app
+        kjk_game::scene::uninstall(app.world_mut());
+        app.update();
+        let remaining_members = app
+            .world_mut()
+            .query::<&CellMember>()
+            .iter(app.world())
+            .count();
+        let remaining_scene_ents = app
             .world_mut()
             .query_filtered::<Entity, With<SceneEntity>>()
             .iter(app.world())
-            .collect();
-        for e in ents {
-            let _ = app.world_mut().despawn(e);
-        }
-        app.update();
-        if !app.world().resource::<CellTeardownQueue>().is_empty() {
-            return Err("M3-14(1): teardown queue non-empty after uninstall!".into());
+            .count();
+        let ledger_bytes = app
+            .world()
+            .resource::<CellVramLedger>()
+            .slot_bytes(cell.slot());
+        if !app.world().resource::<CellTeardownQueue>().is_empty()
+            || remaining_members != 0
+            || remaining_scene_ents != 0
+            || ledger_bytes != 0
+        {
+            return Err(format!(
+                "M3-14(1): post-uninstall leak (queue_empty={}, members={remaining_members}, scene_ents={remaining_scene_ents}, ledger_bytes={ledger_bytes})!",
+                app.world().resource::<CellTeardownQueue>().is_empty()
+            ));
         }
     }
 
@@ -1876,7 +1980,7 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
         );
         let cell_a = set_primary_scene_world(app.world_mut(), Box::new(a));
         app.update();
-        {
+        let cell_b = {
             let mut alloc = app
                 .world_mut()
                 .remove_resource::<StreamSlotAllocator>()
@@ -1887,15 +1991,29 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
             scenes.promote_primary(cell_b, None, false, false);
             app.world_mut().insert_resource(alloc);
             app.world_mut().insert_resource(scenes);
-        }
+            cell_b
+        };
         app.update();
-        // Mid-teardown of A, trigger synchronous save/reload to C!
+        // Mid-teardown of sliced A, trigger synchronous save/reload to C (`M4`, `L3`)!
+        // Immediate teardown of B MUST finish in EXACTLY 1 frame without waiting for A.
         let cell_c = set_primary_scene_world(app.world_mut(), Box::new(c));
+        app.update();
+        let b_left_after_1_frame = app
+            .world_mut()
+            .query::<&CellMember>()
+            .iter(app.world())
+            .filter(|m| m.0 == cell_b)
+            .count();
+        if b_left_after_1_frame != 0 {
+            return Err(format!(
+                "M4 violation: immediate reload of B waited behind sliced A (b_left={b_left_after_1_frame})!"
+            ));
+        }
         for _ in 0..32 {
-            app.update();
             if app.world().resource::<CellTeardownQueue>().is_empty() {
                 break;
             }
+            app.update();
         }
         let a_left = app
             .world_mut()
@@ -1949,6 +2067,17 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
         *app.world_mut().resource_mut::<LightingMode>() = LightingMode::Enhanced;
         for _ in 0..20 {
             app.update();
+        }
+        let leftover = app
+            .world_mut()
+            .query::<&CellMember>()
+            .iter(app.world())
+            .filter(|m| m.0 == cell)
+            .count();
+        if !app.world().resource::<CellTeardownQueue>().is_empty() || leftover != 0 {
+            return Err(format!(
+                "M3-14(3): cell failed to drain after LightingMode switch (leftover={leftover})!"
+            ));
         }
     }
 

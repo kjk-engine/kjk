@@ -262,9 +262,8 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, hit_room: u32, max_eval: u3
     if head.x == 0u || head.y == 0u {
         return vec3<f32>(0.0);
     }
-    let unshifted_pos = pos + lights.world_origin.xyz;
     let grid_frame = bitcast<vec4<f32>>(fitted[min(1u, len_words - 1u)]);
-    let cell = floor((unshifted_pos.xz - grid_frame.xy) * grid_frame.z);
+    let cell = floor((pos.xz - grid_frame.xy) * grid_frame.z);
     if cell.x < 0.0 || cell.y < 0.0 || cell.x >= f32(head.x) || cell.y >= f32(head.y) {
         return vec3<f32>(0.0);
     }
@@ -300,7 +299,7 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, hit_room: u32, max_eval: u3
             break;
         }
         let place = bitcast<vec4<f32>>(fitted[min(base_word, max_idx)]);
-        let away = place.xyz - unshifted_pos;
+        let away = place.xyz - pos;
         if dot(away, away) >= place.w * place.w {
             continue;
         }

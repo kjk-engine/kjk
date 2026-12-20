@@ -2690,6 +2690,7 @@ fn aimed_turn(stands: Vec3, (pitch, yaw): (f32, f32), aimed: bool) -> (Quat, Vec
 /// The entity of the node `pick` selects on a model under `root` (its own,
 /// or one hung from it: a head), if it has one, and its rest height over
 /// that model's root (metres).
+#[allow(clippy::type_complexity)]
 fn body_node(
     root: Entity,
     pick: impl Fn(&asset_odyssey::model::ModelIr) -> Option<usize>,

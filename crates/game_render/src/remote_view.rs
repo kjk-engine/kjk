@@ -238,6 +238,7 @@ fn draw(
                     scene.area_light(),
                     Batch::default(),
                     None,
+                    primary.cell().unwrap_or(kjk_game::scene::RenderCell::NONE),
                 ),
                 hazes: &mut hazes,
                 textures,

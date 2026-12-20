@@ -653,9 +653,11 @@ pub(crate) fn update_rain_map(
     });
     // The loader made the map off the main thread (`viewer::module_scene_with`).
     let map = look.and_then(|_| primary.get()?.builds.shared::<RainMap>());
-    let origin_bevy = origin
-        .as_deref()
-        .map_or(Vec3::ZERO, kjk_game::scene::RenderOrigin::origin_bevy);
+    let origin_mm = primary.entry().map_or([0, 0, 0], |entry| entry.origin_mm);
+    let cell_offset_bevy = origin.as_deref().map_or_else(
+        || kjk_game::scene::RenderOrigin::default().cell_root_translation(origin_mm),
+        |o| o.cell_root_translation(origin_mm),
+    );
     let (image, puddles, mut params) = match &map {
         Some(map) => (map.image(), map.puddle_image(), map.params()),
         None => (
@@ -664,10 +666,10 @@ pub(crate) fn update_rain_map(
             RainMapParams::unweathered(),
         ),
     };
-    if map.is_some() && origin_bevy != Vec3::ZERO {
-        params.bounds.x -= origin_bevy.x;
-        params.bounds.y -= origin_bevy.z;
-        params.extra.x += origin_bevy.y;
+    if map.is_some() && cell_offset_bevy != Vec3::ZERO {
+        params.bounds.x += cell_offset_bevy.x;
+        params.bounds.y += cell_offset_bevy.z;
+        params.extra.x -= cell_offset_bevy.y;
     }
     let _ = images.insert(&RAIN_MAP, image);
     let _ = images.insert(&PUDDLE_MAP, puddles);
@@ -677,7 +679,7 @@ pub(crate) fn update_rain_map(
     map_params.0 = params;
     area.set_if_neq(RainArea(map.is_some()));
     exposure.map = map;
-    exposure.origin_bevy = origin_bevy;
+    exposure.origin_bevy = -cell_offset_bevy;
     intensity.0 = look.map_or(0.0, |look| look.rain_amount());
 }
 

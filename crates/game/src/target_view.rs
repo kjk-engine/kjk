@@ -553,6 +553,7 @@ fn menu_model(
 /// dummy, is the model's look-at hook node. A model with neither node gives
 /// the middle of the box around its meshes, as they rest. `None` while the
 /// model is not drawn.
+#[allow(clippy::type_complexity)]
 fn model_point(
     menu: MenuModel,
     scene: &crate::viewer::LoadedScene,
@@ -574,6 +575,7 @@ fn model_point(
 
 /// The drawn model of the door or placeable `menu`: the entity that holds
 /// it and the model. `None` while it is not drawn.
+#[allow(clippy::type_complexity)]
 fn object_model<'a>(
     menu: MenuModel,
     scene: &crate::viewer::LoadedScene,
@@ -594,6 +596,7 @@ fn object_model<'a>(
 /// space): the middle of the box around its meshes as they rest, where the
 /// model stands now. `None` while the model is not drawn, or has no
 /// meshes (a corpse's remains, whose body lies under them).
+#[allow(clippy::type_complexity)]
 fn object_middle(
     menu: MenuModel,
     scene: &crate::viewer::LoadedScene,
@@ -1290,6 +1293,7 @@ const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)
 /// it rests, where it stands now: the head on a body's `headhook`. It is
 /// the middle of the box round the model across, and `HUNG_HEAD_UP` of the
 /// way up it.
+#[allow(clippy::type_complexity)]
 fn hung_middle(
     node: Entity,
     scene: &crate::viewer::LoadedScene,
@@ -1317,6 +1321,7 @@ fn hung_middle(
 /// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
 /// a beast), the middle of the box around its meshes as they rest, where
 /// the model stands now. `None` while the body is not drawn.
+#[allow(clippy::type_complexity)]
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
@@ -1766,7 +1771,7 @@ fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
 /// The Classic mode's selected target and what its selection rules
 /// remember between frames (`session::view_rig::classic_select`).
 #[derive(Resource, Default)]
-pub(crate) struct ClassicSelection {
+pub struct ClassicSelection {
     /// The selected object's sim id, as `target` left it last frame. When
     /// `combat_modes::ClassicTarget` differs from it, Q or E changed the
     /// selection.

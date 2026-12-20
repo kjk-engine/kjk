@@ -250,10 +250,9 @@ impl HierarchyChanges<'_, '_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn cull(
-    primary: PrimaryScene,
-    origin: Option<Res<RenderOrigin>>,
+    (primary, origin): (PrimaryScene, Option<Res<RenderOrigin>>),
     culling: Res<Culling>,
     entities: &Entities,
     mut cameras: Query<(&mut VisibleEntities, &GlobalTransform), With<FlyCamera>>,
@@ -261,8 +260,7 @@ fn cull(
     owners_of: Owners,
     mut changes: HierarchyChanges,
     (models, own): (Query<&SceneModel>, Option<Res<OwnBody>>),
-    mut tally: ResMut<Tally>,
-    mut facts: ResMut<DumpFacts>,
+    (mut tally, mut facts): (ResMut<Tally>, ResMut<DumpFacts>),
     mut memberships: Local<HashMap<Entity, Membership>>,
     mut owner_cache: Local<HashMap<Entity, Owner>>,
     mut invalidation_stack: Local<Vec<Entity>>,

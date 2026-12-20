@@ -209,11 +209,6 @@ impl SwaySlots {
         }
     }
 
-    /// Gives `count` slots from `first` back when `mesh` is removed.
-    pub(crate) fn hold_run(&mut self, mesh: AssetId<Mesh>, first: u32, count: u32) {
-        self.hold_run_with_space(mesh, first, count, SwaySpace::Local);
-    }
-
     /// Gives `count` slots from `first` back when `mesh` is removed, recording
     /// whether the slots store mesh-local (`SwaySpace::Local`) or world-space
     /// (`SwaySpace::World`, interleaved position/normal pairs) data (`B7`).
@@ -657,6 +652,7 @@ fn note_seen(mut danglies: Query<(&mut Dangly, &ViewVisibility)>) {
 
 /// Each danglymesh one frame on, its slots written when a vertex moved.
 /// A danglymesh whose entity now shows another mesh is left alone.
+#[allow(clippy::too_many_arguments)]
 fn sway(
     time: Res<Time>,
     mut slots: ResMut<SwaySlots>,

@@ -36,10 +36,11 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 pub use crate::active_scenes::{
     ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
     CellRenderState, CellSceneEntry, CellSceneRoot, CellStaticHandle, DDGI_FAR_CELLS_PER_BLOCK,
-    DDGI_NEAR_CELLS_PER_BLOCK, DormantCell, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
-    PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
-    has_primary_scene, primary_scene_changed, set_primary_scene_commands, set_primary_scene_world,
-    set_primary_scene_world_with_meta, sync_primary_rev, to_bevy_world, to_game_world,
+    DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell, ORIGIN_SNAP_XZ_MM,
+    ORIGIN_SNAP_Y_MM, PendingTeardown, PrimaryCellChanged, PrimaryScene, PrimarySceneRev,
+    RenderCell, RenderOrigin, TeardownPolicy, has_primary_scene, primary_scene_changed,
+    set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
+    sync_primary_rev, to_bevy_world, to_game_world,
 };
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);

@@ -830,6 +830,10 @@ pub struct CellTeardownQueue {
 }
 
 impl CellTeardownQueue {
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     pub fn pending_cells(&self) -> usize {
         self.queue.len()
     }
@@ -915,7 +919,7 @@ fn finish_cell_vram_release(
     slot: StreamSlot,
     static_handles: Vec<kjk_game::scene::CellStaticHandle>,
     active: &kjk_game::scene::ActiveScenes,
-    images: &Assets<Image>,
+    images: &mut Assets<Image>,
     pool: Option<&mut AssetTexturePool>,
     ledger: Option<&mut CellVramLedger>,
     gpu_class: Option<&GpuStreamingClass>,
@@ -966,24 +970,40 @@ fn finish_cell_vram_release(
 
 /// Consumes `ActiveScenes::take_pending_teardowns()` and advances
 /// [`CellTeardownQueue`] according to [`kjk_game::scene::TeardownPolicy`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn tick_cell_teardown_queue(
     mut commands: Commands,
     mut active: ResMut<kjk_game::scene::ActiveScenes>,
     mut queue: ResMut<CellTeardownQueue>,
     policy: Option<Res<kjk_game::scene::TeardownPolicy>>,
     members: Query<(Entity, &kjk_game::scene::CellMember)>,
+    orphan_scene: Query<
+        Entity,
+        (
+            With<kjk_game::scene::SceneEntity>,
+            Without<kjk_game::scene::CellMember>,
+            Without<kjk_game::scene::CellSceneRoot>,
+        ),
+    >,
     children_q: Query<&Children>,
     mut animated: Option<ResMut<crate::spawn::AnimatedMaterials>>,
     mut dead_slots: Option<ResMut<crate::ray_structures::DeadRaySlots>>,
-    images: Res<Assets<Image>>,
+    mut images: ResMut<Assets<Image>>,
     mut pool: Option<ResMut<AssetTexturePool>>,
     mut ledger: Option<ResMut<CellVramLedger>>,
     gpu_class: Option<Res<GpuStreamingClass>>,
     keep_pixels: Option<Res<KeepSceneTexturePixels>>,
 ) {
-    let pending = active.take_pending_teardowns();
+    let pending = if active.has_pending_teardowns() {
+        active.bypass_change_detection().take_pending_teardowns()
+    } else {
+        Vec::new()
+    };
+    let mut had_immediate_replace = false;
     for item in pending {
+        if item.immediate {
+            had_immediate_replace = true;
+        }
         // Frame 0: immediately hide root, tag DormantCell, strip SceneRoot.
         if let Some(root) = item.root {
             commands
@@ -1004,6 +1024,16 @@ pub(crate) fn tick_cell_teardown_queue(
             dead.0.insert(item.slot);
         }
         let entities = collect_cell_entities_bottom_up(item.cell, item.root, &members, &children_q);
+        // Frame 0 (`M5`): mark EVERY entity in the departing cell `DormantCell`
+        // so `SceneModel`, `RayRoom`, and `Blade` queries filtered by
+        // `Without<DormantCell>` skip them immediately during sliced teardown.
+        if !item.immediate {
+            for &entity in &entities {
+                commands
+                    .entity(entity)
+                    .try_insert(kjk_game::scene::DormantCell);
+            }
+        }
         queue.metrics.cells_enqueued += 1;
         queue.queue.push_back(ActiveTeardown {
             cell: item.cell,
@@ -1014,58 +1044,44 @@ pub(crate) fn tick_cell_teardown_queue(
         });
     }
 
+    // Safety net (`H1`): on an immediate primary-replace teardown, sweep any
+    // unparented `SceneEntity` that lacks `CellMember` (e.g. `sever_fx`,
+    // `blade_debug`) so no leftover entities survive a module change.
+    if had_immediate_replace {
+        for entity in &orphan_scene {
+            commands.entity(entity).try_despawn();
+        }
+    }
+
     if queue.queue.is_empty() {
         queue.metrics.last_frame_entities = 0;
         queue.metrics.last_frame_us = 0;
         return;
     }
 
-    let policy = policy.as_deref().copied().unwrap_or_default();
+    let policy = policy
+        .as_deref()
+        .copied()
+        .unwrap_or(kjk_game::scene::TeardownPolicy::Immediate);
     let started = Instant::now();
     let mut despawned_this_frame = 0usize;
     let mut hit_slice_cap = false;
 
-    while let Some(front) = queue.queue.front_mut() {
-        let force_immediate =
-            front.immediate || matches!(policy, kjk_game::scene::TeardownPolicy::Immediate);
-        if force_immediate {
-            let count = front.entities.len();
-            for entity in front.entities.drain(..) {
+    // Drain all `immediate` items FIRST (`M4`) so a loading-screen swap never
+    // waits behind a sliced background eviction queued ahead of it.
+    let mut deferred_sliced = VecDeque::new();
+    while let Some(mut item) = queue.queue.pop_front() {
+        if item.immediate || matches!(policy, kjk_game::scene::TeardownPolicy::Immediate) {
+            let count = item.entities.len();
+            for entity in item.entities.drain(..) {
                 commands.entity(entity).try_despawn();
             }
             despawned_this_frame += count;
-        } else {
-            let (max_entities, max_us) = match policy {
-                kjk_game::scene::TeardownPolicy::Sliced {
-                    max_entities_per_frame,
-                    max_us_per_frame,
-                } => (max_entities_per_frame.max(1), max_us_per_frame),
-                kjk_game::scene::TeardownPolicy::Immediate => (usize::MAX, u64::MAX),
-            };
-            while despawned_this_frame < max_entities && !front.entities.is_empty() {
-                if despawned_this_frame > 0 && started.elapsed().as_micros() as u64 >= max_us {
-                    hit_slice_cap = true;
-                    break;
-                }
-                let Some(entity) = front.entities.pop_front() else {
-                    break;
-                };
-                commands.entity(entity).try_despawn();
-                despawned_this_frame += 1;
-            }
-            if !front.entities.is_empty() {
-                hit_slice_cap = true;
-                break;
-            }
-        }
-
-        if front.entities.is_empty() {
-            let done = queue.queue.pop_front().expect("front exists");
             finish_cell_vram_release(
-                done.slot,
-                done.static_handles,
+                item.slot,
+                item.static_handles,
                 &active,
-                &images,
+                &mut images,
                 pool.as_deref_mut(),
                 ledger.as_deref_mut(),
                 gpu_class.as_deref(),
@@ -1073,7 +1089,71 @@ pub(crate) fn tick_cell_teardown_queue(
                 dead_slots.as_deref_mut(),
             );
             queue.metrics.cells_completed += 1;
+        } else {
+            deferred_sliced.push_back(item);
         }
+    }
+    queue.queue = deferred_sliced;
+
+    // Now spend the per-frame budget on sliced background teardowns.
+    while let Some(front) = queue.queue.front_mut() {
+        let (max_entities, max_us) = match policy {
+            kjk_game::scene::TeardownPolicy::Sliced {
+                max_entities_per_frame,
+                max_us_per_frame,
+            } => (max_entities_per_frame.max(1), max_us_per_frame),
+            kjk_game::scene::TeardownPolicy::Immediate => (usize::MAX, u64::MAX),
+        };
+        while despawned_this_frame < max_entities && !front.entities.is_empty() {
+            if despawned_this_frame > 0 && started.elapsed().as_micros() as u64 >= max_us {
+                hit_slice_cap = true;
+                break;
+            }
+            let Some(entity) = front.entities.pop_front() else {
+                break;
+            };
+            commands.entity(entity).try_despawn();
+            despawned_this_frame += 1;
+        }
+        if !front.entities.is_empty() {
+            hit_slice_cap = true;
+            break;
+        }
+
+        // Re-check for any late-spawned `CellMember(front.cell)` entities that
+        // arrived after Frame 0 (`M6`) before completing the teardown.
+        let mut late_despawned = false;
+        let late = collect_cell_entities_bottom_up(front.cell, None, &members, &children_q);
+        // Only enqueue late entities that weren't just queued for despawn on
+        // this tick (checking membership against already-queued commands isn't
+        // needed if we only re-check when `despawned_this_frame == 0`, i.e. on
+        // a tick where commands from prior frames have been applied).
+        if despawned_this_frame == 0 && !late.is_empty() {
+            for &entity in &late {
+                commands
+                    .entity(entity)
+                    .try_insert(kjk_game::scene::DormantCell);
+            }
+            front.entities = late;
+            late_despawned = true;
+        }
+        if late_despawned {
+            continue;
+        }
+
+        let done = queue.queue.pop_front().expect("front exists");
+        finish_cell_vram_release(
+            done.slot,
+            done.static_handles,
+            &active,
+            &mut images,
+            pool.as_deref_mut(),
+            ledger.as_deref_mut(),
+            gpu_class.as_deref(),
+            keep_pixels.is_some(),
+            dead_slots.as_deref_mut(),
+        );
+        queue.metrics.cells_completed += 1;
     }
 
     let elapsed_us = started.elapsed().as_micros() as u64;

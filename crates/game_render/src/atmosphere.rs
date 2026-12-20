@@ -272,7 +272,7 @@ fn make_unit_quad() -> Mesh {
 #[allow(clippy::too_many_arguments)]
 fn spawn_atmosphere(
     mut commands: Commands,
-    primary: PrimaryScene,
+    (primary, render_origin): (PrimaryScene, Option<Res<kjk_game::scene::RenderOrigin>>),
     mut steam_assets: ResMut<AtmosphereAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -316,7 +316,9 @@ fn spawn_atmosphere(
         .cones
         .iter()
         .filter(|cone| !to_grid(cone))
-        .map(|cone| game_to_bevy() * Vec3::from_array(cone.pos))
+        .map(|cone| {
+            kjk_game::scene::to_bevy_world(Vec3::from_array(cone.pos), render_origin.as_deref())
+        })
         .collect();
     let quad = steam_assets
         .mesh
@@ -351,7 +353,10 @@ fn spawn_atmosphere(
             .get_or_insert_with(|| images.add(make_steam_texture()))
             .clone();
         for (p_idx, plume) in look.steam.iter().enumerate() {
-            let origin_bevy = to_bevy * Vec3::from_array(plume.pos);
+            let origin_bevy = kjk_game::scene::to_bevy_world(
+                Vec3::from_array(plume.pos),
+                render_origin.as_deref(),
+            );
             for i in 0..plume.puffs {
                 let phase = (i as f32 + (p_idx as f32 * 0.37).fract()) / plume.puffs as f32;
                 let sway_seed = (p_idx as f32 * 7.13 + i as f32 * 2.41) * 1.7;
@@ -396,7 +401,10 @@ fn spawn_atmosphere(
             .get_or_insert_with(|| images.add(make_streak_texture()))
             .clone();
         for (l_idx, lane) in look.traffic.iter().enumerate() {
-            let center_bevy = to_bevy * Vec3::from_array(lane.center);
+            let center_bevy = kjk_game::scene::to_bevy_world(
+                Vec3::from_array(lane.center),
+                render_origin.as_deref(),
+            );
             let mat = OdysseyMaterial::new(
                 Vec4::new(lane.tint[0], lane.tint[1], lane.tint[2], lane.alpha),
                 Some(streak_tex.clone()),
@@ -449,7 +457,10 @@ fn spawn_atmosphere(
             .get_or_insert_with(|| images.add(make_cone_texture()))
             .clone();
         for cone in &look.cones {
-            let origin_bevy = to_bevy * Vec3::from_array(cone.pos);
+            let origin_bevy = kjk_game::scene::to_bevy_world(
+                Vec3::from_array(cone.pos),
+                render_origin.as_deref(),
+            );
             let dir_bevy = (to_bevy * Vec3::from_array(cone.dir)).normalize_or_zero();
             let dir_bevy = if dir_bevy.length_squared() > 1e-4 {
                 dir_bevy

@@ -321,11 +321,9 @@ impl RoomQueries {
     /// `-shift_bevy` on a `RenderOrigin` rebase so `is_cut` does not false-trigger
     /// and GPU occlusion boxes stay aligned with the shifted scene.
     pub fn shift_origin(&mut self, shift_bevy: Vec3) {
-        for slot in &mut self.boxes {
-            if let Some((low, high)) = slot {
-                *low -= shift_bevy;
-                *high -= shift_bevy;
-            }
+        for (low, high) in self.boxes.iter_mut().flatten() {
+            *low -= shift_bevy;
+            *high -= shift_bevy;
         }
         if let Some((pos, _)) = &mut self.camera {
             *pos -= shift_bevy;

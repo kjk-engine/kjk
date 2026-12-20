@@ -626,6 +626,8 @@ pub(crate) struct Joined {
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     generation: u32,
+    session_generation: u32,
+    welcome_epoch: u16,
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
@@ -710,6 +712,7 @@ pub fn install(
         .0
         .extend(states.0);
     app.insert_resource(waiting_screen(&level, lifecycle.as_ref()));
+    let initial_epoch = joining.epoch;
     app.insert_resource(Joined {
         joining,
         level,
@@ -722,6 +725,8 @@ pub fn install(
         lifecycle,
         job: None,
         generation: 0,
+        session_generation: 1,
+        welcome_epoch: initial_epoch,
         provide: true,
         rebuilt,
         ended: None,
@@ -1026,7 +1031,7 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: 1,
-                    session_generation: 1,
+                    session_generation: joined.session_generation,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
@@ -1062,6 +1067,11 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 info!(target: "net", seat = welcome.seat.0, "joined again");
+                if welcome.epoch != joined.welcome_epoch {
+                    joined.welcome_epoch = welcome.epoch;
+                    joined.session_generation = joined.session_generation.wrapping_add(1);
+                    swap.session_generation = joined.session_generation;
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(welcome.epoch);
                 }
@@ -1137,7 +1147,7 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: joined.generation,
-                    session_generation: 1,
+                    session_generation: joined.session_generation,
                     body,
                     level: joined.level.clone(),
                     scene,

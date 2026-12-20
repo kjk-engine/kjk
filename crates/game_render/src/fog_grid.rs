@@ -455,7 +455,7 @@ fn make_static_light(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn gather(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
@@ -466,8 +466,10 @@ fn gather(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     beam_maps: Res<crate::fog_beams::BeamMaps>,
-    rays: Option<Res<kjk_game::render_options::RayQueries>>,
-    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
+    (rays, origin): (
+        Option<Res<kjk_game::render_options::RayQueries>>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
+    ),
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut static_cache: Local<Option<StaticLightCache>>,
     mut beam_cache: Local<
@@ -1192,7 +1194,7 @@ struct ViewGrid {
     parity: usize,
     previous: Option<(Mat4, Vec4)>,
     generation: u32,
-    origin_gen: u64,
+    last_origin_mm: [i64; 3],
     beams_uploaded: Option<(u64, bool, usize)>,
     lights_scratch: Vec<u8>,
     cull_scratch: Vec<u8>,
@@ -1505,7 +1507,7 @@ fn pass(
             parity: 0,
             previous: None,
             generation: frame_data.generation,
-            origin_gen: origin.as_deref().map_or(0, |o| o.generation),
+            last_origin_mm: origin.as_deref().map_or([0, 0, 0], |o| o.origin_mm),
             beams_uploaded: None,
             lights_scratch: Vec::with_capacity(1024 * LIGHT_BYTES),
             cull_scratch: Vec::with_capacity(1024 * CULL_BYTES),
@@ -1523,15 +1525,16 @@ fn pass(
         grid.previous = None;
     }
     if let Some(origin) = origin.as_deref()
-        && grid.origin_gen != origin.generation
+        && grid.last_origin_mm != origin.origin_mm
     {
-        grid.origin_gen = origin.generation;
-        let shift = origin.last_shift_bevy();
+        let shift = origin.delta_bevy_from(grid.last_origin_mm);
+        grid.last_origin_mm = origin.origin_mm;
         if shift != Vec3::ZERO
             && let Some((prev_vfw, _)) = &mut grid.previous
         {
-            // Keep volumetric temporal history warm across `RenderOrigin` rebase:
-            // `p_old = p_new + shift`, so `prev_vfw_new = prev_vfw_old * T(+shift)`.
+            // Keep volumetric temporal history warm across one or more coalesced
+            // `RenderOrigin` rebases (`M3`): `p_old = p_new + shift`, so
+            // `prev_vfw_new = prev_vfw_old * T(+shift)`.
             *prev_vfw = *prev_vfw * Mat4::from_translation(shift);
         }
     }

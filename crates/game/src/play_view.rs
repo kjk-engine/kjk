@@ -6511,6 +6511,7 @@ fn placed_shot(camera: &PlacedCamera) -> TalkShot {
 /// mode is on, a conversation's `talk` shot while the player is in one,
 /// else its mode's (`first`, the eye and view angles, for `First`), unless
 /// a `camera` command took it. The shot taken, and the line aimed along.
+#[allow(clippy::too_many_arguments)]
 fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),

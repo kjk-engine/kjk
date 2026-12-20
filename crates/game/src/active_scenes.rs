@@ -40,8 +40,8 @@ use bevy::render::extract_resource::ExtractResource;
 use crate::hardware_budget::{HardwareBudget, StreamingTier};
 use crate::lights::GpuLight;
 use crate::scene::{Culling, game_to_bevy};
+use crate::shadows::Surface;
 use crate::stream_loader::CellKey;
-use crate::surface::Surface;
 use crate::viewer::{LoadedScene, Placed};
 use crate::vram_pool::{StreamSlot, StreamSlotAllocator, TexturePoolKey};
 
@@ -286,6 +286,11 @@ impl ActiveScenes {
     /// Returns the active primary [`RenderCell`], if any.
     pub fn primary_cell(&self) -> Option<RenderCell> {
         self.primary
+    }
+
+    /// Returns `true` if `cell` is currently registered in `ActiveScenes`.
+    pub fn contains(&self, cell: RenderCell) -> bool {
+        self.entries.contains_key(&cell)
     }
 
     /// Returns the active primary cell's [`LoadedScene`], if any.
@@ -591,7 +596,7 @@ impl ActiveScenes {
                 .area_data
                 .as_mut()
                 .map(|d| std::mem::take(&mut d.static_handles))
-                .unwrap_or_default();
+                .unwrap_or_else(Vec::new);
             self.pending_teardowns.push(PendingTeardown {
                 cell,
                 slot: cell.slot(),
@@ -602,6 +607,18 @@ impl ActiveScenes {
             self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
             self.pending_removed.push(CellRemoved { cell });
         }
+    }
+
+    /// Returns `true` when there are queued teardown requests to drain.
+    pub fn has_pending_teardowns(&self) -> bool {
+        !self.pending_teardowns.is_empty()
+    }
+
+    /// Returns `true` when there are queued observability messages to flush.
+    pub fn has_pending_messages(&self) -> bool {
+        !self.pending_added.is_empty()
+            || !self.pending_removed.is_empty()
+            || !self.pending_primary_changed.is_empty()
     }
 
     /// Drains pending teardown requests into `CellTeardownQueue`.
@@ -747,8 +764,18 @@ pub fn set_primary_scene_world(world: &mut World, scene: Box<LoadedScene>) -> Re
     set_primary_scene_world_with_meta(world, scene, None, None)
 }
 
+/// Marker resource inserted by `ScenePlugin` / `init_streaming_resources`
+/// indicating that `activate_area` owns syncing [`PrimarySceneRev`] once the
+/// newly mounted primary cell finishes `spawn_cells` (`M2`). Without this
+/// resource (pure `game`-crate unit tests), `set_primary_scene_world` syncs
+/// `PrimarySceneRev` immediately.
+#[derive(Resource, Default)]
+pub struct DeferredPrimaryRev;
+
 /// Replaces the primary scene on `world` with explicit cell metadata (`key`,
-/// `sim_cell`) and immediately syncs [`PrimarySceneRev`].
+/// `sim_cell`) and updates [`PrimaryStreamSlot`]. Syncs [`PrimarySceneRev`]
+/// immediately unless [`DeferredPrimaryRev`] is present (in which case
+/// `activate_area` bumps it once `spawn_cells` completes).
 pub fn set_primary_scene_world_with_meta(
     world: &mut World,
     scene: Box<LoadedScene>,
@@ -758,15 +785,24 @@ pub fn set_primary_scene_world_with_meta(
     let slot = world
         .get_resource_mut::<StreamSlotAllocator>()
         .map(|mut alloc| alloc.allocate());
-    let mut scenes = world.remove_resource::<ActiveScenes>().unwrap_or_default();
+    let mut scenes = world
+        .remove_resource::<ActiveScenes>()
+        .unwrap_or_else(ActiveScenes::default);
     let cell = match slot {
         Some(s) => RenderCell(s),
         None => scenes.allocate_cell(None),
     };
     scenes.replace_primary(cell, key, sim_cell, scene, [0, 0, 0]);
     let new_rev = scenes.primary_rev();
+    let deferred = world.contains_resource::<DeferredPrimaryRev>();
     world.insert_resource(scenes);
-    world.insert_resource(PrimarySceneRev(new_rev));
+    if let Some(mut primary_slot) = world.get_resource_mut::<crate::vram_pool::PrimaryStreamSlot>()
+    {
+        primary_slot.0 = cell.slot();
+    }
+    if !deferred {
+        world.insert_resource(PrimarySceneRev(new_rev));
+    }
     cell
 }
 
@@ -951,6 +987,19 @@ impl RenderOrigin {
         Vec3::new(gx as f32, gz as f32, (-gy) as f32)
     }
 
+    /// Exact `i64` millimetre shift in Bevy Y-up metres from a previously
+    /// observed `prev_origin_mm` to `self.origin_mm` (`M3`). Safe even when
+    /// `rebase_by_mm` is called multiple times before a consumer system runs.
+    pub fn delta_bevy_from(&self, prev_origin_mm: [i64; 3]) -> Vec3 {
+        if self.origin_mm == prev_origin_mm {
+            return Vec3::ZERO;
+        }
+        let dx = (self.origin_mm[0] - prev_origin_mm[0]) as f64 * 0.001;
+        let dy = (self.origin_mm[1] - prev_origin_mm[1]) as f64 * 0.001;
+        let dz = (self.origin_mm[2] - prev_origin_mm[2]) as f64 * 0.001;
+        Vec3::new(dx as f32, dz as f32, (-dy) as f32)
+    }
+
     /// Computes a cell root's shifted Bevy translation via exact `i64`
     /// subtraction before converting to metres (zero float drift even at
     /// `±10,000 km`).
@@ -979,16 +1028,16 @@ impl RenderOrigin {
         )
     }
 
-    /// Precision-safe signed `f64`-wrapped Bevy XYZ offset in `[-2048, +2048)`
-    /// for world-space procedural shader noise (`H3`). Equals `origin_bevy()`
-    /// verbatim for any origin within `±2048 m` (giving exact parity across
-    /// `±(72, 24, 72)` rebases) while staying sub-millimetre accurate in `f32`
-    /// even at `±10,000 km`.
+    /// Precision-safe signed `f64`-wrapped Bevy XYZ offset in `[-7200, +7200)`
+    /// (`PERIOD = 14_400 m`, an exact common multiple of `72 m`, `24 m`, `32 m`,
+    /// and `10 m`) for world-space procedural shader noise (`H3`, `M8`). Equals
+    /// `origin_bevy()` verbatim for any origin within `±7.2 km` while staying
+    /// sub-millimetre accurate in `f32` even at `±10,000 km`.
     pub fn wrapped_phase_bevy(&self) -> Vec4 {
         if self.origin_mm == [0, 0, 0] {
             return Vec4::ZERO;
         }
-        const PERIOD: f64 = 4096.0;
+        const PERIOD: f64 = 14_400.0;
         let wrap =
             |v: f64| -> f32 { ((v + PERIOD * 0.5).rem_euclid(PERIOD) - PERIOD * 0.5) as f32 };
         let [gx, gy, gz] = self.origin_game_m_f64();

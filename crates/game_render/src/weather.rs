@@ -326,7 +326,11 @@ fn thunder_name(resref: &str) -> String {
 fn storm(
     mut held: ResMut<Held>,
     (mut now, at): (ResMut<WeatherNow>, Res<ControlledAt>),
-    (primary, presented): (PrimaryScene, Option<Res<PresentedSnapshot>>),
+    (primary, presented, origin): (
+        PrimaryScene,
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<scene::RenderOrigin>>,
+    ),
     (time, animation): (Res<Time>, Res<AnimationTime>),
     (mut flash, cues): (ResMut<Flash>, Option<ResMut<Cues>>),
 ) {
@@ -375,7 +379,7 @@ fn storm(
             let keys = &lightning.clip(clip)?.colours;
             let colour = kjk_game::model_fx::sample_illum(keys, time)?;
             Some(Flash {
-                at: game_to_bevy() * (at.0? + offset),
+                at: scene::to_bevy_world(at.0? + offset, origin.as_deref()),
                 radius: lightning.radius,
                 colour: Vec3::from(colour) * lightning.multiplier,
             })
@@ -593,6 +597,7 @@ fn make(
             scene.area_light(),
             Batch::default(),
             None,
+            kjk_game::scene::RenderCell::NONE,
         ),
         hazes,
         textures: &model.textures,

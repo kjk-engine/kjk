@@ -792,7 +792,7 @@ fn clock(
     clock.0 = presented.map(|presented| shown_ms(&presented.0, waited.as_deref()));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn mix(
     (presented, swap): (
         Option<Res<PresentedSnapshot>>,
