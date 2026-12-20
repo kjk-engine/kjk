@@ -18,6 +18,12 @@
 //! it was. An area whose bake asks for its unlit rooms to be dark
 //! (`AreaLight::dark_unlit`, Nar Shaddaa's tunnels) is left out.
 //!
+//! A generated trunk is no such surface. Its lightmap, which its rebuilt
+//! limbs share, holds thousands of small triangles facing every way, so the
+//! plane of one of them passes through nearly any vertex within reach. With
+//! the trunks among the surfaces, the glowing bamboo of Dxun's shade corner
+//! took the trunk's dark light and lost its glow (2026-12-19).
+//!
 //! A mesh with a look of its own keeps it (`takes_light`): one that glows
 //! in a colour or brightly, a lamp the fitted lights switch on, and one
 //! whose vertex colours fade it. A mesh that takes the light loses its dim
@@ -81,11 +87,13 @@ pub fn takes_light(glow: [f32; 3], switched: bool, vertex_alpha: bool) -> bool {
 
 /// The light of each vertex of each mesh of `draw` that is drawn as
 /// `room_flat` and lies in the plane of a lightmapped mesh of `draw`, by
-/// the mesh's number. `irs` holds the lightmaps the room is drawn with,
-/// the bake's.
+/// the mesh's number. `trunks` marks the meshes of `draw` that a generator
+/// made (`replacement::generated_trunks`), whose lightmaps are left out.
+/// `irs` holds the lightmaps the room is drawn with, the bake's.
 pub fn light(
     ir: &ModelIr,
     draw: &[MeshIr],
+    trunks: Option<&[Option<kjk_game::replacement::Trunk>]>,
     irs: &BTreeMap<String, TextureIr>,
 ) -> Vec<Option<Vec<[f32; 3]>>> {
     let mut found = vec![None; draw.len()];
@@ -97,9 +105,14 @@ pub fn light(
             .get(part.node)
             .map_or(asset_odyssey::model::IDENTITY, |node| node.world)
     };
+    let trunk_maps: std::collections::BTreeSet<&str> = (trunks.into_iter().flatten())
+        .zip(draw)
+        .filter(|(trunk, _)| trunk.is_some())
+        .filter_map(|(_, part)| part.lightmap.as_deref())
+        .collect();
     let mut maps: BTreeMap<&str, Option<(StoredTexels, f32)>> = BTreeMap::new();
     for part in draw {
-        if let Some(name) = part.lightmap.as_deref() {
+        if let Some(name) = part.lightmap.as_deref().filter(|name| !trunk_maps.contains(name)) {
             maps.entry(name).or_insert_with(|| {
                 let texture = irs.get(name)?;
                 let scale = if texture.encoding == Encoding::Rgba16Float {

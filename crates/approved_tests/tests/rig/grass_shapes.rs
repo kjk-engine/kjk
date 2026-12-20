@@ -351,6 +351,8 @@ mod before_the_file {
                     walk: 0.0,
                     gate: FIELD_REACH_M,
                     track: FIELD_REACH_M,
+                    across: 1.0,
+                    trunk: FIELD_REACH_M,
                     submerged: false,
                     over_walk: true,
                 });
@@ -456,6 +458,8 @@ fn dxun_file_gives_the_plants_the_code_gave() {
             walk: 0.0,
             gate: 12.0,
             track: 12.0,
+            across: 1.0,
+            trunk: 12.0,
             submerged: unit() < 0.02,
             over_walk: true,
         });
@@ -469,7 +473,7 @@ fn dxun_file_gives_the_plants_the_code_gave() {
         let f = fields[i];
         let chosen = layer.choose(&Place {
             measures: [
-                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across,
+                f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate, f.track, f.across, f.trunk,
             ],
             at: points[i],
             covered: 0.0,

@@ -4,12 +4,14 @@
 //! The systems are the flora (`flora/<area>.toml` and its sheet of plant
 //! pictures), the look (`looks/<area>.toml` and the picture of the area's
 //! surroundings, `env/<area>.png`), the light file (`lights/<area>.toml`)
-//! the replacements of rooms and models (`rooms/<room>.glb` and
-//! `models/<model>.glb`), and the rock walls with their baked shapes
-//! (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
-//! (`water/materials.toml` and `water/<area>.toml`). For each file the latest mod in the load order
-//! that has one wins. An area without any of them is drawn as kjk main
-//! draws it.
+//! the replacements of rooms and models (`rooms/<room>.glb`, the rooms'
+//! parts `rooms/<room>/<part>.glb` and `models/<model>.glb`), and the rock
+//! walls with their baked shapes (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
+//! (`water/materials.toml` and `water/<area>.toml`). It also holds the
+//! model and texture files of the mods' `override/` folders, which a
+//! character's remaster replaces (`model_files`). For each file the latest
+//! mod in the load order that has one wins. An area without any of them is
+//! drawn as kjk main draws it.
 //!
 //! Callers use two calls. `AreaData::load` reads every system's files for
 //! the area when the area loads. `AreaData::reload` reads them again while
@@ -28,7 +30,7 @@
 //! version of the broken file (`Changed::refused`), and it stays listed
 //! (`AreaData::refused`) until the file parses again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +51,7 @@ pub enum System {
     Ground,
     Walls,
     Water,
+    ModelFiles,
 }
 
 impl System {
@@ -62,6 +65,7 @@ impl System {
             System::Ground => "ground",
             System::Walls => "walls",
             System::Water => "water",
+            System::ModelFiles => "model files",
         }
     }
 }
@@ -127,6 +131,7 @@ pub struct AreaData {
     ground: GroundPart,
     walls: WallsPart,
     water: WaterPart,
+    model_files: ModelFilesPart,
     /// The systems whose fresh files a reload refused, by system: the print
     /// of the refused files and why. The last good state of each is kept.
     refused: BTreeMap<System, (u64, String)>,
@@ -146,6 +151,7 @@ impl AreaData {
             ground: GroundPart::read(&mods, &area),
             walls: WallsPart::read(&mods, &area),
             water: WaterPart::read(&mods, &area),
+            model_files: ModelFilesPart::read(&mods, &area),
             area,
             mods,
             refused: BTreeMap::new(),
@@ -190,6 +196,7 @@ impl AreaData {
         renew(&mut self.ground, (mods, area), refused, &mut changed);
         renew(&mut self.walls, (mods, area), refused, &mut changed);
         renew(&mut self.water, (mods, area), refused, &mut changed);
+        renew(&mut self.model_files, (mods, area), refused, &mut changed);
         changed.systems.sort();
         for (system, why) in &changed.refused {
             bevy::log::warn!(
@@ -394,6 +401,12 @@ impl AreaData {
         Ok(materials.rocks.first().cloned())
     }
 
+    /// A print of the walls' files: the rock's and the bark's material file
+    /// and the walls' bakes. It changes when any of them changes.
+    pub fn walls_print(&self) -> u64 {
+        self.walls.print
+    }
+
     /// The bark of the trunks (`surface_bark`): the first bark of the latest
     /// mod's material file, without its pictures, or none when it has none.
     pub fn bark(&self) -> Result<Option<crate::surface_bark::Bark>, String> {
@@ -423,18 +436,75 @@ impl AreaData {
         self.walls.floor_bake.as_deref()
     }
 
-    /// The area's bake of its trees' shapes (`bark_bake`), in the latest
-    /// mod folder that has one.
-    pub fn bark_bake_file(&self) -> Option<&Path> {
-        self.walls.bark_bake.as_deref()
-    }
-
     /// The file that replaces room (`is_room`) or model `name`
     /// (`replacement`), when a mod has one.
     pub fn replacement_file(&self, name: &str, is_room: bool) -> Option<&ModFileRef> {
         let folder = if is_room { "rooms" } else { "models" };
         let key = format!("{folder}/{}.glb", name.trim().to_ascii_lowercase());
         self.replacements.files.get(&key)
+    }
+
+    /// The model and texture files of the mods' `override/` folders whose
+    /// file differs between `before` and this data: added, removed, or
+    /// changed in size or time. Every place either side had is given.
+    pub fn model_files_changed(&self, before: Option<&AreaData>) -> BTreeSet<PathBuf> {
+        let empty = BTreeMap::new();
+        let old = before.map_or(&empty, |before| &before.model_files.files);
+        let new = &self.model_files.files;
+        let mut paths = BTreeSet::new();
+        for (name, file) in new {
+            if old.get(name) != Some(file) {
+                paths.insert(file.path.clone());
+            }
+        }
+        for (name, file) in old {
+            if new.get(name) != Some(file) {
+                paths.insert(file.path.clone());
+            }
+        }
+        paths
+    }
+
+    /// `resolver` with a layer that serves the mods' model and texture files
+    /// as they are now (`model_files`), above the mods' own `override/`
+    /// layers. Those layers hold each file as it was when the resolver was
+    /// made: a file saved since has another size, and one added since is
+    /// not in them. An earlier such layer is taken out first. A file removed
+    /// from its mod since stays served by the mod's own layer.
+    pub fn with_model_files(&self, resolver: &vfs::resolver::Resolver) -> vfs::resolver::Resolver {
+        let mut resources = BTreeMap::new();
+        for file in self.model_files.files.values() {
+            let name = file.path.file_name().and_then(|name| name.to_str());
+            let Some((resref, extension)) = name.and_then(|name| name.rsplit_once('.')) else {
+                continue;
+            };
+            let Some(restype) = fmt_odyssey::ResType::from_extension(extension) else {
+                continue;
+            };
+            resources.insert(
+                (resref.to_ascii_lowercase(), restype),
+                vfs::resolver::Location::on_disk(file.path.clone(), 0, file.size),
+            );
+        }
+        let mut base = resolver.clone();
+        base.layers.retain(|layer| layer.name != MODEL_FILES_LAYER);
+        base.with_layer(vfs::resolver::Layer {
+            name: MODEL_FILES_LAYER.into(),
+            rank: vfs::resolver::Rank::Directory,
+            resources,
+            hidden: std::collections::BTreeSet::new(),
+        })
+    }
+
+    /// The parts of room `name` (`rooms/<room>/<part>.glb`, `replacement`),
+    /// in the order of their names. For each part name the latest mod that
+    /// has one wins.
+    pub fn room_parts(&self, name: &str) -> Vec<&ModFileRef> {
+        let prefix = format!("rooms/{}/", name.trim().to_ascii_lowercase());
+        (self.replacements.files.range(prefix.clone()..))
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, file)| file)
+            .collect()
     }
 }
 
@@ -704,8 +774,6 @@ struct WallsPart {
     bake: Option<PathBuf>,
     /// The area's floor shape bake (`floor_bake`).
     floor_bake: Option<PathBuf>,
-    /// The area's bark shape bake (`bark_bake`).
-    bark_bake: Option<PathBuf>,
     print: u64,
     problem: Option<String>,
 }
@@ -732,17 +800,8 @@ impl Part for WallsPart {
             };
             Some(crate::floor_bake::file_in(root, area)).filter(|path| path.is_file())
         });
-        let bark_bake = mods.iter().rev().find_map(|source| {
-            let ModSource::Dir(root) = source else {
-                return None;
-            };
-            Some(crate::bark_bake::file_in(root, area)).filter(|path| path.is_file())
-        });
         let mut hasher = DefaultHasher::new();
         if let Some(bake) = &bake {
-            stamp_path(bake, &mut hasher);
-        }
-        if let Some(bake) = &bark_bake {
             stamp_path(bake, &mut hasher);
         }
         if let Some(bake) = &floor_bake {
@@ -778,7 +837,6 @@ impl Part for WallsPart {
             file,
             bake,
             floor_bake,
-            bark_bake,
             print: hasher.finish(),
             problem,
         }
@@ -901,8 +959,9 @@ impl Part for LightsPart {
 }
 
 /// The replacements of rooms and models (`rooms/<room>.glb` and
-/// `models/<model>.glb`, `replacement`), keyed by that path in lower case.
-/// A model may stand in any area, so every replacement of the mods is held.
+/// `models/<model>.glb`, `replacement`) and the rooms' parts
+/// (`rooms/<room>/<part>.glb`), keyed by that path in lower case. A model
+/// may stand in any area, so every replacement of the mods is held.
 #[derive(Clone, Default)]
 struct ReplacementsPart {
     files: BTreeMap<String, ModFileRef>,
@@ -928,7 +987,12 @@ impl Part for ReplacementsPart {
                     else {
                         continue;
                     };
-                    if name.is_empty() || name.contains('/') {
+                    // A room's parts sit one folder down, `rooms/<room>/<part>.glb`.
+                    let deep = if folder == "rooms" { 1 } else { 0 };
+                    if name.is_empty()
+                        || name.matches('/').count() > deep
+                        || name.split('/').any(str::is_empty)
+                    {
                         continue;
                     }
                     files.insert(
@@ -947,6 +1011,85 @@ impl Part for ReplacementsPart {
             stamp(file, &mut hasher);
         }
         ReplacementsPart {
+            files,
+            print: hasher.finish(),
+        }
+    }
+
+    fn print(&self) -> u64 {
+        self.print
+    }
+}
+
+/// The name of the resolver layer that serves the mods' model and texture
+/// files as they are now (`AreaData::with_model_files`).
+const MODEL_FILES_LAYER: &str = "mods' model files, read again";
+
+/// The kinds of file `ModelFilesPart` holds: a model, its vertex data, and
+/// a texture with its TXI. A texture's companion maps (`_n`, `_rm`, `_e`,
+/// `_h`) are textures of their own names.
+const MODEL_FILE_KINDS: [&str; 6] = ["mdl", "mdx", "tga", "tpc", "dds", "txi"];
+
+/// One file of `ModelFilesPart`: where it is, its size and its time.
+#[derive(Clone, PartialEq, Eq)]
+struct ModelFile {
+    path: PathBuf,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The model and texture files at the top of the mods' `override/`
+/// folders (`MODEL_FILE_KINDS`), by name in lower case. For each name the
+/// latest mod that has one wins. Only a mod folder on disk is read, since a
+/// packed mod does not change while kjk runs. The resolver reads these
+/// files itself. This part only notices that one changed, so that kjk
+/// Studio can read the character again (`with_model_files`).
+#[derive(Clone, Default)]
+struct ModelFilesPart {
+    files: BTreeMap<String, ModelFile>,
+    print: u64,
+}
+
+impl Part for ModelFilesPart {
+    const SYSTEM: System = System::ModelFiles;
+
+    fn read(mods: &[ModSource], _area: &str) -> ModelFilesPart {
+        let mut files = BTreeMap::new();
+        for source in mods {
+            let ModSource::Dir(root) = source else {
+                continue;
+            };
+            let Ok(entries) = std::fs::read_dir(root.join("override")) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+                if !kind.is_some_and(|kind| MODEL_FILE_KINDS.contains(&kind)) {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let file = ModelFile {
+                    path: entry.path(),
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                };
+                files.insert(name, file);
+            }
+        }
+        let mut hasher = DefaultHasher::new();
+        for (name, file) in &files {
+            name.hash(&mut hasher);
+            file.path.hash(&mut hasher);
+            file.size.hash(&mut hasher);
+            file.modified.hash(&mut hasher);
+        }
+        ModelFilesPart {
             files,
             print: hasher.finish(),
         }

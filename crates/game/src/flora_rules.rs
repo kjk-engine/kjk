@@ -7,6 +7,7 @@
 //! defined before it (`vars`). The calls are:
 //! - `smooth(a, b, x)`: 0 below `a`, 1 above `b`, a smooth step between
 //!   (`a` may be above `b`, for a step down).
+//! - `distance_xy(x, y)`: horizontal distance in metres to a game-space point.
 //! - `drift(scale, seed)`: a smooth noise from 0 to 1 over the ground,
 //!   `scale` metres to a wave.
 //! - `group(seed, scale, share)`: 1 where `drift(scale, seed)` lies in its
@@ -17,9 +18,10 @@
 use bevy::math::{Vec2, Vec3};
 
 /// The measures every expression can read, in the order `Measures` holds
-/// them.
-pub const MEASURES: [&str; 9] = [
-    "water", "obstacle", "path", "up", "light", "walk", "gate", "track", "across",
+/// them. `trunk` is the metres to the nearest foot of a trunk that a
+/// generator made (`grass_blades::Fields::trunk`), 12 where there is none.
+pub const MEASURES: [&str; 10] = [
+    "water", "obstacle", "path", "up", "light", "walk", "gate", "track", "across", "trunk",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +40,7 @@ enum Node {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Call {
     Smooth,
+    DistanceXY,
     Drift,
     Group,
     Step,
@@ -152,6 +155,7 @@ fn eval(node: &Node, slots: &[f32], at: Vec2) -> f32 {
             let v = |i: usize| eval(&args[i], slots, at);
             match call {
                 Call::Smooth => smooth(v(0), v(1), v(2)),
+                Call::DistanceXY => at.distance(Vec2::new(v(0), v(1))),
                 Call::Drift => drift(at, v(0), v(1) as u32),
                 Call::Group => {
                     let edge = 1.0 - v(2);
@@ -217,6 +221,7 @@ fn eval_3d(node: &Node, slots: &[f32], at: Vec3) -> f32 {
             let v = |i: usize| eval_3d(&args[i], slots, at);
             match call {
                 Call::Smooth => smooth(v(0), v(1), v(2)),
+                Call::DistanceXY => at.truncate().distance(Vec2::new(v(0), v(1))),
                 Call::Drift => drift3(at, v(0), v(1) as u32),
                 Call::Group => {
                     let edge = 1.0 - v(2);
@@ -368,6 +373,7 @@ impl Parser<'_> {
         if self.take("(") {
             let call = match token.as_str() {
                 "smooth" => (Call::Smooth, 3..=3),
+                "distance_xy" => (Call::DistanceXY, 2..=2),
                 "drift" => (Call::Drift, 2..=2),
                 "group" => (Call::Group, 3..=3),
                 "step" => (Call::Step, 2..=2),

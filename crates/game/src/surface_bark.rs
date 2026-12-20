@@ -16,12 +16,16 @@
 //! the texture coordinates covers, and how high the corner stands over the
 //! tree's foot (`BARK_RISE_M`).
 //!
-//! The trees' outline comes from a bake (`kjk bake-bark`, `bark_bake`,
-//! `bark_shape`): the trunk is cut finely where the camera can come close,
-//! near the walkable ground, and pushed out by the bark's own height
-//! (`outline_m`), so single pieces of bark stand out up close and break the
-//! outline from afar. Without a fresh bake, a tree is drawn as KOTOR's mesh
-//! with its normals smoothed across its flat faces (`round`).
+//! A trunk that a tree generator made, and a room's part put in place of
+//! KOTOR's (`replacement::Trunk`), is drawn by its own texture coordinates
+//! instead: its U runs once around every ring and is scaled by a whole
+//! number of repeats, its V counts metres and is scaled to `tile_up_m`, and
+//! each corner's height is its height over the ground under it, which the
+//! generator measured. Its outline and normals are its own.
+//!
+//! A tree mesh of KOTOR's that no generated trunk replaces, such as Dxun's
+//! log, is drawn as KOTOR's mesh with its normals smoothed across its flat
+//! faces (`round`).
 //!
 //! The bark has depth: its height map is marched along the view (parallax
 //! occlusion mapping, `depth_m`), and its ridges shade its furrows from the
@@ -56,20 +60,9 @@
 //! # the shadows its ridges cast into them are, from 0 to 1 (default 0.8).
 //! depth_m = 0.03
 //! shadow = 0.8
-//! # How round the shading of an unbaked tree is, from 0 (KOTOR's flat
+//! # How round the shading of KOTOR's tree meshes is, from 0 (KOTOR's flat
 //! # faces) to 1 (default).
 //! round = 1.0
-//! # The bake's shape (`kjk bake-bark`): how far the bark's highest plate
-//! # stands out of the trunk, and its deepest furrow sinks in, in metres
-//! # (default 0, no bake); the longest edge within `near_m` metres of the
-//! # walkable ground (default 0.05 and 1); from there the longest edge grows
-//! # by the same factor each metre, up to `far_piece_m` at `far_m` metres
-//! # (default 1.5 and 6).
-//! outline_m = 0.03
-//! near_piece_m = 0.05
-//! near_m = 1.0
-//! far_piece_m = 1.5
-//! far_m = 6.0
 //! # How high the ground's soil climbs the foot of the tree, in metres
 //! # (default 0.25), and how high the moss grows thick from the foot
 //! # (default 1.2).
@@ -80,6 +73,7 @@
 //! # moss, moss_tile_m, soil_picture, soil_pbr, soil_tile_m.
 //! ```
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -99,6 +93,10 @@ pub const BARK_SURFACES: Handle<Image> = uuid_handle!("9e3d7f2b-4a5c-4b6e-8f71-2
 /// The bark's normal, roughness and occlusion.
 pub const BARK_SURFACES_PBR: Handle<Image> = uuid_handle!("af4e803c-5b6d-4c7f-9082-3d9e4fa0b126");
 
+/// How many times larger than `tile_m` the shader draws one repeat of the
+/// bark (`bark_repeat_scale` in `odyssey_rock_wall.wesl`, which must match).
+pub const BARK_REPEAT_SCALE: f32 = 1.25;
+
 /// The height over a tree's foot that a corner's tangent W counts up to,
 /// in metres. Higher corners count as this high.
 pub const BARK_RISE_M: f32 = 8.0;
@@ -109,8 +107,6 @@ const RISE_SHARE: f32 = 0.997;
 /// The whole number in the tangent's W is the bark's repeats to one unit of
 /// the texture coordinates times this.
 pub const SCALE_STEPS: f32 = 64.0;
-/// How many rounds of cutting a tree's triangles may take.
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BarkToml {
@@ -162,16 +158,6 @@ pub(crate) struct BarkToml {
     shadow: f32,
     #[serde(default = "one")]
     round: f32,
-    #[serde(default)]
-    outline_m: f32,
-    #[serde(default = "near_piece")]
-    near_piece_m: f32,
-    #[serde(default = "near")]
-    near_m: f32,
-    #[serde(default = "far_piece")]
-    far_piece_m: f32,
-    #[serde(default = "far")]
-    far_m: f32,
     #[serde(default = "foot")]
     foot_m: f32,
     #[serde(default = "moss_foot")]
@@ -208,18 +194,6 @@ fn depth() -> f32 {
 fn shadow() -> f32 {
     0.8
 }
-fn near_piece() -> f32 {
-    0.05
-}
-fn near() -> f32 {
-    1.0
-}
-fn far_piece() -> f32 {
-    1.5
-}
-fn far() -> f32 {
-    6.0
-}
 fn foot() -> f32 {
     0.25
 }
@@ -242,18 +216,8 @@ pub struct Bark {
     pub shadow: f32,
     /// How many times its repeats up the tree are longer than around it.
     pub up_stretch: f32,
-    /// How round its shading is, from 0 to 1, where no bake shapes it.
+    /// How round the shading of KOTOR's tree meshes is, from 0 to 1.
     pub round: f32,
-    /// How far its pieces stand out of the trunk in its bake
-    /// (`bark_shape`), in metres (0 shapes nothing), the longest edge near
-    /// the walkable ground, the distance from it over which edges keep that
-    /// length, the longest edge anywhere, and the distance from which edges
-    /// are that long, in metres.
-    pub outline_m: f32,
-    pub near_piece_m: f32,
-    pub near_m: f32,
-    pub far_piece_m: f32,
-    pub far_m: f32,
     /// How high the soil climbs its foot, and the moss grows thick, in
     /// metres.
     pub foot_m: f32,
@@ -314,11 +278,6 @@ impl BarkToml {
             shadow: b.shadow.clamp(0.0, 1.0),
             up_stretch: (b.tile_up_m.unwrap_or(b.tile_m) / b.tile_m).clamp(0.1, 10.0),
             round: b.round.clamp(0.0, 1.0),
-            outline_m: b.outline_m.clamp(0.0, 0.2),
-            near_piece_m: b.near_piece_m.clamp(0.01, 1.0),
-            near_m: b.near_m.clamp(0.1, 20.0),
-            far_piece_m: b.far_piece_m.clamp(0.05, 10.0),
-            far_m: b.far_m.clamp(0.2, 50.0),
             foot_m: b.foot_m.clamp(0.02, 2.0),
             moss_foot_m: b.moss_foot_m.clamp(0.0, BARK_RISE_M),
         })
@@ -340,8 +299,6 @@ pub struct AreaBark {
     pub bark: Bark,
     /// Its pictures, loaded as a rock's are.
     pub walls: AreaWalls,
-    /// The area's shaped trees, from its bake (`bark_bake`).
-    pub shapes: Option<Arc<crate::bark_bake::BarkShapes>>,
 }
 
 impl AreaBark {
@@ -350,7 +307,6 @@ impl AreaBark {
         Ok(AreaBark {
             bark: bark.clone(),
             walls: AreaWalls::load_rock(&bark.rock)?,
-            shapes: None,
         })
     }
 
@@ -358,11 +314,7 @@ impl AreaBark {
     /// picture files, unchanged on disk.
     pub fn with_bark(&self, bark: Bark) -> Option<AreaBark> {
         let walls = self.walls.with_rock(bark.rock.clone())?;
-        Some(AreaBark {
-            bark,
-            walls,
-            shapes: self.shapes.clone(),
-        })
+        Some(AreaBark { bark, walls })
     }
 
     /// Its params: the rock's, and in `shade[0]` x how deep the furrows are
@@ -424,6 +376,40 @@ fn triangle_uv(p: [Vec3; 3], uv: [Vec2; 3]) -> Option<(f32, f32, f32, Vec3, Vec3
     ))
 }
 
+/// The key of a corner's place, to a tenth of a millimetre.
+fn place_key(p: [f32; 3]) -> [i64; 3] {
+    p.map(|v| (f64::from(v) * 10_000.0).round() as i64)
+}
+
+/// Each corner's normal smoothed over every triangle that touches its
+/// place, whichever corner of it a triangle names: the normals a flat-faced
+/// prism would have if it were round.
+fn smooth_normals(mesh: &MeshIr) -> Vec<Vec3> {
+    let mut sums: HashMap<[i64; 3], Vec3> = HashMap::new();
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| Vec3::from_array(mesh.positions[i as usize]));
+        let face = (b - a).cross(c - a);
+        for &i in triangle {
+            *sums
+                .entry(place_key(mesh.positions[i as usize]))
+                .or_default() += face;
+        }
+    }
+    mesh.positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let own = mesh
+                .normals
+                .get(i)
+                .map_or(Vec3::Z, |n| Vec3::from_array(*n));
+            sums.get(&place_key(*p))
+                .and_then(|s| s.try_normalize())
+                .unwrap_or(own)
+        })
+        .collect()
+}
+
 fn weighted_median(mut values: Vec<(f32, f32)>) -> f32 {
     values.retain(|(v, w)| v.is_finite() && *w > 0.0);
     if values.is_empty() {
@@ -479,7 +465,7 @@ pub fn measure(mesh: &MeshIr, up: Vec3) -> Option<TreeMeasure> {
             }
         }
     }
-    let welded = crate::bark_shape::smooth_normals(mesh);
+    let welded = smooth_normals(mesh);
     let hard = mesh
         .normals
         .iter()
@@ -504,7 +490,7 @@ pub fn repeats_per_unit(bark: &Bark, part: &MeshIr, to_game: Mat4) -> Option<f32
     let up = game_up(to_game);
     let measured = measure(part, up)?;
     let metres = (measured.metres_u * measured.metres_v).sqrt();
-    if !(metres > 0.01) {
+    if metres.is_nan() || metres <= 0.01 {
         return None;
     }
     Some(((metres / bark.rock.tile_m) * SCALE_STEPS).round().max(1.0) / SCALE_STEPS)
@@ -523,30 +509,23 @@ fn game_up(to_game: Mat4) -> Vec3 {
 /// of the bark one unit of its texture coordinates covers, times
 /// `SCALE_STEPS`, plus the corner's height over the tree's foot as a share
 /// of `BARK_RISE_M`, scaled into `RISE_FROM` to `RISE_FROM + RISE_SHARE`.
-/// It is shaped from the area's bake (`bark_bake`) when the bake holds it,
-/// else KOTOR's mesh with its normals smoothed (`round`). None when the
-/// mesh has no texture coordinates.
-pub fn shaped(bark: &AreaBark, part: &MeshIr, to_game: Mat4) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+/// A generated trunk is drawn by its own texture coordinates
+/// (`shaped_trunk`), and any other tree as KOTOR's mesh with its normals
+/// smoothed (`round`). None when the mesh has no texture coordinates.
+pub fn shaped(
+    bark: &AreaBark,
+    part: &MeshIr,
+    to_game: Mat4,
+    trunk: Option<&crate::replacement::Trunk>,
+) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+    if let Some(trunk) = trunk {
+        return shaped_trunk(&bark.bark, part, to_game, trunk);
+    }
     let up = game_up(to_game);
     let steps = repeats_per_unit(&bark.bark, part, to_game)? * SCALE_STEPS;
     let w = |rise: f32| steps + RISE_FROM + RISE_SHARE * rise.clamp(0.0, 1.0);
-    let baked = (bark.shapes.as_deref()).and_then(|s| s.entry(&bark.bark, part, to_game));
-    if let Some(entry) = baked {
-        let mut mesh = part.clone();
-        mesh.positions.clone_from(&entry.positions);
-        mesh.normals.clone_from(&entry.normals);
-        mesh.uv1.clone_from(&entry.uv1);
-        mesh.uv2.clone_from(&entry.uv2);
-        mesh.indices.clone_from(&entry.indices);
-        let tangents = entry
-            .contact
-            .iter()
-            .map(|&rise| [up.x, up.y, up.z, w(rise)])
-            .collect();
-        return Some((mesh, tangents));
-    }
     let low = measure(part, up)?.low;
-    let round = crate::bark_shape::smooth_normals(part);
+    let round = smooth_normals(part);
     let mut mesh = part.clone();
     if mesh.normals.len() == mesh.positions.len() {
         for (n, r) in mesh.normals.iter_mut().zip(&round) {
@@ -562,6 +541,47 @@ pub fn shaped(bark: &AreaBark, part: &MeshIr, to_game: Mat4) -> Option<(MeshIr, 
         .map(|p| {
             let rise = (Vec3::from_array(*p).dot(up) - low) / BARK_RISE_M;
             [up.x, up.y, up.z, w(rise)]
+        })
+        .collect();
+    Some((mesh, tangents))
+}
+
+/// A trunk a generator made (`replacement::Trunk`), as the bark draws it.
+/// Its U runs once around every ring, so it is scaled to the whole number
+/// of the bark's repeats nearest to its girth over one repeat's width
+/// (`tile_m` times `BARK_REPEAT_SCALE`), which hides the line where U wraps. Its V counts `v_per_m` units to a metre, so it
+/// is scaled to the bark's repeats up. Its outline and its normals are its
+/// own, so `round` leaves it alone. Each corner's height over
+/// the foot is its height over the ground under it, as the generator gave
+/// it, else its height over the trunk's lowest corner.
+pub fn shaped_trunk(
+    bark: &Bark,
+    part: &MeshIr,
+    to_game: Mat4,
+    trunk: &crate::replacement::Trunk,
+) -> Option<(MeshIr, Vec<[f32; 4]>)> {
+    if part.uv1.len() != part.positions.len() || part.positions.is_empty() {
+        return None;
+    }
+    let up = game_up(to_game);
+    // The shader draws one repeat over `BARK_REPEAT_SCALE` units, so U is
+    // scaled by a whole number of repeats times that.
+    let repeat = bark.rock.tile_m * BARK_REPEAT_SCALE;
+    let around = (trunk.girth_m / repeat).round().max(1.0) * BARK_REPEAT_SCALE;
+    let up_scale = 1.0 / (trunk.v_per_m * bark.rock.tile_m);
+    let mut mesh = part.clone();
+    for t in &mut mesh.uv1 {
+        *t = [t[0] * around, t[1] * up_scale];
+    }
+    let heights: Vec<f32> = (part.positions.iter())
+        .map(|p| Vec3::from_array(*p).dot(up))
+        .collect();
+    let low = heights.iter().copied().fold(f32::MAX, f32::min);
+    let tangents = (heights.iter().enumerate())
+        .map(|(i, height)| {
+            let metres = trunk.rise_m.get(i).copied().unwrap_or(height - low);
+            let rise = (metres / BARK_RISE_M).clamp(0.0, 1.0);
+            [up.x, up.y, up.z, SCALE_STEPS + RISE_FROM + RISE_SHARE * rise]
         })
         .collect();
     Some((mesh, tangents))

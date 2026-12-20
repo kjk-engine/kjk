@@ -28,8 +28,9 @@
 //!   clip starts at the same point of its cycle as the clip it replaces.
 //!   Entering the gait from JA's pose, and leaving it for JA's pose, takes
 //!   `EASE_S`. KOTOR has no JA pose, so its transition times do not apply
-//!   there. The weights are laid over the JA pose as one weighted mean
-//!   (`shown`).
+//!   there. A body seen for the first time starts in its clip at full
+//!   weight, with no fade from JA's pose. The weights are laid over the JA
+//!   pose as one weighted mean (`shown`).
 //! - **Timing:** standing plays at its own pace; walking and running
 //!   advance by the distance covered, a cycle per stride
 //!   (`appearance.2da`'s `walkdist`, `rundist`), so the feet keep to the
@@ -277,6 +278,7 @@ impl Gait {
         ms: f64,
         heard: &mut Vec<crate::clip_events::Heard>,
     ) {
+        let first = self.last_ms.is_none();
         let seconds = self
             .last_ms
             .map_or(0.0, |last| ((ms - last) / 1000.0) as f32);
@@ -286,6 +288,12 @@ impl Gait {
             self.catching_up = false;
         }
         let shown = self.want(wanted);
+        // A body seen for the first time is already in its clip. A fade from
+        // JA's pose would need time to pass, and under a held clock (`anim`)
+        // none passes, so the body would keep JA's pose, its arms out.
+        if first && let Some(index) = shown {
+            self.layers[index].weight = 1.0;
+        }
         let active = !self.layers.is_empty();
         if !active && !self.catching_up {
             self.facing = Some(motion.legs);

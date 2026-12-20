@@ -130,7 +130,7 @@ pub const GROUND: MeshVertexAttribute =
 /// Per-vertex strand metadata `(touching, length_m, seed_phase, kind)` for
 /// hanging strands (`hanging_strands`).
 pub const STRAND_INFO: MeshVertexAttribute =
-    MeshVertexAttribute::new("StrandInfo", 988_540_920, VertexFormat::Float32x4);
+    MeshVertexAttribute::new("StrandInfo", 988_540_921, VertexFormat::Float32x4);
 
 /// A room's grass mesh: the room's index in `LoadedScene::rooms`. Each also
 /// carries the game's `scene::RoomPart`, which the room culling reads.
@@ -172,6 +172,16 @@ const FLAT_KINDS: u32 = 64;
 /// The shaped grass draws each layer in the colour of its height
 /// (`FloraView`).
 const FLAT_LAYERS: u32 = 128;
+/// Hanging strand or leaf material has an albedo texture (`art_texture`).
+const HANG_ART: u32 = 256;
+/// Hanging strand or leaf material has an OpenGL normal map (`relief_texture`).
+const HANG_NORMAL: u32 = 512;
+/// Hanging strand or leaf material has a roughness map (`leaf_maps_texture`).
+const HANG_ROUGH: u32 = 1024;
+/// `GrassMaterial::strand` modes: 0 = regular grass, 1 = hanging stem ribbons,
+/// 2 = hanging 3D leaf clusters pulled from storage buffers.
+pub const STRAND_MODE_STEM: u8 = 1;
+pub const STRAND_MODE_LEAF: u8 = 2;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -286,7 +296,7 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
                     motion,
                     contact,
                     shaped: None,
-                    strand: false,
+                    strand: 0,
                     relief: None,
                     leaf_maps: None,
                 });
@@ -345,7 +355,10 @@ impl Plugin for GrassPlugin {
                 show.after(scene::RoomsCulled),
                 contact_mode.before(twins),
                 flora_view,
-                twins,
+                // After the spawn, whose despawn of the old area's patches
+                // (and the scene's, of the whole area) is applied first, so a
+                // twin is never put under a patch that is gone.
+                twins.after(spawn),
                 blow,
                 count
                     .after(kjk_game::scene_view::AssetsCounted)
@@ -451,8 +464,8 @@ pub struct GrassMaterial {
     /// A shaped patch's tuft list and shape list (`grass_blades`), which
     /// its vertices are pulled from.
     pub shaped: Option<(Handle<ShaderBuffer>, Handle<ShaderBuffer>)>,
-    /// Drawn as hanging plant strands (`hanging_strands`).
-    pub strand: bool,
+    /// Drawn as hanging plant stems (`1`) or hanging leaf clusters (`2`).
+    pub strand: u8,
     /// The relief of a shaped patch's leaves (`grass_blades::Shapes::relief`).
     pub relief: Option<Handle<Image>>,
     /// The maps of a shaped patch's leaves (`grass_blades::Shapes::maps`).
@@ -624,7 +637,7 @@ pub struct GrassKey {
     vertex_lit: bool,
     contact: bool,
     shaped: bool,
-    strand: bool,
+    strand: u8,
 }
 
 impl From<&GrassMaterial> for GrassKey {
@@ -633,7 +646,7 @@ impl From<&GrassMaterial> for GrassKey {
             motion: material.motion,
             vertex_lit: (material.params.shape.w as u32 & VERTEX_LIT) != 0,
             contact: material.contact,
-            shaped: material.shaped.is_some(),
+            shaped: material.shaped.is_some() && material.strand == 0,
             strand: material.strand,
         }
     }
@@ -721,7 +734,7 @@ impl Material for GrassMaterial {
                 fragment.shader_defs.push("GRASS_SHADOW".into());
             }
         }
-        let mut attrs = if strand {
+        let mut attrs = if strand == STRAND_MODE_STEM {
             for defs in [
                 Some(&mut descriptor.vertex.shader_defs),
                 descriptor.fragment.as_mut().map(|f| &mut f.shader_defs),
@@ -740,6 +753,17 @@ impl Material for GrassMaterial {
                 Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
                 STRAND_INFO.at_shader_location(6),
             ]
+        } else if strand == STRAND_MODE_LEAF {
+            for defs in [
+                Some(&mut descriptor.vertex.shader_defs),
+                descriptor.fragment.as_mut().map(|f| &mut f.shader_defs),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                defs.push("GRASS_HANG_LEAF".into());
+            }
+            vec![kjk_game::grass_blades::SLOT.at_shader_location(0)]
         } else if shaped {
             // A shaped patch's vertices are pulled from its lists.
             for defs in [
@@ -767,14 +791,14 @@ impl Material for GrassMaterial {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("GRASS_GROUND".into());
             }
-        } else if !strand && layout.0.contains(GROUND) {
+        } else if strand == 0 && layout.0.contains(GROUND) {
             attrs.push(GROUND.at_shader_location(6));
             descriptor.vertex.shader_defs.push("GRASS_GROUND".into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("GRASS_GROUND".into());
             }
         }
-        if key.bind_group_data.vertex_lit && !strand {
+        if key.bind_group_data.vertex_lit && strand == 0 {
             if !shaped {
                 attrs.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(5));
             }
@@ -1359,7 +1383,7 @@ fn spawn(
             motion: false,
             contact: contact.0,
             shaped: None,
-            strand: false,
+            strand: 0,
             relief: None,
             leaf_maps: None,
         };
@@ -2241,7 +2265,7 @@ fn kept_bounds_probe() -> Result<String, String> {
             motion: false,
             contact: false,
             shaped: None,
-            strand: false,
+            strand: 0,
             relief: None,
             leaf_maps: None,
         });

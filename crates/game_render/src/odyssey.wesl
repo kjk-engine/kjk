@@ -24,7 +24,7 @@ import kjk::odyssey_bindings::{
     FIGHT_GAIN, FIGHT_GAIN_ENHANCED, FOG, GLOW_BY_ROOM, HAS_BUMPMAP, HAS_DIR_LIGHTMAP, HAS_LIGHTMAP,
     HAS_NORMAL_MAP, HAS_PBR_RM, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
     LINEAR_MAIN_BIT, LUMA, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA, OPAQUE_SURFACE, OPAQUE_TEXTURE,
-    OPAQUE_WATER, PBR_BIT, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
+    OPAQUE_WATER, PBR_BIT, PI, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
     RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER,
     SOFT_PARTICLES_BIT, SPHERE_ENVMAP, SSR_BIT, STATIC, TERM_ABOVE, TERM_FITTED, TERM_FLOOR,
     TERM_GLOW, TERM_LAMPS, TERM_MASK, TERM_PROBES, TERM_SIDES, TERM_WHOLE, UNLIT, VERTEX_ALPHA,
@@ -49,8 +49,8 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     wall, wall_foot_share, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
 @if(GROUND_LAYERS && ROCK_WALL && BARK) import kjk::odyssey_rock_wall::{
-    bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp, bark_sky_sheen,
-    bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
+    bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
+    bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -478,7 +478,7 @@ fn finish_surface(
         }
     }
     // An effect that glows is brighter than white under Enhanced lighting,
-    // and bloom spreads what is above white (`rolloff.rs`).
+    // and bloom spreads what is in bright areas (`rolloff.rs`).
     if enhanced && params.glow.x != 1.0 {
         var glow_scale = params.glow.x;
         if linear_output {
@@ -488,6 +488,143 @@ fn finish_surface(
     }
 }
     return vec4<f32>(colour, alpha);
+}
+
+// The table integrates diffuse light around cylinders of increasing
+// curvature. Stay inside the end texels even with a repeating sampler.
+fn skin_diffusion(cosine: f32, curvature: f32) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(dir_lightmap_texture));
+    let coord = vec2<f32>(saturate(cosine * 0.5 + 0.5), curvature);
+    return textureSampleLevel(dir_lightmap_texture, base_sampler, (coord * (size - 1.0) + 0.5) / size, 0.0).rgb;
+}
+
+struct SurfaceLight {
+    diffuse: vec3<f32>,
+    shine: vec3<f32>,
+}
+
+fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec3<f32>) -> SurfaceLight {
+    let nl = dot(n, l);
+    // Average the cosine over a finite spread of incident directions.
+    // The quadratic joins the unfiltered cosine with the same slope.
+    let soft_n = safe_normalize(mix(n, smooth_n, 0.75), n);
+    let cosine = vec3<f32>(dot(soft_n, l), nl, nl);
+    let width = vec3<f32>(0.54, 0.46, 0.45) * (1.0 + 0.3 * skin.r);
+    let edge = max(width - abs(cosine), vec3<f32>(0.0));
+    let spread = edge * edge / (4.0 * width);
+    let profile = vec3<f32>(skin_diffusion(cosine.r, skin.r).r, skin_diffusion(nl, skin.r).gb);
+    // Combine the two lifts without adding the full overlap twice.
+    let direct = max(cosine, vec3<f32>(0.0));
+    let scatter = max(profile - direct, vec3<f32>(0.0));
+    let diffuse = direct + sqrt(scatter * scatter + spread * spread);
+    let through = skin.b * skin.g * saturate(-nl) * vec3<f32>(0.32, 0.095, 0.068);
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    // Each Blinn lobe carries the same energy before mixing.
+    let lobes = mix(3.0 * pow(nh, 22.0), 18.0 * pow(nh, 142.0), 0.10);
+    let shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
+    return SurfaceLight(diffuse + through, vec3<f32>(shine));
+}
+
+// Two front projections share the atlas. Each iris spans about 40% of
+// its square. The lid follows the opening in the rest pose.
+struct Eye {
+    colour: vec3<f32>,
+    iris_n: vec3<f32>,
+    cornea: vec3<f32>,
+    exposure: f32,
+    camera_glint: f32,
+}
+
+fn eye_surface(uv: vec2<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> Eye {
+    let dx = dpdx(position);
+    let dy = dpdy(position);
+    let du = dpdx(uv);
+    let dv = dpdy(uv);
+    // Recover metres per UV unit before normalizing. At close range
+    // the unscaled derivatives fall below safe_normalize's threshold.
+    let jacobian = du.x * dv.y - du.y * dv.x;
+    let inverse = sign(jacobian) / max(abs(jacobian), 1e-12);
+    // Project the triangle tangents onto the smooth surface so the
+    // pupil and the reflection stay continuous across triangle edges.
+    let u_axis = (dx * dv.y - dy * du.y) * inverse;
+    let v_axis = (dy * du.x - dx * dv.x) * inverse;
+    let right = safe_normalize(u_axis - n * dot(u_axis, n), view.world_from_view[0].xyz);
+    let up = safe_normalize(v_axis - n * dot(v_axis, n), view.world_from_view[1].xyz);
+    let centre = vec2<f32>(select(0.25, 0.75, uv.x >= 0.5), 0.422);
+    let radius = vec2<f32>(0.0982, 0.2183);
+    let q = (uv - centre) / radius;
+    let r = length(q);
+    let cap = saturate(1.0 - dot(q, q));
+    // The projected iris recedes most at the pupil. Keep the rim fixed.
+    // Bend the view ray into the aqueous humour. Its slope stays
+    // finite even at the edge of the globe.
+    let ray = refract(-v, n, 0.75);
+    let slope = vec2<f32>(dot(ray, right), dot(ray, up)) / max(0.6, -dot(ray, n));
+    let sample_uv = uv + radius * slope * (0.28 * cap);
+    let depth_r = length((sample_uv - centre) / radius);
+    let iris = textureSampleGrad(base_texture, base_sampler, sample_uv, du, dv).rgb;
+    let blur = textureSampleGrad(base_texture, base_sampler, sample_uv, du * 6.0, dv * 6.0).rgb;
+    let fibres = smoothstep(0.38, 0.45, depth_r) * (1.0 - smoothstep(0.89, 1.0, depth_r));
+    let height = fibres * clamp(dot(iris - blur, LUMA) / max(dot(blur, LUMA), 0.05), -0.5, 0.5);
+    let tx = cross(dy, n);
+    let ty = cross(n, dx);
+    let det = dot(dx, tx);
+    let gradient = (tx * dpdx(height) + ty * dpdy(height)) * sign(det) / max(abs(det), 1e-12);
+    let iris_n = safe_normalize(n - gradient * 0.000075, n);
+    let crescent = smoothstep(0.1, 0.8, -q.y / max(r, 0.001)) * smoothstep(0.48, 0.76, r) * fibres;
+    // Both lid arcs are measured in projected iris radii at rest.
+    let x2 = q.x * q.x;
+    let upper = 0.55 - 0.14 * x2 - q.y;
+    let lower = q.y + 0.97 - 0.095 * x2;
+    let top = mix(0.38, 1.0, smoothstep(-0.04, 0.85, upper));
+    let edge = 1.0 - 0.52 * smoothstep(1.25, 2.65, r);
+    let exposure = top * edge * mix(0.62, 1.0, smoothstep(-0.04, 0.32, lower));
+
+    // Keep the normal turning outwards beyond the limbus. Fading
+    // the tilt too quickly stretches a reflected lamp into a stripe.
+    let bulge = 0.36 / (1.0 + 0.40 * dot(q, q));
+    let cornea = safe_normalize(n + (right * q.x + up * q.y) * bulge, n);
+    let camera_light = normalize(v - 0.34 * view.world_from_view[0].xyz + 0.36 * view.world_from_view[1].xyz);
+    let half_way = normalize(v + camera_light);
+    // Limit the camera reflection to the corneal cap at grazing angles.
+    let offset = vec2<f32>(dot(half_way, right), dot(half_way, up));
+    let delta = q - 1.15 * offset;
+    let d2 = dot(delta, delta);
+    let glint = exp(-118.0 * d2) + 0.075 * exp(-18.0 * d2);
+    // The thin film above the lower lid catches a narrow strip of light.
+    let film = exp(-850.0 * (lower - 0.085) * (lower - 0.085));
+    let wet = film * (1.0 - smoothstep(0.45, 2.1, abs(q.x)));
+    return Eye(iris * (1.0 + 0.40 * crescent) * exposure, iris_n, cornea, exposure, glint + 0.19 * wet);
+}
+
+fn eye_reflection(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    let h = safe_normalize(v + l, n);
+    let nh = saturate(dot(n, h));
+    let fresnel = 0.025 + 0.975 * pow(1.0 - saturate(dot(v, h)), 5.0);
+    return fresnel * (23.0 * pow(nh, 820.0) + 1.6 * pow(nh, 68.0)) * saturate(dot(n, l));
+}
+
+// A lamp supplies one reflection. Skin and eyes have their own lobes.
+// The other materials use the mapped normal, including the clear coat
+// already prepared for this fragment.
+fn lamp_response(
+    n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, l: vec3<f32>, facing: f32,
+    pbr: PbrProps, mapped: bool, skin_on: bool, skin: vec3<f32>, eye_on: bool, eye: Eye,
+) -> SurfaceLight {
+    if skin_on {
+        return skin_light(n, geom, v, l, skin);
+    }
+    var shine = vec3<f32>(0.0);
+    if eye_on {
+        shine = vec3<f32>(eye.exposure * eye_reflection(eye.cornea, v, l));
+    } else if mapped {
+        // The game gives a white Lambert surface unit response head on.
+        // Match that convention for GGX, which includes the divisor pi.
+        shine = ggx_spec(n, v, l, pbr.roughness, pbr.f0) * (PI * pbr.cavity * pbr_specular_scale());
+    }
+    return SurfaceLight(vec3<f32>(facing), shine);
 }
 
 fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
@@ -553,7 +690,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
 @if(ROCK_WALL) {
-    let ground_on = wall.blend.z > 0.5 && u32(wall.info.z) != 3u;
+    let ground_on = wall.params.blend.z > 0.5 && u32(wall.params.info.z) != 3u;
 } @else {
     let ground_on = ground.blend.z > 0.5 && u32(ground.info.z) != 3u;
 }
@@ -603,6 +740,35 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
+@if(OWN_SURFACE) {
+        // Grade the moss and exposed stone together. The wall material
+        // adds both soil and moss after reading the stone's own scan.
+        if ground.water_look.y > 0.5 {
+            let wet_rgb = ground_px.colour;
+            let value = dot(wet_rgb, LUMA);
+            let moss = smoothstep(0.0, 0.12, wet_rgb.g - wet_rgb.r);
+            let tint = mix(vec3<f32>(0.81, 0.85, 0.88), vec3<f32>(0.66, 0.82, 0.65), moss);
+            // Retain the texture of shaded rock beside sunlit grass while
+            // rolling off bright, rain-polished faces.
+            let shoulder = 1.0 / (1.0 + 2.45 * max(0.0, value - 0.12));
+            // Mud wicks up the buried edge. Leave moss rougher than the
+            // exposed wet facets so only the bare stone carries sharp glints.
+@if(MATERIAL_WEATHER) {
+            let rain = clamp(weather.rain.z, 0.0, 1.0);
+} @else {
+            let rain = 0.0;
+}
+            let stain = 1.0 - smoothstep(0.25, 0.96, contact);
+            let soaked = mix(0.69, 0.48, stain);
+            let mineral = mix(vec3<f32>(value), wet_rgb, 0.13) * tint * shoulder;
+            let toe = (1.0 - smoothstep(0.025, 0.15, value)) * (1.0 - 0.68 * stain);
+            let slate = vec3<f32>(0.018, 0.023, 0.020) * toe;
+            ground_px.colour = mineral * mix(1.0, soaked, rain) + rain * slate;
+            let film_r = 0.14 + 0.14 * ground_px.roughness + 0.18 * moss;
+            ground_px.roughness = mix(ground_px.roughness, min(ground_px.roughness, film_r), rain);
+            ground_px.occlusion *= 1.0 - 0.32 * rain * stain;
+        }
+}
 @if(HAS_PAINT_COAT || WET_SURFACE) {
 @if(BARK) {
         rock_film_sky_glint = 0.45;
@@ -942,6 +1108,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
 @if(WET_SURFACE) {
+@if(GROUND_LAYERS && !ROCK_WALL) {
+        // On a soaked soil bed, mute the mineral colour of exposed
+        // grains. Keep the leaves and pebbles sitting on top distinct.
+        if ground_on && ground.water_look.y > 0.5 {
+            let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
+            let soil_value = dot(base.rgb, LUMA);
+            // Pale exposed clay absorbs more light as it saturates.
+            let clay = smoothstep(0.095, 0.24, soil_value);
+            let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55) * (1.0 - 0.22 * clay)
+                / (1.0 + 4.2 * max(0.0, soil_value - 0.18));
+            base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
+            // Water fills the small pores. Keep the larger changes of
+            // slope in the normal and the litter's own roughness.
+            pbr.roughness = mix(pbr.roughness, min(0.19, pbr.roughness * 0.56), soak);
+        }
+}
         var cached_rain_exp = -1.0;
         let cam_d_rain = length(view.world_position - in.world_position.xyz);
         if weather.area.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
@@ -968,9 +1150,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if exp_rain > 0.001 || baked {
                     var pd = vec2<f32>(0.0);
                     if baked_water > -0.5 {
-                        // Under water within 2 mm of its edge, and damp
+                        // Under water within 3.4 mm of its edge, and damp
                         // within 6 mm above it.
-                        pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
+                        pd = vec2<f32>(smoothstep(0.0, 0.0034, baked_water), smoothstep(-0.006, 0.0, baked_water));
                         puddle_mask = pd.x * deck_band;
                     } else if baked {
                         // The wet margin within about 5 cm of the water.
@@ -988,27 +1170,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                     let damp = pd.y;
                     if baked_water > 0.0 && dot(bed, vec3<f32>(1.0)) > 0.0 {
-                        // Silt in the water blurs the bed's detail toward
-                        // its mean colour: 70% from 1.5 cm deep, none at the
-                        // water's edge.
-                        let silt = 0.7 * smoothstep(0.0, 0.015, baked_water) * puddle_mask;
+                        // Let the shallow bed show through. Suspended silt
+                        // softens its grain and fills its small shadows.
+                        let silt = 0.48 * smoothstep(0.0, 0.025, baked_water) * puddle_mask;
                         base = vec4<f32>(mix(base.rgb, bed, silt), base.a);
-                        // And the bed's hollows no longer shade it.
                         pbr.cavity = mix(pbr.cavity, 1.0, silt);
                     }
-                    // Water darkens what lies under it a little. Its look
-                    // comes from what it reflects.
-                    let wet_darken = mix(1.0, select(0.66, 0.42, baked_water > 0.0), puddle_mask) * mix(1.0, select(0.88, 0.75, baked), damp * (1.0 - puddle_mask));
+                    // The bed is already wet at the shore. Keep the contrast
+                    // there low as the film becomes standing water.
+                    let pool_value = select(0.66, 0.82, baked_water > 0.0);
+                    let edge_value = select(0.88, 0.79, baked);
+                    let wet_darken = mix(1.0, pool_value, puddle_mask)
+                        * mix(1.0, edge_value, damp * (1.0 - puddle_mask));
                     base = vec4<f32>(base.rgb * wet_darken, base.a);
-                    if baked_water > 0.0 {
-                        // Muddy water: seen straight down, the mud under it
-                        // shows through an olive-grey cloud that thickens
-                        // with depth, darker than the bare mud beside it
-                        // before any reflection; at a grazing angle the
-                        // reflection wins.
-                        let murk = 1.0 - exp(-baked_water / 0.012);
-                        base = vec4<f32>(mix(base.rgb, base.rgb * vec3<f32>(0.9, 0.9, 0.84), murk * puddle_mask), base.a);
-                    }
                     // A pool is flat but for 12% of the texture's bumps (4% in
                     // a baked basin) and the rings of the drops landing in it.
                     // A baked basin's still water is level, whatever the
@@ -1023,8 +1197,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
                     if baked {
                         // Drops ring only where rain falls, and only on water
-                        // deeper than about 5 mm, not on wet mud.
-                        ripple_fade *= exp_rain * smoothstep(0.004, 0.006, baked_water);
+                        // deep enough to carry a small wave.
+                        ripple_fade *= exp_rain * smoothstep(0.0012, 0.0045, baked_water);
                     }
                     if ripple_fade > 0.005 {
                         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);
@@ -1098,19 +1272,33 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let wet_luma = dot(wet_lin, LUMA);
                     let wet_calm = mix(vec3<f32>(wet_luma), wet_lin, mix(1.0, 0.72, wet))
                         * mix(vec3<f32>(1.0), vec3<f32>(0.95, 0.95, 1.00), wet);
-                    base = vec4<f32>(encode_22(max(wet_calm, vec3<f32>(0.0))), base.a);
-                    pbr.roughness = bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, 0.90));
+                    let bark_part = 1.0 - bark_foot_share;
+                    base = vec4<f32>(encode_22(max(mix(wet_lin, wet_calm, bark_part), vec3<f32>(0.0))), base.a);
+                    pbr.roughness = mix(
+                        bark_wet_roughness(ws.roughness, wet, shade_normal, normal_px),
+                        mix(ws.roughness, pbr.roughness, puddle_mask),
+                        bark_foot_share,
+                    );
+                    shade_normal = normalize(mix(ws.normal, shade_normal, mix(0.90, max(puddle_mask, 0.8 * stand), bark_foot_share)));
 } @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+                    var keep_relief = max(puddle_mask, 0.8 * stand);
+@if(GROUND_LAYERS && !ROCK_WALL) {
+                    if ground_on && ground.water_look.y > 0.5 {
+                        // Thin films follow the grain close to the eye.
+                        // A filled hollow already has its level normal.
+                        keep_relief = max(keep_relief, 0.78 * (1.0 - smoothstep(2.0, 5.0, cam_d_rain)));
+                    }
+}
+                    shade_normal = normalize(mix(ws.normal, shade_normal, keep_relief));
 }
 @if(BARK) {
                     // Drive bark's wet clearcoat strictly from bark height,
                     // convex crests, basal wicking, and stemflow (bypassing
-                    // uncoupled wall drip beads that caused pinpoint glitter).
-                    let film = bark_wet_film(wet) * dry;
-                    let bark_film_r = clamp(pbr.roughness * 0.72, 0.18, 0.46);
+                    // uncoupled wall drip beads that caused pinpoint glitter),
+                    // fading out into the ground soil bank at the foot.
+                    let film = mix(bark_wet_film(wet), ws.film * (1.0 - 0.6 * stand), bark_foot_share) * dry;
+                    let bark_film_r = mix(clamp(pbr.roughness * 0.72, 0.18, 0.46), ws.film_rough, bark_foot_share);
 } @else {
                     let film = ws.film * dry * (1.0 - 0.6 * stand);
 }
@@ -1306,8 +1494,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // (`AreaWalls::floor_glow`). The bank drops the wall's baked light in
     // step with how much of it is soil, and takes the floor's glow in the
     // same step (below, where the glow is dulled).
-    baked *= 1.0 - wall_foot_share * wall.cover_look.w;
-    baked_linear_hdr *= 1.0 - wall_foot_share * wall.cover_look.w;
+    baked *= 1.0 - wall_foot_share * wall.params.cover_look.w;
+    baked_linear_hdr *= 1.0 - wall_foot_share * wall.params.cover_look.w;
 }
 } @else {
     let baked_room = false;
@@ -1336,11 +1524,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let dull_glow = self_lit * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
 @if(GROUND_LAYERS && ROCK_WALL && HAS_LIGHTMAP_TEX) {
     // The soil bank's share of the floor's glow, dulled as the floor's is.
-    baked += (wall_foot_share * wall.cover_look.w) * wall.cover_look.rgb
+    baked += (wall_foot_share * wall.params.cover_look.w) * wall.params.cover_look.rgb
         * mix(dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
 }
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
+    let skin_on = enhanced && params.diffuse.w == 2.0;
+    var skin = vec3<f32>(0.0);
+    var surface_shine = vec3<f32>(0.0);
+    let eye_on = enhanced && params.diffuse.w == 3.0;
+    var eye: Eye;
+    if eye_on {
+        eye = eye_surface(uv, in.world_position.xyz, geom_normal, view_dir);
+        base = vec4<f32>(eye.colour * shade.rgb, base.a);
+        shade_normal = eye.iris_n;
+    }
+    if skin_on {
+        skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
+    }
     var lighting = vec3<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {
         lighting = min(vec3<f32>(1.0), self_lit + baked);
@@ -1536,6 +1737,28 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // The owner said on 21 November 2026: "plasteel cylinders a bit too
         // evenly illuminated by corner light".
         let probed_bake = baked_trial && from_probes;
+        // Only a character with authored surface data gets the linear lamp
+        // sum. Hybrid probes supply their own linear direct light instead.
+        let mapped = pbr_on && has_normal && (params.flags & (HAS_PBR_RM | HAS_NORMAL_MAP | HAS_BUMPMAP)) != 0u;
+        let character = enhanced && params.ambient.w == 2.0 && !hybrid_probe
+            && (mapped || skin_on || eye_on);
+        // On mapped characters the colour texture's inverse alpha tells
+        // how reflective the finish is. Keep a weak reflection on dry
+        // surfaces. Metals keep their own reflectance and the Fresnel
+        // term still brings up the edges at grazing angles.
+        var lamp_pbr = pbr;
+        if character && mapped && (params.flags & (ENVMAP | HAS_PBR_RM)) == (ENVMAP | HAS_PBR_RM) {
+            let finish = smoothstep(0.0, 0.4, pbr.shiny);
+            lamp_pbr.f0 *= mix(0.35, 1.0, max(finish, pbr.metalness));
+        }
+        var lamp_diffuse = params.diffuse.rgb;
+        var lamp_ambient = ambient_colour;
+        if character {
+            lamp_diffuse = decode_22(lamp_diffuse);
+            lamp_ambient = decode_22(lamp_ambient);
+            ambient_sum = decode_22(ambient_sum);
+            diffuse_sum = vec3<f32>(0.0);
+        }
         // A prop whose lightmap stands in for the room's light, as a room's
         // lightmap does (`project_props`: a Jedi Academy prop lit by its
         // level's light grid, or by the bake). It takes the light a room's
@@ -1624,17 +1847,29 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let direction = to_light / max(1e-4, distance);
                 let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
                 let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-                let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
+                let power = reach * light.color_multiplier.w * falloff;
+                var strength = lamp_strength(power, room) * light.color_multiplier.rgb;
+                if character {
+                    // Colour is stored in gamma space. Intensity and attenuation are linear.
+                    strength = decode_22(light.color_multiplier.rgb) * power;
+                }
                 if light.kind.x != 0u {
-                    ambient_sum = ambient_sum + strength * ambient_colour;
+                    ambient_sum = ambient_sum + strength * lamp_ambient;
                 } else {
                     var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                    if facing > 0.0 {
+                    if facing > 0.0 || skin_on {
                         kept = light_visibility(i, light, position, surface_normal, near);
                     }
 }
-                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    if character || skin_on || eye_on {
+                        let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
+                            lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
+                        diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
+                        surface_shine += strength * response.shine * kept;
+                    } else {
+                        diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                    }
                 }
             }
         }
@@ -1674,20 +1909,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let direction = to_light / max(1e-4, distance);
             let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
             let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-            let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
+            let power = reach * light.color_multiplier.w * falloff;
+            var strength = lamp_strength(power, room) * light.color_multiplier.rgb;
+            if character {
+                // Colour is stored in gamma space. Intensity and attenuation are linear.
+                strength = decode_22(light.color_multiplier.rgb) * power;
+            }
             if light.kind.x != 0u {
                 // A light that only brightens the ambient: no direction.
-                ambient_sum = ambient_sum + strength * ambient_colour;
+                ambient_sum = ambient_sum + strength * lamp_ambient;
             } else {
                 // Another character's shadow keeps this light off the side
                 // that faces it.
                 var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
-                if facing > 0.0 {
+                if facing > 0.0 || skin_on {
                     kept = light_visibility(i, light, position, surface_normal, near);
                 }
 }
-                diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                if character || skin_on || eye_on {
+                    let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
+                        lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
+                    diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
+                    surface_shine += strength * response.shine * kept;
+                } else {
+                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                }
             }
         }
 }
@@ -1781,6 +2028,40 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 term_glow = hybrid_self;
                 term_above = encode_22(min(indirect_lin, vec3<f32>(1.0)));
                 term_fitted = encode_22(min(direct_lin, vec3<f32>(1.0)));
+            }
+        } else if character {
+            // Keep the area's probe and lamp balance. Carry the part over
+            // white into the existing HDR path, where it multiplies albedo
+            // once and is added before tone mapping.
+            let unprobed = baked_trial && (params.flags & PROBED) != 0u && !from_probes;
+            let direct_gain = select(dimmed, 1.0, unprobed);
+            let ambient_gain = select(direct_gain, BAKED_GAIN_PROBES, probed_bake);
+            let glow = select(self_lit, dull_glow, trial);
+            var total = decode_22(glow) + ambient_sum * ambient_gain
+                + max(vec3<f32>(0.0), diffuse_sum) * direct_gain;
+            if skin_on {
+                // Soften bright casts on skin. Keep strongly coloured stage lights intact.
+                let energy = dot(total, LUMA);
+                let weakest = min(total.r, min(total.g, total.b));
+                let neutral = smoothstep(0.05, 0.40, weakest / max(energy, 0.0001));
+                let amount = 0.85 * neutral * smoothstep(0.25, 0.90, energy);
+                total = mix(total, vec3<f32>(energy), amount);
+            }
+            lighting = encode_22(min(total, vec3<f32>(1.0)));
+            hybrid_over = max(total - vec3<f32>(1.0), vec3<f32>(0.0));
+            surface_shine *= direct_gain;
+            if probe_list.mode >= TERM_WHOLE {
+                term_glow = glow;
+                term_lamps = encode_22(diffuse_sum * direct_gain);
+                if from_probes {
+                    let towards = select(vec3<f32>(0.0), normal, has_normal);
+                    let above = probe_light_above(owner, towards);
+                    let scale = ambient_colour * room_kept * pow(ambient_gain, 1.0 / 2.2);
+                    term_above = above * scale;
+                    term_sides = (probe_light(owner, towards).rgb - above) * scale;
+                    let floor_gain = select(PROBE_FLOOR, PROBE_FLOOR / BAKED_GAIN_PROBES, probed_bake);
+                    term_floor = params.world_ambient.rgb * floor_gain * scale;
+                }
             }
         } else {
             // The diffuse sum never goes below black; the total stops at full.
@@ -1963,6 +2244,38 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                 }
             }
+        }
+}
+@if(WET_SURFACE && OWN_SURFACE && ROCK_WALL) {
+        // Wet stone ridges reflect the same overhead light as the trail.
+        if ground_on && ground.water_look.y > 0.5 && baked_room && pbr_on && weather.light.y > 0.0 {
+            let up = smoothstep(0.22, 0.89, reflect(-view_dir, shade_normal).y);
+            let sky = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
+            let coat = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - wall_foot_share) * pbr.cavity;
+            let slick = 1.0 - smoothstep(0.21, 0.48, ground_px.roughness);
+            pbr_spec += sky * (0.058 * coat * slick * up * up * up);
+        }
+}
+@if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
+        if ground_on && ground.water_look.y > 0.5 && baked_room && pbr_on && weather.light.y > 0.0 {
+            // The broad lobe of a rough film also sees diffuse light from
+            // the canopy. Use the incident light already in the bake.
+            // At grazing angles and in pools the sharp reflection takes over.
+            let sky_ray = reflect(-view_dir, shade_normal);
+            let broad = smoothstep(0.24, 0.88, sky_ray.y);
+            let share = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - puddle_mask)
+                * smoothstep(0.24, 0.65, dot(view_dir, geom_normal)) * pbr.cavity;
+            let incident = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
+            // The broad glints dissolve when many wet grains project onto
+            // a single pixel. Keep their aggregate out of the distant haze.
+            let nearby = 1.0 - smoothstep(4.0, 13.0, length(view.world_position - in.world_position.xyz));
+            // Resolve the wet facets of the soil scan up close. Use the
+            // original roughness before the continuous rain film smooths it.
+            let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
+            let facet = smoothstep(0.48, 0.92, sky_ray.y);
+            let grain = mix(0.014, 0.092, slick * facet);
+            let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
+            pbr_spec += incident * (film * share * broad * broad);
         }
 }
         if baked_room && pbr_on && has_normal {
@@ -2332,7 +2645,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         contact_vis = contact_vis * mix(
             bark_shadow(normalize(bark_dom), dir_str, normalize(probe_list.sun_way.xyz), bark_sun_vis),
             1.0,
-            wall_foot_share,
+            max(wall_foot_share, bark_foot_share),
         );
 }
 } @else {
@@ -2432,6 +2745,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
             extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
         }
+        if eye_on {
+            // The camera reflection fades with the light on the face.
+            let level = smoothstep(0.06, 0.72, dot(lighting, LUMA));
+            surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.77, level) * eye.camera_glint);
+        }
+        extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
             let oma = max(1.0 - ndotv, 0.0);
@@ -3067,6 +3386,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
 }
             }
+@if(GROUND_LAYERS && !ROCK_WALL) {
+            if ground_on && ground.water_look.y > 0.5 && weather.light.y > 0.0 {
+                // Where water fills the pores, take the film across the
+                // print rims. Loose pieces keep their own surface response.
+                let cover = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out)
+                    * smoothstep(0.70, 0.88, shade_normal.y);
+                ssr_refl = max(ssr_refl, 0.62 * cover);
+                ssr_rough = mix(ssr_rough, min(ssr_rough, 0.15), cover);
+            }
+}
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
                 // A puddle is tagged with its bin plus `PUDDLE_TAG`, which

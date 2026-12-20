@@ -18,6 +18,7 @@ fn round_trip() {
         uv1: vec![[0.1, 0.2]; 3],
         uv2: vec![[0.3, 0.4]; 3],
         indices: vec![0, 1, 2],
+        rise_m: Vec::new(),
     };
     let bytes = write_glb(std::slice::from_ref(&mesh), json!({}));
     assert_eq!(bytes.len() % 4, 0);

@@ -165,8 +165,6 @@ pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
 pub mod surface_bark;
-pub mod bark_bake;
-pub mod bark_shape;
 pub mod surface_walls;
 pub mod wall_bake;
 pub mod wall_shape;

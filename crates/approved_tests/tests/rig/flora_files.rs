@@ -85,6 +85,46 @@ fn a_file_reads_with_its_densities() {
 }
 
 #[test]
+fn puddle_depth_is_optional_and_specific_to_a_layer() {
+    let text = FILE.replace(
+        "clear_m = 2",
+        "clear_m = 2\nmax_puddle_m = 0.0015\npuddle_clearance_m = 0.35",
+    );
+    let plants = Flora::parse(
+        Path::new("/r"),
+        PathBuf::from("/r/flora/x.toml"),
+        &text,
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(plants.layers[0].max_puddle_m, None);
+    assert_eq!(plants.layers[1].max_puddle_m, Some(0.0015));
+    assert_eq!(plants.layers[0].puddle_clearance_m, 0.0);
+    assert_eq!(plants.layers[1].puddle_clearance_m, 0.35);
+}
+
+#[test]
+fn a_dry_root_can_reach_water_between_its_centre_and_rim() {
+    use kjk_game::floor_bake::{Water, WaterPlace};
+    let water = Water {
+        place: WaterPlace {
+            min: [-1.0, -1.0],
+            cell_m: 1.0,
+            width: 3,
+            height: 3,
+            step_m: 0.01,
+        },
+        depth: vec![0, 0, 0, 0, 2, 0, 0, 0, 0],
+    };
+    let p = glam::Vec2::new(-0.5, -0.5);
+    assert!(!water.flooded(p, 0.0, 0.0));
+    assert!(!water.flooded(p, 0.7, 0.0));
+    assert!(water.flooded(p, 0.72, 0.0));
+    assert!(water.flooded(p, 3.0, 0.01));
+    assert!(!water.flooded(p, 3.0, 0.02));
+}
+
+#[test]
 fn first_pick_takes_paths_then_grass() {
     let f = flora(1.0);
     let base = &f.layers[0];
@@ -308,4 +348,15 @@ fn a_rule_reads_the_green_edge() {
     };
     assert_eq!(grows(0.0), 0);
     assert_eq!(grows(1.0), 500);
+}
+
+#[test]
+fn distance_xy_uses_game_metres_and_ignores_height() {
+    use kjk_game::flora_rules::{Expr, Names};
+    let names = Names::new();
+    let distance = Expr::parse("distance_xy(2, -3)", &names).unwrap();
+    let p = glam::Vec2::new(5.0, 1.0);
+    assert_eq!(distance.eval(&[], p), 5.0);
+    assert_eq!(distance.eval_3d(&[], p.extend(100.0)), 5.0);
+    assert!(Expr::parse("distance_xy(2)", &names).is_err());
 }

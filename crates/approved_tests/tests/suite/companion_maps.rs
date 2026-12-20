@@ -365,3 +365,24 @@ fn look_files_in_mods() {
     assert!(mod_text(&resolver, "looks/m12aa.toml").is_none());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn skin_needs_an_explicit_txi_flag() {
+    use asset_odyssey::texture::TextureFacts;
+    use fmt_odyssey::txi::Txi;
+
+    let facts = |bytes| TextureFacts::from_txi(&Txi::parse(bytes), false);
+    assert!(!facts(b"").skin);
+    assert!(!facts(b"kjkskin 0").skin);
+    assert!(facts(b"kjkskin 1").skin);
+}
+
+#[test]
+fn the_eye_flag_is_independent_of_skin() {
+    use asset_odyssey::texture::TextureFacts;
+    use fmt_odyssey::txi::Txi;
+
+    let eye = TextureFacts::from_txi(&Txi::parse(b"kjkeye 1"), false);
+    assert!(eye.eye && !eye.skin);
+    assert!(!TextureFacts::from_txi(&Txi::parse(b"kjkskin 1"), false).eye);
+}

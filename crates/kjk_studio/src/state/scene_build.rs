@@ -409,6 +409,84 @@ pub(crate) const PROP_MARKER: (&str, [u8; 4]) = ("kjk-editor-prop", [120, 200, 2
 pub(crate) const LAMP_MARKER: (&str, [u8; 4]) = ("kjk-editor-lamp", [255, 210, 90, 255]);
 pub(crate) const EFFECT_MARKER: (&str, [u8; 4]) = ("kjk-editor-effect", [255, 140, 70, 255]);
 pub(crate) const ENTRY_MARKER: (&str, [u8; 4]) = ("kjk-editor-entry", [255, 230, 60, 255]);
+/// The flat grey of the clay view (`clay`), opaque.
+pub(super) const CLAY: (&str, [u8; 4]) = ("kjk-editor-clay", [150, 150, 150, 255]);
+
+/// The clay view (`clay on`): every creature's body and head, and the
+/// models hung on them, drawn with one flat grey texture and no env map.
+/// A body or head is a model the scene gives an env map choice
+/// (`Placed::envmap`). A texture's companion maps go with its name, so the
+/// meshes are lit by their own normals only. Lightmaps are left as they
+/// are, since a creature has none.
+pub(super) fn clay(scene: &mut LoadedScene) {
+    let creatures: std::collections::HashSet<usize> = (scene.models.iter().enumerate())
+        .filter(|(_, placed)| placed.envmap.is_some())
+        .map(|(at, _)| at)
+        .collect();
+    for (at, placed) in scene.models.iter_mut().enumerate() {
+        let hung = placed
+            .hook
+            .is_some_and(|(body, _)| creatures.contains(&body));
+        if !creatures.contains(&at) && !hung {
+            continue;
+        }
+        if placed.envmap.is_some() {
+            placed.envmap = Some(kjk_game::viewer::WornEnvMap(None));
+        }
+        for mesh in &mut placed.ir.meshes {
+            if mesh.texture.is_some() {
+                mesh.texture = Some(CLAY.0.to_string());
+            }
+        }
+    }
+}
+
+/// Every creature's body loops clip `name` (`pose <clip>`), found in its
+/// supermodel chain, and every head hung on it loops the clip of that name
+/// that its own chain gives (`kjk_game::viewer::placed_clip`). A head's own
+/// clips come first, as Bastila's own `talk` and `tlknorm` do. A model
+/// whose chain has no such clip keeps its own, and each such model is
+/// named in the answer.
+pub(super) fn pose(
+    scene: &mut LoadedScene,
+    resolver: &vfs::resolver::Resolver,
+    game: Game,
+    name: &str,
+) -> Vec<String> {
+    let creatures: Vec<usize> = (scene.models.iter().enumerate())
+        .filter(|(_, placed)| placed.envmap.is_some())
+        .map(|(at, _)| at)
+        .collect();
+    let mut cache = std::collections::BTreeMap::new();
+    let mut notes = Vec::new();
+    for at in creatures {
+        match kjk_game::viewer::placed_clip(&mut cache, resolver, game, (&scene.models, at), name) {
+            Ok(Some(clip)) => scene.models[at].clip = Some(clip),
+            Ok(None) => notes.push(format!(
+                "{} has no clip {name}, so it keeps its own",
+                scene.models[at].ir.name
+            )),
+            Err(why) => notes.push(format!("{}: {why}", scene.models[at].ir.name)),
+        }
+    }
+    notes
+}
+
+/// Hands the animation time the agent link asked for (`anim`) to the
+/// game's clock of clips (`console::AnimationTime`).
+pub(crate) fn forward_anim(
+    mut state: ResMut<EditorState>,
+    time: Option<ResMut<console::AnimationTime>>,
+) {
+    let Some(asked) = state.anim_asked.take() else {
+        return;
+    };
+    match time {
+        Some(mut time) => time.0 = asked,
+        None => state.say("This Studio has no animation clock, so anim does nothing."),
+    }
+}
+
 pub(super) const BOX_FILL: (&str, [u8; 4]) = ("kjk-editor-box", [60, 230, 255, 110]);
 pub(super) const TRIGGER_FILL: (&str, [u8; 4]) = ("kjk-editor-trigger-fill", [80, 220, 255, 70]);
 pub(super) const ENCOUNTER_FILL: (&str, [u8; 4]) =
@@ -579,7 +657,19 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     }
 
     // Boxes and outlines. The markers are icons over the view (`markers`).
+    if let Some(name) = state.pose.clone()
+        && !state.setup.proving_ground
+    {
+        let resolver = state.resolver();
+        for note in pose(&mut scene, &resolver, state.setup.game, &name) {
+            state.say(note);
+        }
+    }
+    if state.clay {
+        clay(&mut scene);
+    }
     let mut textures: Vec<(&str, [u8; 4])> = vec![
+        CLAY,
         BOX_FILL,
         WALKABLE_BOX,
         NAV_BLOCK_BOX,
@@ -1110,8 +1200,13 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 /// placed again (`apply_flora`). A change of the look, the light file, the
 /// rock or the ground is applied in the drawn scene by the redo paths
 /// (`apply_area_change`). A changed replacement of a room or a model, a
-/// changed water file, or a changed picture of the area's surroundings,
-/// draws the area again. Answers what it did, as `reload` answers.
+/// changed water file, a changed picture of the area's surroundings, or a
+/// changed model or texture file in a mod's `override/` folder, draws the
+/// area again. For the last, the resolver first serves the mods' model
+/// files as they are now, and the caches forget what was read from the
+/// changed files (`kjk_game::viewer::forget_files`), so a character's
+/// model and its textures are read again. Answers what it did, as `reload`
+/// answers.
 fn apply_reload(
     state: &mut EditorState,
     data: kjk_game::area_data::AreaData,
@@ -1123,11 +1218,20 @@ fn apply_reload(
             .map(|file| (file.label(), file.modified()))
     };
     let surroundings_moved = surroundings(state.area_data.as_deref()) != surroundings(Some(&data));
+    if changed.has(System::ModelFiles) {
+        let paths = data.model_files_changed(state.area_data.as_deref());
+        kjk_game::viewer::forget_files(&paths);
+        state.setup.resolver = data.with_model_files(&state.setup.resolver);
+    }
     // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
         "ok: nothing changed".to_string()
-    } else if changed.has(System::Replacements) || changed.has(System::Water) || surroundings_moved {
+    } else if changed.has(System::Replacements)
+        || changed.has(System::Water)
+        || changed.has(System::ModelFiles)
+        || surroundings_moved
+    {
         state.reload_asked = true;
         state.quiet = SETTLE_FRAMES;
         format!("ok: changed {}; the area is drawn again", changed.names())
@@ -1219,7 +1323,8 @@ pub(crate) fn apply_area_change(
     let mut walls = false;
     if changed.has(System::Look) || changed.has(System::Lights) {
         if changed.has(System::Look) {
-            loaded.look = data.look();
+            loaded.look =
+                kjk_game::look_file::Look::drawn(data.look(), kjk_game::light_mode::classic());
         }
         if changed.has(System::Lights)
             && (loaded.builds)
@@ -1385,6 +1490,7 @@ pub(crate) struct FloraTask {
 /// (`kjk_game::viewer::FloraJob`), while the scene keeps drawing the old
 /// plants. When the new ones are ready they replace the old ones in one
 /// frame. A second reload asked for before the first is done replaces it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_flora(
     mut state: ResMut<EditorState>,
     scene: Option<ResMut<SceneContent>>,
@@ -1479,8 +1585,12 @@ pub(crate) fn follow(
         };
         // A room's copy was drawn turned already: it turns by what it has
         // turned since.
+        // A creature's model faces +Y, so the game turns it by its facing
+        // minus 90 degrees (`kjk_game::viewer`, as xoreos and reone read a
+        // GIT's direction).
         let facing = match target {
             Target::Room(at) => facing - state.drawn.room_yaws.get(*at).copied().unwrap_or(facing),
+            Target::Object(Kind::Creature, _) => facing - 90.0,
             _ => facing,
         };
         // A lamp's pitch and roll as it has them now, not as it was drawn.

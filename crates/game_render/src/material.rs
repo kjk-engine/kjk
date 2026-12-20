@@ -696,7 +696,9 @@ pub struct OdysseyParams {
     /// The w part is `ROOM_GLOW` on a prop whose glow stands in for the
     /// room's light, and 1 on every other material.
     pub self_illum: Vec4,
+    /// The fourth component selects mapped character lighting (2) or ordinary lighting (1).
     pub ambient: Vec4,
+    /// The fourth component selects ordinary lighting (1), skin (2) or eyes (3).
     pub diffuse: Vec4,
     pub world_ambient: Vec4,
     pub fog_color: Vec4,

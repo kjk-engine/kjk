@@ -60,6 +60,9 @@ fn bake(
     match &report.placed {
         Some(placed) => {
             placed.write(&placed_file)?;
+            for note in &placed.notes {
+                println!("bake-floor: {note}");
+            }
             println!(
                 "bake-floor: placed {} root lines and {} pieces into {}.",
                 placed.root.len(),

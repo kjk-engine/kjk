@@ -106,6 +106,25 @@ use crate::ground::{GroundParams, GroundView, Surfaces};
 
 /// The rock's params, in `GroundParams`' layout (`wall.x` 1).
 pub const WALL_PARAMS: Handle<ShaderBuffer> = uuid_handle!("4f8e2a1c-6b3d-4e7a-9c05-d2a18b7e6f31");
+// The fragment stage already uses all 29 Metal buffers. Append the sparse
+// contact grid after GroundParams instead. Keep the GPU allocation stable
+// across plant reloads so existing room bind groups remain valid.
+pub const WALL_ROOT_WORDS: usize = 1 << 21;
+
+pub fn upload_root_contacts(buffers: &mut Assets<ShaderBuffer>, contacts: &[u32]) {
+    if let Some(mut buffer) = buffers.get_mut(&WALL_PARAMS) {
+        let header = crate::shader_data::encoded(&GroundParams::default()).len();
+        let mut bytes = crate::shader_data::bytes(&buffer).expect("wall params")[..header].to_vec();
+        if contacts.is_empty() {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        } else {
+            bytes.extend(contacts.iter().flat_map(|x| x.to_le_bytes()));
+        }
+        let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
+        buffer.resize_buffer((header + WALL_ROOT_WORDS * 4) as u64);
+    }
+}
+
 /// The rock's colour, with its height in alpha.
 pub const WALL_SURFACES: Handle<Image> = uuid_handle!("5a9f3b2d-7c4e-4f8b-8d16-e3b29c8f7a42");
 /// The rock's normal, roughness and occlusion.
@@ -717,7 +736,8 @@ fn update_walls(
     }
     let params = walls.map_or_else(GroundParams::default, |w| w.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&WALL_PARAMS) {
-        crate::shader_data::set(&mut buffer, &params);
+        let bytes = crate::shader_data::encoded(&params);
+        buffer.cast_slice_mut::<u8>().expect("wall params")[..bytes.len()].copy_from_slice(&bytes);
     }
 }
 
@@ -739,6 +759,7 @@ impl Plugin for SurfaceWallsPlugin {
                 &WALL_PARAMS,
                 crate::shader_data::buffer_of(&GroundParams::default()),
             );
+        upload_root_contacts(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>(), &[]);
         app.add_systems(
             Update,
             update_walls.run_if(resource_exists::<crate::scene::SceneContent>),

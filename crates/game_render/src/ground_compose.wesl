@@ -87,6 +87,25 @@ struct CoverPiece {
     there: bool,
     around: f32,
 }
+fn ground_value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = ground_hash(cell);
+    let b = ground_hash(cell + vec2<f32>(1.0, 0.0));
+    let c = ground_hash(cell + vec2<f32>(0.0, 1.0));
+    let d = ground_hash(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+fn ground_hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+// Fade a layer in as its mask rises above the sampling threshold.
+// A tall moss texel can otherwise appear at full height in one step.
+fn ground_layer_share(weight: f32, stand: f32, highest: f32) -> f32 {
+    let edge = smoothstep(0.004, 0.22, weight);
+    return max(stand - highest + ground.blend.y, 0.0) * edge;
+}
 // The weights of the ground's layers at `world` (Bevy space), from 0 to 2,
 // each taken down where it grows only in shade and the lightmap there reads
 // `lit` (Rec. 601 luma).
@@ -96,7 +115,15 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
 }
 // The same at `game` (game X and Y).
 fn ground_weights_at(game: vec2<f32>, lit: f32) -> vec4<f32> {
-    let uv = (game - ground.bounds.xy) * ground.bounds.z / ground.info.xy;
+    // Break up straight mask cells at the scale of a handful of moss.
+    // The canvas and the material sample the same bend in game metres.
+    var at = game;
+    if ground.water_look.y > 0.5 {
+        let p = game / 0.22;
+        let bend = vec2<f32>(ground_value_noise(p), ground_value_noise(p + vec2<f32>(5.7, 9.2)));
+        at += (bend - vec2<f32>(0.5)) * 0.32;
+    }
+    let uv = (at - ground.bounds.xy) * ground.bounds.z / ground.info.xy;
     var w = textureSampleLevel(ground_mask, ground_sampler, uv, 0.0) * 2.0;
     for (var i = 0u; i < 4u; i++) {
         let s = ground.shade[i];
@@ -188,7 +215,7 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
     var sum = 0.0;
     var total = 0.0;
     for (var i = 0u; i < count; i++) {
-        let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        let share = ground_layer_share(w[i], stand[i], highest);
         sum += height[i] * share;
         total += share;
     }

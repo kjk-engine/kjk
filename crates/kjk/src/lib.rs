@@ -49,6 +49,7 @@ mod resources;
 pub mod rig_measure;
 mod rock_seams_cli;
 mod room_export;
+pub mod room_part;
 mod rules_page;
 mod run_folder;
 #[cfg(feature = "editor_tools")]
@@ -60,7 +61,6 @@ mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
 mod impostor_bake_cli;
-mod bark_bake_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -616,20 +616,33 @@ enum Command {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Shape the trees of a module's area that its bark takes (the bark's
-    /// `outline_m` in `surface/materials.toml`) and write the bake the game
-    /// draws them from, `surface/shapes/<area>-bark.bin`, into the mod
-    /// folder of the material file or `--out`. Give the mods with
-    /// `--profile`. Opens no window.
-    BakeBark {
+    /// Write a part of each of a module's rooms, `rooms/<room>/<part>.glb`,
+    /// into a mod folder: it hides meshes of the room and adds meshes in
+    /// their place, which share a new lightmap `<room>_tr` that only a bake
+    /// lights. Opens no window.
+    RoomPart {
         /// Module, e.g. 401dxn
         module: String,
+        /// The part's name, which is its file's name
+        #[arg(long, default_value = "trunks")]
+        part: String,
+        /// A folder of `.glb` files, each standing in for the meshes of one
+        /// node, named by its `asset.extras` `room` and `replaces`
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
+        /// Nodes whose meshes are hidden with nothing in their place, as
+        /// <room>:<node>, with commas between
+        #[arg(long, value_delimiter = ',')]
+        hide: Vec<String>,
         /// k1 or tsl
         #[arg(long, default_value = "tsl")]
         game: String,
-        /// The mod folder to write `surface/shapes/` into
+        /// The metres between two files' rectangles on the lightmap
+        #[arg(long, default_value_t = 0.5)]
+        gap: f32,
+        /// The mod folder to write `rooms/` into
         #[arg(long)]
-        out: Option<std::path::PathBuf>,
+        out: std::path::PathBuf,
     },
     /// Shape the rock walls of a module's area (the shape numbers of
     /// `surface/materials.toml`) and write the bake the game draws them
@@ -2092,18 +2105,26 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             gap,
             out,
         }) => floor_unwrap::run(&discover(), &game, &module, &textures, gap, &out),
-        Some(Command::BakeBark { module, game, out }) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            bark_bake_cli::run(
-                &discover(),
-                (&game, &module),
-                profile.as_deref(),
-                out.as_deref(),
-            )
-        }
+        Some(Command::RoomPart {
+            module,
+            part,
+            from,
+            hide,
+            game,
+            gap,
+            out,
+        }) => room_part::run(
+            &discover(),
+            &room_part::Asked {
+                game: &game,
+                module: &module,
+                part: &part,
+                from: from.as_deref(),
+                hide: &hide,
+                gap_m: gap,
+                out: &out,
+            },
+        ),
         Some(Command::BakeWalls { module, game, out }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,

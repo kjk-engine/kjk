@@ -91,6 +91,46 @@ pub struct AreaShape {
     /// meets one. Those of the floor (the ground system's textures) are
     /// marked: the foot of a wall blends into them.
     faces: Faces,
+    /// Where the rock keeps KOTOR's place around a generated trunk's foot
+    /// (`holding`). Empty for an area with no generated trunk.
+    holds: Vec<Hold>,
+}
+
+/// The rock around the foot of a trunk that a generator made. KOTOR planted
+/// some trees at a rock's edge with part of the trunk inside its rock, and
+/// pushing that rock in uncovers the trunk, which then hangs over the drop.
+/// The rock within `HOLD_M` of the trunk's side, from `HOLD_BELOW_M` under
+/// its foot up to its fork, is not pushed at all, and the push comes back
+/// over the next `HOLD_FADE_M`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    /// The trunk's foot and axis, in the game's space.
+    pub foot: Vec3,
+    pub axis: Vec3,
+    /// The trunk's radius at 1.3 m over its foot, in metres.
+    pub radius: f32,
+    /// How high its fork is over the foot, along the axis, in metres.
+    pub fork: f32,
+}
+
+/// How far from a trunk's side the rock is held, in metres.
+const HOLD_M: f32 = 1.0;
+/// Over how many metres past the held rock the push comes back.
+const HOLD_FADE_M: f32 = 1.5;
+/// How far under a trunk's foot the rock is held, in metres.
+const HOLD_BELOW_M: f32 = 2.0;
+
+impl Hold {
+    /// How much of the push the rock at `p` takes, from 0 (held) to 1.
+    fn share(&self, p: Vec3) -> f32 {
+        let d = p - self.foot;
+        let along = d.dot(self.axis);
+        let side = (d - self.axis * along).length() - self.radius - HOLD_M;
+        let below = -HOLD_BELOW_M - along;
+        let above = along - self.fork;
+        let out = side.max(below).max(above);
+        smooth(0.0, HOLD_FADE_M, out)
+    }
 }
 
 /// A room face that is not a rock wall.
@@ -381,6 +421,7 @@ impl AreaShape {
             field,
             rock_box,
             reach: None,
+            holds: Vec::new(),
             faces: Faces {
                 faces,
                 cells,
@@ -399,6 +440,18 @@ impl AreaShape {
             self.reach = Some(ReachGrid::new(self.rock_box, walk));
         }
         self
+    }
+
+    /// Holds the rock in KOTOR's place around the foot of each trunk of
+    /// `holds` (`Hold`).
+    pub fn holding(mut self, holds: Vec<Hold>) -> AreaShape {
+        self.holds = holds;
+        self
+    }
+
+    /// How much of the push the rock at `p` takes near the held trunks.
+    fn held(&self, p: Vec3) -> f32 {
+        self.holds.iter().fold(1.0, |share, h| share.min(h.share(p)))
     }
 
     /// The longest an edge whose middle is at `p` may stay uncut.
@@ -611,7 +664,7 @@ impl AreaShape {
         // The push fades in over `FOOT_M` from the face the wall meets.
         let fade = (pinned / FOOT_M).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
-        s.depth * (0.35 * bulge + 0.65 * beds) * fade * self.thick_share(p)
+        s.depth * (0.35 * bulge + 0.65 * beds) * fade * self.thick_share(p) * self.held(p)
     }
 
     /// One corner `c` displaced in game space, the direction it was pushed

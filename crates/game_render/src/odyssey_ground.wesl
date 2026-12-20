@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_weights
+    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
 };
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at, stamps_on};
 
@@ -61,6 +61,7 @@ var<private> ground_pool_out: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
+var<private> ground_grain_height: f32;
 // The mean colour of the surfaces under this pixel, each layer's whole
 // picture (its smallest mip) by its weight, set by `ground_surface`: what
 // muddy water blurs the bed it covers toward.
@@ -111,6 +112,7 @@ fn ground_surface_at(
     let cover_layer = i32(ground.cover.x);
     ground_hit_share = 0.0;
     ground_hit_top = 1.0;
+    ground_grain_height = 0.0;
     if cover_layer >= 0 {
         ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
     }
@@ -134,21 +136,19 @@ fn ground_surface_at(
             highest = max(highest, stand[i]);
         }
     }
-    var bed = vec3<f32>(0.0);
-    var bed_weight = 0.0;
-    for (var i = 0u; i < count; i++) {
-        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
-            let share = min(w[i], 1.0);
-            bed += share * textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), i, 16.0).rgb;
-            bed_weight += share;
-        }
-    }
-    ground_bed = bed / max(bed_weight, 1.0e-4);
+    // Find the visible material for the fine grain. This also keeps
+    // the detail away from cover layers.
+    var grain_layer = 0u;
+    var grain_weight = 0.0;
     var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
     var total = 0.0;
     var mud_height = 0.0;
     for (var i = 0u; i < count; i++) {
-        let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        let share = ground_layer_share(w[i], stand[i], highest);
+        if share > grain_weight {
+            grain_weight = share;
+            grain_layer = i;
+        }
         mud_height += tall[i] * share;
         out.colour += colour[i] * share;
         out.normal += (pbr[i].rg * 2.0 - 1.0) * share;
@@ -156,12 +156,49 @@ fn ground_surface_at(
         out.occlusion += pbr[i].a * share;
         total += share;
     }
+    var grain_mean = 0.0;
+    var bed = vec3<f32>(0.0);
+    var bed_weight = 0.0;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+            let share = min(w[i], 1.0);
+            let mean = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), i, 16.0).rgb;
+            bed += share * mean;
+            bed_weight += share;
+            if i == grain_layer {
+                grain_mean = dot(mean, LUMA);
+            }
+        }
+    }
+    ground_bed = bed / max(bed_weight, 1.0e-4);
     let scale = 1.0 / max(total, 1.0e-5);
     out.colour *= scale;
     out.normal *= scale;
     out.roughness *= scale;
     out.occlusion *= scale;
     mud_height *= scale;
+    // A second scale of the scan breaks up the broad clods close to the
+    // eye. Filter it by the footprint before the rain and the stamps
+    // smooth out puddles and pressed soil.
+    // Only a majority material can carry detail. Its weight goes to
+    // zero at a tie so a change of layer never switches grain abruptly.
+    let grain = fade * smoothstep(0.5, 0.75, grain_weight * scale);
+    if ground.water_look.y > 0.5 && grain > 0.0 {
+        let t = ground.tiles[grain_layer] * 4.7;
+        let uv = game * t + vec2<f32>(0.24, 0.61);
+        let fine = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, grain_layer, across * t, along * t);
+        let tilt = fine.rg * 2.0 - vec2<f32>(1.0);
+        let detail = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, grain_layer, across * t, along * t);
+        // Modulate by local contrast so dark and pale soils keep their
+        // own average colour. The high mip is the mean of this layer.
+        let ratio = dot(detail.rgb, LUMA) / max(grain_mean, 0.01);
+        out.colour *= mix(1.0, clamp(ratio, 0.48, 1.65), 0.75 * grain);
+        // Keep the glint and the waterline on the same tiny ridges.
+        ground_grain_height = (detail.a - 0.5) * grain;
+        out.normal += tilt * (1.48 * grain);
+        out.roughness = clamp(out.roughness + (fine.b - out.roughness) * 0.46 * grain, 0.04, 1.0);
+        out.occlusion *= mix(1.0, fine.a, 0.48 * grain);
+    }
     // The stamps (`ground_stamps.wesl`): prints press the mud down and
     // smooth it, as the canvas has them, and the highest piece lies on it
     // where it stands over the mud, so the mud covers its low edges.
@@ -296,7 +333,7 @@ fn ground_water_full(uv: vec2<f32>) -> f32 {
 // How deep the floor shape bake's water stands over this pixel's relief at
 // `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
 // the brim: under 0 where the relief stands above the water. -1 where no
-// water map is bound or no water lies within about 12 cm. Under -0.5 and
+// water map is bound or the point lies outside it. Under -0.5 and
 // above -1 where water lies within about 12 cm but not here, from -0.9 at
 // 12 cm to -0.6 at its edge, for the wet margin. Run after
 // `ground_surface`, whose ray sets `ground_hit_top`: the relief's middle
@@ -321,7 +358,10 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
             textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(0.0, cell.y), 0.0).r),
     ) * ground.water_look.x;
     if max(full, near) < 0.0003 {
-        return -1.0;
+        // Dry cells still belong to the bake. Returning the no-map
+        // sentinel here would switch on procedural puddles right at
+        // the outer edge of the four-tap margin.
+        return -0.9;
     }
     let level = full * clamp(fill, 0.0, 1.0);
     // The relief's lumps break through shallow water less than its full
@@ -334,19 +374,27 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     // Deep water stands level over the lumps of its bed, so a pool reads
     // as one sheet: the relief counts in full at the shore and by a quarter
     // where the pool is 3.5 cm deep.
-    // A shore runs across the map's 10 cm cells, and a fine noise of 8 mm
-    // breaks the cells' steps along it into an organic edge; deep water is
-    // left level.
-    let jitter = (ground_value_noise(game / 0.045) - 0.5) * 0.008 * (1.0 - smoothstep(0.01, 0.03, full));
-    let depth = level + jitter + ground.blend.w * (0.45 - top) * mix(0.5, 0.25, smoothstep(0.015, 0.035, full));
+    // Disturb the waterline along two oblique axes. Carry less of
+    // the fine relief into deep pools, where drops break the surface.
+    let skew = vec2<f32>(game.x * 0.8 - game.y * 0.6, game.x * 0.6 + game.y * 0.8);
+    let clod = ground_value_noise(skew / 0.062) - 0.5;
+    let grit = ground_value_noise(game / 0.019 + vec2<f32>(clod, -clod)) - 0.5;
+    let shallow = 1.0 - smoothstep(0.007, 0.025, full);
+    let jitter = (0.005 * clod + 0.004 * grit - ground.blend.w * 0.68 * ground_grain_height) * shallow;
+    let depth = level + jitter + ground.blend.w * (0.46 - top) * mix(0.68, 0.25, smoothstep(0.009, 0.035, full));
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.
     if !(depth == depth) {
         return -1.0;
     }
-    if depth > 0.0 || full > 0.0003 {
+    // Feather the last fraction of a millimetre of mapped water
+    // instead of cutting through the relief along the search cells.
+    if full > 0.0003 {
         return clamp(depth, -0.1, 0.1);
+    }
+    if depth > 0.0 {
+        return min(depth, 0.1) * smoothstep(0.0, 0.0003, full);
     }
     return -0.9 + 0.3 * smoothstep(0.0003, 0.004, near);
 }
@@ -355,19 +403,6 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
 // one with cells of 9 m and one of 23 m.
 fn ground_wander(game: vec2<f32>) -> f32 {
     return 0.6 * ground_value_noise(game / 9.0) + 0.4 * ground_value_noise(game / 23.0 + vec2<f32>(3.7, 1.9));
-}
-fn ground_value_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let f = p - cell;
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = ground_hash(cell);
-    let b = ground_hash(cell + vec2<f32>(1.0, 0.0));
-    let c = ground_hash(cell + vec2<f32>(0.0, 1.0));
-    let d = ground_hash(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-fn ground_hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 // The directions of game X and game Y along a face with normal `face`.
 fn ground_along_x(face: vec3<f32>) -> vec3<f32> {

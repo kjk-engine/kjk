@@ -17,10 +17,10 @@ use crate::wall_bake::Key;
 
 /// The version of the field cache's format. Raise it with any change to the
 /// measures' definitions or the sample layout so older caches rebuild.
-pub const FIELD_FORMAT: &str = "kjk hanging field 2";
+pub const FIELD_FORMAT: &str = "kjk hanging field 3";
 /// The version of the hanging bake's format. Raise it with any change to the
 /// placed record layout so older bakes turn stale.
-pub const BAKE_FORMAT: &str = "kjk hanging bake 2";
+pub const BAKE_FORMAT: &str = "kjk hanging bake 3";
 
 const FIELD_MAGIC: &[u8; 8] = b"KJKHFLD1";
 const BAKE_MAGIC: &[u8; 8] = b"KJKHANG1";
@@ -194,6 +194,38 @@ pub struct HangingKind {
     pub picture: Option<String>,
     pub normal_map: Option<String>,
     pub roughness_map: Option<String>,
+    /// Optional tileable bark texture for a strand stem (`V` along length).
+    pub stem_picture: Option<String>,
+    pub stem_normal_map: Option<String>,
+    pub stem_roughness_map: Option<String>,
+    /// Spacing (metres) between leaf clusters along a strand (`0.0` = bare).
+    pub leaf_spacing_m: f32,
+    /// Min and max scale multiplier for leaf clusters attached to a strand.
+    pub leaf_scale: [f32; 2],
+    /// Fraction along the strand (`0..1`) where leaf clusters start.
+    pub leaf_start: f32,
+    /// Relative keep density at the dangling tip (`0..1`, `1.0` = uniform).
+    pub leaf_tip_density: f32,
+    /// Share (`0..1`) of strands left bare as thin tendrils for variety.
+    pub leaf_bare_share: f32,
+    /// Optional sRGB colour tint multiplied onto leaf textures.
+    pub leaf_tint: [f32; 3],
+    /// Backlit translucency strength (`0..1.5`, matching flora `Shading::back`).
+    pub leaf_back: f32,
+    /// Wet leaf specular/grazing sheen strength (`0..1.5`, matching flora `Shading::sheen`).
+    pub leaf_sheen: f32,
+    /// For a climber on a trunk: how far its path leans from straight up toward
+    /// the trunk's horizontal tangent, in degrees. `0` climbs straight up; a
+    /// positive value winds anticlockwise seen from above, a negative one clockwise.
+    pub spiral_deg: f32,
+    /// For a climber on rock: how strongly its main stem turns toward the
+    /// recessed side of the rock (cracks, joints, the seam under a ledge),
+    /// `0..1`. `0` lets it wander; `1` follows every groove it finds.
+    pub crack_seek: f32,
+    /// For a climber on rock: its main stem's girth against the kind's
+    /// `radius_m`. Side shoots keep about half of `radius_m`, so a value of 2
+    /// gives a woody runner with slender shoots.
+    pub main_girth: f32,
 }
 
 /// One placement rule layer (`[[layers]]`).
@@ -255,10 +287,35 @@ pub struct HangingRules {
     pub vars: Vec<(String, Expr)>,
     pub kinds: Vec<HangingKind>,
     pub layers: Vec<HangingLayer>,
+    /// Areas kept clear: no hold is placed in them and no strand grows into them.
+    pub clears: Vec<ClearZone>,
     pub names: Names,
     /// Raw TOML text (of the resolved target file when `same_as` is used),
     /// hashed into the bake key.
     pub text: String,
+}
+
+/// A sphere that a person keeps clear of hanging plants (`[[clear]]`).
+#[derive(Clone, Copy, Debug)]
+pub struct ClearZone {
+    pub at: Vec3,
+    pub radius_m: f32,
+}
+
+impl ClearZone {
+    pub fn holds(&self, p: Vec3) -> bool {
+        p.distance_squared(self.at) < self.radius_m * self.radius_m
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearToml {
+    /// A name for the person who reads the file; kjk does not use it.
+    #[allow(dead_code)]
+    name: Option<String>,
+    at: [f32; 3],
+    radius_m: f32,
 }
 
 #[derive(Deserialize)]
@@ -274,6 +331,8 @@ struct HangingFileToml {
     kinds: Vec<KindToml>,
     #[serde(default)]
     layers: Vec<LayerToml>,
+    #[serde(default)]
+    clear: Vec<ClearToml>,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +369,20 @@ struct KindToml {
     picture: Option<String>,
     normal_map: Option<String>,
     roughness_map: Option<String>,
+    stem_picture: Option<String>,
+    stem_normal_map: Option<String>,
+    stem_roughness_map: Option<String>,
+    leaf_spacing_m: Option<f32>,
+    leaf_scale: Option<[f32; 2]>,
+    leaf_start: Option<f32>,
+    leaf_tip_density: Option<f32>,
+    leaf_bare_share: Option<f32>,
+    leaf_tint: Option<[f32; 3]>,
+    leaf_back: Option<f32>,
+    leaf_sheen: Option<f32>,
+    spiral_deg: Option<f32>,
+    crack_seek: Option<f32>,
+    main_girth: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -440,6 +513,24 @@ impl HangingRules {
                     picture: k.picture,
                     normal_map: k.normal_map,
                     roughness_map: k.roughness_map,
+                    stem_picture: k.stem_picture,
+                    stem_normal_map: k.stem_normal_map,
+                    stem_roughness_map: k.stem_roughness_map,
+                    leaf_spacing_m: k.leaf_spacing_m.unwrap_or(0.0).max(0.0),
+                    leaf_scale: {
+                        let ls = k.leaf_scale.unwrap_or([0.85, 1.30]);
+                        let lo = ls[0].max(0.1);
+                        [lo, ls[1].max(lo)]
+                    },
+                    leaf_start: k.leaf_start.unwrap_or(0.03).clamp(0.0, 0.9),
+                    leaf_tip_density: k.leaf_tip_density.unwrap_or(0.45).clamp(0.0, 1.0),
+                    leaf_bare_share: k.leaf_bare_share.unwrap_or(0.14).clamp(0.0, 1.0),
+                    leaf_tint: k.leaf_tint.unwrap_or([1.0, 1.0, 1.0]),
+                    leaf_back: k.leaf_back.unwrap_or(0.55).clamp(0.0, 2.0),
+                    leaf_sheen: k.leaf_sheen.unwrap_or(0.60).clamp(0.0, 2.0),
+                    spiral_deg: k.spiral_deg.unwrap_or(0.0).clamp(-85.0, 85.0),
+                    crack_seek: k.crack_seek.unwrap_or(0.0).clamp(0.0, 1.0),
+                    main_girth: k.main_girth.unwrap_or(1.0).clamp(0.5, 4.0),
                 }
             })
             .collect();
@@ -478,6 +569,14 @@ impl HangingRules {
             });
         }
 
+        let clears = parsed
+            .clear
+            .iter()
+            .map(|c| ClearZone {
+                at: Vec3::from_array(c.at),
+                radius_m: c.radius_m.clamp(0.05, 50.0),
+            })
+            .collect();
         Ok(HangingRules {
             file: current,
             sample_density,
@@ -485,6 +584,7 @@ impl HangingRules {
             vars,
             kinds,
             layers,
+            clears,
             names,
             text,
         })
@@ -1110,6 +1210,136 @@ impl<'a> Reader<'a> {
         let n = self.u32()? as usize;
         self.take(n)
     }
+}
+
+/// One named `o` object variant loaded from a Z-up true-metres flora OBJ.
+/// Triangle corners are unrolled (3 corners per triangle), with top-down
+/// WebGPU UVs (`v = 1.0 - obj_vt_v`) and `sway` equal to the corner's distance
+/// from the origin `(0, 0, 0)` in metres.
+#[derive(Clone, Debug)]
+pub struct ObjVariant {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub sway: Vec<f32>,
+}
+
+/// Reads all `o` variants from a Z-up true-metres OBJ file.
+pub fn load_obj_variants(path: &Path) -> Option<Vec<ObjVariant>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut pts: Vec<Vec3> = Vec::new();
+    let mut vts: Vec<[f32; 2]> = Vec::new();
+    let mut vns: Vec<Vec3> = Vec::new();
+    let mut variants: Vec<ObjVariant> = Vec::new();
+
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("o") => {
+                variants.push(ObjVariant {
+                    positions: Vec::new(),
+                    normals: Vec::new(),
+                    uvs: Vec::new(),
+                    sway: Vec::new(),
+                });
+            }
+            Some("v") => {
+                let x = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let y = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let z = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                pts.push(Vec3::new(x, y, z));
+            }
+            Some("vt") => {
+                let u = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let v = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                // Convert OBJ bottom-up V to top-down PNG / WebGPU V.
+                vts.push([u, 1.0 - v]);
+            }
+            Some("vn") => {
+                let x = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let y = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let z = it.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                vns.push(Vec3::new(x, y, z).normalize_or(Vec3::Z));
+            }
+            Some("f") => {
+                let corners: Vec<(Vec3, [f32; 2], Option<Vec3>)> = it
+                    .filter_map(|w| {
+                        let mut parts = w.split('/');
+                        let parse_idx = |part: Option<&str>, len: usize| -> Option<usize> {
+                            let raw = part?.parse::<isize>().ok()?;
+                            if raw > 0 {
+                                let idx = (raw - 1) as usize;
+                                (idx < len).then_some(idx)
+                            } else if raw < 0 {
+                                let idx = len as isize + raw;
+                                (idx >= 0 && (idx as usize) < len).then_some(idx as usize)
+                            } else {
+                                None
+                            }
+                        };
+                        let vi = parse_idx(parts.next(), pts.len())?;
+                        let uv = parse_idx(parts.next(), vts.len())
+                            .map_or([0.0, 0.0], |i| vts[i]);
+                        let vn = parse_idx(parts.next(), vns.len()).map(|i| vns[i]);
+                        Some((pts[vi], uv, vn))
+                    })
+                    .collect();
+                if corners.len() < 3 {
+                    continue;
+                }
+                if variants.is_empty() {
+                    variants.push(ObjVariant {
+                        positions: Vec::new(),
+                        normals: Vec::new(),
+                        uvs: Vec::new(),
+                        sway: Vec::new(),
+                    });
+                }
+                let v = variants.last_mut().expect("non-empty");
+                for k in 1..(corners.len() - 1) {
+                    let tri = [corners[0], corners[k], corners[k + 1]];
+                    let face_n = (tri[1].0 - tri[0].0)
+                        .cross(tri[2].0 - tri[0].0)
+                        .normalize_or(Vec3::Z);
+                    for (p, uv, vn) in tri {
+                        v.positions.push(p.to_array());
+                        v.normals.push(vn.unwrap_or(face_n).to_array());
+                        v.uvs.push(uv);
+                        v.sway.push(p.length());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    variants.retain(|v| !v.positions.is_empty());
+    (!variants.is_empty()).then_some(variants)
+}
+
+/// Decodes a PNG into a top-down RGBA8 `TextureIr` with full mip chain.
+pub fn load_picture_rgba(
+    path: &Path,
+    alpha: bool,
+    clamp: bool,
+) -> Option<asset_odyssey::texture::TextureIr> {
+    let img = image::open(path).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    let mips = asset_odyssey::texture::made_mips(img.into_raw(), width as usize, height as usize);
+    Some(asset_odyssey::texture::TextureIr {
+        width,
+        height,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips,
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts {
+            alpha,
+            clamp,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    })
 }
 
 #[cfg(test)]

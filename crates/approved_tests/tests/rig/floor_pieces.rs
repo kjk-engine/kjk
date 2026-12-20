@@ -106,7 +106,7 @@ fn roots_start_at_the_walls_and_grow_out() {
     let rules = rules(&dir);
     let (grid, floor) = corridor();
     let field = FloorField::new(shape(), grid, &floor);
-    let placed = place(&rules, &field, &Rock::default()).unwrap();
+    let placed = place(&rules, &field, &Rock::default(), &[]).unwrap();
     assert!(!placed.root.is_empty(), "no root was placed");
     for root in &placed.root {
         let first = root.points.first().unwrap();
@@ -136,7 +136,7 @@ fn the_ridges_keep_the_floor_within_its_limits() {
     let rules = rules(&dir);
     let (grid, floor) = corridor();
     let mut field = FloorField::new(shape(), grid, &floor);
-    let placed = place(&rules, &field, &Rock::default()).unwrap();
+    let placed = place(&rules, &field, &Rock::default(), &[]).unwrap();
     // Along a root's line the floor stands higher than it did.
     let root = &placed.root[0];
     let mid = root.points[root.points.len() / 3];
@@ -152,7 +152,7 @@ fn the_ridges_keep_the_floor_within_its_limits() {
         let p = Vec2::new(1.0 + (i % 80) as f32 * 0.1, -1.95 + (i / 80) as f32 * 0.078);
         let h = field.height(p);
         assert!(
-            h <= ABOVE_EDGE_M + 1.0e-4 && h >= -BELOW_M - 1.0e-4,
+            (-BELOW_M - 1.0e-4..=ABOVE_EDGE_M + 1.0e-4).contains(&h),
             "the floor stands {h} m over the walkmesh"
         );
     }
@@ -165,7 +165,7 @@ fn stones_sink_and_keep_apart() {
     let rules = rules(&dir);
     let (grid, floor) = corridor();
     let field = FloorField::new(shape(), grid, &floor);
-    let placed = place(&rules, &field, &Rock::default()).unwrap();
+    let placed = place(&rules, &field, &Rock::default(), &[]).unwrap();
     assert!(!placed.piece.is_empty(), "no stone was placed");
     for (i, s) in placed.piece.iter().enumerate() {
         // The mesh is 0.12 m high at a scale of 1 and sinks by 60%.
@@ -192,9 +192,51 @@ fn what_was_placed_reads_back() {
     let rules = rules(&dir);
     let (grid, floor) = corridor();
     let field = FloorField::new(shape(), grid, &floor);
-    let placed = place(&rules, &field, &Rock::default()).unwrap();
+    let placed = place(&rules, &field, &Rock::default(), &[]).unwrap();
     let file = dir.join("402dxn.pieces.placed.toml");
     placed.write(&file).unwrap();
     assert_eq!(Placed::read(&file).unwrap(), placed);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn trunk_roots_start_at_the_root_tips_of_generated_trunks() {
+    let dir = std::env::temp_dir().join(format!("kjk-floor-pieces-trunks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = r#"
+vars = ["across = track / (track + obstacle + 0.05)"]
+
+[[roots]]
+name = "trunk-roots"
+from = "trunks"
+length_m = [1.0, 1.0]
+width_m = [0.12, 0.03]
+ridge_m = [0.03, 0.03]
+spread_deg = 0
+wander = 0
+seed = 3
+"#;
+    let file = dir.join("402dxn.pieces.toml");
+    std::fs::write(&file, text).unwrap();
+    let rules = PieceRules::read(&file).unwrap();
+    let (grid, floor) = corridor();
+    let field = FloorField::new(shape(), grid, &floor);
+    let tips = [
+        kjk_game::floor_pieces::TrunkTip { at: Vec2::new(5.0, 1.5), dir: Vec2::new(0.0, -1.0), width_m: 0.2 },
+        kjk_game::floor_pieces::TrunkTip { at: Vec2::new(5.0, 5.0), dir: Vec2::new(0.0, -1.0), width_m: 0.2 },
+    ];
+    let placed = place(&rules, &field, &Rock::default(), &tips).unwrap();
+    assert_eq!(placed.root.len(), 1, "one root for the tip on the floor, none for the tip off it");
+    let root = &placed.root[0];
+    let (first, last) = (root.points.first().unwrap(), root.points.last().unwrap());
+    assert!((first[0] - 5.0).abs() < 1e-4 && (first[1] - 1.5).abs() < 1e-4, "it starts at the tip");
+    assert!(last[1] < first[1] - 0.5, "it runs the tip's way, toward the middle line");
+    assert!((first[3] - 0.1).abs() < 1e-4, "it is as wide as the tip at its start");
+    assert!(placed.notes[0].contains("2 root tips") && placed.notes[0].contains("1 off"), "{:?}", placed.notes);
+    let none = PieceRules::read(&file).map(|rules| place(&rules, &field, &Rock::default(), &[]).unwrap());
+    assert!(none.unwrap().root.is_empty(), "no tips, no trunk roots");
+    let bad = dir.join("bad.pieces.toml");
+    std::fs::write(&bad, text.replace("from = \"trunks\"", "from = \"walls\"")).unwrap();
+    assert!(PieceRules::read(&bad).is_err(), "an unknown from is refused");
     std::fs::remove_dir_all(&dir).ok();
 }

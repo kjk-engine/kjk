@@ -78,10 +78,49 @@ pub fn water_files(file: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
-/// The key of shaping with `shape` the floor of `textures` among `rooms`.
+/// The root tips of the trunks a generator made among `rooms`' meshes
+/// (`replacement::RootTip`), seen from above in game space, where the
+/// roots' rules with `from = "trunks"` start.
+pub fn trunk_tips(
+    rooms: &[RoomView],
+    models: &[Placed],
+    area_data: &crate::area_data::AreaData,
+) -> Vec<crate::floor_pieces::TrunkTip> {
+    let mut out = Vec::new();
+    for placed in rooms.iter().filter_map(|room| room.model).map(|index| &models[index]) {
+        let Some(trunks) = crate::replacement::generated_trunks(area_data, &placed.ir) else {
+            continue;
+        };
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, true) else {
+            continue;
+        };
+        let rest = crate::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = crate::scene::placement(placed);
+        for (mesh, trunk) in drawn.iter().zip(trunks.iter()) {
+            let Some(trunk) = trunk else {
+                continue;
+            };
+            let to_game = frame * rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
+            for tip in &trunk.root_tips {
+                let at = to_game.transform_point3(Vec3::from_array(tip.pos));
+                let dir = to_game.transform_vector3(Vec3::from_array(tip.dir));
+                out.push(crate::floor_pieces::TrunkTip {
+                    at: at.truncate(),
+                    dir: dir.truncate().normalize_or_zero(),
+                    width_m: tip.width_m,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The key of shaping with `shape` the floor of `textures` among `rooms`,
+/// with `tips` the root tips of the trunks a generator made.
 pub fn area_key<'a>(
     shape: &FloorShape,
     pieces: Option<&str>,
+    tips: &[crate::floor_pieces::TrunkTip],
     textures: &[String],
     rooms: impl Iterator<Item = RoomMesh<'a>>,
 ) -> AreaKey {
@@ -95,6 +134,15 @@ pub fn area_key<'a>(
     if let Some(pieces) = pieces {
         numbers.update(b"pieces");
         numbers.update(pieces.as_bytes());
+    }
+    // A bake of an area with no generated trunk keeps its old key.
+    if !tips.is_empty() {
+        numbers.update(b"trunk tips");
+        for tip in tips {
+            for n in [tip.at.x, tip.at.y, tip.dir.x, tip.dir.y, tip.width_m] {
+                numbers.update(&n.to_bits().to_le_bytes());
+            }
+        }
     }
     let mut names = blake3::Hasher::new();
     names.update(&(textures.len() as u64).to_le_bytes());
@@ -152,9 +200,11 @@ pub fn bake(
         .ok_or("the ground file has no [shape] table, so the floor asks for no shaping")?;
     let textures: Vec<String> = ground.textures.iter().map(|t| t.to_ascii_lowercase()).collect();
     let rules = area_data.ground_pieces();
+    let tips = trunk_tips(rooms, models, area_data);
     let key = area_key(
         &shape,
         rules.as_ref().map(|r| r.text.as_str()),
+        &tips,
         &textures,
         room_meshes(rooms, models).into_iter(),
     );
@@ -207,7 +257,7 @@ pub fn bake(
                     .map(move |t| [at(t[0]), at(t[1]), at(t[2])])
                     .collect::<Vec<_>>()
             }));
-            let placed = crate::floor_pieces::place(rules, &field, &rock)?;
+            let placed = crate::floor_pieces::place(rules, &field, &rock, &tips)?;
             field.pieces = Some(crate::floor_pieces::Pieces::new(placed.clone()));
             Some(placed)
         }
@@ -308,6 +358,35 @@ pub struct Water {
 }
 
 impl Water {
+    /// Does any cell under the plant's circular footprint exceed its
+    /// tolerance? Test the cell rectangle so narrow streams between the
+    /// root and leaf tips count even when the rim itself is dry.
+    pub fn flooded(&self, p: Vec2, radius: f32, limit: f32) -> bool {
+        if self.at(p) > limit {
+            return true;
+        }
+        if radius <= 0.0 || !radius.is_finite() {
+            return false;
+        }
+        let c = (p - Vec2::from_array(self.place.min)) / self.place.cell_m;
+        let r = radius / self.place.cell_m;
+        let lo = (c - Vec2::splat(r)).floor().as_uvec2();
+        let hi = (c + Vec2::splat(r)).ceil().as_uvec2();
+        for y in lo.y..hi.y.min(self.place.height) {
+            let dy = ((y as f32 + 0.5 - c.y).abs() - 0.5).max(0.0);
+            let row = y as usize * self.place.width as usize;
+            for x in lo.x..hi.x.min(self.place.width) {
+                if f32::from(self.depth[row + x as usize]) * self.place.step_m > limit {
+                    let dx = ((x as f32 + 0.5 - c.x).abs() - 0.5).max(0.0);
+                    if dx * dx + dy * dy < r * r {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// The depth at `p` (game space, seen from above), in metres.
     pub fn at(&self, p: Vec2) -> f32 {
         let c = (p - Vec2::from_array(self.place.min)) / self.place.cell_m;
@@ -338,6 +417,7 @@ impl FloorShapes {
     /// The shapes of the floors of `area`, whose ground's `[shape]` table
     /// is `shape` over the floor of `textures`, read from `file` when a mod
     /// has one. None when the ground asks for no shaping.
+    #[allow(clippy::too_many_arguments)]
     pub fn load(
         area: &str,
         shape: Option<&FloorShape>,
@@ -345,12 +425,14 @@ impl FloorShapes {
         textures: &[String],
         rooms: &[RoomView],
         models: &[Placed],
+        area_data: &crate::area_data::AreaData,
         file: Option<&Path>,
     ) -> Option<FloorShapes> {
         let started = Instant::now();
         let shape = shape?;
         let textures: Vec<String> = textures.iter().map(|t| t.to_ascii_lowercase()).collect();
-        let key = area_key(shape, pieces, &textures, room_meshes(rooms, models).into_iter());
+        let tips = trunk_tips(rooms, models, area_data);
+        let key = area_key(shape, pieces, &tips, &textures, room_meshes(rooms, models).into_iter());
         let again = format!("Bake them with `kjk bake-floor {area} --profile PROFILE.toml`.");
         let (bake, note) = match file {
             None => (

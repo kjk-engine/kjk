@@ -707,12 +707,16 @@ fn build_ray_tris(
 }
 
 /// `build_ray_tris` over `triangles` on the calling thread.
+/// A mesh's texture and its lightmap with the lightmap's coordinates, for
+/// its ray tracing triangles.
+type RayTextures<'a> = (Option<&'a SmallTex>, Option<(&'a LightTex, &'a [[f32; 2]])>);
+
 fn ray_tris_of(
     positions: &[[f32; 3]],
     uv1: &[[f32; 2]],
     triangles: &[[u32; 3]],
     xform: Mat4,
-    (tex, light): (Option<&SmallTex>, Option<(&LightTex, &[[f32; 2]])>),
+    (tex, light): RayTextures,
     (self_illum, diffuse): ([f32; 3], [f32; 3]),
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
@@ -1654,9 +1658,13 @@ impl<'t> Spawner<'t> {
         // A mod's replacement of the room or the model (`replacement`), drawn
         // only. A room whose replacement gives its meshes new lightmaps is
         // drawn replaced only under a bake, the one thing that can light
-        // them.
+        // them. A room's parts apply only under a bake.
         let replaced = self.area_data.as_deref().and_then(|area_data| {
-            let drawn = kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)?;
+            let drawn = if self.area.baked {
+                kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+            } else {
+                kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+            }?;
             (!is_room
                 || self.area.baked
                 || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
@@ -1665,8 +1673,13 @@ impl<'t> Spawner<'t> {
         let draw: &[asset_odyssey::model::MeshIr] = replaced
             .as_deref()
             .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
+        // The trunks among them that a generator made, which the bark draws
+        // by their own texture coordinates (`surface_bark::shaped`).
+        let trunks = (self.area_data.as_deref())
+            .filter(|_| is_room && self.area.baked && replaced.is_some())
+            .and_then(|area_data| kjk_game::replacement::generated_trunks(area_data, &placed.ir));
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
-            crate::room_flat_light::light(&placed.ir, draw, self.irs)
+            crate::room_flat_light::light(&placed.ir, draw, trunks.as_deref().map(Vec::as_slice), self.irs)
         } else {
             Vec::new()
         };
@@ -1701,15 +1714,20 @@ impl<'t> Spawner<'t> {
                         .copied()
                         .unwrap_or(Mat4::IDENTITY)
             };
-            // A tree of the area's bark has its normals smoothed and its
-            // triangles cut and rounded, and its corners carry the bark's
+            // A tree of the area's bark has its normals smoothed, unless a
+            // generator made it, and its corners carry the bark's
             // scale and their height over the tree's foot
             // (`surface_bark::shaped`), unless it carries a light per corner.
             // The rock leaves it alone.
             let barked = self
                 .bark_takes(placed, part, is_room)
                 .filter(|_| light.is_none() && !flat_lit)
-                .and_then(|bark| kjk_game::surface_bark::shaped(bark, part, to_game()));
+                .and_then(|bark| {
+                    let trunk = (trunks.as_deref())
+                        .and_then(|trunks| trunks.get(part_index))
+                        .and_then(Option::as_ref);
+                    kjk_game::surface_bark::shaped(bark, part, to_game(), trunk)
+                });
             let walls = is_room
                 .then_some(self.wall_shapes.as_deref())
                 .flatten()
@@ -2235,6 +2253,21 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
+        // A prop may share a character texture. Keep their lighting apart
+        // even when both use the same maps and material colours.
+        // A stock TXI can name a bump map too. Only a mod companion or
+        // an explicit skin or eye surface opts into character lighting.
+        let character = self.bakes
+            && !is_room
+            && lightmap.is_none()
+            && texture.is_some_and(|name| {
+                diffuse.is_some_and(|facts| facts.skin || facts.eye)
+                    || ["_rm", "_n"].iter().any(|suffix| {
+                        let key = kjk_game::material_maps::companion_key(name, suffix);
+                        textures.contains_key(key.as_str())
+                    })
+            });
+        bits[10] |= u32::from(character) << 10;
         bits[10] |= u32::from(barked) << 8;
         bits[10] |= u32::from(walled) << 9;
         bits[10] |= u32::from(light.is_some()) << 4;
@@ -2323,7 +2356,26 @@ impl<'t> Spawner<'t> {
                     } else {
                         (None, false, 1.0)
                     };
-                    let rm_handle = if water_opt.is_none() {
+                    let skin_maps = texture
+                        .filter(|_| {
+                            enhanced
+                                && !is_room
+                                && water_opt.is_none()
+                                && lightmap.is_none()
+                                && diffuse.is_some_and(|facts| facts.skin)
+                        })
+                        .and_then(|name| {
+                            let map = |suffix| {
+                                textures
+                                    .get(
+                                        kjk_game::material_maps::companion_key(name, suffix)
+                                            .as_str(),
+                                    )
+                                    .cloned()
+                            };
+                            Some((map("_skin")?, map("_sss")?))
+                        });
+                    let rm_handle = if water_opt.is_none() && skin_maps.is_none() {
                         texture.and_then(|name| {
                             let companion = kjk_game::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
@@ -2383,7 +2435,7 @@ impl<'t> Spawner<'t> {
                     } else {
                         Vec4::ONE
                     };
-                    OdysseyMaterial::new(
+                    let mut material = OdysseyMaterial::new(
                         base_tint,
                         diffuse_handle,
                         handle(lightmap),
@@ -2447,7 +2499,25 @@ impl<'t> Spawner<'t> {
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
                         (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
                         _ => 0.0,
-                    })
+                    });
+                    if character && !any_water {
+                        material.params.ambient.w = 2.0;
+                    }
+                    // A character has no directional lightmap. Skin uses that
+                    // slot for the diffusion table and the RM slot for its
+                    // curvature, thinness and cavity. Neither is a PBR map.
+                    if !any_water && let Some((skin, table)) = skin_maps {
+                        material.params.diffuse.w = 2.0;
+                        material.pbr_rm = Some(skin);
+                        material.dir_lightmap = Some(table);
+                    } else if enhanced
+                        && !is_room
+                        && !any_water
+                        && diffuse.is_some_and(|facts| facts.eye)
+                    {
+                        material.params.diffuse.w = 3.0;
+                    }
+                    material
                 };
                 let build_variant = |enhanced: bool| {
                     let surf = surface_at(part.alpha, enhanced, false);
@@ -3325,21 +3395,29 @@ pub(crate) fn spawn_scene(
         .builds
         .get::<kjk_game::water_field::WaterField>()
         .and_then(|_| loaded.area_data.water());
-    spawner.floor_shapes = loaded.floor_shapes.clone();
-    spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
+    // Under Classic lighting the rooms keep KOTOR's own shapes: the floor
+    // and wall shape bakes and the bark's trunks apply only under Enhanced
+    // lighting.
+    let enhanced = lighting.is_some_and(|l| l.enhanced());
+    if enhanced {
+        spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
+        spawner.floor_shapes = loaded.floor_shapes.clone();
+    }
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.walls_except = walls.rock.except.clone();
-        spawner.wall_shapes = walls.shapes.clone();
+        if enhanced {
+            spawner.wall_shapes = walls.shapes.clone();
+        }
         // A scene spawned again from the same shapes counts its own misses.
-        if let Some(shapes) = &walls.shapes {
+        if let Some(shapes) = &spawner.wall_shapes {
             shapes.forget_missed();
-        spawner.bark = walls.bark.clone();
+            spawner.bark = walls.bark.clone();
         }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
-    spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
+    spawner.prepare_enhanced(enhanced, images);
     spawner.stored = &loaded.stored_lightmaps;
     laps.lap("textures and materials");
     // Lights in Bevy world space: model offset and bearing, then the

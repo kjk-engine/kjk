@@ -2479,6 +2479,12 @@ pub struct Fields {
     /// plants off small values leaves a worn track down the middle of a
     /// path.
     pub track: f32,
+    /// Metres to the nearest foot of a trunk that a generator made
+    /// (`replacement::generated_trunks`): its corners within
+    /// `TRUNK_FOOT_M` of the ground, seen from above. `FIELD_REACH_M` where
+    /// there is none. A rule that thins plants at small values keeps them
+    /// out of the trunk's buttresses and roots.
+    pub trunk: f32,
     /// How far across the walkable ground it stands, from 0 on its middle
     /// line to 1 at its edge, whatever the faces' surface (`track_field`).
     /// The edge is a face that cannot be walked on (a rock, a wall's foot,
@@ -2688,9 +2694,24 @@ pub struct FieldMap {
     /// The walkable ground's edges and its triangles (`Fields::across`).
     walk_edges: SegmentGrid,
     walk_faces: SegmentGrid,
+    /// The feet of the trunks a generator made (`Fields::trunk`).
+    trunk: PointGrid,
 }
 
+/// How high over the ground a generated trunk's corner may stand and still
+/// count as its foot for the flora (`Fields::trunk`), in metres.
+pub const TRUNK_FOOT_M: f32 = 0.5;
+
 impl FieldMap {
+    /// These fields with the feet of the trunks a generator made, seen from
+    /// above in game space (`Fields::trunk`).
+    pub fn with_trunk_feet(mut self, feet: &[Vec2]) -> FieldMap {
+        for &p in feet {
+            self.trunk.add(p);
+        }
+        self
+    }
+
     /// The fields of every room's walkmesh faces (game space, with their
     /// materials). The walkmesh's open edges, where no other face continues
     /// it, count as obstacles: rocks, trees and walls are often holes in it.
@@ -2836,6 +2857,7 @@ impl FieldMap {
             bare_faces,
             walk_edges,
             walk_faces,
+            trunk: PointGrid(Default::default()),
         }
     }
 
@@ -2862,6 +2884,7 @@ impl FieldMap {
             walk: self.walkable.nearest(flat),
             track: track.at(flat),
             across: track.across_at(flat),
+            trunk: self.trunk.nearest(flat),
             gate: if self.zones.iter().any(|z| inside(z, flat)) {
                 0.0
             } else {
@@ -2885,13 +2908,16 @@ const FIELDS_A_TASK: usize = 1024;
 
 /// Each shaped tuft's `Fields`, from every room's walkmesh faces (game
 /// space, with their materials), as `FieldMap::new` reads them.
+/// `trunk_feet` are the feet of the trunks a generator made
+/// (`Fields::trunk`).
 pub fn place_fields(
     patches: &mut [crate::viewer::GrassPatch],
     faces: &[(u32, [[f32; 3]; 3])],
     surfaces: Option<&collision_odyssey::Surfaces>,
     gates: &[Gate],
+    trunk_feet: &[Vec2],
 ) {
-    let map = FieldMap::new(faces, surfaces, gates);
+    let map = FieldMap::new(faces, surfaces, gates).with_trunk_feet(trunk_feet);
     let all: Vec<Vec2> = patches
         .iter()
         .filter_map(|patch| patch.blades.as_ref())
@@ -3126,7 +3152,7 @@ fn peak_field(
         .into_iter()
         .collect();
     let wanted: Vec<(i32, i32)> = wanted.into_iter().collect();
-    let field = crate::wall_shape::on_all_cores(wanted.len(), FIELDS_A_TASK, |i| {
+    crate::wall_shape::on_all_cores(wanted.len(), FIELDS_A_TASK, |i| {
         let (x, y) = wanted[i];
         let own = edge.get(&(x, y)).copied().unwrap_or(0.0);
         if own <= 0.0 {
@@ -3151,8 +3177,7 @@ fn peak_field(
         ((x, y), (peak, own))
     })
     .into_iter()
-    .collect();
-    field
+    .collect()
 }
 
 /// Grass covers the ground every metre from `from` to `to` (one gap of a
