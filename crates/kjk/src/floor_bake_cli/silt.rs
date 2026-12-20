@@ -1,5 +1,7 @@
 //! Raise the existing floor around selected fitted pieces. Work from the
 //! original bake each time so artist-placed stones keep their XY positions.
+mod rim;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
@@ -176,6 +178,9 @@ pub(super) fn raise(
         let Some(entry) = bake.entries.get_mut(&key) else {
             continue;
         };
+        if walls {
+            bake.corners += rim::shape(entry, c.to_game, &fans);
+        }
         let back = c.to_game.inverse();
         for (pos, normal) in entry.positions.iter_mut().zip(&mut entry.normals) {
             let p = c.to_game.transform_point3(Vec3::from_array(*pos));
