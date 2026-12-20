@@ -147,16 +147,21 @@ fn lean(pivot: vec3<f32>, at: vec3<f32>, dice: f32, seconds: f32) -> vec3<f32> {
     // The roots of the band sit well below the visible ridge. Keep
     // the woody core stiff up to the forks, even in a strong gust.
     let crown = smoothstep(0.44, 0.76, at.z / max(params.centre.w, 0.01));
-    let time = seconds - share * (0.25 + 1.15 * seed);
+    let time = seconds - share * (0.18 + 1.62 * seed);
     let gust = gust_at(pivot, time);
     let phase = seed * 6.2831853;
     let own = sin(time * (0.85 + 0.55 * seed) + phase);
     let stiffness = 0.86 + 0.28 * seed;
-    let bend = (0.32 + 0.78 * gust + 0.23 * own) * share * share / stiffness;
+    // Shorter neighbours have less leverage. Give their flexible
+    // crowns more travel without amplifying the pinned lower stem.
+    let flex = mix(1.95, 1.25, smoothstep(13.0, 25.0, params.centre.w));
+    let bend = (0.22 + 0.95 * gust + 0.27 * own) * share * share * flex / stiffness;
     let reach = smoothstep(1.0, 5.5, length(at.xy));
-    let tip = reach * (0.11 + 0.22 * gust);
+    let tip = reach * (0.13 + 0.29 * gust);
     let wave = time * (2.1 + seed) + phase + dot(at, vec3<f32>(0.41, -0.32, 0.27));
-    let flutter = 0.23 * sin(2.7 * wave + phase);
+    // Let the light tips trail a broad push. Avoid driving the whole
+    // branch at the much faster frequency of individual leaves.
+    let flutter = 0.12 * sin(1.9 * wave + phase);
     let offset = vec3<f32>(wind / strength * (bend + tip * (sin(wave) + flutter)),
         tip * (0.55 * cos(wave) + flutter));
     return params.wind.z * min(strength, 1.5) * crown * offset;
@@ -270,10 +275,27 @@ struct Blend {
     depth: f32,
 }
 
+// Fine motion below the spacing of the branch grid. Sample the same
+// displaced point in all three views and in the coverage prepass. The
+// lower trunk is rigid. Only small groups of outer leaves can twist.
+fn leaf_sway(in: Varyings, seconds: f32) -> vec3<f32> {
+    let wind = min(1.5, length(params.wind.xy));
+    let height = in.at.z / max(params.centre.w, 0.01);
+    let outer = smoothstep(0.55, 0.86, height) * smoothstep(0.6, 3.2, length(in.at.xy));
+    let root = in.tree.zw;
+    let gust = gust_at(vec3<f32>(root, 0.0), seconds);
+    let phase = dot(root, vec2<f32>(1.73, 2.26)) + seconds * 7.3;
+    let a = sin(phase + dot(in.at, vec3<f32>(4.5, -2.7, 3.2)));
+    let b = cos(phase * 1.37 + dot(in.at, vec3<f32>(2.2, 4.1, -5.7)));
+    let power = wind * params.wind.z * outer * (0.014 + 0.042 * gust);
+    return power * vec3<f32>(a, b, 0.6 * (a - b));
+}
+
 fn blended(in: Varyings) -> Blend {
-    let a = seen(in.view_a, in.at, in.eye);
-    let b = seen(in.view_b, in.at, in.eye);
-    let c = seen(in.view_c, in.at, in.eye);
+    let at = in.at - leaf_sway(in, clock.x);
+    let a = seen(in.view_a, at, in.eye);
+    let b = seen(in.view_b, at, in.eye);
+    let c = seen(in.view_c, at, in.eye);
     // Keep silhouettes continuous across frame boundaries. For shading,
     // a nearer leaf obscures a deeper branch, even where a neighbouring
     // view sees past the leaf. Blend similar depths normally.
@@ -303,10 +325,10 @@ fn band_fog(colour: vec3<f32>, distance: f32, low: f32, point: vec2<f32>, linear
     let t = smoothstep(range.x, max(range.x + 1e-4, range.y), distance);
     // Broad ribbons of mist drift with the wind. Keep the slope
     // positive and both ends fixed, even under the lowest branches.
-    let drift = point - params.wind.xy * (0.58 * clock.x);
+    let drift = point - params.wind.xy * (0.95 * clock.x);
     let veil = sin(dot(drift, vec2<f32>(0.31, 0.19)))
         * cos(dot(drift, vec2<f32>(-0.13, 0.38)));
-    let haze = mix(0.23, 0.09, low) * veil + low * 0.85;
+    let haze = mix(0.60, 0.30, low) * veil + low * 0.68;
     let amount = (t + haze * t * (1.0 - t)) * params.fog_range.z;
     if amount <= 0.0 {
         return colour;
@@ -340,13 +362,22 @@ struct Motion {
 
 @fragment
 fn fragment(in: Varyings) -> Motion {
+    // Convert motion on the card to pixels with the local pixel footprint.
+    // Evaluate derivatives before the coverage discard.
+    let x = dpdx(in.at);
+    let y = dpdy(in.at);
+    let normal = cross(x, y);
+    let delta = leaf_sway(in, clock.x) - leaf_sway(in, clock.y);
+    let pixels = vec2<f32>(dot(cross(delta, y), normal), dot(cross(x, delta), normal))
+        / max(dot(normal, normal), 1e-16);
     if blended(in).color.a < ALPHA_TEST {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
     let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
     var out: Motion;
-    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5)
+        + pixels / view.viewport.zw;
     return out;
 }
 } @else {
