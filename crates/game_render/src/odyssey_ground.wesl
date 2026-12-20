@@ -12,7 +12,7 @@ import kjk::odyssey_helpers::{safe_normalize};
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
 };
-@if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift};
+@if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
@@ -349,6 +349,9 @@ fn ground_surface_at(
     // relief stays fixed while fine streamers cross it in broader gusts.
     let wind = ground.hex_look.zw;
     if dot(wind, wind) > 0.0001 && !covered {
+        let width = max(length(across), length(along));
+        let spark = sand_facet(game, eye, width) * (1.0 - ground_boot);
+        out.colour += vec3<f32>(2.8, 2.35, 1.7) * spark * out.occlusion;
         out.colour *= sand_drift(flat_game, wind, face.y, max(length(across), length(along)), globals.time);
     }
     return out;
