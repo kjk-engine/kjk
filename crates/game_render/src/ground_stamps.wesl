@@ -4,7 +4,7 @@
 // presses the same stamps into the floor's relief, so the floor's parallax
 // and shadows see them.
 
-import kjk::ground_compose::{ground, ground_height, ground_surface_sampler};
+import kjk::ground_compose::{ground, ground_height, ground_surface_sampler, ground_value_noise};
 
 @if(GROUND_LAYERS) {
 // The stamps and their index, as 32-bit words (`StampSet::buffer`). The
@@ -30,6 +30,8 @@ struct StampsAt {
     press: f32,
     tilt: vec2<f32>,
     pool: f32,
+    boot: f32,
+    rim: f32,
     piece_rise: f32,
     piece_centre: vec2<f32>,
     piece_half: f32,
@@ -113,7 +115,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     var water = -1.0;
     var animal_age = 0.0;
     var animal_dz = 0.0;
-    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
+    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, 0.0, 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
     let width = stamps[0];
     let height = stamps[1];
     let cell = stamp_f(2u);
@@ -147,13 +149,22 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
         let m01 = unpack2x16float(stamps[s + 2u]);
         let m23 = unpack2x16float(stamps[s + 3u]);
         let m = mat2x2<f32>(m01.x, m23.x, m01.y, m23.y);
-        let local = m * (game - c);
+        var local = m * (game - c);
         if abs(local.x) > 1.0 || abs(local.y) > 1.0 {
             continue;
         }
         // The same limits as the turned box used to update canvas tiles.
         if moving && (abs(local.x) > 0.375 || abs(local.y) > 0.835) {
             continue;
+        }
+        // The crumbs that give way along the edge also break up the tread.
+        // Anchor them to the soil so the canvas sees the same dent.
+        var crumbs = 0.0;
+        if moving {
+            let at_boot = game / 0.014;
+            let bent = vec2<f32>(ground_value_noise(at_boot), ground_value_noise(at_boot + vec2<f32>(4.3, 7.8))) - 0.5;
+            local += (m * bent) * 0.005;
+            crumbs = ground_value_noise(game / 0.007) - 0.5;
         }
         let packed = stamps[s + 5u];
         let rect = vec3<f32>(unpack2x16unorm(stamps[s + 4u]), f32(packed & 0xffffu) / 65535.0);
@@ -171,12 +182,32 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
         if kind > 0.5 {
             // A print: older ones are read from a blurrier mipmap.
             let blur = exp2(2.5 * extra);
-            let d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx * blur, dy * blur);
-            let p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
-            let dz = (d.b - 0.5) * 2.0 * metres;
+            var d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx * blur, dy * blur);
+            var p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
+            var lip = 0.0;
+            if moving {
+                // A softened copy of the press mask reaches just outside the
+                // sole. Only that outer fringe can push up a bank of mud.
+                let near = 1.0 - smoothstep(0.002, 0.008, max(length(across), length(along)));
+                let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 3.2).a;
+                lip = smoothstep(0.025, 0.36, wider) * (1.0 - p);
+                let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 1.7);
+                d = mix(d, slumped, near * (0.36 + 0.65 * extra + 0.32 * crumbs));
+                p = mix(p, wider, 0.28 * near);
+            }
+            var dz = (d.b - 0.5) * 2.0 * metres;
+            if moving {
+                // Leave small clods in the grooves. Push the displaced mud
+                // up along the raised edge already in the sole picture.
+                dz += metres * crumbs * 0.24 * p;
+                dz += metres * lip * (0.17 + 0.18 * crumbs);
+                dz = min(dz, 0.004);
+                out.rim = max(out.rim, lip);
+            }
             let wins = select(dz > out.dz, dz < out.dz, out.dz < 0.0 || dz < 0.0);
             if wins { out.dz = dz; }
             out.press = max(out.press, p);
+            if moving { out.boot = max(out.boot, p); }
             if colour && moving && dz < 0.0 && p > 0.0 {
                 let info = stamps[s + 7u];
                 var fill = f32((info >> 22u) & 511u) / 511.0;
@@ -265,6 +296,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
             }
         }
     }
+    if out.dz < 0.0 { out.rim = 0.0; }
     let animal = mix(0.5, 1.0, animal_age) * smoothstep(0.004, 0.014, -animal_dz);
     out.pool = max(animal, smoothstep(0.0, 0.003, water - out.dz));
     return out;

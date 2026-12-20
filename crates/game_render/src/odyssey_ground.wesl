@@ -58,6 +58,7 @@ var<private> ground_stamp_out: f32;
 // How much water a print's bottom holds at the pixel (`stamps_at`), from 0 to
 // 1, for the reflections' request (`odyssey.wesl`).
 var<private> ground_pool_out: f32;
+var<private> ground_boot: f32;
 var<private> ground_print_debug: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
@@ -214,20 +215,33 @@ fn ground_surface_at(
         // The boot pressed the mud's grain smooth: inside a print the mud's
         // own tilt and colour give way to the sole's (polish judge), and the
         // lugs' walls are shaded, so the tread reads.
-        out.normal = out.normal * (1.0 - 0.85 * st.press) + st.tilt;
-        out.roughness = mix(out.roughness, out.roughness * 0.75, st.press);
-        out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * st.press);
+        // The high grains of a boot print still show through the thin
+        // water beside each lug. Use the same grains as the rest of the bed.
+        let grit = smoothstep(0.28, 0.74, mud_height + ground_grain_height);
+        let edge = st.boot * (1.0 - smoothstep(0.001, 0.008, -st.dz));
+        let loose = edge * (0.25 + 0.75 * grit);
+        let smooth_mud = st.press - 0.38 * loose - st.boot * (0.32 + 0.14 * grit);
+        out.normal = out.normal * (1.0 - 0.85 * smooth_mud) + st.tilt * (1.0 - 0.22 * loose);
+        out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
+        out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+        let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
+        out.occlusion *= 1.0 - 0.44 * hollow;
+        out.colour *= 1.0 - 0.17 * hollow;
+        out.colour *= 1.0 + st.rim * (0.18 + 0.24 * grit);
+        out.roughness = mix(out.roughness, 0.52, st.rim);
         out.occlusion *= 1.0 - 0.6 * st.around;
         out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
         // The bottom of a deep print holds water, an old one more. Its
         // steep walls do not: there the water would mirror the sky in a
         // thin white crescent (judge, round 2).
         let wall = smoothstep(0.15, 0.5, length(st.tilt));
-        let pool = st.pool * (1.0 - wall);
+        let pool = st.pool * (1.0 - wall) * (1.0 - 0.65 * loose);
+        ground_boot = st.boot;
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
-        out.roughness = mix(out.roughness, 0.06, 0.8 * pool);
+        out.roughness = mix(out.roughness, 0.06 + 0.13 * st.boot, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
-        out.normal *= 1.0 - 0.8 * pool;
+        out.colour = mix(out.colour, ground_bed * (0.65 + 0.18 * grit), 0.42 * pool * st.boot);
+        out.normal *= 1.0 - (0.8 - 0.19 * st.boot * grit) * pool;
         ground_pool_out = pool * st.press;
         ground_hit.z = pressed * drawn;
         var top = -1.0e9;
@@ -249,6 +263,7 @@ fn ground_surface_at(
             out.roughness = mix(out.roughness, st.piece_rough, c);
             out.occlusion = mix(out.occlusion, 1.0, c);
             ground_stamp_out = c;
+            ground_pool_out *= 1.0 - c * st.boot;
             if c > 0.5 {
                 stamped = true;
                 ground_hit.z = top * drawn;
