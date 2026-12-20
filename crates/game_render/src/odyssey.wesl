@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_boot, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_boot, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -1370,9 +1370,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // Water seeping back through the tread restores a smoother surface.
     if ground_on && ground_boot > 0.0 && pbr_on {
         let pressed_soil = ground_boot * (1.0 - ground_stamp_out);
-        let rough = mix(0.53, 0.26, ground_pool_out);
+        let rough = mix(0.56, 0.36, ground_pool_out);
         pbr.roughness = mix(pbr.roughness, max(pbr.roughness, rough), pressed_soil);
-        coat.x *= 1.0 - pressed_soil * (0.94 - 0.24 * ground_pool_out);
+        coat.x *= 1.0 - pressed_soil * (0.97 - 0.06 * ground_pool_out);
     }
 }
 @if(WATER_WET) {
@@ -2323,7 +2323,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The cloudy water scatters some canopy light even when the
             // sharp reflection misses the sky. The grooves fill first.
             let seep = ground_boot * ground_pool_out * (1.0 - ground_stamp_out);
-            pbr_spec += incident * (0.038 * seep * broad);
+            let crest = ground_rim * (1.0 - ground_stamp_out);
+            pbr_spec += incident * (0.009 * seep * broad + crest * (0.028 + 0.105 * broad * broad));
             let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
             pbr_spec += incident * (film * share * broad * broad);
             // The two sides of a ring face different parts of the sky.
@@ -3483,9 +3484,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if ground_on && ground_boot > 0.0 {
                 let boot = ground_boot * (1.0 - ground_stamp_out);
                 let grazing = pow(1.0 - clamp(dot(geom_normal, view_dir), 0.0, 1.0), 3.0);
-                let mirror = mix(0.08, 0.22, ground_pool_out) + 0.46 * grazing;
+                let mirror = mix(0.03, 0.085, ground_pool_out) + 0.36 * grazing;
                 ssr_refl = mix(ssr_refl, min(ssr_refl, mirror), boot);
-                let muddy = mix(0.39, 0.23, ground_pool_out) - 0.07 * grazing;
+                let muddy = mix(0.48, 0.36, ground_pool_out) - 0.15 * grazing;
                 ssr_rough = mix(ssr_rough, max(ssr_rough, muddy), boot);
             }
 }

@@ -59,6 +59,7 @@ var<private> ground_stamp_out: f32;
 // 1, for the reflections' request (`odyssey.wesl`).
 var<private> ground_pool_out: f32;
 var<private> ground_boot: f32;
+var<private> ground_rim: f32;
 var<private> ground_print_debug: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
@@ -225,22 +226,27 @@ fn ground_surface_at(
         out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
         out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
-        out.occlusion *= 1.0 - 0.44 * hollow;
-        out.colour *= 1.0 - 0.17 * hollow;
-        out.colour *= 1.0 + st.rim * (0.18 + 0.24 * grit);
-        out.roughness = mix(out.roughness, 0.52, st.rim);
+        out.occlusion *= 1.0 - 0.72 * hollow;
+        out.colour *= 1.0 - 0.37 * hollow;
+        out.colour *= 1.0 + st.rim * (0.42 + 0.6 * grit);
+        out.roughness = mix(out.roughness, 0.32, st.rim);
         out.occlusion *= 1.0 - 0.6 * st.around;
         out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
         // The bottom of a deep print holds water, an old one more. Its
         // steep walls do not: there the water would mirror the sky in a
         // thin white crescent (judge, round 2).
         let wall = smoothstep(0.15, 0.5, length(st.tilt));
-        let pool = st.pool * (1.0 - wall) * (1.0 - 0.65 * loose);
+        // Water covers the small slopes between lugs as it rises.
+        // The steeper outer wall stays exposed above the waterline.
+        let deep = smoothstep(0.0005, 0.009, st.water_depth);
+        let pool = st.pool * (1.0 - wall * (1.0 - 0.95 * deep)) * (1.0 - 0.65 * loose);
+        ground_rim = st.rim;
         ground_boot = st.boot;
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
         out.roughness = mix(out.roughness, 0.06 + 0.13 * st.boot, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
-        out.colour = mix(out.colour, ground_bed * (0.65 + 0.18 * grit), 0.42 * pool * st.boot);
+        // Silt absorbs more of the blue skylight in the deeper grooves.
+        out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.49, 0.36), deep * st.boot);
         out.normal *= 1.0 - (0.8 - 0.19 * st.boot * grit) * pool;
         ground_pool_out = pool * st.press;
         ground_hit.z = pressed * drawn;

@@ -46,7 +46,7 @@ Three sources were compared.
 - **Who.** Every humanoid: the main character, the party and every other character whose body has two legs of thigh, shin and foot (`foot_plant::Legs`). Droids and beasts have no such legs, so they leave no print. This is the "creatures are deferred" of David's answer.
 - **Which picture.** The stamp pictures hold three boot soles (a, b and c), each in two variants, plus a heel print and a toe print. A character keeps one sole for the whole area, chosen from its identity, so one character's trail reads as one person's. Each step picks one of the sole's two variants. The left foot's print is mirrored, as the static trails do today. A running step uses the toe print one time in four.
 - **Size.** A boot picture covers a square of 0.40 m on the ground, and the sole in it is 30 cm long and 11 cm wide. The square is scaled by the character's leg length against a human's, between 0.8 and 1.3. A tall alien leaves a larger print than a short one.
-- **Depth.** At full depth a boot picture presses the mud down by 17 mm and pushes a rim up by 4 mm around it. The static trails use 45% to 81% of that. A dynamic print uses the same range. A walking step starts at 60%, and a running step or a landing at 80%. The share is then multiplied by the floor's softness at the foot (section 3). A step whose share falls under 25% leaves no print.
+- **Depth.** At full strength a boot can now press the mud down by 24 mm and raise a rim of up to 14 mm. The first two rounds used the static picture’s 17 mm dent and 4 mm rim. Those shallow edges were hard to see from the game camera. The old boot trails used 45% to 81% of the original depth. The depth of animal prints stays the same. A walking step starts at 60%, and a running step or a landing at 80%. The share is then multiplied by the floor's softness at the foot (section 3). A step whose share falls under 25% leaves no print.
 - **Soft edges.** A print stamp has an age from 0 to 1, and an older print is drawn with softer edges. A dynamic print gets its age once, when it is made, from the wetness at the foot: 0.1 on dry soil, and up to 0.4 on the wettest mud, where the edges slump. The age never changes afterwards, so a print never fades. The age no longer decides a dynamic print's water. Section 6 does.
 
 ## 3. Which floors take prints
@@ -147,23 +147,23 @@ The final level comes from the wetness of the soil at the foot, from 0 to 1.
 - **Wetness.** The `[footprints]` table has a rule named `wet`. It is an expression over the ground's measures and the stamps file's values, like the file's other rules, so it can say that the worn track and the soil near water are wet. kjk works it out once for each half-metre cell of the ground's mask when the area loads, and keeps one byte a cell. Where the floor shape bake has a pool at the foot, the wetness is 1, because the soil at a pool's edge is soaked. The weather does not change the wetness.
 - **The fill.** A print's fill is the share of its depth that its water reaches. The final fill is 0.85 times the wetness. It is worked out once, when the print is made, and stored in the print.
 
-The table shows a walking print on the packed mud of the track, which is 10 mm deep.
+The table shows a walking print on the packed mud of the track, which is about 14 mm deep.
 
 | Wetness | Final fill | Water at the deepest point | What is seen |
 |---:|---:|---:|---|
 | 0.1 | 0.09 | 1 mm | Damp mud. Only the deepest grooves of the tread glint. |
-| 0.5 | 0.43 | 4 mm | Water stands in the heel and the ball of the sole. |
-| 1.0 | 0.85 | 9 mm | The whole sole is under water, 1.5 mm below the brim. |
+| 0.5 | 0.43 | 6 mm | Water stands in the heel and the ball of the sole. |
+| 1.0 | 0.85 | 12 mm | Water stands about 2 mm below the brim. |
 
-The deepest dynamic print, 14 mm, holds 12 mm of water on the wettest mud.
+At 80% strength a landing can press about 19 mm into soft mud. Water can fill about 16 mm of that depth.
 
 ### How the water is drawn
 
 Today the floor shader gives a static print a pool of a fixed strength, from the print's age and from how deep the dent is at the pixel. A dynamic print gets a real water level instead.
 
 - The water's surface stands at one height across the print: the print's depth times one minus its fill, under the untouched mud.
-- A pixel is under water where the dent is deeper than that height. The pool's strength grows from none to full over the first 3 mm of water, so the shoreline inside the print is soft.
-- The pool is then shaded exactly as today: smooth, dark, level, mirroring the sky, and absent on the steep walls of the tread.
+- A pixel is under water where the dent is deeper than that height. The pool's strength grows from none to full over the first 4.5 mm of water in a boot print, so the shoreline inside the print is soft.
+- The water covers the slopes between the blocks of tread as it rises. Silt darkens the deeper grooves. The surface reflects more sky when seen at a low angle. The outer walls above the waterline stay dark.
 
 Because the level is a height, the water first appears in the deepest grooves of the tread and then spreads over the sole as it rises. This is what water welling up under a boot looks like.
 
@@ -262,10 +262,17 @@ All pictures are taken in the game's own light. Each round goes to `footprints/p
 
 ## Implementation notes for the first round
 
-The pictures in the Dxun test bed have a height scale of 20 mm. The deepest blue values in the six soles run from 18 to 22 out of 255. That gives about 17 mm of relief at full strength. The water calculation uses that depth.
+The pictures in the Dxun test bed have a height scale of 20 mm. The deepest blue values in the six soles run from 18 to 22 out of 255. That gives about 17 mm of relief at full strength. The first two rounds used that depth to calculate the water level.
 
 I checked the six pictures and the toe against the proposed box. A few edges extend past it. The canvas and the index therefore use a box 15 cm across and 33.4 cm long for a human. At the largest scale its diagonal is still under half a metre. A step still touches at most four index rows. The number of tiles in section 4 was an estimate. The count varies with the turn of the foot and where it lands across tile boundaries.
 
 A new print writes at most 160 bytes when it has room. Replacing an old one must also clear its number from any other rows it touched and draw the tiles of the old dent again. The two sets of rows can overlap. Each changed row is sent once per frame. Two cells that hash to the same row share its sixteen places. The shader checks the position of each sole before reading its picture.
 
 Set `KJK_TRACE_FOOTPRINTS=1` to log where a foot pressed the soil, which way it pointed, its depth share, wetness and time. The existing `KJK_GROUND_STAMPS_DEBUG=1` view shows the prints in red.
+
+
+## Round 3
+
+The boot now presses the original height picture 1.41 times as deep. The water calculation uses the new full depth of 24 mm. The level still rises for four seconds. The deepest grooves fill first. A thin layer of water leaves the tread visible. Deeper water hides the small slopes between the blocks of tread.
+
+The rim comes from the difference between two blurred copies of the sole. The soil rises in clumps along that strip. The ridge tapers off inside the same box as before, so a step touches the same tiles. The height limits describe the shape before the canvas clips it to the floor's range of heights.

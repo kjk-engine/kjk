@@ -32,6 +32,7 @@ struct StampsAt {
     pool: f32,
     boot: f32,
     rim: f32,
+    water_depth: f32,
     piece_rise: f32,
     piece_centre: vec2<f32>,
     piece_half: f32,
@@ -115,7 +116,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     var water = -1.0;
     var animal_age = 0.0;
     var animal_dz = 0.0;
-    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, 0.0, 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
+    var out = StampsAt(0.0, 0.0, vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0, -1.0e9, vec2<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), vec2<f32>(0.0), 0.5, 0u, 0.0);
     let width = stamps[0];
     let height = stamps[1];
     let cell = stamp_f(2u);
@@ -160,10 +161,15 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
         // The crumbs that give way along the edge also break up the tread.
         // Anchor them to the soil so the canvas sees the same dent.
         var crumbs = 0.0;
+        var clod = 0.0;
+        var margin = 1.0;
         if moving {
-            let at_boot = game / 0.014;
+            // Taper the displaced soil before the edge of the indexed box.
+            margin = smoothstep(0.0, 0.045, min(0.375 - abs(local.x), 0.835 - abs(local.y)));
+            clod = ground_value_noise(game / 0.024);
+            let at_boot = game / 0.019;
             let bent = vec2<f32>(ground_value_noise(at_boot), ground_value_noise(at_boot + vec2<f32>(4.3, 7.8))) - 0.5;
-            local += (m * bent) * 0.005;
+            local += (m * bent) * 0.010;
             crumbs = ground_value_noise(game / 0.007) - 0.5;
         }
         let packed = stamps[s + 5u];
@@ -189,19 +195,20 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // A softened copy of the press mask reaches just outside the
                 // sole. Only that outer fringe can push up a bank of mud.
                 let near = 1.0 - smoothstep(0.002, 0.008, max(length(across), length(along)));
-                let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 3.2).a;
-                lip = smoothstep(0.025, 0.36, wider) * (1.0 - p);
-                let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 1.7);
-                d = mix(d, slumped, near * (0.36 + 0.65 * extra + 0.32 * crumbs));
-                p = mix(p, wider, 0.28 * near);
+                let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 4.1).a;
+                let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 2.45).a;
+                lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
+                lip *= margin * clamp(0.43 + 0.83 * clod + 0.28 * crumbs, 0.0, 1.0);
+                let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
+                d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs));
+                p = mix(edge, p, 0.38) * margin;
             }
             var dz = (d.b - 0.5) * 2.0 * metres;
             if moving {
-                // Leave small clods in the grooves. Push the displaced mud
-                // up along the raised edge already in the sole picture.
-                dz += metres * crumbs * 0.24 * p;
-                dz += metres * lip * (0.17 + 0.18 * crumbs);
-                dz = min(dz, 0.004);
+                // A boot can press 24 mm into soft ground. Some of the soil
+                // remains in the tread and the rest rises beside the sole.
+                dz = (1.41 * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
+                dz = clamp(dz + min(0.014, 1.15 * metres) * lip, -1.2 * metres, 0.014);
                 out.rim = max(out.rim, lip);
             }
             let wins = select(dz > out.dz, dz < out.dz, out.dz < 0.0 || dz < 0.0);
@@ -217,7 +224,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                     fill *= 1.0 - left * left;
                 }
                 if fill > 0.0 {
-                    water = max(water, -0.85 * metres * (1.0 - fill));
+                    water = max(water, -1.2 * metres * (1.0 - fill));
                 }
             }
             if !moving {
@@ -298,7 +305,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     }
     if out.dz < 0.0 { out.rim = 0.0; }
     let animal = mix(0.5, 1.0, animal_age) * smoothstep(0.004, 0.014, -animal_dz);
-    out.pool = max(animal, smoothstep(0.0, 0.003, water - out.dz));
+    out.water_depth = max(0.0, water - out.dz);
+    out.pool = max(animal, smoothstep(0.0, 0.0045, out.water_depth));
     return out;
 }
 
