@@ -109,6 +109,42 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     })
 }
 
+/// Starts `command` with its input and its outputs piped, and keeps it
+/// with the runs that `stop_all` stops, for a child that stays open, such
+/// as a bake that stays open for its area. Hides any console window on
+/// Windows.
+pub fn spawn_kept(mut command: Command) -> std::io::Result<Arc<Mutex<Child>>> {
+    if lock(&RUNNING).stopped {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Studio is stopping child processes",
+        ));
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = Arc::new(Mutex::new(command.spawn()?));
+    lock(&RUNNING).children.push(child.clone());
+    Ok(child)
+}
+
+/// Stops a child that `spawn_kept` started, and forgets it.
+pub fn stop_kept(child: &Arc<Mutex<Child>>) {
+    lock(&RUNNING)
+        .children
+        .retain(|kept| !Arc::ptr_eq(kept, child));
+    let mut guard = lock(child);
+    let _ = guard.kill();
+    let _ = guard.wait();
+}
+
 /// Stops every run still going, waits for each killed child outside the
 /// `RUNNING` lock, and latches `stopped` so concurrent threads cannot spawn
 /// new children until `reset_stopped()` is called (finding 49).

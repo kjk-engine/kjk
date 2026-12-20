@@ -153,79 +153,201 @@ enum Levels<'a> {
     Share(f32, &'a Path),
 }
 
-/// One `kjk detail-bake --gpu` into `out`, with its output in `log`.
-fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path) -> Result<String, String> {
-    let mut bake = std::process::Command::new(&plan.program);
-    bake.arg(crate::child::profile_arg(&plan.profile));
-    bake.arg("detail-bake");
-    bake.arg(format!("--game={}", plan.game));
-    bake.arg("--lights").arg(&plan.dump).arg("--gpu");
-    if let Some(sun) = &plan.entry.sun_args {
-        bake.args(["--sun", sun]);
+/// The tag of the lines `kjk detail-bake --serve` answers with
+/// (`detail_bake::SERVE_TAG`).
+const SERVE_TAG: &str = "detail-bake-serve";
+
+/// A bake that stays open for an area and its settings (`kjk detail-bake
+/// --serve`). Each bake after the first reuses what did not change, so a
+/// lamp's edit is baked again in a few seconds instead of a minute.
+struct OpenBake {
+    /// Its command line, which a bake with other settings does not share.
+    args: Vec<std::ffi::OsString>,
+    child: std::sync::Arc<Mutex<std::process::Child>>,
+    input: std::process::ChildStdin,
+    /// Its answers, one a request (`SERVE_TAG`).
+    answers: Receiver<String>,
+    /// What it wrote since the last request.
+    log: std::sync::Arc<Mutex<String>>,
+}
+
+/// The editor's open bake, at most one.
+static OPEN: Mutex<Option<OpenBake>> = Mutex::new(None);
+
+/// The command line of `plan`'s bake: everything but the lights, the output
+/// folder and the levels files, which come with each request. These are
+/// the flags `tools/light-kinds/bake.sh` passes for the same entry. The
+/// editor bakes set `b` alone (`--b-only`), as it shows nothing else, with
+/// the bounces' fields on the graphics card (`--gpu-fields`).
+fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsString> {
+    let entry = &plan.entry;
+    let mut args: Vec<std::ffi::OsString> = vec![crate::child::profile_arg(&plan.profile)];
+    let mut push = |words: &[&str]| args.extend(words.iter().map(std::ffi::OsString::from));
+    push(&["detail-bake", &format!("--game={}", plan.game), "--gpu"]);
+    if let Some(sun) = &entry.sun_args {
+        push(&["--sun", sun]);
     }
-    if let Some(skylights) = &plan.entry.skylights {
-        bake.args(["--skylights", skylights]);
+    if let Some(skylights) = &entry.skylights {
+        push(&["--skylights", skylights]);
     }
+    if !entry.even {
+        push(&["--no-even"]);
+    }
+    if weigh {
+        push(&["--weigh"]);
+    }
+    if entry.fill_stored {
+        push(&["--fill-stored"]);
+    }
+    if entry.every_room {
+        push(&["--every-room"]);
+    }
+    if entry.stored_backdrop {
+        push(&["--stored-backdrop"]);
+    }
+    if entry.open_sky {
+        push(&["--open-sky"]);
+    }
+    if !entry.sky_rooms.is_empty() {
+        push(&["--sky-rooms", &entry.sky_rooms.join(",")]);
+    }
+    for (key, value) in [("least", entry.least), ("most", entry.most), ("floor", entry.floor)]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_string(), value?)))
+        .chain(entry.sky.iter().cloned())
     {
-        if !plan.entry.even {
-            bake.arg("--no-even");
-        }
-        if weigh {
-            bake.arg("--weigh");
-        }
-        // The module's other flags, as `bake.sh` passes them.
-        if plan.entry.fill_stored {
-            bake.arg("--fill-stored");
-        }
-        if let Some(least) = plan.entry.least {
-            bake.arg("--least").arg(least.to_string());
-        }
-        if let Some(most) = plan.entry.most {
-            bake.arg("--most").arg(most.to_string());
-        }
-        if let Some(floor) = plan.entry.floor {
-            bake.arg("--floor").arg(floor.to_string());
-        }
-        if plan.entry.every_room {
-            bake.arg("--every-room");
-        }
-        if plan.entry.stored_backdrop {
-            bake.arg("--stored-backdrop");
+        push(&[&format!("--{}", key.replace('_', "-")), &value.to_string()]);
+    }
+    if let Levels::Share(share, _) = levels {
+        push(&["--levels-of", &entry.of, "--share", &share.to_string()]);
+        if let Some(ceiling) = entry.ceiling {
+            push(&["--ceiling", &ceiling.to_string()]);
         }
     }
-    match levels {
-        Levels::File(path) => {
-            bake.arg("--levels").arg(path);
-        }
-        Levels::Share(share, path) => {
-            bake.args(["--levels-of", &plan.entry.of]);
-            bake.arg("--share").arg(share.to_string());
-            if let Some(ceiling) = plan.entry.ceiling {
-                bake.arg("--ceiling").arg(ceiling.to_string());
+    push(&["--placeables", "--placeable-light", "--gpu-fields", "--b-only", "--serve", "--", &plan.module]);
+    args
+}
+
+/// Starts a bake that stays open with `args`, and waits for it to say it
+/// is ready.
+fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, String> {
+    use std::io::BufRead as _;
+    let mut command = std::process::Command::new(program);
+    command.args(&args);
+    let child = crate::child::spawn_kept(command).map_err(|error| format!("Failed to start detail-bake: {error}"))?;
+    let (input, output, errors) = {
+        let mut guard = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (guard.stdin.take(), guard.stdout.take(), guard.stderr.take())
+    };
+    let (Some(input), Some(output), Some(errors)) = (input, output, errors) else {
+        crate::child::stop_kept(&child);
+        return Err("detail-bake started without its pipes".into());
+    };
+    let log: std::sync::Arc<Mutex<String>> = std::sync::Arc::default();
+    let (send, answers) = channel();
+    let kept = log.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
+            match line.strip_prefix(SERVE_TAG).and_then(|rest| rest.strip_prefix('\t')) {
+                Some(answer) => {
+                    if send.send(answer.to_string()).is_err() {
+                        return;
+                    }
+                }
+                None => {
+                    let mut log = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    log.push_str(&line);
+                    log.push('\n');
+                }
             }
-            bake.arg("--levels-out").arg(path);
+        }
+    });
+    let kept = log.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(errors).lines().map_while(Result::ok) {
+            let mut log = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            log.push_str(&line);
+            log.push('\n');
+        }
+    });
+    let open = OpenBake { args, child, input, answers, log };
+    match open.answers.recv() {
+        Ok(answer) if answer == "ready" => Ok(open),
+        Ok(answer) => {
+            crate::child::stop_kept(&open.child);
+            Err(format!("detail-bake did not start: {}", answer.replace('\t', " ")))
+        }
+        Err(_) => {
+            crate::child::stop_kept(&open.child);
+            let log = open.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let tail: Vec<&str> = log.lines().rev().take(4).collect();
+            Err(format!("detail-bake stopped: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
         }
     }
-    bake.arg("--out").arg(out);
-    // The module last, after the options' end.
-    bake.arg("--").arg(&plan.module);
-    let output = crate::child::output(bake)
-        .map_err(|error| format!("Failed to start detail-bake: {error}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+}
+
+/// One bake of `plan` into `out`, by the editor's open bake, with its
+/// output in `log`. The open bake is started first where there is none, or
+/// where its settings differ.
+fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path) -> Result<String, String> {
+    use std::io::Write as _;
+    let args = serve_args(plan, levels, weigh);
+    let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if open.as_ref().is_some_and(|open| open.args != args) {
+        if let Some(old) = open.take() {
+            crate::child::stop_kept(&old.child);
+        }
+    }
+    if open.is_none() {
+        *open = Some(open_bake(&plan.program, args)?);
+    }
+    let Some(bake) = open.as_mut() else {
+        return Err("no open bake".into());
+    };
+    bake.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    let path = |path: &Path| path.to_string_lossy().replace(['\t', '\n'], " ");
+    let (levels_file, levels_out) = match levels {
+        Levels::File(file) => (path(file), String::new()),
+        Levels::Share(_, file) => (String::new(), path(file)),
+    };
+    let request = format!("bake\t{}\t{}\t{levels_file}\t{levels_out}\n", path(&plan.dump), path(out));
+    let answer = bake
+        .input
+        .write_all(request.as_bytes())
+        .and_then(|()| bake.input.flush())
+        .ok()
+        .and_then(|()| bake.answers.recv().ok());
+    let text = bake.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let _ = std::fs::write(log, &text);
-    if !output.status.success() {
-        let tail: Vec<&str> = text.lines().rev().take(4).collect();
-        return Err(format!(
+    match answer {
+        Some(answer) if answer.starts_with("baked") => {
+            // The bake's report, which the log of a bake of its own held.
+            let report = std::fs::read_dir(out)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .find_map(|area| std::fs::read_to_string(area.path().join("detail-bake.txt")).ok())
+                .unwrap_or_default();
+            Ok(format!("{text}{report}"))
+        }
+        Some(answer) => Err(format!(
             "kjk detail-bake failed ({}): {}",
             log.display(),
-            tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
-        ));
+            answer.trim_start_matches("failed").trim().replace('\t', " ")
+        )),
+        None => {
+            // The open bake stopped. The next bake starts another.
+            if let Some(old) = open.take() {
+                crate::child::stop_kept(&old.child);
+            }
+            let tail: Vec<&str> = text.lines().rev().take(4).collect();
+            Err(format!(
+                "kjk detail-bake stopped ({}): {}",
+                log.display(),
+                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+            ))
+        }
     }
-    Ok(text)
 }
 
 /// The bake (`bake.sh`'s two ways), telling `send` how far it is.
