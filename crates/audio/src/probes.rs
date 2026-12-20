@@ -19,7 +19,7 @@ use kira::backend::cpal::cpal::{
 };
 
 use crate::device;
-use crate::output::{Host, Lease, Opening, Refused, Reports, Timing};
+use crate::output::{Host, Lease, Meaning, Opening, Refused, Reports, Timing};
 use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound};
 
 /// The rate of the test signal's clip.
@@ -271,7 +271,7 @@ type Probe = (&'static str, fn() -> Result<String, String>);
 /// and make refuse, fail or stall, while the mix plays the test signal in a
 /// loop.
 pub fn device_switches() -> Vec<(String, Result<String, String>)> {
-    let probes: [Probe; 13] = [
+    let probes: [Probe; 16] = [
         ("the mix plays on the default device", plays),
         (
             "the mix moves to a new default device that the stream reports",
@@ -280,6 +280,18 @@ pub fn device_switches() -> Vec<(String, Result<String, String>)> {
         (
             "the mix moves to a new default device that the stream misses",
             moves_unreported,
+        ),
+        (
+            "a stream that plays on through a reported change to a device that takes it is kept",
+            kept_on_report,
+        ),
+        (
+            "a stream that plays on through an unreported change to a device that takes it is kept",
+            kept_unreported,
+        ),
+        (
+            "a stream that plays on is kept while the new default device cannot be read",
+            kept_while_unreadable,
         ),
         (
             "a device that refuses a stream written ahead gets its own buffer in the same type",
@@ -298,7 +310,10 @@ pub fn device_switches() -> Vec<(String, Result<String, String>)> {
             "the mix waits while the device is gone and plays when it is back",
             gone_and_back,
         ),
-        ("several reports in a row open one new stream", burst),
+        (
+            "several reports in a row from a stream that stopped open one new stream",
+            burst,
+        ),
         ("a late report from a closed stream is let go", late_report),
         (
             "a stream that stops asking for sound is opened again",
@@ -335,6 +350,9 @@ struct System {
     /// as a busy device.
     refuse: u32,
     busy: bool,
+    /// How many more times the default device cannot be read, as Windows
+    /// sometimes cannot for a moment after a change.
+    unreadable: u32,
     /// Every stream opened, oldest first.
     streams: Vec<Arc<FakeStream>>,
 }
@@ -374,8 +392,8 @@ struct FakeStream {
 }
 
 impl FakeStream {
-    fn fail(&self, fatal: bool) {
-        self.reports.failed(fatal, "a made-up error".into());
+    fn fail(&self, meaning: Meaning) {
+        self.reports.failed(meaning, "a made-up error".into());
     }
 
     fn played(&self) -> Vec<f32> {
@@ -448,7 +466,11 @@ impl Host for Fake {
     /// The Windows choices for the default device, then its own stream in
     /// floats, as the real system offers them.
     fn openings(&mut self) -> (Vec<Opening>, Vec<String>) {
-        let system = self.lock();
+        let mut system = self.lock();
+        if system.unreadable > 0 {
+            system.unreadable -= 1;
+            return (Vec::new(), vec!["the device cannot be read".into()]);
+        }
         let Some(device) = &system.device else {
             return (Vec::new(), vec!["no default sound device".into()]);
         };
@@ -519,6 +541,10 @@ impl Host for Fake {
         let system = self.lock();
         let device = system.device.as_ref().filter(|_| !system.follows)?;
         Some(device.name.to_string())
+    }
+
+    fn has_device(&mut self) -> bool {
+        self.lock().device.is_some()
     }
 }
 
@@ -619,6 +645,30 @@ impl Rig {
         }
     }
 
+    /// Makes `stream` stop asking for sound, as a stream whose device
+    /// failed does, and plays on until it has stopped.
+    fn stop_asking(&mut self, stream: &FakeStream) {
+        stream.stalled.store(true, Ordering::SeqCst);
+        self.play_for(Duration::from_millis(30));
+    }
+
+    /// Plays on until the mixer's device says `what`, and gives back what
+    /// it says then.
+    fn until_said(&mut self, what: &str) -> Result<String, String> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            self.tick();
+            let said = self.mixer.device().unwrap_or_else(String::new);
+            if said.contains(what) {
+                return Ok(said);
+            }
+            if Instant::now() > deadline {
+                return Err(format!("the mixer never said {what:?}: {}", self.state()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Plays until the stream numbered `count` (from 1) has played for
     /// `LISTEN`, and gives it back.
     fn listen_to(&mut self, count: usize) -> Result<Arc<FakeStream>, String> {
@@ -706,7 +756,7 @@ fn moves_on_report() -> Result<String, String> {
     let mut rig = Rig::on_a(true)?;
     let first = rig.listen_to(1)?;
     rig.fake.lock().device = Some(FakeDevice::new("B", 44_100, 8));
-    first.fail(true);
+    first.fail(Meaning::Changed);
     let second = rig.listen_to(2)?;
     rig.opened(2)?;
     played_signal(&second)?;
@@ -727,16 +777,87 @@ fn moves_on_report() -> Result<String, String> {
     ))
 }
 
-/// A to B with no report: the supervisor sees the default device change.
+/// A to B with no report, where B has another rate and channel count: the
+/// supervisor sees the default device change.
 fn moves_unreported() -> Result<String, String> {
     let mut rig = Rig::on_a(false)?;
     rig.listen_to(1)?;
-    rig.fake.lock().device = Some(FakeDevice::new("B", 48_000, 2));
+    rig.fake.lock().device = Some(FakeDevice::new("B", 44_100, 8));
     let second = rig.listen_to(2)?;
     rig.opened(2)?;
     played_signal(&second)?;
+    if second.device != "B" {
+        return Err(format!("the new stream is {}", second.describe()));
+    }
     Ok(format!(
         "{} after the default device changed",
+        second.describe()
+    ))
+}
+
+/// A to B with the same rate, channel count and sample type, while the
+/// stream plays on, as Windows moves it: the stream is kept, and the
+/// mixer names B. With `follows`, the stream reports the change, and
+/// without, the supervisor sees the default device change.
+fn kept(follows: bool) -> Result<String, String> {
+    let mut rig = Rig::on_a(follows)?;
+    let first = rig.listen_to(1)?;
+    rig.fake.lock().device = Some(FakeDevice::new("B", 48_000, 2));
+    if follows {
+        first.fail(Meaning::Changed);
+    }
+    let before = first.seconds();
+    let said = rig.until_said("device B")?;
+    rig.play_for(Duration::from_millis(300));
+    rig.opened(1)?;
+    let after = first.seconds();
+    if after < before + 0.2 {
+        return Err(format!(
+            "the stream played {before:.2} s, then {after:.2} s"
+        ));
+    }
+    Ok(format!(
+        "one stream playing on, and the mixer says {said:?}"
+    ))
+}
+
+fn kept_on_report() -> Result<String, String> {
+    kept(true)
+}
+
+fn kept_unreported() -> Result<String, String> {
+    kept(false)
+}
+
+/// A to B (another rate and channel count) while B cannot be read for four
+/// checks: the stream plays on meanwhile, then moves to B.
+fn kept_while_unreadable() -> Result<String, String> {
+    let mut rig = Rig::on_a(true)?;
+    let first = rig.listen_to(1)?;
+    {
+        let mut system = rig.fake.lock();
+        system.device = Some(FakeDevice::new("B", 44_100, 8));
+        system.unreadable = 4;
+    }
+    first.fail(Meaning::Changed);
+    let before = first.seconds();
+    let said = rig.until_said("plays on")?;
+    let second = rig.listen_to(2)?;
+    rig.opened(2)?;
+    played_signal(&second)?;
+    if (second.device, second.format, second.rate, second.channels)
+        != ("B", SampleFormat::I32, 44_100, 8)
+    {
+        return Err(format!("the new stream is {}", second.describe()));
+    }
+    let after = first.seconds();
+    if after < before + 0.05 {
+        return Err(format!(
+            "the first stream played {before:.2} s, then {after:.2} s"
+        ));
+    }
+    Ok(format!(
+        "the mixer said {said:?}, then {} played",
         second.describe()
     ))
 }
@@ -836,19 +957,8 @@ fn gone_and_back() -> Result<String, String> {
     let mut rig = Rig::on_a(true)?;
     let first = rig.listen_to(1)?;
     rig.fake.lock().device = None;
-    first.fail(true);
-    let mut silent = String::new();
-    let deadline = Instant::now() + WAIT;
-    while !silent.starts_with("no sound") {
-        if Instant::now() > deadline {
-            return Err(format!(
-                "the mixer never said it lost the device: {}",
-                rig.state()
-            ));
-        }
-        rig.play_for(Duration::from_millis(10));
-        silent = rig.mixer.device().unwrap_or_else(String::new);
-    }
+    first.fail(Meaning::Gone);
+    let silent = rig.until_said("no sound")?;
     rig.play_for(Duration::from_millis(200));
     rig.fake.lock().device = Some(FakeDevice::new("A", 48_000, 2));
     let second = rig.listen_to(2)?;
@@ -860,8 +970,9 @@ fn gone_and_back() -> Result<String, String> {
 fn burst() -> Result<String, String> {
     let mut rig = Rig::on_a(true)?;
     let first = rig.listen_to(1)?;
+    rig.stop_asking(&first);
     for _ in 0..5 {
-        first.fail(true);
+        first.fail(Meaning::Changed);
     }
     rig.listen_to(2)?;
     rig.play_for(Duration::from_millis(300));
@@ -872,9 +983,10 @@ fn burst() -> Result<String, String> {
 fn late_report() -> Result<String, String> {
     let mut rig = Rig::on_a(true)?;
     let first = rig.listen_to(1)?;
-    first.fail(true);
+    rig.stop_asking(&first);
+    first.fail(Meaning::Changed);
     rig.listen_to(2)?;
-    first.fail(true);
+    first.fail(Meaning::Changed);
     rig.play_for(Duration::from_millis(300));
     rig.opened(2)?;
     Ok("the closed stream's report changed nothing".into())
@@ -908,7 +1020,7 @@ fn harmless() -> Result<String, String> {
     let first = rig.listen_to(1)?;
     let before = first.seconds();
     for _ in 0..3 {
-        first.fail(false);
+        first.fail(Meaning::Harmless);
     }
     rig.play_for(Duration::from_millis(300));
     rig.opened(1)?;

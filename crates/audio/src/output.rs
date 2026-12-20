@@ -15,18 +15,30 @@
 //! at the device's own sample rate.
 //!
 //! A thread of its own (`Supervisor`) opens the stream and keeps it playing.
-//! It closes the stream and opens a new one on the default device when one
-//! of these happens:
+//! It checks the stream when one of these happens:
 //!
-//! - The stream reports that its device is gone, that it must be opened
-//!   again, or that the sound system stopped (`fatal`). Windows reports this
-//!   when the player picks another default device or plugs in headphones
-//!   that become the default. Every system reports it when the device is
-//!   unplugged.
-//! - The stream asks for no sound for `Timing::stalled`. A stream whose
-//!   thread ended, or whose device keeps failing, stops asking.
+//! - The stream reports that it must be opened again (`Meaning::Changed`).
+//!   Windows reports this when the player picks another default device or
+//!   plugs in headphones that become the default.
+//! - The stream reports that its device or the sound system is gone
+//!   (`Meaning::Gone`). Every system reports this when the device is
+//!   unplugged, and Windows when no device is left.
 //! - On Windows, the default device is no longer the one the stream was
 //!   opened on. This catches a change that the stream did not report.
+//!
+//! The check comes `Timing::settle` later, so that several reports in a
+//! row lead to one check. A stream whose device is gone, or that asked for
+//! no sound since the change, is closed, and a new one opens on the default
+//! device. A stream that still plays is kept, unless the default device now
+//! takes another rate, channel count or sample type. Windows moves a stream
+//! on the default device to a new default device by itself, so the sound
+//! goes on with no gap. While the default device cannot be read, as can
+//! happen for a moment after a change, a stream that still plays is kept,
+//! and the check is made again later.
+//!
+//! The supervisor also closes a stream that asks for no sound for
+//! `Timing::stalled`. A stream whose thread ended, or whose device keeps
+//! failing, stops asking.
 //!
 //! While no stream opens, the thread tries again, at first every
 //! `Timing::retry_first` and at most every `Timing::retry_most`. The mix
@@ -64,8 +76,9 @@ const REPORTS: usize = 64;
 /// How long the supervisor waits before and between its checks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
-    /// How long after a stream closes the next one opens. Several reports
-    /// in a row then open one new stream.
+    /// How long after a change the stream is checked, and how long after a
+    /// stalled stream closes the next one opens. Several reports in a row
+    /// then lead to one check.
     pub settle: Duration,
     /// How often a playing stream is checked.
     pub check: Duration,
@@ -144,6 +157,8 @@ pub(crate) trait Host: Send + 'static {
     /// The default device now, on a system where a stream can miss a change
     /// of the default device (Windows). `None` elsewhere.
     fn default_device(&mut self) -> Option<String>;
+    /// Whether the system has a default device at all now.
+    fn has_device(&mut self) -> bool;
 }
 
 /// The renderer, lent to one stream. It goes back to the supervisor when
@@ -220,10 +235,35 @@ where
 enum Report {
     Failed {
         stream: u64,
-        fatal: bool,
+        meaning: Meaning,
         message: String,
     },
     Stop,
+}
+
+/// What a stream's error means for the stream.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Meaning {
+    /// The stream plays on: it ran dry for a moment, real-time priority
+    /// was refused, or its route changed and it followed.
+    Harmless,
+    /// The default device or the stream's settings changed. The stream may
+    /// still play, as it does on Windows, which moves it to the new default
+    /// device. The supervisor checks it.
+    Changed,
+    /// The device or the sound system is gone. The supervisor closes the
+    /// stream and opens a new one once a device takes it.
+    Gone,
+}
+
+impl Meaning {
+    fn of(kind: ErrorKind) -> Meaning {
+        match kind {
+            ErrorKind::StreamInvalidated => Meaning::Changed,
+            ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable => Meaning::Gone,
+            _ => Meaning::Harmless,
+        }
+    }
 }
 
 /// Where one stream sends its errors, marked with the stream's number so
@@ -234,26 +274,14 @@ pub(crate) struct Reports {
 }
 
 impl Reports {
-    /// Reports an error. A `fatal` one makes the supervisor open a new
-    /// stream.
-    pub(crate) fn failed(&self, fatal: bool, message: String) {
+    /// Reports an error that means `meaning` for the stream.
+    pub(crate) fn failed(&self, meaning: Meaning, message: String) {
         let _ = self.to.try_send(Report::Failed {
             stream: self.stream,
-            fatal,
+            meaning,
             message,
         });
     }
-}
-
-/// Whether a stream with this error has to be opened again: its device is
-/// gone, its settings no longer hold, or the sound system stopped. Other
-/// errors (a stream run dry, real-time priority refused, a route change
-/// the stream followed) leave it playing.
-fn fatal(kind: ErrorKind) -> bool {
-    matches!(
-        kind,
-        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable
-    )
 }
 
 /// What the stream's thread and the mixer both see.
@@ -366,7 +394,12 @@ enum State {
 /// The open stream.
 struct Playing {
     stream: Box<dyn Any>,
-    /// The default device when it opened (`Host::default_device`).
+    /// What it was opened with, and its description for the log.
+    config: StreamConfig,
+    format: SampleFormat,
+    described: String,
+    /// The default device when it opened or was last checked
+    /// (`Host::default_device`).
     on: Option<String>,
     /// The frames played so far, and when that count last moved.
     frames: u64,
@@ -375,6 +408,20 @@ struct Playing {
     next_look: Instant,
     /// How long to wait before the next try if this stream closes. It
     /// starts again at `Timing::retry_first` once the stream plays.
+    wait: Duration,
+    /// A change the stream is to be checked for.
+    change: Option<Change>,
+}
+
+/// A change the open stream is to be checked for: why (`after`), when
+/// (`at`), whether the stream's device is gone, the frames played when the
+/// change came, and how long the check after this one waits if this one
+/// cannot read the devices.
+struct Change {
+    after: String,
+    at: Instant,
+    gone: bool,
+    frames: u64,
     wait: Duration,
 }
 
@@ -479,36 +526,23 @@ impl Supervisor {
         let _ = self.reports.recv_timeout(time);
     }
 
-    /// Checks the open stream, and closes it when it has to be opened
-    /// again.
+    /// Waits for a report or the next check, notes a change, and checks the
+    /// stream once the change's time comes.
     fn playing(&mut self, mut playing: Playing) -> State {
-        let reported = match self.reports.recv_timeout(self.timing.check) {
+        let timeout = playing.change.as_ref().map_or(self.timing.check, |change| {
+            let left = change.at.saturating_duration_since(Instant::now());
+            left.min(self.timing.check)
+        });
+        let reported = match self.reports.recv_timeout(timeout) {
             Ok(Report::Failed {
                 stream,
-                fatal: true,
+                meaning,
                 message,
-            }) if stream == self.stream => Some(message),
+            }) if stream == self.stream && meaning != Meaning::Harmless => {
+                Some((meaning == Meaning::Gone, message))
+            }
             Ok(_) | Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
         };
-        match reported.or_else(|| self.look(&mut playing)) {
-            None => State::Playing(playing),
-            Some(after) => {
-                let wait = playing.wait;
-                drop(playing.stream);
-                let renderer = self.returned.recv_timeout(self.timing.return_wait).ok();
-                State::Idle {
-                    renderer,
-                    wait,
-                    next: Instant::now() + self.timing.settle,
-                    after: Some(after),
-                }
-            }
-        }
-    }
-
-    /// Why the open stream has to be opened again, if it does: it stopped
-    /// asking for sound, or the default device changed.
-    fn look(&mut self, playing: &mut Playing) -> Option<String> {
         let now = Instant::now();
         let frames = self.frames.load(Ordering::Relaxed);
         if frames != playing.frames {
@@ -516,18 +550,110 @@ impl Supervisor {
             playing.moved = now;
             playing.wait = self.timing.retry_first;
         } else if now - playing.moved >= self.timing.stalled {
-            return Some(format!(
+            let after = format!(
                 "the stream asked for no sound for {:.1} s",
                 (now - playing.moved).as_secs_f64()
-            ));
+            );
+            return self.close(playing, after, self.timing.settle);
         }
-        if now >= playing.next_look {
-            playing.next_look = now + self.timing.check;
-            if self.host.default_device() != playing.on {
-                return Some("the default device changed".into());
+        if let Some(change) = &mut playing.change {
+            // A report while a change waits joins it.
+            if let Some((gone, _)) = reported {
+                change.gone |= gone;
+            }
+        } else {
+            let changed = reported.or_else(|| {
+                let after = self.default_changed(&mut playing, now)?;
+                Some((false, after))
+            });
+            playing.change = changed.map(|(gone, after)| Change {
+                after,
+                at: now + self.timing.settle,
+                gone,
+                frames,
+                wait: self.timing.retry_first,
+            });
+        }
+        match playing.change.take() {
+            Some(change) if now >= change.at => self.check(playing, change),
+            change => {
+                playing.change = change;
+                State::Playing(playing)
             }
         }
-        None
+    }
+
+    /// Whether the default device changed since the stream was opened or
+    /// last checked, on a system that says which device is the default.
+    fn default_changed(&mut self, playing: &mut Playing, now: Instant) -> Option<String> {
+        if now < playing.next_look {
+            return None;
+        }
+        playing.next_look = now + self.timing.check;
+        (self.host.default_device() != playing.on).then(|| "the default device changed".into())
+    }
+
+    /// Acts on `change`. A stream whose device is gone, or that asked for
+    /// no sound since the change, is closed. A stream that still plays is
+    /// kept, unless the default device now takes another rate, channel
+    /// count or sample type, or there is no default device. While the
+    /// default device cannot be read, a stream that still plays is kept and
+    /// checked again later.
+    fn check(&mut self, mut playing: Playing, change: Change) -> State {
+        if change.gone || self.frames.load(Ordering::Relaxed) == change.frames {
+            return self.close(playing, change.after, Duration::ZERO);
+        }
+        let (openings, refusals) = self.host.openings();
+        let Some(best) = openings.first() else {
+            if !self.host.has_device() {
+                return self.close(playing, change.after, Duration::ZERO);
+            }
+            let refusals = if refusals.is_empty() {
+                "no sound device".to_string()
+            } else {
+                refusals.join("; ")
+            };
+            self.shared.announce(format!(
+                "{} (this stream plays on, because kjk cannot read the default device yet: \
+                 {refusals}. The stream reported: {})",
+                playing.described, change.after
+            ));
+            let now = Instant::now();
+            playing.change = Some(Change {
+                at: now + change.wait,
+                frames: self.frames.load(Ordering::Relaxed),
+                wait: (change.wait * 2).min(self.timing.retry_most),
+                ..change
+            });
+            return State::Playing(playing);
+        };
+        let same = best.config.sample_rate == playing.config.sample_rate
+            && best.config.channels == playing.config.channels
+            && best.format == playing.format;
+        if !same {
+            return self.close(playing, change.after, Duration::ZERO);
+        }
+        playing.on = self.host.default_device();
+        playing.described = best.described.clone();
+        self.shared.announce(format!(
+            "{} (the stream played on through: {})",
+            best.described, change.after
+        ));
+        State::Playing(playing)
+    }
+
+    /// Closes the stream, takes the renderer back, and tries to open the
+    /// next stream `settle` from now.
+    fn close(&mut self, playing: Playing, after: String, settle: Duration) -> State {
+        let wait = playing.wait;
+        drop(playing.stream);
+        let renderer = self.returned.recv_timeout(self.timing.return_wait).ok();
+        State::Idle {
+            renderer,
+            wait,
+            next: Instant::now() + settle,
+            after: Some(after),
+        }
     }
 
     /// Opens the first stream that the devices take, asking a busy device
@@ -563,11 +689,15 @@ impl Supervisor {
                         let now = Instant::now();
                         let playing = Playing {
                             stream,
+                            config: opening.config,
+                            format: opening.format,
+                            described: opening.described.clone(),
                             on,
                             frames: self.frames.load(Ordering::Relaxed),
                             moved: now,
                             next_look: now + self.timing.check,
                             wait: (wait * 2).min(self.timing.retry_most),
+                            change: None,
                         };
                         return Ok((playing, opening.described));
                     }
@@ -633,6 +763,10 @@ impl Host for Devices {
         let device = cpal::default_host().default_output_device()?;
         device.id().ok().map(|id| id.to_string())
     }
+
+    fn has_device(&mut self) -> bool {
+        cpal::default_host().default_output_device().is_some()
+    }
 }
 
 /// The started stream for `opening`, which `write` fills from `lease`.
@@ -655,7 +789,7 @@ where
     let stream = device.build_output_stream(
         opening.config,
         move |out: &mut [T], _| write(&mut lease, out, channels),
-        move |error| reports.failed(fatal(error.kind()), error.to_string()),
+        move |error| reports.failed(Meaning::of(error.kind()), error.to_string()),
         None,
     )?;
     stream.play()?;
