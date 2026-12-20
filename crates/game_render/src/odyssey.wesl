@@ -1150,9 +1150,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if exp_rain > 0.001 || baked {
                     var pd = vec2<f32>(0.0);
                     if baked_water > -0.5 {
-                        // Under water within 2 mm of its edge, and damp
+                        // Under water within 3.4 mm of its edge, and damp
                         // within 6 mm above it.
-                        pd = vec2<f32>(smoothstep(0.0, 0.002, baked_water), smoothstep(-0.006, 0.0, baked_water));
+                        pd = vec2<f32>(smoothstep(0.0, 0.0034, baked_water), smoothstep(-0.006, 0.0, baked_water));
                         puddle_mask = pd.x * deck_band;
                     } else if baked {
                         // The wet margin within about 5 cm of the water.
@@ -1197,8 +1197,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d_rain)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
                     if baked {
                         // Drops ring only where rain falls, and only on water
-                        // deeper than about 5 mm, not on wet mud.
-                        ripple_fade *= exp_rain * smoothstep(0.004, 0.006, baked_water);
+                        // deep enough to carry a small wave.
+                        ripple_fade *= exp_rain * smoothstep(0.0012, 0.0045, baked_water);
                     }
                     if ripple_fade > 0.005 {
                         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);

@@ -61,6 +61,7 @@ var<private> ground_pool_out: f32;
 // Where the view's ray met the relief (`ground_surface_at`), from 0 at its
 // lowest to 1 at its top; 1 on a cover's piece.
 var<private> ground_hit_top: f32;
+var<private> ground_grain_height: f32;
 // The mean colour of the surfaces under this pixel, each layer's whole
 // picture (its smallest mip) by its weight, set by `ground_surface`: what
 // muddy water blurs the bed it covers toward.
@@ -111,6 +112,7 @@ fn ground_surface_at(
     let cover_layer = i32(ground.cover.x);
     ground_hit_share = 0.0;
     ground_hit_top = 1.0;
+    ground_grain_height = 0.0;
     if cover_layer >= 0 {
         ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
     }
@@ -191,7 +193,9 @@ fn ground_surface_at(
         // own average colour. The high mip is the mean of this layer.
         let ratio = dot(detail.rgb, LUMA) / max(grain_mean, 0.01);
         out.colour *= mix(1.0, clamp(ratio, 0.48, 1.65), 0.75 * grain);
-        out.normal += tilt * (1.12 * grain);
+        // Keep the glint and the waterline on the same tiny ridges.
+        ground_grain_height = (detail.a - 0.5) * grain;
+        out.normal += tilt * (1.48 * grain);
         out.roughness = clamp(out.roughness + (fine.b - out.roughness) * 0.46 * grain, 0.04, 1.0);
         out.occlusion *= mix(1.0, fine.a, 0.48 * grain);
     }
@@ -329,7 +333,7 @@ fn ground_water_full(uv: vec2<f32>) -> f32 {
 // How deep the floor shape bake's water stands over this pixel's relief at
 // `world`, in metres, when the basins hold `fill` (0 to 1) of their water at
 // the brim: under 0 where the relief stands above the water. -1 where no
-// water map is bound or no water lies within about 12 cm. Under -0.5 and
+// water map is bound or the point lies outside it. Under -0.5 and
 // above -1 where water lies within about 12 cm but not here, from -0.9 at
 // 12 cm to -0.6 at its edge, for the wet margin. Run after
 // `ground_surface`, whose ray sets `ground_hit_top`: the relief's middle
@@ -354,7 +358,10 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
             textureSampleLevel(ground_water, ground_sampler, uv - vec2<f32>(0.0, cell.y), 0.0).r),
     ) * ground.water_look.x;
     if max(full, near) < 0.0003 {
-        return -1.0;
+        // Dry cells still belong to the bake. Returning the no-map
+        // sentinel here would switch on procedural puddles right at
+        // the outer edge of the four-tap margin.
+        return -0.9;
     }
     let level = full * clamp(fill, 0.0, 1.0);
     // The relief's lumps break through shallow water less than its full
@@ -367,19 +374,27 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
     // Deep water stands level over the lumps of its bed, so a pool reads
     // as one sheet: the relief counts in full at the shore and by a quarter
     // where the pool is 3.5 cm deep.
-    // A shore runs across the map's 10 cm cells, and a fine noise of 8 mm
-    // breaks the cells' steps along it into an organic edge; deep water is
-    // left level.
-    let jitter = (ground_value_noise(game / 0.045) - 0.5) * 0.008 * (1.0 - smoothstep(0.01, 0.03, full));
-    let depth = level + jitter + ground.blend.w * (0.45 - top) * mix(0.5, 0.25, smoothstep(0.015, 0.035, full));
+    // Disturb the waterline along two oblique axes. Carry less of
+    // the fine relief into deep pools, where drops break the surface.
+    let skew = vec2<f32>(game.x * 0.8 - game.y * 0.6, game.x * 0.6 + game.y * 0.8);
+    let clod = ground_value_noise(skew / 0.062) - 0.5;
+    let grit = ground_value_noise(game / 0.019 + vec2<f32>(clod, -clod)) - 0.5;
+    let shallow = 1.0 - smoothstep(0.007, 0.025, full);
+    let jitter = (0.005 * clod + 0.004 * grit - ground.blend.w * 0.68 * ground_grain_height) * shallow;
+    let depth = level + jitter + ground.blend.w * (0.46 - top) * mix(0.68, 0.25, smoothstep(0.009, 0.035, full));
     // The relief's ray can miss at a grazing view; a depth that is not a
     // number counts as no water, or it would spread through the frame's
     // history.
     if !(depth == depth) {
         return -1.0;
     }
-    if depth > 0.0 || full > 0.0003 {
+    // Feather the last fraction of a millimetre of mapped water
+    // instead of cutting through the relief along the search cells.
+    if full > 0.0003 {
         return clamp(depth, -0.1, 0.1);
+    }
+    if depth > 0.0 {
+        return min(depth, 0.1) * smoothstep(0.0, 0.0003, full);
     }
     return -0.9 + 0.3 * smoothstep(0.0003, 0.004, near);
 }
