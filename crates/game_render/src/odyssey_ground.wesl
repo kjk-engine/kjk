@@ -134,21 +134,19 @@ fn ground_surface_at(
             highest = max(highest, stand[i]);
         }
     }
-    var bed = vec3<f32>(0.0);
-    var bed_weight = 0.0;
-    for (var i = 0u; i < count; i++) {
-        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
-            let share = min(w[i], 1.0);
-            bed += share * textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), i, 16.0).rgb;
-            bed_weight += share;
-        }
-    }
-    ground_bed = bed / max(bed_weight, 1.0e-4);
+    // Find the visible material for the fine grain. This also keeps
+    // the detail away from cover layers.
+    var grain_layer = 0u;
+    var grain_weight = 0.0;
     var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
     var total = 0.0;
     var mud_height = 0.0;
     for (var i = 0u; i < count; i++) {
         let share = ground_layer_share(w[i], stand[i], highest);
+        if share > grain_weight {
+            grain_weight = share;
+            grain_layer = i;
+        }
         mud_height += tall[i] * share;
         out.colour += colour[i] * share;
         out.normal += (pbr[i].rg * 2.0 - 1.0) * share;
@@ -156,12 +154,47 @@ fn ground_surface_at(
         out.occlusion += pbr[i].a * share;
         total += share;
     }
+    var grain_mean = 0.0;
+    var bed = vec3<f32>(0.0);
+    var bed_weight = 0.0;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+            let share = min(w[i], 1.0);
+            let mean = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), i, 16.0).rgb;
+            bed += share * mean;
+            bed_weight += share;
+            if i == grain_layer {
+                grain_mean = dot(mean, LUMA);
+            }
+        }
+    }
+    ground_bed = bed / max(bed_weight, 1.0e-4);
     let scale = 1.0 / max(total, 1.0e-5);
     out.colour *= scale;
     out.normal *= scale;
     out.roughness *= scale;
     out.occlusion *= scale;
     mud_height *= scale;
+    // A second scale of the scan breaks up the broad clods close to the
+    // eye. Filter it by the footprint before the rain and the stamps
+    // smooth out puddles and pressed soil.
+    // Only a majority material can carry detail. Its weight goes to
+    // zero at a tie so a change of layer never switches grain abruptly.
+    let grain = fade * smoothstep(0.5, 0.75, grain_weight * scale);
+    if ground.water_look.y > 0.5 && grain > 0.0 {
+        let t = ground.tiles[grain_layer] * 4.7;
+        let uv = game * t + vec2<f32>(0.24, 0.61);
+        let fine = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, grain_layer, across * t, along * t);
+        let tilt = fine.rg * 2.0 - vec2<f32>(1.0);
+        let detail = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, grain_layer, across * t, along * t);
+        // Modulate by local contrast so dark and pale soils keep their
+        // own average colour. The high mip is the mean of this layer.
+        let ratio = dot(detail.rgb, LUMA) / max(grain_mean, 0.01);
+        out.colour *= mix(1.0, clamp(ratio, 0.48, 1.65), 0.75 * grain);
+        out.normal += tilt * (1.12 * grain);
+        out.roughness = clamp(out.roughness + (fine.b - out.roughness) * 0.46 * grain, 0.04, 1.0);
+        out.occlusion *= mix(1.0, fine.a, 0.48 * grain);
+    }
     // The stamps (`ground_stamps.wesl`): prints press the mud down and
     // smooth it, as the canvas has them, and the highest piece lies on it
     // where it stands over the mud, so the mud covers its low edges.

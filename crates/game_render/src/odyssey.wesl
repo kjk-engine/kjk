@@ -737,7 +737,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             own_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
         }
 }
-        wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
+        // A stone carries the wet soil's palette even on pieces with
+        // no weather variant. The moss is blended separately below.
+        let mineral_luma = dot(texel.rgb, LUMA);
+        let wet_stone = mix(vec3<f32>(mineral_luma), texel.rgb, 0.18) * vec3<f32>(0.65, 0.69, 0.72);
+        let mineral = select(texel.rgb, wet_stone, ground.water_look.y > 0.5);
+        wall_own = WallLayer(mineral, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
         ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
 @if(HAS_PAINT_COAT || WET_SURFACE) {
@@ -1249,7 +1254,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     shade_normal = normalize(mix(ws.normal, shade_normal, mix(0.90, max(puddle_mask, 0.8 * stand), bark_foot_share)));
 } @else {
                     pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
-                    shade_normal = normalize(mix(ws.normal, shade_normal, max(puddle_mask, 0.8 * stand)));
+                    var keep_relief = max(puddle_mask, 0.8 * stand);
+@if(GROUND_LAYERS && !ROCK_WALL) {
+                    if ground_on && ground.water_look.y > 0.5 {
+                        // Thin films follow the grain close to the eye.
+                        // A filled hollow already has its level normal.
+                        keep_relief = max(keep_relief, 0.78 * (1.0 - smoothstep(2.0, 5.0, cam_d_rain)));
+                    }
+}
+                    shade_normal = normalize(mix(ws.normal, shade_normal, keep_relief));
 }
 @if(BARK) {
                     // Drive bark's wet clearcoat strictly from bark height,
@@ -2203,6 +2216,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                 }
             }
+        }
+}
+@if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
+        if ground_on && ground.water_look.y > 0.5 && baked_room && pbr_on && weather.light.y > 0.0 {
+            // The broad lobe of a rough film also sees diffuse light from
+            // the canopy. Use the incident light already in the bake.
+            // At grazing angles and in pools the sharp reflection takes over.
+            let sky_ray = reflect(-view_dir, shade_normal);
+            let broad = smoothstep(0.24, 0.88, sky_ray.y);
+            let share = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - puddle_mask)
+                * smoothstep(0.24, 0.65, dot(view_dir, geom_normal)) * pbr.cavity;
+            let incident = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
+            pbr_spec += incident * (0.045 * share * broad * broad);
         }
 }
         if baked_room && pbr_on && has_normal {
