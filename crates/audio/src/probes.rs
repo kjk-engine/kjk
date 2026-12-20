@@ -271,7 +271,7 @@ type Probe = (&'static str, fn() -> Result<String, String>);
 /// and make refuse, fail or stall, while the mix plays the test signal in a
 /// loop.
 pub fn device_switches() -> Vec<(String, Result<String, String>)> {
-    let probes: [Probe; 17] = [
+    let probes: [Probe; 18] = [
         ("the mix plays on the default device", plays),
         (
             "the mix moves to a new default device that the stream reports",
@@ -292,6 +292,10 @@ pub fn device_switches() -> Vec<(String, Result<String, String>)> {
         (
             "a stream that plays on is kept while the new default device cannot be read",
             kept_while_unreadable,
+        ),
+        (
+            "a stream that plays on is kept while the new default device is offered only by name",
+            kept_while_named,
         ),
         (
             "a stream on a named device is opened again on the new default device",
@@ -481,6 +485,13 @@ impl Host for Fake {
         let Some(device) = &system.device else {
             return (Vec::new(), vec!["no default sound device".into()]);
         };
+        // Windows offers the device by name while it cannot read its
+        // default device.
+        let refusals = if system.named {
+            vec!["the default device cannot be read".into()]
+        } else {
+            Vec::new()
+        };
         let own = SupportedStreamConfig::new(
             device.channels,
             device.rate,
@@ -502,7 +513,7 @@ impl Host for Fake {
                 follows: !system.named,
             })
             .collect();
-        (openings, Vec::new())
+        (openings, refusals)
     }
 
     fn open(
@@ -895,6 +906,31 @@ fn kept_while_unreadable() -> Result<String, String> {
     Ok(format!(
         "the mixer said {said:?}, then {} played",
         second.describe()
+    ))
+}
+
+/// A to B with the same rate, channel count and sample type, while the
+/// system offers B only by name, as Windows does while it cannot read its
+/// default device. The stream plays on, and once B can be read as the
+/// default device, the mixer names it.
+fn kept_while_named() -> Result<String, String> {
+    let mut rig = Rig::on_a(true)?;
+    let first = rig.listen_to(1)?;
+    {
+        let mut system = rig.fake.lock();
+        system.device = Some(FakeDevice::new("B", 48_000, 2));
+        system.named = true;
+    }
+    first.fail(Meaning::Changed);
+    let waiting = rig.until_said("plays on")?;
+    rig.fake.lock().named = false;
+    let said = rig.until_said("device B")?;
+    rig.opened(1)?;
+    if !said.contains("played on through") {
+        return Err(format!("the mixer said {waiting:?}, then {said:?}"));
+    }
+    Ok(format!(
+        "one stream playing on, and the mixer said {waiting:?}, then {said:?}"
     ))
 }
 

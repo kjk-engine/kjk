@@ -609,13 +609,16 @@ impl Supervisor {
     /// the default device now takes another rate, channel count or sample
     /// type, or there is no default device. While the default device cannot
     /// be read, a stream that still plays is kept and checked again later.
+    /// That includes the time Windows offers the default device only by
+    /// name (`device::choices`), as such an opening describes another kind
+    /// of stream than the one kept.
     fn check(&mut self, mut playing: Playing, change: Change) -> State {
         let stopped = self.frames.load(Ordering::Relaxed) == change.frames;
         if change.gone || stopped || !playing.follows {
             return self.close(playing, change.after, Duration::ZERO);
         }
         let (openings, refusals) = self.host.openings();
-        let Some(best) = openings.first() else {
+        let Some(best) = openings.iter().find(|opening| opening.follows) else {
             if !self.host.has_device() {
                 return self.close(playing, change.after, Duration::ZERO);
             }
