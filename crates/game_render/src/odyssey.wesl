@@ -2324,7 +2324,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // sharp reflection misses the sky. The grooves fill first.
             let seep = ground_boot * ground_pool_out * (1.0 - ground_stamp_out);
             let crest = ground_rim * (1.0 - ground_stamp_out);
-            pbr_spec += incident * (0.009 * seep * broad + crest * (0.028 + 0.105 * broad * broad));
+            pbr_spec += incident * (0.008 * seep * broad + crest * (0.005 + 0.12 * broad * broad * broad));
             let film = mix(0.009, grain, nearby * (1.0 - ground_stamp_out));
             pbr_spec += incident * (film * share * broad * broad);
             // The two sides of a ring face different parts of the sky.
@@ -2800,6 +2800,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 * ground.wander.w * clamp(weather.rain.z, 0.0, 1.0);
             let peak = max(0.0, dot(pbr_spec, LUMA) - 0.012);
             pbr_spec /= 1.0 + 34.0 * wet_grain * peak;
+            // Fine sediment diffuses the sharp overhead reflection. A low
+            // view still sees the reflection on the surface of the water.
+            let overhead = smoothstep(0.28, 0.85, dot(geom_normal, view_dir));
+            pbr_spec *= 1.0 - 0.58 * overhead * ground_pool_out * ground_boot * (1.0 - ground_stamp_out);
         }
 }
         if surface_vis < 0.999 {

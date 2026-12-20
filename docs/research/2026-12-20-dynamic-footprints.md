@@ -276,3 +276,9 @@ Set `KJK_TRACE_FOOTPRINTS=1` to log where a foot pressed the soil, which way it 
 The boot now presses the original height picture 1.41 times as deep. The water calculation uses the new full depth of 24 mm. The level still rises for four seconds. The deepest grooves fill first. A thin layer of water leaves the tread visible. Deeper water hides the small slopes between the blocks of tread.
 
 The rim comes from the difference between two blurred copies of the sole. The soil rises in clumps along that strip. The ridge tapers off inside the same box as before, so a step touches the same tiles. The height limits describe the shape before the canvas clips it to the floor's range of heights.
+
+## Round 4
+
+The 14 mm rim now breaks into clumps. The two sides of each clump face different ways, so only part of the rim reflects the sky at a time. The floor takes four extra samples of the blurred sole along the two ground axes where the rim rises. The canvas needs only the height and skips those samples.
+
+At a puddle's edge, the water on the ground used to reach into a fresh print as soon as the boot lowered the bed. The puddle now follows the higher of the original soil and the raised bank inside the boot's outline. Water that was already there stays visible. Water in the new dent rises on the print's four-second clock.

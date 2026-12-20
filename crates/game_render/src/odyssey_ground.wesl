@@ -228,8 +228,8 @@ fn ground_surface_at(
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
         out.occlusion *= 1.0 - 0.72 * hollow;
         out.colour *= 1.0 - 0.37 * hollow;
-        out.colour *= 1.0 + st.rim * (0.42 + 0.6 * grit);
-        out.roughness = mix(out.roughness, 0.32, st.rim);
+        out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);
+        out.roughness = mix(out.roughness, 0.59 - 0.24 * grit, st.rim);
         out.occlusion *= 1.0 - 0.6 * st.around;
         out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
         // The bottom of a deep print holds water, an old one more. Its
@@ -240,14 +240,14 @@ fn ground_surface_at(
         // The steeper outer wall stays exposed above the waterline.
         let deep = smoothstep(0.0005, 0.009, st.water_depth);
         let pool = st.pool * (1.0 - wall * (1.0 - 0.95 * deep)) * (1.0 - 0.65 * loose);
-        ground_rim = st.rim;
+        ground_rim = st.rim * (0.63 + 0.37 * grit);
         ground_boot = st.boot;
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
         out.roughness = mix(out.roughness, 0.06 + 0.13 * st.boot, 0.8 * pool);
         out.colour *= 1.0 - 0.3 * pool;
         // Silt absorbs more of the blue skylight in the deeper grooves.
         out.colour *= mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.49, 0.36), deep * st.boot);
-        out.normal *= 1.0 - (0.8 - 0.19 * st.boot * grit) * pool;
+        out.normal *= 1.0 - (0.8 - 0.32 * st.boot * grit) * pool;
         ground_pool_out = pool * st.press;
         ground_hit.z = pressed * drawn;
         var top = -1.0e9;
@@ -305,7 +305,11 @@ fn ground_surface_at(
     if !covered && !stamped {
         // The height where the ray met the relief, 1 at its top.
         let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
-        ground_hit_top = top;
+        // A step can raise the bank of an existing puddle. Lowering its
+        // bed must not make the puddle fill a new dent in one frame.
+        // Test the shore against the unpressed bed inside a boot print.
+        // The print supplies its own rising water there.
+        ground_hit_top = mix(top, max(top, mud_height), ground_boot);
         // (Off the cover's pieces the field is the surfaces' relief alone.)
         // The hollows are darker, and wet: glossier and a little darker
         // still.

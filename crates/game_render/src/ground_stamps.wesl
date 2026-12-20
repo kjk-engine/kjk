@@ -191,6 +191,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
             var d = textureSampleGrad(stamp_data, ground_surface_sampler, uv, slice, dx * blur, dy * blur);
             var p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
             var lip = 0.0;
+            var bank = vec2<f32>(0.0);
             if moving {
                 // A softened copy of the press mask reaches just outside the
                 // sole. Only that outer fringe can push up a bank of mud.
@@ -198,7 +199,21 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 4.1).a;
                 let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 2.45).a;
                 lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
-                lip *= margin * clamp(0.43 + 0.83 * clod + 0.28 * crumbs, 0.0, 1.0);
+                lip *= margin * clamp(0.06 + 1.36 * clod + 0.52 * crumbs, 0.0, 1.0);
+                // The two slopes of the ridge face opposite ways. Read the
+                // direction across the sole in ground coordinates. Only
+                // the floor needs this normal, never the canvas.
+                if colour && lip > 0.0 {
+                    let step_x = m[0] * k_uv * 0.009;
+                    let step_y = m[1] * k_uv * 0.009;
+                    let gx = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv + step_x, slice, 4.1).a
+                        - textureSampleLevel(stamp_pictures, ground_surface_sampler, uv - step_x, slice, 4.1).a;
+                    let gy = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv + step_y, slice, 4.1).a
+                        - textureSampleLevel(stamp_pictures, ground_surface_sampler, uv - step_y, slice, 4.1).a;
+                    let slope = vec2<f32>(gx, gy);
+                    bank = slope * inverseSqrt(0.018 + dot(slope, slope))
+                        * lip * (1.45 * smoothstep(0.14, 0.48, wider) - 0.72);
+                }
                 let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
                 d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs));
                 p = mix(edge, p, 0.38) * margin;
@@ -236,7 +251,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // ground's, flatter as the print is shallower.
                 let n = d.rg * 2.0 - 1.0;
                 let back = transpose(m) * half;
-                out.tilt = (back * n) * clamp(metres / 0.015, 0.2, 1.0) * 0.75 * (1.0 - 0.5 * extra);
+                out.tilt = bank + (back * n) * clamp(metres / 0.015, 0.2, 1.0) * 0.75 * (1.0 - 0.5 * extra);
             }
         } else {
             stamp_piece(&out, uv, slice, dx, dy, m, c, half, metres, extra, colour);
