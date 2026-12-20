@@ -478,7 +478,7 @@ fn finish_surface(
         }
     }
     // An effect that glows is brighter than white under Enhanced lighting,
-    // and bloom spreads what is above white (`rolloff.rs`).
+    // and bloom spreads what is in bright areas (`rolloff.rs`).
     if enhanced && params.glow.x != 1.0 {
         var glow_scale = params.glow.x;
         if linear_output {
@@ -505,15 +505,24 @@ struct SurfaceLight {
 
 fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec3<f32>) -> SurfaceLight {
     let nl = dot(n, l);
-    let red_n = safe_normalize(mix(n, smooth_n, 0.75), n);
-    let red = skin_diffusion(dot(red_n, l), skin.r).r;
-    let diffuse = vec3<f32>(red, skin_diffusion(nl, skin.r).gb);
-    let through = skin.b * skin.g * saturate(-nl) * vec3<f32>(0.29, 0.086, 0.048);
+    // Average the cosine over a finite spread of incident directions.
+    // The quadratic joins the unfiltered cosine with the same slope.
+    let soft_n = safe_normalize(mix(n, smooth_n, 0.75), n);
+    let cosine = vec3<f32>(dot(soft_n, l), nl, nl);
+    let width = vec3<f32>(0.54, 0.46, 0.45) * (1.0 + 0.3 * skin.r);
+    let edge = max(width - abs(cosine), vec3<f32>(0.0));
+    let spread = edge * edge / (4.0 * width);
+    let profile = vec3<f32>(skin_diffusion(cosine.r, skin.r).r, skin_diffusion(nl, skin.r).gb);
+    // Combine the two lifts without adding the full overlap twice.
+    let direct = max(cosine, vec3<f32>(0.0));
+    let scatter = max(profile - direct, vec3<f32>(0.0));
+    let diffuse = direct + sqrt(scatter * scatter + spread * spread);
+    let through = skin.b * skin.g * saturate(-nl) * vec3<f32>(0.32, 0.095, 0.068);
     let h = safe_normalize(v + l, n);
     let nh = saturate(dot(n, h));
     let fresnel = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0);
     // Each Blinn lobe carries the same energy before mixing.
-    let lobes = mix(4.0 * pow(nh, 30.0), 25.0 * pow(nh, 198.0), 0.15);
+    let lobes = mix(3.0 * pow(nh, 22.0), 18.0 * pow(nh, 142.0), 0.10);
     let shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
     return SurfaceLight(diffuse + through, vec3<f32>(shine));
 }
@@ -1983,8 +1992,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let direct_gain = select(dimmed, 1.0, unprobed);
             let ambient_gain = select(direct_gain, BAKED_GAIN_PROBES, probed_bake);
             let glow = select(self_lit, dull_glow, trial);
-            let total = decode_22(glow) + ambient_sum * ambient_gain
+            var total = decode_22(glow) + ambient_sum * ambient_gain
                 + max(vec3<f32>(0.0), diffuse_sum) * direct_gain;
+            if skin_on {
+                // Soften bright casts on skin. Keep strongly coloured stage lights intact.
+                let energy = dot(total, LUMA);
+                let weakest = min(total.r, min(total.g, total.b));
+                let neutral = smoothstep(0.05, 0.40, weakest / max(energy, 0.0001));
+                let amount = 0.85 * neutral * smoothstep(0.25, 0.90, energy);
+                total = mix(total, vec3<f32>(energy), amount);
+            }
             lighting = encode_22(min(total, vec3<f32>(1.0)));
             hybrid_over = max(total - vec3<f32>(1.0), vec3<f32>(0.0));
             surface_shine *= direct_gain;
