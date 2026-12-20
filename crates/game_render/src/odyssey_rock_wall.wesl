@@ -226,7 +226,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         let olive_lin = mix(vec3<f32>(moss_luma), moss_lin, 0.38) * vec3<f32>(0.71, 0.96, 0.68);
         let olive_luma = max(dot(olive_lin, LUMA), 1.0e-4);
         let up_damp = mix(1.0, 0.52, smoothstep(0.18, 0.72, face.y));
-        let target_luma = clamp(moss_luma, 1.14 * bark_luma + 0.003, 1.65 * bark_luma + 0.007) * up_damp;
+        let target_luma = clamp(moss_luma, 1.65 * bark_luma + 0.012, 2.45 * bark_luma + 0.019) * up_damp;
         moss.colour = encode_22(max(olive_lin * (target_luma / olive_luma), vec3<f32>(0.0)));
         moss.occlusion = mix(1.0, moss.occlusion, 0.72);
         let reach = bark_moss_reach();
@@ -265,16 +265,16 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         let tile = wall.params.tiles.x / bark_repeat_scale();
         let p = bark_hit.xy * vec2<f32>(1.0, wall.params.shade[1].x) / tile;
         let flake = ground_value_noise(p * 33.0 + vec2<f32>(1.7, 9.4));
-        let colony = ground_value_noise(p * 4.7 + vec2<f32>(3.6, 8.2));
+        let colony = ground_value_noise(p * 3.2 + vec2<f32>(3.6, 8.2));
         let edge = ground_value_noise(p * 13.0) - 0.5;
         let side = smoothstep(-0.65, 0.72, dot(face.xz, BARK_DAMP_SIDE));
         let low = 1.0 - smoothstep(1.4, 5.2, bark_rise);
-        let plate = smoothstep(0.24, 0.62, height) * (1.0 - 0.82 * bark_px_moss);
-        let field = colony + 0.28 * edge + 0.23 * (flake - 0.5) + 0.12 * low * side;
-        let coverage = smoothstep(0.63, 0.75, field) * plate * (1.0 - dirt)
-            * wall.params.wall_wet.x * mix(0.34, 1.0, low);
-        let grey = clamp(0.24 + 0.73 * dot(out.colour, LUMA) + 0.12 * flake, 0.0, 0.69);
-        out.colour = mix(out.colour, grey * vec3<f32>(0.87, 0.99, 0.97), coverage);
+        let plate = mix(0.34, 1.0, smoothstep(0.12, 0.51, height)) * (1.0 - 0.59 * bark_px_moss);
+        let field = colony + 0.28 * edge + 0.23 * (flake - 0.5) + 0.15 * low * side;
+        let coverage = smoothstep(0.55, 0.71, field) * plate * (1.0 - dirt)
+            * wall.params.wall_wet.x * mix(0.52, 1.0, low);
+        let grey = clamp(0.45 + 0.65 * dot(out.colour, LUMA) + 0.25 * flake, 0.0, 0.88);
+        out.colour = mix(out.colour, grey * vec3<f32>(0.80, 0.99, 0.96), coverage);
         out.roughness = mix(out.roughness, 0.91, coverage);
     }
 }
@@ -834,7 +834,7 @@ fn bark_moss_reach() -> f32 {
     // high as on the dry side facing away from it.
     let side = smoothstep(-0.5, 0.7, dot(normalize(bark_n.xz + vec2<f32>(1e-4, 0.0)), BARK_DAMP_SIDE));
     let damp_band = 1.0 - smoothstep(0.6 * top, top, bark_rise / mix(0.55, 1.6, side));
-    return 1.42 * max(band * mix(0.39, 1.0, side), damp_band) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
+    return 1.68 * max(band * mix(0.35, 1.0, side), damp_band * mix(0.69, 1.0, side)) * mix(0.75, 1.0, up) * mix(0.45, 1.0, clumps);
 }
 
 // The way, across the ground, that the damp side of every trunk faces.
