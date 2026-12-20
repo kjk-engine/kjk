@@ -340,17 +340,20 @@ struct ModeSwapped {
     water: bool,
 }
 
+/// One animated flip-book entry owned by a [`RenderCell`].
+type FlipbookEntry = (
+    RenderCell,
+    AssetId<OdysseyMaterial>,
+    Vec<Handle<Image>>,
+    f32,
+);
+
 #[derive(Resource, Default)]
 pub(crate) struct AnimatedMaterials {
     /// Diffuse UVs that scroll, tagged by owning [`RenderCell`].
     scrolling: Vec<(RenderCell, AssetId<OdysseyMaterial>, Vec2)>,
     /// Flip-books: owning [`RenderCell`], each frame's image, and frames per second.
-    flipbooks: Vec<(
-        RenderCell,
-        AssetId<OdysseyMaterial>,
-        Vec<Handle<Image>>,
-        f32,
-    )>,
+    flipbooks: Vec<FlipbookEntry>,
     /// Materials rebuilt/swapped in place on lighting mode change.
     mode_swapped: Vec<ModeSwapped>,
 }
@@ -3942,16 +3945,15 @@ pub(crate) fn apply_render_origin_rebase(
 
     if let Some(water) = res.water_sdf.as_deref_mut()
         && shift_bevy != Vec3::ZERO
+        && water.0.info.y > 0.5
     {
-        if water.0.info.y > 0.5 {
-            water.0.bounds.x -= shift_bevy.x;
-            water.0.bounds.y -= shift_bevy.z;
-            water.0.info.x -= shift_bevy.y;
-            if let Some(buffers) = buffers.as_deref_mut()
-                && let Some(mut buf) = buffers.get_mut(&kjk_game::water_sdf::WATER_SDF_PARAMS)
-            {
-                kjk_game::shader_data::set(&mut buf, &water.0);
-            }
+        water.0.bounds.x -= shift_bevy.x;
+        water.0.bounds.y -= shift_bevy.z;
+        water.0.info.x -= shift_bevy.y;
+        if let Some(buffers) = buffers.as_deref_mut()
+            && let Some(mut buf) = buffers.get_mut(&kjk_game::water_sdf::WATER_SDF_PARAMS)
+        {
+            kjk_game::shader_data::set(&mut buf, &water.0);
         }
     }
 

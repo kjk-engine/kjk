@@ -772,7 +772,6 @@ fn spawn(
 
     let side = chunk_side().filter(|_| enhanced);
     let grass_on = display.is_none_or(|display| display.grass);
-    let primary_cell = scenes.primary_cell();
 
     for (&cell, entry) in scenes.iter() {
         let Some(root) = entry.root else {
@@ -798,7 +797,7 @@ fn spawn(
             continue;
         };
         let art = images.add(grass_art(art, enhanced));
-        let is_dormant = primary_cell != Some(cell);
+        let is_dormant = entry.state != scene::CellRenderState::Active;
         let mut lightmaps = std::collections::BTreeMap::new();
         for patch in &grass.patches {
             if patch.tufts.is_empty() {

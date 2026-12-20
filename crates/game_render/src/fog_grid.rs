@@ -1367,7 +1367,7 @@ type FogGridView = (
     &'static CompositeId,
 );
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pass(
     view: ViewQuery<FogGridView, With<VolumetricsEnabled>>,
     pipeline: Option<Res<Pipeline>>,
@@ -1535,7 +1535,7 @@ fn pass(
             // Keep volumetric temporal history warm across one or more coalesced
             // `RenderOrigin` rebases (`M3`): `p_old = p_new + shift`, so
             // `prev_vfw_new = prev_vfw_old * T(+shift)`.
-            *prev_vfw = *prev_vfw * Mat4::from_translation(shift);
+            *prev_vfw *= Mat4::from_translation(shift);
         }
     }
     if grid.dims != dims {

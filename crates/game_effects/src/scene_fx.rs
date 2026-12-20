@@ -508,11 +508,6 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// The view of a scene camera.
-    pub(crate) fn of(camera: &GlobalTransform, projection: &Projection, info: &Camera) -> View {
-        Self::of_with_origin(camera, projection, info, None)
-    }
-
     /// The view of a scene camera placed in shifted Bevy space (`origin`).
     pub(crate) fn of_with_origin(
         camera: &GlobalTransform,
