@@ -1711,9 +1711,7 @@ fn grow_strands(
             } else {
                 0.0
             };
-            let dz = if lip_roll {
-                -STEP * 0.34
-            } else if ledge_steps > 0 && prev_n.z > 0.20 {
+            let dz = if lip_roll || (ledge_steps > 0 && prev_n.z > 0.20) {
                 -STEP * 0.34
             } else {
                 -STEP
@@ -2216,7 +2214,7 @@ fn grow_strands(
                     let along_dir = (Vec3::from_array(main.1[k + 1].position) - jp)
                         .try_normalize()
                         .unwrap_or(up_t);
-                    let sign = if (b + (h.seed & 1)) % 2 == 0 { 1.0 } else { -1.0 };
+                    let sign = if (b + (h.seed & 1)).is_multiple_of(2) { 1.0 } else { -1.0 };
                     let ang = sign * (0.48 + rand01(b_seed ^ 0x22) * 0.56);
                     let side = jn.cross(along_dir).try_normalize().unwrap_or(side_t);
                     let bdir = along_dir * ang.cos() + side * ang.sin();
