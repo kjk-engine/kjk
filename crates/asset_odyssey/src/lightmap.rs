@@ -243,6 +243,18 @@ fn quantize_f16_2lsb(raw: &[u8]) -> Vec<u8> {
 /// compact `KJK2` `.klm` container (2-bit FP16 mantissa rounding +
 /// byte-shuffled horizontal delta + deflate).
 pub fn encode_klm_mip0_bytes(width: u32, height: u32, raw_mip0: &[u8]) -> io::Result<Vec<u8>> {
+    encode_klm_mip0_bytes_at(width, height, raw_mip0, KLM_DEFLATE)
+}
+
+/// The deflate level of a shipped `.klm`.
+pub const KLM_DEFLATE: u8 = 6;
+/// The fastest deflate level, for a `.klm` that is read once and thrown
+/// away, such as the editor's bake while a person edits the lights. It
+/// holds the same texels as one at `KLM_DEFLATE` and takes more room.
+pub const KLM_DEFLATE_FAST: u8 = 1;
+
+/// `encode_klm_mip0_bytes` at deflate `level` (0 to 10).
+pub fn encode_klm_mip0_bytes_at(width: u32, height: u32, raw_mip0: &[u8], level: u8) -> io::Result<Vec<u8>> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(8))
@@ -255,7 +267,7 @@ pub fn encode_klm_mip0_bytes(width: u32, height: u32, raw_mip0: &[u8]) -> io::Re
     }
     let quantized = quantize_f16_2lsb(raw_mip0);
     let shuffled = shuffle_delta_8(&quantized);
-    let compressed = miniz_oxide::deflate::compress_to_vec(&shuffled, 6);
+    let compressed = miniz_oxide::deflate::compress_to_vec(&shuffled, level);
     let mut out = Vec::with_capacity(16 + compressed.len());
     out.extend_from_slice(&KLM_MAGIC_V2);
     out.extend_from_slice(&width.to_le_bytes());
@@ -273,6 +285,17 @@ pub fn encode_klm(
     height: u32,
     pixels: &[[f32; 4]],
     valid: Option<&[bool]>,
+) -> io::Result<Vec<u8>> {
+    encode_klm_at(width, height, pixels, valid, KLM_DEFLATE)
+}
+
+/// `encode_klm` at deflate `level` (`KLM_DEFLATE` or `KLM_DEFLATE_FAST`).
+pub fn encode_klm_at(
+    width: u32,
+    height: u32,
+    pixels: &[[f32; 4]],
+    valid: Option<&[bool]>,
+    level: u8,
 ) -> io::Result<Vec<u8>> {
     let w = width as usize;
     let h = height as usize;
@@ -297,7 +320,7 @@ pub fn encode_klm(
     for &px in &level_pixels {
         raw.extend_from_slice(&pack_texel(px));
     }
-    encode_klm_mip0_bytes(width, height, &raw)
+    encode_klm_mip0_bytes_at(width, height, &raw, level)
 }
 
 /// Decodes raw `Rgba16Float` bytes (`w * h * 8`) into `[r, g, b, a]` `f32` texels.
