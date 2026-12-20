@@ -1262,6 +1262,12 @@ pub(super) fn bake_lights(
     let lamps = lamps(lights, &surfaces, &facts);
     lap("the lamps' glass".into(), &mut times);
 
+    // The lamps' part of the last bake is kept for the same lights
+    // (`Kept::lamps`). An edit that changes no light casts no ray of the
+    // lamps, and the places' cells of the light grid, which only the lamps'
+    // passes read, are not made again.
+    let lamp_key = lights_key(lights);
+    let lamp_kept = kept.lamps.clone().filter(|part| part.lights == lamp_key);
     // The light grid's cells that hold a place, each with its list of lights.
     // Cell 0 is empty. A vertex of a placeable that holds lights of its own
     // takes a cell of its own placeable, whose list marks those lights with
@@ -1272,6 +1278,7 @@ pub(super) fn bake_lights(
     let mut cells: Vec<u32> = vec![0, 0];
     let mut cell_lights: Vec<u32> = Vec::new();
     let place_cells: Vec<u32> = (places.iter().enumerate())
+        .filter(|_| lamp_kept.is_none())
         .map(|(index, place)| {
             let key = (place.at / LIGHT_CELL).floor().as_ivec3();
             let Some(listed) = grid.cells.get(&key) else {
@@ -1524,7 +1531,7 @@ pub(super) fn bake_lights(
                     wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 ),
                 tris: gpu.storage("detail_bake_tris", &float_bytes(&tri_values)),
-                places: blank("detail_bake_places", place_values.len() * 16, storage),
+                places: blank("detail_bake_places", places.len() * 48, storage),
                 wall: gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs)),
                 maps: gpu.storage("detail_bake_maps", &word_bytes(&map_words)),
                 field_a: blank("detail_bake_field_a", field_size * FIELD_BYTES, storage),
@@ -1535,7 +1542,9 @@ pub(super) fn bake_lights(
             buffers
         }
     };
-    gpu.queue.write_buffer(&buffers.places, 0, &float_bytes(&place_values));
+    if lamp_kept.is_none() {
+        gpu.queue.write_buffer(&buffers.places, 0, &float_bytes(&place_values));
+    }
     let SceneBuffers {
         results,
         tris,
@@ -1669,11 +1678,6 @@ pub(super) fn bake_lights(
     };
     lap("acceleration structure and buffers".into(), &mut times);
 
-    // The lamps' part of the last bake is kept for the same lights
-    // (`Kept::lamps`). An edit that changes no light casts no ray of the
-    // lamps.
-    let lamp_key = lights_key(lights);
-    let lamp_kept = kept.lamps.clone().filter(|part| part.lights == lamp_key);
     let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds) = match &lamp_kept {
         Some(part) => (
             part.counts.clone(),
@@ -2929,6 +2933,12 @@ pub(super) fn bake_lights(
                 (&probe_indirect_linear, &probe_scales, &probe_sun, &probe_sun2),
                 &stored_refs,
                 [sun_of_probes, sun2_of_probes],
+                // A bake read once in the editor is written fast (`b_only`).
+                if options.b_only {
+                    asset_odyssey::lightmap::KLM_DEFLATE_FAST
+                } else {
+                    asset_odyssey::lightmap::KLM_DEFLATE
+                },
             )?;
         }
     }
@@ -3721,6 +3731,7 @@ fn write_probes_hybrid(
     (indirect, scales, probe_sun, probe_sun2): (&[Vec3], &[f32], &[Vec3], &[Vec3]),
     stored: &StoredRefs,
     [sun1, sun2]: [Option<(Vec3, Vec3)>; 2],
+    level: u8,
 ) -> Result<(), String> {
     let pack_sun = |sun: Option<(Vec3, Vec3)>| {
         let Some((toward, colour)) = sun else {
@@ -3778,7 +3789,7 @@ fn write_probes_hybrid(
         maps: stored.maps.clone(),
         probes: records,
     };
-    let bytes = asset_odyssey::lightmap::encode_hybrid_probes(&set)
+    let bytes = asset_odyssey::lightmap::encode_hybrid_probes_at(&set, level)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
