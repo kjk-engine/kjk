@@ -1905,6 +1905,7 @@ pub(super) fn bake_lights(
     } else {
         even_weights.clone()
     };
+    lap("levels: each texel's stored light".into(), &mut times);
     // `a`: each room's light from the lights scaled to the live look's level
     // in that room.
     let live_target = |texels: &[usize]| {
@@ -1922,6 +1923,7 @@ pub(super) fn bake_lights(
     let shown_a: Vec<Vec3> = (0..count)
         .map(|i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
         .collect();
+    lap("levels: set a's room scales".into(), &mut times);
     // Each room's level in the game today: the mean of its stored
     // lightmaps over its counted texels, their colour, and its level where
     // it is lit (`original_levels`).
@@ -2004,6 +2006,7 @@ pub(super) fn bake_lights(
             Some((options.least.unwrap_or(B_LEAST), b_most)),
             &stored_level,
         );
+        lap("levels: set b's room scales".into(), &mut times);
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
         // otherwise linear 3-bounce GI and `--ambient-floor` preserve natural contrast.
         let mut texels_of_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
@@ -2194,7 +2197,9 @@ pub(super) fn bake_lights(
                 }
             })
             .collect();
+        lap("levels: set b's fills".into(), &mut times);
         let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
+        lap("levels: the texels nearest the probes".into(), &mut times);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
         // A probe or a vertex takes the fill of the lightmap of the texel
         // nearest it. A place on lightmap 2 of a room then does not take the
@@ -2353,6 +2358,7 @@ pub(super) fn bake_lights(
         })
         .collect();
     let smoothed_dir = smooth_values(&maps, &points, &counts, &raw_dir);
+    lap("pictures: smoothing the light's ways".into(), &mut times);
     let mut dir_vecs = Vec::with_capacity(count);
     let mut dir_strengths = Vec::with_capacity(count);
     for (i, &vec) in smoothed_dir.iter().enumerate() {
@@ -2374,6 +2380,7 @@ pub(super) fn bake_lights(
         (sunlit.as_deref(), Some((&dir_vecs[..], &dir_strengths[..]))),
         options.stored_backdrop,
     )?;
+    lap("pictures: writing sets a and b".into(), &mut times);
     // The props baked, beside both sets' lightmaps, so the game takes a
     // prop's lightmap only while the prop stands as it was baked
     // (`project_props::baked_lightmap`).
@@ -2490,6 +2497,7 @@ pub(super) fn bake_lights(
             )?;
         }
     }
+    lap("pictures: writing the probes".into(), &mut times);
     if !vertices.places.is_empty() && !probe_light.is_empty() {
         let mut light: Vec<Vec3> = probe_light[6 * probes.len()..].iter().map(|light| *light / GAIN).collect();
         let mut stored: Vec<Option<usize>> = probe_stored[6 * probes.len()..].to_vec();
