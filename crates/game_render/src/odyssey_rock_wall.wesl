@@ -144,7 +144,14 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let bank_drift = ground_value_noise(flat_game * 1.6) - 0.5;
     // Contact spans twice the local bank height. Carry mud higher
     // into recesses without coating the cliff where contact saturates.
-    let deposit = wall.params.blend.x * bank_shoulder
+    // A small displacement setting still allows a full covering of mud.
+    // Reserve the original blend for loose stones.
+@if(OWN_SURFACE) {
+    let soil_strength = wall.params.blend.x;
+} @else {
+    let soil_strength = smoothstep(0.0, 0.35, wall.params.blend.x);
+}
+    let deposit = soil_strength * bank_shoulder
         * (0.14 + 0.60 * bank_drift + 0.39 * (fragments - 0.5) + 0.32 * (0.5 - height));
     let foot = 1.0 - smoothstep(0.45, 0.78, contact - 0.2 * ragged - 0.15 * (0.5 - height) - deposit);
 }
@@ -224,8 +231,9 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     var bank_moss = 0.0;
 @if(!BARK && !OWN_SURFACE) {
     // Gentle shelves higher up can also have a low contact.
-    let damp = select(0.0, wall.params.blend.x * bank_shoulder, has_floor)
-        * (1.0 - smoothstep(0.62, 0.91, face.y));
+    let high_shelf = smoothstep(0.29, 0.36, contact) * smoothstep(0.62, 0.91, face.y);
+    let damp = select(0.0, soil_strength, has_floor) * (1.0 - high_shelf)
+        * smoothstep(0.03, 0.22, contact) * (1.0 - smoothstep(0.72, 0.96, contact));
 }
     if wall.params.wall_wet.z > 0.0 {
 @if(BARK) {
@@ -265,7 +273,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // Carry the ledge moss down through the soil transition in broken
         // patches.
         let colony = 0.43 * clumps + 0.57 * fragments + 0.35 * (moss.height - height);
-        bank_moss = damp * smoothstep(0.41, 0.72, colony) * min(1.0, wall.params.wall_wet.z);
+        bank_moss = damp * smoothstep(0.38, 0.69, colony) * smoothstep(0.0, 0.72, wall.params.wall_wet.z);
         let want = wall.params.wall_wet.z * (up * clumps + 0.2 * dirt) * (1.0 - foot) + bank_moss;
 }
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
@@ -341,9 +349,7 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
         // Debris settles in pockets on the shoulder. Keep the floor's
         // original scatter at the join and avoid stretching it up cliffs.
         let pocket = smoothstep(0.27, 0.73, ground_value_noise(flat_game * 1.85));
-        // Gentle ledges far above the floor can also have contact 0.36.
-        let ledge = smoothstep(0.29, 0.36, contact) * smoothstep(0.62, 0.91, face.y);
-        let bank = wall.params.blend.x * smoothstep(0.02, 0.16, contact) * foot * (1.0 - ledge);
+        let bank = soil_strength * smoothstep(0.02, 0.16, contact) * foot * (1.0 - high_shelf);
         debris = bank * mix(0.24, 1.0, pocket) * smoothstep(0.21, 0.65, face.y);
         // Keep the crease only in hollows where the cliff is exposed.
         crease *= 1.0 - 0.88 * bank;
@@ -378,8 +384,13 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
 @if(!BARK && !OWN_SURFACE) {
     // Darken the damp cracks even where the soil gives way to rock.
     let damp_rock = damp * smoothstep(0.08, 0.82, fragments + 0.45 * (0.5 - height));
-    out.colour *= 1.0 - 0.32 * damp_rock;
+    out.colour *= 1.0 - 0.38 * damp_rock;
     out.roughness = mix(out.roughness, 0.89, damp_rock);
+    // The nearest part of the rock is buried in draining silt. Even a
+    // horizontal patch here should not mirror the sky under the overhang.
+    let buried = soil_strength * (1.0 - smoothstep(0.55, 0.92, contact))
+        * (1.0 - high_shelf * (1.0 - smoothstep(0.36, 0.46, contact)));
+    wall_porous = max(wall_porous, max(buried, damp_rock));
     // Let the rock's relief interrupt the wet rim. Keep the shadow tight
     // under the wood and leave the soil transition alone.
     let roots = root_contact(world, face) * (1.0 - foot);

@@ -18,12 +18,12 @@ pub(super) fn place(pieces: &mut Vec<PlacedPiece>, rule: &str, sites: &[Vec3]) {
     let start = pieces.len();
     for &p in sites {
         let xy = p.truncate();
-        let pocket = drift(xy, 0.72, 519);
-        if pocket < 0.78 || !used.insert((p * 2.5).floor().as_ivec3().to_array()) {
+        let pocket = drift(xy, 0.45, 2059);
+        if pocket < 0.735 || !used.insert((p * 2.5).floor().as_ivec3().to_array()) {
             continue;
         }
         let size = drift(xy, 0.135, 9371);
-        let radius = 0.056 + 0.13 * size * size;
+        let radius = 0.082 + 0.16 * size * size;
         if pieces.iter().any(|other| {
             p.distance_squared(Vec3::from_array(other.floor))
                 < (0.78 * (other.radius_m + radius)).powi(2)
@@ -35,7 +35,7 @@ pub(super) fn place(pieces: &mut Vec<PlacedPiece>, rule: &str, sites: &[Vec3]) {
         let ratio = radius / pebble.radius_m;
         let offset = Vec3::from_array(pebble.at) - Vec3::from_array(pebble.floor);
         pebble.floor = p.to_array();
-        pebble.at = (p + offset * ratio - Vec3::Z * (0.075 * radius)).to_array();
+        pebble.at = (p + offset * ratio - Vec3::Z * (0.16 * radius)).to_array();
         pebble.scale *= ratio;
         pebble.radius_m = radius;
         pebble.bed_m *= ratio;

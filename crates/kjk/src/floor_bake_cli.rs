@@ -21,8 +21,17 @@ pub fn run(
     out: Option<&Path>,
     silt_rule: Option<&str>,
     silt_walls: bool,
+    silt_contact: bool,
 ) -> ExitCode {
-    match bake(discovery, (game, module), profile, out, silt_rule, silt_walls) {
+    match bake(
+        discovery,
+        (game, module),
+        profile,
+        out,
+        silt_rule,
+        silt_walls,
+        silt_contact,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("bake-floor: {why}");
@@ -38,6 +47,7 @@ fn bake(
     out: Option<&Path>,
     silt_rule: Option<&str>,
     silt_walls: bool,
+    silt_contact: bool,
 ) -> Result<(), String> {
     let started = Instant::now();
     let (scene, walk) = viewer::module_floor_rooms(discovery, game, module, profile)?;
@@ -54,6 +64,9 @@ fn bake(
         Some(rule) => silt::raise(&scene, &file, rule, silt_walls)?,
         None => floor_bake::bake(&scene.rooms, &scene.models, &scene.area_data, &walk)?,
     };
+    if silt_contact {
+        silt::contact::write(&scene, &bake, &folder)?;
+    }
     let bytes = bake.encode();
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

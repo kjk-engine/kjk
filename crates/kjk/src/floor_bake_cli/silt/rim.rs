@@ -16,7 +16,9 @@ fn vertex(e: &mut Entry, a: usize, b: usize) -> u32 {
             .normalize_or(Vec3::from_array(e.normals[a]))
             .to_array(),
     );
-    e.contact.push(0.);
+    // During subdivision this channel holds the lift already baked
+    // into the endpoints. Interpolate it just like the position.
+    e.contact.push(0.5 * (e.contact[a] + e.contact[b]));
     for uv in [&mut e.uv1, &mut e.uv2] {
         if !uv.is_empty() {
             uv.push(
@@ -45,7 +47,7 @@ fn refine(e: &mut Entry, m: Mat4, fans: &Fans) {
         todo.truncate(n);
         let points = tri.map(|i| m.transform_point3(Vec3::from_array(e.positions[i as usize])));
         let mut side = None;
-        let mut longest = 0.32 * 0.32;
+        let mut longest = 0.22 * 0.22;
         for i in 0..3 {
             let a = points[i];
             let b = points[(i + 1) % 3];
@@ -77,7 +79,21 @@ fn refine(e: &mut Entry, m: Mat4, fans: &Fans) {
 
 pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) -> u64 {
     let count = e.positions.len();
+    // Long edges can bridge a deposit with both endpoints on bare soil.
+    // Only make up missing height, never double-lift the original bed.
+    for (pos, lift) in e.positions.iter().zip(&mut e.contact) {
+        *lift = fill(fans, m.transform_point3(Vec3::from_array(*pos)));
+    }
     refine(e, m, fans);
+    let inverse = m.inverse();
+    for i in count..e.positions.len() {
+        let p = m.transform_point3(Vec3::from_array(e.positions[i]));
+        let missed = (fill(fans, p) - e.contact[i]).max(0.0);
+        if missed > 0.01 {
+            let rise = (missed - 0.01).min(0.12);
+            e.positions[i] = inverse.transform_point3(p + Vec3::Z * rise).to_array();
+        }
+    }
     let at = |i: u32| m.transform_point3(Vec3::from_array(e.positions[i as usize]));
     // Group split UV seams by position. Internal edges occur twice.
     let key = |p: Vec3| (p * 1000.).round().as_ivec3().to_array();
@@ -87,7 +103,7 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) 
     // Floor bakes otherwise have zero contact. Carry the local silt
     // cover into shading without changing the level puddle bed.
     for (contact, &height) in e.contact.iter_mut().zip(&heights) {
-        *contact = smooth(0.01, 0.115, height);
+        *contact = smooth(0.003, 0.092, height);
     }
     let mut edges = HashMap::new();
     for tri in e.indices.chunks_exact(3) {
@@ -130,7 +146,6 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) 
             cover[i] = 0.5 * (cover[i] + sum / n);
         }
     }
-    let inverse = m.inverse();
     let mut extra = HashMap::new();
     for (a, b, _) in rim {
         let [[aa, outer_a], [bb, outer_b]] = [a, b].map(|i| {
@@ -142,8 +157,11 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) 
                 // the outer edge down behind it.
                 let amount = cover[j];
                 let pocket = drift(p.truncate(), 0.53, 412);
-                let reach = 0.30 + 0.22 * pocket;
-                let crest = (dir * (0.63 * reach)).extend(0.025 + 0.085 * pocket);
+                // Short, broad piles alternate with washed-out sections.
+                let clods = drift(p.truncate(), 0.24, 7129);
+                let pile = smooth(0.36, 0.78, 0.55 * pocket + 0.45 * clods);
+                let reach = 0.32 + 0.20 * pocket + 0.11 * pile;
+                let crest = (dir * (0.63 * reach)).extend(0.028 + 0.052 * pocket + 0.155 * pile);
                 let end = (dir * reach).extend(-0.15);
                 [crest, end].map(|offset| {
                     let id = vertex(e, j, j);
@@ -158,8 +176,8 @@ pub(super) fn shape(e: &mut Entry, m: Mat4, fans: &Fans, sites: &mut Vec<Vec3>) 
             let [p, q, r] =
                 [a, b, aa].map(|i| m.transform_point3(Vec3::from_array(e.positions[i as usize])));
             let n = (q - p).cross(r - p).normalize_or_zero();
-            if n.z.abs() > 0.68 && p.distance(q) > 0.045 {
-                sites.push((p + q + r) / 3.0);
+            if n.z.abs() > 0.60 && p.distance(q) > 0.045 {
+                sites.push((p + q + 2.0 * r) / 4.0);
             }
         }
         e.indices
@@ -199,7 +217,7 @@ mod tests {
         assert!(
             e.positions
                 .iter()
-                .any(|p| p[0].abs() < 0.01 && p[1].abs() < 0.01)
+                .any(|p| p[0].abs() < 0.01 && p[1].abs() < 0.01 && p[2] > 0.10)
         );
         assert_eq!(e.normals.len(), n);
         assert_eq!(e.uv1.len(), n);

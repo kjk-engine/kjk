@@ -1,5 +1,6 @@
 //! Raise the existing floor around selected fitted pieces. Work from the
 //! original bake each time so artist-placed stones keep their XY positions.
+pub(super) mod contact;
 mod rim;
 mod scree;
 

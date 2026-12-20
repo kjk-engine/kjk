@@ -688,6 +688,10 @@ enum Command {
         /// Extend the silt into gaps along the profile's baked rock walls.
         #[arg(long, requires = "silt_rule")]
         silt_walls: bool,
+        /// Also write a copy of the rock bake with soil contact measured
+        /// from the finished bank. Requires a separate output layer.
+        #[arg(long, requires = "silt_walls")]
+        silt_contact: bool,
     },
     /// Compute the 3D wall and trunk surface measures for hanging plants
     /// (`flora/<area>.hanging.toml`) and write the field cache
@@ -2170,6 +2174,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             out,
             silt_rule,
             silt_walls,
+            silt_contact,
         }) => {
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(loaded) => loaded,
@@ -2182,6 +2187,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 out.as_deref(),
                 silt_rule.as_deref(),
                 silt_walls,
+                silt_contact,
             )
         }
         Some(Command::BakeHanging { module, game, out }) => {

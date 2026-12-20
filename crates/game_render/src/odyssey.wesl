@@ -1043,6 +1043,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let lightmap = lightmap_texel.rgb;
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
+    var soil_drain = 0.0;
+@if(GROUND_LAYERS && VERTEX_TANGENTS && !ROCK_WALL && !BARK && !OWN_SURFACE) {
+    // Silt on shaped floors uses tangent W above the usual unit sign.
+    // Outside the lifted patches the floor keeps its full rain film.
+    if ground_on {
+        soil_drain = smoothstep(0.005, 0.48, abs(in.world_tangent.w) - 1.0);
+    }
+}
     var shade_normal = geom_normal;
 @if(ENHANCED_LIGHTING) {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
@@ -1053,7 +1061,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(ROCK_WALL) {
         shade_normal = wall_hit_normal;
 } @else {
-        shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
+        // Keep the grains of the floor visible on the drained mounds.
+        let grain = ground_px.normal * (1.0 + 0.85 * soil_drain);
+        shade_normal = ground_shading_normal(geom_normal, grain);
 }
     }
 }
@@ -1065,14 +1075,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // Carry the floor's rain response up the soil bank in proportion
     // to the soil covering the rock. Pieces and bark have their own coats.
     var soil_share = 1.0;
-    var soil_drain = 0.0;
-@if(GROUND_LAYERS && VERTEX_TANGENTS && !ROCK_WALL && !BARK && !OWN_SURFACE) {
-    // Silt on shaped floors uses tangent W above the usual unit sign.
-    // Outside the lifted patches the floor keeps its full rain film.
-    if ground_on {
-        soil_drain = smoothstep(0.015, 0.56, abs(in.world_tangent.w) - 1.0);
-    }
-}
 @if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE) {
     soil_share = wall_foot_share;
     soil_drain = wall_porous;
@@ -1413,9 +1415,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // The top of the bank drains between the grains. Keep the lower
     // edge saturated and narrow the continuous coat to the wet pockets.
     if soil_drain > 0.0 {
-        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, 0.43), soil_drain);
-        wet_film.x *= 1.0 - 0.80 * soil_drain;
-        coat.x *= 1.0 - 0.80 * soil_drain;
+        pbr.roughness = mix(pbr.roughness, max(pbr.roughness, 0.59), soil_drain);
+        wet_film.x *= 1.0 - 0.91 * soil_drain;
+        coat.x *= 1.0 - 0.91 * soil_drain;
         coat.y = mix(coat.y, max(coat.y, 0.33), soil_drain);
     }
 }
