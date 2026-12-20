@@ -606,6 +606,10 @@ enum Command {
         /// The floors' textures, with commas between, e.g. dxn_grs6,dxn_dirt2
         #[arg(long, value_delimiter = ',')]
         textures: Vec<String>,
+        /// The textures of meshes to lay out from the side each face looks
+        /// to, such as crates and walls, with commas between
+        #[arg(long, value_delimiter = ',')]
+        sides: Vec<String>,
         /// k1 or tsl
         #[arg(long, default_value = "tsl")]
         game: String,
@@ -2121,10 +2125,11 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::UnwrapFloors {
             module,
             textures,
+            sides,
             game,
             gap,
             out,
-        }) => floor_unwrap::run(&discover(), &game, &module, &textures, gap, &out),
+        }) => floor_unwrap::run(&discover(), &game, &module, &textures, &sides, gap, &out),
         Some(Command::RoomPart {
             module,
             part,
