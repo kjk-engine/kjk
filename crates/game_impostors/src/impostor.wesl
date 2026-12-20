@@ -282,11 +282,14 @@ fn blended(in: Varyings) -> Blend {
 /// is, so a dark tree does not turn pale under an HDR fog colour. A tree
 /// takes at most `fog_range.z` of it.
 @if(!PREPASS_PIPELINE)
-fn band_fog(colour: vec3<f32>, distance: f32, linear: bool) -> vec3<f32> {
+fn band_fog(colour: vec3<f32>, distance: f32, low: f32, linear: bool) -> vec3<f32> {
     let range = rain_map::fog_range_now(rain_map_params, params.fog_range.xy);
     let fog_colour = params.fog_color.rgb
         + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
-    let amount = (1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0)) * params.fog_range.z;
+    // Separate the clear near leaves from the mistier rear silhouettes.
+    // Extra haze low in the trees fades out at both ends of the fog range.
+    let t = smoothstep(range.x, max(range.x + 1e-4, range.y), distance);
+    let amount = (t + low * t * (1.0 - t) * 0.85) * params.fog_range.z;
     if amount <= 0.0 {
         return colour;
     }
@@ -352,10 +355,11 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // the area's light does, and the stored colour where it is not.
     let linear_main = clock.z > 0.5;
     // Leaves deep in the crown are shaded by the leaves around them.
-    let inside = mix(0.19, 1.0, smoothstep(-0.20, 0.43, look.depth));
+    let inside = mix(0.14, 1.0, smoothstep(-0.20, 0.43, look.depth));
     // Upper clusters see the open sky. The lower forks are in the
     // shadow of their own crown.
-    let top = smoothstep(0.43, 0.94, in.at.z / params.centre.w);
+    let height = in.at.z / params.centre.w;
+    let top = smoothstep(0.43, 0.94, height);
     let canopy = mix(0.35, 1.26, top);
     let lit = params.light.rgb * mix(1.0, sky * inside * canopy, params.light.w);
     var colour = look.color.rgb * lit;
@@ -376,8 +380,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         + fresnel * smoothstep(0.36, 0.90, reflected.z)) * exposed;
     let rain = select(0.0, clamp(rain_map_params.weather.z, 0.0, 1.0),
         rain_map_params.weather.w > 0.5);
-    let wet = params.light.rgb * vec3<f32>(0.75, 0.89, 0.98)
-        * (0.003 * exposed + 0.69 * rain * sheen);
+    let wet = params.light.rgb * vec3<f32>(0.67, 0.87, 1.0)
+        * (0.003 * exposed + 0.86 * rain * sheen);
     if linear_main {
         colour += wet;
     } else {
@@ -390,7 +394,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let axis = normalize(in.eye - params.centre.xyz);
         let offset = look.depth * params.grid.y * in.tree.y / max(dot(axis, to_eye), 0.25);
         let range_m = length(in.world_position - view.world_position);
-        colour = band_fog(colour, max(range_m - offset, 0.0), linear_main);
+        let low = 1.0 - smoothstep(0.05, 0.47, height);
+        colour = band_fog(colour, max(range_m - offset, 0.0), low, linear_main);
     }
     return vec4<f32>(colour, 1.0);
 }
