@@ -349,3 +349,14 @@ fn a_rule_reads_the_green_edge() {
     assert_eq!(grows(0.0), 0);
     assert_eq!(grows(1.0), 500);
 }
+
+#[test]
+fn distance_xy_uses_game_metres_and_ignores_height() {
+    use kjk_game::flora_rules::{Expr, Names};
+    let names = Names::new();
+    let distance = Expr::parse("distance_xy(2, -3)", &names).unwrap();
+    let p = glam::Vec2::new(5.0, 1.0);
+    assert_eq!(distance.eval(&[], p), 5.0);
+    assert_eq!(distance.eval_3d(&[], p.extend(100.0)), 5.0);
+    assert!(Expr::parse("distance_xy(2)", &names).is_err());
+}

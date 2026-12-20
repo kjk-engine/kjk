@@ -749,7 +749,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let moss = smoothstep(0.0, 0.12, wet_rgb.g - wet_rgb.r);
             let tint = mix(vec3<f32>(0.81, 0.85, 0.88), vec3<f32>(0.66, 0.82, 0.65), moss);
             let shoulder = 1.0 / (1.0 + 1.8 * max(0.0, value - 0.12));
-            ground_px.colour = mix(vec3<f32>(value), wet_rgb, 0.13) * tint * shoulder;
+            // Mud wicks up the buried edge. Leave moss rougher than the
+            // exposed wet facets so only the bare stone carries sharp glints.
+@if(MATERIAL_WEATHER) {
+            let rain = clamp(weather.rain.z, 0.0, 1.0);
+} @else {
+            let rain = 0.0;
+}
+            let stain = 1.0 - smoothstep(0.25, 0.96, contact);
+            let soaked = mix(0.69, 0.48, stain);
+            let mineral = mix(vec3<f32>(value), wet_rgb, 0.13) * tint * shoulder;
+            ground_px.colour = mineral * mix(1.0, soaked, rain);
+            let film_r = 0.14 + 0.14 * ground_px.roughness + 0.18 * moss;
+            ground_px.roughness = mix(ground_px.roughness, min(ground_px.roughness, film_r), rain);
+            ground_px.occlusion *= 1.0 - 0.32 * rain * stain;
         }
 }
 @if(HAS_PAINT_COAT || WET_SURFACE) {
@@ -1098,7 +1111,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let soak = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - ground_stamp_out);
             let soil_value = dot(base.rgb, LUMA);
             let earth = mix(vec3<f32>(soil_value), base.rgb, 0.55)
-                / (1.0 + 1.75 * max(0.0, soil_value - 0.28));
+                / (1.0 + 2.7 * max(0.0, soil_value - 0.23));
             base = vec4<f32>(mix(base.rgb, earth * vec3<f32>(0.56, 0.56, 0.57), soak), base.a);
             // Water fills the small pores. Keep the larger changes of
             // slope in the normal and the litter's own roughness.
@@ -2225,6 +2238,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                 }
             }
+        }
+}
+@if(WET_SURFACE && OWN_SURFACE && ROCK_WALL) {
+        // Wet stone ridges reflect the same overhead light as the trail.
+        if ground_on && ground.water_look.y > 0.5 && baked_room && pbr_on && weather.light.y > 0.0 {
+            let up = smoothstep(0.22, 0.89, reflect(-view_dir, shade_normal).y);
+            let sky = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
+            let coat = clamp(weather.rain.z, 0.0, 1.0) * (1.0 - wall_foot_share) * pbr.cavity;
+            let slick = 1.0 - smoothstep(0.21, 0.48, ground_px.roughness);
+            pbr_spec += sky * (0.058 * coat * slick * up * up * up);
         }
 }
 @if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
