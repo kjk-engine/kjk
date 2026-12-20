@@ -150,7 +150,7 @@ fn masks_a_square_of_walkmesh() {
         (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
         (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
     ];
-    let mask = GroundMask::build(&ground, &faces, None, &[], &[]).unwrap();
+    let mask = GroundMask::build(&ground, &faces, &[], None, &[], &[]).unwrap();
     assert_eq!(mask.cell, 0.5);
     assert_eq!(mask.width, 8 + 2 * MARGIN_CELLS as usize);
     // The cover layer's 0.5 is a quarter of MAX_WEIGHT in every cell.
@@ -166,4 +166,34 @@ fn measures_the_distance_to_plants() {
     assert!((d[9 * 20 + 9] - 7.0f32.hypot(7.0) * 0.5).abs() < 0.4);
     let none = distance_to(&[], Vec2::ZERO, 0.5, 4, 4);
     assert!(none.iter().all(|v| *v == PLANTS_FAR_M));
+}
+
+#[test]
+fn covers_faces_nobody_walks_on() {
+    let ground = Ground::parse(FILE, Path::new("tat_m18aa.toml")).unwrap();
+    let walk = vec![
+        (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
+        (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
+    ];
+    // A backdrop dune from 20 to 30 m along X, far past the walkmesh.
+    let drawn = vec![
+        [[20.0, 0.0, 2.0], [30.0, 0.0, 2.0], [30.0, 4.0, 2.0]],
+        [[20.0, 0.0, 2.0], [30.0, 4.0, 2.0], [20.0, 4.0, 2.0]],
+    ];
+    let mask = GroundMask::build(&ground, &walk, &drawn, None, &[], &[]).unwrap();
+    let cell = |x: f32, y: f32| {
+        let c = ((Vec2::new(x, y) - mask.min) / mask.cell).floor();
+        c.y as usize * mask.width + c.x as usize
+    };
+    let dune = cell(25.0, 2.0);
+    // The dune's cell has the rules' weights, but nobody walks there.
+    assert_eq!(mask.data[dune * 4 + 1], 64);
+    assert!(!mask.walkable[dune]);
+    assert!(mask.walkable[cell(2.0, 2.0)]);
+    // Between the walkmesh's margin and the dune, nothing is drawn.
+    let gap = cell(12.0, 2.0);
+    assert_eq!(&mask.data[gap * 4..gap * 4 + 4], &[0, 0, 0, 0]);
+    // Without drawn faces the mask is the walkmesh's alone, as before.
+    let before = GroundMask::build(&ground, &walk, &[], None, &[], &[]).unwrap();
+    assert_eq!(before.width, 8 + 2 * MARGIN_CELLS as usize);
 }

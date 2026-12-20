@@ -4226,14 +4226,17 @@ fn area_ground(
     area: &asset_odyssey::module::AreaIr,
     area_data: &crate::area_data::AreaData,
     area_walk: &[(u32, [[f32; 3]; 3])],
+    floors: &[(String, Vec<[[f32; 3]; 3]>)],
     plants: &[Vec2],
     ground: crate::ground::Ground,
 ) -> Option<Arc<crate::ground::AreaGround>> {
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
+    let drawn = crate::ground::drawn_faces(&ground.textures, floors);
     let (mask, measures) = crate::ground::GroundMask::build_measured(
         &ground,
         area_walk,
+        &drawn,
         surfaces.as_ref(),
         &gates,
         plants,
@@ -4496,6 +4499,9 @@ pub struct GroundJob {
     source: GrassSource,
     area_data: Arc<crate::area_data::AreaData>,
     plants: Vec<Vec2>,
+    /// The rooms' upward faces by texture (`ground::floor_faces`), from
+    /// which the mask takes the faces its ground's textures draw.
+    floors: Vec<(String, Vec<[[f32; 3]; 3]>)>,
 }
 
 impl GroundJob {
@@ -4519,6 +4525,10 @@ impl GroundJob {
             source,
             area_data: Arc::clone(&scene.area_data),
             plants,
+            floors: crate::ground::floor_faces(&crate::wall_bake::room_meshes(
+                &scene.rooms,
+                &scene.models,
+            )),
         })
     }
 
@@ -4540,7 +4550,7 @@ impl GroundJob {
         });
         let area_walk: Vec<(u32, [[f32; 3]; 3])> = walks.into_iter().flatten().flatten().collect();
         let ground = self.area_data.ground().and_then(|g| {
-            area_ground(resolver, area, &self.area_data, &area_walk, &self.plants, g)
+            area_ground(resolver, area, &self.area_data, &area_walk, &self.floors, &self.plants, g)
         });
         if ground.is_none() && self.area_data.has_ground() {
             return Err("the ground file does not read or its mask does not build".into());
@@ -5234,7 +5244,11 @@ pub fn module_scene_with(
         plants = crate::grass_load::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }
-    let ground = ground.and_then(|g| area_ground(resolver, area, &area_data, &area_walk, &plants, g));
+    let floors = ground.as_ref().map_or_else(Vec::new, |_| {
+        crate::ground::floor_faces(&crate::wall_bake::room_meshes(&rooms, &models))
+    });
+    let ground = ground.and_then(|g| area_ground(resolver, area, &area_data, &area_walk, &floors, &plants, g));
+    drop(floors);
     let floor_shapes = floor_shapes.filter(|_| ground.is_some());
     let walls = area_data.walls();
     laps.lap("ground");

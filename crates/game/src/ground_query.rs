@@ -8,8 +8,9 @@
 //!
 //! It answers nothing, and the caller uses the walkmesh's `collision::Ground`
 //! as before, when the run is under Classic lighting, when the area has no
-//! ground file, when the point lies outside the mask, or when no layer has
-//! any weight there (a metal deck in a sand area). The mask is built under
+//! ground file, when the point lies outside the mask or on a face nobody
+//! walks on, or when no layer has any weight there (a metal deck in a sand
+//! area). The mask is built under
 //! Classic lighting too, so the query checks the lighting itself.
 
 use bevy::math::Vec2;
@@ -63,6 +64,11 @@ pub fn ground_at_any_lighting(g: &AreaGround, at: Vec2, pool_m: f32) -> Option<G
         return None;
     }
     let i = c.y as usize * m.width + c.x as usize;
+    // Faces nobody walks on (`GroundMask::walkable`) make no prints and no
+    // steps.
+    if !m.walkable.get(i).copied().unwrap_or(false) {
+        return None;
+    }
     let weights = m.data.get(i * 4..i * 4 + 4)?;
     let total = weights.iter().map(|&v| v as f32).sum::<f32>();
     if total <= 0.0 {
@@ -87,11 +93,16 @@ pub fn ground_at_any_lighting(g: &AreaGround, at: Vec2, pool_m: f32) -> Option<G
         })
         .sum::<f32>()
         / total.max(1.);
+    // The boots' wet map lies on the walkmesh's own grid (`walk_grid`).
+    let [ox, oy, walk_width, walk_height] = m.walk_grid;
+    let (wx, wy) = (c.x as usize, c.y as usize);
+    let in_walk = wx >= ox && wy >= oy && wx - ox < walk_width && wy - oy < walk_height;
     let wet = if pool_m > 0. {
         1.
     } else {
         boots
-            .and_then(|(_, wet, _)| wet.get(i))
+            .filter(|_| in_walk)
+            .and_then(|(_, wet, _)| wet.get((wy - oy) * walk_width + wx - ox))
             .map_or(0., |&w| w as f32 / 255.)
     };
     let layer = &layers[strongest];

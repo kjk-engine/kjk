@@ -1,6 +1,7 @@
 //! The ground query (`game::ground_query`): the strongest layer at a point
 //! with its share, its material's sound, dust and print look, the softness,
-//! no answer outside the mask, and no answer under Classic lighting.
+//! no answer outside the mask or on a face nobody walks on, and no answer
+//! under Classic lighting.
 //!
 //! Built only with `--features rig`, as it reads the game's library.
 
@@ -45,7 +46,7 @@ fn area() -> AreaGround {
         (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
         (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
     ];
-    let mask = GroundMask::build(&ground, &faces, None, &[], &[]).unwrap();
+    let mask = GroundMask::build(&ground, &faces, &[], None, &[], &[]).unwrap();
     AreaGround {
         ground,
         mask,
@@ -87,4 +88,20 @@ fn answers_nothing_under_classic_lighting() {
     assert!(ground_at(&g, Vec2::new(2.0, 2.0), 0.0).is_none());
     kjk_game::rolloff::force("enhanced").unwrap();
     assert!(ground_at(&g, Vec2::new(2.0, 2.0), 0.0).is_some());
+}
+
+#[test]
+fn answers_nothing_on_faces_nobody_walks_on() {
+    let mut g = area();
+    let drawn = vec![
+        [[20.0, 0.0, 2.0], [30.0, 0.0, 2.0], [30.0, 4.0, 2.0]],
+        [[20.0, 0.0, 2.0], [30.0, 4.0, 2.0], [20.0, 4.0, 2.0]],
+    ];
+    let faces = vec![
+        (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
+        (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
+    ];
+    g.mask = GroundMask::build(&g.ground, &faces, &drawn, None, &[], &[]).unwrap();
+    assert!(ground_at_any_lighting(&g, Vec2::new(25.0, 2.0), 0.0).is_none());
+    assert!(ground_at_any_lighting(&g, Vec2::new(2.0, 2.0), 0.0).is_some());
 }
