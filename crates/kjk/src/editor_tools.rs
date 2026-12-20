@@ -215,6 +215,22 @@ pub(crate) struct DetailBakeArgs {
     /// bake that does not fit them
     #[arg(long)]
     pub(crate) stamp: Option<std::path::PathBuf>,
+    /// Hold each room to a share of its own level, which this bake works
+    /// out from the stored lightmaps as a first bake reports it: original,
+    /// lit or live. It takes the place of a first bake and --levels
+    #[arg(long)]
+    pub(crate) levels_of: Option<String>,
+    /// With --levels-of, the share of each room's level the bake aims at
+    /// (1 when left out)
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) share: f32,
+    /// With --levels-of, the most any room aims at (no most when left out)
+    #[arg(long)]
+    pub(crate) ceiling: Option<f32>,
+    /// With --levels-of, the file the rooms' aims are written to, as a
+    /// levels file for --levels
+    #[arg(long)]
+    pub(crate) levels_out: Option<std::path::PathBuf>,
     /// The folder the files are written to
     #[arg(long, default_value_os_t = detail_bake::default_out())]
     pub(crate) out: std::path::PathBuf,
@@ -258,6 +274,10 @@ pub(crate) fn detail_bake(
         sky_bounce_gain,
         fingerprint,
         stamp,
+        levels_of,
+        share,
+        ceiling,
+        levels_out,
         out,
     } = args;
     if fingerprint || stamp.is_some() {
@@ -311,6 +331,23 @@ pub(crate) fn detail_bake(
         eprintln!("detail-bake: give the fitted lights with --lights");
         return ExitCode::from(2);
     };
+    let levels_of = match levels_of.as_deref() {
+        None => None,
+        Some(of @ ("original" | "lit" | "live")) => Some(detail_bake::LevelsOf {
+            of: of.to_string(),
+            share,
+            ceiling,
+            out: levels_out,
+        }),
+        Some(other) => {
+            eprintln!("--levels-of: give original, lit or live, not {other}");
+            return ExitCode::from(2);
+        }
+    };
+    if levels_of.is_some() && levels.is_some() {
+        eprintln!("detail-bake: give --levels or --levels-of, not both");
+        return ExitCode::from(2);
+    }
     let options = detail_bake::GpuOptions {
         probe,
         levels,
@@ -339,6 +376,7 @@ pub(crate) fn detail_bake(
             .collect(),
         sky_bounces,
         sky_bounce_gain,
+        levels_of,
     };
     detail_bake::run(
         &discover(),
