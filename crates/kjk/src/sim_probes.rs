@@ -150,6 +150,9 @@ const GROUPS: &[Group] = &[
     ("area builders", kjk_game::area_builds::probes),
     ("render facts", kjk_game::render_facts::probes),
     ("report performance", kjk_game::report_perf::probes),
+    #[cfg(feature = "fsr")]
+    ("frame gen pacing", kjk_game::frame_gen::pacing::probes),
+    ("view cache", kjk_game::view_cache::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),

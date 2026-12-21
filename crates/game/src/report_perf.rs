@@ -658,6 +658,24 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
                 fps, p50, p95, p99, max,
             );
         }
+        if let (Some(p50), Some(p95), Some(max)) = (
+            fg.telemetry.fg_gpu_p50_ms,
+            fg.telemetry.fg_gpu_p95_ms,
+            fg.telemetry.fg_gpu_max_ms,
+        ) {
+            let _ = writeln!(
+                out,
+                "Frame generation GPU passes took {:.2} ms at the median, {:.2} ms at the 95th percentile, and {:.2} ms at most.",
+                p50, p95, max,
+            );
+        }
+        if let Some(pacer_ms) = fg.telemetry.pacer_interval_ms {
+            let _ = writeln!(
+                out,
+                "The frame generation pacer targeted a {:.2} ms half-frame interval and reset {} times.",
+                pacer_ms, fg.telemetry.pacer_resets,
+            );
+        }
     }
     if let Some(latency) = &facts.latency {
         latency_text(out, latency);

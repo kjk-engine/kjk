@@ -304,8 +304,10 @@ fn prepare(
     frame: Res<ExposureFrame>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut caches: ResMut<ExposureCaches>,
 ) {
+    crate::view_cache::prune(&mut caches.0, live_views.as_deref());
     for entity in &stale {
         commands.entity(entity).remove::<PreNeuralInputs>();
     }

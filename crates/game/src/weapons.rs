@@ -2300,6 +2300,10 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
+    /// True once `root` has been observed in `Transform` after its spawn
+    /// command flushed; if `root` later disappears, the slot is cleared
+    /// instead of calling `hang` on a despawned entity every frame.
+    seen_live: bool,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2669,6 +2673,7 @@ impl Wielded {
                     .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
                 swing: None,
                 settle: false,
+                seen_live: false,
             })
         });
         Wielded {
@@ -2893,8 +2898,16 @@ impl Wielded {
         };
         let trail_ms = asset_ja::saber_trail_ms(at.torso).max(at.odyssey_trail_ms);
         let mut drawn = Drawn::default();
-        for (slot, wield) in self.slots.iter_mut().enumerate() {
-            let Some(wield) = wield else { continue };
+        for (slot, entry) in self.slots.iter_mut().enumerate() {
+            let Some(wield) = entry.as_mut() else {
+                continue;
+            };
+            if transforms.contains(wield.root) {
+                wield.seen_live = true;
+            } else if wield.seen_live {
+                *entry = None;
+                continue;
+            }
             let lowering = at.torso == "TORSO_DROPWEAP1";
             let hiding = at.hiding;
             let held = match (at.guns_in_hand, wield.holster) {

@@ -37,7 +37,7 @@ pub mod gate;
 #[cfg(feature = "fsr")]
 mod compose;
 #[cfg(feature = "fsr")]
-pub(crate) mod pacing;
+pub mod pacing;
 #[cfg(feature = "fsr")]
 mod presenter;
 #[cfg(feature = "fsr")]
@@ -205,6 +205,11 @@ pub struct FrameGenTelemetry {
     pub present_p95_ms: Option<f64>,
     pub present_p99_ms: Option<f64>,
     pub present_max_ms: Option<f64>,
+    pub fg_gpu_p50_ms: Option<f64>,
+    pub fg_gpu_p95_ms: Option<f64>,
+    pub fg_gpu_max_ms: Option<f64>,
+    pub pacer_interval_ms: Option<f64>,
+    pub pacer_resets: u64,
     pub generated_frames: u64,
     pub bypass_frames: u64,
     pub reset_frames: u64,
@@ -221,6 +226,15 @@ struct Shared {
     active_generating: AtomicBool,
     /// Detected VRR state on `Q_pres`: 0 = unknown, 1 = fixed refresh, 2 = VRR active.
     vrr_state: std::sync::atomic::AtomicU8,
+    /// Active real-frame limit in FPS from `display::pace` (`0` = uncapped).
+    real_frame_limit_fps: AtomicU32,
+    /// Latest measured scene GPU time in microseconds (`0` = unknown).
+    scene_gpu_us: AtomicU64,
+    /// Latest measured FG GPU time in microseconds (`0` = unknown).
+    fg_gpu_us: AtomicU64,
+    /// Latest pacer half-interval in microseconds (`0` = unpaced).
+    pacer_interval_us: AtomicU64,
+    pacer_resets: AtomicU64,
     failure: Mutex<Option<FrameGenFailure>>,
     failures: AtomicU32,
     attempt: AtomicU32,
@@ -229,6 +243,7 @@ struct Shared {
     reset_frames: AtomicU64,
     last_action: Mutex<&'static str>,
     present_intervals_ms: Mutex<VecDeque<f64>>,
+    fg_gpu_samples_ms: Mutex<VecDeque<f64>>,
 }
 
 impl Default for Shared {
@@ -238,6 +253,11 @@ impl Default for Shared {
             ready: AtomicBool::new(false),
             active_generating: AtomicBool::new(false),
             vrr_state: std::sync::atomic::AtomicU8::new(0),
+            real_frame_limit_fps: AtomicU32::new(0),
+            scene_gpu_us: AtomicU64::new(0),
+            fg_gpu_us: AtomicU64::new(0),
+            pacer_interval_us: AtomicU64::new(0),
+            pacer_resets: AtomicU64::new(0),
             failure: Mutex::new(None),
             failures: AtomicU32::new(0),
             attempt: AtomicU32::new(0),
@@ -246,6 +266,7 @@ impl Default for Shared {
             reset_frames: AtomicU64::new(0),
             last_action: Mutex::new("disabled"),
             present_intervals_ms: Mutex::new(VecDeque::with_capacity(600)),
+            fg_gpu_samples_ms: Mutex::new(VecDeque::with_capacity(300)),
         }
     }
 }
@@ -386,6 +407,61 @@ impl FrameGenStatus {
         ring.push_back(ms);
     }
 
+    pub(crate) fn set_real_frame_limit_fps(&self, fps: Option<u32>) {
+        self.0
+            .real_frame_limit_fps
+            .store(fps.unwrap_or(0), Ordering::Release);
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn real_frame_limit_period(&self) -> Option<std::time::Duration> {
+        let fps = self.0.real_frame_limit_fps.load(Ordering::Acquire);
+        (fps > 0).then(|| std::time::Duration::from_secs_f64(1.0 / f64::from(fps)))
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn set_scene_gpu_ms(&self, ms: Option<f64>) {
+        let us = ms
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < 500.0)
+            .map_or(0, |v| (v * 1000.0).round() as u64);
+        self.0.scene_gpu_us.store(us, Ordering::Release);
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn total_gpu_period(&self) -> Option<std::time::Duration> {
+        let scene = self.0.scene_gpu_us.load(Ordering::Acquire);
+        let fg = self.0.fg_gpu_us.load(Ordering::Acquire);
+        let total = scene.saturating_add(fg);
+        (total > 0).then(|| std::time::Duration::from_micros(total))
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn record_pacer(&self, interval: std::time::Duration, resets: u64) {
+        self.0
+            .pacer_interval_us
+            .store(interval.as_micros() as u64, Ordering::Release);
+        self.0.pacer_resets.store(resets, Ordering::Release);
+    }
+
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn record_fg_gpu_ms(&self, ms: f64) {
+        if !ms.is_finite() || ms <= 0.0 || ms > 500.0 {
+            return;
+        }
+        self.0
+            .fg_gpu_us
+            .store((ms * 1000.0).round() as u64, Ordering::Release);
+        let mut ring = self
+            .0
+            .fg_gpu_samples_ms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ring.len() >= 300 {
+            ring.pop_front();
+        }
+        ring.push_back(ms);
+    }
+
     #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
     pub(crate) fn clear_present_intervals(&self) {
         self.0
@@ -421,12 +497,35 @@ impl FrameGenStatus {
         } else {
             (None, None, None, None, None)
         };
+        let fg_ring = self
+            .0
+            .fg_gpu_samples_ms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fg_samples: Vec<f64> = fg_ring.iter().copied().collect();
+        drop(fg_ring);
+        let (fg_p50, fg_p95, fg_max) = if fg_samples.len() >= 4 {
+            fg_samples.sort_by(f64::total_cmp);
+            let pct = |p: f64| -> f64 {
+                let idx = ((fg_samples.len() - 1) as f64 * p).round() as usize;
+                fg_samples[idx.min(fg_samples.len() - 1)]
+            };
+            (Some(pct(0.50)), Some(pct(0.95)), fg_samples.last().copied())
+        } else {
+            (None, None, None)
+        };
+        let pacer_us = self.0.pacer_interval_us.load(Ordering::Acquire);
         FrameGenTelemetry {
             presented_fps,
             present_p50_ms: p50,
             present_p95_ms: p95,
             present_p99_ms: p99,
             present_max_ms: max,
+            fg_gpu_p50_ms: fg_p50,
+            fg_gpu_p95_ms: fg_p95,
+            fg_gpu_max_ms: fg_max,
+            pacer_interval_ms: (pacer_us > 0).then(|| pacer_us as f64 / 1000.0),
+            pacer_resets: self.0.pacer_resets.load(Ordering::Acquire),
             generated_frames: self.0.generated_frames.load(Ordering::Relaxed),
             bypass_frames: self.0.bypass_frames.load(Ordering::Relaxed),
             reset_frames: self.0.reset_frames.load(Ordering::Relaxed),

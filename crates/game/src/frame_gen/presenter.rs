@@ -23,7 +23,7 @@ use sp_fidelity_wgpu::presentation::pacing::FramePacingTuning;
 
 use super::compose::{ComposeUiInputs, FgComposeSnapshot, FgCompositor, FgDeferredNoise};
 use super::gate::FgFrameAction;
-use super::pacing::{HighResWaiter, TrimmedPacer, dwm_vblank_period};
+use super::pacing::{HighResWaiter, PacerSample, TrimmedPacer, dwm_vblank_period};
 #[cfg(any(windows, target_os = "linux"))]
 use super::vk_present::{VkPresentEngine, VkPresentSync};
 use super::worker::{
@@ -76,7 +76,17 @@ impl VkGpuTimeline {
         self.next_value.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    fn wait(&self, target: u64, stop: &AtomicBool) -> Instant {
+    /// Waits for `target` to be reached on the GPU timeline semaphore. Returns
+    /// `(completed_at, already_done)` where `already_done` is `true` when the
+    /// counter had already reached `target` before the wait began (meaning the
+    /// pacer thread's own sleeps hid the true GPU completion time).
+    fn wait(&self, target: u64, stop: &AtomicBool) -> (Instant, bool) {
+        // SAFETY: `self.semaphore` belongs to `self.raw_device`.
+        if let Ok(value) = unsafe { self.raw_device.get_semaphore_counter_value(self.semaphore) }
+            && value >= target
+        {
+            return (Instant::now(), true);
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         let semaphores = [self.semaphore];
         let values = [target];
@@ -86,13 +96,13 @@ impl VkGpuTimeline {
         let slice_ns = Duration::from_millis(50).as_nanos() as u64;
         loop {
             if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Instant::now();
+                return (Instant::now(), false);
             }
             // SAFETY: `self.semaphore` belongs to `self.raw_device`.
             match unsafe { self.raw_device.wait_semaphores(&info, slice_ns) } {
-                Ok(()) => return Instant::now(),
+                Ok(()) => return (Instant::now(), false),
                 Err(ash::vk::Result::TIMEOUT) => continue,
-                Err(_) => return Instant::now(),
+                Err(_) => return (Instant::now(), false),
             }
         }
     }
@@ -158,6 +168,9 @@ struct PresentFrameOut {
 
 struct PresentJob {
     gpu_done: GpuDoneWait,
+    /// Unthrottled CPU/render real-frame period measured on the render thread
+    /// excluding `pacer_tx.send` and `retire_slot` waits.
+    unthrottled_period: Option<Duration>,
     #[cfg(any(windows, target_os = "linux"))]
     ready_sem: Option<(ash::vk::Semaphore, u64)>,
     surface: Arc<wgpu::Surface<'static>>,
@@ -265,6 +278,10 @@ struct FgPresenterInner {
     #[cfg(any(windows, target_os = "linux"))]
     vk_sync: Option<Arc<VkPresentSync>>,
     pacer_tx: Option<SyncSender<PresentJob>>,
+    /// Wall clock right after the previous `pacer_tx.send` returned, used to
+    /// measure the render thread's unthrottled real-frame period excluding
+    /// presenter handoff waits.
+    last_handoff_done: Option<Instant>,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     dump_seen: u64,
@@ -353,12 +370,12 @@ impl FgPresenterInner {
         // across our 2 presentation slots.
         let (pacer_tx, present_rx) = mpsc::sync_channel::<PresentJob>(0);
 
-        let pass_timer = if crate::pass_times::wanted()
-            && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
-        {
+        let pass_timer = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             Some(FgPassTimer::new(
                 device.clone(),
                 f64::from(queue.get_timestamp_period()),
+                status.clone(),
+                crate::pass_times::wanted(),
             ))
         } else {
             None
@@ -434,6 +451,7 @@ impl FgPresenterInner {
             #[cfg(any(windows, target_os = "linux"))]
             vk_sync,
             pacer_tx: Some(pacer_tx),
+            last_handoff_done: None,
             stop,
             workers,
             dump_seen: 0,
@@ -1410,6 +1428,10 @@ impl FgPresenterInner {
         };
         let t3 = Instant::now();
         self.last_submission = Some(ready);
+        let unthrottled_period = self.last_handoff_done.map(|prev| {
+            let retire = Duration::from_secs_f64((retire_ms / 1000.0).max(0.0));
+            t3.saturating_duration_since(prev).saturating_sub(retire)
+        });
 
         // Optional visual-QA PNG dump (`KJK_FG_DUMP_DIR`, optional `KJK_FG_DUMP_SKIP`).
         if let Some(dir) = dump_dir()
@@ -1448,6 +1470,7 @@ impl FgPresenterInner {
         );
         let job = PresentJob {
             gpu_done,
+            unthrottled_period,
             #[cfg(any(windows, target_os = "linux"))]
             ready_sem,
             surface: ctx.surface,
@@ -1470,9 +1493,11 @@ impl FgPresenterInner {
         if let Some(tx) = self.pacer_tx.as_ref()
             && tx.send(job).is_ok()
         {
+            self.last_handoff_done = Some(Instant::now());
             self.slots[slot_idx].pending = Some(done_rx);
             self.next_slot = (slot_idx + 1) % self.slots.len();
         } else {
+            self.last_handoff_done = None;
             self.status
                 .fail(false, "FSR 3.1 presentation pacer thread stopped".into());
             needs_reconfig = true;
@@ -1510,18 +1535,22 @@ fn wait_gpu_done(
     device: &wgpu::Device,
     gpu_done: &Receiver<Instant>,
     stop: &AtomicBool,
-) -> Instant {
-    let deadline = Instant::now() + Duration::from_secs(2);
+) -> (Instant, bool) {
+    let arrived = Instant::now();
+    if let Ok(completed) = gpu_done.try_recv() {
+        return (completed, completed <= arrived);
+    }
+    let deadline = arrived + Duration::from_secs(2);
     loop {
         if let Ok(completed) = gpu_done.try_recv() {
-            return completed;
+            return (completed, false);
         }
         if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
-            return Instant::now();
+            return (Instant::now(), false);
         }
         let _ = device.poll(wgpu::PollType::Poll);
         if let Ok(completed) = gpu_done.try_recv() {
-            return completed;
+            return (completed, false);
         }
         thread::sleep(Duration::from_micros(500));
     }
@@ -1592,21 +1621,26 @@ fn presenter_loop(
         if !job.generated || job.reset {
             pacing.reset();
         }
-        let completed_at = match &job.gpu_done {
+        let (completed_at, already_done) = match &job.gpu_done {
             #[cfg(any(windows, target_os = "linux"))]
             GpuDoneWait::VkTimeline(timeline, target) => timeline.wait(*target, &stop),
             GpuDoneWait::Poll(gpu_done) => wait_gpu_done(&device, gpu_done, &stop),
         };
         let (interval, mean_real_period) = if job.generated {
-            pacing.sample(
-                completed_at,
-                job.reset,
-                f64::from(job.tuning.safety_margin_ms),
-                f64::from(job.tuning.variance_factor),
-            )
+            pacing.sample_paced(PacerSample {
+                completed: completed_at,
+                already_done,
+                unthrottled_period: job.unthrottled_period,
+                gpu_period: status.total_gpu_period(),
+                frame_limit_period: status.real_frame_limit_period(),
+                reset: job.reset,
+                safety_margin_ms: f64::from(job.tuning.safety_margin_ms),
+                variance_factor: f64::from(job.tuning.variance_factor),
+            })
         } else {
             (Duration::ZERO, Duration::ZERO)
         };
+        status.record_pacer(interval, pacing.resets());
 
         // Fast path: dedicated Vulkan present queue (`Q_pres`, Family 0 Index 1)
         // owning the swapchain — completely independent of Queue 0's render graph.
@@ -1885,15 +1919,19 @@ struct TimerTotals {
 struct FgPassTimer {
     device: wgpu::Device,
     period_ns: f64,
+    status: FrameGenStatus,
+    log_passes: bool,
     slots: Vec<TimerSlot>,
     totals: Arc<Mutex<TimerTotals>>,
 }
 
 impl FgPassTimer {
-    fn new(device: wgpu::Device, period_ns: f64) -> Self {
+    fn new(device: wgpu::Device, period_ns: f64, status: FrameGenStatus, log_passes: bool) -> Self {
         Self {
             device,
             period_ns,
+            status,
+            log_passes,
             slots: Vec::with_capacity(TIMER_SLOTS),
             totals: Arc::new(Mutex::new(TimerTotals::default())),
         }
@@ -1982,6 +2020,8 @@ impl FgPassTimer {
             let read = slot.read.clone();
             let state = Arc::clone(&slot.state);
             let totals = Arc::clone(&self.totals);
+            let status = self.status.clone();
+            let log_passes = self.log_passes;
             let used = slot.used;
             slot.read
                 .slice(..)
@@ -2014,16 +2054,16 @@ impl FgPassTimer {
                         }
                         drop(data);
                         read.unmap();
-                        if valid
-                            && used > 0
-                            && end > start
-                            && let Ok(mut totals) = totals.lock()
-                        {
-                            totals.own_sum_ms += own_ms;
-                            totals.span_sum_ms += (end - start) as f64 * period_ns / 1.0e6;
-                            totals.frames += 1;
-                            if totals.frames >= TIMER_WINDOW {
-                                log_fg_timer(&mut totals);
+                        if valid && used > 0 && end > start {
+                            let span_ms = (end - start) as f64 * period_ns / 1.0e6;
+                            status.record_fg_gpu_ms(span_ms);
+                            if log_passes && let Ok(mut totals) = totals.lock() {
+                                totals.own_sum_ms += own_ms;
+                                totals.span_sum_ms += span_ms;
+                                totals.frames += 1;
+                                if totals.frames >= TIMER_WINDOW {
+                                    log_fg_timer(&mut totals);
+                                }
                             }
                         }
                     } else {
@@ -2040,7 +2080,8 @@ impl Drop for FgPassTimer {
     fn drop(&mut self) {
         self.poll_readback();
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if let Ok(mut totals) = self.totals.lock()
+        if self.log_passes
+            && let Ok(mut totals) = self.totals.lock()
             && totals.frames > 0
         {
             log_fg_timer(&mut totals);

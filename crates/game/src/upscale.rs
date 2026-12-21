@@ -384,9 +384,11 @@ fn resolve(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, history, prepass, id, drawn, jitter, upscale) =
         view.into_inner();
     let Some(pipeline) = pipeline else {

@@ -552,9 +552,11 @@ fn pass(
     queue: Res<RenderQueue>,
     active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     #[cfg(feature = "fsr")] deferred_noise: Option<Res<crate::frame_gen::FgDeferredNoise>>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewVideoEffectCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, grade, id) = view.into_inner();
     let Some(render) = compiled.render(&cache, id.0) else {
         return;

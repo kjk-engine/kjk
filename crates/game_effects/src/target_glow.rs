@@ -280,7 +280,8 @@ fn fade(
 ) {
     let glows = &mut *glows;
     let swap_gen = swap.map(|s| s.generation);
-    if *seen_swap != swap_gen {
+    let swapped = *seen_swap != swap_gen;
+    if swapped {
         *seen_swap = swap_gen;
         for slot in &mut glows.slots {
             slot.clear(&mut commands);
@@ -344,20 +345,25 @@ fn fade(
         );
     }
     let showing = glows.slots.iter().any(|slot| slot.level > 0.0);
-    occlude(
-        glows,
-        showing,
-        &scene,
-        (
-            &children,
-            &mesh_assets,
-            shapes.as_deref(),
-            &odyssey,
-            &copies,
-            &mut materials,
-        ),
-        &mut commands,
-    );
+    // On a `SceneSwap` frame, keep occluders empty so outgoing-module meshes
+    // are not copied right before teardown; background pre-spawning begins on
+    // subsequent frames once the new module's scene is settled.
+    if !swapped || showing {
+        occlude(
+            glows,
+            showing,
+            &scene,
+            (
+                &children,
+                &mesh_assets,
+                shapes.as_deref(),
+                &odyssey,
+                &copies,
+                &mut materials,
+            ),
+            &mut commands,
+        );
+    }
     // A cut material that no mesh copy uses any more is let go. Its copies
     // went with their meshes, as an area's do when the player leaves it, and
     // the map's handle alone would keep the material and its texture loaded
@@ -366,7 +372,7 @@ fn fade(
         Handle::Strong(strong) => std::sync::Arc::strong_count(strong) > 1,
         Handle::Uuid(..) => true,
     });
-    if showing && glows.camera.is_none() {
+    if (showing || (swap_gen.is_some() && !swapped)) && glows.camera.is_none() {
         let mask = images.add(Image::new_target_texture(
             1,
             1,
@@ -430,15 +436,17 @@ fn fade(
     }
 }
 
+/// Maximum number of scene occluder copies spawned per frame in the background
+/// while no target glow is showing, spreading load-time setup across frames so
+/// hovering the first target mid-combat does not trigger a 50-80 ms spike.
+const BACKGROUND_OCCLUDERS_PER_FRAME: usize = 16;
+
 /// Keeps an occluder copy (`GlowMaterial::occluder`) on every solid mesh of
-/// the scene that is not part of a glowing target, while a glow shows: the
-/// rooms, the doors and placeables, and every body, the player's own too.
-/// The glow's camera draws them first, so the mask knows how far away the
-/// nearest surface is at each pixel. The target's outline is hidden where
-/// any of them stands in front of it, and the glow is not painted over a
-/// surface nearer than the outline it comes from (`ui_composite.wgsl`). A
-/// mesh that becomes part of a target loses its copy, and a mesh that goes
-/// takes its copy with it.
+/// the scene that is not part of a glowing target: the rooms, the doors and
+/// placeables, and every body, the player's own too. While no glow is showing,
+/// new occluders are pre-built in small batches (`BACKGROUND_OCCLUDERS_PER_FRAME`)
+/// so the first hover does not spawn every occluder and cutout pipeline in one
+/// frame; while a glow is showing, any remaining occluders spawn immediately.
 #[allow(clippy::type_complexity)]
 fn occlude(
     glows: &mut Glows,
@@ -463,9 +471,6 @@ fn occlude(
     ),
     commands: &mut Commands,
 ) {
-    if !showing {
-        return;
-    }
     let targets: std::collections::HashSet<Entity> = glows
         .slots
         .iter()
@@ -483,7 +488,11 @@ fn occlude(
         .occluder
         .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
         .clone();
+    let mut spawned = 0usize;
     for (entity, mesh, made, skin, held_skin) in scene {
+        if !showing && spawned >= BACKGROUND_OCCLUDERS_PER_FRAME {
+            break;
+        }
         if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
             continue;
         }
@@ -512,6 +521,7 @@ fn occlude(
         }
         let copy = copy.id();
         glows.occluders.insert(entity, copy);
+        spawned += 1;
     }
 }
 

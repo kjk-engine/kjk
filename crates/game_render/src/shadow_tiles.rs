@@ -658,7 +658,8 @@ impl Plugin for ShadowTilesPlugin {
         };
         render_app
             .init_resource::<TileJobs>()
-            .add_systems(ExtractSchedule, extract)
+            .init_resource::<RemovedCutImages>()
+            .add_systems(ExtractSchedule, (extract, extract_removed_cuts))
             .add_systems(RenderStartup, (init, skin_once::init))
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
             // The GPU load meter's first timestamp is queued in `Begin`. The
@@ -1097,6 +1098,25 @@ fn draws_of(
                 });
                 ordinal = ordinal.wrapping_add(1);
             }
+        }
+    }
+}
+
+/// Cut-out images removed or replaced in the main world since last frame,
+/// drained in `prepare` to evict stale `Pipelines::cuts` bind groups and let
+/// unloaded cutout textures free their VRAM.
+#[derive(Resource, Default)]
+struct RemovedCutImages(Vec<AssetId<Image>>);
+
+fn extract_removed_cuts(
+    mut events: bevy::render::Extract<MessageReader<AssetEvent<Image>>>,
+    mut removed: ResMut<RemovedCutImages>,
+) {
+    removed.0.clear();
+    for event in events.read() {
+        match *event {
+            AssetEvent::Removed { id } | AssetEvent::Modified { id } => removed.0.push(id),
+            _ => {}
         }
     }
 }
@@ -1814,6 +1834,7 @@ fn prepare(
     ),
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<Pipelines>,
+    mut removed_cuts: ResMut<RemovedCutImages>,
     (mut ready, mut kept, mut skin): (ResMut<Ready>, ResMut<Kept>, ResMut<SkinOnce>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     rays: Option<Res<kjk_game::render_options::RayQueries>>,
@@ -1823,6 +1844,9 @@ fn prepare(
     ),
 ) {
     let started = Instant::now();
+    for id in removed_cuts.0.drain(..) {
+        pipelines.cuts.remove(&id);
+    }
     let list = lists
         .get(kjk_game::dangly::SWAY.id())
         .map(|list| &list.buffer);

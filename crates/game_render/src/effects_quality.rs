@@ -925,9 +925,13 @@ fn draw_half_size(
     held: Res<Held>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
-    mut bg_cache: Local<HashMap<RetainedViewEntity, ViewHalfSizeCache>>,
+    (live_views, mut bg_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewHalfSizeCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut bg_cache, live_views.as_deref());
     let view_entity = view.entity();
     let (extracted, camera, target, depth, resolution) = view.into_inner();
     let Some(frame) = &held.frame else {

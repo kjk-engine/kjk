@@ -1484,6 +1484,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var incident_direct = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
             let s_lit = select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
+            var hybrid_block_rooms = true;
+@if(TRANSPARENT_SURFACE) {
+            hybrid_block_rooms = false;
+}
             let fitted_res = fitted_lights(
                 position,
                 fight_normal,
@@ -1495,7 +1499,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 s_lit,
                 s_lit,
                 0.0,
-                true,
+                hybrid_block_rooms,
                 pbr_on && has_normal,
                 true,
                 view_dir,
