@@ -210,6 +210,10 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, lk1.y).a;
                 lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
                 lip *= margin * clamp(0.06 + 1.36 * clod * lk1.z + 0.52 * crumbs * lk1.z, 0.0, 1.0) * lk0.w;
+                if dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+                    lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
+                        * (1.0 - smoothstep(0.15, 0.67, edge)) * (0.72 + 0.38 * clod);
+                }
                 // The two slopes of the ridge face opposite ways. Read the
                 // direction across the sole in ground coordinates. Only
                 // the floor needs this normal, never the canvas.

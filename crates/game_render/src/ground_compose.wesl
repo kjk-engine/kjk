@@ -246,13 +246,128 @@ struct GroundTexel {
     colour: vec4<f32>,
     pbr: vec4<f32>,
 }
+// An opt-in floor of loose sand. Work in metres along and across the wind.
+// Each band is centred at zero. Filtering one band leaves the others intact.
+// The canvas and the floor use this same field, including at a pressed boot.
+fn sand_noise(p: vec2<f32>) -> f32 {
+    // Hash four neighbouring cells before interpolation. The fractional
+    // part is taken before the products so millimetre cells stay distinct.
+    let cell = floor(p);
+    let xy = fract(cell.xyxy * vec4<f32>(0.1031, 0.0973, 0.1031, 0.0973)
+        + vec4<f32>(0.0, 0.0, 0.1031, 0.0973));
+    let x = xy.xzxz;
+    let y = xy.yyww;
+    let h = fract((x + 17.73) * (y + 31.32) * (x + y + 1.71));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
+}
+
+fn sand_bands(p: vec2<f32>, width: f32) -> vec4<f32> {
+    let drift = ground_value_noise(p * vec2<f32>(0.034, 0.051));
+    let bend = ground_value_noise(p * vec2<f32>(0.106, 0.14) + vec2<f32>(3.7, 9.1));
+    let wave = p.x / 31.0 + 0.84 * drift + 0.12 * bend;
+    let ridge = abs(fract(wave) - 0.5);
+    let back = 1.0 - 2.0 * sqrt(ridge * ridge + 0.00022);
+    let swell = back * back * (1.6 - 0.6 * back) - 0.38;
+    let fold = ground_value_noise(p * vec2<f32>(0.36, 0.68) + vec2<f32>(11.3, 0.5));
+    // Two wind-scoured scales survive once individual ripples fall
+    // below a pixel. Bend the long crest over tens of metres, then
+    // let shorter, crossing ridges fragment on exposed flanks.
+    let sweep = p.x + 3.5 * drift + 1.7 * bend + 0.53 * fold + 0.085 * p.y;
+    let dune = 0.5 + 0.5 * cos(6.2831853 * (sweep * 0.38 + 0.11 * fold));
+    let scarp = abs(fract(sweep * 0.103 - 0.019 * p.y + 0.24 * drift) - 0.5);
+    let lip = 1.0 - 2.0 * sqrt(scarp * scarp + 0.0009);
+    let on_slope = smoothstep(0.035, 0.24, width);
+    let bank = (bend - 0.5) * 0.6 + (fold - 0.5) * 0.4
+        + (0.18 + 0.13 * drift) * (dune * dune - 0.375) * (1.0 - smoothstep(0.19, 0.74, width))
+        + (0.34 + 0.31 * on_slope) * (lip * lip - 0.33);
+    var ripple = 0.0;
+    var grit = 0.0;
+    if width < 0.142 {
+        // Two trains drift in and out of phase. A vanishing amplitude
+        // produces a fork without a discontinuity in height or slope.
+        let small = sand_noise(p * vec2<f32>(1.12, 1.49));
+        let curl = sand_noise(p * vec2<f32>(0.50, 0.94) + vec2<f32>(4.5, 5.3));
+        let skew = sand_noise(p * vec2<f32>(2.6, 3.8));
+        let reach = p.x + 1.35 * bend + 0.54 * fold + 0.15 * small + 0.39 * curl + 0.037 * skew;
+        let eddy = sand_noise(p * vec2<f32>(0.31, 0.37) + vec2<f32>(9.4, 7.3));
+        let a = 6.2831853 * (reach * 3.48 + p.y * 0.054);
+        let b = 6.2831853 * (reach * 2.42 - p.y * 0.128 + 0.83 * fold + 0.48 * curl);
+        let weight = 0.06 + 0.88 * sand_noise(p * vec2<f32>(0.57, 0.77));
+        let combined = mix(vec2<f32>(cos(a), sin(a)), vec2<f32>(cos(b), sin(b)), weight);
+        // Preserve the ridge as the two directions meet. Only the
+        // immediate neighbourhood of a fork loses its height.
+        let pair = combined * inverseSqrt(0.098 + dot(combined, combined));
+        let sharpen = 1.0 - smoothstep(0.012, 0.049, width);
+        // A short slip face lies downwind of phase zero. Ease the
+        // trough, but keep the one-sided slopes at the crest distinct.
+        let phase = fract(atan2(pair.y, pair.x + 0.00001) * 0.15915494 + 1.0);
+        let slip = 0.19 + 0.18 * eddy;
+        let ramp = min(phase / slip, (1.0 - phase) / (1.0 - slip));
+        let saw = (1.56 * (1.0 - ramp) * (1.0 - 0.48 * ramp) - 0.65) * length(pair);
+        let crest = mix(0.65 * pair.x, saw, 0.81 * sharpen);
+        let exposure = 0.18 + 0.82 * smoothstep(0.16, 0.83, 0.58 * fold + 0.39 * eddy + 0.17 * swell + 0.16 * curl);
+        ripple = 0.46 * crest * exposure * (1.0 - smoothstep(0.029, 0.142, width));
+    }
+    if width < 0.009 {
+        grit = (sand_noise(p * 175.0) - 0.5 + 0.46 * (sand_noise(p * 271.0) - 0.5)) * (1.0 - smoothstep(0.0016, 0.009, width));
+    }
+    return vec4<f32>(swell, bank, ripple, grit);
+}
+
+fn sand_surface(game: vec2<f32>, width: f32, layer: u32, with_pbr: bool) -> GroundTexel {
+    let flow = normalize(ground.hex_look.zw);
+    let side = vec2<f32>(-flow.y, flow.x);
+    let p = vec2<f32>(dot(game, flow), dot(game, side));
+    let h = sand_bands(p, width);
+    // Keep the apparent dune relief within the floor's contact range.
+    // For illumination the long wavelengths instead use metre-scale slopes.
+    let height = clamp(0.52 + dot(h, vec4<f32>(0.18, 0.13, 0.88, 0.037)), 0.04, 0.96);
+    var result = GroundTexel(vec4<f32>(0.0, 0.0, 0.0, height), vec4<f32>(0.5, 0.5, 0.8, 1.0));
+    if with_pbr {
+        let d = clamp(width * 0.42, 0.0017, 0.18);
+        let dx = (sand_bands(p + vec2<f32>(d, 0.0), width) - h) / d;
+        let dy = (sand_bands(p + vec2<f32>(0.0, d), width) - h) / d;
+        let metres = vec4<f32>(1.64, 0.37, 0.053, 0.00115);
+        let slope = flow * dot(dx, metres) + side * dot(dy, metres);
+        // Group grains into small irregular clusters. Their normal is
+        // filtered separately from the centimetre-scale surface.
+        let chip = sand_noise(p * 89.0);
+        let micro = vec2<f32>(chip, sand_noise(p * 93.0 + vec2<f32>(8.7, 17.4))) - vec2<f32>(0.5);
+        let detail = (1.0 - smoothstep(0.003, 0.019, width)) * 0.39;
+        let n = normalize(vec3<f32>(-slope + micro * detail, 1.0));
+        let base = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), layer, 16.0).rgb;
+        // A low-angle contribution preserves the lee under a high sun.
+        let flank = clamp(dot(dx.xyz, vec3<f32>(1.55, 0.23, 0.049)), -0.65, 0.68);
+        // Troughs hold darker, coarser sediment. Keep a narrow sunward edge.
+        let lee = smoothstep(0.06, 0.59, -flank);
+        let edge = smoothstep(0.16, 0.55, flank) * smoothstep(0.02, 0.30, h.z);
+        let mids = (sand_noise(p * 43.0) - 0.5) * (1.0 - smoothstep(0.006, 0.032, width));
+        let coarse = (sand_noise(p * 15.0) - 0.5) * (1.0 - smoothstep(0.021, 0.084, width));
+        // The smaller wave train rides up the long face and dies on the lee.
+        let sub = sin(6.2831853 * (p.x * 8.7 + 1.38 * h.y + 0.39 * sand_noise(p * 3.1)));
+        let capillary = sub * smoothstep(-0.15, 0.12, flank) * (1.0 - smoothstep(0.008, 0.042, width));
+        let tone = 0.93 + 0.072 * capillary + 0.14 * mids + 0.093 * coarse + 0.24 * flank - 0.12 * lee + 0.21 * edge + 0.19 * h.x + 0.47 * h.z + 0.28 * h.y + 0.21 * h.w
+            + 0.14 * (sand_noise(p * vec2<f32>(2.7, 4.1)) - 0.5) * (1.0 - smoothstep(0.11, 0.38, width))
+            + 0.42 * detail * (chip - 0.5) - 0.23 * detail * smoothstep(0.78, 0.92, chip) * lee;
+        let tint = vec3<f32>(1.0, 1.0 + 0.21 * flank, 1.17 + 0.24 * flank);
+        result.colour = vec4<f32>(base * tint * tone, height);
+        result.pbr = vec4<f32>(n.xy * 0.5 + 0.5, 0.88 + 0.16 * h.w, 0.94 + 0.10 * h.z);
+    }
+    return result;
+}
+
 // Surface layer `layer` at `uv` (in repeats of its picture) with footprint
 // `ddx` by `ddy`, plainly or hex tiled (`ground.hex`), and its pbr texel
 // too when `with_pbr`.
 fn ground_layer_texel(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>, with_pbr: bool) -> GroundTexel {
     let hex = ground.hex[layer];
     var out: GroundTexel;
-    if hex <= 0.0 {
+    if layer == 0u && dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+        let tile = 1.0 / ground.tiles[layer];
+        out = sand_surface(uv * tile, max(length(ddx), length(ddy)) * tile, layer, with_pbr);
+    } else if hex <= 0.0 {
         out = GroundTexel(textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy), vec4<f32>(0.5, 0.5, 0.88, 1.0));
         if with_pbr {
             out.pbr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy);

@@ -42,7 +42,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 @if(GROUND_LAYERS) import kjk::odyssey_ground::{
-    GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_stamp_out, ground_surface, ground_water_depth
+    GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_sparkle, sand_air, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
@@ -2774,6 +2774,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         );
 }
 } @else {
+        if dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+            let shine = ground_sparkle(view_dir, normalize(ground_light), shade_normal);
+            pbr_spec += vec3<f32>(3.6, 3.25, 2.8) * shine;
+        }
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
 }
     }
@@ -3052,6 +3056,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * rt_vis);
                 }
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
+@if(GROUND_LAYERS) {
+                    if ground_on && ground.wall.x < 0.5 && dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+                        let sun = probe_list.sun_way.xyz;
+                        let glints = ground_sparkle(view_dir, sun, shade_normal);
+                        let halfway = safe_normalize(view_dir + sun, shade_normal);
+                        let sheen = pow(max(dot(halfway, shade_normal), 0.0), 13.0)
+                            * smoothstep(0.25, 0.92, dot(shade_normal, sun));
+                        rt_spec += (vec3<f32>(1.95, 1.08, 0.34) * glints * smoothstep(0.86, 0.998, rt_vis)
+                            + vec3<f32>(0.15, 0.091, 0.034) * sheen) * (rt_sun1_vis * rt_vis);
+                    }
+}
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis);
                 }
                 if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
@@ -3083,6 +3098,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
             colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl;
+@if(GROUND_LAYERS && !ROCK_WALL) {
+            if sand_air > 0.0 {
+                let scatter = vec3<f32>(1.03, 0.56, 0.19) * (0.15 + 0.85 * rt_sun1_vis);
+                colour = mix(colour, scatter, sand_air);
+            }
+}
         } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             if max3(dyn_gi.rgb) > 1e-4 && dyn_gi.w > 1e-4 {
