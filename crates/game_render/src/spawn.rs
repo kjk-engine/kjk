@@ -1161,6 +1161,7 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the area's ground takes over
     /// (`ground::Ground::textures`). Empty without a ground file.
     pub(crate) ground: Vec<String>,
+    dunes: Option<std::sync::Arc<kjk_game::ground::AreaGround>>,
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
@@ -1429,6 +1430,7 @@ impl<'t> Spawner<'t> {
             look: None,
             area_data: None,
             ground: Vec::new(),
+            dunes: None,
             walls: Vec::new(),
             walls_except: Vec::new(),
             strips: Vec::new(),
@@ -1531,6 +1533,64 @@ impl<'t> Spawner<'t> {
             .filter(|(name, _, _)| name.eq_ignore_ascii_case(texture))
             .min_by(|a, b| (a.2 - rate).abs().total_cmp(&(b.2 - rate).abs()))
             .map(|(_, rank, _)| *rank)
+    }
+
+    // Split only the drawn mesh. A margin wider than a split edge
+    // protects the walkmesh and the transition to the unchanged floor.
+    fn dune_mesh(
+        &self,
+        part: &asset_odyssey::model::MeshIr,
+        to_game: Mat4,
+    ) -> Option<asset_odyssey::model::MeshIr> {
+        let area = self.dunes.as_ref()?;
+        let texture = part.texture.as_ref()?;
+        if !self.ground.iter().any(|t| t.eq_ignore_ascii_case(texture)) {
+            return None;
+        }
+        let m = &area.mask;
+        let flow = Vec2::from_array(area.ground.sand_wind).normalize_or_zero();
+        let lift = |p: Vec2| {
+            let at = ((p - m.min) / m.cell).floor().as_ivec2();
+            let mut distance = 6.0_f32;
+            let reach = (distance / m.cell).ceil() as i32;
+            for y in (at.y - reach).max(0)..=(at.y + reach).min(m.height as i32 - 1) {
+                for x in (at.x - reach).max(0)..=(at.x + reach).min(m.width as i32 - 1) {
+                    if m.walkable[y as usize * m.width + x as usize] {
+                        let centre = m.min + (Vec2::new(x as f32, y as f32) + 0.5) * m.cell;
+                        distance = distance.min(p.distance(centre));
+                        if distance <= 2.5 {
+                            return 0.0;
+                        }
+                    }
+                }
+            }
+            let t = ((distance - 2.5) / 3.5).clamp(0.0, 1.0);
+            let across = flow.perp_dot(p);
+            let run = flow.dot(p) + 3.7 * (across * 0.083).sin() + 1.3 * (p.y * 0.18).cos();
+            let phase = (run / 32.0).rem_euclid(1.0);
+            let ridge = (phase / 0.78).min((1.0 - phase) / 0.22);
+            2.0 * ridge.powi(2) * t * t * (3.0 - 2.0 * t)
+        };
+        let mut mesh = kjk_game::placeable_light::subdivide_to(part, 1.6, 9, |_, _| true);
+        let inv = to_game.inverse();
+        let mut moved = 0;
+        for (i, v) in mesh.positions.iter_mut().enumerate() {
+            let p = to_game.transform_point3(Vec3::from_array(*v));
+            let xy = p.truncate();
+            let h = lift(xy);
+            if h > 0.0 {
+                moved += 1;
+                *v = inv.transform_point3(p + Vec3::Z * h).to_array();
+                if let Some(n) = mesh.normals.get_mut(i) {
+                    let mut normal = to_game.transform_vector3(Vec3::from_array(*n));
+                    normal.x -= normal.z * (lift(xy + Vec2::X * 0.3) - h) / 0.3;
+                    normal.y -= normal.z * (lift(xy + Vec2::Y * 0.3) - h) / 0.3;
+                    *n = inv.transform_vector3(normal).normalize_or_zero().to_array();
+                }
+            }
+        }
+        bevy::log::info!("sand: raised {moved} of {} dune vertices", mesh.positions.len());
+        (moved > 0).then_some(mesh)
     }
 
     /// A room's mesh made anew for the falls under Enhanced lighting: a
@@ -1812,6 +1872,10 @@ impl<'t> Spawner<'t> {
                 Some(tangents)
             });
             let part = floor.as_ref().unwrap_or(part);
+            let dunes = (is_room && light.is_none() && !flat_lit && contact.is_none() && floor.is_none())
+                .then(|| self.dune_mesh(part, to_game()))
+                .flatten();
+            let part = dunes.as_ref().unwrap_or(part);
             // A fall's sheet, and the water round a fall's foot, bend and
             // heave under Enhanced lighting (`fall_body.wesl`), which wants
             // vertices closer together than the original's.
@@ -3582,6 +3646,7 @@ pub(crate) fn spawn_scene(
     if enhanced {
         spawner.strips = kjk_game::impostor_band::strip_patterns(&loaded.area_data);
         spawner.floor_shapes = loaded.floor_shapes.clone();
+        spawner.dunes = loaded.ground.clone().filter(|g| g.ground.sand_wind != [0.0; 2]);
     }
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
     if let Some(walls) = &loaded.walls {
