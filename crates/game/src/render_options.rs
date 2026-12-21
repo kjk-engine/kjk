@@ -38,6 +38,10 @@ pub const RT_GI_BIT: u32 = 256;
 
 pub const RT_REFLECTIONS_BIT: u32 = 512;
 
+/// The area's bake leaves the suns' direct light out of its lightmaps
+/// (`LoadedScene::indirect_bake`), so the shader draws the suns over it.
+pub const INDIRECT_BAKE_BIT: u32 = 1024;
+
 /// Whether Phase 4 PBR material response, normal mapping, and directional GI
 /// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).
 pub fn pbr_enabled() -> bool {

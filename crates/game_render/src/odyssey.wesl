@@ -22,7 +22,7 @@ import kjk::odyssey_bindings::{
     ADD_FADE, ANIMATED_SLOTS, BAKED_GAIN, BAKED_GAIN_PROBES, BAKED_UNLIT_LIGHT, COMBAT_WRAP,
     CONTACT_SHADOWS_BIT, DARK_UNLIT, DISCARD_ZERO_ALPHA, ENHANCED_BIT, ENVMAP, EVEN_LIGHT,
     FIGHT_GAIN, FIGHT_GAIN_ENHANCED, FOG, GLOW_BY_ROOM, HAS_BUMPMAP, HAS_DIR_LIGHTMAP, HAS_LIGHTMAP,
-    HAS_NORMAL_MAP, HAS_PBR_RM, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
+    HAS_NORMAL_MAP, HAS_PBR_RM, INDIRECT_BAKE_BIT, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
     LINEAR_MAIN_BIT, LUMA, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA, OPAQUE_SURFACE, OPAQUE_TEXTURE,
     OPAQUE_WATER, PBR_BIT, PI, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
     RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER,
@@ -1542,6 +1542,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // `.klm` stores true linear HDR radiance; apply AO linearly and keep HDR > 1.0 in `baked_linear_hdr`.
         let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
         var lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        // A bake that leaves the suns' direct light out (`INDIRECT_BAKE_BIT`)
+        // takes it back here when the ray-traced direct light does not draw
+        // it: each sun's colour times how squarely the surface faces it,
+        // times the texel's sunlit share, which the lightmap's alpha holds
+        // for both suns together.
+        if baked_room && (lights.enhanced & INDIRECT_BAKE_BIT) != 0u && (lights.enhanced & RT_DIRECT_BIT) == 0u
+            && probe_list.sun_way.w > 0.5 && raw_has_normal
+        {
+            var suns = probe_list.sun_colour.rgb * max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
+            if probe_list.sun2_way.w > 0.5 {
+                suns += probe_list.sun2_colour.rgb * max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
+            }
+            lin += suns * clamp(lightmap_texel.a, 0.0, 1.0) * ao_lin;
+        }
         if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u {
             lin = apply_dark_room_lift(lin, geom_normal, raw_has_normal, ao_lin);
         }
@@ -3006,7 +3020,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             let gi_cov = ddgi_res.w;
             let ao_full = decode_22(room_kept);
-            let base_indirect = decode_22(lighting) * 0.48;
+            // A bake that leaves the suns' direct light out
+            // (`INDIRECT_BAKE_BIT`) is the indirect light whole. Any other
+            // bake also holds the suns' direct light, which this pass draws.
+            let base_indirect = decode_22(lighting) * select(0.48, 1.0, (lights.enhanced & INDIRECT_BAKE_BIT) != 0u);
             var gi_lin: vec3<f32>;
             if rt_gi_on {
                 let gi_strength = ddgi.header.bounce_params.z;
