@@ -995,7 +995,7 @@ pub(crate) struct Kept {
     nearest: Option<Nearest>,
     /// The acceleration structure and its bottom levels, for the triangles
     /// in their groups (`tlas_key`).
-    tlas: Option<(Vec<u32>, std::rc::Rc<(wgpu::Tlas, Vec<BottomLevel>)>)>,
+    tlas: Option<(Vec<u32>, std::rc::Rc<SceneTlas>)>,
 }
 
 impl Kept {
@@ -1012,6 +1012,9 @@ impl Kept {
         near
     }
 }
+
+/// The acceleration structure and the bottom levels it was built from.
+type SceneTlas = (wgpu::Tlas, Vec<BottomLevel>);
 
 /// One bottom level of the acceleration structure: a group of triangles
 /// that block rays alike.
@@ -4476,10 +4479,7 @@ fn room_levels(
             scale,
         }
     };
-    let by_room: Vec<(&String, &Vec<usize>)> = by_room
-        .iter()
-        .map(|(name, texels)| (name, texels))
-        .collect();
+    let by_room: Vec<(&String, &Vec<usize>)> = by_room.iter().collect();
     let rooms: Vec<RoomLevel> =
         crate::room_light_fit::parallel_on((rooms_at_once, 1), by_room.len(), |room| {
             work(by_room[room])
