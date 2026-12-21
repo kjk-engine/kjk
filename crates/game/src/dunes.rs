@@ -357,6 +357,7 @@ impl Dunes {
                 *n = inv.transform_vector3(normal).normalize_or_zero().to_array();
             }
         }
+        export(&mesh, &points, &heights);
         info!(
             "dunes: raised {moved} of {} vertices, {} triangles",
             mesh.positions.len(),
@@ -491,5 +492,28 @@ impl Dunes {
             }
         }
         mesh.indices = faces;
+    }
+}
+
+/// With `KJK_SAND_EXPORT` set to a folder, writes the raised mesh there for
+/// the tools that make the ripple field: each triangle's corners in the
+/// game's space, as little-endian `f32`.
+fn export(mesh: &MeshIr, points: &[Vec3], heights: &[f32]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PART: AtomicUsize = AtomicUsize::new(0);
+    let Some(dir) = std::env::var_os("KJK_SAND_EXPORT") else {
+        return;
+    };
+    let id = PART.fetch_add(1, Ordering::Relaxed);
+    let path = std::path::PathBuf::from(dir).join(format!("bed-{id}.bin"));
+    let bytes: Vec<u8> = (mesh.indices.iter())
+        .map(|&i| points[i as usize] + Vec3::Z * heights[i as usize])
+        .flat_map(|v| v.to_array())
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let written = std::fs::File::create_new(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
+    if let Err(e) = written {
+        warn!("dunes: cannot export {}: {e}", path.display());
     }
 }
