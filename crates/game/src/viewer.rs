@@ -6576,6 +6576,14 @@ fn scripted_clips_in(
                 .into_iter()
                 .flatten(),
         )
+        // A body on its own clips that is not a creature model crouches
+        // with its own kneel and stealth walk (`acting::CROUCH`).
+        .chain(
+            (own && !creature)
+                .then(crate::acting::crouch_names)
+                .into_iter()
+                .flatten(),
+        )
         // A retargeted body swings a stun baton and bare hands with KOTOR's own clips.
         .chain(
             (!attacks)

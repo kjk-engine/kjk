@@ -3239,6 +3239,10 @@ struct Clips {
     /// The nodes left as the last clip put them (`held_nodes`).
     held: Vec<bool>,
     lean: Option<Lean>,
+    /// How far down into its crouch it is (0 to 1), and when (sim ms) that
+    /// was last eased (`acting::CROUCH`).
+    kneel: f32,
+    kneel_ms: Option<f64>,
 }
 
 const PAUSE: usize = 0;
@@ -3253,6 +3257,12 @@ const READY_AT: usize = 6;
 /// Past the ready stances, its walk with a rifle held up at `RIFLE_AT` and
 /// its run at the next (`acting::RIFLE_GAIT` among its scripted clips).
 const RIFLE_AT: usize = READY_AT + 100;
+/// Past those, its crouch at `CROUCH_AT` and its crouched walk at the next
+/// (`acting::CROUCH` among its scripted clips).
+const CROUCH_AT: usize = RIFLE_AT + 100;
+/// How long a body on its own clips takes to go down into its crouch, or
+/// to stand up out of it (ms).
+const KNEEL_MS: f64 = 250.0;
 
 /// How a body is posed.
 enum Look {
@@ -4918,6 +4928,8 @@ impl Cast {
                 rest: rest_of(&placed.ir),
                 held: held_nodes(&placed.ir, pause.as_deref()),
                 lean: Lean::new(view.ground_tilt),
+                kneel: 0.0,
+                kneel_ms: None,
             }))
         };
         let gait = crate::gait::GaitClips {
@@ -10718,9 +10730,29 @@ impl Clips {
         let wield = figure.breath.wield;
         let [x, y, _] = at.state.velocity;
         let moving = (x * x + y * y).sqrt() >= STILL_SPEED;
+        // Crouched and standing still, its legs kneel (`acting::CROUCH`),
+        // eased down and up over `KNEEL_MS`. Crouched and moving, its
+        // crouched walk is its own clip (`at`).
+        let crouched = at.alive && crouches(&at.state);
+        let step = self
+            .kneel_ms
+            .map_or(0.0, |was| ((ms - was) / KNEEL_MS).max(0.0)) as f32;
+        self.kneel_ms = Some(ms);
+        let wanted = if crouched && !moving { 1.0 } else { 0.0 };
+        self.kneel = if wanted > self.kneel {
+            (self.kneel + step).min(wanted)
+        } else {
+            (self.kneel - step).max(wanted)
+        };
+        if self.kneel > 0.0
+            && let Some((_, kneel)) = self.acted.iter().find(|(a, _)| *a == acting::CROUCH)
+        {
+            let share = self.kneel * self.kneel * (3.0 - 2.0 * self.kneel);
+            kneel.pose_over(0.0, share, transforms);
+        }
         let attack = self
             .attack
-            .shown(&self.acted, ms, (wield, moving))
+            .shown(&self.acted, ms, (wield, moving || crouched))
             .filter(|_| at.alive);
         let flinch = self
             .flinch
@@ -10817,6 +10849,9 @@ impl Clips {
             let (_, clip) = self.acted.iter().find(|(a, _)| *a == wanted)?;
             Some(clip)
         };
+        if let Some(crouch) = index.checked_sub(CROUCH_AT) {
+            return acted(acting::CROUCH + u16::try_from(crouch).ok()?);
+        }
         if let Some(gait) = index.checked_sub(RIFLE_AT) {
             return acted(acting::RIFLE_GAIT + u16::try_from(gait).ok()?);
         }
@@ -10939,13 +10974,22 @@ impl Clips {
             && at.fighter.is_some()
             && !self.creature
             && figure.breath.wield == acting::RIFLE_WIELD;
+        // Crouched and moving, a body with a crouched walk of its own walks
+        // with it (`acting::CROUCH`), in a fight or not.
+        let crouched = crouches(&at.state);
         let clip = clip.map(|clip| {
             match clip {
+                WALK | RUN if crouched => {
+                    Some(CROUCH_AT + 1).filter(|&low| self.clip(low).is_some())
+                }
+                _ => None,
+            }
+            .or(match clip {
                 WALK | RUN if rifle => {
                     Some(RIFLE_AT + clip - WALK).filter(|&held_up| self.clip(held_up).is_some())
                 }
                 _ => None,
-            }
+            })
             .unwrap_or(clip)
         });
         let clip = clip.or(either(PAUSE, PAUSE))?;
