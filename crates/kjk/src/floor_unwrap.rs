@@ -500,7 +500,7 @@ fn mesh(texture: &str) -> MeshIr {
 /// copied (24 corners, 36 indices), and no two faces' rectangles overlap
 /// or leave the block.
 #[cfg(feature = "probes")]
-pub(crate) fn side_chart_probes() -> sim::probe::Checks {
+pub fn side_chart_probes() -> sim::probe::Checks {
     let positions: Vec<[f32; 3]> = (0..8)
         .map(|c| [2.0 * (c & 1) as f32, ((c >> 1) & 1) as f32, ((c >> 2) & 1) as f32])
         .collect();
