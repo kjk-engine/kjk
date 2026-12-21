@@ -404,12 +404,6 @@ impl AreaData {
         Ok(materials.rocks.first().cloned())
     }
 
-    /// A print of the walls' files: the rock's and the bark's material file
-    /// and the walls' bakes. It changes when any of them changes.
-    pub fn walls_print(&self) -> u64 {
-        self.walls.print
-    }
-
     /// The bark of the trunks (`surface_bark`): the first bark of the latest
     /// mod's material file, without its pictures, or none when it has none.
     pub fn bark(&self) -> Result<Option<crate::surface_bark::Bark>, String> {

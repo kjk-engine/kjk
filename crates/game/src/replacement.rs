@@ -25,11 +25,10 @@
 //! and this is reported. A file that gives a mesh back unchanged, as a
 //! whole room written by `kjk export-room` does, does not count.
 //!
-//! A room's replacement may hold at most four times the room's own
-//! triangles, and never more than 60,000. The meshes that the area's bark
-//! takes (`surface_bark`), such as Dxun's trees, are counted apart, against
-//! `BARK_TRIANGLES_PER_TREE` for each mesh of the room's own that the bark
-//! takes, so a room can draw generated trunks.
+//! Every file, of a room, a part or a model, may hold at most
+//! `MOST_TRIANGLES` triangles, whatever the original's count is. The
+//! ceiling only stops a file that is clearly a mistake, such as a raw
+//! sculpt.
 //!
 //! An added mesh may name a lightmap that no mesh of the room's own model
 //! names (`new_lightmaps`), such as a ground that had none. The game files
@@ -44,16 +43,13 @@ use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
-use crate::surface_bark::Bark;
 
-/// The triangles a room's replacement may give each of the room's own
-/// meshes that the bark takes: a generated trunk of up to 25,000
-/// triangles, the 10,000 more of its foot's detail, and KOTOR's limbs.
-pub const BARK_TRIANGLES_PER_TREE: usize = 40_000;
+/// The most triangles one replacement file may hold.
+pub const MOST_TRIANGLES: usize = 2_000_000;
 
 /// A built replacement, by when each of the files it was built from last
-/// changed and the print of the walls' files, whose bark sets its cap.
-type Built = (Vec<Option<std::time::SystemTime>>, u64, Option<Drawn>);
+/// changed.
+type Built = (Vec<Option<std::time::SystemTime>>, Option<Drawn>);
 
 /// A replacement's meshes, and the generated trunks among them by the same
 /// index.
@@ -222,25 +218,15 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     let labels: Vec<String> = files.iter().map(|file| file.label()).collect();
     let key = format!("{}|{}", labels.join(";"), ir.name.to_ascii_lowercase());
     let stamps: Vec<_> = files.iter().map(|file| file.modified()).collect();
-    let walls = if is_room { area_data.walls_print() } else { 0 };
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.lock()
-        && let Some((when, print, hit)) = cache.get(&key)
+        && let Some((when, hit)) = cache.get(&key)
         && *when == stamps
-        && *print == walls
     {
         return hit.clone();
     }
-    let bark = if is_room {
-        (area_data.bark())
-            .inspect_err(|why| warn!("replacement: the bark: {why}"))
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
     let kind = if is_room { "room" } else { "model" };
-    let mut fit = Fit::new(ir, is_room, bark.as_ref());
+    let mut fit = Fit::new(ir);
     let mut fitted = Vec::new();
     for (file, label) in files.iter().zip(&labels) {
         match file.read().and_then(|bytes| fit.apply(&bytes, label)) {
@@ -261,7 +247,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
     }
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, (stamps, walls, result.clone()));
+        cache.insert(key, (stamps, result.clone()));
     }
     result
 }
@@ -321,8 +307,6 @@ pub fn room_new_lightmaps(area_data: &AreaData, ir: &ModelIr) -> Vec<NewLightmap
 /// another.
 struct Fit<'a> {
     ir: &'a ModelIr,
-    is_room: bool,
-    bark: Option<&'a Bark>,
     /// The model's own meshes, with the files' in their place.
     own: Vec<MeshIr>,
     /// The meshes the files add.
@@ -336,11 +320,9 @@ struct Fit<'a> {
 }
 
 impl<'a> Fit<'a> {
-    fn new(ir: &'a ModelIr, is_room: bool, bark: Option<&'a Bark>) -> Fit<'a> {
+    fn new(ir: &'a ModelIr) -> Fit<'a> {
         Fit {
             ir,
-            is_room,
-            bark,
             own: ir.meshes.clone(),
             added: Vec::new(),
             trunks: (vec![None; ir.meshes.len()], Vec::new()),
@@ -364,43 +346,6 @@ impl<'a> Fit<'a> {
         self.ir.nodes.get(mesh.node).map_or("", |node| node.name.as_str())
     }
 
-    /// Whether the area's bark takes `mesh`.
-    fn is_bark(&self, mesh: &MeshIr) -> bool {
-        (self.bark).is_some_and(|bark| bark.takes(mesh.texture.as_deref(), self.node_name(mesh)))
-    }
-
-    /// Refuses meshes over the caps: the bark's meshes against
-    /// `BARK_TRIANGLES_PER_TREE` for each of the room's own, and the rest
-    /// against the room's or the model's cap.
-    fn check_caps(&self, own: &[MeshIr], added: &[MeshIr]) -> Result<(), String> {
-        let original: usize = self.ir.meshes.iter().map(|m| m.indices.len() / 3).sum();
-        let cap = if self.is_room {
-            (original * 4).min(60_000)
-        } else {
-            (original.max(250) * 6).min(60_000)
-        };
-        let trees = self.ir.meshes.iter().filter(|m| self.is_bark(m)).count();
-        let bark_cap = trees * BARK_TRIANGLES_PER_TREE;
-        let (mut rest, mut bark) = (0, 0);
-        for mesh in own.iter().chain(added) {
-            let triangles = mesh.indices.len() / 3;
-            if self.is_bark(mesh) {
-                bark += triangles;
-            } else {
-                rest += triangles;
-            }
-        }
-        if rest > cap {
-            return Err(format!("{rest} triangles over the cap of {cap}"));
-        }
-        if bark > bark_cap {
-            return Err(format!(
-                "{bark} triangles of bark over the cap of {bark_cap} for {trees} trees"
-            ));
-        }
-        Ok(())
-    }
-
     /// Fits the file `bytes`, named `label`, on what the files before it
     /// made. A file that does not fit changes nothing.
     fn apply(&mut self, bytes: &[u8], label: &str) -> Result<(), String> {
@@ -408,7 +353,6 @@ impl<'a> Fit<'a> {
         let mut added = self.added.clone();
         let mut trunks = self.trunks.clone();
         let slots = fit_file(self.ir, bytes, (&mut own, &mut added), &mut trunks)?;
-        self.check_caps(&own, &added)?;
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
         // gives a changed mesh back as it was is not reported either.
@@ -461,13 +405,17 @@ fn fit_file(
 ) -> Result<Vec<usize>, String> {
     use crate::model_glb::{read_glb, transform_dir, transform_point};
     use asset_odyssey::model::invert_rigid;
-    let glb = read_glb(bytes)?;
+    let mut glb = read_glb(bytes)?;
+    glb.retain(|g| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
+    let triangles: usize = glb.iter().map(|g| g.indices.len() / 3).sum();
+    if triangles > MOST_TRIANGLES {
+        return Err(format!(
+            "the file holds {triangles} triangles, and a replacement file may hold at most {MOST_TRIANGLES}"
+        ));
+    }
     let mut slots = Vec::new();
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
     for g in &glb {
-        if g.extras["kjk_walkmesh"].as_bool() == Some(true) || g.name == "WALKMESH" {
-            continue;
-        }
         let n = g.positions.len();
         if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
             return Err(format!("{}: bad indices", g.name));

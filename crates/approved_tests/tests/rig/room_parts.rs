@@ -2,7 +2,7 @@
 //! with no parts draws as its own file says, the parts replace, hide and add
 //! meshes after the room's own file in the order of their names, the later
 //! of two files that replace one mesh wins, a part that does not fit is left
-//! out, the meshes the bark takes are counted against their own cap, and no
+//! out, a file over the one ceiling of triangles is left out, and no
 //! part applies where no bake lights the area, as under Classic lighting.
 //! `kjk room-part` hides a node's meshes and adds a file's meshes in their
 //! place, each with its own rectangle of the part's new lightmap.
@@ -16,7 +16,7 @@ use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use kjk_game::area_data::AreaData;
 use kjk_game::level_data::LevelData;
 use kjk_game::model_glb::{GlbMesh, write_glb};
-use kjk_game::replacement::{BARK_TRIANGLES_PER_TREE, draw_meshes, new_lightmaps, unbaked_meshes};
+use kjk_game::replacement::{MOST_TRIANGLES, draw_meshes, new_lightmaps, unbaked_meshes};
 use record::ModSource;
 use serde_json::{Value, json};
 
@@ -224,40 +224,36 @@ fn a_part_that_does_not_fit_is_left_out() {
     assert_eq!(shape(&drawn[1]), shape(&ir.meshes[1]), "the broken part changes nothing");
 }
 
-fn bark_file(folder: &Folder) {
-    folder.put(
-        "surface/materials.toml",
-        br#"
-[[bark]]
-name = "bark"
-textures = ["dxn_clif3"]
-meshes = ["*tree*"]
-picture = "bark.png"
-pbr = "bark_pbr.png"
-tile_m = 1.0
-"#,
-    );
+/// A mesh of `triangles` triangles on the same three corners, so that a
+/// very big mesh is made and read quickly.
+fn heap(extras: Value, triangles: usize) -> GlbMesh {
+    let mut glb = strip("heap", "dxn_clif3|", extras, 1, 0.0);
+    glb.indices = [0, 1, 2].repeat(triangles);
+    glb
 }
 
 #[test]
-fn bark_meshes_have_their_own_cap() {
+fn every_file_has_one_ceiling() {
     let ir = room("room_f");
-    // The room has 2 triangles of its own, so its cap is 8. A trunk of 100
-    // triangles is over it unless the bark takes it.
-    let trunk = || strip("trunk", "dxn_clif3|room_f_tr", json!({"kjk_add": true, "template": 1}), 100, 0.0);
-    let no_bark = Folder::new("no-bark");
-    no_bark.put("rooms/room_f/trunks.glb", &file(&[hide_tree(), trunk()]));
-    assert!(draw_meshes(&no_bark.area_data(), &ir, true).is_none(), "100 triangles are over the cap of 8");
-    let with_bark = Folder::new("with-bark");
-    bark_file(&with_bark);
-    with_bark.put("rooms/room_f/trunks.glb", &file(&[hide_tree(), trunk()]));
-    let drawn = draw_meshes(&with_bark.area_data(), &ir, true).expect("the bark's trunk has its own cap");
-    assert_eq!(drawn[2].indices.len(), 300);
-    let over = Folder::new("bark-over");
-    bark_file(&over);
-    let big = strip("trunk", "dxn_clif3|room_f_tr", json!({"kjk_add": true, "template": 1}), BARK_TRIANGLES_PER_TREE + 1, 0.0);
-    over.put("rooms/room_f/trunks.glb", &file(&[hide_tree(), big]));
-    assert!(draw_meshes(&over.area_data(), &ir, true).is_none(), "one tree's bark may hold {BARK_TRIANGLES_PER_TREE} triangles");
+    let added = |triangles| file(&[hide_tree(), heap(json!({"kjk_add": true, "template": 1}), triangles)]);
+    // The room has 2 triangles of its own. 700,000 is far more than any
+    // multiple of that, and more than the sandcrawler's whole mesh holds.
+    let big = Folder::new("big");
+    big.put("rooms/room_f.glb", &added(700_000));
+    big.put("rooms/room_f/trunks.glb", &added(MOST_TRIANGLES));
+    let drawn = draw_meshes(&big.area_data(), &ir, true).expect("both files are under the ceiling");
+    assert_eq!(drawn[2].indices.len(), 700_000 * 3, "the room's file is drawn whole");
+    assert_eq!(drawn[3].indices.len(), MOST_TRIANGLES * 3, "each file is counted by itself");
+    let over = Folder::new("over");
+    over.put("rooms/room_f/trunks.glb", &added(MOST_TRIANGLES + 1));
+    assert!(draw_meshes(&over.area_data(), &ir, true).is_none(), "a file over {MOST_TRIANGLES} triangles is refused");
+    let models = Folder::new("models");
+    models.put("models/room_f.glb", &added(700_000));
+    let drawn = draw_meshes(&models.area_data(), &ir, false).expect("a model has the same ceiling");
+    assert_eq!(drawn[2].indices.len(), 700_000 * 3);
+    let over_model = Folder::new("over-model");
+    over_model.put("models/room_f.glb", &added(MOST_TRIANGLES + 1));
+    assert!(draw_meshes(&over_model.area_data(), &ir, false).is_none(), "and is refused over it");
 }
 
 #[test]
