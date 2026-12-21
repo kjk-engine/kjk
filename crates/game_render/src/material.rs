@@ -3347,8 +3347,13 @@ pub struct OdysseyKey {
     enhanced: bool,
     /// Ray-traced acceleration structures are actively traced (`kjk_game::render_options::traced_in_shaders`).
     traced: bool,
+    /// Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms (`kjk_game::render_options::rt_direct_in_shaders`).
+    rt_direct: bool,
     /// Unlit static opaque room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
     room_unlit: bool,
+    /// Lit non-room surface (`(ROOM | UNLIT) == 0`), compiling out room shadow, room combat,
+    /// and room RT-direct code from characters, robes, weapons, placeables, and doors.
+    non_room: bool,
     /// Blend state multiplies source by `SrcAlpha`, so zero-alpha fragments can discard early.
     src_alpha_blend: bool,
     /// Additive blend state (`dst` kept intact), so zero-RGB fragments with no fog can discard early.
@@ -3456,10 +3461,14 @@ impl OdysseyKey {
             fitted: kjk_game::light_mode::in_shaders(),
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
+            rt_direct: kjk_game::render_options::rt_direct_in_shaders()
+                && !particles
+                && material.params.flags & ROOM != 0,
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
                 && !particles
                 && depth_write
                 && surface_blend.is_none(),
+            non_room: split && material.params.flags & (ROOM | UNLIT) == 0 && !particles,
             src_alpha_blend: matches!(
                 surface,
                 Surface::Blend | Surface::BlendVertex | Surface::Additive | Surface::Lighten
@@ -3518,6 +3527,8 @@ impl OdysseyKey {
             shadowed: true,
             plain_unlit: split && !self.wound_cap,
             room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
+            rt_direct: self.traced && !self.particles,
+            non_room: false,
             slot_tint: true,
             emissive_map: mapped,
             packed_height: mapped,
@@ -3675,6 +3686,16 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     } else {
         PARTICLES_SHADER
     }
+}
+
+/// Whether `KJK_SHADOW_DEBUG` is set in the environment, enabling diagnostic
+/// shadow views (`ray_debug`, tile atlas view, weight breakdown) in shaders.
+fn shadow_debug_in_shaders() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KJK_SHADOW_DEBUG")
+            .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("off"))
+    })
 }
 
 fn shader_def_name(def: &ShaderDefVal) -> &str {
@@ -3995,16 +4016,22 @@ impl Material for OdysseyMaterial {
                 }
             }
             // The fitted lights and their trials, only while the area drawn
-            // may show them (`kjk_game::light_mode::in_shaders`). An emitter's
-            // particles never take them. Every particle is unlit (`new`,
-            // `punch_through`), and the trials change nothing on an unlit
-            // surface that is not a room's. Their code still made the
-            // particles cost more: under Enhanced Lightmaps the crowd
-            // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if (key.fitted || use_rays) && !key.particles {
+            // may show them (`kjk_game::light_mode::in_shaders`). Room ReSTIR DI
+            // (`RT_DIRECT_SHADING`) is gated separately so Enhanced/Ultra rooms
+            // do not compile dead baked/trial `fitted_lights` or `rt_direct` loops.
+            if key.fitted && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
+            if use_rays && key.rt_direct && !key.non_room && !key.particles {
+                fragment.shader_defs.push("RT_DIRECT_SHADING".into());
+            }
+            if shadow_debug_in_shaders() {
+                fragment.shader_defs.push("SHADOW_DEBUG".into());
+            }
             let split = split_shaders_enabled();
+            if key.non_room {
+                fragment.shader_defs.push("NON_ROOM_SURFACE".into());
+            }
             if key.enhanced {
                 fragment.shader_defs.push("ENHANCED_LIGHTING".into());
             }

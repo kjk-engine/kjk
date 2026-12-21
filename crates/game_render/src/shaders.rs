@@ -21,15 +21,20 @@ const MAIN_CLAMPED: &[&str] = &[
     "shadows.capsules[",
     "shadows.tiles[",
     "shadows.near_boxes[",
+    "shadows.tile_casters[",
+    "shadows.tile_boxes_lo[",
+    "shadows.tile_boxes_hi[",
     "boxes.boxes[",
     "boxes.tiles[",
     "lights.lights[",
     "lights.tile_masks[",
+    "lights.linear_colors[",
     "animated[",
     "ray_numbers[",
     "probe_list.entries[",
     "probe_list.room_lights[",
     "ddgi.probes[",
+    "ddgi.dyn_irrad[",
     "rt_direct.texels[",
 ];
 
@@ -78,6 +83,7 @@ pub const RT_DIRECT: SystemShader = system_shader!(checked_by_build_script
         "irrad_prev[",
         "irrad_next[",
         "out_grid.texels[",
+        "half_grid[",
         "fitted[",
     ]
 );
@@ -85,6 +91,7 @@ pub const RT_GI: SystemShader = system_shader!(checked_by_build_script
     "rt_gi.wesl",
     clamped = [
         "ddgi.probes[",
+        "ddgi.dyn_irrad[",
         "lights.lights[",
         "fitted[",
         "ray_geoms[",
@@ -252,7 +259,7 @@ fn mismatched_lengths() -> Vec<String> {
     use kjk_game::shadows;
     let source = &main_source();
     let prepass = &ODYSSEY_PREPASS.text();
-    let wanted: [(&str, Option<usize>, usize); 22] = [
+    let wanted: [(&str, Option<usize>, usize); 26] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
             "NEAR_BOXES",
@@ -331,6 +338,26 @@ fn mismatched_lengths() -> Vec<String> {
         (
             "tile_masks",
             wgsl_array(source, "tile_masks"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "linear_colors",
+            wgsl_array(source, "linear_colors"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "tile_casters",
+            wgsl_array(source, "tile_casters"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "tile_boxes_lo",
+            wgsl_array(source, "tile_boxes_lo"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "tile_boxes_hi",
+            wgsl_array(source, "tile_boxes_hi"),
             kjk_game::lights::TILE_MASK_WORDS,
         ),
         (

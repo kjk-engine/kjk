@@ -299,6 +299,11 @@ static AVAILABLE: AtomicBool = AtomicBool::new(false);
 /// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
 static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 
+/// Whether Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms this frame.
+/// Material specialization gates `RT_DIRECT_SHADING` on it so room pipelines under
+/// `rt_direct = off/auto` (unforced Enhanced) compile out ReSTIR DI + fitted fallback.
+static RT_DIRECT_IN_SHADERS: AtomicBool = AtomicBool::new(false);
+
 /// Whether the structures can be built this run (`RayQueries::available`).
 /// The Odyssey material's layout then has the top-level structure, and a
 /// build can read Bevy's buffers.
@@ -315,6 +320,16 @@ pub fn traced_in_shaders() -> bool {
 /// key specialization.
 pub fn set_traced_in_shaders(traced: bool) {
     TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
+}
+
+/// Whether Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms.
+pub fn rt_direct_in_shaders() -> bool {
+    RT_DIRECT_IN_SHADERS.load(Ordering::Relaxed)
+}
+
+/// Records whether Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms.
+pub fn set_rt_direct_in_shaders(active: bool) {
+    RT_DIRECT_IN_SHADERS.store(active, Ordering::Relaxed);
 }
 
 /// Whether the card offers ray queries, whether the structures can be

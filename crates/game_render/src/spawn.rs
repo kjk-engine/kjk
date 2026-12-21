@@ -4697,24 +4697,33 @@ pub(crate) fn promoted_surface(
 #[allow(clippy::too_many_arguments)]
 fn sync_lighting_mode_materials(
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<kjk_game::render_options::RayQueries>>,
     scenes: Option<Res<ActiveScenes>>,
     mut moving: ResMut<AnimatedMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut last_state: Local<Option<(bool, bool)>>,
+    mut last_state: Local<Option<(bool, bool, bool)>>,
 ) {
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
+    let baked = scenes
+        .as_deref()
+        .and_then(ActiveScenes::primary)
+        .is_some_and(|s| s.baked);
+    let active_visual = kjk_game::visual_settings::active(visual.as_deref());
+    let rt_direct =
+        kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);
     let prev = *last_state;
-    if prev == Some((enhanced, traced)) {
+    if prev == Some((enhanced, traced, rt_direct)) {
         return;
     }
-    *last_state = Some((enhanced, traced));
+    *last_state = Some((enhanced, traced, rt_direct));
     kjk_game::rolloff::set_enhanced_in_shaders(enhanced);
     kjk_game::render_options::set_traced_in_shaders(traced);
-    if let Some((was_enhanced, _)) = prev
+    kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+    if let Some((was_enhanced, _, _)) = prev
         && was_enhanced != enhanced
     {
         for entry in &mut moving.mode_swapped {

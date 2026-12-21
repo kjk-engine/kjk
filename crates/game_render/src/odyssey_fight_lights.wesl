@@ -6,13 +6,13 @@ import kjk::lighting::{flash, fog};
 import kjk::tone::{decode, encode, decode_22, encode_22};
 import kjk::odyssey_bindings::{
     COMBAT_WRAP, FAINT, FIGHT_CORE, GpuLight, HIGHLIGHT_GAIN, HIGHLIGHT_POWER, LIGHT_COMBAT,
-    LIGHT_DYNAMIC_TYPE_ALL, TILE_MASK_WORDS, lights, params, shadows
+    LIGHT_DYNAMIC_TYPE_ALL, MAX_LIGHTS, PBR_SPEC_CAP, TILE_MASK_WORDS, lights, params, shadows
 };
 import kjk::odyssey_helpers::{max3, safe_normalize};
 import kjk::odyssey_light_list::{combat_light_count, fight_point, light_at, reaches_room};
 import kjk::odyssey_casters::{Near};
 import kjk::odyssey_shadows::{light_visibility, light_visibility_samples};
-import kjk::odyssey_brdf::{ggx_spec};
+import kjk::odyssey_brdf::{ggx_spec, ggx_spec_fast, ggx_surface_prep};
 
 // The fight's lights that may reach the pixel at `frag_xy`, as a bitmask.
 // The main camera's picture is cut into 32 by 18 tiles, and each tile lists
@@ -55,11 +55,18 @@ fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
 // It is at full strength at the light and at half strength at the core's
 // edge. Its long tail eases to nothing at the radius. The light is strong
 // close by and never makes a flat disc.
+// Inverse square of `FIGHT_CORE`, so `fight_falloff_d2` needs zero `sqrt`.
+const INV_FIGHT_CORE_SQ: f32 = 1.0 / (FIGHT_CORE * FIGHT_CORE);
+
+fn fight_falloff_d2(dist2: f32, radius: f32) -> f32 {
+    let inv_r2 = 1.0 / max(radius * radius, 1e-8);
+    let edge2 = dist2 * inv_r2;
+    let window = saturate(1.0 - edge2 * edge2);
+    return (window * window) / (1.0 + edge2 * INV_FIGHT_CORE_SQ);
+}
+
 fn fight_falloff(distance: f32, radius: f32) -> f32 {
-    let x = distance / max(FIGHT_CORE * radius, 1e-4);
-    let edge = distance / max(radius, 1e-4);
-    let window = saturate(1.0 - edge * edge * edge * edge);
-    return window * window / (1.0 + x * x);
+    return fight_falloff_d2(distance * distance, radius);
 }
 
 // What one fight's light gives a surface at `position`, measured from the
@@ -135,9 +142,12 @@ fn combat_shadow_select(
     if countOneBits(mask) <= 1u {
         return vec2<u32>(mask, mask);
     }
-    var top_idx = array<u32, 3>(0u, 0u, 0u);
-    var top_score = array<f32, 3>(0.0, 0.0, 0.0);
-    var count = 0u;
+    var i0 = 0u;
+    var i1 = 0u;
+    var i2 = 0u;
+    var s0 = 0.0;
+    var s1 = 0.0;
+    var s2 = 0.0;
     var rem = mask;
     while rem != 0u {
         let i = countTrailingZeros(rem);
@@ -155,38 +165,55 @@ fn combat_shadow_select(
         if dist2 >= radius * radius {
             continue;
         }
-        let score = max3(light.color_multiplier.rgb) * light.color_multiplier.w * fight_falloff(sqrt(dist2), radius);
+        let score = max3(light.color_multiplier.rgb) * light.color_multiplier.w * fight_falloff_d2(dist2, radius);
         if score <= FAINT {
             continue;
         }
-        if count < MAX_COMBAT_SHADOW_LIGHTS {
-            top_idx[count] = i;
-            top_score[count] = score;
-            count = count + 1u;
-        } else {
-            var min_k = 0u;
-            var min_s = top_score[0];
-            for (var k = 1u; k < MAX_COMBAT_SHADOW_LIGHTS; k++) {
-                if top_score[k] < min_s {
-                    min_s = top_score[k];
-                    min_k = k;
-                }
-            }
-            if score > min_s {
-                top_idx[min_k] = i;
-                top_score[min_k] = score;
+        var min_k = 0u;
+        var min_s = s0;
+        if s1 < min_s {
+            min_s = s1;
+            min_k = 1u;
+        }
+        if s2 < min_s {
+            min_s = s2;
+            min_k = 2u;
+        }
+        if score > min_s {
+            if min_k == 0u {
+                i0 = i;
+                s0 = score;
+            } else if min_k == 1u {
+                i1 = i;
+                s1 = score;
+            } else {
+                i2 = i;
+                s2 = score;
             }
         }
     }
     var chosen = 0u;
     var best_bit = 0u;
     var best_s = 0.0;
-    for (var k = 0u; k < count; k++) {
-        let bit = 1u << top_idx[k];
-        chosen = chosen | bit;
-        if top_score[k] > best_s {
-            best_s = top_score[k];
-            best_bit = bit;
+    if s0 > 0.0 {
+        let b = 1u << i0;
+        chosen = chosen | b;
+        best_s = s0;
+        best_bit = b;
+    }
+    if s1 > 0.0 {
+        let b = 1u << i1;
+        chosen = chosen | b;
+        if s1 > best_s {
+            best_s = s1;
+            best_bit = b;
+        }
+    }
+    if s2 > 0.0 {
+        let b = 1u << i2;
+        chosen = chosen | b;
+        if s2 > best_s {
+            best_bit = b;
         }
     }
     return vec2<u32>(chosen, best_bit);
@@ -230,6 +257,7 @@ fn combat_lights_fused(
     let surface_normal = select(vec3<f32>(0.0), geom_normal, has_normal);
     let spec_n = select(geom_normal, shade_normal, pbr_on);
     let mirrored = select(vec3<f32>(0.0, 1.0, 0.0), reflect(-view_dir, spec_n), want_spec);
+    let ggx_surf = ggx_surface_prep(shade_normal, view_dir, roughness, f0);
     let shadow_sel = combat_shadow_select(mask, position, room, is_room, static_only);
     let shadow_mask = shadow_sel.x;
     let primary_bit = shadow_sel.y;
@@ -245,34 +273,90 @@ fn combat_lights_fused(
         if static_only && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
             continue;
         }
-        let lit_raw = fight_light(light, position, diff_normal, has_normal);
-        let has_diff = max3(lit_raw) > FAINT;
+        let radius = light.position_radius.w;
+        let half_len = light.way.w;
+        let center_off = light.position_radius.xyz - position;
+        let max_r = radius + max(half_len, 0.0);
+        let center_d2 = dot(center_off, center_off);
+        if center_d2 >= max_r * max_r {
+            continue;
+        }
+        let r2 = radius * radius;
+        var to_light = center_off;
+        var diff_d2 = center_d2;
+        if half_len > 0.0 {
+            let along = clamp(dot(-center_off, light.way.xyz), -half_len, half_len);
+            to_light = center_off + light.way.xyz * along;
+            diff_d2 = dot(to_light, to_light);
+        }
+        var lit_raw = vec3<f32>(0.0);
+        var has_diff = false;
+        var point_falloff = 0.0;
+        var point_has_falloff = false;
+        if diff_d2 < r2 {
+            let falloff = fight_falloff_d2(diff_d2, radius);
+            point_falloff = falloff;
+            point_has_falloff = true;
+            var facing = 1.0;
+            var cone = 1.0;
+            let inv_d = inverseSqrt(max(diff_d2, 1e-8));
+            if has_normal && light.kind.x == 0u {
+                let lambert = max(0.0, dot(diff_normal, to_light * inv_d));
+                facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert;
+            }
+@if(FITTED_LIGHTS) {
+            if light.aim.w > 0.0 {
+                let out = dot(light.aim.xyz, -to_light * inv_d);
+                cone = 0.33 + 0.67 * smoothstep(light.aim.w - 0.5, light.aim.w + 0.1, out);
+            }
+}
+            lit_raw = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * facing * cone);
+            has_diff = max3(lit_raw) > FAINT;
+        }
         var spec_add = vec3<f32>(0.0);
         var has_spec = false;
         if want_spec {
-            let radius = light.position_radius.w;
-            let to_hl = highlight_point(light, position, mirrored) - position;
-            let dist2 = dot(to_hl, to_hl);
-            if dist2 < radius * radius {
+            var to_hl = to_light;
+            var dist2 = diff_d2;
+            var hl_falloff = point_falloff;
+            var have_falloff = point_has_falloff;
+            if half_len > 0.0 {
+                to_hl = highlight_point(light, position, mirrored) - position;
+                dist2 = dot(to_hl, to_hl);
+                have_falloff = false;
+            }
+            if dist2 < r2 {
                 if pbr_on {
                     if dot(shade_normal, to_hl) > 0.0 {
-                        let inv_d = inverseSqrt(max(dist2, 1e-8));
-                        let dist = dist2 * inv_d;
-                        let spec = ggx_spec(shade_normal, view_dir, to_hl * inv_d, roughness, f0);
-                        let strength = light.color_multiplier.w * fight_falloff(dist, radius);
-                        if max3(spec) * strength > FAINT {
-                            spec_add = decode(light.color_multiplier.rgb) * spec * (strength * 2.2);
-                            has_spec = true;
+                        if !have_falloff {
+                            hl_falloff = fight_falloff_d2(dist2, radius);
+                        }
+                        let strength = light.color_multiplier.w * hl_falloff;
+                        if strength * (PBR_SPEC_CAP * 3.0) > FAINT {
+                            let inv_d = inverseSqrt(max(dist2, 1e-8));
+                            let spec = ggx_spec_fast(ggx_surf, shade_normal, view_dir, to_hl * inv_d);
+                            if max3(spec) * strength > FAINT {
+                                let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
+                                spec_add = lin_col * spec * (strength * 2.2);
+                                has_spec = true;
+                            }
                         }
                     }
                 } else {
-                    let dist = sqrt(dist2);
-                    let halfway = safe_normalize(to_hl / max(dist, 1e-4) + view_dir, geom_normal);
-                    let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
-                    let strength = light.color_multiplier.w * fight_falloff(dist, radius) * shine;
-                    if strength > FAINT {
-                        spec_add = decode(light.color_multiplier.rgb) * (strength * HIGHLIGHT_GAIN * legacy_shiny);
-                        has_spec = true;
+                    if !have_falloff {
+                        hl_falloff = fight_falloff_d2(dist2, radius);
+                    }
+                    let base_strength = light.color_multiplier.w * hl_falloff;
+                    if base_strength > FAINT {
+                        let inv_d = inverseSqrt(max(dist2, 1e-8));
+                        let halfway = safe_normalize(to_hl * inv_d + view_dir, geom_normal);
+                        let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
+                        let strength = base_strength * shine;
+                        if strength > FAINT {
+                            let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
+                            spec_add = lin_col * (strength * HIGHLIGHT_GAIN * legacy_shiny);
+                            has_spec = true;
+                        }
                     }
                 }
             }
