@@ -114,6 +114,62 @@ pub fn note(change: impl FnOnce(&mut Breadcrumbs)) {
     }
 }
 
+/// Updates session breadcrumbs (`tick`, `module`, `area`, `conversation`, and
+/// `party`) from a live snapshot and level. Called by both the host/solo loop
+/// (`sim_host`) and the co-op client loop (`net_join`).
+pub(crate) fn note_play(snapshot: &sim::Snapshot, level: &sim::Level, seat: Option<sim::Seat>) {
+    let module = level.name();
+    let area = level.module().map_or("", |m| m.area.as_str());
+    let talk = seat
+        .and_then(|seat| snapshot.talk_for(seat))
+        .or_else(|| snapshot.talk.conversations.first());
+    let objects = sim::Instances::in_snapshot(level, snapshot);
+    let party: Vec<String> = snapshot
+        .entities
+        .iter()
+        .filter(|entity| snapshot.in_party(entity))
+        .map(|entity| match entity.kind {
+            sim::Kind::Avatar(s) => sim::persona::of(&snapshot.personas, s)
+                .map(|p| p.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("player {}", s.0 + 1)),
+            sim::Kind::Object(..) => objects
+                .of_entity(entity)
+                .map(|facts| {
+                    if !facts.tag.is_empty() {
+                        facts.tag.clone()
+                    } else if !facts.template.is_empty() {
+                        facts.template.clone()
+                    } else {
+                        format!("#{}", entity.id.0)
+                    }
+                })
+                .unwrap_or_else(|| format!("#{}", entity.id.0)),
+            _ => format!("#{}", entity.id.0),
+        })
+        .collect();
+    note(|crumbs| {
+        crumbs.tick = snapshot.tick;
+        if crumbs.module != module {
+            module.clone_into(&mut crumbs.module);
+        }
+        if crumbs.area != area {
+            area.clone_into(&mut crumbs.area);
+        }
+        if crumbs
+            .conversation
+            .as_ref()
+            .map(|(dialog, entry)| (dialog.as_str(), *entry))
+            != talk.map(|talk| (talk.dialog.as_str(), talk.entry))
+        {
+            crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
+        }
+        if crumbs.party != party {
+            crumbs.party = party;
+        }
+    });
+}
+
 /// Clears session-specific breadcrumbs when returning to the main menu.
 pub(crate) fn clear_session() {
     note(|crumbs| {

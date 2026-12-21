@@ -21,6 +21,8 @@ pub(super) fn probes() -> Checks {
         ("slides_along_walls", slides()),
         ("back_to_a_wall", backed()),
         ("stays_out_of_floor_gaps", gaps()),
+        ("low_ceiling_clears_and_flies", low_ceiling()),
+        ("stuck_leader_breaks_loop", stuck_leader_escapes()),
     ]
 }
 
@@ -342,5 +344,87 @@ fn gaps() -> Result<String, String> {
         format!(
             "at edge {edge_at:?}, slid dy={dy:.2} m, recalled {recalled:?}, next {settled:?} (max_x {max_x:.3})"
         ),
+    )
+}
+
+/// In a room whose ceiling sits at 2.10 m (below the 2.31 m top of the
+/// default 1.5 m lift above the leader's 0.61 m center), the remote droid
+/// spawns and recalls clear of the ceiling and flies freely instead of
+/// trapping itself in a `start_solid` reset loop.
+fn low_ceiling() -> Result<String, String> {
+    use collision::{Contents, LevelBuilder, Tag};
+    use std::sync::Arc;
+
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    let wall = Tag::level(Contents::SOLID, 0);
+    // Floor at z = 0, low ceiling at z = 2.10 m, spacious 12 x 12 m room.
+    builder.aabb([-6.0, -6.0, -0.5], [6.0, 6.0, 0.0], solid);
+    builder.aabb([-6.0, -6.0, 2.10], [6.0, 6.0, 2.60], wall);
+    builder.aabb([-6.5, -6.5, -0.5], [-6.0, 6.5, 2.60], wall);
+    builder.aabb([6.0, -6.5, -0.5], [6.5, 6.5, 2.60], wall);
+    builder.aabb([-6.5, -6.5, -0.5], [6.5, -6.0, 2.60], wall);
+    builder.aabb([-6.5, 6.0, -0.5], [6.5, 6.5, 2.60], wall);
+    let ground = crate::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+    module.entry.position = [0.0, 0.0, 0.0];
+    module.entry.yaw = 0.0;
+    module.placements.clear();
+    let level = crate::Level::new(
+        "low_ceiling",
+        Arc::new(builder.build()),
+        Arc::new(crate::world::AnimTable::stand_in()),
+    )
+    .with_module(module);
+
+    let mut world = bare_on(2, level)?;
+    let first = fly(&mut world, keys(0, 0, 0, 0, 0.0));
+    let spawned = droid(&first)?;
+    let spawn_clear = !flight::inside(world.level(), spawned);
+    let mut moved_to = spawned;
+    for _ in 0..125 {
+        moved_to = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+    }
+    let moved = apart(spawned, moved_to);
+    let recalled = droid(&fly(&mut world, keys(0, 0, 0, buttons::USE, 0.0)))?;
+    let recall_clear = !flight::inside(world.level(), recalled);
+    check(
+        spawn_clear && moved >= 1.5 && recall_clear && recalled[2] <= 2.10 - HALF_SIZE_M + 0.02,
+        format!(
+            "spawned {spawned:?} clear={spawn_clear}, moved {moved:.2} m to {moved_to:?}, recalled {recalled:?} clear={recall_clear}"
+        ),
+    )
+}
+
+/// If the leader's own spot is inside solid geometry (such as a scripted jump
+/// into a wall), the droid breaks out of `start_solid` along player input
+/// instead of snapping back to the same solid point forever.
+fn stuck_leader_escapes() -> Result<String, String> {
+    let (mut world, first) = flying()?;
+    let at = leader(&first)?;
+    let units = 1.0 / collision::UNIT;
+    {
+        let mut bodies = world.world.query::<(
+            &super::super::super::Avatar,
+            &mut super::super::super::Player,
+        )>();
+        for (avatar, mut player) in bodies.iter_mut(&mut world.world) {
+            if avatar.0 == Seat(0) {
+                player.0.origin[2] = (at[2] - 50.0) * units;
+            }
+        }
+    }
+    if let Some(remote) = world.world.resource_mut::<Remotes>().0.first_mut() {
+        remote.at = [at[0], at[1], at[2] - 50.0];
+    }
+    let start = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+    let mut end = start;
+    for _ in 0..60 {
+        end = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+    }
+    let moved = apart(start, end);
+    check(
+        moved >= 0.5,
+        format!("moved {moved:.2} m from {start:?} to {end:?} while leader was inside solid"),
     )
 }

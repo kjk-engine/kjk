@@ -4341,7 +4341,6 @@ fn advance(
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
-    let module = authority.world.level().name().to_owned();
     let queued = matches!(step_mode, StepMode::Queued);
     for (tick, msec) in due {
         let start_ms = rate.time_ms(tick - 1);
@@ -4712,22 +4711,11 @@ fn advance(
         );
     }
     // Where the play is, for a crash's report.
-    let last = &authority.last;
-    crate::crash::note(|crumbs| {
-        crumbs.tick = last.tick;
-        if crumbs.module != module {
-            module.clone_into(&mut crumbs.module);
-        }
-        let talk = last.talk.conversations.first();
-        if crumbs
-            .conversation
-            .as_ref()
-            .map(|(dialog, entry)| (dialog.as_str(), *entry))
-            != talk.map(|talk| (talk.dialog.as_str(), talk.entry))
-        {
-            crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
-        }
-    });
+    crate::crash::note_play(
+        &authority.last,
+        authority.world.level(),
+        Some(authority.seat),
+    );
     let tick_ms = 1000.0 / f64::from(rate.hz());
     let dt_ms = time.delta_secs_f64() * 1000.0;
     let issued_tick = authority

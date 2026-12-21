@@ -313,15 +313,39 @@ impl Step<'_> {
     /// The host's answer to the request to join conversation `id` (R5).
     /// While the party is in combat, or the host stands in another locked
     /// conversation, the request waits and the answer does nothing; so it
-    /// does for one gone or not asking. Accepted, it becomes the host's
-    /// (`hand_to_host`), the listener before joined. Refused, it is cut short,
-    /// locked or not.
+    /// does for one gone or not asking. For a computer conversation, accepting
+    /// runs the guest's marked reply in place so the guest keeps the terminal
+    /// and its own Computer Use or Repair rank, while refusing clears the
+    /// request so the guest can choose another option or log out. For a
+    /// spoken conversation, accepting hands it to the host (`hand_to_host`)
+    /// and refusing cuts it short, locked or not.
     pub(super) fn request(&mut self, id: u32, accept: bool) {
         let talk = &self.state.talk;
-        let asking = talk
+        let Some(at) = talk
             .index(id)
-            .is_some_and(|at| talk.conversations[at].asking != ObjectId::INVALID);
-        if !asking || self.host_locked_elsewhere(id) || self.view.in_combat {
+            .filter(|&at| talk.conversations[at].asking != ObjectId::INVALID)
+        else {
+            return;
+        };
+        if self.host_locked_elsewhere(id) || self.view.in_combat {
+            return;
+        }
+        let computer = self
+            .library
+            .dialogue(&talk.conversations[at].dialog)
+            .is_some_and(is_computer);
+        if computer {
+            let c = &mut self.state.talk.conversations[at];
+            let asker = std::mem::replace(&mut c.asking, ObjectId::INVALID);
+            let nth = self
+                .view
+                .seat_of(asker)
+                .and_then(|seat| c.marks.get(&seat).copied());
+            c.marks.clear();
+            if accept && let Some(nth) = nth {
+                c.asker = asker;
+                self.choose(id, usize::from(nth), asker);
+            }
             return;
         }
         if !accept {
@@ -357,14 +381,17 @@ impl Step<'_> {
             c.joined.retain(|body| !host.contains(body));
         }
         let c = &mut talk.conversations[at];
+        let computer = self.library.dialogue(&c.dialog).is_some_and(is_computer);
         let before = std::mem::replace(&mut c.listener, host[0]);
-        c.party = true;
+        c.party = !computer;
         c.asking = ObjectId::INVALID;
-        self.out.changes.push(crate::script::Change::Gather {
-            around: c.owner,
-            who: crate::script::Gathered::Everyone,
-        });
-        self.close_stores();
+        if !computer {
+            self.out.changes.push(crate::script::Change::Gather {
+                around: c.owner,
+                who: crate::script::Gathered::Everyone,
+            });
+            self.close_stores();
+        }
         Some(before)
     }
 }

@@ -660,7 +660,7 @@ fn words(
 /// (`Snapshot::takes_story`: the conversation's player, or the host); else
 /// the story's (`dialogue::story`), and every one for a seat with no body
 /// (watching).
-fn host_only(
+pub(crate) fn host_only(
     talk: &Conversation,
     snapshot: &Snapshot,
     seat: sim::Seat,

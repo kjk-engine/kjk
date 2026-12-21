@@ -76,8 +76,9 @@ pub(crate) fn cleared_with_rules(
     if trace.start_solid { from } else { trace.end }
 }
 
-/// Behind the leader at `lead`, but on the leader's side
-/// of any wall or door there: traced from over the leader to that spot.
+/// Behind the leader at `lead`, but on the leader's side of any wall, door or
+/// low ceiling there: traced upward from the leader's center first, then
+/// horizontally at that clear height toward the spot behind the leader.
 pub(crate) fn behind_with_rules(
     level: &Level,
     states: Option<&[u8]>,
@@ -85,16 +86,15 @@ pub(crate) fn behind_with_rules(
     book: &rules::RuleBook,
 ) -> ([f32; 3], f32) {
     let (spot, yaw) = super::placed_behind_with_rules(lead, book);
-    (
-        cleared_with_rules(
-            level,
-            states,
-            super::lifted_with_rules(lead.0, book),
-            spot,
-            book,
-        ),
-        yaw,
-    )
+    let lifted = cleared_with_rules(
+        level,
+        states,
+        lead.0,
+        super::lifted_with_rules(lead.0, book),
+        book,
+    );
+    let at = cleared_with_rules(level, states, lifted, [spot[0], spot[1], lifted[2]], book);
+    (at, yaw)
 }
 
 /// Whether a droid's box at `at` (m) is inside the level.
@@ -195,7 +195,21 @@ pub(in crate::world) fn fly(
             world.trace(remote.at, horiz, &bounds, DROID_SOLID)
         });
         if trace.start_solid {
+            let before = remote.at;
             back(remote);
+            let still_solid = level.with(states, |world| {
+                world
+                    .trace(remote.at, remote.at, &bounds, DROID_SOLID)
+                    .start_solid
+            });
+            if !still_solid {
+                continue;
+            }
+            // Loop breaker: when the leader's own spot is inside solid (such as
+            // a scripted jump into geometry), let the droid fly free along
+            // `horiz` instead of snapping back to the same solid point forever.
+            remote.at = before;
+            remote.at = [horiz[0], horiz[1], before[2]];
             continue;
         }
         if trace.fraction >= 1.0 {

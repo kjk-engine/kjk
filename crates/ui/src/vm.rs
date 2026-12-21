@@ -1154,6 +1154,12 @@ pub struct TargetAction {
 pub struct ComputerView {
     pub message: Vec<u8>,
     pub replies: Vec<Vec<u8>>,
+    /// Replies that only the host may take directly (story replies, R5):
+    /// shown dimmed to a guest, matching `DialogView::host_only`.
+    pub host_only: Vec<bool>,
+    /// True while a guest has clicked a host-only reply and is waiting for
+    /// the host to approve or decline the request (R5).
+    pub asking: bool,
     pub computer_use: i32,
     pub spikes: u32,
     pub repair: i32,

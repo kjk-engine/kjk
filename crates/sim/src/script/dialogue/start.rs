@@ -27,8 +27,13 @@ impl Step<'_> {
         // the PC (R1, R2). One with someone else as its PC (two others
         // talking) is neither.
         let (mains, lent) = (self.view.main_characters(&self.state.party), self.lent());
+        let computer = is_computer(dlg);
         let private = self.view.seat_of(start.asker).is_some() && !cutscene(dlg);
-        let party = !private && party_pc(&mains, lent, start.pc);
+        // One player at a time uses a computer screen, so even a script-started
+        // computer dialogue (such as a strongbox password screen chained from a
+        // placeable's conversation) stays private to its listener instead of
+        // pulling every other seat out of play.
+        let party = !private && !computer && party_pc(&mains, lent, start.pc);
         let listener = if private { start.asker } else { start.pc };
         self.state.talk.user = Some(listener);
         if !start.bark && private && self.join(&start) {
@@ -323,10 +328,13 @@ impl Step<'_> {
         if talk.with(start.asker, host).is_some() {
             return false;
         }
-        let theirs = talk
-            .conversations
-            .iter_mut()
-            .find(|c| c.involves(start.owner) && !c.party && view.seat_of(c.listener).is_some());
+        let library = self.library;
+        let theirs = talk.conversations.iter_mut().find(|c| {
+            c.involves(start.owner)
+                && !c.party
+                && !library.dialogue(&c.dialog).is_some_and(is_computer)
+                && view.seat_of(c.listener).is_some()
+        });
         let Some(c) = theirs else {
             return false;
         };

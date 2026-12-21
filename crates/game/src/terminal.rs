@@ -146,9 +146,17 @@ fn view(
             })
     };
     let (spikes, parts) = stacks(assets, &snapshot.goods, first.map_or(0, |pc| pc.id.0));
+    let host_only = if talk.auto {
+        Vec::new()
+    } else {
+        crate::dialogue_view::host_only(talk, snapshot, seat, swap)
+    };
+    let asking = talk.asking != script_ncs::vm::ObjectId::INVALID;
     let computer = ComputerView {
         message,
         replies,
+        host_only,
+        asking,
         computer_use: rank(skills::COMPUTER_USE),
         spikes,
         repair: rank(skills::REPAIR),

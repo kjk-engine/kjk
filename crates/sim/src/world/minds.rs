@@ -1663,10 +1663,10 @@ pub(super) fn think(
         {
             mind.task = Task::Idle;
         }
-        // While the world is held a companion keeps no formation (S4): it
-        // neither follows nor chases, and stands. A script's move still
-        // moves it (below).
-        if world_held && follows && matches!(mind.task, Task::Follow | Task::Chase) {
+        // While the world is held or this creature stands in a conversation, a
+        // companion keeps no formation (S4): it neither follows nor chases,
+        // and stands. A script's move still moves it (below).
+        if in_scene(id.0) && follows && matches!(mind.task, Task::Follow | Task::Chase) {
             mind.task = Task::Idle;
         }
         if mind.task != Task::Engage {
