@@ -112,6 +112,9 @@ pub struct BakeEntry {
     pub open_sky: bool,
     /// The rooms that are the area's sky (`sky_rooms`, `--sky-rooms`).
     pub sky_rooms: Vec<String>,
+    /// The lightmaps leave out the suns' direct light, which the game then
+    /// draws live (`indirect_sun = true`, `--indirect-sun`).
+    pub indirect_sun: bool,
     /// The sky's other numbers, by their key, as `bake.sh` passes them:
     /// `sky_horizon`, `sky_mist`, `sky_least`, `sky_least_walls`,
     /// `sky_mist_gain`, `sky_bounces` and `sky_bounce_gain` become
@@ -230,6 +233,7 @@ fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
             })
             .filter(|names| !names.is_empty()),
         open_sky: flag("open_sky"),
+        indirect_sun: flag("indirect_sun"),
         sky_rooms: (table.and_then(|table| table.get("sky_rooms")?.as_array()).into_iter())
             .flatten()
             .filter_map(|name| name.as_str().map(str::to_string))

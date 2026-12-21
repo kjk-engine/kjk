@@ -211,6 +211,9 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
     if !entry.sky_rooms.is_empty() {
         push(&["--sky-rooms", &entry.sky_rooms.join(",")]);
     }
+    if entry.indirect_sun {
+        push(&["--indirect-sun"]);
+    }
     for (key, value) in [("least", entry.least), ("most", entry.most), ("floor", entry.floor)]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_string(), value?)))
