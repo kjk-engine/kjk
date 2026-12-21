@@ -2498,6 +2498,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         );
     }
     let diffuse_scale = select(1.0, (1.0 - pbr.metalness * 0.72) * pbr.cavity, pbr_on);
+@if(GROUND_LAYERS && ROCK_WALL && !BARK && !OWN_SURFACE && ENHANCED_LIGHTING) {
+    // A loose sand floor sends warm light back onto unbaked rock.
+    // The lower hemisphere is more visible to downward-facing ledges.
+    let sand_wind = ground.hex_look.zw;
+    if ground_on && !baked_trial && (params.flags & HAS_LIGHTMAP) == 0u
+        && dot(sand_wind, sand_wind) > 0.0001 {
+        let ground_bounce = vec3<f32>(0.32, 0.19, 0.11);
+        let exposure = clamp(0.65 - 0.35 * shade_normal.y, 0.25, 1.0);
+        let reflected = ground_bounce * exposure * surface_open.y * (1.0 - wall_foot_share);
+        lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + reflected));
+    }
+}
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
