@@ -40,7 +40,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v7"
+OUT_ROOT = LIB_MALE / "pmm_polished_v8"
 ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
@@ -727,9 +727,15 @@ def polish_clip(
     n_raw = len(raw_frames)
 
     # Canonical yaw alignment (-Y Blender forward) + starting planar origin (0,0)
-    # Plus optional lower-body strafe travel yaw rotation (strafe_left / strafe_left_run)
+    # On forward locomotion loops, align to ACTUAL horizontal travel displacement so crab-walk skew is 0 deg!
     _, fwd_ref = get_canonical_heading(arm, raw_frames[0])
     cur_yaw = math.atan2(fwd_ref.x, -fwd_ref.y)
+    if clip_name in ("walk", "walkinj", "walkstlh") and n_raw >= 6:
+        _mw0 = arm.matrix_world
+        _hr0 = arm.pose.bones["mixamorig:Hips"].bone.matrix_local
+        _d_tr = (_mw0 @ (_hr0 @ hips_locs[-1])) - (_mw0 @ (_hr0 @ hips_locs[0]))
+        if math.hypot(_d_tr.x, _d_tr.y) > 0.20:
+            cur_yaw = math.atan2(_d_tr.x, -_d_tr.y)
     strafe_delta_deg = STRAFE_YAW_FIX_DEG.get(clip_name, 0.0)
     Rz_world = mathutils.Matrix.Rotation(-cur_yaw + math.radians(strafe_delta_deg), 3, "Z")
 
@@ -936,11 +942,13 @@ def polish_clip(
     # Removes systematic monocular forward spine hunch + tech-neck BEFORE gaze calibration
     w_spine = 0.0 if clip_name in POSTURE_EXEMPT_SPINE else (0.35 if clip_name in POSTURE_LIGHT_SPINE else 1.0)
     w_neck = 0.0 if clip_name in POSTURE_EXEMPT_NECK else (0.55 if clip_name in POSTURE_LIGHT_NECK else 1.0)
+    # On walk, raw indoor mocap has an extra +4 deg forward pelvic/thoracic lean vs balanced athletic walk
+    extra_walk_spine = -1.3 if clip_name == "walk" else 0.0
     if w_spine > 0.0 or w_neck > 0.0:
         for bn, ext_deg in (
-            ("mixamorig:Spine",  -1.6 * w_spine),
-            ("mixamorig:Spine1", -1.6 * w_spine),
-            ("mixamorig:Spine2", -1.6 * w_spine),
+            ("mixamorig:Spine",  -1.6 * w_spine + extra_walk_spine),
+            ("mixamorig:Spine1", -1.6 * w_spine + extra_walk_spine),
+            ("mixamorig:Spine2", -1.6 * w_spine + extra_walk_spine),
             ("mixamorig:Neck",   -4.5 * w_neck),
         ):
             if abs(ext_deg) > 0.05:
@@ -949,6 +957,276 @@ def polish_clip(
                     (q.to_matrix() @ R_ext).to_quaternion().normalized()
                     for q in bone_quats[bn]
                 ])
+
+    # v8 Pass 1C: Athletic Walk Biomechanics (balanced centerline stride, straight-ahead boots, zero toe-drag!)
+    # Fixes indoor slow-walk short bent-knee stride, forward lean, outward left-foot splay, and mid-swing foot drop.
+    if clip_name in ("walk", "walkinj", "walkstlh", "walk_backward"):
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_walk_v8_{clip_name}")
+        mw_w = arm.matrix_world
+        mw3_w = mw_w.to_3x3().normalized()
+        is_main_walk = (clip_name == "walk")
+
+        # Precompute exact bind-pose local anatomical axes (+X Left, -Y Forward, +Z Up) for legs & feet
+        bind_axes = {}
+        for side in SIDES:
+            for part in ("UpLeg", "Leg", "Foot"):
+                bn = f"mixamorig:{side}{part}"
+                R_b = (mw3_w @ arm.pose.bones[bn].bone.matrix_local.to_3x3()).normalized()
+                bind_axes[bn] = (
+                    R_b.transposed() @ mathutils.Vector((1.0, 0.0, 0.0)),   # lat (+X Left)
+                    R_b.transposed() @ mathutils.Vector((0.0, -1.0, 0.0)),  # fwd (-Y Fwd)
+                    R_b.transposed() @ mathutils.Vector((0.0, 0.0, 1.0)),   # up  (+Z Up)
+                )
+
+        # Measure cyclic per-frame kinematics BEFORE modifying any leg bones
+        kin = {side: {"th_fwd": [], "sh_fwd": [], "th_lat": [], "ft_rx": [], "ft_ry": [], "ft_z": []} for side in SIDES}
+        for k in range(n_raw):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            p_hips = mw_w @ arm.pose.bones["mixamorig:Hips"].head
+            for side in SIDES:
+                p_th = mw_w @ arm.pose.bones[f"mixamorig:{side}UpLeg"].head
+                p_kn = mw_w @ arm.pose.bones[f"mixamorig:{side}Leg"].head
+                p_ft = mw_w @ arm.pose.bones[f"mixamorig:{side}Foot"].head
+                kin[side]["th_fwd"].append(math.degrees(math.atan2(-(p_kn.y - p_th.y), -(p_kn.z - p_th.z))))
+                kin[side]["sh_fwd"].append(math.degrees(math.atan2(-(p_ft.y - p_kn.y), -(p_ft.z - p_kn.z))))
+                kin[side]["th_lat"].append(math.degrees(math.atan2(p_kn.x - p_th.x, -(p_kn.z - p_th.z))))
+                kin[side]["ft_rx"].append(p_ft.x - p_hips.x)
+                kin[side]["ft_ry"].append(-(p_ft.y - p_hips.y))  # + = foot ahead of hips
+                kin[side]["ft_z"].append(p_ft.z)
+
+        # Cyclic forward velocity of foot relative to hips (> 0 = swinging forward, < 0 = stance pushing back)
+        n_cyc = max(1, n_raw - 1) if is_loop else n_raw
+        vel_fwd = {side: [] for side in SIDES}
+        min_az = {side: min(kin[side]["ft_z"]) for side in SIDES}
+        for side in SIDES:
+            ry = kin[side]["ft_ry"]
+            for k in range(n_raw):
+                if is_loop:
+                    kp = (k + 1) % n_cyc
+                    km = (k - 1) % n_cyc
+                else:
+                    kp = min(n_raw - 1, k + 1)
+                    km = max(0, k - 1)
+                vel_fwd[side].append(0.5 * (ry[kp] - ry[km]))
+
+        def _sstep(edge0: float, edge1: float, x: float) -> float:
+            t = max(0.0, min(1.0, (x - edge0) / (edge1 - edge0)))
+            return t * t * (3.0 - 2.0 * t)
+
+        def _singularity_free_yaw_deg(R_w: mathutils.Matrix, v_lat_loc: mathutils.Vector) -> float:
+            v_lat_w = R_w @ v_lat_loc
+            fwd_h = v_lat_w.cross(mathutils.Vector((0.0, 0.0, 1.0)))
+            fwd_h.z = 0.0
+            if fwd_h.length < 1e-5:
+                return 0.0
+            fwd_h.normalize()
+            return math.degrees(math.atan2(fwd_h.x, -fwd_h.y))  # + = Left (+X), - = Right (-X)
+
+        new_walk_qs = {
+            f"mixamorig:{side}{part}": []
+            for side in SIDES
+            for part in ("UpLeg", "Leg", "Foot", "ToeBase")
+        }
+
+        for k in range(n_raw):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            for side in SIDES:
+                s_sign = +1.0 if side == "Left" else -1.0  # +X is Left, -X is Right in Mixamo Blender space
+                bn_th = f"mixamorig:{side}UpLeg"
+                bn_sh = f"mixamorig:{side}Leg"
+                bn_ft = f"mixamorig:{side}Foot"
+                bn_tb = f"mixamorig:{side}ToeBase"
+                pb_th = arm.pose.bones[bn_th]
+                pb_sh = arm.pose.bones[bn_sh]
+                pb_ft = arm.pose.bones[bn_ft]
+                pb_tb = arm.pose.bones[bn_tb]
+
+                R_th_o = (mw_w @ pb_th.matrix).to_3x3().normalized()
+                R_sh_o = (mw_w @ pb_sh.matrix).to_3x3().normalized()
+                R_ft_o = (mw_w @ pb_ft.matrix).to_3x3().normalized()
+                R_tb_o = (mw_w @ pb_tb.matrix).to_3x3().normalized()
+
+                if is_main_walk:
+                    th_f = kin[side]["th_fwd"][k]
+                    sh_f = kin[side]["sh_fwd"][k]
+                    ft_rx = kin[side]["ft_rx"][k]
+                    ft_ry = kin[side]["ft_ry"][k]
+                    ft_z = kin[side]["ft_z"][k]
+                    vf = vel_fwd[side][k]
+                    knee_flex = th_f - sh_f
+
+                    # 1. Thigh: symmetric balanced stride expansion (0 deg forward bias -> centered under pelvis!)
+                    # Boosts front reach to ~+0.35m AND rear push-off to ~-0.32m so pelY-ankY lands at Stock -0.015m!
+                    d_th_fwd = 0.24 * th_f
+                    new_th_f = th_f + d_th_fwd
+
+                    # Pull wide outward coronal foot flare smoothly onto a crisp symmetric track (<= 13cm on Carth!)
+                    outward_m = s_sign * ft_rx  # > 0 means outward from centerline
+                    excess_lat_m = max(0.0, outward_m - 0.092)
+                    pull_in_deg = min(7.5, math.degrees(math.atan2(1.05 * excess_lat_m, 0.82)))
+                    rot_y_deg = s_sign * pull_in_deg  # +Y pulls Left (+X) inward toward -X; -Y pulls Right (-X) inward!
+
+                    # Remove excess hip external twist so knee hinge drives straight forward in sagittal plane
+                    th_yaw = _singularity_free_yaw_deg(R_th_o, bind_axes[bn_th][0])
+                    d_th_yaw = max(-22.0, min(22.0, -0.85 * th_yaw))
+
+                    # Apply world Z yaw -> world Y adduction -> world X sagittal pitch (RotX(-deg) swings forward!)
+                    R_th_t = (
+                        mathutils.Matrix.Rotation(math.radians(-d_th_fwd), 3, "X")
+                        @ mathutils.Matrix.Rotation(math.radians(rot_y_deg), 3, "Y")
+                        @ mathutils.Matrix.Rotation(math.radians(d_th_yaw), 3, "Z")
+                        @ R_th_o
+                    ).normalized()
+                    q_th = set_pose_bone_world_rot(arm, pb_th, R_th_t)
+                    bpy.context.view_layer.update()
+
+                    # Direct 3D thigh outward-flare guard: never let knee flare outside hip track at any pitch!
+                    p_th_now = mw_w @ pb_th.head
+                    p_kn_now = mw_w @ pb_sh.head
+                    v_th_now = p_kn_now - p_th_now
+                    if s_sign * v_th_now.x > 0.012:
+                        u_th = v_th_now.normalized()
+                        u_th_t = mathutils.Vector((s_sign * (0.012 + 0.18 * (s_sign * v_th_now.x - 0.012)), v_th_now.y, v_th_now.z)).normalized()
+                        R_th_t = (iks.shortest_arc_mat3(u_th, u_th_t) @ R_th_t).normalized()
+                        q_th = set_pose_bone_world_rot(arm, pb_th, R_th_t)
+                        bpy.context.view_layer.update()
+
+                    # 2. Shin: natural athletic heel-strike extension (no goose-step!) + crisp mid-swing lift clearance
+                    w_reach = _sstep(5.0, 16.0, th_f) * _sstep(-8.0, 6.0, sh_f)
+                    d_sh_extend = w_reach * 0.36 * max(0.0, knee_flex - 9.5)
+                    w_swing = (
+                        _sstep(0.014, 0.052, ft_z - min_az[side])
+                        * _sstep(0.002, 0.018, vf)
+                        * _sstep(10.0, -4.0, sh_f)
+                    )
+                    d_sh_lift = 5.0 * w_swing
+                    # Also carry rear push-off extension smoothly into trailing shin so back foot reaches ~-0.32m!
+                    d_sh_rear = 0.20 * min(0.0, sh_f) if vf < 0.0 else 0.0
+                    new_sh_f = sh_f + d_th_fwd + d_sh_extend - d_sh_lift + d_sh_rear
+                    # Strict hyperextension guard: knee flexion >= 6.0 deg
+                    if (new_th_f - new_sh_f) < 6.0:
+                        new_sh_f = new_th_f - 6.0
+                    d_sh_fwd_total = new_sh_f - sh_f
+
+                    # Also align shin yaw into clean sagittal plane
+                    sh_yaw = _singularity_free_yaw_deg(R_sh_o, bind_axes[bn_sh][0])
+                    d_sh_yaw = max(-24.0, min(24.0, -0.88 * sh_yaw))
+                    R_sh_t = (
+                        mathutils.Matrix.Rotation(math.radians(-d_sh_fwd_total), 3, "X")
+                        @ mathutils.Matrix.Rotation(math.radians(rot_y_deg * 0.85), 3, "Y")
+                        @ mathutils.Matrix.Rotation(math.radians(d_sh_yaw), 3, "Z")
+                        @ R_sh_o
+                    ).normalized()
+                    q_sh = set_pose_bone_world_rot(arm, pb_sh, R_sh_t)
+                    bpy.context.view_layer.update()
+
+                    # Direct 3D shin sagittal-plane alignment: works at EVERY knee flexion angle (eliminates rear-lift outward kick!)
+                    p_kn_s = mw_w @ pb_sh.head
+                    p_ft_s = mw_w @ pb_ft.head
+                    v_sh_now = p_ft_s - p_kn_s
+                    if v_sh_now.length > 1e-4:
+                        u_sh = v_sh_now.normalized()
+                        # Keep only 12% subtle lateral sway; eliminate outward hockey-stick kick completely!
+                        u_sh_t = mathutils.Vector((v_sh_now.x * 0.12, v_sh_now.y, v_sh_now.z)).normalized()
+                        R_sh_t = (iks.shortest_arc_mat3(u_sh, u_sh_t) @ R_sh_t).normalized()
+                        q_sh = set_pose_bone_world_rot(arm, pb_sh, R_sh_t)
+                        bpy.context.view_layer.update()
+
+                    # 3. Foot & Toe: straight-ahead boot yaw (zero duck-foot!), crisp heel strike, zero mid-swing toe drag!
+                    ft_yaw = _singularity_free_yaw_deg(R_ft_o, bind_axes[bn_ft][0])
+                    base_yaw = s_sign * 1.5  # subtle 1.5 deg natural athletic toe alignment
+                    tgt_yaw = base_yaw + 0.12 * (ft_yaw - base_yaw)
+                    if side == "Left":
+                        tgt_yaw = max(-1.5, min(3.5, tgt_yaw))
+                    else:
+                        tgt_yaw = max(-3.5, min(1.5, tgt_yaw))
+                    d_ft_yaw = tgt_yaw - ft_yaw
+                    R_ft_1 = (mathutils.Matrix.Rotation(math.radians(d_ft_yaw), 3, "Z") @ R_ft_o).normalized()
+
+                    # Damp foot inversion/eversion roll by 75% so boot sole tracks square to the ground
+                    v_lat_1 = R_ft_1 @ bind_axes[bn_ft][0]
+                    ft_roll_deg = math.degrees(math.asin(max(-1.0, min(1.0, v_lat_1.z))))
+                    # RotY(+phi) maps (+1,0,0) -> (+cos,0,-sin), so +ft_roll_deg zeroes +z tilt!
+                    R_ft_2 = (mathutils.Matrix.Rotation(math.radians(0.75 * ft_roll_deg), 3, "Y") @ R_ft_1).normalized()
+
+                    # Sagittal ankle pitch calibration (+ = toes UP dorsiflexion, - = toes DOWN plantarflexion)
+                    v_fwd_2 = R_ft_2 @ bind_axes[bn_ft][1]
+                    ft_pit_deg = math.degrees(math.asin(max(-1.0, min(1.0, v_fwd_2.z))))
+                    d_ft_pit = 0.0
+                    # (a) Natural heel-strike dorsiflexion (~ +11 deg toes up when reaching forward)
+                    w_hs = _sstep(6.0, 16.0, th_f) * _sstep(0.08, 0.22, ft_ry)
+                    if w_hs > 1e-3 and ft_pit_deg < 11.0:
+                        d_ft_pit += w_hs * (11.0 - ft_pit_deg) * 0.55
+                    # (b) Mid-swing anti-toe-drag: prevent toes drooping below -5 deg while swinging forward!
+                    w_sw_toe = _sstep(0.002, 0.018, vf) * _sstep(-0.22, 0.05, ft_ry)
+                    if w_sw_toe > 1e-3 and (ft_pit_deg + d_ft_pit) < -4.0:
+                        d_ft_pit += w_sw_toe * (-4.0 - (ft_pit_deg + d_ft_pit)) * 0.85
+                    # (c) Flat stance sole during flat-foot support (before push-off heel lift)
+                    w_flat = _sstep(0.005, -0.008, vf) * _sstep(0.025, 0.008, ft_z - min_az[side]) * _sstep(-0.14, 0.08, ft_ry)
+                    if w_flat > 1e-3:
+                        d_ft_pit += w_flat * (0.0 - (ft_pit_deg + d_ft_pit)) * 0.75
+
+                    R_ft_t = (mathutils.Matrix.Rotation(math.radians(-d_ft_pit), 3, "X") @ R_ft_2).normalized()
+                    R_ft_delta = (R_ft_t @ R_ft_o.transposed()).normalized()
+                    R_tb_t = (R_ft_delta @ R_tb_o).normalized()
+
+                    q_ft = set_pose_bone_world_rot(arm, pb_ft, R_ft_t)
+                    bpy.context.view_layer.update()
+                    q_tb = set_pose_bone_world_rot(arm, pb_tb, R_tb_t)
+                    bpy.context.view_layer.update()
+
+                    new_walk_qs[bn_th].append(q_th)
+                    new_walk_qs[bn_sh].append(q_sh)
+                    new_walk_qs[bn_ft].append(q_ft)
+                    new_walk_qs[bn_tb].append(q_tb)
+                else:
+                    # Other walk variants (walkinj, walkstlh, walk_backward): preserve style, gently tame duck-foot splay!
+                    ft_yaw = _singularity_free_yaw_deg(R_ft_o, bind_axes[bn_ft][0])
+                    max_out = 9.0 if clip_name == "walkstlh" else 6.0
+                    tgt_yaw = max(-max_out, min(max_out, ft_yaw * 0.45))
+                    d_ft_yaw = tgt_yaw - ft_yaw
+                    R_ft_t = (mathutils.Matrix.Rotation(math.radians(d_ft_yaw), 3, "Z") @ R_ft_o).normalized()
+                    R_tb_t = (mathutils.Matrix.Rotation(math.radians(d_ft_yaw), 3, "Z") @ R_tb_o).normalized()
+                    q_ft = set_pose_bone_world_rot(arm, pb_ft, R_ft_t)
+                    bpy.context.view_layer.update()
+                    q_tb = set_pose_bone_world_rot(arm, pb_tb, R_tb_t)
+                    bpy.context.view_layer.update()
+                    new_walk_qs[bn_th].append(bone_quats[bn_th][k])
+                    new_walk_qs[bn_sh].append(bone_quats[bn_sh][k])
+                    new_walk_qs[bn_ft].append(q_ft)
+                    new_walk_qs[bn_tb].append(q_tb)
+
+        for bn, qs_w in new_walk_qs.items():
+            bone_quats[bn] = ensure_continuity(qs_w)
+
+        # Smooth cyclic per-frame grounding of Hips.z on main walk so stance soles stay flush at Z = +0.002 m!
+        if is_main_walk:
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, "_tmp_walk_v8_z")
+            deps_w = bpy.context.evaluated_depsgraph_get()
+            raw_z_errs = []
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                raw_z_errs.append(measure_mesh_min_z(mesh_objs, deps_w) - 0.002)
+            # Cyclic Gaussian smoothing (sigma=1.5) preserves smooth natural vertical gait bob while preventing floor dip!
+            rad_z = 4
+            w_z = [math.exp(-0.5 * (d / 1.5) ** 2) for d in range(-rad_z, rad_z + 1)]
+            w_z_sum = sum(w_z)
+            sm_z_errs = []
+            for k in range(n_raw):
+                acc = 0.0
+                for idx_d, d in enumerate(range(-rad_z, rad_z + 1)):
+                    j = (k + d) % n_cyc if is_loop else max(0, min(n_raw - 1, k + d))
+                    acc += w_z[idx_d] * raw_z_errs[j]
+                sm_z_errs.append(acc / w_z_sum)
+            # Enforce exact floor non-penetration while keeping smooth ceiling
+            final_z_shifts = [min(raw_z_errs[k], sm_z_errs[k]) for k in range(n_raw)]
+            hips_locs = [
+                hips_rest_inv @ (arm_mw_inv @ (arm_mw @ (hips_rest_mat @ hips_locs[k]) - mathutils.Vector((0.0, 0.0, final_z_shifts[k]))))
+                for k in range(n_raw)
+            ]
 
     # Per-class head-relative gaze calibration (50% Neck + exact Head solve, re-measured after upright posture pass!)
     gaze_mode = prof.get("gaze_mode", "neutral")

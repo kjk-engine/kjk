@@ -44,7 +44,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v7")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v8")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
 STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
@@ -154,6 +154,12 @@ KOTOR_DIR_CHILD = {
 KOTOR_CORONAL_DIR_CHILD = {
     "lthigh_g": "lshin_g", "lshin_g": "lfoot_g",
     "rthigh_g": "rshin_g", "rshin_g": "rfoot_g",
+}
+
+# Feet align ONLY in the horizontal XY plane (pure Z-axis yaw): cancels p_carthbb's baked ±7.5 deg
+# outward duck-foot rest splay without distorting ankle pitch or roll!
+KOTOR_YAW_DIR_CHILD = {
+    "lfoot_g": "lfoott_g", "rfoot_g": "rfoott_g",
 }
 
 LEFT_ARM_BONES = {"mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand"}
@@ -338,6 +344,17 @@ def build_mixamo_reference_in_kotor(kotor_world_pos, carth_world_pos):
                 if d_xz.length > 1e-6 and k_xz.length > 1e-6:
                     Q_corr = iks.shortest_arc_mat3(d_xz.normalized(), k_xz.normalized())
                     R_base = Q_corr @ R_base
+        elif k_name in KOTOR_YAW_DIR_CHILD:
+            ch = KOTOR_YAW_DIR_CHILD[k_name]
+            ref_pos = carth_world_pos
+            if k_name in ref_pos and ch in ref_pos:
+                k_dir = (ref_pos[ch] - ref_pos[k_name]).normalized()
+                # Project onto horizontal XY plane (pure yaw around KOTOR +Z; ZERO pitch/roll distortion!)
+                d_xy = mathutils.Vector((dir_base.x, dir_base.y, 0.0))
+                k_xy = mathutils.Vector((k_dir.x, k_dir.y, 0.0))
+                if d_xy.length > 1e-6 and k_xy.length > 1e-6:
+                    Q_corr = iks.shortest_arc_mat3(d_xy.normalized(), k_xy.normalized())
+                    R_base = Q_corr @ R_base
 
         mix_ref_world[m_name] = R_base
 
@@ -479,6 +496,13 @@ def retarget_clip(
                         q_shrug = -q_shrug
                     R_shrug_damped = q_ident.slerp(q_shrug, 0.30).normalized().to_matrix()
                     R_local = (R_local_rest @ R_shrug_damped).normalized()
+                    R_target_w = (R_parent_w @ R_local).normalized()
+                if k_name in ("lshin_g", "rshin_g"):
+                    # Human knee is a 1-DOF sagittal X-hinge (matches Stock s_male02 lsh_l=(flex, 0, 0)!):
+                    # eliminates sideways knee valgus (+4.1 deg) caused by p_carthbb's thigh/shin rest mismatch.
+                    e_kn = R_local.to_euler("XYZ")
+                    kz = max(math.radians(-6.0), min(math.radians(6.0), e_kn.z)) if is_seated else 0.0
+                    R_local = mathutils.Euler((e_kn.x, 0.0, kz), "XYZ").to_matrix()
                     R_target_w = (R_parent_w @ R_local).normalized()
                 q_local = R_local.to_quaternion().normalized()
                 cur_world_rot[k_name] = R_target_w
