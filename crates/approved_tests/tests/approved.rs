@@ -132,7 +132,7 @@ fn collision_probes() {
 /// the low benches (issue 442) and the steep faces left out of a clip were
 /// approved 2026-11-16. The navigation mesh of the turret area's floor, two
 /// faces 3.9 km across, and the coarse levels of the mesh's grid of faces
-/// were proposed 2026-12-20 (issue 1308).
+/// were proposed 2026-12-20 (issue 1308) and approved 2026-12-21.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
