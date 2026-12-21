@@ -259,6 +259,7 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
                 .filter(|(_, light)| light.is_some())
                 .map(|(part, _)| (*model, part))
         })
+        .filter(|at| !meshes.refused.contains(at))
         .collect();
     if shown_corners != new_corners {
         return Err("other room meshes take a light per corner from the new lightmaps".into());
