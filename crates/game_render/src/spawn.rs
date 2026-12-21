@@ -41,9 +41,9 @@ use kjk_game::scene::{
     PrimarySceneRev, RenderCell, RenderOrigin, RetiredBlades, RoomOf, RoomsCulled, SceneEntity,
     SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy,
     VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
-    cell_root_xform, cull_rooms, fill_variant, find_controlled, flipbook_images, fly, game_to_bevy,
-    local_bounds, local_triangles, material_image, minimized_frame, odyssey_mesh, placement,
-    primary_scene_changed, reserve_variant, room_at, to_game_world, to_mat4, within,
+    cell_root_xform, cull_rooms, fill_variant, find_controlled, first_pose, flipbook_images, fly,
+    game_to_bevy, local_bounds, local_triangles, material_image, minimized_frame, odyssey_mesh,
+    placement, primary_scene_changed, reserve_variant, room_at, to_game_world, to_mat4, within,
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::Placed;
@@ -237,6 +237,7 @@ impl Plugin for ScenePlugin {
             Update,
             (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
         );
+        add_first_pose(app);
         add_cut_culling(app);
     }
 
@@ -277,6 +278,22 @@ impl Plugin for ScenePlugin {
             settings.gpu_clustering = None;
         }
     }
+}
+
+/// A model spawned after `animate` ran is posed by its clip before it is
+/// first drawn (`first_pose`). That happens before the transforms are
+/// propagated, and before the play view poses its creatures, so a creature
+/// stands as the play view poses it, as before. The system's commands wait
+/// for the end of the schedule, so it adds no point where other systems'
+/// commands are applied.
+pub(crate) fn add_first_pose(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        first_pose
+            .before_ignore_deferred(bevy::transform::TransformSystems::Propagate)
+            .before_ignore_deferred(kjk_game::dismemberment::CutsUndone)
+            .before_ignore_deferred(kjk_game::play_view::Drawn),
+    );
 }
 
 /// The hub's part of the scene's teardown on return to the menu

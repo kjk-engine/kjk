@@ -44,6 +44,7 @@ const GROUPS: &[Group] = &[
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
+    ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
     ("klm lightmap", klm_lightmap_probes),
@@ -51,6 +52,7 @@ const GROUPS: &[Group] = &[
     ("particle light", kjk_game::particle_light::probes),
     ("particle trim", kjk_game::model_fx::particle_trim_probes),
     ("ui material", kjk_game::ui_material::probes),
+    ("view stand-ins", kjk_game::gui_scene::probes),
     (
         "catalogue commands",
         kjk_game::catalogue_view::command_probes,

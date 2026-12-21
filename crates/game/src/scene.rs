@@ -1579,8 +1579,9 @@ pub fn animation_seconds(time: &Time, held: &AnimationTime) -> f32 {
 }
 
 /// A clip looping on a model: each track bound to its node's entity and
-/// rest pose.
+/// rest pose. A model given one starts out `Unposed`.
 #[derive(Component, Debug, Clone)]
+#[require(Unposed)]
 pub struct Animator {
     clip: std::sync::Arc<asset_odyssey::anim::AnimationIr>,
     scale: f32,
@@ -1657,18 +1658,65 @@ pub fn animator(
     unbound(&placed.ir, clip)?.bind(nodes)
 }
 
+/// A model whose clip has not yet been drawn posed. A model's nodes are
+/// spawned in their rest pose, which for a creature is its bind pose, arms
+/// out in an A. `animate` poses a model only once it is spawned, and a model
+/// spawned in a frame after `animate` ran (a screen's 3D view) used to be
+/// drawn for that one frame in its rest pose (issue 1307). `animate` notes
+/// here each model it poses, and `first_pose` poses the others before the
+/// frame's transforms are propagated.
+#[derive(Component, Default)]
+pub struct Unposed {
+    posed: bool,
+}
+
+/// The seconds into its clip a model is posed at: the animations' clock
+/// (`animation_seconds`), slowed by the loose view's slow motion.
+fn clip_seconds(time: &Time, held: &AnimationTime, slow: Option<&crate::loose_view::Slow>) -> f32 {
+    animation_seconds(time, held) / slow.map_or(1.0, |slow| slow.0.max(0.01))
+}
+
 /// A clip's pose, as reone computes it: position = rest + scale × key, the
 /// orientation the key's; nodes without a key keep their rest pose.
 pub fn animate(
     time: Res<Time>,
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
-    animators: Query<&Animator, Without<DormantCell>>,
+    mut animators: Query<(&Animator, Option<&mut Unposed>), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
 ) {
-    let seconds = animation_seconds(&time, &held) / slow.map_or(1.0, |slow| slow.0.max(0.01));
-    for animator in &animators {
+    let seconds = clip_seconds(&time, &held, slow.as_deref());
+    for (animator, unposed) in &mut animators {
         animator.pose(seconds % animator.clip.length, &mut transforms);
+        if let Some(mut unposed) = unposed {
+            unposed.posed = true;
+        }
+    }
+}
+
+/// Each model given a clip after `animate` ran this frame, posed by its clip
+/// at the same moment `animate` would have posed it, so that no model is
+/// drawn in its rest pose. A model `animate` posed this frame is left as it
+/// is. Runs before the transforms are propagated, and before the play view
+/// poses its creatures, so its pose is theirs only where it was before. A
+/// model in a hidden streamed cell (`DormantCell`) keeps its mark until the
+/// cell is shown, as `animate` leaves it alone until then.
+pub fn first_pose(
+    mut commands: Commands,
+    time: Res<Time>,
+    held: Res<AnimationTime>,
+    slow: Option<Res<crate::loose_view::Slow>>,
+    unposed: Query<(Entity, Option<&Animator>, &Unposed), Without<DormantCell>>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let seconds = clip_seconds(&time, &held, slow.as_deref());
+    for (entity, animator, unposed) in &unposed {
+        if let Some(animator) = animator
+            && !unposed.posed
+        {
+            animator.pose(seconds % animator.clip.length, &mut transforms);
+        }
+        commands.entity(entity).try_remove::<Unposed>();
     }
 }
 
