@@ -19,11 +19,13 @@
 //!   enemies" says (`target_view::project`). The crosshair and the
 //!   blaster's reticle are hidden, whatever the Reticle page says
 //!   (`target_view::target`).
-//! - Swap to previous and next interaction (and the mouse wheel) step to
-//!   the enemy to the left or the right, as the interaction stepping does.
-//!   Only enemies are stepped to: doors, containers and friendly
-//!   characters are not. A flick of the right stick steps to the enemy
-//!   that lies that way on the screen from the one locked onto (`flicked`).
+//! - Swap to previous and next interaction step to the enemy to the left
+//!   or the right, as the interaction stepping does. Only enemies are
+//!   stepped to: doors, containers and friendly characters are not. A flick
+//!   of the right stick steps to the enemy that lies that way on the screen
+//!   from the one locked onto (`flicked`). The mouse wheel does not step,
+//!   because a wheel turned by accident changed the enemy (owner,
+//!   2026-12-21).
 //!
 //! A large creature (`LARGE_M` tall or taller) has four lock points: its
 //! head, its torso, and its left and right legs. Each is stepped to on its
@@ -39,17 +41,16 @@
 //! Locking on with no enemy in reach turns the camera back behind the
 //! character, level, as the character faces (`recentre`).
 
-use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use console::{DumpDue, DumpFacts};
 use sim::module::ObjectKind;
 use sim::target::Candidate;
 
 use kjk_game::hud_api::{
-    ActionLockState, ActionPickState, ActionWheelState, Actions, Aim, CameraSteered, Hands,
-    KeyAction as Action, LookTurn, MovieShowing as Showing, Orbit, OwnSeat, PadSampled, PhotoMode,
-    Picked, PresentedDoors, PresentedSnapshot, ReplyInput, SceneCamera, SceneSwap, Turning, Ui,
-    game_to_bevy, input_busy, lock_torso as torso, turn_ms, wheel_turned,
+    ActionLockState, Actions, Aim, CameraSteered, Hands, KeyAction as Action, LookTurn,
+    MovieShowing as Showing, Orbit, OwnSeat, PadSampled, Picked, PresentedDoors, PresentedSnapshot,
+    ReplyInput, SceneCamera, SceneSwap, Turning, Ui, game_to_bevy, input_busy, lock_torso as torso,
+    turn_ms,
 };
 
 /// The farthest an enemy can be locked onto, in metres.
@@ -590,17 +591,12 @@ fn in_sight(
 
 /// The input lock-on reads.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct LockInput<'w, 's> {
+pub(crate) struct LockInput<'w> {
     actions: Option<Res<'w, Actions>>,
-    wheel: MessageReader<'w, 's, MouseWheel>,
     ui: Option<Res<'w, Ui>>,
     replies: Option<Res<'w, ReplyInput>>,
     showing: Option<Res<'w, Showing>>,
-    picking: Option<Res<'w, ActionPickState>>,
-    power_wheel: Option<Res<'w, ActionWheelState>>,
     aim: Option<Res<'w, Aim>>,
-    /// Photo mode zooms with the wheel, so the wheel steps no lock then.
-    photo: Option<Res<'w, PhotoMode>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -616,9 +612,8 @@ pub(crate) struct LockWorld<'w, 's> {
 
 /// Each frame, before the camera and the player's command: the Lock-On key
 /// locks on or lets go; the lock is kept or let go (see the module's
-/// documentation); the step keys, the mouse wheel and the right stick's
-/// flicks step; and the view's aim at the lock point is worked out
-/// (`LockOn::aim`).
+/// documentation); the step keys and the right stick's flicks step; and the
+/// view's aim at the lock point is worked out (`LockOn::aim`).
 #[allow(clippy::too_many_arguments)]
 fn steer(
     input: LockInput,
@@ -644,7 +639,7 @@ fn steer(
 
 #[allow(clippy::too_many_arguments)]
 fn steer_inner(
-    mut input: LockInput,
+    input: LockInput,
     world: LockWorld,
     lock: &mut LockOn,
     mut orbit: Option<ResMut<Orbit>>,
@@ -652,7 +647,6 @@ fn steer_inner(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
     let dt_ms = input.time.delta_secs() * 1000.0;
-    let wheel = wheel_turned(&mut input.wheel);
     lock.aim = None;
     lock.point = None;
     lock.orbit = None;
@@ -830,26 +824,8 @@ fn steer_inner(
         .filter(|other| (other.id, other.part) == (point.id, point.part) || sight(other))
         .copied()
         .collect();
-    let cycled = i32::from(pressed(Action::NextInteraction))
+    let step = i32::from(pressed(Action::NextInteraction))
         - i32::from(pressed(Action::PreviousInteraction));
-    // The wheel up goes back, as on the target's actions (`target_view`),
-    // unless an item key or the power wheel has it, or the camera's orbit
-    // key or photo mode zooms with it.
-    let wheel_free = !input
-        .picking
-        .as_deref()
-        .is_some_and(|picking| picking.holding)
-        && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
-        && !actions
-            .is_some_and(|actions| actions.held(Action::Orbit) || actions.held(Action::FreeLook))
-        && !input.photo.as_deref().is_some_and(PhotoMode::is_on);
-    // No turn of the wheel is no step: 0.0's `signum` is 1.
-    let wheeled = if wheel_free && actions.is_some() && wheel != 0.0 {
-        -(wheel.signum() as i32)
-    } else {
-        0
-    };
-    let step = (cycled + wheeled).signum();
     let current = Locked {
         id: point.id,
         object: point.object,

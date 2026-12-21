@@ -108,10 +108,14 @@ pub fn steam_address(id: u64) -> String {
     format!("{STEAM_PREFIX}{id}")
 }
 
-/// The Steam ID a `steam:<id>` address names.
+/// The Steam ID a `steam:<id>` address names. `steam:` may be in any case,
+/// because the join screen types every letter as a capital.
 pub fn parse_steam(address: &str) -> Option<u64> {
-    address
-        .strip_prefix(STEAM_PREFIX)?
+    let prefix = address.get(..STEAM_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(STEAM_PREFIX) {
+        return None;
+    }
+    address[STEAM_PREFIX.len()..]
         .parse()
         .ok()
         .filter(|&id| id != 0)
