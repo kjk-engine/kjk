@@ -28,10 +28,13 @@ use vfs::Game;
 
 use crate::hardware_budget::{HardwareBudget, StreamingTier, set_test_mem_available_override};
 use crate::lifecycle::Installer;
-use crate::preload::{PreloadController, R_PRELOAD_M, T_CANCEL_TICKS, is_preloadable_exit};
+use crate::preload::{
+    DWELL_SECS, EXIT_SWITCH_COOLDOWN_TICKS, HOVER_DWELL_SECS, PreloadController, PreloadIntent,
+    R_PRELOAD_M, T_CANCEL_TICKS, is_preloadable_exit,
+};
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::stream_loader::{
-    CellKey, FaultKind, FaultPhase, FaultSpec, PlanTarget, SceneInputs, StreamLoader,
+    CatalogKey, CellKey, FaultKind, FaultPhase, FaultSpec, PlanTarget, SceneInputs, StreamLoader,
     StreamPriority, WarmOutcome, set_test_fault,
 };
 use crate::viewer::{self, LoadedScene};
@@ -1192,6 +1195,269 @@ pub fn probes() -> Checks {
                 format!(
                     "frames={frames}, max_frame_work_ms={max_frame_work_ms:.3}, n4_not_cancelled={n4_not_cancelled}, n4_fg_ok={n4_fg_ok}, parked_scratch_tex_bytes={parked_scratch_tex_bytes:?}"
                 ),
+            ),
+        ));
+    }
+
+    // --- Spike 17 (Addendum S1): Seam 10 Real K1/TSL Art-Read Census & Cold/Warm Parity ---
+    {
+        let mut details = Vec::new();
+        let mut all_ok = true;
+
+        let audit_module = |inst: &Arc<Installer>,
+                            label: &str,
+                            module: &str|
+         -> Result<String, String> {
+            let req = inst.request(module, None, 1);
+            let resolver = inst
+                .resolver(module)
+                .map_err(|e| format!("{label}/{module} resolver: {e}"))?;
+            let raw_source = crate::modules::ResolverSource(&resolver);
+            let additions = inst.area_additions(module);
+            let anims = Arc::clone(&inst.anims);
+
+            // Cold run (fresh AreaCache) through RecordingSource vs raw Source.
+            let fresh_cache = session::AreaCache::default();
+            let raw_cold = session::plan_with_additions(
+                &raw_source,
+                &req,
+                Arc::clone(&anims),
+                inst.overrides(true),
+                Some(&fresh_cache),
+                additions.as_ref(),
+                &|_| {},
+            )
+            .map_err(|e| format!("{label}/{module} raw cold: {e}"))?;
+
+            let rec_cache = session::AreaCache::default();
+            let rec = session::RecordingSource::new(&raw_source);
+            let rec_cold = session::plan_with_additions(
+                &rec,
+                &req,
+                Arc::clone(&anims),
+                inst.overrides(true),
+                Some(&rec_cache),
+                additions.as_ref(),
+                &|_| {},
+            )
+            .map_err(|e| format!("{label}/{module} rec cold: {e}"))?;
+            let cold_disallowed = rec.disallowed_reads();
+            let cold_voices = rec.voice_reads().len();
+            let cold_census = rec.census();
+
+            // Warm run (hitting populated rec_cache) through RecordingSource.
+            rec.clear();
+            let rec_warm = session::plan_with_additions(
+                &rec,
+                &req,
+                anims,
+                inst.overrides(true),
+                Some(&rec_cache),
+                additions.as_ref(),
+                &|_| {},
+            )
+            .map_err(|e| format!("{label}/{module} rec warm: {e}"))?;
+            let warm_disallowed = rec.disallowed_reads();
+            let warm_voices = rec.voice_reads().len();
+
+            if !cold_disallowed.is_empty() || !warm_disallowed.is_empty() {
+                return Err(format!(
+                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, warm={warm_disallowed:?}"
+                ));
+            }
+            if raw_cold.level.digest() != rec_cold.level.digest()
+                || rec_cold.level.digest() != rec_warm.level.digest()
+            {
+                return Err(format!("{label}/{module} Plan digest mismatch"));
+            }
+            let total_reads: usize = cold_census.values().sum();
+            Ok(format!(
+                "{label}/{module}(reads={total_reads}, disallowed=0, voices={cold_voices}/{warm_voices}, parity=ok)"
+            ))
+        };
+
+        for module in ["end_m01aa", "tar_m02aa"] {
+            match audit_module(&installer, "k1", module) {
+                Ok(msg) => details.push(msg),
+                Err(err) => {
+                    all_ok = false;
+                    details.push(err);
+                }
+            }
+        }
+        if let Some(tsl) = open_tsl() {
+            match audit_module(&tsl, "tsl", "101per") {
+                Ok(msg) => details.push(msg),
+                Err(err) => {
+                    all_ok = false;
+                    details.push(err);
+                }
+            }
+        } else {
+            details.push(format!("tsl/101per: {}", not_installed(Game::Kotor2)));
+        }
+
+        checks.push((
+            "spike 17 (S1): Seam 10 real K1/TSL cold+warm art-read census (0 disallowed) & Plan parity",
+            check(all_ok, details.join("; ")),
+        ));
+    }
+
+    // --- Spike 18 (Addendum S2 + Seam 8): Dense-Hub Preload Dwell/Hover/Pause & Generalized CellKey ---
+    {
+        // Part A (Seam 8): Generalized CellKey variants, case normalization, and
+        // clean refusal of non-module keys in `StreamLoader`.
+        let k_mod = CellKey::module(Game::Kotor1, "END_M01AA");
+        let k_rec = CellKey::record("Mod.MyCell_01");
+        let k_space = CellKey::space("Taris_Orbit", [1, -2, 3]);
+        let key_ok = k_mod.as_module() == Some((Game::Kotor1, "end_m01aa"))
+            && k_mod.is_module()
+            && !k_rec.is_module()
+            && k_rec.module_name().is_none()
+            && k_rec == CellKey::Record(CatalogKey::new("mod.mycell_01"))
+            && !k_space.is_module()
+            && k_space.to_string() == "space:taris_orbit:1,-2,3";
+
+        let non_mod_loader = StreamLoader::new(1);
+        let non_mod_ticket = non_mod_loader.plan_ahead(
+            PlanTarget {
+                installer: Arc::clone(&installer),
+                key: k_rec.clone(),
+                want_scene: false,
+            },
+            StreamPriority::P2Normal,
+        );
+        let non_mod_outcome = non_mod_ticket.wait(Duration::from_secs(5));
+        non_mod_loader.shutdown();
+        let non_mod_refused = matches!(non_mod_outcome, Some(WarmOutcome::Failed { .. }));
+
+        // Part B (S2): Dense 3-door hub walk-past suppression, RTwP pause dwell
+        // completion (`H8`), and cursor sweep cooldown (`H7`: <= 1 ticket / 3 s).
+        let prep = installer
+            .prepare(&installer.request("tar_m02aa", None, 1), false)
+            .expect("tar_m02aa");
+        let mut world =
+            sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena");
+        let _ = prep.plan.commit(&mut world);
+        let mut snap = world.snapshot();
+
+        // Find up to 2 real preloadable exit doors in tar_m02aa.
+        let objects = sim::Instances::in_snapshot(&prep.plan.level, &snap);
+        let mut exit_doors = Vec::new();
+        for ent in &snap.entities {
+            if let (Some(obj), Some(facts)) = (ent.object, objects.of_entity(ent))
+                && let Some(target_mod) = is_preloadable_exit("tar_m02aa", facts, &obj)
+            {
+                if !exit_doors.iter().any(|(_, m, _)| m == &target_mod) {
+                    exit_doors.push((ent.id, target_mod, ent.position));
+                }
+            }
+        }
+        let mut s2_ok = false;
+        let mut s2_detail = String::new();
+        if let Some(&(door_a_id, ref door_a_mod, door_a_pos)) = exit_doors.first() {
+            // Place player 4 m from Door A and verify brief walk-past (< DWELL_SECS)
+            // fires 0 tickets, while pausing (frozen snapshot.tick) for DWELL_SECS
+            // fires 1 ticket (`H8`)!
+            if let Some(avatar) = snap
+                .entities
+                .iter_mut()
+                .find(|e| matches!(e.kind, sim::Kind::Avatar(s) if s == sim::Seat(0)))
+            {
+                avatar.position = [door_a_pos[0] - 4.0, door_a_pos[1], door_a_pos[2]];
+            }
+            snap.paused_by = Some(sim::Seat(0));
+            let mut ctrl = PreloadController::new();
+            // Brief 0.15 s walk-past (< 0.30 s DWELL_SECS): MUST NOT fire!
+            ctrl.tick_with_intent(
+                &installer,
+                &snap,
+                &prep.plan.level,
+                sim::Seat(0),
+                false,
+                false,
+                0.15,
+                &PreloadIntent::default(),
+            );
+            let walk_past_issued = ctrl.stats().exit_issued;
+            // Continue dwelling while RTwP-paused (snapshot.tick unchanged!) until
+            // elapsed >= DWELL_SECS: MUST fire 1 ticket (`H8`).
+            ctrl.tick_with_intent(
+                &installer,
+                &snap,
+                &prep.plan.level,
+                sim::Seat(0),
+                false,
+                false,
+                DWELL_SECS,
+                &PreloadIntent::default(),
+            );
+            let pause_dwell_issued = ctrl.stats().exit_issued;
+            // Now sweep hover onto a second exit door (if present) within 3 s
+            // cooldown (`H7`): MUST NOT exceed 1 ticket!
+            if let Some(&(door_b_id, _, door_b_pos)) = exit_doors.get(1) {
+                if let Some(avatar) = snap
+                    .entities
+                    .iter_mut()
+                    .find(|e| matches!(e.kind, sim::Kind::Avatar(s) if s == sim::Seat(0)))
+                {
+                    avatar.position = [door_b_pos[0] - 4.0, door_b_pos[1], door_b_pos[2]];
+                }
+                let hover_b = PreloadIntent {
+                    camera_yaw: None,
+                    camera_pitch: None,
+                    hovered_entity: Some(door_b_id),
+                };
+                for _ in 0..3 {
+                    ctrl.tick_with_intent(
+                        &installer,
+                        &snap,
+                        &prep.plan.level,
+                        sim::Seat(0),
+                        false,
+                        false,
+                        HOVER_DWELL_SECS + 0.05,
+                        &hover_b,
+                    );
+                }
+                let sweep_before_cd = ctrl.stats().exit_issued;
+                // Advance snapshot.tick past EXIT_SWITCH_COOLDOWN_TICKS -> now hover switch succeeds!
+                snap.tick = snap.tick.saturating_add(EXIT_SWITCH_COOLDOWN_TICKS);
+                ctrl.tick_with_intent(
+                    &installer,
+                    &snap,
+                    &prep.plan.level,
+                    sim::Seat(0),
+                    false,
+                    false,
+                    HOVER_DWELL_SECS + 0.05,
+                    &hover_b,
+                );
+                let sweep_after_cd = ctrl.stats().exit_issued;
+                s2_ok = walk_past_issued == 0
+                    && pause_dwell_issued == 1
+                    && sweep_before_cd == 1
+                    && sweep_after_cd == 2;
+                s2_detail = format!(
+                    "door_a={door_a_mod}, walk_past={walk_past_issued}, pause_dwell={pause_dwell_issued}, sweep_in_cd={sweep_before_cd}, sweep_after_cd={sweep_after_cd}"
+                );
+            } else {
+                let _ = door_a_id;
+                s2_ok = walk_past_issued == 0 && pause_dwell_issued == 1;
+                s2_detail = format!(
+                    "door_a={door_a_mod}, walk_past={walk_past_issued}, pause_dwell={pause_dwell_issued}"
+                );
+            }
+            ctrl.clear();
+        } else {
+            s2_detail = "no preloadable exits found in tar_m02aa".into();
+        }
+
+        checks.push((
+            "spike 18 (S2 + Seam 8): generalized CellKey refusal & hub dwell/pause/hover cooldown",
+            check(
+                key_ok && non_mod_refused && s2_ok,
+                format!("key_ok={key_ok}, non_mod_refused={non_mod_refused}, {s2_detail}"),
             ),
         ));
     }

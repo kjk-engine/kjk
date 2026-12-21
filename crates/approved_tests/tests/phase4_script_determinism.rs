@@ -565,3 +565,111 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
         std::fs::write(&path, report).expect("write KJK_SCRIPT_DIGESTS");
     }
 }
+
+#[test]
+fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
+    approved_tests::init_stage_plugins();
+    use sim_core::events::{DeferredModEvent, EventHook, MAX_EVENT_PAYLOAD_BYTES};
+
+    let src = r#"
+        fn on_event(ctx) {
+            kv_set("evt.utf8", ctx.payload_utf8);
+            kv_set("evt.text", ctx.payload);
+            kv_set("evt.len", ctx.payload_bytes.len());
+            kv_set("evt.b0", ctx.payload_bytes[0]);
+            kv_set("evt.b1", ctx.payload_bytes[1]);
+            kv_set("evt.blast", ctx.payload_bytes[ctx.payload_bytes.len() - 1]);
+        }
+    "#;
+    let module = ScriptModule::load("bin-evt-mod", src, ScriptFilter::default()).expect("loads");
+    let mut kv = ModKvStore::new(7, vec![KvNamespaceSpec::default_for("bin-evt-mod")]);
+    let mut deferred = Vec::new();
+    let mut notices = Vec::new();
+    let mut components = ModComponentTables::new(Vec::new());
+
+    // 1. Worst-case 512-byte non-UTF-8 binary payload (every 0xFF would expand
+    // to 3-byte U+FFFD = 1,536 B > MAX_STRING_SIZE = 1,024 under lossy UTF-8!).
+    let mut bin_payload = vec![0xFFu8; MAX_EVENT_PAYLOAD_BYTES];
+    bin_payload[1] = 0x00;
+    bin_payload[MAX_EVENT_PAYLOAD_BYTES - 1] = 0xAB;
+    let bin_evt = DeferredModEvent {
+        topic: "bin.packet".into(),
+        payload: bin_payload,
+        emitter_mod_index: 2,
+        sequence: 11,
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&bin_evt, 0, &mut cx)
+            .expect("512-byte invalid UTF-8 payload must NOT fail MAX_STRING_SIZE");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(false))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
+        Some(&KvValue::Str(String::new()))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.len"),
+        Some(&KvValue::Int(MAX_EVENT_PAYLOAD_BYTES as i64))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b0"),
+        Some(&KvValue::Int(0xFF))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b1"),
+        Some(&KvValue::Int(0x00))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.blast"),
+        Some(&KvValue::Int(0xAB))
+    );
+
+    // 2. Valid UTF-8 payload keeps `ctx.payload` exact AND populates `payload_bytes`.
+    let utf8_evt = DeferredModEvent {
+        topic: "text.packet".into(),
+        payload: b"hello".to_vec(),
+        emitter_mod_index: 2,
+        sequence: 12,
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&utf8_evt, 0, &mut cx)
+            .expect("UTF-8 event succeeds");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(true))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
+        Some(&KvValue::Str("hello".to_string()))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.len"),
+        Some(&KvValue::Int(5))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b0"),
+        Some(&KvValue::Int(i64::from(b'h')))
+    );
+}

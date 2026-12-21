@@ -38,18 +38,113 @@ use crate::viewer::LoadedScene;
 /// indefinitely.
 pub const WARM_SCENE_TTL: Duration = Duration::from_secs(30);
 
-/// Deterministic key identifying a streamable cell/module.
+/// Opaque, ASCII-lowercased catalog key identifying a non-module cell or space
+/// system (e.g. a mod-authored `Record` cell or a star system name).
+///
+/// Kept deliberately separate from `record::RecordId` so `CellKey` carries no
+/// cross-layer dependencies and normalizes case consistently on construction
+/// (`Seam 8`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CellKey {
-    pub game: Game,
-    pub module: String,
+pub struct CatalogKey(String);
+
+impl CatalogKey {
+    pub fn new(raw: &str) -> Self {
+        Self(raw.to_ascii_lowercase())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for CatalogKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Deterministic key identifying a streamable cell (`Seam 8`).
+///
+/// Generalized beyond Odyssey modules so Milestone 4+ mod-authored cells and
+/// space blocks share the same `StreamLoader` / `ActiveScenes` / `CellUploadQueue`
+/// identity vocabulary without touching any M1–M3 table keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CellKey {
+    /// Classic KOTOR / TSL Odyssey module (`game` + lowercased module resref).
+    Module { game: Game, module: String },
+    /// Standalone mod-authored cell record (Milestone 4+).
+    Record(CatalogKey),
+    /// Space-sector block within a star system (Space phases).
+    Space { system: CatalogKey, block: [i32; 3] },
 }
 
 impl CellKey {
     pub fn module(game: Game, module: &str) -> Self {
-        Self {
+        Self::Module {
             game,
             module: module.to_ascii_lowercase(),
+        }
+    }
+
+    pub fn record(id: &str) -> Self {
+        Self::Record(CatalogKey::new(id))
+    }
+
+    pub fn space(system: &str, block: [i32; 3]) -> Self {
+        Self::Space {
+            system: CatalogKey::new(system),
+            block,
+        }
+    }
+
+    pub fn as_module(&self) -> Option<(Game, &str)> {
+        match self {
+            Self::Module { game, module } => Some((*game, module.as_str())),
+            Self::Record(_) | Self::Space { .. } => None,
+        }
+    }
+
+    pub fn module_name(&self) -> Option<&str> {
+        match self {
+            Self::Module { module, .. } => Some(module.as_str()),
+            Self::Record(_) | Self::Space { .. } => None,
+        }
+    }
+
+    pub fn is_module(&self) -> bool {
+        matches!(self, Self::Module { .. })
+    }
+
+    pub fn thread_label(&self) -> String {
+        match self {
+            Self::Module { module, .. } => module.clone(),
+            Self::Record(id) => format!("rec-{}", id.as_str()),
+            Self::Space { system, block } => {
+                format!(
+                    "space-{}-{}-{}-{}",
+                    system.as_str(),
+                    block[0],
+                    block[1],
+                    block[2]
+                )
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for CellKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Module { game, module } => write!(f, "{game:?}:{module}"),
+            Self::Record(id) => write!(f, "record:{}", id.as_str()),
+            Self::Space { system, block } => write!(
+                f,
+                "space:{}:{},{},{}",
+                system.as_str(),
+                block[0],
+                block[1],
+                block[2]
+            ),
         }
     }
 }
@@ -566,6 +661,14 @@ impl StreamLoader {
     ) where
         F: FnOnce(Option<WarmScene>, TaskBudget) + Send + 'static,
     {
+        if !key.is_module() {
+            tracing::warn!(
+                target: "stream",
+                key = %key,
+                "refusing foreground spawn for unsupported non-module CellKey"
+            );
+            return;
+        }
         self.fg_submitted.fetch_add(1, Ordering::Relaxed);
         // H2 + N5: Serialize fg_epoch bump and warm_scene take under the same
         // warm_scene mutex as run_bg_warm's publish check, making a
@@ -594,7 +697,7 @@ impl StreamLoader {
 
         let bg_panicked = Arc::clone(&self.bg_panicked);
         std::thread::Builder::new()
-            .name(format!("kjk-p0-{}", key.module))
+            .name(format!("kjk-p0-{}", key.thread_label()))
             .spawn(move || {
                 if !delay.is_zero() {
                     let deadline = Instant::now() + delay;
@@ -1013,10 +1116,17 @@ fn run_bg_warm(
         };
     }
 
+    let Some((_, module_name)) = key.as_module() else {
+        return WarmOutcome::Failed {
+            key: key.clone(),
+            error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
+        };
+    };
+
     // Stage 1: Warm AreaCache (collision + nav) + StaticExtras + ModuleIr.
     // Never creates a Resolver shared across tickets (Opus H4).
     let (resolver, ir, area_idx, area_was_cached) =
-        match target.installer.warm_area_with_resolver(&key.module) {
+        match target.installer.warm_area_with_resolver(module_name) {
             Ok(v) => v,
             Err(session::PlanError::Cancelled) => {
                 return WarmOutcome::Cancelled {
@@ -1055,7 +1165,7 @@ fn run_bg_warm(
                 max_cancel_stretch_us: budget.max_stretch_us(),
             };
         }
-        let inputs = SceneInputs::capture(&target.installer, &key.module);
+        let inputs = SceneInputs::capture(&target.installer, module_name);
         let (_spec_guard, scratch) = crate::viewer::enter_speculative_cache();
         match target
             .installer

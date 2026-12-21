@@ -510,10 +510,27 @@ impl EventHook for ScriptModule {
         }
         let mut ctx = Map::new();
         ctx.insert("topic".into(), Dynamic::from(event.topic.clone()));
-        ctx.insert(
-            "payload".into(),
-            Dynamic::from(String::from_utf8_lossy(&event.payload).into_owned()),
-        );
+        // Seam 6: Always expose lossless byte values (`payload_bytes`, bounded
+        // by `MAX_EVENT_PAYLOAD_BYTES == MAX_ARRAY_SIZE == 512`) plus a UTF-8
+        // validity flag. Invalid UTF-8 keeps `payload` empty so 512 bytes of
+        // `0xFF` cannot expand to 1,536 bytes of U+FFFD and trip Rhai's
+        // `MAX_STRING_SIZE = 1_024` limit.
+        let payload_bytes: rhai::Array = event
+            .payload
+            .iter()
+            .map(|&b| Dynamic::from(i64::from(b)))
+            .collect();
+        ctx.insert("payload_bytes".into(), Dynamic::from(payload_bytes));
+        match std::str::from_utf8(&event.payload) {
+            Ok(valid) => {
+                ctx.insert("payload".into(), Dynamic::from(valid.to_owned()));
+                ctx.insert("payload_utf8".into(), Dynamic::from(true));
+            }
+            Err(_) => {
+                ctx.insert("payload".into(), Dynamic::from(String::new()));
+                ctx.insert("payload_utf8".into(), Dynamic::from(false));
+            }
+        }
         ctx.insert("wave".into(), Dynamic::from(i64::from(wave)));
         ctx.insert(
             "emitter_mod_index".into(),

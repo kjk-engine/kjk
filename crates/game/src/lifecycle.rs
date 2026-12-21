@@ -406,7 +406,7 @@ impl Installer {
     }
 
     /// What its plans apply over the module's own data.
-    fn overrides(&self, encounters: bool) -> session::Overrides {
+    pub(crate) fn overrides(&self, encounters: bool) -> session::Overrides {
         session::Overrides {
             encounters,
             playtest_links: self.links || PLAYTEST_LINKS.load(Ordering::Relaxed),
@@ -476,7 +476,7 @@ impl Installer {
 
     /// Studio collision and navigation additions for `module` from this
     /// install's `LevelData`.
-    fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
+    pub(crate) fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
         let level_data = self.install.level_data();
         let area = level_data.area(module).cloned().map(Arc::new);
         let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
