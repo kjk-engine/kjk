@@ -174,18 +174,31 @@ const FAINT_AREA_MOST: f32 = 80.0;
 /// is an architectural surface and sheds no fitted light.
 const FAINT_WIDEST: f32 = UNNAMED_WIDEST;
 /// Share of `mean(B_MOST)` targeted when a room's calibrated scale target is
-/// unreachable, matching `detail_bake/gpu.rs::UNREACHABLE_KNEE`.
-const UNREACHABLE_KNEE: f32 = 0.95;
+/// unreachable, shared with `detail_bake/gpu.rs`.
+pub const UNREACHABLE_KNEE: f32 = 0.95;
 
-/// Whether a mesh's self-illumination is strong enough to promote it to a
-/// fitted-light emitter.
+/// Whether a mesh's self-illumination is strong enough to promote a `faint` or
+/// unnamed fitting on its own.
 fn glows_enough(self_illum: [f32; 3]) -> bool {
     self_illum.iter().any(|&v| v >= SELF_ILLUM_MIN)
+}
+
+/// Whether a mesh with `self_illum` and fitting form `form` should emit when
+/// promoted purely by self-illumination (neither `always` nor `switched_on`).
+/// Named non-`faint` lamps keep any positive `self_illum`; `faint` and unnamed
+/// meshes require at least `SELF_ILLUM_MIN`.
+fn self_illum_promotes(self_illum: [f32; 3], form: &str) -> bool {
+    if form == "faint" {
+        glows_enough(self_illum)
+    } else {
+        self_illum.iter().any(|&v| v > 0.0)
+    }
 }
 
 /// Whether a `faint` fitting mesh's total area and piece width (sqrt of piece
 /// area) are small enough to represent a screen or panel rather than a tunnel
 /// or wall.
+#[cfg(feature = "probes")]
 fn faint_fits(mesh_area: f32, piece_width: f32) -> bool {
     mesh_area <= FAINT_AREA_MOST && piece_width <= FAINT_WIDEST
 }
@@ -786,7 +799,7 @@ fn explain(
                 .filter(move |(index, mesh)| {
                     mesh.skin.is_none()
                         && mesh.texture.as_deref().is_some_and(|texture| {
-                            glows_enough(mesh.self_illum)
+                            mesh.self_illum.iter().any(|&v| v > 0.0)
                                 || always(texture, on)
                                 || switched.contains_key(&(model, *index))
                         })
@@ -871,6 +884,15 @@ fn explain(
         };
         let placed = &loaded.models[model];
         let mesh = &placed.ir.meshes[mesh_index];
+        // Named non-`faint` lamps keep any positive self-illumination, while
+        // `faint` and unnamed fittings require at least `SELF_ILLUM_MIN` unless
+        // promoted by `always` or `switched_on`.
+        if !always(&texture, on)
+            && !switched.contains_key(&(model, mesh_index))
+            && !self_illum_promotes(mesh.self_illum, &kind.form)
+        {
+            return None;
+        }
         let node: Mat4 = placement(placed) * to_mat4(&placed.ir.nodes[mesh.node].world);
         let textured = mesh.uv1.len() == mesh.positions.len();
         let (mut corners, mut corner_uv, mut area) = (Vec::new(), Vec::new(), 0.0);
@@ -946,7 +968,7 @@ fn explain(
             fittings.retain(|fitting| 2.0 * fitting[10] <= longest);
         }
         if kind.form == "faint" {
-            fittings.retain(|fitting| faint_fits(area, fitting[6]));
+            fittings.retain(|fitting| fitting[6] <= FAINT_WIDEST);
         }
         if !named {
             // A small piece with no bright texel, a beacon or a crystal,
@@ -2489,7 +2511,7 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
                         .sum::<f32>()
                         / w_sum
                 };
-                let scale = solve_room_scale(B_LEAST, B_MOST, target, 20, mean_at);
+                let (scale, _) = solve_room_scale(B_LEAST, B_MOST, target, 20, mean_at);
                 scales[room] = scale;
             }
         }
@@ -2510,27 +2532,29 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
 const GRID_CACHE_FORMAT: &str = "fitted-lights-v5";
 
 /// Solves for the room direct-light scale in `[least, most]` whose weighted
-/// eased mean matches `target`, settling at `UNREACHABLE_KNEE * mean(most)`
-/// when `target` cannot be reached at `most`. Matches `detail_bake/gpu.rs`.
-fn solve_room_scale(
+/// eased mean matches `target`. When `mean_at(most) <= target`, binary-searches
+/// for the smallest scale reaching `UNREACHABLE_KNEE * mean_at(most)` and
+/// reports `unreachable = true` instead of returning `most`. Shared with
+/// `detail_bake/gpu.rs::room_levels`.
+pub fn solve_room_scale(
     least: f32,
     most: f32,
     target: f32,
     steps: u32,
     mean_at: impl Fn(f32) -> f32,
-) -> f32 {
+) -> (f32, bool) {
     if mean_at(least) >= target {
-        return least;
+        return (least, false);
     }
     let top = mean_at(most);
-    let goal = if top <= target {
+    let (goal, unreachable) = if top <= target {
         let knee = UNREACHABLE_KNEE * top;
         if mean_at(least) >= knee {
-            return least;
+            return (least, true);
         }
-        knee
+        (knee, true)
     } else {
-        target
+        (target, false)
     };
     let (mut low, mut high) = (least, most);
     for _ in 0..steps {
@@ -2541,7 +2565,7 @@ fn solve_room_scale(
             high = mid;
         }
     }
-    0.5 * (low + high)
+    (0.5 * (low + high), unreachable)
 }
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
@@ -3192,14 +3216,17 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
 pub fn probes() -> sim::probe::Checks {
     use sim::probe::check;
 
-    // 1. Self-illumination cutoff rejects incidental near-zero values (like
-    //    `m04aa_04a/Mesh35` at 0.0314) while keeping genuine dim fittings
-    //    (like `lts_lotrim01` at 0.0588).
-    let illum_ok = !glows_enough([0.0, 0.0, 0.0])
-        && !glows_enough([0.0314, 0.0314, 0.0314])
-        && !glows_enough([0.0, 0.0275, 0.0235])
-        && glows_enough([0.0588, 0.0588, 0.0588])
-        && glows_enough([0.0, 0.5, 0.0]);
+    // 1. Self-illumination cutoff rejects incidental near-zero values on
+    //    `faint`/unnamed meshes (like `m04aa_04a/Mesh35` at 0.0314) while
+    //    keeping genuine dim fittings (`lts_lotrim01` at 0.0588) and named
+    //    non-`faint` lamps.
+    let illum_ok = !self_illum_promotes([0.0, 0.0, 0.0], "faint")
+        && !self_illum_promotes([0.0314, 0.0314, 0.0314], "faint")
+        && !self_illum_promotes([0.0, 0.0275, 0.0235], "faint")
+        && self_illum_promotes([0.0588, 0.0588, 0.0588], "faint")
+        && self_illum_promotes([0.0, 0.5, 0.0], "faint")
+        && self_illum_promotes([0.03, 0.03, 0.03], "strip")
+        && !self_illum_promotes([0.0, 0.0, 0.0], "strip");
 
     // 2. Faint fitting size guards reject large architectural tunnels/walls
     //    while allowing normal panels and consoles.
@@ -3216,15 +3243,18 @@ pub fn probes() -> sim::probe::Checks {
         }
     };
     let sat_mean = |k: f32| 0.2 * eased(1.2 * k);
-    let sat_scale = solve_room_scale(0.5, 6.0, 0.484, 20, sat_mean);
+    let (sat_scale, sat_unreach) = solve_room_scale(0.5, 6.0, 0.484, 20, sat_mean);
     let sat_top = sat_mean(6.0);
     let norm_mean = |k: f32| eased(0.25 * k);
-    let norm_scale = solve_room_scale(0.5, 6.0, 0.55, 20, norm_mean);
-    let dark_scale = solve_room_scale(0.5, 6.0, 0.484, 20, |_| 0.0);
-    let scale_ok = sat_scale > 0.5
+    let (norm_scale, norm_unreach) = solve_room_scale(0.5, 6.0, 0.55, 20, norm_mean);
+    let (dark_scale, dark_unreach) = solve_room_scale(0.5, 6.0, 0.484, 20, |_| 0.0);
+    let scale_ok = sat_unreach
+        && sat_scale > 0.5
         && sat_scale < 3.0
         && (sat_mean(sat_scale) - UNREACHABLE_KNEE * sat_top).abs() < 1e-3
+        && !norm_unreach
         && (norm_mean(norm_scale) - 0.55).abs() < 1e-3
+        && dark_unreach
         && (dark_scale - 0.5).abs() < 1e-6;
 
     vec![

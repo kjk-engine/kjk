@@ -1674,7 +1674,7 @@ pub(super) fn bake_lights(
                     high = middle;
                 }
             }
-            let mut fill = 0.5 * (low + high);
+            let fill = 0.5 * (low + high);
             let texels = &texels_of_room[&room.name];
             let weight = texels.iter().map(|&i| lit_weights[i]).sum::<f32>().max(1e-9);
             let mean_of = |fill: f32, scale: f32| {
@@ -1687,28 +1687,14 @@ pub(super) fn bake_lights(
                     .sum::<f32>()
                     / weight
             };
-            let (mut low, mut high) = (0.0f32, b_most);
-            for _ in 0..30 {
-                let middle = 0.5 * (low + high);
-                if mean_of(fill, middle) < room.target {
-                    low = middle;
-                } else {
-                    high = middle;
-                }
-            }
-            let scale = 0.5 * (low + high);
-            if mean_of(fill, scale) < room.target - 1e-4 {
-                let (mut low, mut high) = (fill, fill_most);
-                for _ in 0..30 {
-                    let middle = 0.5 * (low + high);
-                    if mean_of(middle, scale) < room.target {
-                        low = middle;
-                    } else {
-                        high = middle;
-                    }
-                }
-                fill = 0.5 * (low + high);
-            }
+            let (fill, scale) = solve_fill_and_scale(
+                room.scale,
+                room.target,
+                fill,
+                fill_most,
+                30,
+                mean_of,
+            );
             outln!(
                 "    {} takes a stored fill of {fill:.4} (linear) and its lamps x{scale:.3}: its level is {:.4}",
                 room.name,
@@ -2282,9 +2268,14 @@ pub(super) fn bake_lights(
         "  each room: texels, live; a before its scale, a, its scale; b's target, b before its scale, b, its scale"
     );
     for (room, b) in rooms_a.rooms.iter().zip(&rooms_b.rooms) {
+        let note = if b.unreachable {
+            format!(" [unreachable cap={:.4}]", b.cap_mean)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             report,
-            "    {}: {}, live {:.4}; a {:.4} {:.4} x{:.3}; b {:.4} {:.4} {:.4} x{:.3}",
+            "    {}: {}, live {:.4}; a {:.4} {:.4} x{:.3}; b {:.4} {:.4} {:.4} x{:.3}{note}",
             room.name,
             room.texels,
             room.target,
@@ -3254,47 +3245,49 @@ struct RoomLevel {
     /// True when even `most` could not reach `target`, so the solver settled
     /// at the `UNREACHABLE_KNEE` knee instead of clamping to `most`.
     unreachable: bool,
+    /// Mean achieved at `most` when `range` is set (for auditing unreachable rooms).
+    cap_mean: f32,
 }
 
-/// Share of the cap-achievable mean (`mean(most)`) targeted when a room's
-/// calibrated target is unreachable. Stops the scale at the saturation knee
-/// instead of returning `B_MOST = 6.0` and blowing out raw linear HDR.
-pub(crate) const UNREACHABLE_KNEE: f32 = 0.95;
+/// Shared saturation-knee solver from `game_render::fitted_lights`.
+pub(crate) use game_render::fitted_lights::{UNREACHABLE_KNEE, solve_room_scale};
 
-/// Solves for the room direct-light scale in `[least, most]` whose weighted
-/// eased mean matches `target`. When `mean(most) <= target`, binary-searches
-/// for the smallest scale reaching `UNREACHABLE_KNEE * mean(most)` and marks
-/// the room as unreachable instead of returning `most`.
-pub(crate) fn solve_room_scale(
-    least: f32,
-    most: f32,
+/// Solves lamp scale and stored-light fill for an unreachable `--fill-stored`
+/// room. Caps the lamp scale search at `knee_scale` (so saturated lamps do not
+/// climb back to `B_MOST = 6.0`) and lets `fill` make up the remaining
+/// shortfall toward `target`.
+pub(crate) fn solve_fill_and_scale(
+    knee_scale: f32,
     target: f32,
+    base_fill: f32,
+    fill_most: f32,
     steps: u32,
-    mean: impl Fn(f32) -> f32,
-) -> (f32, bool) {
-    if mean(least) >= target {
-        return (least, false);
-    }
-    let top = mean(most);
-    let (goal, unreachable) = if top <= target {
-        let knee = UNREACHABLE_KNEE * top;
-        if mean(least) >= knee {
-            return (least, true);
-        }
-        (knee, true)
-    } else {
-        (target, false)
-    };
-    let (mut low, mut high) = (least, most);
+    mean_of: impl Fn(f32, f32) -> f32,
+) -> (f32, f32) {
+    let mut fill = base_fill;
+    let (mut low, mut high) = (0.0f32, knee_scale);
     for _ in 0..steps {
         let middle = 0.5 * (low + high);
-        if mean(middle) < goal {
+        if mean_of(fill, middle) < target {
             low = middle;
         } else {
             high = middle;
         }
     }
-    (0.5 * (low + high), unreachable)
+    let scale = 0.5 * (low + high);
+    if mean_of(fill, scale) < target - 1e-4 {
+        let (mut low, mut high) = (fill, fill_most);
+        for _ in 0..steps {
+            let middle = 0.5 * (low + high);
+            if mean_of(middle, scale) < target {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        fill = 0.5 * (low + high);
+    }
+    (fill, scale)
 }
 
 /// The room a lightmap belongs to: its name before `_lm`. A prop's
@@ -3357,10 +3350,11 @@ fn room_levels(
                 / weight
         };
         let live_mean = target(&texels);
-        let (scale, unreachable) = if let Some((least, most)) = range {
-            solve_room_scale(least, most, live_mean, 30, mean)
+        let (scale, unreachable, cap_mean) = if let Some((least, most)) = range {
+            let (s, u) = solve_room_scale(least, most, live_mean, 30, mean);
+            (s, u, mean(most))
         } else {
-            (1.0, false)
+            (1.0, false, mean(1.0))
         };
         rooms.push(RoomLevel {
             name: name.clone(),
@@ -3370,6 +3364,7 @@ fn room_levels(
             after: mean(scale),
             scale,
             unreachable,
+            cap_mean,
         });
         scale_of_room.insert(name, scale);
     }

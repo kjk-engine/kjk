@@ -26,10 +26,12 @@ fn screen_contact_shadow(
     let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let grazing_fade = smoothstep(0.15, 0.25, ndotl);
-    // Scale both the normal offset and minimum thickness at grazing light
-    // angles so faceted low-poly surfaces (such as character cheeks) do not
-    // self-intersect into periodic IGN halftone dots.
-    let slope_scale = 1.0 / max(ndotl, 0.2);
+    // Ramp up the normal offset and minimum thickness near grazing light angles
+    // (ndotl < 0.5) so faceted low-poly surfaces (such as character cheeks) do
+    // not self-intersect into periodic IGN halftone dots, while keeping 1.0x
+    // precision for non-grazing surfaces (feet on floors, props on tables).
+    let grazing_t = 1.0 - smoothstep(0.25, 0.5, ndotl);
+    let slope_scale = mix(1.0, 1.0 / max(ndotl, 0.2), grazing_t);
     let origin = world_pos + surf_normal * ((0.015 + cam_dist * 0.0012) * slope_scale);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
     let temporal_phase = select(

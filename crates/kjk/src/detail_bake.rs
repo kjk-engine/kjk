@@ -2140,6 +2140,13 @@ pub fn probes() -> sim::probe::Checks {
                 // Bright room already above target: returns least, reachable.
                 let (bright_scale, bright_unreach) =
                     gpu::solve_room_scale(0.5, 6.0, 0.2, 30, normal_mean);
+                // `--fill-stored` on a saturated unreachable room keeps lamp
+                // scale at or below the knee instead of climbing back to 6.0,
+                // letting fill cover the rest of the target shortfall.
+                let fill_mean = |fill: f32, k: f32| 0.2 * eased(1.2 * k + fill) + 0.8 * eased(fill);
+                let (fill_out, fill_scale) =
+                    gpu::solve_fill_and_scale(sat_scale, 0.484, 0.05, 4.0, 30, fill_mean);
+                let fill_after = fill_mean(fill_out, fill_scale);
                 let ok = sat_unreach
                     && sat_scale > 0.5
                     && sat_scale < 3.0
@@ -2149,11 +2156,13 @@ pub fn probes() -> sim::probe::Checks {
                     && dark_unreach
                     && (dark_scale - 0.5).abs() < 1e-6
                     && !bright_unreach
-                    && (bright_scale - 0.5).abs() < 1e-6;
+                    && (bright_scale - 0.5).abs() < 1e-6
+                    && fill_scale <= sat_scale + 1e-4
+                    && (fill_after - 0.484).abs() < 1e-3;
                 check(
                     ok,
                     format!(
-                        "sat=({sat_scale:.3}, unreach={sat_unreach}, got={sat_got:.4}/top={sat_top:.4}), norm=({norm_scale:.3}, unreach={norm_unreach}), dark=({dark_scale:.3}, unreach={dark_unreach}), bright=({bright_scale:.3}, unreach={bright_unreach})"
+                        "sat=({sat_scale:.3}, unreach={sat_unreach}, got={sat_got:.4}/top={sat_top:.4}), norm=({norm_scale:.3}, unreach={norm_unreach}), dark=({dark_scale:.3}, unreach={dark_unreach}), bright=({bright_scale:.3}, unreach={bright_unreach}), fill=({fill_out:.3}, scale={fill_scale:.3}, after={fill_after:.4})"
                     ),
                 )
             },
