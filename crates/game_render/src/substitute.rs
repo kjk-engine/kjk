@@ -41,7 +41,7 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use crate::material::{OdysseyMaterial, Replaced, Substitute};
+use crate::material::{OdysseyMaterial, Substitute};
 use crate::warmup::own_lines;
 
 /// Which of the meshes the main world asks about have their main pass
@@ -146,10 +146,10 @@ pub(crate) fn choose(
     })
 }
 
-/// A material drawn as a substitute: what the substitute replaced, the
-/// material's own pairs it waits for, and since when.
+/// A material drawn as a substitute: the material's own pairs it waits
+/// for, and since when. The material keeps what the substitute replaced
+/// (`OdysseyMaterial::substitute`).
 struct Substituted {
-    replaced: Replaced,
     lines: Vec<String>,
     since: Instant,
 }
@@ -174,11 +174,10 @@ impl Substitutes {
             return None;
         }
         let chosen = choose(materials.get(id)?, shapes, warm)?;
-        let replaced = materials.get_mut(id)?.substitute(chosen);
+        materials.get_mut(id)?.substitute(chosen);
         self.0.insert(
             id,
             Substituted {
-                replaced,
                 lines,
                 since: Instant::now(),
             },
@@ -188,21 +187,28 @@ impl Substitutes {
 
     /// Gives each material drawn as a substitute back what the substitute
     /// replaced, once its own pairs are compiled (`warm`). A material that
-    /// is gone is forgotten.
+    /// is gone is forgotten. So is a material that another system has made
+    /// anew meanwhile, such as the switch between Classic and Enhanced
+    /// lighting, or that has its own look back already, such as from a
+    /// fade (`OdysseyMaterial::show_look`). It keeps what that system gave
+    /// it.
     pub(crate) fn put_back(
         &mut self,
         materials: &mut Assets<OdysseyMaterial>,
         warm: impl Fn(&str) -> bool,
     ) {
         self.0.retain(|&id, substituted| {
-            if materials.get(id).is_none() {
+            if !materials
+                .get(id)
+                .is_some_and(OdysseyMaterial::is_substituted)
+            {
                 return false;
             }
             if !substituted.lines.iter().all(|line| warm(line)) {
                 return true;
             }
             if let Some(mut material) = materials.get_mut(id) {
-                material.put_back(substituted.replaced.clone());
+                material.put_back();
             }
             info!(
                 target: "pipelines",
@@ -322,4 +328,137 @@ pub(crate) fn substitute_probe() -> Result<String, String> {
     }
     seen.push("drawn as the plain blended substitute, then as itself with its fade".into());
     Ok(seen.join("; "))
+}
+
+/// The material of a head like Mira's (`HEAD`), and the plain cut-out
+/// substitute it is drawn with in the probes below.
+#[cfg(feature = "probes")]
+fn probe_head(line: &str) -> Result<(OdysseyMaterial, Substitute), String> {
+    let (spec, _) =
+        crate::warmup::parse_odyssey_pair(line).ok_or("the head's line does not read")?;
+    let cutout = Substitute {
+        surface: kjk_game::surface::Surface::Cutout,
+        culled: true,
+        plain: true,
+        dry: false,
+    };
+    Ok((OdysseyMaterial::warmup_stand_in(spec), cutout))
+}
+
+/// A head drawn as a substitute is not drawn anew by its clip's keyed
+/// alpha while its own look is the one the clip wants. A fade that does
+/// change the look gives the head its own look back first, so that the
+/// substitute is not put back over the fade later.
+#[cfg(feature = "probes")]
+pub(crate) fn keyed_look_probe() -> Result<String, String> {
+    let (mut head, cutout) = probe_head(HEAD)?;
+    let looks = head.keyed_looks().ok_or("the head has no keyed looks")?;
+    head.substitute(cutout);
+    if head.wants_look(&looks, true) {
+        return Err("the keyed alpha at 1 draws the substituted head anew".into());
+    }
+    if !head.wants_look(&looks, false) {
+        return Err("a fade does not change the substituted head's look".into());
+    }
+    head.show_look(&looks, false);
+    if head.is_substituted() || head.surface != kjk_game::surface::Surface::Blend {
+        return Err("a fade left the head drawn as its substitute".into());
+    }
+    Ok("the substitute stays while the look is the head's own, and a fade ends it".into())
+}
+
+/// A head drawn as a substitute that is then drawn from both sides keeps
+/// both sides once the substitute is put back.
+#[cfg(feature = "probes")]
+pub(crate) fn both_sides_probe() -> Result<String, String> {
+    let (mut head, cutout) = probe_head(HEAD)?;
+    head.substitute(cutout);
+    head.draw_both_sides();
+    head.put_back();
+    if head.culled || !head.sided {
+        return Err("putting back the substitute culled the two-sided head again".into());
+    }
+    Ok("the head is still drawn from both sides after its substitute".into())
+}
+
+/// A lasting copy of a head drawn as a substitute, such as the copy a
+/// fading creature or a cut body takes, has the head's own look.
+#[cfg(feature = "probes")]
+pub(crate) fn copy_probe() -> Result<String, String> {
+    use kjk_game::view_material::ViewMaterial;
+
+    let (own, cutout) = probe_head(HEAD)?;
+    let mut head = own.clone();
+    head.substitute(cutout);
+    let faded = head.fadeable();
+    if faded.is_substituted()
+        || faded.warmup_spec() != own.fadeable().warmup_spec()
+        || faded.pbr_rm != own.pbr_rm
+    {
+        return Err("the fading copy of a substituted head is not its own look".into());
+    }
+    if head.own_look().warmup_spec() != own.warmup_spec() {
+        return Err("the own look of a substituted head is not the head's".into());
+    }
+    Ok("a copy of a substituted head has the head's own look".into())
+}
+
+/// A material that another system makes anew while it is drawn as a
+/// substitute, as the switch between Classic and Enhanced lighting does,
+/// keeps what that system gave it. The substitute is forgotten.
+#[cfg(feature = "probes")]
+pub(crate) fn made_anew_probe() -> Result<String, String> {
+    let (head, _) = probe_head(HEAD)?;
+    let shape = crate::warmup::parse_odyssey_pair(HEAD)
+        .map(|(_, shape)| shape.join(" "))
+        .ok_or("the head's line does not read")?;
+    let mut assets = Assets::<OdysseyMaterial>::default();
+    let handle = assets.add(head.clone());
+    let mut substitutes = Substitutes::default();
+    let drawn = substitutes.draw(
+        &mut assets,
+        handle.id(),
+        (&[shape.clone()], own_lines(&head, &shape)),
+        |_| true,
+    );
+    if drawn.is_none() {
+        return Err("no substitute was drawn".into());
+    }
+    let anew = head.clone().as_surface(kjk_game::surface::Surface::Opaque);
+    if let Some(mut material) = assets.get_mut(&handle) {
+        *material = anew.clone();
+    }
+    substitutes.put_back(&mut assets, |_| true);
+    let surface = assets.get(&handle).map(|material| material.surface);
+    if surface != Some(anew.surface) || !substitutes.0.is_empty() {
+        return Err(format!(
+            "the material made anew is drawn as {surface:?}, not as it was made"
+        ));
+    }
+    Ok("the material made anew keeps its new look, and its substitute is forgotten".into())
+}
+
+/// A plain substitute of a creature's surface that rain wets through its
+/// roughness and metalness map is dry, as a creature without that map is.
+/// The warm-up's creature pairs are dry (`warmup::creature_basis`), so the
+/// substitute can be one of them.
+#[cfg(feature = "probes")]
+pub(crate) fn wet_plain_probe() -> Result<String, String> {
+    const WET_HEAD: &str = "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints";
+    let (head, cutout) = probe_head(WET_HEAD)?;
+    if !head.warmup_spec().wet {
+        return Err("the wet head's stand-in is not wet".into());
+    }
+    let plain = head.substituted(Substitute {
+        surface: head.surface,
+        ..cutout
+    });
+    let spec = plain.warmup_spec();
+    if !spec.weather || spec.wet || spec.has_pbr_rm {
+        return Err(format!(
+            "the plain substitute has weather {}, wet {}, a roughness map {}",
+            spec.weather, spec.wet, spec.has_pbr_rm
+        ));
+    }
+    Ok("the plain substitute of a wet head keeps the weather and is dry".into())
 }

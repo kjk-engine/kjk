@@ -447,6 +447,26 @@ pub fn probes() -> sim::probe::Checks {
             "every forecast set is looked up, also one set over the last area's",
             crate::warmup::forecast_probe(),
         ),
+        (
+            "a keyed alpha leaves a substitute alone while the look wanted is the material's own",
+            crate::substitute::keyed_look_probe(),
+        ),
+        (
+            "a material drawn from both sides stays so after its substitute is put back",
+            crate::substitute::both_sides_probe(),
+        ),
+        (
+            "a lasting copy of a material drawn as a substitute has the material's own look",
+            crate::substitute::copy_probe(),
+        ),
+        (
+            "a material made anew while drawn as a substitute keeps its new look",
+            crate::substitute::made_anew_probe(),
+        ),
+        (
+            "a plain substitute of a creature wet through its roughness map is dry",
+            crate::substitute::wet_plain_probe(),
+        ),
     ]
 }
 

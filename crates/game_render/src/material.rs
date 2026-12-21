@@ -793,6 +793,11 @@ pub struct OdysseyMaterial {
     /// world (the HUD, the loading screen, a movie, the fade) are, so that
     /// those cameras can keep the world's depth for ReShade (`reshade`).
     pub on_top: bool,
+    /// What a substitute replaced, while the material is drawn as one
+    /// (`substitute`), and `None` the rest of the time. A system that reads
+    /// the material's look reads its own look through it (`own_look`), and
+    /// a copy made with `own_look` is drawn with the material's own look.
+    substitution: Option<Box<Replaced>>,
 }
 
 /// A material's look (`Look`): its surface, its shader flags and its fog.
@@ -1720,6 +1725,7 @@ impl OdysseyMaterial {
             listed_quads: false,
             looks: None,
             on_top: false,
+            substitution: None,
         }
     }
 
@@ -1761,18 +1767,30 @@ impl OdysseyMaterial {
     fn with_look(&self, looks: &Looks, whole: bool) -> (Surface, u32, Vec4, Vec4) {
         let look = if whole { looks.whole } else { looks.faded };
         let differ = looks.whole.flags ^ looks.faded.flags;
-        let flags = (self.params.flags & !differ) | (look.flags & differ);
+        let flags = (self.own_flags() & !differ) | (look.flags & differ);
         (look.surface, flags, look.fog_color, look.fog_range)
     }
 
-    /// Whether it is drawn otherwise than `with_look` has it.
+    /// Whether its own look (`own_surface`, `own_flags`) is otherwise than
+    /// `with_look` has it. A substitute (`substitute`) is not a look of its
+    /// own, so a material drawn as one is not drawn anew while its own look
+    /// is the one wanted.
     pub fn wants_look(&self, looks: &Looks, whole: bool) -> bool {
         let p = &self.params;
-        self.with_look(looks, whole) != (self.surface, p.flags, p.fog_color, p.fog_range)
+        self.with_look(looks, whole)
+            != (
+                self.own_surface(),
+                self.own_flags(),
+                p.fog_color,
+                p.fog_range,
+            )
     }
 
-    /// Drawn whole (`whole`) or faded by `looks` (`with_look`).
+    /// Drawn whole (`whole`) or faded by `looks` (`with_look`). A material
+    /// drawn as a substitute first gets its own look back (`put_back`), so
+    /// that the look set here is not undone later.
     pub fn show_look(&mut self, looks: &Looks, whole: bool) {
+        self.put_back();
         let (surface, flags, fog_color, fog_range) = self.with_look(looks, whole);
         self.surface = surface;
         self.params.flags = flags;
@@ -1904,6 +1922,9 @@ impl OdysseyMaterial {
     }
 
     pub fn motion_only(mut self) -> OdysseyMaterial {
+        // The proxy follows the look its mesh is drawn with, and it is made
+        // anew when that look changes (`motion_facts`).
+        self.substitution = None;
         self.lightmap = None;
         self.envmap = None;
         self.bump_normal = None;
@@ -2197,14 +2218,25 @@ impl OdysseyMaterial {
         out
     }
 
-    /// The same material drawn as `substitute` says.
+    /// The same material drawn as `substitute` says. Its own look is the
+    /// start, also when it is drawn as a substitute already.
     pub(crate) fn substituted(&self, substitute: Substitute) -> OdysseyMaterial {
-        let mut material = self.clone().as_surface(substitute.surface);
+        let mut material = self.own_look().as_surface(substitute.surface);
         material.culled = substitute.culled;
         if substitute.plain {
             material.maps = None;
             material.pbr_rm = None;
             material.params.flags &= !HAS_PBR_RM;
+            // Rain wets a surface that is not a room's only through its
+            // roughness and metalness map (`spawn::weather_of`). Without
+            // the map it is dry, as the warm-up's creatures are
+            // (`warmup::creature_basis`).
+            if material.params.flags & ROOM == 0
+                && let Some(weather) = material.weather.as_deref_mut()
+            {
+                weather.wet = Vec4::ZERO;
+                weather.rain = Vec4::ZERO;
+            }
         }
         if substitute.dry {
             material.weather = None;
@@ -2212,31 +2244,79 @@ impl OdysseyMaterial {
         material
     }
 
-    /// Draws this material as `substitute` says, and returns what that
-    /// replaced, for `put_back`.
-    pub(crate) fn substitute(&mut self, substitute: Substitute) -> Replaced {
+    /// Draws this material as `substitute` says, until `put_back`.
+    pub(crate) fn substitute(&mut self, substitute: Substitute) {
+        let own = self.own_look();
         let replaced = Replaced {
-            surface: self.surface,
-            flags: self.params.flags & SUBSTITUTE_FLAGS,
-            culled: self.culled,
-            pbr_rm: self.pbr_rm.clone(),
-            maps: self.maps.clone(),
-            weather: self.weather.clone(),
+            surface: own.surface,
+            flags: own.params.flags & SUBSTITUTE_FLAGS,
+            culled: own.culled,
+            pbr_rm: own.pbr_rm.clone(),
+            maps: own.maps.clone(),
+            weather: own.weather.clone(),
         };
-        *self = self.substituted(substitute);
-        replaced
+        *self = own.substituted(substitute);
+        self.substitution = Some(Box::new(replaced));
     }
 
-    /// Puts back what a substitute replaced (`substitute`). Everything else
-    /// keeps the value it has now, so a change made meanwhile by another
-    /// system, such as a fade of the tint's alpha, stays.
-    pub(crate) fn put_back(&mut self, replaced: Replaced) {
+    /// Whether it is drawn as a substitute (`substitute`).
+    pub(crate) fn is_substituted(&self) -> bool {
+        self.substitution.is_some()
+    }
+
+    /// Puts back what a substitute replaced (`substitute`), and returns
+    /// whether it was drawn as one. Everything else keeps the value it has
+    /// now, so a change made meanwhile by another system, such as a fade of
+    /// the tint's alpha, stays.
+    pub(crate) fn put_back(&mut self) -> bool {
+        let Some(replaced) = self.substitution.take() else {
+            return false;
+        };
         self.surface = replaced.surface;
         self.params.flags = (self.params.flags & !SUBSTITUTE_FLAGS) | replaced.flags;
         self.culled = replaced.culled;
         self.pbr_rm = replaced.pbr_rm;
         self.maps = replaced.maps;
         self.weather = replaced.weather;
+        true
+    }
+
+    /// A copy of it with its own look: what a substitute replaced is put
+    /// back in the copy. A system that makes a lasting copy of a mesh's
+    /// material, such as a cut body's halves or a fading creature's
+    /// meshes, copies it with this, so that the copy is not left with a
+    /// substitute that nothing puts back.
+    pub fn own_look(&self) -> OdysseyMaterial {
+        let mut own = self.clone();
+        own.put_back();
+        own
+    }
+
+    /// Its own surface, also while it is drawn as a substitute.
+    pub fn own_surface(&self) -> Surface {
+        self.substitution
+            .as_deref()
+            .map_or(self.surface, |replaced| replaced.surface)
+    }
+
+    /// Its own shader flags, also while it is drawn as a substitute.
+    fn own_flags(&self) -> u32 {
+        self.substitution
+            .as_deref()
+            .map_or(self.params.flags, |replaced| {
+                (self.params.flags & !SUBSTITUTE_FLAGS) | replaced.flags
+            })
+    }
+
+    /// Draws both of its sides at alphas of their own (`sided`), its own
+    /// look too while it is drawn as a substitute, so that putting back the
+    /// substitute does not cull it again.
+    pub fn draw_both_sides(&mut self) {
+        self.culled = false;
+        self.sided = true;
+        if let Some(replaced) = self.substitution.as_deref_mut() {
+            replaced.culled = false;
+        }
     }
 
     /// What of it a motion proxy's material copies (`motion_only`): when
@@ -3566,7 +3646,7 @@ pub(crate) struct Substitute {
 
 /// What a substitute replaced in a material, to put back once the
 /// material's own pipelines are compiled (`OdysseyMaterial::put_back`).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Replaced {
     surface: Surface,
     flags: u32,
