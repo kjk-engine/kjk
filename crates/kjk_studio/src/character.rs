@@ -1994,6 +1994,7 @@ pub(crate) fn apply_clip_live(
         }
         cs.active_clip = Some("rest".into());
         cs.spec.clip = Some("rest".into());
+        cs.mpfb.live.phys_reset_requested = true;
         return Ok("ok: clip set to rest pose".into());
     }
     let mut cache = BTreeMap::new();
@@ -2032,6 +2033,7 @@ pub(crate) fn apply_clip_live(
     }
     cs.active_clip = Some(clip_name.to_string());
     cs.spec.clip = Some(clip_name.to_string());
+    cs.mpfb.live.phys_reset_requested = true;
     Ok(format!("ok: clip {clip_name} ({length:.2} s)"))
 }
 

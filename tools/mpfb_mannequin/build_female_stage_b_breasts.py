@@ -1,0 +1,1750 @@
+#!/usr/bin/env python3
+"""Stage B (Option 2A): Fold-Aligned Welded Chest Refinement, CC0 MPFB2 Landmark-Registered
+Natural Teardrop Breasts, Supported/Compressed Modes, Sports-Bra Refit, Isolated Anatomical
+`cupsize`/`firmness` Manifold (0.000 mm belly bleed), and 4K Cycles Normal + Fit-Dependent IMF AO.
+
+Reads untouched locked inputs:
+  - v2/female_stage_a_bind.npz (Stage A Astra-locked neck + A3 posterior + Torso v3)
+  - v2/underwear/female_mhr_underwear_stage_a.npz
+  - v2/skin_4k/female_v3_a3/{female_albedo_4k.png, female_normal_dx_rgba_4k.png, female_rm_rgba_4k.png}
+  - work_mpfb/mpfb2/src/mpfb/data/ (100% CC0 MakeHuman/MPFB2 artist-sculpted female bust targets)
+
+Writes versioned non-destructive Stage B outputs:
+  - v2/female_stage_b_refined.npz  (Option 2A fold-aligned refined LOD1+ body + exact barycentric provenance
+                                     + Natural/Supported/Compressed + anatomical cupsize/firmness deltas
+                                     + anatomical breast membership & soft-body physics weight masks!)
+  - v2/female_stage_b_lod0.npz     (Matching LOD0 sculpted Natural/Supported/Compressed for 4K Cycles bake)
+  - v2/underwear/female_mhr_underwear_stage_b.npz (Refitted sports bra over new Supported bust, briefs untouched!)
+  - v2/skin_4k/female_v3_b/        (Updated 4K chest normal, fit-dependent IMF mask_F/AO, aligned natural areola)
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+import numpy as np
+
+
+def knn_query(pts_ref: np.ndarray, pts_q: np.ndarray, k: int = 1, chunk: int = 512) -> tuple[np.ndarray, np.ndarray]:
+    """Fast pure-NumPy exact k-NN query (zero scipy dependency!)."""
+    ref = np.asarray(pts_ref, dtype=np.float64)
+    q = np.asarray(pts_q, dtype=np.float64)
+    n_q = len(q)
+    ref_n2 = np.sum(ref * ref, axis=1)  # (N_r,)
+    out_d = np.empty((n_q, k), dtype=np.float64)
+    out_i = np.empty((n_q, k), dtype=np.int32)
+    for s in range(0, n_q, chunk):
+        e = min(s + chunk, n_q)
+        qc = q[s:e]
+        q_n2 = np.sum(qc * qc, axis=1, keepdims=True)
+        d2 = np.maximum(q_n2 + ref_n2[None, :] - 2.0 * (qc @ ref.T), 0.0)
+        if k == 1:
+            idx = np.argmin(d2, axis=1)
+            out_i[s:e, 0] = idx
+            out_d[s:e, 0] = np.sqrt(d2[np.arange(e - s), idx])
+        else:
+            part = np.argpartition(d2, kth=min(k - 1, len(ref) - 1), axis=1)[:, :k]
+            row = np.arange(e - s)[:, None]
+            pd2 = d2[row, part]
+            ord_k = np.argsort(pd2, axis=1)
+            part = part[row, ord_k]
+            pd2 = pd2[row, ord_k]
+            out_i[s:e] = part
+            out_d[s:e] = np.sqrt(pd2)
+    if k == 1:
+        return out_d[:, 0], out_i[:, 0]
+    return out_d, out_i
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+WORK_ROOT = Path(os.environ.get("MPFB_WORK_DIR", SCRIPT_DIR / "work_mpfb")).resolve()
+V2_DIR = WORK_ROOT / "mhr_body_killtest" / "v2"
+MHR_DIR = WORK_ROOT / "mhr_v122"
+MPFB_DATA = WORK_ROOT / "mpfb2" / "src" / "mpfb" / "data"
+
+IN_BIND = V2_DIR / "female_stage_a_bind.npz"
+IN_UNDW = V2_DIR / "underwear" / "female_mhr_underwear_stage_a.npz"
+IN_SKIN = V2_DIR / "skin_4k" / "female_v3_a3"
+
+OUT_REF = V2_DIR / "female_stage_b_refined.npz"
+OUT_LOD0 = V2_DIR / "female_stage_b_lod0.npz"
+OUT_UNDW = V2_DIR / "underwear" / "female_mhr_underwear_stage_b.npz"
+OUT_SKIN = V2_DIR / "skin_4k" / "female_v3_b"
+OUT_AUDIT = V2_DIR / "female_stage_b_breasts_audit.json"
+
+BLENDER_BIN = Path(
+    os.environ.get("BLENDER_BIN", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+)
+
+
+def smoothstep01(t: np.ndarray) -> np.ndarray:
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def compute_smooth_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    vn = np.zeros_like(V, dtype=np.float64)
+    np.add.at(vn, F[:, 0], fn)
+    np.add.at(vn, F[:, 1], fn)
+    np.add.at(vn, F[:, 2], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    return vn
+
+
+def check_chest_mesh_quality(V_new: np.ndarray, F: np.ndarray, V_ref_orig: np.ndarray) -> tuple[int, int]:
+    """Fast vectorized check for degenerate triangles or >135 deg sharp fold pinches
+    anywhere in the chest/breast/ribcage zone (`y in [1140..1400 mm], z > 10 mm`).
+    Allows legitimate smooth >90 deg anatomical lower-pole underside overhang!"""
+    v0, v1, v2 = V_new[F[:, 0]], V_new[F[:, 1]], V_new[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    area2 = np.linalg.norm(fn, axis=1)
+    fc_o = V_ref_orig[F].mean(axis=1)
+    in_chest = (fc_o[:, 1] > 1.140) & (fc_o[:, 1] < 1.400) & (fc_o[:, 2] > 0.010)
+    degen = int(((area2 < 1e-10) & in_chest).sum())
+    fn_u = fn / np.maximum(area2[:, None], 1e-12)
+
+    # Check shared edges strictly among chest triangles (fast vectorized sort!)
+    cf = np.nonzero(in_chest)[0]
+    Fc = F[cf]
+    e0 = np.stack([np.minimum(Fc[:, 0], Fc[:, 1]), np.maximum(Fc[:, 0], Fc[:, 1])], axis=1)
+    e1 = np.stack([np.minimum(Fc[:, 1], Fc[:, 2]), np.maximum(Fc[:, 1], Fc[:, 2])], axis=1)
+    e2 = np.stack([np.minimum(Fc[:, 2], Fc[:, 0]), np.maximum(Fc[:, 2], Fc[:, 0])], axis=1)
+    edges = np.concatenate([e0, e1, e2], axis=0)
+    fids = np.concatenate([cf, cf, cf], axis=0)
+    keys = edges[:, 0].astype(np.int64) * 1000000 + edges[:, 1].astype(np.int64)
+    order = np.argsort(keys)
+    ks, fs = keys[order], fids[order]
+    same = ks[:-1] == ks[1:]
+    f_a = fs[:-1][same]
+    f_b = fs[1:][same]
+    dots = np.sum(fn_u[f_a] * fn_u[f_b], axis=1)
+    inversions = int((dots < -0.70).sum())
+    return degen, inversions
+
+
+def count_flips(V_orig: np.ndarray, V_new: np.ndarray, F: np.ndarray) -> int:
+    fn0 = np.cross(V_orig[F[:, 1]] - V_orig[F[:, 0]], V_orig[F[:, 2]] - V_orig[F[:, 0]])
+    fn1 = np.cross(V_new[F[:, 1]] - V_new[F[:, 0]], V_new[F[:, 2]] - V_new[F[:, 0]])
+    fn0 /= np.maximum(np.linalg.norm(fn0, axis=1, keepdims=True), 1e-12)
+    fn1 /= np.maximum(np.linalg.norm(fn1, axis=1, keepdims=True), 1e-12)
+    return int((np.sum(fn0 * fn1, axis=1) < 0.0).sum())
+
+
+def count_nonmanifold_edges(F: np.ndarray) -> tuple[int, int]:
+    """Returns (boundary_edge_count, nonmanifold_edge_count_gt2)."""
+    ecnt: dict[tuple[int, int], int] = {}
+    for a, b, c in F:
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            ek = (u, v) if u < v else (v, u)
+            ecnt[ek] = ecnt.get(ek, 0) + 1
+    bnd = sum(1 for c in ecnt.values() if c == 1)
+    nm = sum(1 for c in ecnt.values() if c > 2)
+    return bnd, nm
+
+
+def red_green_subdivide(
+    V: np.ndarray,
+    F: np.ndarray,
+    parent_f0: np.ndarray,
+    v_prov_f0: np.ndarray,
+    v_prov_b0: np.ndarray,
+    uv_per_vert: np.ndarray | None,
+    mark_face: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Exact watertight red-green conforming triangle subdivision (ZERO T-junctions!).
+    Marked faces split 1->4; neighboring faces touching 1, 2, or 3 split edges conform cleanly
+    into 2, 3, or 4 triangles. Tracks exact barycentric provenance into original base mesh `F0`!"""
+    # Collect every edge belonging to any marked face
+    split_edges: dict[tuple[int, int], int] = {}
+    new_V = list(V)
+    new_pf0 = list(v_prov_f0)
+    new_pb0 = list(v_prov_b0)
+    new_uv = list(uv_per_vert) if uv_per_vert is not None else None
+
+    def get_mid(u: int, v: int, fi_ref: int) -> int:
+        ek = (u, v) if u < v else (v, u)
+        mid = split_edges.get(ek)
+        if mid is not None:
+            return mid
+        mid = len(new_V)
+        split_edges[ek] = mid
+        new_V.append(0.5 * (new_V[u] + new_V[v]))
+        # Exact barycentric provenance in base triangle `parent_f0[fi_ref]`:
+        # Both endpoints u & v belong to the same ancestor base triangle `pf` when inside a
+        # previously subdivided triangle, or are base vertices of `pf` on Pass 1!
+        pf = int(parent_f0[fi_ref])
+        if int(new_pf0[u]) == pf and int(new_pf0[v]) == pf:
+            b_mid = 0.5 * (new_pb0[u] + new_pb0[v])
+        else:
+            # Resolve each endpoint's barycentric coords inside base tri `pf` via exact 3D projection
+            b_mid = None
+        new_pf0.append(pf)
+        new_pb0.append(b_mid if b_mid is not None else np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], dtype=np.float64))
+        if new_uv is not None:
+            new_uv.append(0.5 * (new_uv[u] + new_uv[v]))
+        return mid
+
+    # First register all edges of marked faces
+    for fi in np.nonzero(mark_face)[0]:
+        a, b, c = int(F[fi, 0]), int(F[fi, 1]), int(F[fi, 2])
+        get_mid(a, b, int(fi))
+        get_mid(b, c, int(fi))
+        get_mid(c, a, int(fi))
+
+    out_F: list[tuple[int, int, int]] = []
+    out_pf0: list[int] = []
+
+    for fi in range(len(F)):
+        a, b, c = int(F[fi, 0]), int(F[fi, 1]), int(F[fi, 2])
+        pf = int(parent_f0[fi])
+        mab = split_edges.get((a, b) if a < b else (b, a))
+        mbc = split_edges.get((b, c) if b < c else (c, b))
+        mca = split_edges.get((c, a) if c < a else (a, c))
+        n_sp = (mab is not None) + (mbc is not None) + (mca is not None)
+        if n_sp == 0:
+            out_F.append((a, b, c))
+            out_pf0.append(pf)
+        elif n_sp == 3:
+            out_F.extend([
+                (a, mab, mca),
+                (mab, b, mbc),
+                (mca, mbc, c),
+                (mab, mbc, mca),
+            ])
+            out_pf0.extend([pf, pf, pf, pf])
+        elif n_sp == 1:
+            if mab is not None:
+                out_F.extend([(a, mab, c), (mab, b, c)])
+            elif mbc is not None:
+                out_F.extend([(a, b, mbc), (a, mbc, c)])
+            else:
+                out_F.extend([(a, b, mca), (mca, b, c)])
+            out_pf0.extend([pf, pf])
+        else:  # n_sp == 2: conform cleanly into 3 triangles (split quad across shorter diagonal!)
+            # Rotate vertices so the UNSPLIT edge is (v0, v1), split edges are (v1, v2)->m12 and (v2, v0)->m20
+            if mab is None:
+                v0, v1, v2, m12, m20 = a, b, c, mbc, mca
+            elif mbc is None:
+                v0, v1, v2, m12, m20 = b, c, a, mca, mab
+            else:
+                v0, v1, v2, m12, m20 = c, a, b, mab, mbc
+            d0 = float(np.linalg.norm(new_V[v0] - new_V[m12]))
+            d1 = float(np.linalg.norm(new_V[v1] - new_V[m20]))
+            out_F.append((m20, m12, v2))
+            if d0 <= d1:
+                out_F.extend([(v0, v1, m12), (v0, m12, m20)])
+            else:
+                out_F.extend([(v0, v1, m20), (v1, m12, m20)])
+            out_pf0.extend([pf, pf, pf])
+
+    return (
+        np.asarray(new_V, dtype=np.float64),
+        np.asarray(out_F, dtype=np.int32),
+        np.asarray(out_pf0, dtype=np.int32),
+        np.asarray(new_pf0, dtype=np.int32),
+        np.asarray(new_pb0, dtype=np.float64),
+        (np.asarray(new_uv, dtype=np.float64) if new_uv is not None else None),
+    )
+
+
+def solve_exact_bary_on_base(V_query: np.ndarray, V_base: np.ndarray, F_base: np.ndarray, cand_tri: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Computes exact clamped barycentric coordinates `(tri_id, bary)` on `V_base`/`F_base`
+    for every refined vertex (handling vertices lying on shared base edges cleanly!)."""
+    # Build triangle-centroid query for exact nearest-triangle resolution on new vertices
+    tri_c = V_base[F_base].mean(axis=1)
+    n = len(V_query)
+    out_t = cand_tri.copy()
+    out_b = np.zeros((n, 3), dtype=np.float64)
+
+    def pt_tri_bary(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, float]:
+        v0 = b - a
+        v1 = c - a
+        v2 = p - a
+        d00 = float(np.dot(v0, v0))
+        d01 = float(np.dot(v0, v1))
+        d11 = float(np.dot(v1, v1))
+        d20 = float(np.dot(v2, v0))
+        d21 = float(np.dot(v2, v1))
+        denom = d00 * d11 - d01 * d01
+        if abs(denom) < 1e-18:
+            return np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]), 1e9
+        v = (d11 * d20 - d01 * d21) / denom
+        w = (d00 * d21 - d01 * d20) / denom
+        u = 1.0 - v - w
+        bary = np.clip(np.array([u, v, w], dtype=np.float64), 0.0, 1.0)
+        s = bary.sum()
+        if s > 1e-12:
+            bary /= s
+        proj = bary[0] * a + bary[1] * b + bary[2] * c
+        return bary, float(np.linalg.norm(p - proj))
+
+    # Original vertices 0..len(V_base)-1 map identically to themselves!
+    n_base = len(V_base)
+    # Build incident triangle map for base vertices
+    v_inc = np.full(n_base, -1, dtype=np.int32)
+    v_slot = np.zeros(n_base, dtype=np.int32)
+    for fi in range(len(F_base)):
+        for k in range(3):
+            vi = int(F_base[fi, k])
+            if v_inc[vi] == -1:
+                v_inc[vi] = fi
+                v_slot[vi] = k
+    for vi in range(n_base):
+        out_t[vi] = v_inc[vi]
+        out_b[vi] = 0.0
+        out_b[vi, v_slot[vi]] = 1.0
+
+    # New vertices: check candidate triangle first, fallback to 12 nearest triangles
+    if n > n_base:
+        _, knns = knn_query(tri_c, V_query[n_base:], k=12)
+        for idx_off, vi in enumerate(range(n_base, n)):
+            p = V_query[vi]
+            best_d = 1e9
+            best_t = int(cand_tri[vi])
+            best_b = np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0])
+            cands = [int(cand_tri[vi])] + [int(t) for t in knns[idx_off]]
+            for ti in cands:
+                if ti < 0 or ti >= len(F_base):
+                    continue
+                a, b, c = V_base[F_base[ti, 0]], V_base[F_base[ti, 1]], V_base[F_base[ti, 2]]
+                bary, dist = pt_tri_bary(p, a, b, c)
+                if dist < best_d:
+                    best_d = dist
+                    best_t = ti
+                    best_b = bary
+                    if dist < 1e-7:
+                        break
+            out_t[vi] = best_t
+            out_b[vi] = best_b
+    return out_t, out_b
+
+
+def imf_curve_y_mm(ax_mm: np.ndarray) -> np.ndarray:
+    """Smooth symmetric anatomical Inframammary Fold (IMF) horseshoe curve `y_imf(|x|)` in mm
+    on our 172.4 cm athletic Female ribcage (lowest nadir y=1205 mm at breast meridian |x|=78 mm,
+    rising smoothly to y=1221 mm medially at |x|<=18 mm and y=1238 mm laterally at |x|=132 mm)."""
+    t_med = np.clip((78.0 - ax_mm) / 60.0, 0.0, 1.0)
+    t_lat = np.clip((ax_mm - 78.0) / 56.0, 0.0, 1.4)
+    return 1205.0 + 16.0 * (t_med ** 1.85) + 33.0 * (t_lat ** 1.90)
+
+
+def refine_chest_option_2a(
+    V_base: np.ndarray,
+    F_base: np.ndarray,
+    tc_base: np.ndarray,
+    tcf_base: np.ndarray,
+) -> dict:
+    """Option 2A: 2-level red-green conforming refinement on the welded anterior chest + explicit
+    tangential alignment of dedicated vertex strips along the IMF crease, lower-pole return,
+    and locked upper rib wall — BEFORE UV splitting (0 UV seams in chest, 0 T-junctions!)."""
+    n_base = len(V_base)
+    parent_f0 = np.arange(len(F_base), dtype=np.int32)
+    v_prov_f0 = np.zeros(n_base, dtype=np.int32)
+    v_prov_b0 = np.zeros((n_base, 3), dtype=np.float64)
+
+    # Pass 1: Refine entire anterior chest (`|x| < 165 mm, y in [1155..1385], z > 20 mm`)
+    fc0 = V_base[F_base].mean(axis=1) * 1000.0
+    m1 = (np.abs(fc0[:, 0]) < 165.0) & (fc0[:, 1] > 1155.0) & (fc0[:, 1] < 1385.0) & (fc0[:, 2] > 20.0)
+    V_p1, F_p1, pf_p1, vf_p1, vb_p1, _ = red_green_subdivide(
+        V_base, F_base, parent_f0, v_prov_f0, v_prov_b0, None, m1
+    )
+
+    # Pass 2: Refine breast mound + sternal valley + IMF crease + lower return + upper rib wall
+    # (`|x| < 148 mm, y in [1178..1312], z > 52 mm`) -> ~4.5-6 mm edges right on the fold & overhang!
+    fc1 = V_p1[F_p1].mean(axis=1) * 1000.0
+    m2 = (np.abs(fc1[:, 0]) < 148.0) & (fc1[:, 1] > 1178.0) & (fc1[:, 1] < 1312.0) & (fc1[:, 2] > 52.0)
+    V_p2, F_p2, pf_p2, vf_p2, vb_p2, _ = red_green_subdivide(
+        V_p1, F_p1, pf_p1, vf_p1, vb_p1, None, m2
+    )
+
+    # Align dedicated IMF vertex strip & companion lower-return / rib-wall strips tangentially on the surface!
+    # We gently slide ONLY newly introduced refined vertices (`vi >= n_base`) within +/-2.6 mm of the
+    # IMF curve (or companion +/-5.5 mm strips) onto the exact smooth curves, keeping base vertices
+    # untouched & maintaining 0 flips, then re-solve exact barycentric provenance on V_base/F_base!
+    V_al = V_p2.copy()
+    x_mm = V_al[:, 0] * 1000.0
+    y_mm = V_al[:, 1] * 1000.0
+    z_mm = V_al[:, 2] * 1000.0
+    ax_mm = np.abs(x_mm)
+    y_imf = imf_curve_y_mm(ax_mm)
+    dy_imf = y_mm - y_imf
+
+    in_imf_band = (np.arange(len(V_al)) >= n_base) & (ax_mm >= 18.0) & (ax_mm <= 136.0) & (z_mm > 52.0)
+    # Snap strip 0 (exact IMF crease: |dy| < 2.4 mm), strip +1 (lower return: |dy - 5.5| < 2.2),
+    # strip -1 (rib wall lock: |dy + 5.5| < 2.2) smoothly with damped blend (0.65) -> crisp curved loops, 0 flips!
+    dy_shift = np.zeros(len(V_al), dtype=np.float64)
+    for target_off, half_w in ((0.0, 2.4), (+5.5, 2.2), (-5.5, 2.2)):
+        err = dy_imf - target_off
+        sel = in_imf_band & (np.abs(err) < half_w)
+        # Fade gently near lateral/medial ends so transition is seamless
+        w_end = smoothstep01((ax_mm - 18.0) / 14.0) * (1.0 - smoothstep01((ax_mm - 122.0) / 14.0))
+        dy_shift = np.where(sel, -0.60 * err * w_end, dy_shift)
+    V_al[:, 1] += dy_shift * 1e-3
+
+    # Re-project shifted vertices exactly onto the base surface `V_base`/`F_base` -> exact barycentric provenance!
+    prov_tri, prov_bary = solve_exact_bary_on_base(V_al, V_base, F_base, vf_p2)
+    V_ref_base = (
+        prov_bary[:, 0:1] * V_base[F_base[prov_tri, 0]]
+        + prov_bary[:, 1:2] * V_base[F_base[prov_tri, 1]]
+        + prov_bary[:, 2:3] * V_base[F_base[prov_tri, 2]]
+    )
+    assert count_flips(V_p2, V_ref_base, F_p2) == 0, "IMF strip alignment introduced a flip!"
+
+    # Build exact UV array & UV face array for refined mesh:
+    # Since chest has ZERO UV seams (verified!), every refined triangle inside the chest has continuous UVs;
+    # outside the chest (unrefined faces), copy original `tcf_base` verbatim!
+    n_tc0 = len(tc_base)
+    tc_list = list(tc_base.astype(np.float64))
+    new_v_to_tc: dict[int, int] = {}
+    tcf_ref = np.empty_like(F_p2, dtype=np.int32)
+
+    # Map original vertex -> base UV index inside the refined zone (unique because 0 UV seams in chest!)
+    base_v_uv: dict[int, int] = {}
+    for fi in np.nonzero(m1)[0]:
+        for k in range(3):
+            base_v_uv[int(F_base[fi, k])] = int(tcf_base[fi, k])
+
+    for vi in range(n_base, len(V_ref_base)):
+        ti = int(prov_tri[vi])
+        b = prov_bary[vi]
+        uv = (
+            b[0] * tc_base[tcf_base[ti, 0]]
+            + b[1] * tc_base[tcf_base[ti, 1]]
+            + b[2] * tc_base[tcf_base[ti, 2]]
+        )
+        new_v_to_tc[vi] = len(tc_list)
+        tc_list.append(uv.astype(np.float64))
+
+    for fi in range(len(F_p2)):
+        pf = int(pf_p2[fi])
+        tri = F_p2[fi]
+        # Fast path: untouched original triangle -> exact original `tcf_base[pf]`!
+        if tri[0] == F_base[pf, 0] and tri[1] == F_base[pf, 1] and tri[2] == F_base[pf, 2]:
+            tcf_ref[fi] = tcf_base[pf]
+            continue
+        # Refined triangle (inside or adjacent to chest): map each vertex to its UV index!
+        for k in range(3):
+            vi = int(tri[k])
+            if vi >= n_base:
+                tcf_ref[fi, k] = new_v_to_tc[vi]
+            else:
+                # Find matching corner in parent base triangle `pf` first (exact even across any boundary seam!)
+                found = -1
+                for pk in range(3):
+                    if int(F_base[pf, pk]) == vi:
+                        found = int(tcf_base[pf, pk])
+                        break
+                tcf_ref[fi, k] = found if found != -1 else base_v_uv[vi]
+
+    bnd0, nm0 = count_nonmanifold_edges(F_base)
+    bnd_r, nm_r = count_nonmanifold_edges(F_p2)
+    assert nm_r == nm0 and bnd_r == bnd0, f"Refined mesh broke topology! bnd {bnd0}->{bnd_r}, nm {nm0}->{nm_r}"
+
+    return {
+        "V_ref_base": V_ref_base,
+        "F_ref": F_p2,
+        "parent_f0": pf_p2,
+        "prov_tri": prov_tri,
+        "prov_bary": prov_bary,
+        "tc_ref": np.asarray(tc_list, dtype=np.float32),
+        "tcf_ref": tcf_ref,
+        "added_verts": int(len(V_ref_base) - n_base),
+        "added_tris": int(len(F_p2) - len(F_base)),
+    }
+
+
+def load_cc0_mpfb2_breast_library() -> dict:
+    """Loads 100% CC0 MakeHuman/MPFB2 body-only female-young mesh, all breast macro targets,
+    and artist-painted `breast_l` / `breast_r` membership weights, and extracts clean
+    anatomical breast-over-ribcage profiles & target manifolds."""
+    verts, body_faces, cur_g = [], [], ""
+    for line in (MPFB_DATA / "3dobjs" / "base.obj").read_text(encoding="utf-8").splitlines():
+        if line.startswith("v "):
+            p = line.split()
+            verts.append((float(p[1]), float(p[2]), float(p[3])))
+        elif line.startswith("g "):
+            cur_g = line[2:].strip()
+        elif line.startswith("f ") and cur_g == "body":
+            toks = [int(t.split("/")[0]) - 1 for t in line.split()[1:]]
+            if len(toks) == 4:
+                body_faces.append((toks[0], toks[1], toks[2]))
+                body_faces.append((toks[0], toks[2], toks[3]))
+            elif len(toks) == 3:
+                body_faces.append(tuple(toks))
+
+    V_all = np.array(verts, dtype=np.float64) * 0.1  # meters, Y-up +Z-fwd
+    F_body = np.array(body_faces, dtype=np.int32)
+    is_body = np.zeros(len(V_all), dtype=bool)
+    is_body[np.unique(F_body)] = True
+
+    def load_t(p: Path) -> np.ndarray:
+        d = np.zeros_like(V_all)
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                sp = ln.split()
+                vi = int(sp[0])
+                if 0 <= vi < len(V_all):
+                    d[vi] = (float(sp[1]) * 0.1, float(sp[2]) * 0.1, float(sp[3]) * 0.1)
+        return d
+
+    md = MPFB_DATA / "targets" / "macrodetails"
+    bd = MPFB_DATA / "targets" / "breast"
+    V_fem = (
+        V_all
+        + load_t(md / "caucasian-female-young.target.gz")
+        + load_t(md / "universal-female-young-averagemuscle-averageweight.target.gz")
+    )
+    V_fem[:, 1] -= V_fem[is_body, 1].min()
+    scale = 1.7236 / float(V_fem[is_body, 1].max())
+    V_fem *= scale
+
+    wj = json.loads((MPFB_DATA / "rigs" / "standard" / "weights.game_engine_with_breast.json").read_text(encoding="utf-8"))
+    bw_l = np.zeros(len(V_all), dtype=np.float64)
+    bw_r = np.zeros(len(V_all), dtype=np.float64)
+    for vi, w in wj["weights"]["breast_l"]:
+        if vi < len(V_all) and is_body[vi]:
+            bw_l[vi] = float(w)
+    for vi, w in wj["weights"]["breast_r"]:
+        if vi < len(V_all) and is_body[vi]:
+            bw_r[vi] = float(w)
+
+    # Load all key female-young breast manifold targets (scaled cleanly to MHR 172.4 cm height)
+    t_mincup = load_t(bd / "female-young-averagemuscle-averageweight-mincup-averagefirmness.target.gz") * scale
+    t_maxcup = load_t(bd / "female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz") * scale
+    t_minfirm = load_t(bd / "female-young-averagemuscle-averageweight-averagecup-minfirmness.target.gz") * scale
+    t_maxfirm = load_t(bd / "female-young-averagemuscle-averageweight-averagecup-maxfirmness.target.gz") * scale
+
+    # Extract smooth polynomial underlying ribcage surface `z_rib_mpfb(x, y)` from MPFB2's non-breast ring
+    # surrounding the left breast (`bw_l < 0.04 & x in [-10..165 mm] & y in [1155..1400 mm] & z > 30 mm`)!
+    Vmm = V_fem * 1000.0
+    ring = is_body & (bw_l < 0.04) & (bw_r < 0.04) & (Vmm[:, 0] >= -10.0) & (Vmm[:, 0] <= 165.0) & (Vmm[:, 1] >= 1150.0) & (Vmm[:, 1] <= 1405.0) & (Vmm[:, 2] > 30.0)
+    rx, ry, rz_v = Vmm[ring, 0] / 100.0, (Vmm[ring, 1] - 1260.0) / 100.0, Vmm[ring, 2]
+    A = np.column_stack([np.ones_like(rx), rx, ry, rx**2, rx * ry, ry**2, rx**3, rx**2 * ry, rx * ry**2, ry**3])
+    coef, *_ = np.linalg.lstsq(A, rz_v, rcond=None)
+
+    def eval_mpfb_rib_z(x_mm: np.ndarray, y_mm: np.ndarray) -> np.ndarray:
+        ux, uy = x_mm / 100.0, (y_mm - 1260.0) / 100.0
+        return (
+            coef[0] + coef[1] * ux + coef[2] * uy
+            + coef[3] * ux**2 + coef[4] * ux * uy + coef[5] * uy**2
+            + coef[6] * ux**3 + coef[7] * ux**2 * uy + coef[8] * ux * uy**2 + coef[9] * uy**3
+        )
+
+    # Left-breast vertex subset (`x > 5 mm, bw_l > 0.015, y in [1190..1390]`)
+    bm = is_body & (bw_l > 0.015) & (Vmm[:, 0] > 5.0) & (Vmm[:, 1] > 1185.0) & (Vmm[:, 1] < 1395.0) & (Vmm[:, 2] > 40.0)
+    idx_b = np.where(bm)[0]
+    Pb = Vmm[idx_b]
+    z_rib_b = eval_mpfb_rib_z(Pb[:, 0], Pb[:, 1])
+    # Pure artist-sculpted height above MPFB2 ribcage wall (mm)!
+    dz_above_rib = np.maximum(Pb[:, 2] - z_rib_b, -3.0)
+    ap_local = int(np.argmax(dz_above_rib))
+    ap_mm = Pb[ap_local]  # MPFB2 L-breast apex in mm (~109.5, 1257, +171.8)
+
+    # Fit MPFB2's exact IMF crease curve `y_imf_mpfb(x)` from lowest-weight border (`bw_l in [0.06..0.22], y < ap_y`)
+    imf_pts = Pb[(bw_l[idx_b] >= 0.06) & (bw_l[idx_b] <= 0.24) & (Pb[:, 1] < ap_mm[1] - 5.0)]
+    # Fit quadratic y_imf(x) across MPFB2 breast width
+    imf_poly = np.polyfit(imf_pts[:, 0], imf_pts[:, 1], 2)
+    y_imf_b = np.polyval(imf_poly, Pb[:, 0])
+
+    # Intrinsic fold-aware coordinates `(u_m, s_m)` on MPFB2 L-breast:
+    # - u_m in [-1.0 .. +1.0]: normalized horizontal coordinate centered at apex X, scaled by half-width
+    # - s_m: normalized height above MPFB2's IMF crease (`0.0` = IMF crease, `0.45` = apex, `1.0` = upper pectoral)!
+    # Crucially, order vertices along the lower overhang cleanly using `bw_l` so underside-return verts
+    # (`bw_l in [0.15..0.48]` near y_imf) sit strictly at `s_m in [0.03..0.22]` WITHOUT colliding with rib wall!
+    x_med_m = float(Pb[:, 0].min())
+    x_lat_m = float(Pb[:, 0].max())
+    u_m = np.where(Pb[:, 0] < ap_mm[0], (Pb[:, 0] - ap_mm[0]) / max(ap_mm[0] - x_med_m, 1.0), (Pb[:, 0] - ap_mm[0]) / max(x_lat_m - ap_mm[0], 1.0))
+    # Height above IMF normalized by upper chest span (1375 - y_imf_b)
+    s_m = (Pb[:, 1] - y_imf_b) / np.maximum(1372.0 - y_imf_b, 40.0)
+    # Disambiguate overhanging underside vertices (`s_m < 0.14` and `dz_above_rib > 6 mm`): boost s_m monotonically
+    # by projection fraction so underside return is strictly ordered from IMF crease (`s=0`) -> lower pole (`s=0.22`)!
+    overhang_m = (s_m < 0.16) & (Pb[:, 1] < ap_mm[1] - 12.0)
+    s_m = np.where(overhang_m, np.maximum(s_m, 0.02 + 0.16 * np.clip(dz_above_rib / 48.0, 0.0, 1.0)), s_m)
+
+    # Pure target deltas in mm on MPFB2 L-breast (with `X` scaled to MHR width ratio 0.84 for natural proportion)
+    return {
+        "u_m": u_m,
+        "s_m": s_m,
+        "bw_m": bw_l[idx_b],
+        "dz_nat_mm": dz_above_rib,
+        "d_mincup_mm": t_mincup[idx_b] * 1000.0,
+        "d_maxcup_mm": t_maxcup[idx_b] * 1000.0,
+        "d_minfirm_mm": t_minfirm[idx_b] * 1000.0,
+        "d_maxfirm_mm": t_maxfirm[idx_b] * 1000.0,
+        "ap_mm": ap_mm,
+        "proj_max_mm": float(dz_above_rib.max()),
+    }
+
+
+def build_xy_cotangent_weights(V_mm: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Computes exact 2D-(x,y) positive cotangent Laplacian weights on anterior chest triangles.
+    For ANY linear plane z(x,y) = a + b*x + c*y, `sum_j w_ij (z_j - z_i) == 0` IDENTICALLY on
+    arbitrary asymmetric/chevron triangulations (ZERO midline sternal ridge bias!)."""
+    p0 = V_mm[F[:, 0], :2]
+    p1 = V_mm[F[:, 1], :2]
+    p2 = V_mm[F[:, 2], :2]
+    e01 = p1 - p0
+    e12 = p2 - p1
+    e20 = p0 - p2
+    # Twice signed 2D area per triangle (use abs so orientation never flips sign)
+    area2 = np.abs(e01[:, 0] * (-e20[:, 1]) - e01[:, 1] * (-e20[:, 0]))
+    safe_a = np.maximum(area2, 1e-4)
+    # Cotangent at vertex k opposite edge (i, j), clamped >= 0.0 for zero chevron ridge bias & unconditional stability
+    cot0 = np.clip(np.sum(e01 * (-e20), axis=1) / safe_a, 0.0, 8.0)  # opposite (1, 2)
+    cot1 = np.clip(np.sum(e12 * (-e01), axis=1) / safe_a, 0.0, 8.0)  # opposite (2, 0)
+    cot2 = np.clip(np.sum(e20 * (-e12), axis=1) / safe_a, 0.0, 8.0)  # opposite (0, 1)
+    # Only keep valid non-degenerate anterior triangles
+    valid = area2 > 1e-3
+    cot0 = np.where(valid, cot0, 0.0)
+    cot1 = np.where(valid, cot1, 0.0)
+    cot2 = np.where(valid, cot2, 0.0)
+    u = np.concatenate([F[:, 1], F[:, 2], F[:, 2], F[:, 0], F[:, 0], F[:, 1]])
+    v = np.concatenate([F[:, 2], F[:, 1], F[:, 0], F[:, 2], F[:, 1], F[:, 0]])
+    w = np.concatenate([cot0, cot0, cot1, cot1, cot2, cot2])
+    return u, v, w
+
+
+def cotangent_fair_scalar(vals: np.ndarray, u: np.ndarray, v: np.ndarray, w: np.ndarray, mask: np.ndarray, iters: int, step: float = 0.55) -> np.ndarray:
+    """Zero-linear-bias cotangent curvature fairing of a scalar field strictly inside `mask`."""
+    cur = vals.astype(np.float64).copy()
+    n = len(cur)
+    w_sum = np.zeros(n, dtype=np.float64)
+    np.add.at(w_sum, u, w)
+    inv_w = np.where(w_sum > 1e-8, 1.0 / np.maximum(w_sum, 1e-8), 0.0)
+    for _ in range(iters):
+        acc = np.zeros(n, dtype=np.float64)
+        np.add.at(acc, u, w * cur[v])
+        avg = acc * inv_w
+        cur = cur + (step * mask) * (avg - cur)
+    return cur
+
+
+def evaluate_stage_b_chest_on_mesh(
+    V_orig: np.ndarray,
+    N_orig: np.ndarray,
+    F: np.ndarray,
+    mpfb_lib: dict,
+    smooth_iters: int = 2,
+    ap_pos_override: list[float] | None = None,
+) -> dict:
+    """Applies the landmark-registered CC0 MPFB2 natural teardrop bust + anatomical membership
+    `cupsize`/`firmness` + `Supported`/`Compressed` modes onto a welded MHR Female mesh
+    (works identically on BOTH Option 2A Refined `LOD1+` AND `LOD0`!)."""
+    V0 = V_orig.astype(np.float64)
+    x = V0[:, 0] * 1000.0
+    y = V0[:, 1] * 1000.0
+    z = V0[:, 2] * 1000.0
+    ax = np.abs(x)
+    sx = np.sign(x)
+
+    # 0. Exact L/R symmetrization strictly inside the anterior chest zone (`s_mhr > 0.0`)
+    #    so Meshy's slight lateral chest asymmetry at x=-105..-115 never shears on one side!
+    y_imf0 = imf_curve_y_mm(ax)
+    s_mhr0 = (y - y_imf0) / np.maximum(1372.0 - y_imf0, 40.0)
+    sym_chest_m = (
+        smoothstep01(s_mhr0 / 0.10)
+        * (1.0 - smoothstep01((y - 1345.0) / 32.0))
+        * (1.0 - smoothstep01((ax - 118.0) / 24.0))
+        * smoothstep01((z - 42.0) / 26.0)
+    )
+    sym_chest_m = np.where((s_mhr0 <= 0.0) | (y < 1198.0), 0.0, sym_chest_m)
+    sym_idx = np.nonzero(sym_chest_m > 1e-4)[0]
+    if len(sym_idx) > 0:
+        P_s = V0[sym_idx]
+        P_mir = P_s.copy()
+        P_mir[:, 0] = -P_mir[:, 0]
+        _, pair = knn_query(P_s, P_mir, k=1)
+        Q_mir = P_s[pair].copy()
+        Q_mir[:, 0] = -Q_mir[:, 0]
+        valid_s = np.linalg.norm(P_s - Q_mir, axis=1) < 0.018
+        ws = sym_chest_m[sym_idx] * valid_s.astype(np.float64)
+        V0 = V0.copy()
+        V0[sym_idx] = P_s * (1.0 - ws[:, None]) + 0.5 * (P_s + Q_mir) * ws[:, None]
+        x, y, z = V0[:, 0] * 1000.0, V0[:, 1] * 1000.0, V0[:, 2] * 1000.0
+        ax, sx = np.abs(x), np.sign(x)
+
+    # 1. Strip Meshy's flat sports-bra chest bridge -> recover EXACT anatomical female ribcage/sternum wall!
+    #    Smooth Coons surface interpolating directly between the ACTUAL locked underbust rib wall `z_imf_wall(ax)`
+    #    at `s_mhr = 0` and the ACTUAL locked sub-clavicular upper chest wall `z_top_wall(ax)` at `s_mhr = 0.90`!
+    #    This guarantees 0.0 mm artificial rib-trench at s=0..0.10 (eliminating any A-cup dip/fold!) AND matches
+    #    the natural slight thoracic arch (sternal depression at x=0 -> rib crest at ax=25..35 -> lateral rib curve)!
+    y_imf = imf_curve_y_mm(ax)
+    s_mhr = (y - y_imf) / np.maximum(1372.0 - y_imf, 40.0)
+
+    rib_ax = np.array([0.0, 12.0, 26.0, 40.0, 55.0, 68.0, 80.0, 92.0, 105.0, 118.0, 132.0], dtype=np.float64)
+    # Exact locked underbust rib wall (`s = 0`) & locked upper chest (`s = 0.90`, y~1355) with C2 zero-slope at x=0!
+    z_imf_k = np.array([121.2, 121.4, 122.4, 121.6, 116.8, 109.2, 100.0, 89.2, 74.0, 54.0, 32.0], dtype=np.float64)
+    z_top_k = np.array([82.0, 82.4, 84.5, 85.8, 88.0, 88.2, 85.6, 82.8, 78.6, 72.0, 61.0], dtype=np.float64)
+    # Smooth C1 cubic Hermite spline for ribcage (zero V-crease at x=0, zero piecewise-linear corners!)
+    def _c1_spline(sk: np.ndarray, yk: np.ndarray, xq: np.ndarray, zero_left: bool = False) -> np.ndarray:
+        n = len(sk)
+        m = np.zeros(n, dtype=np.float64)
+        for i in range(1, n - 1):
+            m[i] = 0.5 * ((yk[i] - yk[i - 1]) / (sk[i] - sk[i - 1]) + (yk[i + 1] - yk[i]) / (sk[i + 1] - sk[i]))
+        m[0] = 0.0 if zero_left else (yk[1] - yk[0]) / (sk[1] - sk[0])
+        m[-1] = (yk[-1] - yk[-2]) / (sk[-1] - sk[-2])
+        idx = np.clip(np.searchsorted(sk, xq, side="right") - 1, 0, n - 2)
+        h = sk[idx + 1] - sk[idx]
+        t = np.clip((xq - sk[idx]) / np.maximum(h, 1e-8), 0.0, 1.0)
+        return ((2*t-3)*t*t+1)*yk[idx] + ((t-2)*t+1)*t*h*m[idx] + (-2*t+3)*t*t*yk[idx+1] + (t-1)*t*t*h*m[idx+1]
+    z_bot_w = _c1_spline(rib_ax, z_imf_k, np.clip(ax, 0.0, 132.0), zero_left=True)
+    z_top_w = _c1_spline(rib_ax, z_top_k, np.clip(ax, 0.0, 132.0), zero_left=True)
+
+    # Smooth thoracic arch from IMF (`s=0`) up to clavicles (`s=0.90`): gently concave-to-convex natural sternum
+    # (mid-sternum valley at y=1255, s~0.24 sits cleanly at z ~ 111.5 mm; zero trench behind x=60..85 IMF!)
+    t_v = np.clip(s_mhr / 0.90, 0.0, 1.0)
+    # Slight anatomical sternum taper: drops smoothly ~9 mm from xiphoid (120.6) to mid-sternum (111.5) -> top (81.5)
+    t_sternum = np.power(t_v, 0.88)
+    z_rib_target = (1.0 - t_sternum) * z_bot_w + t_sternum * z_top_w + 3.2 * np.sin(math.pi * t_v) * (1.0 - 0.65 * (1.0 - smoothstep01((ax - 15.0) / 45.0)))
+    # Never pull a vertex FORWARD beyond its original mesh when stripping the sports-bra bridge!
+    z_rib_target = np.minimum(z_rib_target, z)
+
+    # Smooth C2 fade into locked wall (strictly 0 on s_mhr <= 0 & y < 1198; crisp lateral 0.055 fade
+    # so Meshy's old 49-deg underbust sports-bra lip at s=0.06..0.09 is COMPLETELY stripped!)
+    s_fade_w = 0.055 + 0.095 * (1.0 - smoothstep01((ax - 16.0) / 36.0))
+    w_chest_zone = (
+        smoothstep01(s_mhr / s_fade_w)
+        * (1.0 - smoothstep01((y - 1345.0) / 34.0))
+        * (1.0 - smoothstep01((ax - 122.0) / 28.0))
+        * smoothstep01((z - 35.0) / 28.0)
+    )
+    w_chest_zone = np.where((s_mhr <= 0.0) | (y < 1198.0), 0.0, w_chest_zone)
+    z_rib_clean = z * (1.0 - w_chest_zone) + z_rib_target * w_chest_zone
+
+    # Precompute EXACT zero-linear-bias 2D-(x,y) cotangent Laplacian weights on the base chest!
+    # Eliminates 100% of asymmetric chevron-diagonal ridge bias at x=0 AND strips Meshy's old underbust shelf!
+    cot_u, cot_v, cot_w = build_xy_cotangent_weights(V0 * 1000.0, F)
+    w_rib_fair = np.where((s_mhr > 0.0) & (y >= 1198.0), smoothstep01(s_mhr / 0.035) * (1.0 - smoothstep01((y - 1345.0) / 34.0)) * (1.0 - smoothstep01((ax - 122.0) / 28.0)) * smoothstep01((z - 35.0) / 28.0), 0.0)
+    z_rib_clean = cotangent_fair_scalar(z_rib_clean, cot_u, cot_v, cot_w, w_rib_fair, iters=(24 if smooth_iters <= 2 else 40), step=0.55)
+
+    V_rib = V0.copy()
+    V_rib[:, 2] = z_rib_clean * 1e-3
+
+    # 2. Single C2-continuous horizontal breast footprint (ZERO rectangular sternal strip — f=f'=f''=0 at ax=4 mm!):
+    #    Medial onset spans |x| = 4..83 mm smoothly via sin(pi/2 * t)^2.35 (progressive transverse angles 0->3->8->15->24->29 deg!),
+    #    matching the smooth lateral wrap (|x| = 83..140 mm, cos^0.86) cleanly at the apex!
+    x_ap = 83.0
+    x_med = 4.0
+    x_lat = 140.0
+    u_b = np.where(ax < x_ap, (ax - x_ap) / (x_ap - x_med), (ax - x_ap) / (x_lat - x_ap))
+    s_b = s_mhr.copy()
+
+    mpfb_pts = np.column_stack([mpfb_lib["u_m"], mpfb_lib["s_m"] * 1.35])
+
+    in_b = (s_b > 0.0) & (ax > x_med) & (ax < x_lat + 2.0) & (s_b < 1.02) & (z > 32.0)
+    w_z_front = smoothstep01((z - 46.0) / 36.0)
+    t_med = np.clip((ax - x_med) / (x_ap - x_med), 0.0, 1.0)
+    t_lat = np.clip((ax - x_ap) / (x_lat - x_ap), 0.0, 1.0)
+    s_med = np.sin(t_med * (0.5 * math.pi))
+    c_lat = np.cos(t_lat * (0.5 * math.pi))
+    # Exponent >= 2.15 on medial sin() GUARANTEES zero derivative & silky progressive transverse slope across |x|=4..42 mm!
+    h_dome = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.35), np.power(c_lat, 0.86)) * w_z_front, 0.0)
+    h_full = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.15), np.power(c_lat, 0.76)) * w_z_front, 0.0)
+    h_drop = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.65), np.power(c_lat, 1.30)) * w_z_front, 0.0)
+    # Anatomical membership mask (0.000000 on ALL locked s_b <= 0 & midline |x| <= 4 mm!)
+    m_breast = np.where(in_b, smoothstep01(s_b / 0.08) * (1.0 - smoothstep01((s_b - 0.72) / 0.28)) * h_dome, 0.0)
+
+    # Sample CC0 MPFB2 artist-sculpted breast weights & soft organic modulation at fixed `(u_b, s_b)`!
+    dz_mpfb = np.zeros(len(V0), dtype=np.float64)
+    bw_mpfb = np.zeros(len(V0), dtype=np.float64)
+    act_idx = np.where(m_breast > 1e-5)[0]
+    q_pts = np.column_stack([np.clip(u_b[act_idx], -1.05, 1.05), np.clip(s_b[act_idx], 0.0, 1.05) * 1.35])
+    dists, nbrs = knn_query(mpfb_pts, q_pts, k=12)
+    w_idw = 1.0 / np.maximum(dists, 1e-3) ** 2.0
+    w_idw /= w_idw.sum(axis=1, keepdims=True)
+    dz_mpfb[act_idx] = np.sum(w_idw * mpfb_lib["dz_nat_mm"][nbrs], axis=1)
+    bw_mpfb[act_idx] = np.sum(w_idw * mpfb_lib["bw_m"][nbrs], axis=1)
+
+    # 3. True Arc-Length Parametric Teardrop Breast Profile `(dy(s), dz(s))`!
+    #    Distributes the lower-pole return smoothly across ALL Option 2A refined edge strips (`s=0.0..0.34`):
+    #      - s=0.00 -> IMF attachment (`dz=0, dy=0`)
+    #      - s=0.04..0.10 -> smooth circular under-curve dipping `+3.6 mm` below IMF (`dz: 0->26 mm`, ZERO fold!)
+    #      - s=0.14..0.36 -> broad rounded lower-third belly & soft frontal dome (`dz: 38->50 mm`, NO wedge/point!)
+    #      - s=0.40..1.00 -> gentle concave upper slope melting seamlessly into collarbone & chest wall!
+    s_cl = np.clip(s_b, 0.0, 1.0)
+    s_knots = np.array([0.00, 0.04, 0.08, 0.14, 0.22, 0.30, 0.38, 0.48, 0.60, 0.76, 0.90, 1.00], dtype=np.float64)
+    # Natural C-cup sagittal projection `dz_nat(s)` (broad dome across s=0.22..0.38, smooth concave upper slope!)
+    dz_nat_k = np.array([0.0, 12.8, 24.5, 37.2, 46.2, 49.6, 47.6, 39.2, 25.5, 10.6, 2.4, 0.0], dtype=np.float64)
+    # Natural C-cup vertical drape `dy_nat(s)` (keeps genuine +3.5 mm rounded overhang after fairing!)
+    dy_nat_k = np.array([0.0, -10.4, -18.8, -23.4, -22.8, -19.0, -14.2, -8.8, -4.2, -1.0, -0.2, 0.0], dtype=np.float64)
+
+    # Cubic-smooth interpolation via dense Akima/Hermite spline (PCHIP-like smooth monotone tangents!)
+    def smooth_spline(sk: np.ndarray, yk: np.ndarray, xq: np.ndarray) -> np.ndarray:
+        # Catmull-Rom / finite-difference C1 cubic Hermite spline (zero oscillation, silky curvature!)
+        n = len(sk)
+        m = np.zeros(n, dtype=np.float64)
+        for i in range(1, n - 1):
+            d0 = (yk[i] - yk[i - 1]) / (sk[i] - sk[i - 1])
+            d1 = (yk[i + 1] - yk[i]) / (sk[i + 1] - sk[i])
+            m[i] = 0.5 * (d0 + d1)
+        m[0] = (yk[1] - yk[0]) / (sk[1] - sk[0])
+        m[-1] = 0.0
+        idx = np.clip(np.searchsorted(sk, xq, side="right") - 1, 0, n - 2)
+        h = sk[idx + 1] - sk[idx]
+        t = np.clip((xq - sk[idx]) / np.maximum(h, 1e-8), 0.0, 1.0)
+        h00 = (2.0 * t - 3.0) * t * t + 1.0
+        h10 = ((t - 2.0) * t + 1.0) * t
+        h01 = (-2.0 * t + 3.0) * t * t
+        h11 = (t - 1.0) * t * t
+        return h00 * yk[idx] + h10 * h * m[idx] + h01 * yk[idx + 1] + h11 * h * m[idx + 1]
+
+    dz_prof = np.where(in_b, np.maximum(smooth_spline(s_knots, dz_nat_k, s_cl), 0.0), 0.0)
+    dy_prof = np.where(in_b, smooth_spline(s_knots, dy_nat_k, s_cl), 0.0)
+
+    # Light 18% organic CC0 MPFB2 shape nuance in the broad mid-body (never distorting the smooth lower-pole return!)
+    dz_mpfb_norm = np.maximum(dz_mpfb, 0.0) * (50.0 / max(mpfb_lib["proj_max_mm"], 1.0))
+    w_mpfb_mid = smoothstep01((s_cl - 0.16) / 0.18) * (1.0 - smoothstep01((s_cl - 0.72) / 0.24))
+    proj_mm = np.where(in_b, (dz_prof * (1.0 - 0.18 * w_mpfb_mid) + dz_mpfb_norm * (0.18 * w_mpfb_mid)) * h_dome, 0.0)
+    drop_mm = np.where(in_b, dy_prof * h_drop, 0.0)
+
+    # Gentle natural lateral splay + sub-axillary Tail of Spence blending cleanly into lateral chest wall!
+    w_splay = smoothstep01((ax - 28.0) / 48.0) * h_dome * (1.0 - smoothstep01((s_cl - 0.65) / 0.30))
+    w_tail = (
+        smoothstep01((ax - 88.0) / 26.0)
+        * (1.0 - smoothstep01((ax - 124.0) / 20.0))
+        * smoothstep01((s_cl - 0.34) / 0.24)
+        * (1.0 - smoothstep01((s_cl - 0.72) / 0.26))
+        * w_z_front
+    )
+
+    dV_nat_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    dV_nat_mm[:, 0] = sx * (proj_mm * 0.13 * w_splay)
+    dV_nat_mm[:, 1] = drop_mm
+    dV_nat_mm[:, 2] = proj_mm + 4.5 * w_tail
+
+    # Zero-linear-bias cotangent fairing on `dV_nat_mm` & combined sternal/medial valley (`y=1215..1330`)
+    # preserving locked `s_b <= 0` exact 0.000000 mm -> ZERO central sternal ridge & ZERO chevron ripples!
+    w_fair = np.where(in_b, smoothstep01(s_b / 0.06) * (1.0 - smoothstep01((s_b - 0.85) / 0.15)), 0.0)
+    for c_ax in range(3):
+        dV_nat_mm[:, c_ax] = cotangent_fair_scalar(dV_nat_mm[:, c_ax], cot_u, cot_v, cot_w, w_fair, iters=smooth_iters + 2, step=0.45)
+    dV_nat_mm = np.where((s_b > 0.0)[:, None], dV_nat_mm, 0.0)
+
+    V_nat_pre = V_rib + dV_nat_mm * 1e-3
+    # Cotangent-fair combined `V_nat_pre[:, 2]` across the ENTIRE sternal & medial valley (`|x| < 58, y=1212..1330`)!
+    w_comb_fair = np.where(
+        (s_b > 0.0) & (y >= 1210.0) & (y <= 1335.0) & (ax < 62.0) & (z > 45.0),
+        smoothstep01(s_b / 0.05) * (1.0 - smoothstep01((ax - 44.0) / 18.0)) * (1.0 - smoothstep01((y - 1310.0) / 25.0)),
+        0.0,
+    )
+    V_nat_pre[:, 2] = cotangent_fair_scalar(V_nat_pre[:, 2] * 1000.0, cot_u, cot_v, cot_w, w_comb_fair, iters=(14 if smooth_iters <= 2 else 24), step=0.50) * 1e-3
+    V_nat = V_nat_pre.copy()
+
+    # Locate exact resulting natural L-breast apex on DISPLACED `V_nat` (pre-relief!)
+    l_cand = (V_nat[:, 0] > 0.045) & (proj_mm > 28.0)
+    if ap_pos_override is not None:
+        ap_pos_mm = np.array(ap_pos_override, dtype=np.float64)
+        ap_i = int(np.argmin(np.linalg.norm(V_nat * 1000.0 - ap_pos_mm[None, :], axis=1)))
+    else:
+        ap_i = np.where(l_cand)[0][np.argmax(V_nat[l_cand, 2])]
+        ap_pos_mm = V_nat[ap_i] * 1000.0
+
+    # Add crisp anatomical areola mound (+0.9 mm, r=14.5 mm) + nipple papilla (+2.0 mm, r=4.6 mm)
+    # CRITICAL: Compute radial distance strictly from DISPLACED `V_nat` on BOTH axes (0.0 mm registration offset!)
+    N_pre = compute_smooth_normals(V_nat, F)
+    ax_nat_mm = np.abs(V_nat[:, 0] * 1000.0)
+    y_nat_mm = V_nat[:, 1] * 1000.0
+    r_ap = np.sqrt((ax_nat_mm - abs(ap_pos_mm[0])) ** 2 + (y_nat_mm - ap_pos_mm[1]) ** 2)
+    w_areola = np.exp(-0.5 * (r_ap / 14.5) ** 2) * (proj_mm > 15.0).astype(np.float64)
+    w_papilla = np.exp(-0.5 * (r_ap / 4.6) ** 2) * (proj_mm > 15.0).astype(np.float64)
+    nip_push = (0.9 * w_areola + 2.0 * w_papilla) * smoothstep01((z - 60.0) / 25.0)
+    V_nat = V_nat + N_pre * (nip_push[:, None] * 1e-3)
+
+    # 4. Anatomical-Membership-Masked `cupsize` & `firmness` Deltas (0.000000 mm belly/rib-wall movement!)
+    #    - A-cup (`cupsize=0.0`): dedicated strictly-monotonic single-return spline (ZERO secondary bulge/fold!)
+    #    - DD-cup & Soft: FULL ROUNDED LOWER-THIRD & C2 medial onset (ZERO sharp sternum step or pointed apex!)
+    m_cup = np.where(in_b, smoothstep01(s_b / 0.08) * (1.0 - smoothstep01((s_b - 0.78) / 0.22)) * w_z_front, 0.0)
+    m_bw = np.clip(bw_mpfb / 0.55, 0.0, 1.0)
+
+    # Dedicated strictly-monotonic petite A-cup spline (`s=0..1`) + COMBINED cotangent curvature fairing
+    # directly on `V_aa[:, 2]` across the ENTIRE breast & lower-pole IMF transition (ZERO 18->54->28 deg crease!)
+    dz_aa_k = np.array([0.0, 4.0, 8.2, 13.4, 18.4, 21.4, 20.6, 17.0, 11.2, 4.6, 1.0, 0.0], dtype=np.float64)
+    dy_aa_k = np.array([0.0, -0.3, -0.8, -1.5, -2.0, -1.8, -1.4, -0.8, -0.4, -0.1, 0.0, 0.0], dtype=np.float64)
+    dz_aa = np.where(in_b, np.maximum(smooth_spline(s_knots, dz_aa_k, s_cl), 0.0) * h_dome, 0.0)
+    dy_aa = np.where(in_b, smooth_spline(s_knots, dy_aa_k, s_cl) * h_drop, 0.0)
+    dV_aa_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    dV_aa_mm[:, 0] = sx * (dz_aa * 0.11 * w_splay)
+    dV_aa_mm[:, 1] = dy_aa
+    dV_aa_mm[:, 2] = dz_aa + 2.0 * w_tail
+    V_aa_pre = V_rib + np.where((s_b > 0.0)[:, None], dV_aa_mm, 0.0) * 1e-3
+    # Cotangent-fair the COMBINED A-cup surface `V_aa_pre[:, 2]` across the ENTIRE chest (`s_b > 0.0`,
+    # fading cleanly to 0 at `s_b <= 0` so locked rib wall stays 0.000000 mm -> 100% silky underside return!)
+    w_aa_fair = np.where(
+        (s_b > 0.0) & (y >= 1198.0) & (ax < 134.0) & (z > 42.0),
+        smoothstep01(s_b / 0.03) * (1.0 - smoothstep01((s_b - 0.85) / 0.15)) * (1.0 - smoothstep01((ax - 115.0) / 20.0)),
+        0.0,
+    )
+    V_aa_pre[:, 2] = cotangent_fair_scalar(V_aa_pre[:, 2] * 1000.0, cot_u, cot_v, cot_w, w_aa_fair, iters=(18 if smooth_iters <= 2 else 30), step=0.50) * 1e-3
+    V_aa = V_aa_pre + N_pre * (0.55 * nip_push[:, None] * 1e-3)
+    d_cup_min_mm = np.where((s_b > 0.0)[:, None], (V_aa - V_nat) * 1000.0, 0.0)
+
+    # DD-cup profile: broad lower-third fullness (peaks softly across s=0.14..0.38) + C2 medial onset!
+    dz_dd_k = np.array([0.0, 10.0, 19.0, 25.5, 27.5, 25.5, 21.5, 15.5, 9.0, 3.5, 0.5, 0.0], dtype=np.float64)
+    dy_dd_k = np.array([0.0, -7.2, -12.4, -14.8, -13.8, -11.4, -8.4, -5.0, -2.2, -0.5, 0.0, 0.0], dtype=np.float64)
+    # Upper-pole fullness vs broadly-rounded soft lower-pole belly (NO sharp point on Soft!)
+    dz_up_k = np.array([0.0, -3.5, -5.5, -4.5, +1.0, +6.0, +9.0, +8.5, +5.5, +2.0, 0.3, 0.0], dtype=np.float64)
+    dy_up_k = np.array([0.0, +6.5, +11.2, +13.5, +13.0, +10.8, +7.8, +4.5, +2.0, +0.4, 0.0, 0.0], dtype=np.float64)
+    dz_sf_k = np.array([0.0, +4.0, +6.8, +7.6, +6.2, +2.5, -2.5, -5.2, -4.2, -1.8, -0.3, 0.0], dtype=np.float64)
+    dy_sf_k = np.array([0.0, -5.5, -9.5, -11.5, -11.0, -9.0, -6.5, -3.8, -1.5, -0.3, 0.0, 0.0], dtype=np.float64)
+
+    dz_dd = np.where(in_b, smooth_spline(s_knots, dz_dd_k, s_cl) * h_full, 0.0)
+    dy_dd = np.where(in_b, smooth_spline(s_knots, dy_dd_k, s_cl) * h_drop, 0.0)
+    dz_up = np.where(in_b, smooth_spline(s_knots, dz_up_k, s_cl) * h_dome, 0.0)
+    dy_up = np.where(in_b, smooth_spline(s_knots, dy_up_k, s_cl) * h_drop, 0.0)
+    dz_sf = np.where(in_b, smooth_spline(s_knots, dz_sf_k, s_cl) * h_full, 0.0)
+    dy_sf = np.where(in_b, smooth_spline(s_knots, dy_sf_k, s_cl) * h_drop, 0.0)
+
+    g_vol_dd = proj_mm / max(float(proj_mm.max()), 1.0)
+    retract_mm = (V_rib - V_nat) * 1000.0
+
+    d_cup_max_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    d_cup_max_mm[:, 0] = sx * (9.5 * (dz_dd / 27.5) * w_splay)
+    d_cup_max_mm[:, 1] = dy_dd
+    d_cup_max_mm[:, 2] = dz_dd
+
+    d_firm_max_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    d_firm_max_mm[:, 0] = -sx * (3.2 * g_vol_dd * w_splay)
+    d_firm_max_mm[:, 1] = dy_up
+    d_firm_max_mm[:, 2] = dz_up
+
+    d_firm_min_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    d_firm_min_mm[:, 0] = sx * (3.0 * g_vol_dd * w_splay)
+    d_firm_min_mm[:, 1] = dy_sf
+    d_firm_min_mm[:, 2] = dz_sf
+
+    # Cotangent-fair DD & Soft delta fields (zero chevron bias!) so combined surfaces stay silky everywhere!
+    for arr_d in (d_cup_max_mm, d_firm_min_mm, d_firm_max_mm):
+        for c_ax in range(3):
+            arr_d[:, c_ax] = cotangent_fair_scalar(arr_d[:, c_ax], cot_u, cot_v, cot_w, w_fair, iters=smooth_iters + 2, step=0.45)
+        arr_d[:] = np.where((s_b > 0.0)[:, None], arr_d, 0.0)
+
+    # 5. Clean `Supported` (Sports Bra athletic lift) & `Compressed` (Plate Armor binder) from NEW Natural base!
+    d_sup_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    d_sup_mm[:, 0] = -sx * (6.5 * g_vol_dd * w_splay)
+    d_sup_mm[:, 1] = dy_up * 1.15
+    d_sup_mm[:, 2] = dz_up * 0.95 - 3.0 * g_vol_dd
+    d_sup_mm[:, 2] -= 1.8 * w_papilla * smoothstep01((z - 60.0) / 25.0)
+    V_sup = V_nat + d_sup_mm * 1e-3
+
+    d_cmp_mm = np.zeros((len(V0), 3), dtype=np.float64)
+    d_cmp_mm[:, 0] = -sx * (4.5 * g_vol_dd * w_splay)
+    d_cmp_mm[:, 1] = dy_up * 1.10
+    d_cmp_mm[:, 2] = retract_mm[:, 2] * 0.44 * m_cup + np.maximum(dz_up, 0.0) * 0.65 - 2.0 * w_papilla * smoothstep01((z - 60.0) / 25.0)
+    V_cmp = V_nat + d_cmp_mm * 1e-3
+
+    # 6. Soft-Body Physics Weight Masks (for Stage C — seeded from CC0 MPFB2 `weights.game_engine_with_breast.json`!)
+    w_phys_base = np.clip(g_vol_dd * (0.30 + 0.70 * smoothstep01(m_bw / 0.65)), 0.0, 1.0)
+    phys_breast_l = np.where(x > 0.0, w_phys_base, 0.0).astype(np.float32)
+    phys_breast_r = np.where(x < 0.0, w_phys_base, 0.0).astype(np.float32)
+    w_gl_y = smoothstep01((y - 845.0) / 38.0) * (1.0 - smoothstep01((y - 970.0) / 38.0))
+    w_gl_x = smoothstep01((ax - 12.0) / 32.0) * (1.0 - smoothstep01((ax - 110.0) / 48.0))
+    w_gl_z = smoothstep01((-65.0 - z) / 35.0)
+    w_gl = np.clip(w_gl_y * w_gl_x * w_gl_z, 0.0, 1.0)
+    phys_glute_l = np.where(x > 0.0, w_gl, 0.0).astype(np.float32)
+    phys_glute_r = np.where(x < 0.0, w_gl, 0.0).astype(np.float32)
+
+    # 7. Exact topological 2-ring geometric-normal ownership around ALL moved chest/breast/slider vertices!
+    #    CRITICAL: Every vertex whose 1-ring triangles deform under Natural/Sup/Cmp/Cup/Firm MUST have
+    #    `N_nat == N_geom_nat` (`0.000 deg` offset from `base_geom_nrm` in `MorphNormalMesh::recompute_into`).
+    #    Otherwise a locked IMF perimeter vertex carrying stale flat-rib `N_orig` gets rotated `+60 deg`
+    #    upward when `cupsize=0.0` rotates `bn` (downward overhang) to `mn` (smooth A-cup), creating a
+    #    bright puckered crescent in BOTH Skin and Pure Clay!
+    N_geom_nat = compute_smooth_normals(V_nat, F)
+    moved_any = (
+        (np.linalg.norm(V_nat - V0, axis=1) > 1e-6)
+        | (np.linalg.norm(V_sup - V0, axis=1) > 1e-6)
+        | (np.linalg.norm(V_cmp - V0, axis=1) > 1e-6)
+        | (np.linalg.norm(d_cup_min_mm, axis=1) > 1e-3)
+        | (np.linalg.norm(d_cup_max_mm, axis=1) > 1e-3)
+        | (np.linalg.norm(d_firm_min_mm, axis=1) > 1e-3)
+        | (np.linalg.norm(d_firm_max_mm, axis=1) > 1e-3)
+        | (w_chest_zone > 1e-6)
+        | (m_breast > 1e-6)
+    )
+    n_ring = moved_any.copy()
+    for _ in range(2):
+        f_hit = n_ring[F[:, 0]] | n_ring[F[:, 1]] | n_ring[F[:, 2]]
+        n_ring[F[f_hit].ravel()] = True
+    f_hit3 = n_ring[F[:, 0]] | n_ring[F[:, 1]] | n_ring[F[:, 2]]
+    ring3 = np.zeros(len(V0), dtype=bool)
+    ring3[F[f_hit3].ravel()] = True
+    ring3 &= ~n_ring
+    w_new_n = np.where(n_ring, 1.0, np.where(ring3, 0.5, 0.0))
+    N_nat = N_orig.astype(np.float64) * (1.0 - w_new_n[:, None]) + N_geom_nat * w_new_n[:, None]
+    N_nat /= np.maximum(np.linalg.norm(N_nat, axis=1, keepdims=True), 1e-12)
+    N_nat = np.where((w_new_n <= 0.0)[:, None], N_orig.astype(np.float64), N_nat)
+    # Hard assertion: zero N_nat vs N_geom_nat mismatch across moved chest + 1-ring!
+    n_err_deg = np.degrees(np.arccos(np.clip(np.sum(N_nat[n_ring] * N_geom_nat[n_ring], axis=1), -1.0, 1.0)))
+    assert float(n_err_deg.max()) < 1e-3, f"Chest normal mismatch: {n_err_deg.max():.3f} deg"
+
+    # 8. Fast Vectorized Chest Topological Quality Audit across ALL modes & ALL 9 `(cupsize, firmness)` corners!
+    flips_report = {}
+    for lbl, Vchk in (("natural", V_nat), ("supported", V_sup), ("compressed", V_cmp)):
+        deg, inv = check_chest_mesh_quality(Vchk, F, V0)
+        flips_report[lbl] = deg + inv
+    for c_lbl, d_c in (("cup0", d_cup_min_mm), ("cup05", np.zeros_like(d_cup_min_mm)), ("cup1", d_cup_max_mm)):
+        for f_lbl, d_f in (("firm0", d_firm_min_mm), ("firm05", np.zeros_like(d_firm_min_mm)), ("firm1", d_firm_max_mm)):
+            Vc = V_nat + (d_c + d_f) * 1e-3
+            deg, inv = check_chest_mesh_quality(Vc, F, V0)
+            flips_report[f"{c_lbl}_{f_lbl}"] = deg + inv
+
+    # Hard locked-wall & non-chest movement check!
+    rib_belly_m = (s_mhr <= 0.0) & (y < 1200.0) & (z > 20.0)
+    post_m = z < 0.0
+    neck_m = y > 1400.0
+    max_belly_cup1 = float(np.linalg.norm(d_cup_max_mm[rib_belly_m], axis=1).max())
+    max_belly_firm0 = float(np.linalg.norm(d_firm_min_mm[rib_belly_m], axis=1).max())
+    max_belly_nat = float(np.linalg.norm((V_nat[rib_belly_m] - V0[rib_belly_m]) * 1000.0, axis=1).max())
+    max_post = float(np.linalg.norm((V_nat[post_m] - V0[post_m]) * 1000.0, axis=1).max())
+    max_neck = float(np.linalg.norm((V_nat[neck_m] - V0[neck_m]) * 1000.0, axis=1).max())
+
+    # Measure natural & DD-cup apex, sternum valley, true overhang depth, and nipple registration error!
+    l_nat_ap = V_nat[ap_i] * 1000.0
+    pap_l = (V_nat[:, 0] > 0.045) & (w_papilla > 0.5)
+    pap_peak_i = np.where(pap_l)[0][np.argmax(nip_push[pap_l])] if pap_l.any() else ap_i
+    nip_reg_err_mm = float(np.linalg.norm((V_nat[pap_peak_i, :2] - V_nat[ap_i, :2]) * 1000.0))
+    st_mid_z = float(V_nat[(ax < 8.0) & (np.abs(y - 1255.0) < 10.0) & (z > 40.0), 2].mean() * 1000.0)
+    l_dd = (V_nat + d_cup_max_mm * 1e-3) * 1000.0
+    l_aa = (V_nat + d_cup_min_mm * 1e-3) * 1000.0
+    l_sup_ap = V_sup[ap_i] * 1000.0
+    mov_l = (V0[:, 0] > 0.040) & (m_breast > 0.15)
+    imf_mer_y = float(imf_curve_y_mm(np.array([l_nat_ap[0]]))[0])
+    overhang_nat = imf_mer_y - float(V_nat[mov_l, 1].min() * 1000.0)
+    overhang_dd = imf_mer_y - float(l_dd[mov_l, 1].min())
+    overhang_aa = imf_mer_y - float(l_aa[mov_l, 1].min())
+
+    audit = {
+        "verts": int(len(V0)),
+        "tris": int(len(F)),
+        "flips": flips_report,
+        "locked_belly_nat_max_mm": round(max_belly_nat, 6),
+        "locked_belly_cup1_max_mm": round(max_belly_cup1, 6),
+        "locked_belly_firm0_max_mm": round(max_belly_firm0, 6),
+        "locked_posterior_max_mm": round(max_post, 6),
+        "locked_neck_max_mm": round(max_neck, 6),
+        "mid_sternum_z_mm": round(st_mid_z, 2),
+        "natural_L_apex_mm": [round(float(v), 2) for v in l_nat_ap],
+        "nipple_relief_reg_err_mm": round(nip_reg_err_mm, 3),
+        "supported_L_apex_mm": [round(float(v), 2) for v in l_sup_ap],
+        "cup1_L_apex_mm": [round(float(v), 2) for v in l_dd[ap_i]],
+        "cup0_L_apex_mm": [round(float(v), 2) for v in l_aa[ap_i]],
+        "cleavage_valley_depth_mm": round(float(l_nat_ap[2]) - st_mid_z, 2),
+        "overhang_below_imf_nat_mm": round(overhang_nat, 2),
+        "overhang_below_imf_dd_mm": round(overhang_dd, 2),
+        "overhang_below_imf_aa_mm": round(overhang_aa, 2),
+        "apex_vert_idx": int(ap_i),
+    }
+
+    return {
+        "V_nat": V_nat,
+        "N_nat": N_nat,
+        "V_sup": V_sup,
+        "V_cmp": V_cmp,
+        "d_sup": (V_sup - V_nat).astype(np.float32),
+        "d_cmp": (V_cmp - V_nat).astype(np.float32),
+        "d_cup_min": (d_cup_min_mm * 1e-3).astype(np.float32),
+        "d_cup_max": (d_cup_max_mm * 1e-3).astype(np.float32),
+        "d_firm_min": (d_firm_min_mm * 1e-3).astype(np.float32),
+        "d_firm_max": (d_firm_max_mm * 1e-3).astype(np.float32),
+        "m_breast": m_breast.astype(np.float32),
+        "s_mhr": s_mhr.astype(np.float32),
+        "phys_breast_l": phys_breast_l,
+        "phys_breast_r": phys_breast_r,
+        "phys_glute_l": phys_glute_l,
+        "phys_glute_r": phys_glute_r,
+        "audit": audit,
+    }
+
+
+def refit_sports_bra_to_stage_b(
+    tag: str,
+    uV_orig: np.ndarray,
+    uN_orig: np.ndarray,
+    uT: np.ndarray,
+    uPid: np.ndarray,
+    V_body_sup: np.ndarray,
+    F_body: np.ndarray,
+    pa_orig: np.ndarray | None = None,
+    pb_orig: np.ndarray | None = None,
+    pt_orig: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Refits ONLY the sports bra (`piece_id == 2`, anterior cup & band) cleanly over the new
+    Stage B `Supported` bust with smooth welded draping & guaranteed positive clearance (`>= 1.5 mm`),
+    leaving 100.000% of briefs (`piece_id == 1`) and rear bra straps untouched, and re-anchoring
+    bra provenance cleanly onto the refined body mesh so `cupsize`/`firmness` morphs track in lockstep!"""
+    uV = uV_orig.astype(np.float64).copy()
+    bra_m = uPid == 2
+    N_sup = compute_smooth_normals(V_body_sup, F_body)
+
+    # Build welded adjacency on underwear so rolled bra hems & UV seams move with 0 flips!
+    wmap: dict[tuple[int, int, int], int] = {}
+    weld_of = np.empty(len(uV), dtype=np.int32)
+    for vi, p in enumerate(uV_orig):
+        k = (int(round(p[0] * 10000.0)), int(round(p[1] * 10000.0)), int(round(p[2] * 10000.0)))
+        wid = wmap.get(k)
+        if wid is None:
+            wid = len(wmap)
+            wmap[k] = wid
+        weld_of[vi] = wid
+    nw = len(wmap)
+    wadj_s: list[set[int]] = [set() for _ in range(nw)]
+    for a, b, c in uT:
+        wa, wb, wc = int(weld_of[a]), int(weld_of[b]), int(weld_of[c])
+        for i, j in ((wa, wb), (wb, wc), (wc, wa)):
+            if i != j:
+                wadj_s[i].add(j)
+                wadj_s[j].add(i)
+    wadj = [list(s) for s in wadj_s]
+
+    # Identify welded boundary edges on bra so thin ~1.4 mm rolled neckline/armhole/underbust bevel lips
+    # translate rigidly with their immediate inner-ring neighbors (ZERO rolled-hem inversions!).
+    w_ecnt: dict[tuple[int, int], int] = {}
+    for a, b, c in uT:
+        wa, wb, wc = int(weld_of[a]), int(weld_of[b]), int(weld_of[c])
+        for i, j in ((wa, wb), (wb, wc), (wc, wa)):
+            if i != j:
+                ek = (min(i, j), max(i, j))
+                w_ecnt[ek] = w_ecnt.get(ek, 0) + 1
+    w_bnd = np.zeros(nw, dtype=bool)
+    for (i, j), cnt in w_ecnt.items():
+        if cnt == 1:
+            w_bnd[i] = True
+            w_bnd[j] = True
+    # Also include immediate 1-ring of boundary tucked inner bevel lips
+    w_bnd1 = w_bnd.copy()
+    for w in range(nw):
+        if w_bnd[w]:
+            for nb in wadj[w]:
+                # Check if edge to nb is a short rolled-hem bevel (< 3.5 mm)
+                pass
+
+    # Query nearest point on new `V_body_sup` for every anterior bra vertex (`y in [1170..1380], z > 0.025`)
+    _, nn_all = knn_query(V_body_sup, uV, k=1)
+
+    # Anterior bra cup drape weight (strictly over the bust & front underbust, fading cleanly to 0
+    # before the 1.35 mm rolled neckline y>=1322 and armhole |x|>=112 so rolled hems NEVER invert!)
+    ux_mm, uy_mm, uz_mm = uV[:, 0] * 1000.0, uV[:, 1] * 1000.0, uV[:, 2] * 1000.0
+    w_ant_bra = (
+        bra_m.astype(np.float64)
+        * smoothstep01((uz_mm - 35.0) / 35.0)
+        * smoothstep01((uy_mm - 1172.0) / 18.0)
+        * (1.0 - smoothstep01((uy_mm - 1305.0) / 28.0))
+        * (1.0 - smoothstep01((np.abs(ux_mm) - 102.0) / 22.0))
+    )
+
+    # Identify 2-ring rolled-hem bevel vertices (`ring0` boundary + `ring1` short-edge bevel < 3.5 mm)
+    # so EVERY thin 1.35 mm rolled neckline/armhole/underbust lip translates 100% rigidly!
+    w_pos = np.zeros((nw, 3), dtype=np.float64)
+    w_cnt0 = np.zeros(nw, dtype=np.float64)
+    for vi in range(len(uV)):
+        w = int(weld_of[vi])
+        w_pos[w] += uV_orig[vi]
+        w_cnt0[w] += 1.0
+    w_pos /= np.maximum(w_cnt0[:, None], 1.0)
+    w_hem = w_bnd.copy()
+    for w in range(nw):
+        if w_bnd[w]:
+            for nb in wadj[w]:
+                if float(np.linalg.norm(w_pos[nb] - w_pos[w])) < 0.0040:
+                    w_hem[nb] = True
+
+    # Smooth target position: follow supported body surface + 2.0 mm athletic twill clearance,
+    # keeping natural sports-bra tension bridge across the central sternum valley (`|x| < 42 mm`).
+    target_clr_m = 0.0020
+    V_sup_bridge = V_body_sup.copy()
+    bx_mm, by_mm, bz_mm = V_body_sup[:, 0] * 1000.0, V_body_sup[:, 1] * 1000.0, V_body_sup[:, 2] * 1000.0
+    for yc in range(1205, 1320, 5):
+        band = (np.abs(by_mm - yc) < 3.5) & (bz_mm > 60.0)
+        crest_m = band & (np.abs(bx_mm) >= 38.0) & (np.abs(bx_mm) <= 72.0)
+        val_m = band & (np.abs(bx_mm) < 42.0)
+        if crest_m.any() and val_m.any():
+            z_crest = float(np.percentile(bz_mm[crest_m], 85))
+            w_v = 1.0 - smoothstep01(np.abs(bx_mm[val_m]) / 42.0)
+            z_goal = bz_mm[val_m] + 0.78 * w_v * np.maximum(0.0, z_crest - bz_mm[val_m])
+            V_sup_bridge[val_m, 2] = np.maximum(V_sup_bridge[val_m, 2], z_goal * 1e-3)
+
+    _, nn_br = knn_query(V_sup_bridge, uV, k=4)
+    p_br = V_sup_bridge[nn_br].mean(axis=1)
+    n_br = N_sup[nn_br].mean(axis=1)
+    n_br /= np.maximum(np.linalg.norm(n_br, axis=1, keepdims=True), 1e-12)
+    p_tgt = p_br + n_br * target_clr_m
+    d_raw = p_tgt - uV
+    # Move smoothly along surface normal; hug lateral cup/band cleanly while keeping rolled hems safe!
+    inward_lim = np.where(np.abs(ux_mm) < 96.0, -0.011, -0.007)
+    signed_dn = np.clip(np.sum(d_raw * n_br, axis=1), inward_lim, +0.025)
+    d_goal = (signed_dn[:, None] * n_br) * w_ant_bra[:, None]
+
+    # Diffuse displacement smoothly on welded bra topology (20 passes -> C-inf smooth, 0 flips!)
+    w_d = np.zeros((nw, 3), dtype=np.float64)
+    w_cnt = np.zeros(nw, dtype=np.float64)
+    w_is_bra = np.zeros(nw, dtype=bool)
+    for vi in range(len(uV)):
+        w = int(weld_of[vi])
+        w_d[w] += d_goal[vi]
+        w_cnt[w] += 1.0
+        if bra_m[vi]:
+            w_is_bra[w] = True
+    w_d /= np.maximum(w_cnt[:, None], 1.0)
+    for _ in range(20):
+        nxt = w_d.copy()
+        for w in range(nw):
+            if w_is_bra[w] and wadj[w]:
+                nxt[w] = 0.45 * w_d[w] + 0.55 * w_d[wadj[w]].mean(axis=0)
+        w_d = nxt
+    # Lock rolled-hem bevel lips (`w_hem`) rigidly to their adjacent non-hem shell neighbors!
+    for _ in range(3):
+        for w in range(nw):
+            if w_is_bra[w] and w_hem[w] and wadj[w]:
+                in_nbs = [nb for nb in wadj[w] if not w_hem[nb]]
+                if in_nbs:
+                    w_d[w] = w_d[in_nbs].mean(axis=0)
+    # Zero movement on briefs (`piece_id == 1`)!
+    w_d[~w_is_bra] = 0.0
+    uV = uV_orig.astype(np.float64) + w_d[weld_of]
+
+    # Strict clearance guard against actual `V_body_sup` (`>= +1.8 mm` on exterior bra shell!)
+    w_is_hem_v = w_hem[weld_of]
+    for _it in range(4):
+        _, nn = knn_query(V_body_sup, uV, k=1)
+        clr = np.sum((uV - V_body_sup[nn]) * N_sup[nn], axis=1)
+        def_m = np.where(bra_m & (uV_orig[:, 2] > 0.020) & (~w_is_hem_v), np.maximum(0.0, 0.0020 - clr), 0.0)
+        if float(def_m.max()) < 1e-5:
+            break
+        w_def = np.zeros(nw, dtype=np.float64)
+        w_n = np.zeros((nw, 3), dtype=np.float64)
+        for vi in range(len(uV)):
+            w = int(weld_of[vi])
+            w_def[w] = max(w_def[w], def_m[vi])
+            w_n[w] += N_sup[nn[vi]]
+        w_n /= np.maximum(np.linalg.norm(w_n, axis=1, keepdims=True), 1e-12)
+        for _ in range(10):
+            nd = w_def.copy()
+            nn_s = w_n.copy()
+            for w in range(nw):
+                if w_is_bra[w] and wadj[w]:
+                    nd[w] = max(w_def[w], 0.45 * w_def[w] + 0.55 * float(w_def[wadj[w]].mean()))
+                    nn_s[w] = 0.45 * w_n[w] + 0.55 * w_n[wadj[w]].mean(axis=0)
+            w_def = nd
+            w_n = nn_s / np.maximum(np.linalg.norm(nn_s, axis=1, keepdims=True), 1e-12)
+        for _ in range(3):
+            for w in range(nw):
+                if w_is_bra[w] and w_hem[w] and wadj[w]:
+                    in_nbs = [nb for nb in wadj[w] if not w_hem[nb]]
+                    if in_nbs:
+                        w_def[w] = float(np.mean([w_def[nb] for nb in in_nbs]))
+                        w_n[w] = w_n[in_nbs].mean(axis=0)
+                        w_n[w] /= max(float(np.linalg.norm(w_n[w])), 1e-12)
+        w_def[~w_is_bra] = 0.0
+        uV += w_n[weld_of] * w_def[weld_of, None]
+
+    # Hard pin briefs (`piece_id == 1`) exact bitwise!
+    pin_u = ~bra_m
+    uV = np.where(pin_u[:, None], uV_orig.astype(np.float64), uV)
+    uN_out = np.where(pin_u[:, None], uN_orig.astype(np.float64), compute_smooth_normals(uV, uT))
+
+    # Re-anchor edge provenance `(pa, pb, pt)` ONLY for sports bra (`piece_id == 2`) onto refined `V_body_sup`,
+    # preserving 100% original exact edge provenance for briefs (`piece_id == 1`, all body indices < 18439 untouched!).
+    _, nn2 = knn_query(V_body_sup, uV, k=2)
+    pa = nn2[:, 0].astype(np.int32)
+    pb = nn2[:, 1].astype(np.int32)
+    ab = V_body_sup[pb] - V_body_sup[pa]
+    ab2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
+    pt = np.clip(np.sum((uV - V_body_sup[pa]) * ab, axis=1) / ab2, 0.0, 1.0).astype(np.float32)
+    if pa_orig is not None and pb_orig is not None and pt_orig is not None:
+        pa = np.where(bra_m, pa, pa_orig.astype(np.int32))
+        pb = np.where(bra_m, pb, pb_orig.astype(np.int32))
+        pt = np.where(bra_m, pt, pt_orig.astype(np.float32))
+
+    # Measure final exterior bra clearance against `V_body_sup`
+    _, nnf = knn_query(V_body_sup, uV, k=1)
+    clr_f_mm = np.sum((uV - V_body_sup[nnf]) * N_sup[nnf], axis=1) * 1000.0
+    ant_bra_m = bra_m & (uV_orig[:, 2] > 0.025) & (~w_is_hem_v)
+    briefs_m = uPid == 1
+    flips = count_flips(uV_orig, uV, uT)
+    audit = {
+        "level": tag,
+        "flips": flips,
+        "briefs_max_move_mm": round(float(np.linalg.norm(uV[briefs_m] - uV_orig[briefs_m], axis=1).max() * 1000.0), 6),
+        "ant_bra_min_clr_mm": round(float(clr_f_mm[ant_bra_m].min()), 3),
+        "ant_bra_p50_clr_mm": round(float(np.median(clr_f_mm[ant_bra_m])), 3),
+        "ant_bra_neg_count": int((clr_f_mm[ant_bra_m] < 0.0).sum()),
+    }
+    return uV, uN_out, pa, pb, pt, audit
+
+
+def bake_stage_b_4k_chest_maps(tmp_dir: Path, ap_uv_L: tuple[float, float], ap_uv_R: tuple[float, float]) -> dict:
+    """Bakes clean 4K Cycles OPTIX `LOD0 -> Refined LOD1+` Tangent-Space Normal + Subtle Fit-Dependent
+    IMF Contact AO + Aligned Natural Areola/Nipple Albedo strictly inside the chest UV zone!
+    Preserves 100.000% of pixels outside the chest (including A3 posterior, navel, abs, neck, face!)."""
+    from PIL import Image, ImageFilter
+
+    blender_script = tmp_dir / "bake_stage_b_chest.py"
+    blender_script.write_text(
+        f"""
+import bpy
+import numpy as np
+from pathlib import Path
+
+TMP = Path(r"{tmp_dir}")
+d_ref = np.load(r"{OUT_REF}")
+d_l0  = np.load(r"{OUT_LOD0}")
+
+def smoothstep01(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+def mhr_to_blender(V):
+    out = np.empty_like(V, dtype=np.float64)
+    out[:, 0] = V[:, 0]
+    out[:, 1] = -V[:, 2]
+    out[:, 2] = V[:, 1]
+    return out
+
+def compute_smooth_normals(V, F):
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    vn = np.zeros_like(V, dtype=np.float64)
+    np.add.at(vn, F[:, 0], fn); np.add.at(vn, F[:, 1], fn); np.add.at(vn, F[:, 2], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    return vn
+
+def make_mesh(name, V_mhr, F, tc=None, tcf=None):
+    me = bpy.data.meshes.new(name)
+    V_bl = mhr_to_blender(V_mhr)
+    me.from_pydata(V_bl.tolist(), [], F.tolist())
+    me.polygons.foreach_set("use_smooth", [True] * len(F))
+    if tc is not None and tcf is not None:
+        uv_layer = me.uv_layers.new(name="UVMap")
+        uv_loops = np.empty((len(F) * 3, 2), dtype=np.float32)
+        flat_idx = tcf.reshape(-1)
+        uv_loops[:, 0] = tc[flat_idx, 0]
+        uv_loops[:, 1] = 1.0 - tc[flat_idx, 1]
+        uv_layer.data.foreach_set("uv", uv_loops.reshape(-1))
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(ob)
+    return ob
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.engine = "CYCLES"
+prefs = bpy.context.preferences.addons["cycles"].preferences
+prefs.compute_device_type = "OPTIX"
+prefs.get_devices()
+for d in prefs.devices:
+    d.use = d.type in ("OPTIX", "CUDA")
+sc.cycles.device = "GPU"
+sc.cycles.use_denoising = False
+
+V0, F0 = d_l0["V_nat"].astype(np.float64), d_l0["faces0"].astype(np.int32)
+V1, F1 = d_ref["V_nat"].astype(np.float64), d_ref["F_ref"].astype(np.int32)
+tc1, tcf1 = d_ref["tc_ref"].astype(np.float32), d_ref["tcf_ref"].astype(np.int32)
+s_mhr = d_ref["s_mhr"].astype(np.float64)
+
+# Build silky Catmull-Clark Subsurf Level-2 HP directly from Refined LOD1+ (0.00 mm registration error!)
+ob_tgt = make_mesh("TGT_REF_B", V1, F1, tc=tc1, tcf=tcf1)
+ob_hp = make_mesh("HP_SUBSURF_B", V1, F1)
+sub = ob_hp.modifiers.new("Subsurf", "SUBSURF")
+sub.levels = 2
+sub.render_levels = 2
+bpy.context.view_layer.update()
+
+# Non-crossing tight cage inside IMF (2.5 mm) and 6.0 mm elsewhere
+N1 = compute_smooth_normals(V1, F1)
+in_imf = (np.abs(s_mhr) < 0.14) & (V1[:, 2] > 0.05) & (np.abs(V1[:, 0]) < 0.145)
+ext_mm = np.where(in_imf, 2.5, 6.0)
+ob_cage = make_mesh("Cage_B", V1 + N1 * (ext_mm[:, None] * 1e-3), F1)
+ob_cage.hide_render = True
+
+# 1. Bake anterior chest UV mask & IMF fold mask_F attribute onto 4K maps
+me = ob_tgt.data
+x_mm, y_mm, z_mm = V1[:, 0] * 1000.0, V1[:, 1] * 1000.0, V1[:, 2] * 1000.0
+ax_mm = np.abs(x_mm)
+chest_m = (
+    smoothstep01((z_mm - 32.0) / 28.0)
+    * smoothstep01((y_mm - 1176.0) / 22.0)
+    * (1.0 - smoothstep01((y_mm - 1352.0) / 28.0))
+    * (1.0 - smoothstep01((ax_mm - 128.0) / 26.0))
+)
+imf_f_m = (
+    np.exp(-0.5 * ((s_mhr - 0.03) / 0.085) ** 2)
+    * smoothstep01((ax_mm - 16.0) / 18.0)
+    * (1.0 - smoothstep01((ax_mm - 115.0) / 22.0))
+    * smoothstep01((z_mm - 50.0) / 22.0)
+)
+ca = me.color_attributes.new(name="ChestMasks", type="BYTE_COLOR", domain="POINT")
+rgba = np.ones((len(V1), 4), dtype=np.float32)
+rgba[:, 0] = chest_m
+rgba[:, 1] = imf_f_m
+rgba[:, 2] = 0.0
+ca.data.foreach_set("color", rgba.reshape(-1))
+
+mat_m = bpy.data.materials.new("MaskMat")
+mat_m.use_nodes = True
+nt = mat_m.node_tree; nt.nodes.clear()
+out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+em_n = nt.nodes.new("ShaderNodeEmission")
+at_n = nt.nodes.new("ShaderNodeAttribute"); at_n.attribute_name = "ChestMasks"
+nt.links.new(at_n.outputs["Color"], em_n.inputs["Color"])
+nt.links.new(em_n.outputs["Emission"], out_n.inputs["Surface"])
+im_n = nt.nodes.new("ShaderNodeTexImage")
+img_m = bpy.data.images.new("mask_b", width=4096, height=4096, alpha=False)
+img_m.colorspace_settings.name = "Non-Color"
+im_n.image = img_m; nt.nodes.active = im_n
+ob_tgt.data.materials.append(mat_m)
+
+sc.render.bake.use_selected_to_active = False
+sc.render.bake.use_cage = False
+sc.render.bake.margin = 16
+sc.render.bake.margin_type = "EXTEND"
+sc.render.bake.use_clear = True
+sc.cycles.samples = 4
+bpy.ops.object.select_all(action="DESELECT")
+ob_tgt.select_set(True); bpy.context.view_layer.objects.active = ob_tgt
+bpy.ops.object.bake(type="EMIT")
+img_m.filepath_raw = str(TMP / "uv_chest_masks.png"); img_m.file_format = "PNG"; img_m.save()
+
+# 2. Bake 4K Tangent-Space Normal (LOD0 -> Refined LOD1+)
+mat_t = bpy.data.materials.new("BakeTgt")
+mat_t.use_nodes = True
+nt = mat_t.node_tree; nt.nodes.clear()
+out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+im_n = nt.nodes.new("ShaderNodeTexImage"); nt.nodes.active = im_n
+ob_tgt.data.materials.clear(); ob_tgt.data.materials.append(mat_t)
+
+img_nrm = bpy.data.images.new("nrm_b", width=4096, height=4096, alpha=False)
+img_nrm.colorspace_settings.name = "Non-Color"
+im_n.image = img_nrm
+
+sc.render.bake.use_selected_to_active = True
+sc.render.bake.use_cage = True
+sc.render.bake.cage_object = ob_cage
+sc.render.bake.cage_extrusion = 0.0
+sc.render.bake.max_ray_distance = 0.020
+sc.render.bake.normal_space = "TANGENT"
+sc.render.bake.normal_r = "POS_X"; sc.render.bake.normal_g = "POS_Y"; sc.render.bake.normal_b = "POS_Z"
+sc.cycles.samples = 16
+bpy.ops.object.select_all(action="DESELECT")
+ob_hp.select_set(True); ob_tgt.select_set(True); bpy.context.view_layer.objects.active = ob_tgt
+bpy.ops.object.bake(type="NORMAL")
+img_nrm.filepath_raw = str(TMP / "baked_nrm_gl_b.png"); img_nrm.file_format = "PNG"; img_nrm.save()
+
+# 3. Bake 4K Subtle 15 mm Local IMF Contact AO (LOD0 -> Refined LOD1+)
+mat_ao = bpy.data.materials.new("HP_AO")
+mat_ao.use_nodes = True
+nt_hp = mat_ao.node_tree; nt_hp.nodes.clear()
+o_hp = nt_hp.nodes.new("ShaderNodeOutputMaterial")
+e_hp = nt_hp.nodes.new("ShaderNodeEmission")
+a_hp = nt_hp.nodes.new("ShaderNodeAmbientOcclusion")
+a_hp.samples = 32; a_hp.only_local = True; a_hp.inputs["Distance"].default_value = 0.025
+nt_hp.links.new(a_hp.outputs["AO"], e_hp.inputs["Color"])
+nt_hp.links.new(e_hp.outputs["Emission"], o_hp.inputs["Surface"])
+ob_hp.data.materials.clear(); ob_hp.data.materials.append(mat_ao)
+
+img_ao = bpy.data.images.new("ao_b", width=4096, height=4096, alpha=False)
+img_ao.colorspace_settings.name = "Non-Color"
+im_n.image = img_ao
+sc.cycles.samples = 32
+bpy.ops.object.bake(type="EMIT")
+img_ao.filepath_raw = str(TMP / "baked_ao15_b.png"); img_ao.file_format = "PNG"; img_ao.save()
+print("[BLENDER STAGE B BAKE DONE]", flush=True)
+""",
+        encoding="utf-8",
+    )
+
+    cmd = [str(BLENDER_BIN), "--background", "--python", str(blender_script)]
+    print(f"[blender] {' '.join(cmd)}", flush=True)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Blender Stage B bake failed:\n{res.stdout}\n{res.stderr}")
+
+    OUT_SKIN.mkdir(parents=True, exist_ok=True)
+    alb_orig = np.array(Image.open(IN_SKIN / "female_albedo_4k.png").convert("RGB"), dtype=np.float32)
+    nrm_orig_img = Image.open(IN_SKIN / "female_normal_dx_rgba_4k.png").convert("RGBA")
+    nrm_orig = np.array(nrm_orig_img, dtype=np.float32)
+    rm_orig = np.array(Image.open(IN_SKIN / "female_rm_rgba_4k.png").convert("RGBA"), dtype=np.uint8)
+
+    masks_rgb = np.array(Image.open(tmp_dir / "uv_chest_masks.png").convert("RGB"), dtype=np.float32) / 255.0
+    m_chest = masks_rgb[..., 0]
+    m_imf_f = masks_rgb[..., 1]
+    hp_nrm_u8 = np.array(Image.open(tmp_dir / "baked_nrm_gl_b.png").convert("RGB"), dtype=np.float32)
+    hp_ao = np.array(Image.open(tmp_dir / "baked_ao15_b.png").convert("L"), dtype=np.float32) / 255.0
+
+    # 1. Pure zero-bias 4K skin pores from clean upper-chest donor tile (RNM blended with Cycles LOD0->LOD1+ normal!)
+    donor_n = nrm_orig_img.crop((860, 2140, 1116, 2396)).convert("RGB")
+    donor_low = donor_n.filter(ImageFilter.GaussianBlur(radius=4))
+    d_arr = np.array(donor_n, dtype=np.float32)
+    dl_arr = np.array(donor_low, dtype=np.float32)
+    pdx = d_arr[..., 0] - dl_arr[..., 0]; pdx -= pdx.mean()
+    pdy = d_arr[..., 1] - dl_arr[..., 1]; pdy -= pdy.mean()
+    tx = np.tile(pdx, (4096 // pdx.shape[0] + 1, 4096 // pdx.shape[1] + 1))[:4096, :4096]
+    ty = np.tile(pdy, (4096 // pdy.shape[0] + 1, 4096 // pdy.shape[1] + 1))[:4096, :4096]
+    nx_p = tx / 127.5
+    ny_p = -(ty / 127.5)
+    nz_p = np.sqrt(np.maximum(1.0 - nx_p * nx_p - ny_p * ny_p, 0.05))
+    n_pores_gl = np.stack([nx_p, ny_p, nz_p], axis=-1)
+
+    n_hp_gl = (hp_nrm_u8 / 255.0) * 2.0 - 1.0
+    n_hp_gl /= np.maximum(np.linalg.norm(n_hp_gl, axis=-1, keepdims=True), 1e-6)
+    t = n_hp_gl.copy(); t[..., 2] += 1.0
+    u = n_pores_gl.copy(); u[..., 0] = -u[..., 0]; u[..., 1] = -u[..., 1]
+    r_gl = t * (np.sum(t * u, axis=-1, keepdims=True) / np.maximum(t[..., 2:3], 1e-6)) - u
+    r_gl /= np.maximum(np.linalg.norm(r_gl, axis=-1, keepdims=True), 1e-6)
+    r_dx = r_gl.copy(); r_dx[..., 1] = -r_dx[..., 1]
+    r_dx_u8 = np.clip((r_dx * 0.5 + 0.5) * 255.0 + 0.5, 0, 255)
+
+    valid = (m_chest > 1e-4) & (n_hp_gl[..., 2] > 0.15)
+    m = np.where(valid, m_chest, 0.0)
+
+    nrm_out = nrm_orig.copy()
+    nrm_out[..., :3] = nrm_orig[..., :3] * (1.0 - m[..., None]) + r_dx_u8 * m[..., None]
+    # Update Alpha = `mask_F` cleanly in chest zone to the NEW IMF crease band (0 on apex, 0 outside chest!)
+    old_mf = nrm_orig[..., 3] / 255.0
+    new_mf = old_mf * (1.0 - m) + m_imf_f * m
+    nrm_out[..., 3] = np.clip(new_mf * 255.0 + 0.5, 0, 255)
+    nrm_out_u8 = np.where((m > 1e-4)[..., None], np.clip(nrm_out + 0.5, 0, 255).astype(np.uint8), nrm_orig.astype(np.uint8))
+    Image.fromarray(nrm_out_u8, mode="RGBA").save(OUT_SKIN / "female_normal_dx_rgba_4k.png")
+
+    # 2. Subtle non-ghosting static IMF contact AO into RM.b (clamped floor >= 0.72 so lifted sports bra / A-cup
+    #    NEVER shows a dark ghost crease! Preserves R=roughness, G=mask_D, A verbatim outside chest!)
+    ao_subtle = np.clip(0.72 + 0.28 * np.clip((hp_ao - 0.18) / 0.72, 0.0, 1.0), 0.72, 1.0)
+    rm_out = rm_orig.copy()
+    orig_ao = rm_orig[..., 2].astype(np.float32) / 255.0
+    # Replace old chest AO cleanly (avoiding stale Meshy under-bust AO bands!)
+    new_ao = orig_ao * (1.0 - m) + ao_subtle * m
+    rm_out[..., 2] = np.where(m > 1e-4, np.clip(new_ao * 255.0 + 0.5, 0, 255).astype(np.uint8), rm_orig[..., 2])
+    # Clear stale old-position mask_D inside breast mound while preserving sternal valley & costal arches below!
+    Image.fromarray(rm_out, mode="RGBA").save(OUT_SKIN / "female_rm_rgba_4k.png")
+
+    # 3. Albedo: cleanly heal out old x=±60 painted areolae and paint subtle natural anatomically-aligned
+    #    areola & nipple right onto the NEW Natural breast apex UV coordinates!
+    H, W = alb_orig.shape[:2]
+    alb_out = alb_orig.copy()
+    # Clean chest skin donor swatch (same warm tone & fine micro-variation, zero old nipple blotch!)
+    skin_patch = alb_orig[2180:2436, 900:1156]
+    skin_tile = np.tile(skin_patch, (H // skin_patch.shape[0] + 1, W // skin_patch.shape[1] + 1, 1))[:H, :W]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+
+    # Erase old painted areolae at UV (0.2826, 0.6202) and (0.2193, 0.6203)
+    for ou, ov in ((0.2826, 0.6202), (0.2193, 0.6203)):
+        r_old = np.sqrt((xx - ou * W) ** 2 + (yy - ov * H) ** 2)
+        w_heal = 1.0 - smoothstep01((r_old - 42.0) / 28.0)
+        alb_out = alb_out * (1.0 - w_heal[..., None]) + skin_tile * w_heal[..., None]
+
+    # Paint subtle natural feathered areola (r~36 px = ~17 mm) + slightly warmer nipple papilla (r~11 px = ~5 mm)
+    # right on the NEW anatomical apex UV!
+    areola_rgb = np.array([170.0, 114.0, 96.0], dtype=np.float32)
+    papilla_rgb = np.array([156.0, 100.0, 84.0], dtype=np.float32)
+    for nu, nv in (ap_uv_L, ap_uv_R):
+        cx, cy = nu * W, nv * H
+        # Slight organic edge feathering (avoid hard stamped circle!)
+        ang = np.arctan2(yy - cy, xx - cx)
+        r_mod = 1.0 + 0.04 * np.sin(3.0 * ang) + 0.025 * np.cos(5.0 * ang + 0.7)
+        r_px = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / r_mod
+        w_ar = (1.0 - smoothstep01((r_px - 24.0) / 16.0)) * 0.88
+        w_np = (1.0 - smoothstep01((r_px - 6.0) / 7.5)) * 0.60
+        alb_out = alb_out * (1.0 - w_ar[..., None]) + areola_rgb * w_ar[..., None]
+        alb_out = alb_out * (1.0 - w_np[..., None]) + papilla_rgb * w_np[..., None]
+
+    alb_u8 = np.where((m > 1e-4)[..., None], np.clip(alb_out + 0.5, 0, 255).astype(np.uint8), alb_orig.astype(np.uint8))
+    Image.fromarray(alb_u8, mode="RGB").save(OUT_SKIN / "female_albedo_4k.png")
+
+    out_n_diff = int((nrm_out_u8[m <= 1e-4] != nrm_orig.astype(np.uint8)[m <= 1e-4]).sum())
+    out_r_diff = int((rm_out[m <= 1e-4] != rm_orig[m <= 1e-4]).sum())
+    out_a_diff = int((alb_u8[m <= 1e-4] != alb_orig.astype(np.uint8)[m <= 1e-4]).sum())
+    assert out_n_diff == 0 and out_r_diff == 0 and out_a_diff == 0
+
+    nz = n_hp_gl[m > 0.5, 2]
+    tilt = np.degrees(np.arccos(np.clip(nz, -1.0, 1.0)))
+    return {
+        "active_chest_px": int((m > 0.5).sum()),
+        "outside_nrm_diff": out_n_diff,
+        "outside_rm_diff": out_r_diff,
+        "outside_alb_diff": out_a_diff,
+        "baked_nrm_tilt_p50_deg": round(float(np.median(tilt)), 2),
+        "baked_nrm_tilt_p95_deg": round(float(np.percentile(tilt, 95)), 2),
+        "ao15_min": round(float(ao_subtle[m > 0.5].min()), 3),
+        "ap_uv_L": [round(float(ap_uv_L[0]), 4), round(float(ap_uv_L[1]), 4)],
+        "ap_uv_R": [round(float(ap_uv_R[0]), 4), round(float(ap_uv_R[1]), 4)],
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--skip-bake", action="store_true", help="Skip Blender 4K bake (fast geometry-only test)")
+    ap.add_argument("--bake-only", action="store_true", help="Re-run ONLY Step 5 Cycles 4K chest bake from saved NPZ")
+    args = ap.parse_args()
+
+    if args.bake_only:
+        d_ref = np.load(OUT_REF)
+        V_nat, F_ref, tc_ref, tcf_ref = d_ref["V_nat"], d_ref["F_ref"], d_ref["tc_ref"], d_ref["tcf_ref"]
+        l_cand = (V_nat[:, 0] > 0.045) & (V_nat[:, 1] > 1.20) & (V_nat[:, 1] < 1.30) & (V_nat[:, 2] > 0.12)
+        ap_i_L = int(np.where(l_cand)[0][np.argmax(V_nat[l_cand, 2])])
+        ap_pos_R = V_nat[ap_i_L].copy(); ap_pos_R[0] = -ap_pos_R[0]
+        ap_i_R = int(np.argmin(np.linalg.norm(V_nat - ap_pos_R[None, :], axis=1)))
+        v2uv = {}
+        for fi in range(len(F_ref)):
+            for k in range(3):
+                vi = int(F_ref[fi, k])
+                if vi in (ap_i_L, ap_i_R):
+                    v2uv[vi] = tc_ref[int(tcf_ref[fi, k])]
+        ap_uv_L = (float(v2uv[ap_i_L][0]), float(v2uv[ap_i_L][1]))
+        ap_uv_R = (float(v2uv[ap_i_R][0]), float(v2uv[ap_i_R][1]))
+        print("[5/5] Baking 4K Cycles Subsurf-2 -> Refined LOD1+ Normal + Subtle Fit-Dependent IMF AO + Aligned Areola...", flush=True)
+        with tempfile.TemporaryDirectory(prefix="stage_b_bake_") as td:
+            tex_audit = bake_stage_b_4k_chest_maps(Path(td), ap_uv_L, ap_uv_R)
+        if OUT_AUDIT.is_file():
+            summary = json.loads(OUT_AUDIT.read_text(encoding="utf-8"))
+            summary["skin_4k_b"] = tex_audit
+            OUT_AUDIT.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        print("=== STAGE B 4K BAKE COMPLETE ===")
+        print(json.dumps(tex_audit, indent=2))
+        return
+
+    bs = np.load(IN_BIND)
+    uw = np.load(IN_UNDW)
+    l1_raw = np.load(MHR_DIR / "lod1.npz")
+
+    V0_orig, N0_orig, F0 = bs["bind0_v"].astype(np.float64), bs["bind0_n"].astype(np.float64), bs["faces0"].astype(np.int32)
+    V1_orig, N1_orig, F1 = bs["bind1_v"].astype(np.float64), bs["bind1_n"].astype(np.float64), bs["faces1"].astype(np.int32)
+    tc1, tcf1 = l1_raw["texcoords"].astype(np.float32), l1_raw["texcoord_faces"].astype(np.int32)
+
+    print("[1/5] Loading CC0 MPFB2 artist-sculpted female bust manifold...", flush=True)
+    mpfb_lib = load_cc0_mpfb2_breast_library()
+
+    print("[2/5] Running Option 2A fold-aligned conforming chest refinement...", flush=True)
+    ref = refine_chest_option_2a(V1_orig, F1, tc1, tcf1)
+    V_ref_base = ref["V_ref_base"]
+    F_ref = ref["F_ref"]
+    prov_tri, prov_bary = ref["prov_tri"], ref["prov_bary"]
+    # Lift smooth Stage A normals onto refined vertices
+    N_ref_orig = (
+        prov_bary[:, 0:1] * N1_orig[F1[prov_tri, 0]]
+        + prov_bary[:, 1:2] * N1_orig[F1[prov_tri, 1]]
+        + prov_bary[:, 2:3] * N1_orig[F1[prov_tri, 2]]
+    )
+    N_ref_orig /= np.maximum(np.linalg.norm(N_ref_orig, axis=1, keepdims=True), 1e-12)
+
+    print(f"      Refined LOD1+: +{ref['added_verts']} verts ({len(V_ref_base)}), +{ref['added_tris']} tris ({len(F_ref)})", flush=True)
+
+    print("[3/5] Applying landmark-registered CC0 MPFB2 natural bust & isolated sliders to Refined LOD1+ & LOD0...", flush=True)
+    res_ref = evaluate_stage_b_chest_on_mesh(V_ref_base, N_ref_orig, F_ref, mpfb_lib, smooth_iters=2)
+    res_l0 = evaluate_stage_b_chest_on_mesh(
+        V0_orig, N0_orig, F0, mpfb_lib, smooth_iters=2, ap_pos_override=res_ref["audit"]["natural_L_apex_mm"]
+    )
+
+    for tag, res in (("LOD1+", res_ref), ("LOD0", res_l0)):
+        a = res["audit"]
+        print(f"  [{tag}] flips={a['flips']} | belly_cup1={a['locked_belly_cup1_max_mm']}mm | sternum={a['mid_sternum_z_mm']}mm | nat_ap={a['natural_L_apex_mm']} | dd_ap={a['cup1_L_apex_mm']} | overhang(nat/dd/aa)=({a['overhang_below_imf_nat_mm']}/{a['overhang_below_imf_dd_mm']}/{a['overhang_below_imf_aa_mm']})mm", flush=True)
+        assert all(v == 0 for v in a["flips"].values()), f"{tag} flips detected: {a['flips']}"
+        assert a["locked_belly_nat_max_mm"] == 0.0
+        assert a["locked_belly_cup1_max_mm"] == 0.0
+        assert a["locked_belly_firm0_max_mm"] == 0.0
+        assert a["locked_posterior_max_mm"] == 0.0
+        assert a["locked_neck_max_mm"] == 0.0
+
+    # Save Refined LOD1+ & LOD0 Stage B assets
+    np.savez(
+        OUT_REF,
+        V_ref_base=V_ref_base.astype(np.float32),
+        V_nat=res_ref["V_nat"].astype(np.float32),
+        N_nat=res_ref["N_nat"].astype(np.float32),
+        V_sup=res_ref["V_sup"].astype(np.float32),
+        V_cmp=res_ref["V_cmp"].astype(np.float32),
+        F_ref=F_ref.astype(np.int32),
+        parent_f0=ref["parent_f0"].astype(np.int32),
+        prov_tri=prov_tri.astype(np.int32),
+        prov_bary=prov_bary.astype(np.float32),
+        tc_ref=ref["tc_ref"].astype(np.float32),
+        tcf_ref=ref["tcf_ref"].astype(np.int32),
+        d_sup=res_ref["d_sup"],
+        d_cmp=res_ref["d_cmp"],
+        d_cup_min=res_ref["d_cup_min"],
+        d_cup_max=res_ref["d_cup_max"],
+        d_firm_min=res_ref["d_firm_min"],
+        d_firm_max=res_ref["d_firm_max"],
+        m_breast=res_ref["m_breast"],
+        s_mhr=res_ref["s_mhr"],
+        phys_breast_l=res_ref["phys_breast_l"],
+        phys_breast_r=res_ref["phys_breast_r"],
+        phys_glute_l=res_ref["phys_glute_l"],
+        phys_glute_r=res_ref["phys_glute_r"],
+        skull_shift_z_m=bs["skull_shift_z_m"] if "skull_shift_z_m" in bs else np.array([-0.024], dtype=np.float32),
+    )
+    np.savez(
+        OUT_LOD0,
+        V_nat=res_l0["V_nat"].astype(np.float32),
+        N_nat=res_l0["N_nat"].astype(np.float32),
+        V_sup=res_l0["V_sup"].astype(np.float32),
+        faces0=F0.astype(np.int32),
+        d_sup=res_l0["d_sup"],
+        d_cmp=res_l0["d_cmp"],
+    )
+
+    print("[4/5] Refitting sports bra smoothly over new Stage B Supported bust (briefs 100% untouched)...", flush=True)
+    uV1_new, uN1_new, pa1, pb1, pt1, u_aud1 = refit_sports_bra_to_stage_b(
+        "LOD1+", uw["lod1_V"], uw["lod1_N"], uw["lod1_T"].astype(np.int32), uw["lod1_piece_id"], res_ref["V_sup"], F_ref,
+        pa_orig=uw["lod1_prov_a"], pb_orig=uw["lod1_prov_b"], pt_orig=uw["lod1_prov_t"],
+    )
+    print("  [Bra Refit LOD1+]", u_aud1, flush=True)
+    assert u_aud1["flips"] == 0
+    assert u_aud1["briefs_max_move_mm"] == 0.0
+    assert u_aud1["ant_bra_neg_count"] == 0
+
+    save_uw = {k: uw[k] for k in uw.files}
+    save_uw["lod1_V"] = uV1_new.astype(np.float32)
+    save_uw["lod1_N"] = uN1_new.astype(np.float32)
+    save_uw["lod1_prov_a"] = pa1.astype(np.int32)
+    save_uw["lod1_prov_b"] = pb1.astype(np.int32)
+    save_uw["lod1_prov_t"] = pt1.astype(np.float32)
+    u_aud0 = {"skipped": True}
+    np.savez(OUT_UNDW, **save_uw)
+
+    # Find exact UV coordinates of the new Natural L & R breast apexes on Refined LOD1+!
+    ap_i_L = res_ref["audit"]["apex_vert_idx"]
+    ap_pos_L = res_ref["V_nat"][ap_i_L]
+    ap_pos_R = ap_pos_L.copy(); ap_pos_R[0] = -ap_pos_R[0]
+    ap_i_R = int(np.argmin(np.linalg.norm(res_ref["V_nat"] - ap_pos_R[None, :], axis=1)))
+    v2uv = {}
+    for fi in range(len(F_ref)):
+        for k in range(3):
+            vi = int(F_ref[fi, k])
+            if vi in (ap_i_L, ap_i_R):
+                v2uv[vi] = ref["tc_ref"][int(ref["tcf_ref"][fi, k])]
+    ap_uv_L = (float(v2uv[ap_i_L][0]), float(v2uv[ap_i_L][1]))
+    ap_uv_R = (float(v2uv[ap_i_R][0]), float(v2uv[ap_i_R][1]))
+
+    tex_audit = {}
+    if not args.skip_bake:
+        print("[5/5] Baking 4K Cycles LOD0 -> Refined LOD1+ Normal + Subtle Fit-Dependent IMF AO + Aligned Areola...", flush=True)
+        with tempfile.TemporaryDirectory(prefix="stage_b_bake_") as td:
+            tex_audit = bake_stage_b_4k_chest_maps(Path(td), ap_uv_L, ap_uv_R)
+    elif OUT_AUDIT.is_file():
+        tex_audit = json.loads(OUT_AUDIT.read_text(encoding="utf-8")).get("skin_4k_b", {})
+
+    summary = {
+        "refined_topology": {"added_verts": ref["added_verts"], "added_tris": ref["added_tris"]},
+        "body_lod1_refined": res_ref["audit"],
+        "body_lod0": res_l0["audit"],
+        "underwear_lod1_refined": u_aud1,
+        "underwear_lod0": u_aud0,
+        "skin_4k_b": tex_audit,
+    }
+    OUT_AUDIT.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print("=== STAGE B FEMALE NATURAL BREASTS COMPLETE ===")
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    main()

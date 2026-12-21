@@ -11,6 +11,7 @@ pub mod head;
 pub mod mhr;
 pub mod notice;
 pub mod recipe;
+pub mod soft_body;
 pub mod textures;
 
 use std::fmt::Write as _;

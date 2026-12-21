@@ -965,6 +965,25 @@ fn build_draft_node_tree(
             gltf_by_name,
         );
 
+        // Apply selective sidecar/GLB transform overrides before world-matrix & inverse-bind
+        // construction, while preserving reference `animated` flags, hooks, lights & animations.
+        for sn in &sidecar.nodes {
+            if !sn.override_transform {
+                continue;
+            }
+            let key = sn.name.to_ascii_lowercase();
+            if let Some(&idx) = by_name.get(&key) {
+                let (position, orientation) = if let Some(&gi) = gltf_by_name.get(&key) {
+                    let (t, r, _) = glb.root.nodes[gi].trs();
+                    (gltf_to_kotor_vec3(t), gltf_xyzw_to_kotor_wxyz(r))
+                } else {
+                    (sn.position, sn.orientation)
+                };
+                draft[idx].position = position;
+                draft[idx].orientation = orientation;
+            }
+        }
+
         // Attach mesh nodes from sidecar and/or glTF under their declared parent (defaulting to root).
         let mut next_num = draft.iter().map(|n| n.number).max().unwrap_or(0) + 1;
         let sidecar_node_parents: HashMap<String, Option<String>> = sidecar

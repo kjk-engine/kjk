@@ -576,7 +576,12 @@ def refit_glb_skeleton_translations(
     return new_world
 
 
-def write_custom_sidecar(ref_sidecar_path: Path, out_sidecar_path: Path, mesh_entries: list[dict]):
+def write_custom_sidecar(
+    ref_sidecar_path: Path,
+    out_sidecar_path: Path,
+    mesh_entries: list[dict],
+    override_nodes: list[str] | None = None,
+):
     txt = ref_sidecar_path.read_text(encoding="utf-8")
     cut = txt.find("[[meshes]]")
     header = txt[:cut] if cut != -1 else txt
@@ -589,6 +594,12 @@ def write_custom_sidecar(ref_sidecar_path: Path, out_sidecar_path: Path, mesh_en
         out.append(f'shadow = {"true" if m.get("shadow", True) else "false"}')
         out.append(f'transparency_hint = {int(m.get("transparency_hint", 0))}')
         out.append("")
+    if override_nodes:
+        for nm in override_nodes:
+            out.append("[[nodes]]")
+            out.append(f'name = "{nm}"')
+            out.append("override_transform = true")
+            out.append("")
     out_sidecar_path.write_text("\n".join(out), encoding="utf-8")
 
 
@@ -604,8 +615,14 @@ def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, 
     Head (`tex_names[0]`, e.g. `mpfbm_skin`) stays lean 2K `rgb8` + DXT5 so neck/head stay byte-identical.
     """
     src_dir = V2_DIR / "skin_4k" / f"{gender}_v2"
+    v3_b_dir = V2_DIR / "skin_4k" / f"{gender}_v3_b"
     v3_a3_dir = V2_DIR / "skin_4k" / f"{gender}_v3_a3"
-    v3_dir = v3_a3_dir if (v3_a3_dir / f"{gender}_normal_dx_rgba_4k.png").is_file() else (V2_DIR / "skin_4k" / f"{gender}_v3")
+    if (v3_b_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
+        v3_dir = v3_b_dir
+    elif (v3_a3_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
+        v3_dir = v3_a3_dir
+    else:
+        v3_dir = V2_DIR / "skin_4k" / f"{gender}_v3"
     has_v3_torso = (
         (v3_dir / f"{gender}_albedo_4k.png").is_file()
         and (v3_dir / f"{gender}_normal_dx_rgba_4k.png").is_file()
@@ -808,8 +825,9 @@ def synthesize_mhr_morph_channels(
     bind_state,
     lod1_raw,
     chest_morphs,
+    stage_b: dict | None = None,
 ) -> dict[str, np.ndarray]:
-    """Synthesizes smooth, anatomically grounded MHR LOD1 displacement fields (`(18439, 3)` in
+    """Synthesizes smooth, anatomically grounded MHR LOD1 displacement fields (`(N, 3)` in
     MHR space) for ALL 8 Macro + 3 Ancestry + 34 Bipolar Face/Body sliders + Female ChestFit."""
     is_female = gender == "female"
     V = V_mhr.astype(np.float64)
@@ -819,8 +837,21 @@ def synthesize_mhr_morph_channels(
 
     # Transform MHR's 45 real identity PCA blendshapes into A-pose bind space (cm -> m)
     R_v = _compute_apose_vertex_rotations(bind_state, lod1_raw)
-    sv45 = lod1_raw["shape_vectors"][:45].astype(np.float64) * 0.01  # (45, N, 3)
-    pca_apose = np.einsum("nij,knj->kni", R_v, sv45)
+    sv45 = lod1_raw["shape_vectors"][:45].astype(np.float64) * 0.01  # (45, N_orig, 3)
+    pca_apose_orig = np.einsum("nij,knj->kni", R_v, sv45)
+    if stage_b is not None:
+        # Lift 45 A-pose PCA vectors cleanly onto Option 2A refined topology via exact barycentric provenance!
+        f_orig = stage_b["faces_orig"]
+        ptri = stage_b["prov_tri"]
+        pb = stage_b["prov_bary"]
+        t0, t1, t2 = f_orig[ptri, 0], f_orig[ptri, 1], f_orig[ptri, 2]
+        pca_apose = (
+            pb[None, :, 0:1] * pca_apose_orig[:, t0, :]
+            + pb[None, :, 1:2] * pca_apose_orig[:, t1, :]
+            + pb[None, :, 2:3] * pca_apose_orig[:, t2, :]
+        )
+    else:
+        pca_apose = pca_apose_orig
 
     # Pin feet cleanly at floor so no body morph causes floating or floor sinking
     foot_pin = _smoothstep(0.025, 0.14, y)
@@ -904,6 +935,18 @@ def synthesize_mhr_morph_channels(
             * _smoothstep(0.035, 0.075, z)
             * torso_no_arm
         )
+    elif stage_b is not None:
+        # On Female Stage B, keep pectorals strictly on upper sub-clavicular shelf above the breast apex
+        # so `muscle` and `pectorals` tone the upper chest without distorting the teardrop breast dome or belly!
+        s_mhr_b = stage_b["s_mhr"].astype(np.float64)
+        pec_hinge = (
+            _smoothstep(0.45, 0.72, s_mhr_b)
+            * (1.0 - _smoothstep(1.365, 1.405, y))
+            * _smoothstep(0.018, 0.065, ax)
+            * (1.0 - _smoothstep(0.120, 0.170, ax))
+            * _smoothstep(0.030, 0.070, z)
+            * torso_no_arm
+        )
     else:
         pec_hinge = sym_gauss(0.085, 1.295, 0.095, 0.080, 0.072, 0.072) * torso_no_arm * _smoothstep(0.01, 0.06, z)
 
@@ -952,27 +995,34 @@ def synthesize_mhr_morph_channels(
 
     # Female breast volume (`cupsize`) & lift (`firmness`)
     if is_female:
-        # Exact breast region centered over locked female bust (x=+-0.092, y=1.245, z=0.098)
-        b_mask = sym_gauss(0.092, 1.245, 0.098, 0.068, 0.066, 0.072) * torso_no_arm * _smoothstep(0.025, 0.065, z)
-        d_cup_max = np.zeros_like(V)
-        d_cup_max[:, 2] = b_mask * 0.026
-        d_cup_max[:, 0] = np.sign(x) * b_mask * 0.008
-        d_cup_max[:, 1] = -b_mask * 0.005
-        d_cup_min = np.zeros_like(V)
-        d_cup_min[:, 2] = -b_mask * 0.020
-        d_cup_min[:, 0] = -np.sign(x) * b_mask * 0.005
-        d_cup_min[:, 1] = b_mask * 0.004
-        channels["macro:cupsize:max"] = d_cup_max
-        channels["macro:cupsize:min"] = d_cup_min
+        if stage_b is not None:
+            # Stage B anatomical-membership-masked breast sliders (0.000000 mm belly/rib-wall bleed!)
+            channels["macro:cupsize:max"] = stage_b["d_cup_max"].astype(np.float64)
+            channels["macro:cupsize:min"] = stage_b["d_cup_min"].astype(np.float64)
+            channels["macro:firmness:max"] = stage_b["d_firm_max"].astype(np.float64)
+            channels["macro:firmness:min"] = stage_b["d_firm_min"].astype(np.float64)
+        else:
+            # Legacy fallback: gaussian breast region centered over locked female bust
+            b_mask = sym_gauss(0.092, 1.245, 0.098, 0.068, 0.066, 0.072) * torso_no_arm * _smoothstep(0.025, 0.065, z)
+            d_cup_max = np.zeros_like(V)
+            d_cup_max[:, 2] = b_mask * 0.026
+            d_cup_max[:, 0] = np.sign(x) * b_mask * 0.008
+            d_cup_max[:, 1] = -b_mask * 0.005
+            d_cup_min = np.zeros_like(V)
+            d_cup_min[:, 2] = -b_mask * 0.020
+            d_cup_min[:, 0] = -np.sign(x) * b_mask * 0.005
+            d_cup_min[:, 1] = b_mask * 0.004
+            channels["macro:cupsize:max"] = d_cup_max
+            channels["macro:cupsize:min"] = d_cup_min
 
-        d_firm_max = np.zeros_like(V)
-        d_firm_max[:, 1] = b_mask * 0.012
-        d_firm_max[:, 2] = b_mask * 0.006
-        d_firm_min = np.zeros_like(V)
-        d_firm_min[:, 1] = -b_mask * 0.014
-        d_firm_min[:, 2] = -b_mask * 0.004
-        channels["macro:firmness:max"] = d_firm_max
-        channels["macro:firmness:min"] = d_firm_min
+            d_firm_max = np.zeros_like(V)
+            d_firm_max[:, 1] = b_mask * 0.012
+            d_firm_max[:, 2] = b_mask * 0.006
+            d_firm_min = np.zeros_like(V)
+            d_firm_min[:, 1] = -b_mask * 0.014
+            d_firm_min[:, 2] = -b_mask * 0.004
+            channels["macro:firmness:max"] = d_firm_max
+            channels["macro:firmness:min"] = d_firm_min
 
     # --- 2. ANCESTRY CHANNELS (subtle craniofacial variations) ---
     nose_bridge = _gauss_ellipsoid(V, (0.0, y_head_c - 0.004, z_nose - 0.012), (0.022, 0.028, 0.026)) * face_only
@@ -1187,12 +1237,16 @@ def synthesize_mhr_morph_channels(
     d = ground_floor(make_radial(m_calf, 0.018, (1.05, 0.15, 1.15)))
     add_bipolar("calf_muscle", d)
 
-    # --- 5. FEMALE LOCKED CHEST FIT CHANNELS (from female_chest_morphs_bind.npz) ---
-    if is_female and chest_morphs is not None:
-        d_sup = chest_morphs["delta_chest_supported_lod1"].astype(np.float64)
-        d_cmp = chest_morphs["delta_chest_compressed_lod1"].astype(np.float64)
-        channels["chest_fit:supported_from_natural"] = d_sup
-        channels["chest_fit:compressed_from_natural"] = d_cmp
+    # --- 5. FEMALE LOCKED CHEST FIT CHANNELS (Stage B refined -> legacy fallback) ---
+    if is_female:
+        if stage_b is not None:
+            channels["chest_fit:supported_from_natural"] = stage_b["d_sup"].astype(np.float64)
+            channels["chest_fit:compressed_from_natural"] = stage_b["d_cmp"].astype(np.float64)
+        elif chest_morphs is not None:
+            d_sup = chest_morphs["delta_chest_supported_lod1"].astype(np.float64)
+            d_cmp = chest_morphs["delta_chest_compressed_lod1"].astype(np.float64)
+            channels["chest_fit:supported_from_natural"] = d_sup
+            channels["chest_fit:compressed_from_natural"] = d_cmp
 
     # Male lower-pec fold-band stabilizer (Astra Pass 2 in-memory verified: drops G5 fold shear to
     # <= 1.06 mm Soft/Heavy, 0.69 mm Heroic, 0.40 mm Ripped while keeping landmark aniso <= 1.231!)
@@ -1228,10 +1282,10 @@ def _match_packed_to_prepack(
     pre_UV: np.ndarray,
     label: str,
 ) -> np.ndarray:
-    """5D `(x, y, z, 0.05*u, 0.05*v)` exact nearest-neighbor map (pure NumPy, zero scipy)."""
-    s_uv = 0.05
-    src = np.column_stack([pre_V.astype(np.float32), pre_UV.astype(np.float32) * s_uv])
-    dst = np.column_stack([packed_V.astype(np.float32), packed_UV.astype(np.float32) * s_uv])
+    """5D `(x, y, z, 0.002*u, 0.002*v)` exact nearest-neighbor map (pure NumPy, zero scipy)."""
+    s_uv = 0.002
+    src = np.column_stack([pre_V.astype(np.float64), pre_UV.astype(np.float64) * s_uv])
+    dst = np.column_stack([packed_V.astype(np.float64), packed_UV.astype(np.float64) * s_uv])
     src_n2 = np.sum(src * src, axis=1)  # (M,)
     n_dst = len(dst)
     idxs = np.empty(n_dst, dtype=np.int32)
@@ -1274,63 +1328,125 @@ def export_gender(
 
     print(f"\n==================== EXPORTING MHR {gender.upper()} ({prefix}) ====================", flush=True)
 
-    # 1. Load locked MHR v1.2.2 assets (using reversible post-v3 A3 posterior sculpt when present,
-    #    falling back to Stage 2 torso_v3_bind.npz -> original bind_state.npz!)
+    # 1. Load locked MHR v1.2.2 assets (preferring Stage B Option 2A refined -> Stage A -> A3 posterior -> torso_v3 -> bind_state!)
+    sb_p = V2_DIR / f"{gender}_stage_b_refined.npz"
+    sa_p = V2_DIR / f"{gender}_stage_a_bind.npz"
     a3_p = V2_DIR / f"{gender}_posterior_a3_bind.npz"
     v3_p = V2_DIR / f"{gender}_torso_v3_bind.npz"
-    bs_p = a3_p if a3_p.is_file() else (v3_p if v3_p.is_file() else (V2_DIR / f"{gender}_bind_state.npz"))
+    bs_p = sa_p if sa_p.is_file() else (a3_p if a3_p.is_file() else (v3_p if v3_p.is_file() else (V2_DIR / f"{gender}_bind_state.npz")))
     bs = np.load(bs_p)
-    has_posterior_a3 = is_female and a3_p.is_file()
+    has_posterior_a3 = is_female and (sb_p.is_file() or sa_p.is_file() or a3_p.is_file())
 
+    other_sa = V2_DIR / f"{other_gender}_stage_a_bind.npz"
     other_a3 = V2_DIR / f"{other_gender}_posterior_a3_bind.npz"
     other_v3 = V2_DIR / f"{other_gender}_torso_v3_bind.npz"
-    bso_p = other_a3 if other_a3.is_file() else (other_v3 if other_v3.is_file() else (V2_DIR / f"{other_gender}_bind_state.npz"))
+    bso_p = other_sa if other_sa.is_file() else (other_a3 if other_a3.is_file() else (other_v3 if other_v3.is_file() else (V2_DIR / f"{other_gender}_bind_state.npz")))
     bs_other = np.load(bso_p)
 
+    uw_sb = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_b.npz"
+    uw_sa = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_a.npz"
     uw_a3 = V2_DIR / "underwear" / f"{gender}_mhr_underwear_a3.npz"
-    uw_p = uw_a3 if uw_a3.is_file() else (V2_DIR / "underwear" / f"{gender}_mhr_underwear.npz")
+    has_stage_b = is_female and sb_p.is_file() and uw_sb.is_file()
+    uw_p = uw_sb if has_stage_b else (uw_sa if uw_sa.is_file() else (uw_a3 if uw_a3.is_file() else (V2_DIR / "underwear" / f"{gender}_mhr_underwear.npz")))
     undw = np.load(uw_p)
-    if bs_p.is_file():
-        print(f"  [torso_v3:{gender}] using bind mesh ({bs_p.name}) & underwear ({uw_p.name})", flush=True)
 
-    V_nat_mhr = bs["bind1_v"].astype(np.float64)  # (18439, 3) Natural bind
-    V_other_mhr = bs_other["bind1_v"].astype(np.float64)
-    faces1 = bs["faces1"].astype(np.int32)
-    tc1 = lod1_raw["texcoords"].astype(np.float32)
-    tcf1 = lod1_raw["texcoord_faces"].astype(np.int32)
-
-    # Clothed body uses locked Supported chest on Female; Bare body uses Natural chest!
-    if is_female:
-        d_sup_lod1 = chest_morphs["delta_chest_supported_lod1"].astype(np.float64)
-        V_clothed_mhr = V_nat_mhr + d_sup_lod1
+    faces1_orig = bs["faces1"].astype(np.int32)
+    stage_b_ctx: dict[str, Any] | None = None
+    if has_stage_b:
+        sb = np.load(sb_p)
+        print(f"  [stage_b:{gender}] using Option 2A refined mesh ({sb_p.name}, {len(sb['V_nat'])} verts) & underwear ({uw_p.name})", flush=True)
+        V_nat_mhr = sb["V_nat"].astype(np.float64)
+        N_nat_mhr = sb["N_nat"].astype(np.float64)
+        faces1 = sb["F_ref"].astype(np.int32)
+        tc1 = sb["tc_ref"].astype(np.float32)
+        tcf1 = sb["tcf_ref"].astype(np.int32)
+        parent_f0 = sb["parent_f0"].astype(np.int32)
+        prov_tri = sb["prov_tri"].astype(np.int32)
+        prov_bary = sb["prov_bary"].astype(np.float64)
+        t0_i, t1_i, t2_i = faces1_orig[prov_tri, 0], faces1_orig[prov_tri, 1], faces1_orig[prov_tri, 2]
+        # Lift Male counterpart onto refined Female topology via exact barycentric provenance!
+        V_oth_base = bs_other["bind1_v"].astype(np.float64)
+        V_other_mhr = (
+            prov_bary[:, 0:1] * V_oth_base[t0_i]
+            + prov_bary[:, 1:2] * V_oth_base[t1_i]
+            + prov_bary[:, 2:3] * V_oth_base[t2_i]
+        )
+        d_sup_lod1 = sb["d_sup"].astype(np.float64)
+        V_clothed_mhr = sb["V_sup"].astype(np.float64)
         N_nat_geom = compute_smooth_normals(V_nat_mhr, faces1)
         N_cl_geom = compute_smooth_normals(V_clothed_mhr, faces1)
-        if "bind1_n" in bs:
-            # Preserve exact Stage 2 smooth torso normals on bare AND exposed clothed midsection,
-            # while carrying the exact Supported breast normal delta across the chest dome!
-            N_nat_mhr = bs["bind1_n"].astype(np.float64)
-            N_clothed_mhr = N_nat_mhr + (N_cl_geom - N_nat_geom)
-            N_clothed_mhr /= np.maximum(np.linalg.norm(N_clothed_mhr, axis=1, keepdims=True), 1e-12)
-        else:
-            N_nat_mhr = N_nat_geom
-            N_clothed_mhr = N_cl_geom
+        N_clothed_mhr = N_nat_mhr + (N_cl_geom - N_nat_geom)
+        N_clothed_mhr /= np.maximum(np.linalg.norm(N_clothed_mhr, axis=1, keepdims=True), 1e-12)
+        head_face_mask = rz["neck_head_face_mask1"].astype(bool)[parent_f0]
+        keep_undw_faces = undw["lod1_keep_body_faces"].astype(bool)[parent_f0]
+        neck_loop1 = rz["neck_loop1"].astype(np.int32)
+        nrd0 = rz["neck_ring_dist1"].astype(np.int32)
+        neck_ring_dist1 = np.full(len(V_nat_mhr), 99, dtype=np.int32)
+        neck_ring_dist1[: len(nrd0)] = nrd0
+        stage_b_ctx = {
+            "faces_orig": faces1_orig,
+            "prov_tri": prov_tri,
+            "prov_bary": prov_bary,
+            "s_mhr": sb["s_mhr"],
+            "d_sup": sb["d_sup"],
+            "d_cmp": sb["d_cmp"],
+            "d_cup_min": sb["d_cup_min"],
+            "d_cup_max": sb["d_cup_max"],
+            "d_firm_min": sb["d_firm_min"],
+            "d_firm_max": sb["d_firm_max"],
+            "phys_breast_l": sb["phys_breast_l"].astype(np.float32),
+            "phys_breast_r": sb["phys_breast_r"].astype(np.float32),
+            "phys_glute_l": sb["phys_glute_l"].astype(np.float32),
+            "phys_glute_r": sb["phys_glute_r"].astype(np.float32),
+        }
     else:
-        d_sup_lod1 = np.zeros_like(V_nat_mhr)
-        V_clothed_mhr = V_nat_mhr.copy()
-        N_nat_mhr = bs["bind1_n"].astype(np.float64) if "bind1_n" in bs else compute_smooth_normals(V_nat_mhr, faces1)
-        N_clothed_mhr = N_nat_mhr.copy()
+        if bs_p.is_file():
+            print(f"  [torso_v3:{gender}] using bind mesh ({bs_p.name}) & underwear ({uw_p.name})", flush=True)
 
-    head_face_mask = rz["neck_head_face_mask1"].astype(bool)
+        V_nat_mhr = bs["bind1_v"].astype(np.float64)  # (18439, 3) Natural bind
+        V_other_mhr = bs_other["bind1_v"].astype(np.float64)
+        faces1 = faces1_orig
+        tc1 = lod1_raw["texcoords"].astype(np.float32)
+        tcf1 = lod1_raw["texcoord_faces"].astype(np.int32)
+
+        # Clothed body uses locked Supported chest on Female; Bare body uses Natural chest!
+        if is_female:
+            d_sup_lod1 = chest_morphs["delta_chest_supported_lod1"].astype(np.float64)
+            V_clothed_mhr = V_nat_mhr + d_sup_lod1
+            N_nat_geom = compute_smooth_normals(V_nat_mhr, faces1)
+            N_cl_geom = compute_smooth_normals(V_clothed_mhr, faces1)
+            if "bind1_n" in bs:
+                N_nat_mhr = bs["bind1_n"].astype(np.float64)
+                N_clothed_mhr = N_nat_mhr + (N_cl_geom - N_nat_geom)
+                N_clothed_mhr /= np.maximum(np.linalg.norm(N_clothed_mhr, axis=1, keepdims=True), 1e-12)
+            else:
+                N_nat_mhr = N_nat_geom
+                N_clothed_mhr = N_cl_geom
+        else:
+            d_sup_lod1 = np.zeros_like(V_nat_mhr)
+            V_clothed_mhr = V_nat_mhr.copy()
+            N_nat_mhr = bs["bind1_n"].astype(np.float64) if "bind1_n" in bs else compute_smooth_normals(V_nat_mhr, faces1)
+            N_clothed_mhr = N_nat_mhr.copy()
+
+        head_face_mask = rz["neck_head_face_mask1"].astype(bool)
+        keep_undw_faces = undw["lod1_keep_body_faces"].astype(bool)
+        neck_loop1 = rz["neck_loop1"].astype(np.int32)
+        neck_ring_dist1 = rz["neck_ring_dist1"].astype(np.int32)
+
     body_face_mask_bare = ~head_face_mask
-    keep_undw_faces = undw["lod1_keep_body_faces"].astype(bool)
     body_face_mask_clothed = body_face_mask_bare & keep_undw_faces
-    neck_loop1 = rz["neck_loop1"].astype(np.int32)
-    neck_ring_dist1 = rz["neck_ring_dist1"].astype(np.int32)
 
     glb_bones = [str(s) for s in rz["glb_bones"]]
     mdl_bones = [str(s) for s in rz["mdl_bones"]]
     kotor_parent = rz["kotor_parent"].astype(np.int32)
-    kotor_pos_mhr = rz[f"{gender}_kotor_pos"].astype(np.float64)
+    kotor_pos_mhr = rz[f"{gender}_kotor_pos"].astype(np.float64).copy()
+    if "skull_shift_z_m" in bs:
+        skull_dz = float(bs["skull_shift_z_m"][0])
+        for _bi, _bn in enumerate(glb_bones):
+            if _bn.lower() in ("head_g", "hturn_g"):
+                kotor_pos_mhr[_bi, 2] += skull_dz
+            elif _bn.lower() == "neck_tw1_g":
+                kotor_pos_mhr[_bi, 2] += 0.45 * skull_dz
 
     # Convert to KOTOR glTF space (-X left, +Y up, -Z forward)
     V_nat_g = mhr_to_gltf(V_nat_mhr)
@@ -1342,8 +1458,38 @@ def export_gender(
 
     # Body MDL weights: project smooth 55 mm cervical-seam GLB weights onto the 17 body bones
     # (routing necklwr_g -> torsoupr_g) + weld neck_loop1 & 10 mm band 100% to `torsoupr_g`!
-    glb_idx1 = rz[f"{gender}_glb_idx1"].astype(np.int32)
-    glb_w1 = rz[f"{gender}_glb_w1"].astype(np.float32)
+    glb_idx1_base = rz[f"{gender}_glb_idx1"].astype(np.int32)
+    glb_w1_base = rz[f"{gender}_glb_w1"].astype(np.float32)
+    if stage_b_ctx is not None:
+        n_ref = len(V_nat_mhr)
+        n_orig = len(glb_idx1_base)
+        glb_idx1 = np.zeros((n_ref, 4), dtype=np.int32)
+        glb_w1 = np.zeros((n_ref, 4), dtype=np.float32)
+        glb_idx1[:n_orig] = glb_idx1_base
+        glb_w1[:n_orig] = glb_w1_base
+        ptri_b = stage_b_ctx["prov_tri"]
+        pb_b = stage_b_ctx["prov_bary"]
+        for vi in range(n_orig, n_ref):
+            acc_jw: dict[int, float] = {}
+            tri_v = faces1_orig[ptri_b[vi]]
+            for c in range(3):
+                bc = float(pb_b[vi, c])
+                if bc <= 1e-6:
+                    continue
+                cv = int(tri_v[c])
+                for k in range(4):
+                    w = float(glb_w1_base[cv, k]) * bc
+                    if w > 1e-6:
+                        jb = int(glb_idx1_base[cv, k])
+                        acc_jw[jb] = acc_jw.get(jb, 0.0) + w
+            top4 = sorted(acc_jw.items(), key=lambda kv: -kv[1])[:4]
+            tot = sum(w for _, w in top4) or 1.0
+            for k, (jb, w) in enumerate(top4):
+                glb_idx1[vi, k] = jb
+                glb_w1[vi, k] = w / tot
+    else:
+        glb_idx1 = glb_idx1_base
+        glb_w1 = glb_w1_base
     mdl_idx1_raw, mdl_w1_raw = project_glb_weights_to_mdl(
         glb_idx1, glb_w1, glb_bones, kotor_parent, mdl_bones, remap_neck_to_torsoupr=True
     )
@@ -1555,14 +1701,25 @@ def export_gender(
     )
     print(f"[{prefix}:body] packed OK: {b_out.strip()[:300]}", flush=True)
 
-    # 4. Build Head GLB in headhook-local space (`-necklwr_g_pos`) with `--preserve-skeleton`!
-    #    Preserving the retail head skeleton guarantees `animated = false` on rootdummy/torso_g/
-    #    torsoupr_g/necklwr_g so `pause1`/`walk`/`run` NEVER double-apply body transforms on the head!
+    # 4. Build Head GLB in headhook-local space (`-necklwr_g_pos`) with `--preserve-skeleton`
+    #    PLUS selective `override_transform = true` on (`neck_g`, `hturn_g`, `head_g`)!
+    #    This preserves `animated = false` on rootdummy/torso_g/torsoupr_g/necklwr_g, exact retail
+    #    animation rotation bases, and all 5 retail talk animations while placing `neck_g` at a
+    #    genuine intermediate cervical pivot (45% C7->C1) and `hturn_g`/`head_g` at MHR's true C1
+    #    skull pivot (eliminating retail Bastila's 49.6 mm & Carth's 30.4 mm rear lever-arm error!).
     gb_h = GlbBuilder(ref_h_g, ref_h_buf)
     for nd in gb_h.g["nodes"]:
         nd.pop("mesh", None)
         nd.pop("skin", None)
-    new_h_world = compute_glb_world(gb_h.g["nodes"], ref_h_parents)
+    head_g_mhr_g = kpos_map_g["head_g"].copy()
+    neck_mid_mhr_g = necklwr_g_pos + 0.45 * (head_g_mhr_g - necklwr_g_pos)
+    head_pivot_targets = {
+        "neck_g": neck_mid_mhr_g - necklwr_g_pos,
+        "hturn_g": head_g_mhr_g - necklwr_g_pos,
+        "head_g": head_g_mhr_g - necklwr_g_pos,
+    }
+    head_override_nodes = [bn for bn in ("neck_g", "hturn_g", "head_g") if bn in ref_h_ni]
+    new_h_world = refit_glb_skeleton_translations(gb_h, ref_h_parents, ref_h_ni, head_pivot_targets)
 
     h_joints = [ref_h_ni[bn] for bn in ("necklwr_g", "neck_g", "head_g") if bn in ref_h_ni]
     h_skin_idx = gb_h.add_skin_no_ibm(f"skin_head_{prefix}", h_joints)
@@ -1587,7 +1744,7 @@ def export_gender(
     h_glb = cwork / f"{head_stem}_mhr.glb"
     h_sc = cwork / f"{head_stem}_mhr.kjkmdl.toml"
     gb_h.write(h_glb)
-    write_custom_sidecar(ref_h_sc, h_sc, head_mesh_entries)
+    write_custom_sidecar(ref_h_sc, h_sc, head_mesh_entries, override_nodes=head_override_nodes)
 
     h_out = run_kjk(
         [
@@ -1595,6 +1752,7 @@ def export_gender(
             "--meta", str(h_sc),
             "--reference", str(ref_h_mdl),
             "--preserve-skeleton",
+            "--allow-bone-drift",
             "--auto-split-skin",
             "--optimize-cache",
             "--lods",
@@ -1625,7 +1783,15 @@ def export_gender(
     run_kjk(["mdl", "unpack", str(override_dir / f"{head_stem}.mdl"), "--out", str(unp_h_dir)])
 
     pb_g, _, pb_nodes, _, pb_world, _, pb_acc = load_glb(unp_b_dir / f"{body_stem}.glb")
-    ph_g, _, ph_nodes, _, ph_world, _, ph_acc = load_glb(unp_h_dir / f"{head_stem}.glb")
+    ph_g, _, ph_nodes, _, ph_world, ph_ni, ph_acc = load_glb(unp_h_dir / f"{head_stem}.glb")
+
+    # Verify packed head pivots landed cleanly on MHR's anatomical neck_g / head_g targets!
+    for bn, tgt in head_pivot_targets.items():
+        if bn in ph_ni:
+            got = ph_world[ph_ni[bn]][:3, 3]
+            err_mm = float(np.linalg.norm(got - tgt) * 1000.0)
+            print(f"  [head_pivot:{prefix}:{bn}] packed_glTF_mm=({got[0]*1000:+.1f},{got[1]*1000:+.1f},{got[2]*1000:+.1f}) err={err_mm:.2f} mm", flush=True)
+            assert err_mm < 1.0, f"Packed head pivot {bn} missed target by {err_mm:.2f} mm!"
 
     # Identify every packed mesh node & map its vertices to prepack `(kind, idx)`
     # Note: `--auto-split-skin` splits `mhr_body_clothed` into `mhr_body_clothed` / `mhr_body_clothed_s1` etc.
@@ -1686,7 +1852,7 @@ def export_gender(
     # 7. Synthesize ALL live MHR morph channels & build sparse quantized deltas!
     raw_channels = synthesize_mhr_morph_channels(
         gender, V_nat_mhr, V_other_mhr, N_nat_mhr, faces1, np.zeros(len(V_nat_mhr), dtype=bool),
-        neck_ring_dist1, bs, lod1_raw, chest_morphs
+        neck_ring_dist1, bs, lod1_raw, chest_morphs, stage_b=stage_b_ctx
     )
 
     # Base normals for clothed body, bare body, underwear, head.
@@ -1982,10 +2148,77 @@ def export_gender(
                 f.write(dn_i8.tobytes())
     os.replace(str(tmp_path), str(out_path))
     size_mb = out_path.stat().st_size / (1024.0 * 1024.0)
+
+    # 8. Write compact Stage C soft-body physics vertex weight sidecar (`{prefix}.kjkphys`, KJKP0001)
+    #    Channels per vertex: [breast_l, breast_r, glute_l, glute_r] quantized to u8 (0..255).
+    if stage_b_ctx is not None:
+        w_bl = stage_b_ctx["phys_breast_l"].astype(np.float64)
+        w_br = stage_b_ctx["phys_breast_r"].astype(np.float64)
+        w_gl = stage_b_ctx["phys_glute_l"].astype(np.float64)
+        w_gr = stage_b_ctx["phys_glute_r"].astype(np.float64)
+    else:
+        vx_mm, vy_mm, vz_mm = V_nat_mhr[:, 0] * 1000.0, V_nat_mhr[:, 1] * 1000.0, V_nat_mhr[:, 2] * 1000.0
+        vax_mm = np.abs(vx_mm)
+        w_bl = np.zeros(len(V_nat_mhr), dtype=np.float64)
+        w_br = np.zeros(len(V_nat_mhr), dtype=np.float64)
+        w_g = (
+            _smoothstep(845.0, 883.0, vy_mm)
+            * (1.0 - _smoothstep(970.0, 1008.0, vy_mm))
+            * _smoothstep(12.0, 44.0, vax_mm)
+            * (1.0 - _smoothstep(110.0, 158.0, vax_mm))
+            * _smoothstep(65.0, 100.0, -vz_mm)
+        )
+        w_gl = np.where(vx_mm > 0.0, w_g, 0.0)
+        w_gr = np.where(vx_mm < 0.0, w_g, 0.0)
+    body_phys4 = np.column_stack([w_bl, w_br, w_gl, w_gr])  # (N_body, 4)
+
+    # Barycentrically transfer physics weights onto underwear, anchoring bra straps/underbust band & waistband!
+    u_phys4 = (1.0 - u_prov_t[:, None]) * body_phys4[u_prov_a] + u_prov_t[:, None] * body_phys4[u_prov_b]
+    uy_mm = uV_mhr[:, 1] * 1000.0
+    uz_mm = uV_mhr[:, 2] * 1000.0
+    if is_female:
+        bra_cup_allow = (u_pid == 2).astype(np.float64) * _smoothstep(1198.0, 1218.0, uy_mm) * (1.0 - _smoothstep(1292.0, 1318.0, uy_mm)) * _smoothstep(45.0, 75.0, uz_mm)
+        briefs_glute_allow = (u_pid == 1).astype(np.float64) * (1.0 - _smoothstep(948.0, 968.0, uy_mm))
+        u_phys4[:, 0] *= bra_cup_allow
+        u_phys4[:, 1] *= bra_cup_allow
+        u_phys4[:, 2] *= briefs_glute_allow
+        u_phys4[:, 3] *= briefs_glute_allow
+    else:
+        shorts_glute_allow = 1.0 - _smoothstep(948.0, 968.0, uy_mm)
+        u_phys4[:, 0] = 0.0
+        u_phys4[:, 1] = 0.0
+        u_phys4[:, 2] *= shorts_glute_allow
+        u_phys4[:, 3] *= shorts_glute_allow
+
+    phys_path = morph_dir / f"{prefix}.kjkphys"
+    phys_tmp = morph_dir / f"{prefix}.kjkphys.tmp"
+    with open(phys_tmp, "wb") as fp:
+        fp.write(b"KJKP0001")
+        _write_u16_str(fp, prefix)
+        fp.write(struct.pack("<H", len(packed_meshes)))
+        for pm in packed_meshes:
+            kind = pm["kind"]
+            fp.write(struct.pack("<B", 1 if pm["is_head"] else 0))
+            _write_u16_str(fp, pm["node_name"])
+            fp.write(struct.pack("<I", int(pm["vert_count"])))
+            if kind == "head":
+                w4 = np.zeros((pm["vert_count"], 4), dtype=np.float64)
+            elif kind == "underwear":
+                w4 = u_phys4[pm["pre_idx"]]
+            else:
+                w4 = body_phys4[pm["orig_vi"]]
+            w_u8 = np.clip(np.rint(w4 * 255.0), 0, 255).astype(np.uint8)
+            act = np.nonzero(w_u8.max(axis=1) > 0)[0].astype("<u4")
+            fp.write(struct.pack("<I", int(len(act))))
+            if len(act) > 0:
+                fp.write(act.tobytes())
+                fp.write(w_u8[act].tobytes())
+    os.replace(str(phys_tmp), str(phys_path))
+    phys_kb = phys_path.stat().st_size / 1024.0
     elapsed_s = time.perf_counter() - t0
     print(
         f"[{prefix}:DONE] morph_bank={out_path.name} ({size_mb:.2f} MB, {len(out_channels)} channels, "
-        f"{len(packed_meshes)} meshes) elapsed={elapsed_s:.2f}s",
+        f"{len(packed_meshes)} meshes) phys={phys_path.name} ({phys_kb:.1f} KB) elapsed={elapsed_s:.2f}s",
         flush=True,
     )
     return {

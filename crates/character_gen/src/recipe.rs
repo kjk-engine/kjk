@@ -237,6 +237,19 @@ pub struct CharacterRecipe {
     pub beard: f32,
     /// Optional explicit texture resolution for generated skin maps (`512`, `1024`, or `2048`).
     pub texture_size: u32,
+    /// Master soft-body physics intensity multiplier (`0.0` off .. `1.0` natural .. `1.5` expressive).
+    #[serde(default = "default_physics_scale")]
+    pub soft_body_physics: f32,
+    /// Per-region breast soft-body physics multiplier (`0.0..=1.5`).
+    #[serde(default = "default_physics_scale")]
+    pub breast_physics: f32,
+    /// Per-region glute soft-body physics multiplier (`0.0..=1.5`).
+    #[serde(default = "default_physics_scale")]
+    pub glute_physics: f32,
+}
+
+fn default_physics_scale() -> f32 {
+    1.0
 }
 
 impl Default for CharacterRecipe {
@@ -382,6 +395,30 @@ impl CharacterRecipe {
                 choices: &["true", "false"],
                 description: "Share crowd skin texture stem across NPCs",
             },
+            ControlSpec {
+                name: "soft_body_physics",
+                kind: "float",
+                min: Some(0.0),
+                max: Some(1.5),
+                choices: &[],
+                description: "Master soft-body physics intensity (0.0 off, 0.55 subtle, 1.0 natural, 1.35 expressive)",
+            },
+            ControlSpec {
+                name: "breast_physics",
+                kind: "float",
+                min: Some(0.0),
+                max: Some(1.5),
+                choices: &[],
+                description: "Breast soft-body physics multiplier (0.0 off to 1.5)",
+            },
+            ControlSpec {
+                name: "glute_physics",
+                kind: "float",
+                min: Some(0.0),
+                max: Some(1.5),
+                choices: &[],
+                description: "Glute soft-body physics multiplier (0.0 off to 1.5)",
+            },
         ]
     }
 
@@ -405,6 +442,9 @@ impl CharacterRecipe {
             hair_rgb: [0.215, 0.132, 0.088],
             beard: 0.0,
             texture_size: 1024,
+            soft_body_physics: 1.0,
+            breast_physics: 1.0,
+            glute_physics: 1.0,
         };
         match name.trim().to_ascii_lowercase().as_str() {
             "slim" => Ok(Self {
@@ -498,6 +538,9 @@ impl CharacterRecipe {
             "nose_shape" => self.nose_shape = parse_unit(-1.0, 1.0)?,
             "brow_softness" => self.brow_softness = parse_unit(-1.0, 1.0)?,
             "beard" => self.beard = parse_unit(0.0, 1.0)?,
+            "soft_body_physics" => self.soft_body_physics = parse_unit(0.0, 1.5)?,
+            "breast_physics" => self.breast_physics = parse_unit(0.0, 1.5)?,
+            "glute_physics" => self.glute_physics = parse_unit(0.0, 1.5)?,
             "skin_swatch" => self.skin_swatch = SkinSwatch::parse(value)?,
             "eye_color" => self.eye_color = EyeColor::parse(value)?,
             "hair_style" => self.hair_style = HairStyle::parse(value)?,
@@ -588,6 +631,9 @@ impl CharacterRecipe {
         );
         let _ = writeln!(s, "beard = {:.6}", self.beard);
         let _ = writeln!(s, "texture_size = {}", self.texture_size);
+        let _ = writeln!(s, "soft_body_physics = {:.6}", self.soft_body_physics);
+        let _ = writeln!(s, "breast_physics = {:.6}", self.breast_physics);
+        let _ = writeln!(s, "glute_physics = {:.6}", self.glute_physics);
         s
     }
 
@@ -611,6 +657,9 @@ impl CharacterRecipe {
             "use_shared_skin_palette",
             "texture_size",
             "hair_rgb",
+            "soft_body_physics",
+            "breast_physics",
+            "glute_physics",
         ];
         let doc = text
             .parse::<DocumentMut>()
@@ -659,6 +708,9 @@ impl CharacterRecipe {
             "nose_shape",
             "brow_softness",
             "beard",
+            "soft_body_physics",
+            "breast_physics",
+            "glute_physics",
         ] {
             if let Some(item) = tbl.get(key) {
                 let num = item

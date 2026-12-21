@@ -427,6 +427,7 @@ pub(crate) fn register_systems(app: &mut App) {
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(kjk_game::shadows::Uploaded),
             (
+                crate::mpfb::tick_soft_body_physics,
                 crate::character::sync_character_lookdev,
                 crate::character::sync_debug_gizmo_config,
                 crate::character::draw_character_debug,

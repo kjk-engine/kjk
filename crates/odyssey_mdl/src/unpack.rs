@@ -134,6 +134,7 @@ pub fn unpack_model(
             animated: node.animated,
             position: node.position,
             orientation: node.orientation,
+            override_transform: false,
             light,
         });
 

@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy_egui::egui;
+use character_gen::soft_body::{
+    REGION_PIVOTS_KOTOR, RegionBoneSample, SoftBodyBodyParams, SoftBodyChestFit, SoftBodySettings,
+    SoftBodySolver, SoftBodyWeightBank,
+};
 use game_render::material::OdysseyMaterial;
 use kjk_game::scene::{SceneContent, SceneModel};
 
@@ -387,6 +391,28 @@ pub(crate) struct MpfbAppearance {
     pub(crate) skin_sss: f32,
     pub(crate) skin_oil_strength: f32,
     pub(crate) skin_micro_strength: f32,
+    #[serde(default = "default_phys_one")]
+    pub(crate) soft_body_physics: f32,
+    #[serde(default = "default_phys_one")]
+    pub(crate) breast_physics: f32,
+    #[serde(default = "default_phys_one")]
+    pub(crate) glute_physics: f32,
+}
+
+fn default_phys_one() -> f32 {
+    1.0
+}
+
+impl MpfbAppearance {
+    pub(crate) fn soft_body_settings(&self) -> SoftBodySettings {
+        let intensity = self.soft_body_physics.clamp(0.0, 1.5);
+        SoftBodySettings {
+            enabled: intensity > 1e-4,
+            intensity,
+            breast_scale: self.breast_physics.clamp(0.0, 1.5),
+            glute_scale: self.glute_physics.clamp(0.0, 1.5),
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -442,6 +468,9 @@ impl MpfbCharacterRecipe {
                 skin_sss: 0.58,
                 skin_oil_strength: 0.42,
                 skin_micro_strength: 0.31,
+                soft_body_physics: 1.0,
+                breast_physics: 1.0,
+                glute_physics: 1.0,
             },
         }
     }
@@ -483,6 +512,9 @@ impl MpfbCharacterRecipe {
                 skin_sss: 0.58,
                 skin_oil_strength: 0.42,
                 skin_micro_strength: 0.31,
+                soft_body_physics: 1.0,
+                breast_physics: 1.0,
+                glute_physics: 1.0,
             },
         }
     }
@@ -570,6 +602,9 @@ impl MpfbCharacterRecipe {
                 "skin_sss": self.appearance.skin_sss,
                 "skin_oil_strength": self.appearance.skin_oil_strength,
                 "skin_micro_strength": self.appearance.skin_micro_strength,
+                "soft_body_physics": self.appearance.soft_body_physics,
+                "breast_physics": self.appearance.breast_physics,
+                "glute_physics": self.appearance.glute_physics,
             }
         })
     }
@@ -665,6 +700,9 @@ impl MpfbCharacterRecipe {
                     "skin_micro_strength",
                     &mut self.appearance.skin_micro_strength,
                 ),
+                ("soft_body_physics", &mut self.appearance.soft_body_physics),
+                ("breast_physics", &mut self.appearance.breast_physics),
+                ("glute_physics", &mut self.appearance.glute_physics),
             ] {
                 if let Some(x) = app.get(key).and_then(|v| v.as_f64()) {
                     *dst = x as f32;
@@ -1649,12 +1687,24 @@ struct BoundMorphMesh {
     handle: Handle<Mesh>,
     base_pos: Vec<[f32; 3]>,
     base_nrm: Vec<[f32; 3]>,
+    morphed_pos: Vec<[f32; 3]>,
+    morphed_nrm: Vec<[f32; 3]>,
     scratch_pos: Vec<[f32; 3]>,
     scratch_nrm: Vec<[f32; 3]>,
     normal_mesh: Option<MorphNormalMesh>,
+    phys_mesh_idx: Option<usize>,
     dirty_marks: Vec<u32>,
     dirty_stamp: u32,
     touched_verts: Vec<u32>,
+}
+
+/// Cached live skinning bone handles + inverse-bind matrices for Stage C soft-body physics
+/// (`torsoupr_g` drives breasts, `pelvis_g` drives glutes).
+#[derive(Clone, Default)]
+struct SoftBodyBoneCache {
+    body_root: Option<Entity>,
+    chest_joint: Option<(Entity, Mat4)>,
+    pelvis_joint: Option<(Entity, Mat4)>,
 }
 
 /// Cached live morph bank, pre-decoded swatches, and bound Bevy mesh/material handles
@@ -1666,6 +1716,23 @@ pub(crate) struct MpfbLiveCache {
     bank_mtime: Option<std::time::SystemTime>,
     /// In-memory cache of parsed `.mpfbm` banks keyed by path so Male <-> Female switches cost 0.0 ms.
     bank_cache: HashMap<PathBuf, (std::time::SystemTime, Arc<MpfbMorphBank>)>,
+    /// Stage C soft-body physics weight bank (`{prefix}.kjkphys`), RAM-cached across switches.
+    phys_bank: Option<Arc<SoftBodyWeightBank>>,
+    phys_path: Option<PathBuf>,
+    phys_mtime: Option<std::time::SystemTime>,
+    phys_cache: HashMap<PathBuf, (std::time::SystemTime, Arc<SoftBodyWeightBank>)>,
+    missing_phys_prefix: Option<String>,
+    pub(crate) phys_solver: SoftBodySolver,
+    pub(crate) phys_reset_requested: bool,
+    phys_applied_nonzero: bool,
+    phys_bone_cache: SoftBodyBoneCache,
+    pending_phys_impulse: Option<[f32; 3]>,
+    phys_manual_freeze: bool,
+    pending_phys_step_s: Option<f32>,
+    pub(crate) last_phys_ms: Option<f32>,
+    pub(crate) last_phys_disp_mm: [f32; 4],
+    pub(crate) last_phys_disp_z_mm: [f32; 4],
+    pub(crate) peak_phys_disp_mm: [f32; 4],
     /// In-memory cache of decoded & capped underwear swatch `TextureIr`s for < 0.15 ms GPU swaps.
     swatch_cache: HashMap<String, asset_odyssey::texture::TextureIr>,
     missing_bank_prefix: Option<String>,
@@ -1692,10 +1759,24 @@ impl MpfbLiveCache {
         self.bound_head_root = None;
         self.bound_meshes.clear();
         self.skin_materials.clear();
+        self.phys_bone_cache = SoftBodyBoneCache::default();
+        self.phys_reset_requested = true;
+        self.phys_applied_nonzero = false;
+        self.phys_manual_freeze = false;
+        self.pending_phys_step_s = None;
+        self.last_phys_disp_mm = [0.0; 4];
+        self.last_phys_disp_z_mm = [0.0; 4];
+        self.peak_phys_disp_mm = [0.0; 4];
     }
 
     pub(crate) fn has_bank_for(&self, prefix: &str) -> bool {
         self.bank
+            .as_ref()
+            .is_some_and(|b| b.prefix.eq_ignore_ascii_case(prefix))
+    }
+
+    pub(crate) fn has_phys_for(&self, prefix: &str) -> bool {
+        self.phys_bank
             .as_ref()
             .is_some_and(|b| b.prefix.eq_ignore_ascii_case(prefix))
     }
@@ -1775,11 +1856,13 @@ impl MpfbSliderState {
             self.live.live_morph_dirty = true;
             self.live.underwear_vis_dirty = true;
             self.live.skin_shader_dirty = true;
+            self.live.phys_reset_requested = true;
         } else if matches!(row, 6 | 167) {
             self.active_female = false;
             self.live.live_morph_dirty = true;
             self.live.underwear_vis_dirty = true;
             self.live.skin_shader_dirty = true;
+            self.live.phys_reset_requested = true;
         }
     }
 
@@ -1796,6 +1879,7 @@ impl MpfbSliderState {
         if self.live.mhr_instant_mode {
             self.live.underwear_vis_dirty = true;
             self.live.live_morph_dirty = true;
+            self.live.phys_reset_requested = true;
             self.dirty_since = None;
         } else {
             self.mark_blender_dirty();
@@ -1875,6 +1959,7 @@ impl MpfbSliderState {
         } else {
             self.male = MpfbCharacterRecipe::default_male();
         }
+        self.live.phys_reset_requested = true;
         self.mark_live_morph_dirty();
         let next_color = self.active_recipe().appearance.underwear_color.clone();
         let next_underwear = self.active_recipe().appearance.underwear.clone();
@@ -2122,6 +2207,78 @@ pub(crate) fn apply_live_mpfb_morph(
         return;
     }
 
+    // 2b. Load / RAM-cache Stage C soft-body weight sidecar (`{prefix}.kjkphys`, optional)
+    let phys_path = mod_dir.join("mpfb_morphs").join(format!("{prefix}.kjkphys"));
+    let phys_mtime = std::fs::metadata(&phys_path)
+        .and_then(|m| m.modified())
+        .ok();
+    let needs_phys_load = phys_mtime.is_some()
+        && (cs.mpfb.live.phys_path.as_deref() != Some(phys_path.as_path())
+            || cs.mpfb.live.phys_mtime != phys_mtime
+            || !cs.mpfb.live.has_phys_for(&prefix));
+    if needs_phys_load {
+        let mtime = phys_mtime.unwrap();
+        let loaded = if let Some((cached_mtime, cached_bank)) =
+            cs.mpfb.live.phys_cache.get(&phys_path)
+            && *cached_mtime == mtime
+        {
+            Ok((Arc::clone(cached_bank), true))
+        } else {
+            std::fs::read(&phys_path)
+                .map_err(|e| format!("failed reading {}: {e}", phys_path.display()))
+                .and_then(|bytes| SoftBodyWeightBank::from_bytes(&bytes))
+                .map(|bank| {
+                    let arc = Arc::new(bank);
+                    cs.mpfb
+                        .live
+                        .phys_cache
+                        .insert(phys_path.clone(), (mtime, Arc::clone(&arc)));
+                    (arc, false)
+                })
+        };
+        match loaded {
+            Ok((pbank, from_cache)) => {
+                eprintln!(
+                    "[mpfb] {} soft-body weights {} ({} meshes)",
+                    if from_cache { "cached" } else { "loaded" },
+                    phys_path.display(),
+                    pbank.meshes.len()
+                );
+                cs.mpfb.live.phys_bank = Some(pbank);
+                cs.mpfb.live.phys_path = Some(phys_path);
+                cs.mpfb.live.phys_mtime = Some(mtime);
+                cs.mpfb.live.missing_phys_prefix = None;
+                cs.mpfb.live.phys_reset_requested = true;
+                // Re-bind phys_mesh_idx on any existing bound meshes
+                let live = &mut cs.mpfb.live;
+                if let (Some(bank), Some(pbank)) = (live.bank.as_ref(), live.phys_bank.as_ref()) {
+                    for (mi, slot) in live.bound_meshes.iter_mut().enumerate() {
+                        if let (Some(bm), Some(spec)) = (slot.as_mut(), bank.meshes.get(mi)) {
+                            bm.phys_mesh_idx = pbank.meshes.iter().position(|pm| {
+                                pm.is_head == spec.is_head
+                                    && pm.vert_count == spec.vert_count
+                                    && pm.node_name.eq_ignore_ascii_case(&spec.node_name)
+                            });
+                        }
+                    }
+                }
+            }
+            Err(why) => {
+                eprintln!("[mpfb] soft-body weights warning: {why}");
+                cs.mpfb.live.phys_bank = None;
+                cs.mpfb.live.phys_path = None;
+                cs.mpfb.live.phys_mtime = None;
+            }
+        }
+    } else if phys_mtime.is_none()
+        && cs.mpfb.live.missing_phys_prefix.as_deref() != Some(prefix.as_str())
+    {
+        cs.mpfb.live.missing_phys_prefix = Some(prefix.clone());
+        cs.mpfb.live.phys_bank = None;
+        cs.mpfb.live.phys_path = None;
+        cs.mpfb.live.phys_mtime = None;
+    }
+
     // 3. Bind live Bevy `Mesh3d` & unique skin `OdysseyMaterial` handles once per spawn
     let handles_alive = cs.mpfb.live.bound_meshes.iter().all(|slot| match slot {
         Some(bm) => meshes.contains(&bm.handle),
@@ -2175,8 +2332,17 @@ pub(crate) fn apply_live_mpfb_morph(
                     let base_nrm = read_f32x3_attr(existing, Mesh::ATTRIBUTE_NORMAL)
                         .unwrap_or_else(|| vec![[0.0, 0.0, 1.0]; base_pos.len()]);
                     let normal_mesh = MorphNormalMesh::from_mesh(existing, &base_pos);
+                    let morphed_pos = base_pos.clone();
+                    let morphed_nrm = base_nrm.clone();
                     let scratch_pos = base_pos.clone();
                     let scratch_nrm = base_nrm.clone();
+                    let phys_mesh_idx = cs.mpfb.live.phys_bank.as_ref().and_then(|pb| {
+                        pb.meshes.iter().position(|pm| {
+                            pm.is_head == spec.is_head
+                                && pm.vert_count == spec.vert_count
+                                && pm.node_name.eq_ignore_ascii_case(&spec.node_name)
+                        })
+                    });
                     let cloned_mesh = existing.clone();
                     let fresh_handle = meshes.add(cloned_mesh);
                     m3d.0 = fresh_handle.clone();
@@ -2201,9 +2367,12 @@ pub(crate) fn apply_live_mpfb_morph(
                         handle: fresh_handle,
                         base_pos,
                         base_nrm,
+                        morphed_pos,
+                        morphed_nrm,
                         scratch_pos,
                         scratch_nrm,
                         normal_mesh,
+                        phys_mesh_idx,
                         dirty_marks: Vec::new(),
                         dirty_stamp: 0,
                         touched_verts: Vec::with_capacity(2048),
@@ -2223,6 +2392,17 @@ pub(crate) fn apply_live_mpfb_morph(
         cs.mpfb.live.skin_materials = new_skin_mats;
         cs.mpfb.live.bound_body_root = Some(body_root);
         cs.mpfb.live.bound_head_root = Some(head_root);
+        cs.mpfb.live.phys_bone_cache = scene_ref
+            .0
+            .models
+            .get(body_idx)
+            .map(|placed| build_soft_body_bone_cache(body_root, &placed.ir, body_sm))
+            .unwrap_or(SoftBodyBoneCache {
+                body_root: Some(body_root),
+                chest_joint: None,
+                pelvis_joint: None,
+            });
+        cs.mpfb.live.phys_reset_requested = true;
         cs.mpfb.live.base_root_scale = root_transforms
             .get(body_root)
             .map(|tf| tf.scale)
@@ -2319,15 +2499,17 @@ pub(crate) fn apply_live_mpfb_morph(
             ((gender - 0.25) / 0.55).clamp(0.0, 1.0)
         };
         let native_w = native_t * native_t * (3.0 - 2.0 * native_t);
+        let firmness = rec.macro_vals.firmness;
         let k_f = if rec.is_female {
             let chest_fit_scale = match rec.appearance.chest_fit.as_str() {
-                "compressed" => 0.45,
-                "supported" => 0.90,
+                "compressed" => 0.15,
+                "supported" => 0.35,
                 _ => 1.0,
             };
-            (0.76 + 0.35 * (cupsize - 0.50) + 0.14 * muscle
-                - 0.35 * ((weight - 0.45).max(0.0) * 2.0))
-                .clamp(0.30, 1.08)
+            let cup_scale = (0.35 + 0.85 * cupsize).clamp(0.25, 1.20);
+            let firm_scale = (1.18 - 0.36 * firmness).clamp(0.75, 1.18);
+            (0.78 * cup_scale * firm_scale)
+                .clamp(0.20, 1.15)
                 * native_w
                 * chest_fit_scale
         } else {
@@ -2404,6 +2586,8 @@ pub(crate) fn apply_live_mpfb_morph(
         {
             nm.recompute_into(&bm.base_nrm, &bm.scratch_pos, &mut bm.scratch_nrm);
         }
+        bm.morphed_pos.copy_from_slice(&bm.scratch_pos);
+        bm.morphed_nrm.copy_from_slice(&bm.scratch_nrm);
         if let Some(mut mesh) = meshes.get_mut(&bm.handle) {
             if let Some(VertexAttributeValues::Float32x3(pos)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
@@ -2437,6 +2621,245 @@ pub(crate) fn apply_live_mpfb_morph(
     } else {
         cs.mpfb.last_status = format!("Live • {ms:.2} ms (neutral)");
     }
+}
+
+fn find_skin_joint(
+    ir: &asset_odyssey::model::ModelIr,
+    sm: &SceneModel,
+    preferred_names: &[&str],
+) -> Option<(Entity, Mat4)> {
+    for &wanted in preferred_names {
+        for mesh in &ir.meshes {
+            let Some(ref skin) = mesh.skin else {
+                continue;
+            };
+            for (&joint_idx, inv_bind) in skin.joints.iter().zip(&skin.inverse_binds) {
+                if let Some(node) = ir.nodes.get(joint_idx)
+                    && node.name.eq_ignore_ascii_case(wanted)
+                    && let Some(&ent) = sm.nodes.get(joint_idx)
+                {
+                    return Some((ent, kjk_game::scene::to_mat4(inv_bind)));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_soft_body_bone_cache(
+    body_root: Entity,
+    ir: &asset_odyssey::model::ModelIr,
+    sm: &SceneModel,
+) -> SoftBodyBoneCache {
+    let chest_joint = find_skin_joint(
+        ir,
+        sm,
+        &["torsoupr_g", "torso_g", "cutscene_torso", "ribcage"],
+    );
+    let pelvis_joint = find_skin_joint(ir, sm, &["pelvis_g", "torso_g", "rootdummy"]);
+    SoftBodyBoneCache {
+        body_root: Some(body_root),
+        chest_joint,
+        pelvis_joint,
+    }
+}
+
+fn sample_region_from_skin_mat(m_skin: Mat4, pivot_kotor: [f32; 3]) -> RegionBoneSample {
+    let attach = m_skin.transform_point3(Vec3::from_array(pivot_kotor));
+    // Orthonormalize upper 3x3 columns (KOTOR local -> Bevy world), then transpose rows (Bevy world -> KOTOR local)
+    let x_col = m_skin
+        .x_axis
+        .truncate()
+        .try_normalize()
+        .unwrap_or(Vec3::X);
+    let y_raw = m_skin.y_axis.truncate();
+    let y_col = (y_raw - x_col * y_raw.dot(x_col))
+        .try_normalize()
+        .unwrap_or(Vec3::Z);
+    let z_col = x_col.cross(y_col).try_normalize().unwrap_or(Vec3::Y);
+    RegionBoneSample {
+        attach_world: attach.to_array(),
+        world_to_local_rows: [x_col.to_array(), y_col.to_array(), z_col.to_array()],
+    }
+}
+
+/// Real-time Stage C soft-body physics `PostUpdate` system (runs after `TransformSystems::Propagate`).
+/// Advances the 4 independent damped harmonic oscillators (`BreastL/R`, `GluteL/R`) from live
+/// `torsoupr_g` & `pelvis_g` world accelerations, applies volume-preserving root-pivot pendulum
+/// displacement to visible body & athletic underwear meshes in lockstep, and recomputes smooth
+/// normals. Hard-disables to exact `0.000 mm` under armor / `Compressed` mode or `Off`.
+pub(crate) fn tick_soft_body_physics(
+    time: Res<Time>,
+    mut cs: ResMut<CharacterState>,
+    globals: Query<&GlobalTransform>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    if !cs.mpfb.live.mhr_instant_mode || cs.mpfb.live.bound_meshes.is_empty() {
+        return;
+    }
+    let Some(phys_bank) = cs.mpfb.live.phys_bank.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let t0 = Instant::now();
+
+    let rec = cs.mpfb.active_recipe();
+    let underwear_on = !rec.appearance.underwear.eq_ignore_ascii_case("none");
+    let armored = cs.spec.armor.is_some();
+    let chest_fit = if armored {
+        SoftBodyChestFit::Compressed
+    } else {
+        SoftBodyChestFit::from_str_lossy(&rec.appearance.chest_fit)
+    };
+    let params = SoftBodyBodyParams {
+        is_female: rec.is_female,
+        cupsize: rec.macro_vals.cupsize,
+        firmness: rec.macro_vals.firmness,
+        glute_volume: rec
+            .bipolar_targets
+            .get("butt_size")
+            .copied()
+            .unwrap_or(0.0),
+        chest_fit,
+        lower_armored: armored || chest_fit == SoftBodyChestFit::Compressed,
+        settings: rec.appearance.soft_body_settings(),
+    };
+
+    if cs.mpfb.live.phys_reset_requested {
+        cs.mpfb.live.phys_solver.reset();
+        cs.mpfb.live.last_phys_disp_z_mm = [0.0; 4];
+        cs.mpfb.live.peak_phys_disp_mm = [0.0; 4];
+        cs.mpfb.live.phys_reset_requested = false;
+    }
+
+    let root_mat = cs
+        .mpfb
+        .live
+        .phys_bone_cache
+        .body_root
+        .and_then(|e| globals.get(e).ok())
+        .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
+    let chest_mat = cs
+        .mpfb
+        .live
+        .phys_bone_cache
+        .chest_joint
+        .and_then(|(e, inv_bind)| globals.get(e).ok().map(|gt| gt.to_matrix() * inv_bind))
+        .unwrap_or(root_mat);
+    let pelvis_mat = cs
+        .mpfb
+        .live
+        .phys_bone_cache
+        .pelvis_joint
+        .and_then(|(e, inv_bind)| globals.get(e).ok().map(|gt| gt.to_matrix() * inv_bind))
+        .unwrap_or(root_mat);
+
+    let samples = [
+        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[0]),
+        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[1]),
+        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[2]),
+        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[3]),
+    ];
+
+    if let Some(dv) = cs.mpfb.live.pending_phys_impulse.take() {
+        cs.mpfb.live.phys_solver.apply_impulse(dv, &params);
+    }
+
+    if let Some(step_s) = cs.mpfb.live.pending_phys_step_s.take() {
+        let mut rem = step_s.clamp(0.0, 3.0);
+        const SUB_DT: f32 = 1.0 / 60.0;
+        while rem > 1e-5 {
+            let h = rem.min(SUB_DT);
+            cs.mpfb
+                .live
+                .phys_solver
+                .step(h, &samples, [0.0, -9.81, 0.0], &params);
+            rem -= h;
+        }
+    } else if !cs.mpfb.live.phys_manual_freeze {
+        let dt = time.delta_secs();
+        cs.mpfb
+            .live
+            .phys_solver
+            .step(dt, &samples, [0.0, -9.81, 0.0], &params);
+    }
+    let disp_mm = cs.mpfb.live.phys_solver.displacements_mm();
+    let disps = cs.mpfb.live.phys_solver.displacements();
+    cs.mpfb.live.last_phys_disp_mm = disp_mm;
+    cs.mpfb.live.last_phys_disp_z_mm = [
+        disps[0][2] * 1000.0,
+        disps[1][2] * 1000.0,
+        disps[2][2] * 1000.0,
+        disps[3][2] * 1000.0,
+    ];
+    for i in 0..4 {
+        cs.mpfb.live.peak_phys_disp_mm[i] = cs.mpfb.live.peak_phys_disp_mm[i].max(disp_mm[i]);
+    }
+
+    let active_nonzero = cs.mpfb.live.phys_solver.is_non_zero();
+    if !active_nonzero && !cs.mpfb.live.phys_applied_nonzero {
+        cs.mpfb.live.last_phys_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
+        return;
+    }
+
+    let solver = cs.mpfb.live.phys_solver.clone();
+    for slot in &mut cs.mpfb.live.bound_meshes {
+        let Some(bm) = slot.as_mut() else {
+            continue;
+        };
+        let visible = match bm.role {
+            MorphMeshRole::BodyClothed | MorphMeshRole::Underwear => underwear_on,
+            MorphMeshRole::BodyBare => !underwear_on,
+            _ => false,
+        };
+        if !visible {
+            continue;
+        }
+        let Some(pm_idx) = bm.phys_mesh_idx else {
+            continue;
+        };
+        let Some(mw) = phys_bank.meshes.get(pm_idx) else {
+            continue;
+        };
+        if mw.indices.is_empty() {
+            continue;
+        }
+        if active_nonzero {
+            solver.apply_to_mesh(&bm.morphed_pos, &mut bm.scratch_pos, mw);
+            if let Some(ref mut nm) = bm.normal_mesh {
+                bm.scratch_nrm.copy_from_slice(&bm.morphed_nrm);
+                nm.recompute_into(&bm.base_nrm, &bm.scratch_pos, &mut bm.scratch_nrm);
+            }
+            if let Some(mut mesh) = meshes.get_mut(&bm.handle) {
+                if let Some(VertexAttributeValues::Float32x3(pos)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                    && pos.len() == bm.scratch_pos.len()
+                {
+                    pos.copy_from_slice(&bm.scratch_pos);
+                }
+                if let Some(VertexAttributeValues::Float32x3(nrm)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                    && nrm.len() == bm.scratch_nrm.len()
+                {
+                    nrm.copy_from_slice(&bm.scratch_nrm);
+                }
+            }
+        } else if let Some(mut mesh) = meshes.get_mut(&bm.handle) {
+            if let Some(VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                && pos.len() == bm.morphed_pos.len()
+            {
+                pos.copy_from_slice(&bm.morphed_pos);
+            }
+            if let Some(VertexAttributeValues::Float32x3(nrm)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                && nrm.len() == bm.morphed_nrm.len()
+            {
+                nrm.copy_from_slice(&bm.morphed_nrm);
+            }
+        }
+    }
+    cs.mpfb.live.phys_applied_nonzero = active_nonzero;
+    cs.mpfb.live.last_phys_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
 }
 
 /// Non-blocking Bevy Update system that starts/polls the warm Blender worker,
@@ -2965,10 +3388,67 @@ pub(crate) fn draw_mpfb_section(
                                     && !cur_fit.eq_ignore_ascii_case(id)
                                 {
                                     cs.mpfb.active_recipe_mut().appearance.chest_fit = id.into();
+                                    cs.mpfb.live.phys_reset_requested = true;
                                     morph_changed = true;
                                 }
                             }
                         });
+                    }
+
+                    // Stage C: Real-time Soft-Body Physics controls (Breasts & Glutes)
+                    if mhr_mode {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Soft-Body Physics (Live)")
+                                .small()
+                                .strong(),
+                        );
+                        ui.horizontal(|ui| {
+                            let cur_int = cs.mpfb.active_recipe().appearance.soft_body_physics;
+                            for &(id, label, val) in SoftBodySettings::PRESETS {
+                                let selected = (cur_int - val).abs() < 0.04;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    let app = &mut cs.mpfb.active_recipe_mut().appearance;
+                                    app.soft_body_physics = val;
+                                    if id == "off" {
+                                        cs.mpfb.live.phys_reset_requested = true;
+                                    }
+                                }
+                            }
+                            if ui.small_button("Reset").clicked() {
+                                cs.mpfb.live.phys_reset_requested = true;
+                            }
+                        });
+                        let is_fem = cs.mpfb.active_recipe().is_female;
+                        let app = &mut cs.mpfb.active_recipe_mut().appearance;
+                        ui.add(
+                            egui::Slider::new(&mut app.soft_body_physics, 0.0..=1.5)
+                                .text("Intensity"),
+                        );
+                        if is_fem {
+                            ui.add(
+                                egui::Slider::new(&mut app.breast_physics, 0.0..=1.5)
+                                    .text("Breasts"),
+                            );
+                        }
+                        ui.add(
+                            egui::Slider::new(&mut app.glute_physics, 0.0..=1.5).text("Glutes"),
+                        );
+                        let d = cs.mpfb.live.last_phys_disp_mm;
+                        let ms_txt = cs
+                            .mpfb
+                            .live
+                            .last_phys_ms
+                            .map(|m| format!("{m:.2} ms"))
+                            .unwrap_or_else(|| "idle".into());
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Live disp: B({:.2}/{:.2}) G({:.2}/{:.2}) mm • {ms_txt}",
+                                d[0], d[1], d[2], d[3]
+                            ))
+                            .small()
+                            .weak(),
+                        );
                     }
 
                     // Legacy MPFB2 `.mhclo` / `.mhmat` asset pickers (hidden in zero-Blender MHR mode)
@@ -3231,8 +3711,101 @@ pub(crate) fn handle_mpfb_command(words: &[&str], cs: &mut CharacterState) -> St
                 return "mpfb chest_fit takes natural, supported, or compressed".into();
             }
             cs.mpfb.active_recipe_mut().appearance.chest_fit = m.clone();
+            cs.mpfb.live.phys_reset_requested = true;
             cs.mpfb.mark_live_morph_dirty();
             format!("ok: mpfb chest_fit {m}")
+        }
+        ["mpfb", "physics", "status"] => {
+            let rec = cs.mpfb.active_recipe();
+            let d = cs.mpfb.live.last_phys_disp_mm;
+            let dz = cs.mpfb.live.last_phys_disp_z_mm;
+            let p = cs.mpfb.live.peak_phys_disp_mm;
+            let loaded = cs.mpfb.live.phys_bank.is_some();
+            format!(
+                "ok: physics loaded={loaded} fit={} armored={} int={:.2} breast={:.2} glute={:.2} disp_mm=[{:.3},{:.3},{:.3},{:.3}] disp_z_mm=[{:+.3},{:+.3},{:+.3},{:+.3}] peak_mm=[{:.3},{:.3},{:.3},{:.3}]",
+                rec.appearance.chest_fit,
+                cs.spec.armor.is_some(),
+                rec.appearance.soft_body_physics,
+                rec.appearance.breast_physics,
+                rec.appearance.glute_physics,
+                d[0],
+                d[1],
+                d[2],
+                d[3],
+                dz[0],
+                dz[1],
+                dz[2],
+                dz[3],
+                p[0],
+                p[1],
+                p[2],
+                p[3],
+            )
+        }
+        ["mpfb", "physics", "reset"] => {
+            cs.mpfb.live.phys_reset_requested = true;
+            "ok: mpfb physics reset".into()
+        }
+        ["mpfb", "physics", "live"] => {
+            cs.mpfb.live.phys_manual_freeze = false;
+            "ok: mpfb physics live".into()
+        }
+        ["mpfb", "physics", "freeze"] => {
+            cs.mpfb.live.phys_manual_freeze = true;
+            "ok: mpfb physics freeze".into()
+        }
+        ["mpfb", "physics", "step", secs] => {
+            let Ok(s) = secs.parse::<f32>() else {
+                return "mpfb physics step expects seconds (float)".into();
+            };
+            cs.mpfb.live.phys_manual_freeze = true;
+            cs.mpfb.live.pending_phys_step_s = Some(s.clamp(0.0, 3.0));
+            format!("ok: mpfb physics step {s:.4}s")
+        }
+        ["mpfb", "physics", "breast", val] => {
+            let Ok(v) = val.parse::<f32>() else {
+                return "mpfb physics breast expects a numeric value (0..1.5)".into();
+            };
+            let v = v.clamp(0.0, 1.5);
+            cs.mpfb.active_recipe_mut().appearance.breast_physics = v;
+            format!("ok: mpfb physics breast = {v:.2}")
+        }
+        ["mpfb", "physics", "glute", val] => {
+            let Ok(v) = val.parse::<f32>() else {
+                return "mpfb physics glute expects a numeric value (0..1.5)".into();
+            };
+            let v = v.clamp(0.0, 1.5);
+            cs.mpfb.active_recipe_mut().appearance.glute_physics = v;
+            format!("ok: mpfb physics glute = {v:.2}")
+        }
+        ["mpfb", "physics", "impulse", x, y, z] => {
+            let (Ok(vx), Ok(vy), Ok(vz)) = (x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>())
+            else {
+                return "mpfb physics impulse expects three floats: <vx> <vy> <vz>".into();
+            };
+            cs.mpfb.live.pending_phys_impulse = Some([vx, vy, vz]);
+            format!("ok: mpfb physics impulse [{vx:.3}, {vy:.3}, {vz:.3}]")
+        }
+        ["mpfb", "physics", mode] => {
+            if let Some(preset) = SoftBodySettings::preset(mode) {
+                let app = &mut cs.mpfb.active_recipe_mut().appearance;
+                app.soft_body_physics = preset.intensity;
+                app.breast_physics = preset.breast_scale;
+                app.glute_physics = preset.glute_scale;
+                if !preset.enabled {
+                    cs.mpfb.live.phys_reset_requested = true;
+                }
+                format!("ok: mpfb physics {mode} (intensity={:.2})", preset.intensity)
+            } else if let Ok(v) = mode.parse::<f32>() {
+                let v = v.clamp(0.0, 1.5);
+                cs.mpfb.active_recipe_mut().appearance.soft_body_physics = v;
+                if v <= 1e-4 {
+                    cs.mpfb.live.phys_reset_requested = true;
+                }
+                format!("ok: mpfb physics intensity = {v:.2}")
+            } else {
+                "mpfb physics takes: status | reset | off|subtle|natural|expressive|<0..1.5> | breast <v> | glute <v> | impulse <x> <y> <z>".into()
+            }
         }
         ["mpfb", "skin", field, val] => {
             let Ok(v) = val.parse::<f32>() else {
@@ -3291,7 +3864,7 @@ pub(crate) fn handle_mpfb_command(words: &[&str], cs: &mut CharacterState) -> St
                 Err(why) => why,
             }
         }
-        _ => "usage: mpfb status|set <k> <v>|target <k> <v>|underwear <athletic|none> [color]|chest_fit <natural|supported|compressed>|skin <warmth|sss|oil|micro> <v>|style <field> <val>|apply|bake|reset|save <path>|load <path>".into(),
+        _ => "usage: mpfb status|set <k> <v>|target <k> <v>|underwear <athletic|none> [color]|chest_fit <natural|supported|compressed>|physics <status|reset|off|subtle|natural|expressive|v>|skin <warmth|sss|oil|micro> <v>|style <field> <val>|apply|bake|reset|save <path>|load <path>".into(),
     }
 }
 

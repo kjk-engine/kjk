@@ -52,6 +52,10 @@ pub struct NodeMeta {
     pub position: [f32; 3],
     /// KOTOR `(w, x, y, z)`.
     pub orientation: [f32; 4],
+    /// When `true`, `--preserve-skeleton` applies this node's GLB/sidecar transform instead of
+    /// inheriting the reference skeleton transform verbatim (while still preserving `animated`,
+    /// hooks, lights, and reference animations).
+    pub override_transform: bool,
     pub light: Option<LightMeta>,
 }
 
@@ -343,6 +347,9 @@ impl Sidecar {
             }
             let _ = writeln!(s, "number = {}", node.number);
             let _ = writeln!(s, "animated = {}", node.animated);
+            if node.override_transform {
+                let _ = writeln!(s, "override_transform = true");
+            }
             let _ = writeln!(s, "position = {}", fmt_arr3(node.position));
             let _ = writeln!(s, "orientation = {}", fmt_arr4(node.orientation));
             if let Some(l) = &node.light {
@@ -628,6 +635,7 @@ fn parse_node_table(tbl: &Table) -> Result<NodeMeta, String> {
     let animated = opt_bool(tbl, "animated").unwrap_or(true);
     let position = opt_f32_arr3(tbl, "position")?.unwrap_or([0.0, 0.0, 0.0]);
     let orientation = opt_f32_arr4(tbl, "orientation")?.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let override_transform = opt_bool(tbl, "override_transform").unwrap_or(false);
     let light = match tbl.get("light") {
         Some(Item::Value(Value::InlineTable(it))) => Some(LightMeta {
             flare_radius: inline_f32(it, "flare_radius").unwrap_or(0.0),
@@ -651,6 +659,7 @@ fn parse_node_table(tbl: &Table) -> Result<NodeMeta, String> {
         animated,
         position,
         orientation,
+        override_transform,
         light,
     })
 }
