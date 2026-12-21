@@ -12,7 +12,7 @@
 //!   unchanged 4K maps), and respawns ONLY the character entities under
 //!   `SceneRoot` while leaving the neutral stage or real KOTOR module intact!
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,7 +32,11 @@ use kjk_game::viewer::{
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::anim_catalog::{
+    self, ActionReelState, AnimCategory, ClipMeta, ClipSource, JaRigContext, ReelPreset,
+};
 use crate::state::EditorState;
+use crate::theme;
 use crate::watch::{AssetWatcher, WatchChange};
 
 /// Canonical base mannequin presets (`--mannequin female|male`).
@@ -207,10 +211,28 @@ pub(crate) struct CharacterState {
     pub(crate) head_rigid: HeadRigid,
     /// Available clips in the current body's supermodel chain `(name, length_s)`.
     pub(crate) available_clips: Vec<(String, f32)>,
+    /// Unified, human-named clip catalog (`rest` + KOTOR supermodel clips +
+    /// optional curated Jedi Academy retargeted clips).
+    pub(crate) clip_catalog: Vec<ClipMeta>,
     pub(crate) active_clip: Option<String>,
+    /// Exact duration (seconds) of the currently playing clip (`0.0` for `rest`).
+    pub(crate) active_clip_len: f32,
     pub(crate) clip_playing: bool,
     pub(crate) clip_speed: f32,
     pub(crate) clip_time: f32,
+    /// Active category filter in the animation browser.
+    pub(crate) clip_category: AnimCategory,
+    /// Curated multi-clip showcase reel playback state.
+    pub(crate) reel: ActionReelState,
+    /// Next clip queued by the showcase reel (or post-reload JA resume),
+    /// applied cleanly on the next `run_pending_commands` tick.
+    pub(crate) pending_reel_clip: Option<String>,
+    /// True when a local Jedi Academy install was detected (respects `KJK_NO_JA`).
+    pub(crate) ja_available: bool,
+    /// Lazily loaded JA humanoid rig (`kyle/model.glm`, `_humanoid.gla`, `animation.cfg`).
+    pub(crate) ja_rig: Option<JaRigContext>,
+    /// Retargeted JA clips cached per `(body_model_lower, clip_id_upper)`.
+    pub(crate) ja_clip_cache: HashMap<(String, String), Arc<asset_odyssey::anim::AnimationIr>>,
     /// Optional manual eyelid tuning override `(gain, max_turn_deg)` for Phase 3.
     pub(crate) eyelid_override: Option<(f32, f32)>,
     /// Active `.lip`/`.wav` speech preview.
@@ -311,10 +333,18 @@ impl CharacterState {
             head_model_idx: None,
             head_rigid: HeadRigid::default(),
             available_clips: Vec::new(),
+            clip_catalog: Vec::new(),
             active_clip: None,
+            active_clip_len: 0.0,
             clip_playing: true,
             clip_speed: 1.0,
             clip_time: 0.0,
+            clip_category: AnimCategory::All,
+            reel: ActionReelState::default(),
+            pending_reel_clip: None,
+            ja_available: false,
+            ja_rig: None,
+            ja_clip_cache: HashMap::new(),
             eyelid_override: None,
             speech: None,
             physics_enabled: true,
@@ -355,6 +385,112 @@ impl CharacterState {
 
     pub(crate) fn is_busy(&self) -> bool {
         self.pending_reload.is_some() || self.triptych.is_some()
+    }
+
+    /// Rebuilds the unified human-readable animation catalog for the current
+    /// character's supermodel clips (plus curated `[JA]` clips when JA is present).
+    pub(crate) fn refresh_clip_catalog(&mut self, resolver: &Resolver) {
+        let twoda_descs = anim_catalog::load_twoda_descriptions(resolver);
+        self.clip_catalog =
+            anim_catalog::build_catalog(&self.available_clips, &twoda_descs, self.ja_available);
+        if self.reel.active {
+            let prev_id = self.reel.current_step().map(|s| s.clip_id.clone());
+            self.reel.steps = anim_catalog::resolve_reel(self.reel.preset, &self.clip_catalog);
+            if let Some(prev) = prev_id
+                && let Some(pos) = self
+                    .reel
+                    .steps
+                    .iter()
+                    .position(|s| s.clip_id.eq_ignore_ascii_case(&prev))
+            {
+                self.reel.index = pos;
+            } else {
+                self.reel.index = 0;
+            }
+        }
+    }
+
+    pub(crate) fn active_clip_meta(&self) -> Option<&ClipMeta> {
+        let active = self.active_clip.as_deref()?;
+        self.clip_catalog
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(active))
+    }
+
+    pub(crate) fn active_clip_title(&self) -> String {
+        if let Some(meta) = self.active_clip_meta() {
+            meta.title.clone()
+        } else if let Some(active) = self.active_clip.as_deref() {
+            if active.eq_ignore_ascii_case("rest") {
+                "Rest / Bind Pose (A-Pose)".into()
+            } else {
+                active.to_string()
+            }
+        } else {
+            "Rest / Bind Pose (A-Pose)".into()
+        }
+    }
+
+    pub(crate) fn ensure_ja_rig(&mut self) -> Result<&JaRigContext, String> {
+        if self.ja_rig.is_none() {
+            let loaded = JaRigContext::load()?;
+            self.ja_rig = Some(loaded);
+        }
+        Ok(self.ja_rig.as_ref().expect("just loaded"))
+    }
+
+    /// Starts (or switches) a curated Showcase Reel and queues its first clip.
+    pub(crate) fn start_reel(&mut self, preset: ReelPreset) -> Result<String, String> {
+        let steps = anim_catalog::resolve_reel(preset, &self.clip_catalog);
+        if steps.is_empty() {
+            return Err(format!(
+                "no playable clips found for {} reel on this character",
+                preset.label()
+            ));
+        }
+        let first_id = steps[0].clip_id.clone();
+        let first_title = steps[0].title.clone();
+        let count = steps.len();
+        self.reel = ActionReelState {
+            active: true,
+            preset,
+            steps,
+            index: 0,
+            step_elapsed_s: 0.0,
+        };
+        self.clip_playing = true;
+        self.clip_time = 0.0;
+        self.pending_reel_clip = Some(first_id.clone());
+        Ok(format!(
+            "ok: {} reel started ({count} moves, 1/{count}: {first_title} [{first_id}])",
+            preset.label()
+        ))
+    }
+
+    /// Steps the active Showcase Reel forward or backward (`+1` / `-1`).
+    pub(crate) fn step_reel(&mut self, delta: isize) -> Result<String, String> {
+        if self.reel.steps.is_empty() {
+            self.reel.steps = anim_catalog::resolve_reel(self.reel.preset, &self.clip_catalog);
+        }
+        if self.reel.steps.is_empty() {
+            return Err("no clips available for reel".into());
+        }
+        let len = self.reel.steps.len() as isize;
+        self.reel.index = (self.reel.index as isize + delta).rem_euclid(len) as usize;
+        self.reel.step_elapsed_s = 0.0;
+        self.reel.active = true;
+        self.clip_playing = true;
+        self.clip_time = 0.0;
+        let step = &self.reel.steps[self.reel.index];
+        let msg = format!(
+            "ok: reel {}/{}: {} [{}]",
+            self.reel.index + 1,
+            self.reel.steps.len(),
+            step.title,
+            step.clip_id
+        );
+        self.pending_reel_clip = Some(step.clip_id.clone());
+        Ok(msg)
     }
 }
 
@@ -992,13 +1128,16 @@ pub(crate) fn build_character_scene(
     let body_idx = view.body;
     let head_idx = kjk_game::face::hung_head(&scene.models, body_idx);
 
-    // Populate supermodel clip catalog for the animation browser (Phase 3).
+    // Populate supermodel clip catalog + optional JA combat catalog (Phase 3).
+    char_state.ja_available = anim_catalog::ja_install_available();
     char_state.available_clips = kjk_game::viewer::list_clips_in_chain(
         &mut loader.models,
         resolver,
         &scene.models[body_idx].ir,
     );
+    char_state.refresh_clip_catalog(resolver);
     char_state.active_clip = scene.models[body_idx].clip.as_ref().map(|c| c.name.clone());
+    char_state.active_clip_len = scene.models[body_idx].clip.as_ref().map_or(0.0, |c| c.length);
 
     // Optional Phase 4 side-by-side vanilla comparison clone (offset +1.1 m X,
     // using `Resolver::stock` + namespaced `stock::` texture keys so stock and
@@ -1441,19 +1580,35 @@ fn run_tier2_character_respawn(
 
     // Refresh clip catalog only when body model changed or list is empty.
     let body_local = body_idx - stage_base;
-    if char_state.available_clips.is_empty()
-        || !char_state
-            .stats
-            .body_model
-            .eq_ignore_ascii_case(&new_models[body_local].ir.name)
-    {
+    let body_changed = !char_state
+        .stats
+        .body_model
+        .eq_ignore_ascii_case(&new_models[body_local].ir.name);
+    let prev_ja_clip = char_state
+        .active_clip
+        .clone()
+        .filter(|id| anim_catalog::is_ja_clip_id(id));
+    if char_state.available_clips.is_empty() || body_changed {
         char_state.available_clips = kjk_game::viewer::list_clips_in_chain(
             &mut loader.models,
             resolver,
             &new_models[body_local].ir,
         );
+        if body_changed {
+            char_state.ja_clip_cache.clear();
+        }
+        char_state.refresh_clip_catalog(resolver);
     }
     char_state.active_clip = new_models[body_local].clip.as_ref().map(|c| c.name.clone());
+    char_state.active_clip_len = new_models[body_local]
+        .clip
+        .as_ref()
+        .map_or(0.0, |c| c.length);
+    if let Some(ja_id) = prev_ja_clip
+        && char_state.pending_reel_clip.is_none()
+    {
+        char_state.pending_reel_clip = Some(ja_id);
+    }
 
     // Everything validated cleanly! Now despawn ONLY the old character entities.
     for entity in char_state.char_entities.drain(..) {
@@ -1993,13 +2148,26 @@ pub(crate) fn apply_clip_live(
             m.clip = None;
         }
         cs.active_clip = Some("rest".into());
+        cs.active_clip_len = 0.0;
         cs.spec.clip = Some("rest".into());
         cs.mpfb.live.phys_reset_requested = true;
-        return Ok("ok: clip set to rest pose".into());
+        return Ok("ok: Rest / Bind Pose [rest]".into());
     }
     let mut cache = BTreeMap::new();
-    let chosen = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &body_placed.ir, clip_name)?
-        .ok_or_else(|| format!("clip '{clip_name}' not found in supermodel chain"))?;
+    let mut is_ja = false;
+    let chosen = if anim_catalog::is_ja_clip_id(clip_name) {
+        is_ja = true;
+        resolve_ja_clip_cached(cs, &body_placed.ir, resolver, clip_name)?
+    } else if let Some(found) =
+        kjk_game::viewer::clip(&mut cache, resolver, cs.game, &body_placed.ir, clip_name)?
+    {
+        found
+    } else if cs.ja_available {
+        is_ja = true;
+        resolve_ja_clip_cached(cs, &body_placed.ir, resolver, clip_name)?
+    } else {
+        return Err(format!("clip '{clip_name}' not found in supermodel chain"));
+    };
     let length = chosen.length;
     if let Some(m) = scene.models.get_mut(body_idx) {
         m.clip = Some(Arc::clone(&chosen));
@@ -2024,17 +2192,58 @@ pub(crate) fn apply_clip_live(
             m.clip = Some(Arc::clone(&head_clip));
         }
         for (entity, sm) in scene_models {
-            if sm.index == head_idx
-                && let Some(anim) = kjk_game::scene::animator(&head_placed, &head_clip, &sm.nodes)
-            {
-                commands.entity(entity).insert(anim);
+            if sm.index == head_idx {
+                if let Some(anim) = kjk_game::scene::animator(&head_placed, &head_clip, &sm.nodes) {
+                    commands.entity(entity).insert(anim);
+                } else {
+                    // Clip has no facial tracks (e.g. retargeted JA combat clip):
+                    // clear any previous head Animator so eyes/jaw return to rest.
+                    commands.entity(entity).remove::<Animator>();
+                    for (node, &ent) in head_placed.ir.nodes.iter().zip(&sm.nodes) {
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            tr.translation = Vec3::from_array(node.translation);
+                            let [x, y, z, w] = node.rotation;
+                            tr.rotation = Quat::from_xyzw(x, y, z, w);
+                        }
+                    }
+                }
             }
         }
     }
+    if let Some(meta) = cs
+        .clip_catalog
+        .iter_mut()
+        .find(|m| m.id.eq_ignore_ascii_case(clip_name))
+    {
+        meta.length_s = length;
+    }
     cs.active_clip = Some(clip_name.to_string());
-    cs.spec.clip = Some(clip_name.to_string());
+    cs.active_clip_len = length;
+    if !is_ja {
+        cs.spec.clip = Some(clip_name.to_string());
+    }
     cs.mpfb.live.phys_reset_requested = true;
-    Ok(format!("ok: clip {clip_name} ({length:.2} s)"))
+    let title = cs.active_clip_title();
+    Ok(format!("ok: {title} [{clip_name}] ({length:.2} s)"))
+}
+
+fn resolve_ja_clip_cached(
+    cs: &mut CharacterState,
+    body: &ModelIr,
+    resolver: &Resolver,
+    clip_name: &str,
+) -> Result<Arc<asset_odyssey::anim::AnimationIr>, String> {
+    let key = (body.name.to_ascii_lowercase(), clip_name.to_ascii_uppercase());
+    if let Some(cached) = cs.ja_clip_cache.get(&key) {
+        return Ok(Arc::clone(cached));
+    }
+    let game = cs.game;
+    let clip = {
+        let rig = cs.ensure_ja_rig()?;
+        rig.retarget_clip(body, resolver, game, clip_name)?
+    };
+    cs.ja_clip_cache.insert(key, Arc::clone(&clip));
+    Ok(clip)
 }
 
 /// Starts or updates a live `.lip` + `.wav` speech preview on the character's
@@ -2105,18 +2314,26 @@ pub(crate) fn tick_character_motion(
 ) {
     let dt = time.delta_secs();
 
-    // Sync clip playback speed / pause into `AnimationTime`.
-    // Always clear `anim_time.0` back to `None` when playing at 1.0x so
-    // unpausing or returning from a non-1.0 speed never leaves the clock stuck!
-    if !cs.clip_playing {
-        anim_time.0 = Some(cs.clip_time);
-    } else if (cs.clip_speed - 1.0).abs() > 1e-4 {
-        cs.clip_time += dt * cs.clip_speed;
-        anim_time.0 = Some(cs.clip_time);
-    } else {
-        cs.clip_time = time.elapsed_secs();
-        anim_time.0 = None;
+    // Drive clip playback via a monotonic clip-local clock so switching clips,
+    // scrubbing, slow-motion speed changes, and Showcase Reel transitions are
+    // 100% phase-exact with zero frame jumps.
+    if cs.clip_playing {
+        let delta_anim = (dt * cs.clip_speed).max(0.0);
+        cs.clip_time = (cs.clip_time + delta_anim).max(0.0);
+        if cs.reel.active && !cs.reel.steps.is_empty() && cs.pending_reel_clip.is_none() {
+            cs.reel.step_elapsed_s += delta_anim;
+            if let Some(step) = cs.reel.current_step()
+                && cs.reel.step_elapsed_s >= step.dwell_anim_s
+            {
+                cs.reel.index = (cs.reel.index + 1) % cs.reel.steps.len();
+                cs.reel.step_elapsed_s = 0.0;
+                if let Some(next) = cs.reel.current_step() {
+                    cs.pending_reel_clip = Some(next.clip_id.clone());
+                }
+            }
+        }
     }
+    anim_time.0 = Some(cs.clip_time.max(0.0));
 
     // Apply virtual wind if configured.
     if let Some(ref mut wind) = wind
@@ -3212,11 +3429,50 @@ pub(crate) fn handle_command(
             }
             _ => Some("clip speed takes a number in 0..=10".into()),
         },
-        ["clip", name, rest @ ..] => {
-            if let Some(t) = rest.first().and_then(|s| s.parse::<f32>().ok()) {
+        ["clip", "time", val] => match val.parse::<f32>() {
+            Ok(t) if t.is_finite() && t >= 0.0 => {
                 cs.clip_time = t;
                 cs.clip_playing = false;
+                Some(format!("ok: clip scrubbed to {t:.3} s"))
+            }
+            _ => Some("clip time takes a non-negative number (seconds)".into()),
+        },
+        ["clip", "reel"] => match cs.start_reel(cs.reel.preset) {
+            Ok(msg) => Some(msg),
+            Err(why) => Some(why),
+        },
+        ["clip", "reel", arg] => match arg.to_ascii_lowercase().as_str() {
+            "stop" | "off" => {
+                cs.reel.active = false;
+                cs.pending_reel_clip = None;
+                Some("ok: showcase reel stopped".into())
+            }
+            "next" => match cs.step_reel(1) {
+                Ok(msg) => Some(msg),
+                Err(why) => Some(why),
+            },
+            "prev" | "back" => match cs.step_reel(-1) {
+                Ok(msg) => Some(msg),
+                Err(why) => Some(why),
+            },
+            other => match ReelPreset::parse(other) {
+                Some(preset) => match cs.start_reel(preset) {
+                    Ok(msg) => Some(msg),
+                    Err(why) => Some(why),
+                },
+                None => Some(
+                    "usage: clip reel [action|move|saber|emote|next|prev|stop]".into(),
+                ),
+            },
+        },
+        ["clip", name, rest @ ..] => {
+            cs.reel.active = false;
+            cs.pending_reel_clip = None;
+            if let Some(t) = rest.first().and_then(|s| s.parse::<f32>().ok()) {
+                cs.clip_time = t.max(0.0);
+                cs.clip_playing = false;
             } else {
+                cs.clip_time = 0.0;
                 cs.clip_playing = true;
             }
             let Some(content) = content else {
@@ -3714,6 +3970,57 @@ pub(crate) fn run_pending_commands(
     mut transforms: Query<&mut Transform>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    // Apply any Showcase Reel step (or post-reload JA clip resume) cleanly
+    // before draining interactive commands.
+    if let Some(reel_clip) = cs.pending_reel_clip.take()
+        && let Some(ref mut content_res) = content
+    {
+        cs.clip_time = 0.0;
+        let scene = &mut *content_res.bypass_change_detection().0;
+        match apply_clip_live(
+            &mut commands,
+            &state.setup.resolver,
+            &mut cs,
+            &reel_clip,
+            scene,
+            &scene_models,
+            &mut transforms,
+        ) {
+            Ok(_) => {
+                // Tighten reel dwell if an on-demand JA clip revealed its exact baked length.
+                let exact_len = cs.active_clip_len;
+                let is_loop = cs.active_clip_meta().is_some_and(|m| m.is_loop);
+                let idx = cs.reel.index;
+                if cs.reel.active
+                    && exact_len > 0.1
+                    && let Some(step) = cs.reel.steps.get_mut(idx)
+                    && step.clip_id.eq_ignore_ascii_case(&reel_clip)
+                {
+                    if is_loop {
+                        let reps = (2.1 / exact_len).round().clamp(2.0, 4.0);
+                        step.dwell_anim_s = (reps * exact_len).max(1.4);
+                    } else {
+                        step.dwell_anim_s = exact_len.max(0.85);
+                    }
+                }
+            }
+            Err(why) => {
+                state.say(format!("reel skip [{reel_clip}]: {why}"));
+                let idx = cs.reel.index;
+                if cs.reel.active && cs.reel.steps.len() > 1 {
+                    cs.reel.steps.remove(idx);
+                    cs.reel.index = idx % cs.reel.steps.len();
+                    cs.reel.step_elapsed_s = 0.0;
+                    if let Some(next) = cs.reel.current_step() {
+                        cs.pending_reel_clip = Some(next.clip_id.clone());
+                    }
+                } else {
+                    cs.reel.active = false;
+                }
+            }
+        }
+    }
+
     if state.pending_char_commands.is_empty() {
         return;
     }
@@ -3762,7 +4069,7 @@ pub(crate) fn character_panel(
     }
 
     egui::Panel::right("character_preview_panel")
-        .default_size(300.0)
+        .default_size(336.0)
         .show(root, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Character Studio");
@@ -3881,6 +4188,9 @@ pub(crate) fn character_panel(
                 });
 
                 ui.separator();
+                draw_animation_section(ui, state, cs);
+
+                ui.separator();
                 crate::mpfb::draw_mpfb_section(ui, state, cs);
 
                 ui.separator();
@@ -3933,78 +4243,6 @@ pub(crate) fn character_panel(
                             state.pending_commands.push("stage neutral".into());
                         }
                     });
-                });
-
-                ui.separator();
-                ui.collapsing("Animation & Speech", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for pose in ["rest", "pause1", "walk", "run", "tlknorm", "victory1"] {
-                            if ui.small_button(pose).clicked() {
-                                state.pending_commands.push(format!("clip {pose}"));
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui
-                            .small_button(if cs.clip_playing { "Pause" } else { "Play" })
-                            .clicked()
-                        {
-                            cs.clip_playing = !cs.clip_playing;
-                        }
-                        ui.add(egui::Slider::new(&mut cs.clip_speed, 0.0..=2.5).text("Speed"));
-                    });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut cs.clip_filter)
-                            .hint_text("Filter supermodel clips..."),
-                    );
-                    let filter = cs.clip_filter.to_ascii_lowercase();
-                    egui::ScrollArea::vertical()
-                        .id_salt("clip_browser_scroll")
-                        .max_height(120.0)
-                        .show(ui, |ui| {
-                            for (name, len) in &cs.available_clips {
-                                if !filter.is_empty()
-                                    && !name.to_ascii_lowercase().contains(&filter)
-                                {
-                                    continue;
-                                }
-                                let active = cs.active_clip.as_deref() == Some(name.as_str());
-                                if ui
-                                    .selectable_label(active, format!("{name} ({len:.2}s)"))
-                                    .clicked()
-                                {
-                                    state.pending_commands.push(format!("clip {name}"));
-                                }
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut cs.talk_input)
-                                .hint_text("VO resref (.lip/.wav)")
-                                .desired_width(140.0),
-                        );
-                        if ui.small_button("Talk").clicked() && !cs.talk_input.trim().is_empty() {
-                            state
-                                .pending_commands
-                                .push(format!("talk {}", cs.talk_input.trim()));
-                        }
-                    });
-                    if let Some(ref mut speech) = cs.speech {
-                        ui.label(
-                            egui::RichText::new(format!("Line: {}", speech.vo_resref)).small(),
-                        );
-                        let mut coart = speech.coarticulation;
-                        if ui.checkbox(&mut coart, "Speech coarticulation").changed() {
-                            speech.coarticulation = coart;
-                        }
-                        let len = speech.lip.length.max(0.01);
-                        if ui
-                            .add(egui::Slider::new(&mut speech.time, 0.0..=len).text("Line (s)"))
-                            .dragged()
-                        {
-                            speech.playing = false;
-                        }
-                    }
                 });
 
                 ui.separator();
@@ -4107,6 +4345,469 @@ pub(crate) fn character_panel(
         ui_state.viewport,
         root.ctx().pointer_hover_pos(),
     );
+}
+
+/// Renders the high-UX `"Animation & Action Reel"` section in the Character
+/// Studio sidebar: Now Playing + scrubber, one-click Showcase Reels, slow-mo
+/// speed presets, natural-language search with dual human-name + raw-ID rows,
+/// and collapsible `.lip` voice preview.
+fn draw_animation_section(
+    ui: &mut egui::Ui,
+    state: &mut EditorState,
+    cs: &mut CharacterState,
+) {
+    egui::CollapsingHeader::new("Animation & Action Reel")
+        .id_salt("character_animation_action_reel")
+        .default_open(true)
+        .show(ui, |ui| {
+            // --- 1. Now Playing card + interactive timeline scrubber ---
+            let active_id = cs.active_clip.as_deref().unwrap_or("rest").to_string();
+            let active_title = cs.active_clip_title();
+            let active_source = cs
+                .active_clip_meta()
+                .map_or(ClipSource::Rest, |m| m.source);
+            let active_len = cs.active_clip_len;
+
+            egui::Frame::group(ui.style())
+                .fill(theme::BACKGROUND)
+                .stroke(egui::Stroke::new(1.0, theme::DIVIDER))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&active_title)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.horizontal(|ui| {
+                        let badge_color = match active_source {
+                            ClipSource::JediAcademy => theme::OK,
+                            ClipSource::Kotor => theme::TEXT_DIM,
+                            ClipSource::Rest => theme::TEXT_DIM,
+                        };
+                        ui.label(
+                            egui::RichText::new(active_source.badge())
+                                .small()
+                                .monospace()
+                                .color(badge_color),
+                        );
+                        ui.label(
+                            egui::RichText::new(&active_id)
+                                .small()
+                                .monospace()
+                                .color(theme::TEXT_DIM),
+                        );
+                        if active_len > 0.01 {
+                            let phase = cs.clip_time.rem_euclid(active_len);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{phase:.2}s / {active_len:.2}s"
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                },
+                            );
+                        }
+                    });
+                    if active_len > 0.01 {
+                        let mut phase = cs.clip_time.rem_euclid(active_len);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("-1f")
+                                .on_hover_text("Step back 1 frame (1/30 s)")
+                                .clicked()
+                            {
+                                cs.clip_playing = false;
+                                cs.clip_time = (phase - 1.0 / 30.0).rem_euclid(active_len);
+                            }
+                            let scrub = ui.add(
+                                egui::Slider::new(&mut phase, 0.0..=active_len)
+                                    .show_value(false),
+                            );
+                            if scrub.changed() {
+                                cs.clip_playing = false;
+                                cs.clip_time = phase;
+                            }
+                            if ui
+                                .small_button("+1f")
+                                .on_hover_text("Step forward 1 frame (1/30 s)")
+                                .clicked()
+                            {
+                                cs.clip_playing = false;
+                                cs.clip_time = (phase + 1.0 / 30.0).rem_euclid(active_len);
+                            }
+                        });
+                    }
+                });
+
+            ui.add_space(4.0);
+
+            // --- 2. Curated Showcase Reel controls ---
+            ui.horizontal(|ui| {
+                let reel_btn = if cs.reel.active {
+                    egui::Button::new(
+                        egui::RichText::new("Stop Reel")
+                            .strong()
+                            .color(theme::ON_ACCENT),
+                    )
+                    .fill(theme::WARN)
+                } else {
+                    egui::Button::new(
+                        egui::RichText::new(format!("Play {} Reel", cs.reel.preset.label()))
+                            .strong()
+                            .color(theme::ON_ACCENT),
+                    )
+                    .fill(theme::ACCENT)
+                };
+                if ui
+                    .add(reel_btn)
+                    .on_hover_text(
+                        "Automatically cycle curated combat, locomotion, and stance moves so you can orbit and inspect the character in motion",
+                    )
+                    .clicked()
+                {
+                    if cs.reel.active {
+                        state.pending_commands.push("clip reel stop".into());
+                    } else {
+                        state
+                            .pending_commands
+                            .push(format!("clip reel {}", cs.reel.preset.key()));
+                    }
+                }
+                if ui
+                    .small_button("Prev")
+                    .on_hover_text("Previous move in showcase reel")
+                    .clicked()
+                {
+                    state.pending_commands.push("clip reel prev".into());
+                }
+                if ui
+                    .small_button("Next")
+                    .on_hover_text("Next move in showcase reel")
+                    .clicked()
+                {
+                    state.pending_commands.push("clip reel next".into());
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Reel:").small().color(theme::TEXT_DIM));
+                for &preset in ReelPreset::ALL {
+                    let selected = cs.reel.preset == preset;
+                    if ui.selectable_label(selected, preset.label()).clicked() {
+                        cs.reel.preset = preset;
+                        if cs.reel.active {
+                            state
+                                .pending_commands
+                                .push(format!("clip reel {}", preset.key()));
+                        }
+                    }
+                }
+            });
+
+            if cs.reel.active && !cs.reel.steps.is_empty() {
+                let idx = cs.reel.index + 1;
+                let total = cs.reel.steps.len();
+                let (step_badge, step_title) = cs
+                    .reel
+                    .current_step()
+                    .map_or(("", ""), |s| (s.source.badge(), s.title.as_str()));
+                ui.label(
+                    egui::RichText::new(format!("Reel {idx}/{total} [{step_badge}] • {step_title}"))
+                        .small()
+                        .color(theme::OK),
+                );
+                ui.add(
+                    egui::ProgressBar::new(cs.reel.progress())
+                        .desired_height(4.0)
+                        .fill(theme::OK),
+                );
+            }
+
+            ui.add_space(4.0);
+
+            // --- 3. Playback & Slow-Motion controls ---
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button(if cs.clip_playing { "Pause" } else { "Play" })
+                    .clicked()
+                {
+                    cs.clip_playing = !cs.clip_playing;
+                }
+                for (speed, label) in [
+                    (0.10_f32, "0.1x"),
+                    (0.25, "0.25x"),
+                    (0.50, "0.5x"),
+                    (1.00, "1x"),
+                    (1.50, "1.5x"),
+                ] {
+                    let active = (cs.clip_speed - speed).abs() < 0.02;
+                    if ui
+                        .selectable_label(active, label)
+                        .on_hover_text(format!("Set playback speed to {label}"))
+                        .clicked()
+                    {
+                        cs.clip_speed = speed;
+                        cs.clip_playing = true;
+                    }
+                }
+            });
+            ui.add(
+                egui::Slider::new(&mut cs.clip_speed, 0.05..=2.5)
+                    .text("Speed")
+                    .suffix("x")
+                    .fixed_decimals(2),
+            );
+
+            // --- 4. Quick Jump poses (verified real IDs, single crisp row) ---
+            ui.horizontal_wrapped(|ui| {
+                for (id, label) in [
+                    ("rest", "Rest"),
+                    ("pause1", "Idle"),
+                    ("walk", "Walk"),
+                    ("run", "Run"),
+                    ("g2w1", "Draw"),
+                    ("c2a1", "Slash"),
+                ] {
+                    let active = active_id.eq_ignore_ascii_case(id);
+                    if ui
+                        .selectable_label(active, label)
+                        .on_hover_text(format!("Play {label} [{id}]"))
+                        .clicked()
+                    {
+                        state.pending_commands.push(format!("clip {id}"));
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+
+            // --- 5. Natural-Language Search + Category Filter Chips ---
+            ui.horizontal(|ui| {
+                let clear_w = if cs.clip_filter.is_empty() { 0.0 } else { 26.0 };
+                ui.add(
+                    egui::TextEdit::singleline(&mut cs.clip_filter)
+                        .hint_text("Search: draw, slash, strafe, stab, run, c2a1...")
+                        .desired_width((ui.available_width() - clear_w).max(120.0)),
+                );
+                if !cs.clip_filter.is_empty()
+                    && ui
+                        .small_button("x")
+                        .on_hover_text("Clear search")
+                        .clicked()
+                {
+                    cs.clip_filter.clear();
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                for &cat in AnimCategory::UI_TABS {
+                    let selected = cs.clip_category == cat;
+                    if ui
+                        .selectable_label(selected, cat.chip_label())
+                        .on_hover_text(cat.display_name())
+                        .clicked()
+                    {
+                        cs.clip_category = cat;
+                    }
+                }
+                if cs.ja_available {
+                    let selected = cs.clip_category == AnimCategory::JediAcademy;
+                    if ui
+                        .selectable_label(selected, AnimCategory::JediAcademy.chip_label())
+                        .on_hover_text("Show Jedi Academy retargeted combat & movement clips")
+                        .clicked()
+                    {
+                        cs.clip_category = AnimCategory::JediAcademy;
+                    }
+                }
+            });
+
+            // Filter and rank catalog entries by relevance.
+            let query_low = cs.clip_filter.to_ascii_lowercase();
+            let mut matches: Vec<(u8, usize)> = cs
+                .clip_catalog
+                .iter()
+                .enumerate()
+                .filter(|(_, meta)| match cs.clip_category {
+                    AnimCategory::All => true,
+                    AnimCategory::JediAcademy => meta.source == ClipSource::JediAcademy,
+                    cat => meta.category == cat,
+                })
+                .filter_map(|(i, meta)| meta.match_score(&query_low).map(|score| (score, i)))
+                .collect();
+            matches.sort_by(|&(sa, ia), &(sb, ib)| {
+                sa.cmp(&sb).then_with(|| {
+                    let a = &cs.clip_catalog[ia];
+                    let b = &cs.clip_catalog[ib];
+                    a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id))
+                })
+            });
+
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} of {} animations{}",
+                    matches.len(),
+                    cs.clip_catalog.len(),
+                    if cs.ja_available {
+                        " (KOTOR + JA)"
+                    } else {
+                        " (KOTOR)"
+                    }
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+
+            // --- 6. Dual-Label Scrollable Animation List ---
+            let mut clicked_clip: Option<String> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("clip_browser_scroll")
+                .max_height(215.0)
+                .show(ui, |ui| {
+                    if matches.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No matching animations. Try 'draw', 'slash', 'run', 'strafe', or clear filters.")
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    for &(_, idx) in &matches {
+                        let meta = &cs.clip_catalog[idx];
+                        let is_active = active_id.eq_ignore_ascii_case(&meta.id);
+                        let row_fill = if is_active {
+                            theme::RAISED
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        let row_stroke = if is_active {
+                            egui::Stroke::new(1.0, theme::ACCENT)
+                        } else {
+                            egui::Stroke::NONE
+                        };
+                        let resp = egui::Frame::new()
+                            .fill(row_fill)
+                            .stroke(row_stroke)
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new(&meta.title)
+                                        .strong()
+                                        .color(if is_active {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::TEXT
+                                        }),
+                                );
+                                ui.horizontal(|ui| {
+                                    if meta.source == ClipSource::JediAcademy {
+                                        ui.label(
+                                            egui::RichText::new("JA")
+                                                .small()
+                                                .monospace()
+                                                .color(theme::OK),
+                                        );
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(&meta.id)
+                                            .small()
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    if meta.length_s > 0.01 {
+                                        ui.label(
+                                            egui::RichText::new(format!("• {:.2}s", meta.length_s))
+                                                .small()
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                    }
+                                    if let Some(weapon) = meta.weapon_tag {
+                                        ui.label(
+                                            egui::RichText::new(format!("• {weapon}"))
+                                                .small()
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.on_hover_ui(|ui| {
+                            ui.label(egui::RichText::new(&meta.title).strong());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "ID: {}  |  Source: {}  |  Category: {}",
+                                    meta.id,
+                                    meta.source.badge(),
+                                    meta.category.display_name()
+                                ))
+                                .small()
+                                .monospace(),
+                            );
+                            if let Some(ref desc) = meta.official_desc {
+                                ui.label(egui::RichText::new(format!("2DA / Info: {desc}")).small());
+                            }
+                            if meta.length_s > 0.01 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Duration: {:.2} s ({})",
+                                        meta.length_s,
+                                        if meta.is_loop { "loop" } else { "one-shot" }
+                                    ))
+                                    .small(),
+                                );
+                            }
+                        });
+                        if resp.clicked() {
+                            clicked_clip = Some(meta.id.clone());
+                        }
+                    }
+                });
+            if let Some(clip_id) = clicked_clip {
+                state.pending_commands.push(format!("clip {clip_id}"));
+            }
+
+            // --- 7. Speech / Lip-Sync preview (nested neatly) ---
+            ui.add_space(4.0);
+            ui.collapsing("Voice / Lip-Sync (.lip)", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut cs.talk_input)
+                            .hint_text("VO resref (.lip/.wav)")
+                            .desired_width(150.0),
+                    );
+                    if ui.small_button("Talk").clicked() && !cs.talk_input.trim().is_empty() {
+                        state
+                            .pending_commands
+                            .push(format!("talk {}", cs.talk_input.trim()));
+                    }
+                });
+                if let Some(ref mut speech) = cs.speech {
+                    ui.label(
+                        egui::RichText::new(format!("Line: {}", speech.vo_resref)).small(),
+                    );
+                    let mut coart = speech.coarticulation;
+                    if ui.checkbox(&mut coart, "Speech coarticulation").changed() {
+                        speech.coarticulation = coart;
+                    }
+                    let len = speech.lip.length.max(0.01);
+                    if ui
+                        .add(egui::Slider::new(&mut speech.time, 0.0..=len).text("Line (s)"))
+                        .dragged()
+                    {
+                        speech.playing = false;
+                    }
+                }
+            });
+        });
 }
 
 /// Builds an ephemeral in-memory `Install` mounting either `--mod <dir>` or

@@ -10,6 +10,7 @@
 
 mod agent;
 mod agent_ws;
+mod anim_catalog;
 mod assets;
 mod bake;
 mod character;
