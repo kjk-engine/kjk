@@ -530,25 +530,24 @@ impl StreamPolicy {
                     }
                 }
                 CellResidencyState::GpuStaging | CellResidencyState::ResidentHidden
-                    if wants_activate =>
+                    if wants_activate
+                        && self.ensure_active_slot(sample.cell_id, max_active, &mut actions) =>
                 {
-                    if self.ensure_active_slot(sample.cell_id, max_active, &mut actions) {
-                        if let Some(rec) = self.cells.get_mut(&sample.cell_id) {
-                            rec.state = CellResidencyState::Active;
-                            rec.last_active_tick = tick;
-                            if rec.barrier_held {
-                                rec.barrier_held = false;
-                                actions.push(StreamPolicyAction::ReleasePortalBarrier {
-                                    cell_id: sample.cell_id,
-                                });
-                            }
+                    if let Some(rec) = self.cells.get_mut(&sample.cell_id) {
+                        rec.state = CellResidencyState::Active;
+                        rec.last_active_tick = tick;
+                        if rec.barrier_held {
+                            rec.barrier_held = false;
+                            actions.push(StreamPolicyAction::ReleasePortalBarrier {
+                                cell_id: sample.cell_id,
+                            });
                         }
-                        self.activations += 1;
-                        actions.push(StreamPolicyAction::ActivateCell {
-                            cell_id: sample.cell_id,
-                            key: sample.key.clone(),
-                        });
                     }
+                    self.activations += 1;
+                    actions.push(StreamPolicyAction::ActivateCell {
+                        cell_id: sample.cell_id,
+                        key: sample.key.clone(),
+                    });
                 }
                 _ => {}
             }

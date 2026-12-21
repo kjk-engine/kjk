@@ -10,11 +10,12 @@ use sim::motion::MotionState;
 
 use super::{
     BOLT_DEPTH, BOLT_LIFE_MS, BoltStages, DEPTH, FACING_M, Laid, Posed, SIZE, UNIT,
-    blade_near_victim_root, bolt_aim, bolt_tints, burn_place, cover, first_meeting, game_to_bevy,
-    gore, head_weighted, index_list, make_room, mark_axes,
+    blade_near_victim_root, bolt_aim, bolt_tints, burn_place, cover, first_meeting, gore,
+    head_weighted, index_list, make_room, mark_axes,
 };
 use kjk_game::bolt_hits::MOST_BOLT_BURNS;
 use kjk_game::probe_kit::{Checks, check};
+use kjk_game::scene::game_to_bevy;
 
 /// The checks, for `bolt_burns` in the approved tests.
 pub fn probes() -> Checks {

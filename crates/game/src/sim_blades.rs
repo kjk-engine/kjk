@@ -595,6 +595,12 @@ impl SimBlades {
     }
 }
 
+type BladePresentation<'w> = (
+    Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
+    Option<Res<'w, crate::sim_host::SceneSwap>>,
+    Option<Res<'w, RenderOrigin>>,
+);
+
 /// The overlay's lines and the frame's gaps, after the blades are drawn.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -607,11 +613,7 @@ pub fn show(
     folder: Option<Res<RunFolder>>,
     mut opened: Local<bool>,
     mut was_empty: Local<bool>,
-    (presented, swap, origin): (
-        Option<Res<crate::sim_host::PresentedSnapshot>>,
-        Option<Res<crate::sim_host::SceneSwap>>,
-        Option<Res<RenderOrigin>>,
-    ),
+    (presented, swap, origin): BladePresentation<'_>,
 ) {
     let sim = &mut *sim;
     if !*opened {

@@ -237,10 +237,10 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
     {
         let mut snap0 = u.cell_mut(CellId(0)).unwrap().snapshot();
         for e in &mut snap0.entities {
-            if e.id == seat1_id {
-                if let Some(p) = &mut e.player {
-                    p.origin = [110.0, 0.0, 40.0];
-                }
+            if e.id == seat1_id
+                && let Some(p) = &mut e.player
+            {
+                p.origin = [110.0, 0.0, 40.0];
             }
         }
         let lvl = u.cell(CellId(0)).unwrap().sim().level().clone();
@@ -269,10 +269,10 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
     {
         let mut snap0 = u.cell_mut(CellId(0)).unwrap().snapshot();
         for e in &mut snap0.entities {
-            if e.id == seat0_id {
-                if let Some(p) = &mut e.player {
-                    p.origin = [110.0, 0.0, 40.0];
-                }
+            if e.id == seat0_id
+                && let Some(p) = &mut e.player
+            {
+                p.origin = [110.0, 0.0, 40.0];
             }
         }
         let lvl0 = u.cell(CellId(0)).unwrap().sim().level().clone();
@@ -284,10 +284,10 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
 
         let mut snap1 = u.cell_mut(CellId(1)).unwrap().snapshot();
         for e in &mut snap1.entities {
-            if e.id == seat1_id {
-                if let Some(p) = &mut e.player {
-                    p.origin = [-110.0, 0.0, -24.0];
-                }
+            if e.id == seat1_id
+                && let Some(p) = &mut e.player
+            {
+                p.origin = [-110.0, 0.0, -24.0];
             }
         }
         let lvl1 = u.cell(CellId(1)).unwrap().sim().level().clone();

@@ -166,8 +166,8 @@ pub enum UniverseStepCmd {
         generation: u64,
         cell_id: CellId,
         frame: CellFrame,
-        level: Level,
-        config: WorldConfig,
+        level: Box<Level>,
+        config: Box<WorldConfig>,
         digest: [u8; 32],
     },
     /// Deterministic in-band O(1) incremental cell demotion on the worker thread (`S8` / `M4-15`).
@@ -307,8 +307,8 @@ impl UniverseStepper {
                 generation: self.generation,
                 cell_id,
                 frame,
-                level,
-                config,
+                level: Box::new(level),
+                config: Box::new(config),
                 digest,
             });
         }
@@ -490,7 +490,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                     && *cur_gen == generation
                 {
                     let t0 = Instant::now();
-                    match u.activate_cell(cell_id, frame, level, config) {
+                    match u.activate_cell(cell_id, frame, *level, *config) {
                         Ok(()) => {
                             pending_activate_us =
                                 pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);

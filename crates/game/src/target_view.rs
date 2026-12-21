@@ -1649,8 +1649,11 @@ fn float_check(
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
-    (ui, drawn): (Res<Ui>, Res<crate::ui_view::Drawn>),
-    origin: Option<Res<crate::scene::RenderOrigin>>,
+    (ui, drawn, origin): (
+        Res<Ui>,
+        Res<crate::ui_view::Drawn>,
+        Option<Res<crate::scene::RenderOrigin>>,
+    ),
     mut facts: ResMut<DumpFacts>,
     mut check: Local<FloatCheck>,
 ) {

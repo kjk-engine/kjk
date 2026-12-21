@@ -379,8 +379,10 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         }
 
         let mut ti = TickInput::default();
-        let mut cmd = Command::default();
-        cmd.forward = if tick < 50 { 100 } else { -100 };
+        let cmd = Command {
+            forward: if tick < 50 { 100 } else { -100 },
+            ..Default::default()
+        };
         ti.insert(Seat(0), cmd);
         stepper.queue_step(tick, ti, 8, StepReason::Authority);
     }
@@ -410,8 +412,10 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         max_demote_us = max_demote_us.max(item.demote_us);
 
         let mut ti = TickInput::default();
-        let mut cmd = Command::default();
-        cmd.forward = if tick < 50 { 100 } else { -100 };
+        let cmd = Command {
+            forward: if tick < 50 { 100 } else { -100 },
+            ..Default::default()
+        };
         ti.insert(Seat(0), cmd);
         recording.push_tick(tick, 8, ti, item.lifecycle.clone(), &item.step);
     }

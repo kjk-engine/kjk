@@ -119,17 +119,19 @@ impl Out<'_> {
     }
 }
 
+type ShotView<'w, 's> = (
+    Option<Res<'w, crate::sim_host::OwnSeat>>,
+    Query<'w, 's, &'static GlobalTransform, crate::lifecycle_view::SceneCamera>,
+    Option<Res<'w, crate::scene::RenderOrigin>>,
+);
+
 fn shoot(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     mut shots: ResMut<Shots>,
     (visuals, mut cues, mut blasters, kotor): Asks,
     (guns, places): (Res<cast::Guns>, Query<&GlobalTransform>),
-    (seat, cameras, origin): (
-        Option<Res<crate::sim_host::OwnSeat>>,
-        Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
-        Option<Res<crate::scene::RenderOrigin>>,
-    ),
+    (seat, cameras, origin): ShotView<'_, '_>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
     let own = seat.map_or(sim::Seat(0), |seat| seat.0);

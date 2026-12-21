@@ -1283,7 +1283,7 @@ pub fn probes() -> Checks {
             // additive TXI/TPC inspection); the second warm pass must make 0 art
             // reads AND 0 MDL/MDX reads.
             rec.clear();
-            let _rec_live_cold = session::plan_with_additions(
+            let rec_live_cold = session::plan_with_additions(
                 &rec,
                 &req,
                 Arc::clone(&anims),
@@ -1297,7 +1297,7 @@ pub fn probes() -> Checks {
             let live_voices = rec.voice_reads().len();
 
             rec.clear();
-            let _rec_live_warm = session::plan_with_additions(
+            let rec_live_warm = session::plan_with_additions(
                 &rec,
                 &req,
                 anims,
@@ -1332,7 +1332,8 @@ pub fn probes() -> Checks {
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
                 || rec_cold.level.digest() != rec_warm.level.digest()
-                || rec_cold.level.digest() != rec_live.level.digest()
+                || rec_cold.level.digest() != rec_live_cold.level.digest()
+                || rec_cold.level.digest() != rec_live_warm.level.digest()
             {
                 return Err(format!("{label}/{module} Plan digest mismatch"));
             }

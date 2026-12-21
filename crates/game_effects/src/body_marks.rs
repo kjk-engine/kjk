@@ -75,7 +75,7 @@ use kjk_game::cast::{BodyRoots, Hitboxes};
 use kjk_game::fight_effects::body_marks::{
     BOLT_BURN, BOLT_EMBERS, BOLT_FLASH, BURN, GLOW, TEXTURES,
 };
-use kjk_game::scene::{DrawnBlades, game_to_bevy};
+use kjk_game::scene::DrawnBlades;
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::surface::Surface;
 
@@ -419,16 +419,18 @@ type ClothMarkPieces = (
     &'static ClothMark,
 );
 
+type MarkState<'w> = (
+    ResMut<'w, State>,
+    ResMut<'w, Looks>,
+    Option<Res<'w, kjk_game::loose_parts::Draping>>,
+    Option<Res<'w, kjk_game::scene::RenderOrigin>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn mark(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    (mut state, mut looks, draping, origin): (
-        ResMut<State>,
-        ResMut<Looks>,
-        Option<Res<kjk_game::loose_parts::Draping>>,
-        Option<Res<kjk_game::scene::RenderOrigin>>,
-    ),
+    (mut state, mut looks, draping, origin): MarkState<'_>,
     (roots, wielders, drawn, records, hitboxes): FightReads,
     (children, scene_meshes, places): (Query<&'static Children>, SceneMeshes, Places),
     (mut meshes, bindposes, mut materials): MarkAssets,

@@ -253,8 +253,7 @@ fn s8_incremental_stash_45_cells_and_50_demote_repromote_cycles() {
     let frame1 = u.frames()[&CellId(1)];
 
     // Demote & re-promote Cell 1 50 times in a row while 45 other cells sit stashed!
-    let mut tick = 2u64;
-    for _ in 0..50 {
+    for tick in 2u64..52 {
         let streams_before = u.cell_streams(CellId(1)).unwrap();
         u.demote_cell(CellId(1)).expect("demote cell 1");
         assert_eq!(u.incremental_stash().len(), 46);
@@ -269,7 +268,6 @@ fn s8_incremental_stash_45_cells_and_50_demote_repromote_cycles() {
             "S14: persisted RNG streams must survive every incremental stash cycle"
         );
         let _ = u.step(tick, &TickInput::default(), 8, StepReason::Authority);
-        tick += 1;
     }
 }
 

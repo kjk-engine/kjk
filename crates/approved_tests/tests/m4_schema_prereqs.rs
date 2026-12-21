@@ -170,7 +170,7 @@ fn m4_0b_seam6_event_ctx_flag_and_deferred_event_roundtrip() {
         topic: "combat.clash".into(),
         payload: vec![1, 2, 3, 4],
     };
-    let blob = sim::kv::encode_deferred_events_arc(&[ev.clone()]);
+    let blob = sim::kv::encode_deferred_events_arc(std::slice::from_ref(&ev));
     let decoded = sim::kv::decode_deferred_events_blob(&blob).expect("decode seam6 event");
     assert_eq!(decoded, vec![ev]);
 }
