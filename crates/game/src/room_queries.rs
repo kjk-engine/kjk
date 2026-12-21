@@ -330,6 +330,11 @@ impl RoomQueries {
         }
     }
 
+    /// Cached Bevy-space room occlusion boxes (`None` for rooms without bounds).
+    pub fn boxes(&self) -> &[Option<(Vec3, Vec3)>] {
+        &self.boxes
+    }
+
     /// Starts a new scene whose rooms have the `bounds` (game space). Every
     /// earlier answer is dropped.
     pub fn reset(&mut self, bounds: &[Option<(Vec3, Vec3)>]) {

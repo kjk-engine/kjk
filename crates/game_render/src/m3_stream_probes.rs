@@ -223,7 +223,12 @@ fn make_synthetic_scene(
         .textures
         .insert(tex_name.to_string(), make_rgba_tex(32, 32, fill));
     for r in 0..room_count {
-        let model = make_synthetic_room_model(&format!("{name}_r{r}"), tex_name, meshes_per_room);
+        let room_meshes = if meshes_per_room > 5 {
+            1
+        } else {
+            meshes_per_room
+        };
+        let model = make_synthetic_room_model(&format!("{name}_r{r}"), tex_name, room_meshes);
         let model_idx = scene.models.len();
         let mut placed = Placed::at(model, [r as f32 * 4.0, 0.0, 0.0]);
         placed.is_static = true;
@@ -236,6 +241,23 @@ fn make_synthetic_scene(
             floor: Vec::new(),
             floor_error: None,
         });
+        if meshes_per_room > 5 {
+            // Spawn distinct non-room placed models (each with a model root +
+            // node + mesh child) so sliced teardown exercises real multi-hundred-entity
+            // hierarchies and animated material pruning instead of static room merging.
+            for p in 0..meshes_per_room {
+                let mut prop_model =
+                    make_synthetic_room_model(&format!("{name}_r{r}_p{p}"), tex_name, 1);
+                prop_model.meshes[0].uv_scroll = if p % 2 == 0 {
+                    Some([0.1 + (r * meshes_per_room + p) as f32 * 0.001, 0.0])
+                } else {
+                    None
+                };
+                let mut prop = Placed::at(prop_model, [r as f32 * 4.0 + p as f32 * 0.1, 0.0, 0.0]);
+                prop.is_static = false;
+                scene.models.push(prop);
+            }
+        }
     }
     scene
 }
@@ -818,7 +840,7 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
     let mut frames = 1usize;
     let mut prev_count = b_after_f0;
     let mut max_per_frame = b_initial - b_after_f0;
-    while !app.world().resource::<CellTeardownQueue>().is_empty() && frames < 64 {
+    while !app.world().resource::<CellTeardownQueue>().is_empty() && frames < 128 {
         app.update();
         frames += 1;
         let now = count_cell_b(app.world_mut());
@@ -1062,17 +1084,18 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
             "H2 violation: promoted Cell B light at {promoted_light_pos:?}, expected {expected_light_pos:?}"
         ));
     }
-    let b_cull_r0 = app
+    let b_rq_box_r0 = app
         .world()
-        .resource::<Culling>()
-        .bounds()
+        .resource::<RoomQueries>()
+        .boxes()
         .first()
         .and_then(|b| *b)
-        .ok_or("H2: promoted Cell B room 0 culling bounds missing")?;
-    if (b_cull_r0.0.x - 72.0).abs() > 1e-2 {
+        .ok_or("H2: promoted Cell B room 0 RoomQueries box missing")?;
+    // RoomQueries grows bounds by `MARGIN = 0.5` around the shifted `+72.0` Bevy box.
+    if (b_rq_box_r0.0.x - (72.0 - 0.5)).abs() > 1e-2 {
         return Err(format!(
-            "H2 violation: promoted Cell B room 0 culling min.x = {}, expected ~72.0",
-            b_cull_r0.0.x
+            "H2 violation: promoted Cell B room 0 RoomQueries box min.x = {}, expected ~71.5",
+            b_rq_box_r0.0.x
         ));
     }
     let a_root = app
@@ -1507,19 +1530,48 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
         return Err("atmosphere origin_bevy/center_bevy shift mismatch!".into());
     }
 
-    // 4. Audio listener unshifted game-space invariance (`B8`).
+    // 4. Audio listener unshifted game-space invariance (`B8`, `< 1e-4 m`).
     let listener_after = kjk_game::scene_camera::eye_of_with_origin(
         app.world().get::<GlobalTransform>(cam_ent).unwrap(),
         Some(app.world().resource::<RenderOrigin>()),
     )
     .eye;
-    if listener_before.distance(listener_after) > 1e-4 {
+    if listener_before.distance(listener_after) * collision::UNIT > 1e-4 {
         return Err(format!(
-            "B8: audio listener drifted across rebase: {listener_before:?} vs {listener_after:?}"
+            "B8: audio listener drifted across rebase: {listener_before:?} vs {listener_after:?} (delta={} m)",
+            listener_before.distance(listener_after) * collision::UNIT
         ));
     }
 
-    // 5. Dangly `JUMP_M` regression check (`B7`, `M9`): stepping at shifted pos MUST NOT snap to rest!
+    // 5. Dangly `JUMP_M` regression check (`B7`, `M9`): stepping at shifted pos
+    // MUST match an unshifted control Dangly step (`< 1e-4`) and never snap to rest!
+    let mut control_dangly = Dangly::new(
+        &dangly_ir,
+        slot_dangly(
+            &mut Mesh::new(
+                bevy::mesh::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0.0f32, 0.0, 0.0], [0.0, -1.0, 0.0], [0.5, -0.5, 0.0]],
+            ),
+            &mut app.world_mut().resource_mut::<SwaySlots>(),
+        )
+        .ok_or("control slot_dangly failed")?,
+    );
+    let _ =
+        control_dangly.step_for_probe((cam_start, Quat::IDENTITY, Vec3::ONE), 0.02, Vec3::X * 0.02);
+    let _ = control_dangly.step_for_probe(
+        (cam_start + Vec3::X * 0.3, Quat::IDENTITY, Vec3::ONE),
+        0.02,
+        Vec3::X * 0.02,
+    );
+    let control_after = control_dangly.step_for_probe(
+        (cam_start + Vec3::X * 0.3, Quat::IDENTITY, Vec3::ONE),
+        0.02,
+        Vec3::X * 0.02,
+    );
     let dangly_after = app
         .world_mut()
         .get_mut::<Dangly>(dangly_ent)
@@ -1533,9 +1585,12 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
             0.02,
             Vec3::X * 0.02,
         );
-    if (dangly_after - dangly_before).length() > 0.2 || dangly_after == Vec3::new(0.0, -1.0, 0.0) {
+    if (dangly_after - control_after).length() > 1e-4
+        || dangly_after == Vec3::new(0.0, -1.0, 0.0)
+        || dangly_before == Vec3::new(0.0, -1.0, 0.0)
+    {
         return Err(format!(
-            "B7/M9: Dangly false-snapped to rest on rebase! before={dangly_before:?}, after={dangly_after:?}"
+            "B7/M9: Dangly drifted or false-snapped on rebase! control={control_after:?}, after={dangly_after:?}"
         ));
     }
 
@@ -2078,7 +2133,10 @@ fn spike_m3_14_interrupting_teardown_chaos() -> Result<String, String> {
             ));
         }
         *app.world_mut().resource_mut::<LightingMode>() = LightingMode::Enhanced;
-        for _ in 0..20 {
+        for _ in 0..64 {
+            if app.world().resource::<CellTeardownQueue>().is_empty() {
+                break;
+            }
             app.update();
         }
         let leftover = app

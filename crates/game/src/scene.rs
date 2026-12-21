@@ -2145,7 +2145,16 @@ pub fn cull_rooms(
         occlusion.stop();
         return;
     }
-    let eye = to_game_world(camera.translation, origin.as_deref());
+    let cell_offset_bevy = scene.entry().map_or(Vec3::ZERO, |entry| {
+        origin.as_deref().map_or_else(
+            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
+            |o| o.cell_root_translation(entry.origin_mm),
+        )
+    });
+    // Module-local game-space eye (exact `f32` relative to the primary cell's
+    // shifted Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased.
+    let eye = game_to_bevy().inverse() * (camera.translation - cell_offset_bevy);
     // `find_controlled` runs before this system, so `controlled` already holds
     // the new scene's room; skip `see_controlled` only while the scene itself
     // just changed and `culling.picked` is being rebuilt.
@@ -2310,7 +2319,16 @@ fn cull_rooms_at_cut(
     if !cut || all.is_empty() || culling.picked.len() != all.len() {
         return;
     }
-    let eye = to_game_world(camera.translation, origin.as_deref());
+    let cell_offset_bevy = scene.entry().map_or(Vec3::ZERO, |entry| {
+        origin.as_deref().map_or_else(
+            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
+            |o| o.cell_root_translation(entry.origin_mm),
+        )
+    });
+    // Module-local game-space eye (exact `f32` relative to the primary cell's
+    // shifted Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased.
+    let eye = game_to_bevy().inverse() * (camera.translation - cell_offset_bevy);
     let current = culling.eye_rooms(all, eye);
     let from = culling.shown_from(current.clone());
     let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));

@@ -1626,13 +1626,18 @@ impl<'t> Spawner<'t> {
                 .iter()
                 .map(|node| {
                     let [x, y, z, w] = node.rotation;
-                    commands
-                        .spawn((
-                            Transform::from_translation(Vec3::from_array(node.translation))
-                                .with_rotation(Quat::from_xyzw(x, y, z, w)),
-                            Visibility::default(),
-                        ))
-                        .id()
+                    let mut ec = commands.spawn((
+                        Transform::from_translation(Vec3::from_array(node.translation))
+                            .with_rotation(Quat::from_xyzw(x, y, z, w)),
+                        Visibility::default(),
+                    ));
+                    if self.render_cell != RenderCell::NONE {
+                        ec.insert(CellMember(self.render_cell));
+                        if self.dormant {
+                            ec.insert(DormantCell);
+                        }
+                    }
+                    ec.id()
                 })
                 .collect();
             for (node, &entity) in placed.ir.nodes.iter().zip(&nodes) {
@@ -1766,6 +1771,12 @@ impl<'t> Spawner<'t> {
                     Transform::IDENTITY,
                 ))
                 .id();
+            if self.render_cell != RenderCell::NONE {
+                commands.entity(child).insert(CellMember(self.render_cell));
+                if self.dormant {
+                    commands.entity(child).insert(DormantCell);
+                }
+            }
             if let Some(room) = self.room {
                 commands.entity(child).insert(room_tag(room));
                 if key.ray_room {
@@ -1776,12 +1787,6 @@ impl<'t> Spawner<'t> {
                         commands
                             .entity(child)
                             .insert(crate::ray_structures::RaySlot(slot));
-                    }
-                    if self.render_cell != RenderCell::NONE {
-                        commands.entity(child).insert(CellMember(self.render_cell));
-                        if self.dormant {
-                            commands.entity(child).insert(DormantCell);
-                        }
                     }
                     let total_tris: usize = bucket
                         .iter()
@@ -2634,6 +2639,12 @@ impl<'t> Spawner<'t> {
             let child = commands
                 .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), local_xform))
                 .id();
+            if self.render_cell != RenderCell::NONE {
+                commands.entity(child).insert(CellMember(self.render_cell));
+                if self.dormant {
+                    commands.entity(child).insert(DormantCell);
+                }
+            }
             if is_split_head {
                 commands
                     .entity(child)
@@ -2659,12 +2670,6 @@ impl<'t> Spawner<'t> {
                         commands
                             .entity(child)
                             .insert(crate::ray_structures::RaySlot(slot));
-                    }
-                    if self.render_cell != RenderCell::NONE {
-                        commands.entity(child).insert(CellMember(self.render_cell));
-                        if self.dormant {
-                            commands.entity(child).insert(DormantCell);
-                        }
                     }
                     let small = texture.and_then(|name| {
                         self.small_tex
@@ -4114,6 +4119,9 @@ pub(crate) fn activate_area(
             }
             if let Some(queries) = state.queries.as_deref_mut() {
                 queries.reset(culling.bounds());
+                if cell_offset_bevy != Vec3::ZERO {
+                    queries.shift_origin(-cell_offset_bevy);
+                }
             }
         }
         if let Some(warmup_module) = state.warmup_module.as_deref_mut()
