@@ -59,15 +59,15 @@ fn capsules_end(first: u32, count: u32) -> u32 {
 const SHADOW_REACH: f32 = 6.0;
 const SHADOW_EASE: f32 = 2.0;
 
-// The characters near a fragment whose shadows are traced there, by their
-// place in `shadows.casters`. The placeables' boxes near it, by their place
-// in `shadows.near_boxes`. The model the fragment is part of (`NO_OWNER`
-// for a room), which a ray never stops at (`ray_blocks`).
+// The characters near a fragment whose shadows are traced there, as a bitmask
+// of slots in `shadows.casters` (`CASTERS <= 32`). The placeables' boxes near
+// it, packed 4x8-bit (`NEAR_BOXES <= 64`) in `box_packed`. The model the
+// fragment is part of (`NO_OWNER` for a room), which a ray never stops at
+// (`ray_blocks`). Packing eliminates dynamically indexed arrays in registers.
 struct Near {
-    count: u32,
-    at: array<u32, 6>,
+    caster_mask: u32,
     boxes: u32,
-    box_at: array<u32, 4>,
+    box_packed: u32,
     owner: u32,
 }
 
@@ -81,14 +81,17 @@ const BOX_REACH: f32 = 3.0;
 // the box's lowest point (metres) is that floor, under the placeable.
 const BOX_SINK: f32 = 0.15;
 
-// How many of `near.at` and of `near.box_at` are held, at most their
-// lengths.
+// How many characters and placeable boxes are held in `near`.
 fn near_count(near: Near) -> u32 {
-    return min(near.count, NEAR_CASTERS);
+    return countOneBits(near.caster_mask);
 }
 
 fn near_box_count(near: Near) -> u32 {
     return min(near.boxes, NEAR_BOX_SLOTS);
+}
+
+fn near_box_slot(near: Near, slot: u32) -> u32 {
+    return (near.box_packed >> (slot * 8u)) & 0xffu;
 }
 
 // How far `position` lies outside a box (metres). It is less than 0 inside.

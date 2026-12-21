@@ -146,16 +146,26 @@ struct DdgiHeader {
 }
 
 struct DdgiProbe {
-    irrad: array<vec4<f32>, 6>,
-    dyn_irrad: array<vec4<f32>, 6>,
-    vis: array<vec4<f32>, 6>,
     cell_state: vec4<i32>,
     reloc: vec4<f32>,
+    vis: array<vec2<f32>, 6>,
+    irrad: array<vec2<u32>, 6>,
+}
+
+struct DdgiDyn {
+    faces: array<vec2<u32>, 6>,
 }
 
 struct DdgiVolume {
     header: DdgiHeader,
     probes: array<DdgiProbe, 6144>,
+    dyn_irrad: array<DdgiDyn, 2048>,
+}
+
+fn ddgi_unpack_rgb(p: vec2<u32>) -> vec3<f32> {
+    let rg = unpack2x16float(p.x);
+    let ba = unpack2x16float(p.y);
+    return vec3<f32>(rg.x, rg.y, ba.x);
 }
 
 struct GpuLight {
@@ -247,15 +257,15 @@ fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> v
                 if cs.w <= 0 || any(cs.xyz != abs_cell) {
                     continue;
                 }
-                let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
+                let back_r = unpack2x16float(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[0].y).y;
                 let valid_w = 1.0 - smoothstep(0.25, 0.45, back_r);
                 if valid_w <= 1e-4 {
                     continue;
                 }
                 let w = tri * valid_w;
-                let x = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax].rgb;
-                let y = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay].rgb;
-                let z = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az].rgb;
+                let x = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax]);
+                let y = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay]);
+                let z = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az]);
                 acc = acc + (x * nw.x + y * nw.y + z * nw.z) * w;
                 w_sum = w_sum + w;
             }

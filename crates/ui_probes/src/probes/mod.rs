@@ -84,6 +84,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(stack::physical_borders());
     checks.extend(stack::picture_pieces());
     checks.extend(stack::popups());
+    checks.extend(stack::popup_message_bar());
     checks.extend(sizing::all());
     checks.extend(text::all());
     checks.extend(menus::all());

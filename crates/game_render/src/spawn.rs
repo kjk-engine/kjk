@@ -150,6 +150,7 @@ impl Plugin for ScenePlugin {
             ))
             .add_plugins((
                 kjk_game::detail_normals::DetailNormalsPlugin,
+                crate::shadow_rays::ShadowRaysPlugin,
                 kjk_game::surroundings::SurroundingsPlugin,
             ))
             .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
@@ -4014,7 +4015,7 @@ pub(crate) fn apply_render_origin_rebase(
 /// Bundled area-global resources updated ONLY by [`activate_area`] when the
 /// primary cell changes (`B4`).
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct ActivateAreaState<'w> {
+pub(crate) struct ActivateAreaState<'w, 's> {
     culling: Option<ResMut<'w, Culling>>,
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
@@ -4029,6 +4030,15 @@ pub(crate) struct ActivateAreaState<'w> {
     teardown_queue: Option<Res<'w, crate::cell_streamer::CellTeardownQueue>>,
     warmup_module: Option<ResMut<'w, kjk_game::pipelines::WarmupModule>>,
     material_animated: Option<ResMut<'w, crate::material::Animated>>,
+    lighting_mode: Option<Res<'w, kjk_game::rolloff::LightingMode>>,
+    visual_settings: Option<Res<'w, kjk_game::visual_settings::VisualSettings>>,
+    ray_queries: Option<Res<'w, kjk_game::render_options::RayQueries>>,
+    camera_flags: Query<
+        'w,
+        's,
+        (Has<bevy::camera::Hdr>, &'static Msaa),
+        kjk_game::lifecycle_view::SceneCamera,
+    >,
     facts: Option<ResMut<'w, DumpFacts>>,
 }
 
@@ -4198,10 +4208,42 @@ pub(crate) fn activate_area(
         // Camera far plane
         kjk_game::scene_camera::apply_area_far_plane(loaded, &mut cameras);
 
-        // Lighting mode & fitted lights grid
+        // Lighting mode, fitted lights grid & RT direct / compute shadow ray shader keys
+        // (updated before `WarmupStart` so `CameraPipelineKey` and stand-ins warm the exact variants).
         let fitted_before = kjk_game::light_mode::in_shaders();
+        let rt_direct_before = kjk_game::render_options::rt_direct_in_shaders();
+        let compute_shadows_before = kjk_game::render_options::compute_shadow_rays_in_shaders();
         kjk_game::light_mode::note_scene_mode(loaded.lighting_mode);
-        if kjk_game::light_mode::in_shaders() != fitted_before {
+        if let Some(lighting) = state.lighting_mode.as_deref() {
+            let traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
+            let active_visual = kjk_game::visual_settings::active(state.visual_settings.as_deref());
+            let rt_direct = kjk_game::rolloff::rt_direct_active_for(
+                *lighting,
+                loaded.baked,
+                traced,
+                active_visual.rt_direct,
+            );
+            kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+            let (cam_hdr, cam_msaa_off) = state
+                .camera_flags
+                .iter()
+                .next()
+                .map(|(hdr, msaa)| (hdr, *msaa == Msaa::Off))
+                .unwrap_or((lighting.enhanced(), true));
+            let compute_shadows = kjk_game::render_options::compute_shadow_rays_active_for(
+                traced,
+                lighting.enhanced(),
+                kjk_game::light_mode::in_shaders(),
+                kjk_game::shadows::shadow_debug_active(),
+                cam_hdr,
+                cam_msaa_off,
+            );
+            kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
+        }
+        if kjk_game::light_mode::in_shaders() != fitted_before
+            || kjk_game::render_options::rt_direct_in_shaders() != rt_direct_before
+            || kjk_game::render_options::compute_shadow_rays_in_shaders() != compute_shadows_before
+        {
             for _ in materials.iter_mut() {}
         }
         if kjk_game::light_mode::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
@@ -4694,27 +4736,50 @@ pub(crate) fn promoted_surface(
 /// Rebuilds mode-swapped materials in place (with lazy cutout diffuse variant
 /// upload/release so inactive cutout textures stay out of GPU memory) and
 /// re-specializes shader keys when `LightingMode` or `RayQueries::traced` changes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_lighting_mode_materials(
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<kjk_game::render_options::RayQueries>>,
     scenes: Option<Res<ActiveScenes>>,
+    cameras: Query<(Has<bevy::camera::Hdr>, &Msaa), kjk_game::lifecycle_view::SceneCamera>,
     mut moving: ResMut<AnimatedMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut last_state: Local<Option<(bool, bool)>>,
+    mut last_state: Local<Option<(bool, bool, bool, bool)>>,
 ) {
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
+    let baked = scenes
+        .as_deref()
+        .and_then(ActiveScenes::primary)
+        .is_some_and(|s| s.baked);
+    let active_visual = kjk_game::visual_settings::active(visual.as_deref());
+    let rt_direct =
+        kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);
+    let fitted = kjk_game::light_mode::in_shaders();
+    let shadow_debug = kjk_game::shadows::shadow_debug_active();
+    let compute_shadows = cameras.iter().any(|(hdr, msaa)| {
+        kjk_game::render_options::compute_shadow_rays_active_for(
+            traced,
+            enhanced,
+            fitted,
+            shadow_debug,
+            hdr,
+            *msaa == Msaa::Off,
+        )
+    });
     let prev = *last_state;
-    if prev == Some((enhanced, traced)) {
+    if prev == Some((enhanced, traced, rt_direct, compute_shadows)) {
         return;
     }
-    *last_state = Some((enhanced, traced));
+    *last_state = Some((enhanced, traced, rt_direct, compute_shadows));
     kjk_game::rolloff::set_enhanced_in_shaders(enhanced);
     kjk_game::render_options::set_traced_in_shaders(traced);
-    if let Some((was_enhanced, _)) = prev
+    kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+    kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
+    if let Some((was_enhanced, _, _, _)) = prev
         && was_enhanced != enhanced
     {
         for entry in &mut moving.mode_swapped {
