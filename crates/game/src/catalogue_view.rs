@@ -901,15 +901,16 @@ fn views_with(
     }
     let size = cat.size();
     let window = size.window();
+    let compiled = compiled.as_deref();
     crate::gui_scene::want_staged(
         &mut commands,
         &mut scenes,
         (&cat.layers, cat.staged.assets(), cat.staged.vm()),
         (Vec2::new(window.0, window.1), size.factor),
+        (compiled, warmup.is_some()),
         (&mut cameras, &mut visibilities, &mut *assets),
     );
     // `wait views`: the story's 3D views read, then drawn whole.
-    let compiled = compiled.as_deref();
     if !scenes.all_read(&cat.layers, cat.staged.assets()) {
         *drawn = None;
     }

@@ -15,6 +15,8 @@ pub mod cell_streamer;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;
+#[cfg(feature = "probes")]
+mod first_pose_probes;
 pub mod fitted_lights;
 pub mod fog_beams;
 pub mod fog_grid;
@@ -27,6 +29,8 @@ pub mod m2_stream_probes;
 pub mod m3_stream_probes;
 #[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
+#[cfg(feature = "probes")]
+pub use first_pose_probes::probes as first_pose_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]

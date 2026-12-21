@@ -37,6 +37,20 @@
 //!
 //! A view no screen draws any more is despawned; its image stays for the
 //! id (the screens' materials keep it), cleared when shown again.
+//!
+//! A view's control shows only a whole picture (`GuiScenes::shown`). A new
+//! view is read on the task pool for a few frames, and its camera then needs
+//! a frame or more, and its pipelines, before its picture is whole. The
+//! control used to show the view's image all that time (issue 1307). When
+//! the party selection showed the next companion, the stage went black for
+//! two frames, because the new image was empty and the screen's black panel
+//! showed through. On a screen's first showing, the stage's smoke came and
+//! went for a few frames before the figure was drawn. Now the control shows
+//! the last whole picture drawn in the same place on the screen until the
+//! new view's own picture is whole, such as the companion the party
+//! selection showed before. Where no picture was drawn in that place just
+//! before, the control shows nothing until the view's picture is whole. A
+//! view shown again keeps its last picture meanwhile, as before.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -238,6 +252,71 @@ enum State {
 struct Live {
     image: Handle<Image>,
     state: State,
+    /// Its image holds a whole picture of it, one its camera drew after the
+    /// image was last made or sized. The picture may be from an earlier
+    /// showing of the view.
+    pictured: bool,
+    /// While it is wanted and its image holds no whole picture yet: how
+    /// long it has waited for one.
+    hold: Option<Hold>,
+    /// Where its control was laid out last.
+    place: Option<Place>,
+    /// While it holds: the view whose picture its control shows instead,
+    /// the one shown at the same place on the frame before it was laid out
+    /// (`GuiScenes::shown`).
+    stand_in: Option<u32>,
+}
+
+/// Where a view's control is drawn: its left and bottom edges, its width
+/// and its height, in the window's logical pixels from its centre, rounded.
+pub(crate) type Place = [i32; 4];
+
+/// The longest a view's control shows another view's picture while its own
+/// is read and drawn (seconds). After that it shows its own image as it is.
+const HOLD_LONGEST: f32 = 1.0;
+
+/// A view waiting for its first whole picture: since it was wanted, and,
+/// once its camera is spawned, until that camera has drawn it whole.
+struct Hold {
+    wanted: std::time::Instant,
+    drawn: Option<PictureWait>,
+}
+
+impl Hold {
+    fn begin() -> Hold {
+        Hold {
+            wanted: std::time::Instant::now(),
+            drawn: None,
+        }
+    }
+
+    /// Whether the view's picture is whole (`PictureWait::ready`), or the
+    /// view has waited `HOLD_LONGEST`.
+    fn whole(&mut self, compiled: Option<&Compiled>, warming: bool) -> bool {
+        (self.drawn.as_mut()).is_some_and(|drawn| drawn.ready(compiled, warming))
+            || self.wanted.elapsed().as_secs_f32() >= HOLD_LONGEST
+    }
+}
+
+impl Live {
+    /// Notes, on each frame the view is wanted, whether its image holds a
+    /// whole picture. A view without one holds until its camera has drawn
+    /// one, or it could not be read, or it has held `HOLD_LONGEST`. A view
+    /// with one shows it, and stands in no other view.
+    fn settle(&mut self, compiled: Option<&Compiled>, warming: bool) {
+        if !self.pictured {
+            let hold = self.hold.get_or_insert_with(Hold::begin);
+            if let State::Shown { .. } = self.state {
+                hold.drawn
+                    .get_or_insert_with(|| PictureWait::begin(compiled));
+            }
+            self.pictured = matches!(self.state, State::Failed) || hold.whole(compiled, warming);
+        }
+        if self.pictured {
+            self.hold = None;
+            self.stand_in = None;
+        }
+    }
 }
 
 /// A preloaded main menu 3D scene for one campaign (`Kotor1` or `Kotor2`).
@@ -259,6 +338,13 @@ fn free_layer(taken: &BTreeSet<usize>) -> Option<usize> {
 #[derive(Resource, Default)]
 pub struct GuiScenes {
     views: BTreeMap<u32, Live>,
+    /// The view whose picture each place showed on the last frame
+    /// (`want_views`).
+    placed: BTreeMap<Place, u32>,
+    /// An image with nothing in it. A view's control shows it while the
+    /// view's own picture is not whole and no other view's picture was
+    /// shown in its place (`shown`).
+    blank: Option<Handle<Image>>,
     /// Main menu 3D scenes by layer (`menu_layer(game)`), sharing the
     /// `SceneView::MainMenu` render target; only the active campaign's camera
     /// and root are enabled so switching campaigns is instant.
@@ -313,16 +399,68 @@ impl GuiScenes {
             })
     }
 
+    /// View `id` (made the first time it is asked for).
+    fn live(&mut self, id: TextureId, images: &mut Assets<Image>) -> &mut Live {
+        self.blank.get_or_insert_with(|| images.add(target(1, 1)));
+        self.views.entry(id.0).or_insert_with(|| Live {
+            image: images.add(target(1, 1)),
+            state: State::Idle,
+            pictured: false,
+            hold: None,
+            place: None,
+            stand_in: None,
+        })
+    }
+
     /// View `id`'s image (made the first time it is asked for).
     pub fn image(&mut self, id: TextureId, images: &mut Assets<Image>) -> Handle<Image> {
-        self.views
-            .entry(id.0)
-            .or_insert_with(|| Live {
-                image: images.add(target(1, 1)),
-                state: State::Idle,
-            })
-            .image
-            .clone()
+        self.live(id, images).image.clone()
+    }
+
+    /// View `id`'s control is laid out at `place`. A view whose image holds
+    /// no whole picture yet stands in the view whose picture `place` showed
+    /// on the frame before, if another view's (`shown`).
+    pub(crate) fn place(&mut self, id: TextureId, place: Place, images: &mut Assets<Image>) {
+        let before = self.placed.get(&place).copied();
+        let live = self.live(id, images);
+        live.place = Some(place);
+        if !live.pictured && live.stand_in.is_none() {
+            live.stand_in = before.filter(|&before| before != id.0);
+        }
+    }
+
+    /// The view whose whole picture view `id`'s control shows: its own once
+    /// it is whole, and before that its stand-in's, if the stand-in's
+    /// picture is whole. None while neither picture is whole.
+    fn shown_id(&self, id: u32) -> Option<u32> {
+        let live = self.views.get(&id)?;
+        if live.pictured {
+            return Some(id);
+        }
+        (live.stand_in)
+            .filter(|stand_in| self.views.get(stand_in).is_some_and(|other| other.pictured))
+    }
+
+    /// The image view `id`'s control shows (`shown_id`), or the blank image
+    /// while no whole picture of it or of its stand-in is drawn. A new view
+    /// thus shows the companion, item or figure drawn whole in its place
+    /// before it until its own picture is whole, or nothing at all. It never
+    /// shows an empty image that flickers, a backdrop without its figure,
+    /// or a figure in its rest pose (issue 1307).
+    pub(crate) fn shown(&self, id: TextureId) -> Option<Handle<Image>> {
+        self.views.get(&id.0)?;
+        match self.shown_id(id.0) {
+            Some(shown) => Some(self.views.get(&shown)?.image.clone()),
+            None => self.blank.clone(),
+        }
+    }
+
+    /// Notes which view's picture each place shows now (`shown_id`), for a
+    /// view laid out there next. `wanted`: the views the screens draw.
+    fn note_placed<'a>(&mut self, wanted: impl IntoIterator<Item = &'a u32>) {
+        self.placed = (wanted.into_iter())
+            .filter_map(|id| Some((self.views.get(id)?.place?, self.shown_id(*id)?)))
+            .collect();
     }
 
     /// Whether `game`'s main menu 3D scene is already spawned (or failed to
@@ -1211,6 +1349,7 @@ fn want<H: crate::model_spawn::RenderHub>(
     visibilities: Query<&mut Visibility>,
     mut assets: StaticSystemParam<H::Models>,
     content_presented_body_own_swap_made: InPlay,
+    compiled_warmup: (Option<Res<Compiled>>, Option<Res<WarmingUp>>),
 ) {
     let assets = <H::Models as crate::model_spawn::ModelsParam>::models(&mut assets);
     want_with(
@@ -1222,6 +1361,7 @@ fn want<H: crate::model_spawn::RenderHub>(
         visibilities,
         assets,
         content_presented_body_own_swap_made,
+        compiled_warmup,
     )
 }
 
@@ -1235,6 +1375,7 @@ fn want_with(
     mut visibilities: Query<&mut Visibility>,
     assets: &mut dyn crate::model_spawn::SpawnModels,
     (content, presented, body, own, swap, made): InPlay,
+    (compiled, warmup): (Option<Res<Compiled>>, Option<Res<WarmingUp>>),
 ) {
     let (Some(ui), Some(camera)) = (ui, window.iter().next()) else {
         return;
@@ -1287,7 +1428,7 @@ fn want_with(
         &mut scenes,
         (&ui.layers, gui, &ui.vm.campaigns),
         (logical, physical.x as f32 / logical.x.max(1.0)),
-        &member,
+        (&member, (compiled.as_deref(), warmup.is_some())),
         (&mut cameras, &mut visibilities, &mut *assets),
     );
 }
@@ -1303,6 +1444,7 @@ pub(crate) fn want_staged(
     scenes: &mut GuiScenes,
     (layers, gui, vm): (&[DrawList], &GuiAssets, &ui::vm::ViewModel),
     (window, scale): (Vec2, f32),
+    drawing: Drawing<'_>,
     (cameras, visibilities, assets): (
         &mut Query<&mut Camera, Without<UiComposite>>,
         &mut Query<&mut Visibility>,
@@ -1328,7 +1470,7 @@ pub(crate) fn want_staged(
         scenes,
         (layers, gui, &vm.campaigns),
         (window, scale),
-        &member,
+        (&member, drawing),
         (cameras, visibilities, assets),
     );
 }
@@ -1347,6 +1489,10 @@ pub(crate) fn forget_views(commands: &mut Commands, scenes: &mut GuiScenes) {
     *scenes = GuiScenes::default();
 }
 
+/// What tells when a view's picture is whole (`Hold::whole`): what the
+/// render world has compiled, and whether a pipeline warm-up is under way.
+pub(crate) type Drawing<'a> = (Option<&'a Compiled>, bool);
+
 /// What `want` and `want_staged` share. `member` makes the view of party
 /// member `nth` at an alignment.
 #[allow(clippy::too_many_arguments)]
@@ -1355,7 +1501,7 @@ fn want_views(
     scenes: &mut GuiScenes,
     (layers, gui, campaigns): (&[DrawList], &GuiAssets, &[Game]),
     (logical, scale): (Vec2, f32),
-    member: &dyn Fn(usize, u8) -> State,
+    (member, (compiled, warming)): (&dyn Fn(usize, u8) -> State, Drawing<'_>),
     (cameras, visibilities, assets): (
         &mut Query<&mut Camera, Without<UiComposite>>,
         &mut Query<&mut Visibility>,
@@ -1391,6 +1537,8 @@ fn want_views(
     for (id, live) in &mut scenes.views {
         let Some(size) = wanted.get(id) else {
             put_away(commands, &mut live.state, &mut taken);
+            live.hold = None;
+            live.stand_in = None;
             continue;
         };
         let aspect = size.x as f32 / size.y as f32;
@@ -1406,13 +1554,16 @@ fn want_views(
             // Its camera is made for the image's shape (a wide view's
             // follows the window's).
             put_away(commands, &mut live.state, &mut taken);
+            live.pictured = false;
             resized = true;
         }
         let Some(view) = gui.scene_of(TextureId(*id)) else {
             continue;
         };
+        // The main menu waits for its picture in its own way (`hold_menu`).
         if matches!(view, SceneView::MainMenu) {
             main_menu_live = Some((live.image.clone(), resized));
+            live.pictured = true;
             continue;
         }
         if let State::Idle = live.state {
@@ -1469,7 +1620,9 @@ fn want_views(
                 }
             };
         }
+        live.settle(compiled, warming);
     }
+    scenes.note_placed(wanted.keys());
     match main_menu_live {
         Some((image, resized)) => {
             if resized {
@@ -1874,4 +2027,105 @@ fn layer(
             }
         }
     }
+}
+
+/// The probes of the views' stand-ins (`kjk sim probes`, group "view
+/// stand-ins"). A party companion, then another at the same place: the
+/// second shows the first one's picture until its own camera has drawn it
+/// whole (issue 1307).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let mut images = Assets::<Image>::default();
+    let mut scenes = GuiScenes::default();
+    let [old, new, elsewhere] = [0, 1, 2].map(|nth| TextureId(TextureId::SCENES + nth));
+    let (here, there) = ([-200, -150, 400, 300], [220, -150, 160, 300]);
+    // A renderer that has not drawn the new camera's view yet.
+    let undrawn = Compiled::default();
+    let settle = |scenes: &mut GuiScenes, id: TextureId, compiled: Option<&Compiled>| {
+        if let Some(live) = scenes.views.get_mut(&id.0) {
+            live.settle(compiled, false);
+        }
+    };
+    // The view's camera spawned.
+    let spawned = |scenes: &mut GuiScenes, id: TextureId| {
+        if let Some(live) = scenes.views.get_mut(&id.0) {
+            live.state = State::Shown {
+                camera: Entity::PLACEHOLDER,
+                root: Entity::PLACEHOLDER,
+                layer: FIRST_LAYER,
+            };
+        }
+    };
+    // An image and what it is called.
+    let own = |scenes: &GuiScenes, id: TextureId| {
+        let image = scenes.views.get(&id.0).map(|live| live.image.clone());
+        (image, format!("view {}'s image", id.0))
+    };
+    let blank = |scenes: &GuiScenes| (scenes.blank.clone(), "the blank image".to_string());
+    // Whether view `id`'s control shows that image.
+    let check =
+        |scenes: &GuiScenes, id: TextureId, (whose, name): (Option<Handle<Image>>, String)| {
+            if whose.is_some() && scenes.shown(id) == whose {
+                Ok(format!("view {} shows {name}", id.0))
+            } else {
+                Err(format!("view {} does not show {name}", id.0))
+            }
+        };
+    // The companion shown first, drawn whole at `here`.
+    scenes.place(old, here, &mut images);
+    spawned(&mut scenes, old);
+    settle(&mut scenes, old, None);
+    scenes.note_placed([&old.0]);
+    // The next companion at the same place, and a view at another place,
+    // neither of them read yet.
+    scenes.place(new, here, &mut images);
+    scenes.place(elsewhere, there, &mut images);
+    settle(&mut scenes, new, Some(&undrawn));
+    settle(&mut scenes, elsewhere, Some(&undrawn));
+    scenes.note_placed([&new.0, &elsewhere.0]);
+    let reading = check(&scenes, new, own(&scenes, old));
+    // Their cameras spawned, with no render frame drawn since.
+    for id in [new, elsewhere] {
+        spawned(&mut scenes, id);
+        settle(&mut scenes, id, Some(&undrawn));
+    }
+    let drawing = check(&scenes, new, own(&scenes, old));
+    let nothing = check(&scenes, elsewhere, blank(&scenes));
+    // Drawn whole: with no renderer there is nothing to wait for.
+    for id in [new, elsewhere] {
+        settle(&mut scenes, id, None);
+    }
+    let drawn = check(&scenes, new, own(&scenes, new));
+    let drawn_elsewhere = check(&scenes, elsewhere, own(&scenes, elsewhere));
+    scenes.note_placed([&new.0, &elsewhere.0]);
+    let placed = match scenes.placed.get(&here) {
+        Some(&id) if id == new.0 => Ok(format!("the place shows view {id}")),
+        other => Err(format!("the place shows {other:?}, not view {}", new.0)),
+    };
+    vec![
+        (
+            "a new view shows the picture drawn before it in its place while it is read",
+            reading,
+        ),
+        (
+            "a new view shows the picture drawn before it in its place while its camera draws",
+            drawing,
+        ),
+        (
+            "a new view with no picture before it in its place shows nothing while its camera draws",
+            nothing,
+        ),
+        (
+            "a new view shows its own picture once it is drawn whole",
+            drawn,
+        ),
+        (
+            "a new view with no picture before it shows its own picture once it is drawn whole",
+            drawn_elsewhere,
+        ),
+        (
+            "a place shows the new view once its picture is whole",
+            placed,
+        ),
+    ]
 }
