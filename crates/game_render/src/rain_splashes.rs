@@ -64,7 +64,7 @@ use kjk_game::passes::SsrPass;
 use kjk_game::prepasses::{
     DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds,
 };
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
 
 const SHADER: Handle<Shader> = crate::shaders::RAIN_SPLASHES.handle();
 const SHEET: Handle<Image> = uuid_handle!("7a3f5c19-2e84-4b6d-9f01-c8d2e4a6b730");
@@ -182,18 +182,19 @@ fn read_look(file: &kjk_game::look_file::Look) -> Option<SplashLook> {
 }
 
 fn load_on_scene(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut look: ResMut<SplashLook>,
     mut images: ResMut<Assets<Image>>,
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene else { return };
-    if !scene.is_changed() {
+    let rev = primary.rev();
+    if *last_rev == rev {
         return;
     }
-    *look = scene
-        .0
-        .look
-        .as_deref()
+    *last_rev = rev;
+    *look = primary
+        .get()
+        .and_then(|scene| scene.look.as_deref())
         .and_then(read_look)
         .unwrap_or(SplashLook::default());
     load_sheet(look.on, &mut images);

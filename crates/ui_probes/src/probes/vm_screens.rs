@@ -102,6 +102,7 @@ fn layouts(assets: &mut Fake) {
                         list("LB_DESC", 200),
                         label("LBL_SLOTNAME", 320),
                         label("LBL_PROPERTY", 340),
+                        label("LBL_TITLE", 360),
                     ],
                     buttons(&[
                         "BTN_UPGRADE31",
@@ -539,6 +540,60 @@ fn upgrade_back(assets: &mut Fake) -> Check {
     )
 }
 
+/// The bench names the party member who has an item equipped. This is
+/// kjk's own addition, which a player asked for on 20 December 2026. The
+/// party has four lightsabers. Visas has the first one equipped and Meetra
+/// Surik has the second. The third is in the party's inventory. The fourth
+/// names a wearer whose name is only spaces.
+/// - The list reads "Lightsaber (Visas)", "Lightsaber (Meetra Surik)",
+///   then "Lightsaber" twice.
+/// - The slot screen of Visas's lightsaber has the title
+///   "Lightsaber (Visas)".
+fn upgrade_wearer(assets: &mut Fake) -> Check {
+    let saber = |id, wearer: Option<&str>| UpgradeItem {
+        id,
+        item: named("Lightsaber", "", None),
+        kind: UpgradeKind::Lightsaber,
+        worn_by: wearer.map(|name| name.as_bytes().to_vec()),
+        ..UpgradeItem::default()
+    };
+    let vm = ViewModel {
+        upgrades: vec![
+            saber(7, Some("Visas")),
+            saber(8, Some("Meetra Surik")),
+            saber(9, None),
+            saber(10, Some("  ")),
+        ],
+        ..ViewModel::default()
+    };
+    let mut bench = opened("upgrade_select", assets, &vm);
+    let rows = listed(&bench, &vm, "LB_UPGRADELIST");
+    presses(
+        &mut bench,
+        assets,
+        &vm,
+        &["LB_UPGRADELIST", "BTN_UPGRADEITEMS"],
+    );
+    let title = words(&bench, &vm, "LBL_TITLE");
+    check(
+        "upgrade_wearer",
+        expect(
+            &format!("the list {rows:?}; the slot screen's title {title:?}"),
+            rows == [
+                "Lightsaber (Visas)",
+                "Lightsaber (Meetra Surik)",
+                "Lightsaber",
+                "Lightsaber",
+            ] && title == "Lightsaber (Visas)",
+        )
+        .map(|()| {
+            "the bench's list and the slot screen's title name the party member who has the \
+             item equipped"
+                .into()
+        }),
+    )
+}
+
 /// An upgrade slot chosen and its list's row `row` (by the cursor, from
 /// the list's top): what was raised.
 fn pick(
@@ -874,6 +929,7 @@ pub(super) fn all() -> Vec<Check> {
         benches(&mut assets),
         upgrade_tells(&mut assets),
         upgrade_back(&mut assets),
+        upgrade_wearer(&mut assets),
         unbraced,
         check("script_screens", {
             expect(

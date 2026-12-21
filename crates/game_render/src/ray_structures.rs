@@ -68,6 +68,7 @@
 //! The Odyssey material binds the top-level structure at binding 17 and the
 //! numbers buffer at binding 18 (`material`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -98,6 +99,163 @@ use crate::material::OdysseyMaterial;
 use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready};
 use crate::skin_once::{self, SkinOnce};
 use kjk_game::render_options::{RayQueries, asked};
+use kjk_game::vram_pool::StreamSlot;
+
+/// Sentinel room index written into `room_geoms` for non-primary streaming
+/// slots (`M10`) so neighbor-cell room indices never collide with the primary
+/// cell's fitted-light grid (`rt_gi.wesl`'s `NO_ROOM = 255`).
+const NO_ROOM: u8 = 255;
+
+/// Coalescing free-list range allocator used to sub-allocate contiguous index
+/// slices inside fixed GPU tables (`numbers`, etc.) across streaming slots
+/// without fragmenting or overwriting other slots' live ranges.
+#[derive(Debug, Clone)]
+pub struct RangeAllocator {
+    capacity: u32,
+    free: Vec<(u32, u32)>,
+}
+
+impl RangeAllocator {
+    pub fn new(capacity: u32) -> Self {
+        let free = if capacity > 0 {
+            vec![(0, capacity)]
+        } else {
+            Vec::new()
+        };
+        Self { capacity, free }
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
+    pub fn reset(&mut self) {
+        self.free.clear();
+        if self.capacity > 0 {
+            self.free.push((0, self.capacity));
+        }
+    }
+
+    pub fn alloc(&mut self, len: u32) -> Option<u32> {
+        if len == 0 {
+            return Some(0);
+        }
+        let pos = self.free.iter().position(|&(_, flen)| flen >= len)?;
+        let (start, flen) = self.free[pos];
+        if flen == len {
+            self.free.remove(pos);
+        } else {
+            self.free[pos] = (start + len, flen - len);
+        }
+        Some(start)
+    }
+
+    pub fn free(&mut self, offset: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let end = offset.saturating_add(len);
+        let idx = self.free.partition_point(|&(s, _)| s < offset);
+        self.free.insert(idx, (offset, len));
+        // Coalesce with next block if adjacent.
+        if idx + 1 < self.free.len() {
+            let (next_s, next_l) = self.free[idx + 1];
+            if end == next_s {
+                self.free[idx].1 = self.free[idx].1.saturating_add(next_l);
+                self.free.remove(idx + 1);
+            }
+        }
+        // Coalesce with previous block if adjacent.
+        if idx > 0 {
+            let (prev_s, prev_l) = self.free[idx - 1];
+            if prev_s.saturating_add(prev_l) == self.free[idx].0 {
+                let cur_l = self.free[idx].1;
+                self.free[idx - 1].1 = prev_l.saturating_add(cur_l);
+                self.free.remove(idx);
+            }
+        }
+    }
+
+    pub fn grow(&mut self, new_capacity: u32) {
+        if new_capacity <= self.capacity {
+            return;
+        }
+        let old = self.capacity;
+        self.capacity = new_capacity;
+        self.free(old, new_capacity - old);
+    }
+
+    pub fn free_total(&self) -> u32 {
+        self.free.iter().map(|&(_, l)| l).sum()
+    }
+
+    pub fn allocated_total(&self) -> u32 {
+        self.capacity.saturating_sub(self.free_total())
+    }
+
+    pub fn free_block_count(&self) -> usize {
+        self.free.len()
+    }
+}
+
+/// 3D Morton (Z-order) spatial key for sorting static room meshes within a
+/// `StreamSlot` before chunking at `geometries_per`, keeping BLAS bounding
+/// boxes spatially tight (`H6`).
+pub fn spatial_sort_key(pos: Vec3) -> u64 {
+    fn spread(v: u32) -> u64 {
+        let mut x = u64::from(v & 0x001f_ffff);
+        x = (x | (x << 32)) & 0x001f_0000_0000_ffff;
+        x = (x | (x << 16)) & 0x001f_0000_ff00_00ff;
+        x = (x | (x << 8)) & 0x100f_00f0_0f00_f00f;
+        x = (x | (x << 4)) & 0x10c3_0c30_c30c_30c3;
+        x = (x | (x << 2)) & 0x1249_2492_4924_9249;
+        x
+    }
+    let quant = |c: f32| -> u32 {
+        if !c.is_finite() {
+            return 0;
+        }
+        ((c.clamp(-1_000_000.0, 1_000_000.0) + 1_000_000.0) as u32) & 0x001f_ffff
+    };
+    spread(quant(pos.x)) | (spread(quant(pos.y)) << 1) | (spread(quant(pos.z)) << 2)
+}
+
+/// Priority category for deterministic TLAS instance packing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TlasKind {
+    Character = 0,
+    PropOrDoor = 1,
+    Room = 2,
+}
+
+/// Candidate TLAS instance tagged with its owning `StreamSlot` and priority.
+#[derive(Debug, Clone)]
+pub struct TlasCandidate<T> {
+    pub slot: StreamSlot,
+    pub kind: TlasKind,
+    pub tie_break: u64,
+    pub payload: T,
+}
+
+/// Packs candidate TLAS instances deterministically up to `limit`, strictly
+/// prioritizing ALL instances of `primary` (Characters -> Props/Doors -> Rooms)
+/// ahead of ANY neighbor-slot instance (Characters -> Props/Doors -> Rooms by
+/// ascending `StreamSlot`). Single-slot scenes preserve exact `origin/main`
+/// ordering. Returns `(kept, dropped_count)`.
+pub fn pack_tlas_instances<T>(
+    primary: StreamSlot,
+    mut candidates: Vec<TlasCandidate<T>>,
+    limit: usize,
+) -> (Vec<T>, usize) {
+    candidates.sort_by_key(|c| {
+        let is_neighbor = u8::from(c.slot != primary);
+        (is_neighbor, c.kind, c.slot, c.tie_break)
+    });
+    let dropped = candidates.len().saturating_sub(limit);
+    candidates.truncate(limit);
+    let kept = candidates.into_iter().map(|c| c.payload).collect();
+    (kept, dropped)
+}
 
 /// The most instances the top-level structure holds. A mesh past them is
 /// left out, and the dump counts it (`dropped`). The structure is made
@@ -198,15 +356,26 @@ const DOOR_MASK: u8 = 8;
 /// placeables and doors in hardware BVH traversal.
 const CHAR_MASK: u8 = 16;
 
+/// Render-side streaming slot owner for a ray-traced room mesh or prop/door
+/// model root (`B4`, `M6`). Unmarked entities default to [`PrimaryRaySlot`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RaySlot(pub StreamSlot);
+
+/// Active primary streaming slot extracted to the render world for TLAS
+/// priority and default ownership of unmarked runtime entities.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PrimaryRaySlot(pub StreamSlot);
+
 /// On a door's model root. Its meshes get structures as a placeable's do.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct DoorModel;
 
-/// One casting mesh of a placeable or a door: its mesh, where it is placed,
-/// its instance's number, and whether it is opaque. A mesh cut by a
+/// One casting mesh of a placeable or a door: its owning slot, mesh, where it
+/// is placed, its instance's number, and whether it is opaque. A mesh cut by a
 /// texture is not opaque.
 #[derive(Clone, Copy, Debug)]
 struct PropDraw {
+    slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: Mat4,
     number: u32,
@@ -326,14 +495,46 @@ impl PartialEq for RoomDraw {
     }
 }
 
-/// The rooms' meshes, listed in the main world while the structures are
-/// traced. The list is made again only when a room mesh appears, goes,
-/// moves or changes its mesh, and `generation` then counts up. The render
-/// world copies the list only when the generation changed.
-#[derive(Resource, Default)]
-struct RayRooms {
+/// Per-slot room draw list and monotonic generation (`M6`).
+#[derive(Default, Clone)]
+struct SlotRoomList {
     generation: u64,
     list: Vec<RoomDraw>,
+}
+
+/// Slots currently queued for teardown (`H4`). `gather_rooms` and
+/// `gather_props` immediately skip entities in these slots so RT drops a dying
+/// slot on Frame 0 instead of rebuilding its BLASes during sliced despawn.
+#[derive(Resource, Default, Clone)]
+pub struct DeadRaySlots(pub HashSet<StreamSlot>);
+
+/// Per-slot `CellSceneRoot` rigid transforms in Bevy space (`H1`, `Seam 1`).
+/// Built in main world from `CellSceneRoot` transforms (`CellRootXform::from_root_global`)
+/// and extracted into `RayStructures` so room & prop BLASes remain cell-local
+/// and a `RenderOrigin` rebase or moving-frame rotation updates ONLY TLAS
+/// instance transforms (0 BLAS builds).
+#[derive(Resource, Default, Clone)]
+pub struct SlotOrigins(pub BTreeMap<StreamSlot, kjk_game::scene::CellRootXform>);
+
+fn mat4_approx_eq(a: &Mat4, b: &Mat4, eps: f32) -> bool {
+    let ac = a.to_cols_array();
+    let bc = b.to_cols_array();
+    ac.iter().zip(bc.iter()).all(|(x, y)| (x - y).abs() <= eps)
+}
+
+/// The rooms' meshes, partitioned by [`StreamSlot`] in the main world while
+/// the structures are traced. Changing or despawning rooms in slot B bumps
+/// ONLY slot B's generation so slot A's BLASes are never rebuilt.
+#[derive(Resource, Default)]
+pub(crate) struct RayRooms {
+    generation: u64,
+    slots: BTreeMap<StreamSlot, SlotRoomList>,
+    /// Tracks which slot each `RayRoom` entity belonged to so
+    /// `RemovedComponents<RayRoom>` bumps ONLY that slot (`M6`).
+    entity_slot: HashMap<Entity, StreamSlot>,
+    /// Last cell-local transform observed for each room entity (`H1`), so
+    /// `RenderOrigin` shifts do NOT trigger `dirty_slots` or false `moving` bans.
+    last_local: HashMap<Entity, Mat4>,
     /// Whether the list was made for a traced frame.
     traced: bool,
     /// The frames `gather_rooms` has run, and the frame on which each room
@@ -403,7 +604,11 @@ pub struct RayStructuresPlugin;
 
 impl Plugin for RayStructuresPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RayQueries>().add_systems(Last, facts);
+        app.init_resource::<RayQueries>()
+            .init_resource::<PrimaryRaySlot>()
+            .init_resource::<DeadRaySlots>()
+            .init_resource::<SlotOrigins>()
+            .add_systems(Last, facts);
     }
 
     /// Asks the render device whether it offers ray queries. With the
@@ -572,11 +777,12 @@ struct Part {
     base: u32,
 }
 
-/// A placeable's mesh as it stands this frame: its mesh, where it is
-/// placed, its number, and whether it is opaque. A mesh with the same key on
+/// A placeable's mesh as it stands this frame: its owning slot, mesh, where it
+/// is placed, its number, and whether it is opaque. A mesh with the same key on
 /// two frames stood still between them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PropKey {
+    slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: [u32; 16],
     number: u32,
@@ -586,6 +792,7 @@ struct PropKey {
 impl PropKey {
     fn of(prop: &PropDraw) -> Self {
         Self {
+            slot: prop.slot,
             mesh: prop.mesh,
             placed: prop.placed.to_cols_array().map(f32::to_bits),
             number: prop.number,
@@ -594,14 +801,17 @@ impl PropKey {
     }
 }
 
-/// One chunk of merged static placeables and the keys currently inside it.
+/// One chunk of merged static placeables (strictly belonging to one
+/// `StreamSlot`) and the keys currently inside it.
 struct PropChunk {
+    slot: StreamSlot,
     part: Part,
     keys: Vec<PropKey>,
 }
 
-/// The placeables' chunked merged structures. Doors are never merged here;
-/// they stay as individual cached `Still` structures moved via TLAS transforms.
+/// The placeables' chunked merged structures. Chunks never mix different
+/// `StreamSlot`s so unloading slot B drops only slot B's chunks without
+/// rebuilding slot A.
 #[derive(Default)]
 struct MergedProps {
     chunks: Vec<Option<PropChunk>>,
@@ -614,23 +824,40 @@ struct MergedProps {
     built: u32,
 }
 
-/// The rooms' merged structures.
+/// One `StreamSlot`'s merged static room BLAS chunks and CPU surface cache.
 #[derive(Default)]
-struct MergedRooms {
+struct SlotMergedRooms {
     parts: Vec<Part>,
-    /// The meshes in them.
+    /// Room draws matching `parts` in exact chunk/geometry order, used to
+    /// repack `room_geoms`/`room_tris` when another slot changes without
+    /// rebuilding this slot's BLASes (`H5`).
+    built_rooms: Vec<RoomDraw>,
+    /// Remaining spatial chunks queued for incremental 1-chunk/frame build on
+    /// non-primary streaming slots.
+    pending_chunks: Vec<Vec<RoomDraw>>,
+    /// Generation currently being built incrementally across frames.
+    in_progress: Option<(u64, usize)>,
+    /// The meshes in this slot's built structures.
     meshes: HashSet<AssetId<Mesh>>,
-    /// The generation of the room list they were built from, and how many
-    /// of its meshes they hold.
+    /// The generation of the slot's room list they were built from, and how
+    /// many of its meshes they hold.
     built: Option<(u64, usize)>,
     /// The same for the list as it stands now, and the frame from which it
     /// has stood so.
     wanted: Option<(u64, usize)>,
     since: u32,
-    /// The generation of the room list last looked at.
+    /// The generation of the slot's room list last looked at.
     seen: u64,
-    /// The listed room meshes that could not be merged.
+    /// The listed room meshes in this slot that could not be merged.
     unfit: usize,
+}
+
+/// All active `StreamSlot`s' merged room structures.
+#[derive(Default)]
+struct MergedRooms {
+    slots: BTreeMap<StreamSlot, SlotMergedRooms>,
+    /// Primary slot last used when uploading `room_geoms` (`NO_ROOM` tagging).
+    last_primary: StreamSlot,
 }
 
 /// The structures the rays are traced against.
@@ -660,9 +887,13 @@ pub struct RayStructures {
     props: Vec<PropDraw>,
     /// The placeables' (0) and doors' (1) chunked merged structures.
     merged_props: [MergedProps; 2],
-    /// The rooms' meshes (`RayRooms`), and the generation of the list they
-    /// were copied from.
-    rooms: Vec<RoomDraw>,
+    /// Active primary slot extracted from `PrimaryRaySlot`.
+    primary_slot: StreamSlot,
+    /// Per-slot `CellSceneRoot` rigid transforms (`H1`, `Seam 1`).
+    slot_origins: BTreeMap<StreamSlot, kjk_game::scene::CellRootXform>,
+    /// The rooms' meshes partitioned by `StreamSlot` (`RayRooms`), and the
+    /// overall generation of the map they were copied from.
+    rooms: BTreeMap<StreamSlot, SlotRoomList>,
     rooms_generation: u64,
     merged_rooms: MergedRooms,
     /// How many instances the top-level structure held last frame.
@@ -671,6 +902,13 @@ pub struct RayStructures {
 }
 
 impl RayStructures {
+    fn slot_origin(&self, slot: StreamSlot) -> kjk_game::scene::CellRootXform {
+        self.slot_origins
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY)
+    }
+
     /// The top-level structure, which ray-tracing Odyssey materials bind.
     pub(crate) fn tlas(&self) -> &Tlas {
         &self.tlas
@@ -751,7 +989,9 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         still: HashMap::new(),
         props: Vec::new(),
         merged_props: Default::default(),
-        rooms: Vec::new(),
+        primary_slot: StreamSlot::default(),
+        slot_origins: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         rooms_generation: 0,
         merged_rooms: MergedRooms::default(),
         used: 0,
@@ -763,16 +1003,24 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
 /// where it is placed, while the structures are traced. A placeable casts
 /// when it has a shadow box (`shadows::ShadowBox`), which is what gets its
 /// kept tiles. A skinned mesh is left out.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn gather_props(
     queries: Res<RayQueries>,
+    primary: Res<PrimaryRaySlot>,
+    dead_slots: Option<Res<DeadRaySlots>>,
+    cell_roots: Query<(&kjk_game::scene::CellSceneRoot, &GlobalTransform)>,
+    mut slot_origins: ResMut<SlotOrigins>,
     roots: Query<
         (
             &kjk_game::scene::SceneModel,
             &InheritedVisibility,
             Has<DoorModel>,
+            Option<&RaySlot>,
         ),
-        Or<(With<kjk_game::shadows::ShadowBox>, With<DoorModel>)>,
+        (
+            Or<(With<kjk_game::shadows::ShadowBox>, With<DoorModel>)>,
+            Without<kjk_game::scene::DormantCell>,
+        ),
     >,
     models: Res<ModelMeshes>,
     meshes: Query<
@@ -787,14 +1035,32 @@ fn gather_props(
     materials: Res<Assets<OdysseyMaterial>>,
     mut props: ResMut<RayProps>,
 ) {
+    slot_origins.0.clear();
+    for (cell_root, xf) in &cell_roots {
+        slot_origins.0.insert(
+            cell_root.0.slot(),
+            kjk_game::scene::CellRootXform::from_root_global(xf),
+        );
+    }
     props.0.clear();
     if !queries.traced {
         return;
     }
-    for (model, shown, door) in &roots {
+    let default_slot = primary.0;
+    for (model, shown, door, ray_slot) in &roots {
         if !shown.get() {
             continue;
         }
+        let slot = ray_slot.map_or(default_slot, |s| s.0);
+        if dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
+            continue;
+        }
+        let to_local = slot_origins
+            .0
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY)
+            .to_cell_local_bevy_mat();
         let number = (model.index as u32 & 0x3ff) | PROP | if door { DOOR } else { 0 };
         for &entity in models.of(model.index) {
             let Ok((mesh, placed, shown, material)) = meshes.get(entity) else {
@@ -811,8 +1077,9 @@ fn gather_props(
                 continue;
             };
             props.0.push(PropDraw {
+                slot,
                 mesh: mesh.id(),
-                placed: placed.to_matrix(),
+                placed: to_local * placed.to_matrix(),
                 number,
                 opaque: cut.is_none(),
             });
@@ -820,19 +1087,22 @@ fn gather_props(
     }
 }
 
-/// Lists the rooms' meshes, each with where it is placed, while the
-/// structures are traced. The list is made again only on a frame on which
-/// a room mesh appeared, went, moved or changed its mesh, or the structures
-/// began to be traced. Rooms are listed whether they are shown or not, as a
-/// wall of a room the camera cannot see still stops a fight's light. While
-/// nothing is traced, the list is empty.
+/// Lists the rooms' meshes per [`StreamSlot`], each with where it is placed in
+/// cell-local space (`H1`), while the structures are traced. A slot's list is
+/// rebuilt only when a room mesh in THAT slot appeared, went, moved in
+/// cell-local space, or changed its mesh (`M6`), so loading/unloading slot B
+/// or rebasing `RenderOrigin` never bumps slot A's generation or rebuilds BLAS.
 ///
-/// A room mesh that still moves `STABLE_FRAMES` frames after it was first
-/// seen is left out of the list from then on (`RayRooms::moving`), and its
-/// moves no longer make the list again. Such a mesh stops no ray.
-#[allow(clippy::type_complexity)]
+/// A room mesh that still moves in cell-local space `STABLE_FRAMES` frames
+/// after it was first seen is left out of the list from then on
+/// (`RayRooms::moving`), and its moves no longer make the list again.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn gather_rooms(
     queries: Res<RayQueries>,
+    primary: Res<PrimaryRaySlot>,
+    dead_slots: Option<Res<DeadRaySlots>>,
+    cell_roots: Query<(&kjk_game::scene::CellSceneRoot, &GlobalTransform)>,
+    mut slot_origins: ResMut<SlotOrigins>,
     rooms: Query<
         (
             Entity,
@@ -840,98 +1110,233 @@ fn gather_rooms(
             &GlobalTransform,
             &RayRoom,
             Option<&RayTriSurface>,
+            Option<&RaySlot>,
+            Has<kjk_game::scene::DormantCell>,
         ),
         With<RayRoom>,
     >,
     changed: Query<
-        (Entity, Ref<Mesh3d>),
+        (
+            Entity,
+            Ref<Mesh3d>,
+            &GlobalTransform,
+            Option<&RaySlot>,
+            Has<kjk_game::scene::DormantCell>,
+        ),
         (
             With<RayRoom>,
-            Or<(Changed<GlobalTransform>, Changed<Mesh3d>)>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<Mesh3d>,
+                Changed<RaySlot>,
+                Changed<kjk_game::scene::DormantCell>,
+            )>,
         ),
     >,
     mut removed: RemovedComponents<RayRoom>,
+    mut removed_dormant: RemovedComponents<kjk_game::scene::DormantCell>,
     mut list: ResMut<RayRooms>,
 ) {
+    for (cell_root, xf) in &cell_roots {
+        slot_origins.0.insert(
+            cell_root.0.slot(),
+            kjk_game::scene::CellRootXform::from_root_global(xf),
+        );
+    }
     let list = &mut *list;
     list.frame = list.frame.wrapping_add(1);
-    // Read every frame, so that a room left while nothing was traced is not
-    // counted later.
-    let mut gone = false;
+    let default_slot = primary.0;
+    let mut dirty_slots: HashSet<StreamSlot> = HashSet::new();
+    // Drop any slot marked dead by `CellTeardownQueue` immediately on Frame 0 (`H4`).
+    if let Some(dead) = dead_slots.as_deref() {
+        for &slot in &dead.0 {
+            if list.slots.remove(&slot).is_some() {
+                dirty_slots.insert(slot);
+            }
+        }
+    }
     for entity in removed.read() {
         list.seen.remove(&entity);
         list.moving.remove(&entity);
-        gone = true;
+        list.last_local.remove(&entity);
+        if let Some(old_slot) = list.entity_slot.remove(&entity) {
+            let is_dead = dead_slots
+                .as_deref()
+                .is_some_and(|d| d.0.contains(&old_slot));
+            if !is_dead {
+                dirty_slots.insert(old_slot);
+            }
+        }
+    }
+    // Promoting a hidden cell removes `DormantCell` (which does NOT fire
+    // `Changed<DormantCell>`). Mark its slot dirty so its rooms re-enter the
+    // TLAS immediately (`H3`).
+    for entity in removed_dormant.read() {
+        if let Ok((_, _, _, _, _, ray_slot, dormant)) = rooms.get(entity)
+            && !dormant
+        {
+            let slot = ray_slot.map_or(default_slot, |s| s.0);
+            let is_dead = dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot));
+            if !is_dead {
+                dirty_slots.insert(slot);
+            }
+        }
     }
     if !queries.traced {
-        if list.traced || !list.list.is_empty() {
-            list.list.clear();
+        if list.traced || !list.slots.is_empty() {
+            list.slots.clear();
+            list.entity_slot.clear();
+            list.last_local.clear();
             list.traced = false;
             list.generation += 1;
         }
         return;
     }
-    let mut fresh = false;
-    for (entity, mesh) in &changed {
+    let slot_local = |slot: StreamSlot, placed: &GlobalTransform| -> Mat4 {
+        let origin = slot_origins
+            .0
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY);
+        if origin.is_identity() {
+            placed.to_matrix()
+        } else {
+            origin.to_cell_local_bevy_mat() * placed.to_matrix()
+        }
+    };
+    for (entity, mesh, placed, ray_slot, dormant) in &changed {
+        let slot = ray_slot.map_or(default_slot, |s| s.0);
+        let is_dead = dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot));
+        if is_dead {
+            continue;
+        }
+        if let Some(&prev_slot) = list.entity_slot.get(&entity)
+            && prev_slot != slot
+        {
+            dirty_slots.insert(prev_slot);
+        }
+        if dormant {
+            list.entity_slot.remove(&entity);
+            if list.slots.contains_key(&slot) {
+                dirty_slots.insert(slot);
+            }
+            continue;
+        }
         if list.moving.contains(&entity) && !mesh.is_changed() {
             continue;
         }
-        fresh = true;
+        // Compare cell-local transforms (`H1`) so a `RenderOrigin` shift on
+        // `CellSceneRoot` never marks `dirty_slots` or bans static rooms as `moving`.
+        let local = slot_local(slot, placed);
+        let local_moved = list
+            .last_local
+            .get(&entity)
+            .is_none_or(|prev| !mat4_approx_eq(prev, &local, 1e-4));
+        if !mesh.is_changed() && !local_moved {
+            continue;
+        }
+        list.last_local.insert(entity, local);
+        dirty_slots.insert(slot);
         if let Some(&first) = list.seen.get(&entity)
             && list.frame.wrapping_sub(first) > STABLE_FRAMES
             && !mesh.is_changed()
+            && local_moved
         {
             list.moving.insert(entity);
         }
     }
-    if list.traced && !gone && !fresh {
+    if list.traced && dirty_slots.is_empty() {
         return;
     }
     let frame = list.frame;
-    let mut made = Vec::with_capacity(list.list.len());
-    for (entity, mesh, placed, ray_room, tri_surf) in &rooms {
+    let rebuild_all = !list.traced;
+    let mut per_slot: BTreeMap<StreamSlot, Vec<(Entity, RoomDraw)>> = BTreeMap::new();
+    for (entity, mesh, placed, ray_room, tri_surf, ray_slot, dormant) in &rooms {
+        let slot = ray_slot.map_or(default_slot, |s| s.0);
+        if dormant || dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
+            list.entity_slot.remove(&entity);
+            continue;
+        }
+        let prev = list.entity_slot.insert(entity, slot);
+        if prev != Some(slot) {
+            if let Some(prev_slot) = prev {
+                dirty_slots.insert(prev_slot);
+            }
+            dirty_slots.insert(slot);
+        }
         list.seen.entry(entity).or_insert(frame);
+        let local = slot_local(slot, placed);
+        list.last_local.entry(entity).or_insert(local);
+        if !rebuild_all && !dirty_slots.contains(&slot) {
+            continue;
+        }
         if !list.moving.contains(&entity) {
             let draw = RoomDraw {
                 mesh: mesh.id(),
-                placed: placed.to_matrix(),
+                placed: local,
                 room: ray_room.0.min(255) as u8,
                 tris: tri_surf.map(|s| Arc::clone(&s.0)),
             };
-            made.push((entity, draw));
+            per_slot.entry(slot).or_default().push((entity, draw));
         }
     }
-    // In the entities' order, as a query's order changes when an entity
-    // gains or loses a component.
-    made.sort_unstable_by_key(|(entity, _)| *entity);
-    let made: Vec<RoomDraw> = made.into_iter().map(|(_, draw)| draw).collect();
     ROOM_MOVING.store(list.moving.len() as u64, Ordering::Relaxed);
-    // A list with the same meshes in the same places, in the same order,
-    // is not made again. In the Peragus hangar the room meshes were
-    // otherwise listed again every few frames, and the structures were
-    // never built while game time ran.
-    if list.traced && made == list.list {
-        return;
+
+    let mut any_changed = !list.traced;
+    let slots_to_check: Vec<StreamSlot> = if rebuild_all {
+        let mut all: HashSet<StreamSlot> = list.slots.keys().copied().collect();
+        all.extend(per_slot.keys().copied());
+        all.into_iter().collect()
+    } else {
+        dirty_slots.into_iter().collect()
+    };
+    for slot in slots_to_check {
+        let mut entries = per_slot.remove(&slot).unwrap_or_else(Vec::new);
+        // Sort spatially within the slot (with Entity tie-break) so chunks
+        // built at `geometries_per` keep tight spatial AABBs (`H6`, `L7`).
+        entries.sort_by_cached_key(|(entity, draw)| {
+            (spatial_sort_key(draw.placed.w_axis.truncate()), *entity)
+        });
+        let made: Vec<RoomDraw> = entries.into_iter().map(|(_, draw)| draw).collect();
+        if made.is_empty() {
+            if list.slots.remove(&slot).is_some() {
+                any_changed = true;
+            }
+        } else {
+            let entry = list.slots.entry(slot).or_default();
+            if !list.traced || entry.list != made {
+                entry.list = made;
+                entry.generation = entry.generation.wrapping_add(1).max(1);
+                any_changed = true;
+            }
+        }
     }
-    ROOM_LISTS.fetch_add(1, Ordering::Relaxed);
-    list.list = made;
-    list.traced = true;
-    list.generation += 1;
+    if any_changed {
+        ROOM_LISTS.fetch_add(1, Ordering::Relaxed);
+        list.traced = true;
+        list.generation = list.generation.wrapping_add(1);
+    }
 }
 
 /// Takes this frame's placeables and doors into the render world, and the
-/// rooms' meshes when their list was made again.
+/// per-slot rooms' meshes when their map changed.
 fn extract(mut main: ResMut<MainWorld>, structures: Option<ResMut<RayStructures>>) {
     let Some(mut structures) = structures else {
         return;
     };
+    if let Some(primary) = main.get_resource::<PrimaryRaySlot>() {
+        structures.primary_slot = primary.0;
+    }
+    if let Some(origins) = main.get_resource::<SlotOrigins>() {
+        structures.slot_origins.clone_from(&origins.0);
+    }
     if let Some(mut theirs) = main.get_resource_mut::<RayProps>() {
         std::mem::swap(&mut structures.props, &mut theirs.0);
     }
     if let Some(theirs) = main.get_resource::<RayRooms>()
         && theirs.generation != structures.rooms_generation
     {
-        structures.rooms.clone_from(&theirs.list);
+        structures.rooms.clone_from(&theirs.slots);
         structures.rooms_generation = theirs.generation;
     }
 }
@@ -1099,82 +1504,6 @@ fn geometries_per(device: &RenderDevice) -> usize {
         .max(1)
 }
 
-/// New merged structures for `inputs`, with at most `per` geometries in
-/// each. Each geometry's matrix is written to the structure's transform
-/// buffer as the buffer is made. `part_entries` builds the structures.
-fn merged_parts(
-    device: &RenderDevice,
-    inputs: &[Input],
-    (per, metal): (usize, bool),
-    label: &'static str,
-) -> Vec<Part> {
-    inputs
-        .chunks(per)
-        .enumerate()
-        .map(|(at, chunk)| {
-            let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
-            for input in chunk {
-                bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
-            }
-            let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some(label),
-                contents: &bytes,
-                usage: BufferUsages::BLAS_INPUT,
-            });
-            BLAS_CREATED.fetch_add(1, Ordering::Relaxed);
-            let blas = device.wgpu_device().create_blas(
-                &CreateBlasDescriptor {
-                    label: Some(label),
-                    flags: AccelerationStructureFlags::PREFER_FAST_TRACE
-                        | AccelerationStructureFlags::USE_TRANSFORM,
-                    update_mode: AccelerationStructureUpdateMode::Build,
-                },
-                BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: chunk.iter().map(|input| input.size.clone()).collect(),
-                },
-            );
-            Part {
-                blas,
-                transforms,
-                geometries: chunk.len() as u32,
-                triangles: chunk
-                    .iter()
-                    .map(|input| u64::from(input.size.index_count.unwrap_or(0) / 3))
-                    .sum(),
-                base: (at * per) as u32,
-            }
-        })
-        .collect()
-}
-
-/// The entries that build `parts` from `inputs`, as `merged_parts` made
-/// them with at most `per` geometries in each.
-fn part_entries<'a>(parts: &'a [Part], inputs: &'a [Input], per: usize) -> Vec<BlasBuildEntry<'a>> {
-    parts
-        .iter()
-        .zip(inputs.chunks(per))
-        .map(|(part, chunk)| BlasBuildEntry {
-            blas: &part.blas,
-            geometry: BlasGeometries::TriangleGeometries(
-                chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(at, input)| BlasTriangleGeometry {
-                        size: &input.size,
-                        vertex_buffer: &input.vertices,
-                        first_vertex: input.first_vertex,
-                        vertex_stride: input.stride,
-                        index_buffer: Some(&input.indices),
-                        first_index: Some(input.first_index),
-                        transform_buffer: Some(&part.transforms),
-                        transform_buffer_offset: Some(at as u64 * MATRIX_BYTES),
-                    })
-                    .collect(),
-            ),
-        })
-        .collect()
-}
-
 /// Builds one merged `Part` for `inputs` at numbers-buffer offset `base`.
 fn merged_one_part(
     device: &RenderDevice,
@@ -1266,7 +1595,7 @@ fn region_and_chunk(kind: usize, device_per: usize) -> (usize, usize, usize) {
 /// structures up to date with this frame's `props`, rebuilding only the
 /// specific chunks whose membership changed.
 fn settle_props(
-    (merged, kind): (&mut MergedProps, usize),
+    (merged, kind, primary_slot): (&mut MergedProps, usize, StreamSlot),
     props: &[PropDraw],
     (frame, device_per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
@@ -1369,24 +1698,30 @@ fn settle_props(
             let base = (from + chunk_idx * chunk_cap) as u32;
             let part = merged_one_part(device, &inputs, (base, metal), label);
             queue.write_buffer(numbers, u64::from(base) * 4, &written);
-            merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
+            merged.chunks[chunk_idx] = Some(PropChunk {
+                slot: old.slot,
+                part,
+                keys,
+            });
             rebuilt.push((chunk_idx, inputs));
             build_counter.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    // 2. Pack newly settled meshes into empty chunk slots (or append new
-    //    chunks) without disturbing existing untouched chunks. After the
-    //    initial area settle, build at most one new chunk per frame to avoid
-    //    single-frame BLAS-build spikes when multiple placeables settle.
+    // 2. Pack newly settled meshes per `StreamSlot` into empty chunk slots
+    //    (prioritizing `primary_slot` first) so different slots never share a
+    //    `PropChunk` and unloading slot B never rebuilds slot A's chunks.
     if !to_add.is_empty() {
         let initial_settle = merged.chunks.is_empty();
+        // Sort primary slot first, then ascending slot ID.
+        to_add.sort_by_key(|(key, _)| (u8::from(key.slot != primary_slot), key.slot));
         let mut remaining = to_add.into_iter().peekable();
         let mut added_chunks = 0usize;
-        while remaining.peek().is_some() {
+        while let Some(&(first_key, _)) = remaining.peek() {
             if !initial_settle && added_chunks >= 1 {
                 break;
             }
+            let chunk_slot = first_key.slot;
             let chunk_idx = if let Some(empty_idx) = merged.chunks.iter().position(Option::is_none)
             {
                 empty_idx
@@ -1400,6 +1735,12 @@ fn settle_props(
             let mut inputs = Vec::new();
             let mut written = Vec::new();
             while keys.len() < chunk_cap {
+                let Some(&(next_key, _)) = remaining.peek() else {
+                    break;
+                };
+                if next_key.slot != chunk_slot {
+                    break;
+                }
                 let Some((key, prop)) = remaining.next() else {
                     break;
                 };
@@ -1416,7 +1757,11 @@ fn settle_props(
                 let base = (from + chunk_idx * chunk_cap) as u32;
                 let part = merged_one_part(device, &inputs, (base, metal), label);
                 queue.write_buffer(numbers, u64::from(base) * 4, &written);
-                merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
+                merged.chunks[chunk_idx] = Some(PropChunk {
+                    slot: chunk_slot,
+                    part,
+                    keys,
+                });
                 rebuilt.push((chunk_idx, inputs));
                 build_counter.fetch_add(1, Ordering::Relaxed);
                 added_chunks += 1;
@@ -1430,111 +1775,303 @@ fn settle_props(
     rebuilt
 }
 
-/// Keeps the rooms' merged structures up to date with the room list
-/// `rooms` of the generation `generation`, and returns the geometries to
-/// build when it makes them anew. They are made anew once the list, and how
-/// many of its meshes are on the GPU, have stayed the same for
-/// `STABLE_FRAMES` frames. Until then the old ones are traced. When no mesh
-/// of the old ones is listed any more, the area was left, and they are
-/// dropped at once.
+/// Keeps each `StreamSlot`'s merged room structures up to date independently.
+/// Untouched slots are never rebuilt when another slot loads or unloads (`H5`).
+/// Non-primary streaming slots build at most `max_non_primary_chunks` (1)
+/// chunk per frame; the primary slot builds all of its chunks once settled so
+/// single-area shadow latency has zero regression.
+#[allow(clippy::too_many_arguments)]
 fn settle_rooms(
     merged: &mut MergedRooms,
-    (rooms, generation): (&[RoomDraw], u64),
+    rooms_by_slot: &BTreeMap<StreamSlot, SlotRoomList>,
+    primary_slot: StreamSlot,
+    max_non_primary_chunks: usize,
     (frame, per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue): (&RenderDevice, &RenderQueue),
     surfaces: (&Buffer, &mut Buffer, &mut usize),
-) -> Option<Vec<Input>> {
-    if merged.seen != generation {
-        merged.seen = generation;
-        if !merged.meshes.is_empty() && !rooms.iter().any(|room| merged.meshes.contains(&room.mesh))
+) -> Vec<(StreamSlot, usize, Vec<Input>)> {
+    let mut table_dirty = merged.last_primary != primary_slot;
+    merged.last_primary = primary_slot;
+
+    // 1. Immediately drop slots whose room lists disappeared.
+    let gone_slots: Vec<StreamSlot> = merged
+        .slots
+        .keys()
+        .copied()
+        .filter(|slot| rooms_by_slot.get(slot).is_none_or(|l| l.list.is_empty()))
+        .collect();
+    for slot in gone_slots {
+        if let Some(old) = merged.slots.remove(&slot)
+            && !old.parts.is_empty()
         {
-            merged.parts.clear();
-            merged.meshes.clear();
-            merged.built = None;
+            BLAS_DROPPED.fetch_add(old.parts.len() as u64, Ordering::Relaxed);
+            table_dirty = true;
         }
     }
-    let complete = merged.built == Some((generation, rooms.len()));
-    // A list built while some of its meshes were not on the GPU yet is
-    // looked at again once in `STABLE_FRAMES` frames, in case they came.
-    let look = merged.built.map(|(built, _)| built) != Some(generation)
-        || frame.is_multiple_of(STABLE_FRAMES);
-    if complete || !look {
-        return None;
-    }
-    let mut inputs: Vec<Input> = Vec::with_capacity(rooms.len());
-    let mut kept_rooms: Vec<&RoomDraw> = Vec::with_capacity(rooms.len());
-    for room in rooms {
-        if let Some(input) = input_of(room.mesh, buffers, true, rows(room.placed)) {
-            inputs.push(input);
-            kept_rooms.push(room);
-        }
-    }
-    let wanted = (generation, inputs.len());
-    if merged.wanted != Some(wanted) {
-        merged.wanted = Some(wanted);
-        merged.since = frame;
-    }
-    merged.unfit = rooms.len() - inputs.len();
-    if merged.built == Some(wanted) || frame.wrapping_sub(merged.since) < STABLE_FRAMES {
-        return None;
-    }
-    merged.parts = merged_parts(device, &inputs, (per, metal), "ray_structures_rooms");
-    merged.meshes = rooms.iter().map(|room| room.mesh).collect();
-    merged.built = Some(wanted);
 
-    // Upload per-geometry headers and per-triangle surface records in exact `inputs` order.
-    let (room_geoms, room_tris, room_tris_cap) = surfaces;
-    let geom_count = kept_rooms.len().min(ROOM_GEOMS);
-    let mut geom_bytes = Vec::with_capacity(geom_count * 8);
-    let mut tri_bytes = Vec::new();
-    let mut tri_cursor = 0u32;
-    for room in kept_rooms.iter().take(geom_count) {
-        let first_tri = tri_cursor;
-        let tri_count = if let Some(tris) = room.tris.as_deref() {
-            tri_bytes.reserve(tris.len() * ROOM_TRI_BYTES as usize);
-            for t in tris.iter() {
-                let wn = room
-                    .placed
-                    .transform_vector3(Vec3::from_array(t.local_normal))
-                    .normalize_or_zero();
-                let packed_n = pack_oct_normal(wn);
-                tri_bytes.extend_from_slice(&t.albedo_flags.to_le_bytes());
-                tri_bytes.extend_from_slice(&t.emissive_rgb9e5.to_le_bytes());
-                tri_bytes.extend_from_slice(&packed_n.to_le_bytes());
-            }
-            let n = tris.len().min(0x00ff_ffff) as u32;
-            tri_cursor = tri_cursor.saturating_add(n);
-            n
-        } else {
-            0
+    let mut built_entries: Vec<(StreamSlot, usize, Vec<Input>)> = Vec::new();
+    let mut non_primary_built_this_frame = 0usize;
+    let non_primary_cap = max_non_primary_chunks.max(1);
+
+    // Process primary slot first, then ascending neighbor slots.
+    let mut ordered_slots: Vec<StreamSlot> = rooms_by_slot.keys().copied().collect();
+    ordered_slots.sort_by_key(|&s| (u8::from(s != primary_slot), s));
+
+    for slot in ordered_slots {
+        let Some(slot_list) = rooms_by_slot.get(&slot) else {
+            continue;
         };
-        let meta = (tri_count << 8) | u32::from(room.room);
-        geom_bytes.extend_from_slice(&first_tri.to_le_bytes());
-        geom_bytes.extend_from_slice(&meta.to_le_bytes());
-    }
-    if !geom_bytes.is_empty() {
-        queue.write_buffer(room_geoms, 0, &geom_bytes);
-    }
-    let total_tris = tri_cursor as usize;
-    if total_tris > *room_tris_cap {
-        let new_cap = total_tris.next_power_of_two().max(INITIAL_ROOM_TRIS);
-        *room_tris = device.create_buffer(&BufferDescriptor {
-            label: Some("ray_structures_room_tris"),
-            size: (new_cap as u64) * ROOM_TRI_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        *room_tris_cap = new_cap;
-    }
-    if !tri_bytes.is_empty() {
-        queue.write_buffer(room_tris, 0, &tri_bytes);
+        if slot_list.list.is_empty() {
+            continue;
+        }
+        let is_primary = slot == primary_slot;
+        let entry = merged.slots.entry(slot).or_default();
+        let generation = slot_list.generation;
+        let rooms = &slot_list.list;
+
+        if entry.seen != generation {
+            entry.seen = generation;
+            entry.pending_chunks.clear();
+            entry.in_progress = None;
+            if !entry.meshes.is_empty()
+                && !rooms.iter().any(|room| entry.meshes.contains(&room.mesh))
+            {
+                if !entry.parts.is_empty() {
+                    BLAS_DROPPED.fetch_add(entry.parts.len() as u64, Ordering::Relaxed);
+                    table_dirty = true;
+                }
+                entry.parts.clear();
+                entry.built_rooms.clear();
+                entry.meshes.clear();
+                entry.built = None;
+            }
+        }
+
+        // Continue an in-progress non-primary incremental chunk build if valid.
+        if !is_primary && !entry.pending_chunks.is_empty() {
+            if non_primary_built_this_frame < non_primary_cap {
+                let chunk_rooms = entry.pending_chunks.remove(0);
+                let mut inputs = Vec::with_capacity(chunk_rooms.len());
+                let mut kept = Vec::with_capacity(chunk_rooms.len());
+                for room in chunk_rooms {
+                    if let Some(input) = input_of(room.mesh, buffers, true, rows(room.placed)) {
+                        inputs.push(input);
+                        kept.push(room);
+                    }
+                }
+                if !inputs.is_empty() {
+                    let part = merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms");
+                    let part_idx = entry.parts.len();
+                    entry.parts.push(part);
+                    for r in &kept {
+                        entry.meshes.insert(r.mesh);
+                    }
+                    entry.built_rooms.extend(kept);
+                    built_entries.push((slot, part_idx, inputs));
+                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                    non_primary_built_this_frame += 1;
+                    table_dirty = true;
+                }
+                if entry.pending_chunks.is_empty() {
+                    entry.built = entry.in_progress.take();
+                }
+            }
+            continue;
+        }
+
+        let complete = entry.built == Some((generation, rooms.len()));
+        let look = entry.built.map(|(built, _)| built) != Some(generation)
+            || frame.is_multiple_of(STABLE_FRAMES);
+        if complete || !look {
+            continue;
+        }
+
+        let mut inputs: Vec<Input> = Vec::with_capacity(rooms.len());
+        let mut kept_rooms: Vec<RoomDraw> = Vec::with_capacity(rooms.len());
+        for room in rooms {
+            if let Some(input) = input_of(room.mesh, buffers, true, rows(room.placed)) {
+                inputs.push(input);
+                kept_rooms.push(room.clone());
+            }
+        }
+        let wanted = (generation, inputs.len());
+        if entry.wanted != Some(wanted) {
+            entry.wanted = Some(wanted);
+            entry.since = frame;
+        }
+        entry.unfit = rooms.len() - inputs.len();
+        if entry.built == Some(wanted) || frame.wrapping_sub(entry.since) < STABLE_FRAMES {
+            continue;
+        }
+        // M4.2: Check the non-primary per-frame build cap BEFORE clearing the
+        // slot's existing BLAS parts so a capped neighbor keeps its old BLAS
+        // until a frame with budget arrives.
+        if !is_primary && non_primary_built_this_frame >= non_primary_cap {
+            continue;
+        }
+
+        if !entry.parts.is_empty() {
+            BLAS_DROPPED.fetch_add(entry.parts.len() as u64, Ordering::Relaxed);
+        }
+        entry.parts.clear();
+        entry.built_rooms.clear();
+        entry.meshes.clear();
+        // M4.3: Always clear stale progressive chunk state on rebuild/promotion
+        // so demoting a slot later never double-registers old chunks in the TLAS.
+        entry.pending_chunks.clear();
+        entry.in_progress = None;
+
+        if is_primary || inputs.len() <= per {
+            let chunk_size = per.max(1);
+            let mut input_iter = inputs.into_iter();
+            let mut room_iter = kept_rooms.into_iter();
+            while input_iter.len() > 0 {
+                let chunk_inputs: Vec<Input> = input_iter.by_ref().take(chunk_size).collect();
+                let chunk_rooms: Vec<RoomDraw> = room_iter.by_ref().take(chunk_size).collect();
+                let part =
+                    merged_one_part(device, &chunk_inputs, (0, metal), "ray_structures_rooms");
+                let part_idx = entry.parts.len();
+                entry.parts.push(part);
+                for r in &chunk_rooms {
+                    entry.meshes.insert(r.mesh);
+                }
+                entry.built_rooms.extend(chunk_rooms);
+                built_entries.push((slot, part_idx, chunk_inputs));
+                if !is_primary {
+                    non_primary_built_this_frame += 1;
+                }
+            }
+            entry.built = Some(wanted);
+            if !entry.parts.is_empty() {
+                ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+            }
+            table_dirty = true;
+        } else {
+            // Non-primary streaming slot with multiple chunks: queue chunks
+            // and build at most 1 chunk this frame (`rt_room_chunks_per_frame`).
+            let chunk_size = per.max(1);
+            let mut chunks: Vec<Vec<RoomDraw>> =
+                kept_rooms.chunks(chunk_size).map(|c| c.to_vec()).collect();
+            entry.in_progress = Some(wanted);
+            if non_primary_built_this_frame < non_primary_cap && !chunks.is_empty() {
+                let first_rooms = chunks.remove(0);
+                let mut first_inputs = Vec::with_capacity(first_rooms.len());
+                let mut first_kept = Vec::with_capacity(first_rooms.len());
+                for room in first_rooms {
+                    if let Some(input) = input_of(room.mesh, buffers, true, rows(room.placed)) {
+                        first_inputs.push(input);
+                        first_kept.push(room);
+                    }
+                }
+                if !first_inputs.is_empty() {
+                    let part =
+                        merged_one_part(device, &first_inputs, (0, metal), "ray_structures_rooms");
+                    let part_idx = entry.parts.len();
+                    entry.parts.push(part);
+                    for r in &first_kept {
+                        entry.meshes.insert(r.mesh);
+                    }
+                    entry.built_rooms.extend(first_kept);
+                    built_entries.push((slot, part_idx, first_inputs));
+                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                    non_primary_built_this_frame += 1;
+                    table_dirty = true;
+                }
+            }
+            entry.pending_chunks = chunks;
+            if entry.pending_chunks.is_empty() {
+                entry.built = entry.in_progress.take();
+            }
+        }
     }
 
-    if !inputs.is_empty() {
-        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+    // Repack `room_geoms` and `room_tris` from live slots' CPU `built_rooms`
+    // whenever any slot's room BLAS set changed (`H5` — zero BLAS rebuild of
+    // untouched slots, zero `COPY_SRC` hazard).
+    if table_dirty {
+        let (room_geoms, room_tris, room_tris_cap) = surfaces;
+        let mut geom_cursor = 0u32;
+        let mut tri_cursor = 0u32;
+        let mut geom_bytes = Vec::new();
+        let mut tri_bytes = Vec::new();
+
+        // M4.1: Pack the primary slot FIRST so `ROOM_GEOMS` (8192) truncation
+        // never cuts the primary cell's rooms when neighbor slots are loaded.
+        let mut pack_order: Vec<StreamSlot> = Vec::with_capacity(merged.slots.len());
+        if merged.slots.contains_key(&primary_slot) {
+            pack_order.push(primary_slot);
+        }
+        for &slot in merged.slots.keys() {
+            if slot != primary_slot {
+                pack_order.push(slot);
+            }
+        }
+        for slot in pack_order {
+            let Some(slot_merged) = merged.slots.get_mut(&slot) else {
+                continue;
+            };
+            let is_primary = slot == primary_slot;
+            let mut room_offset = 0usize;
+            for part in &mut slot_merged.parts {
+                part.base = geom_cursor;
+                let count = part.geometries as usize;
+                let slice_end = (room_offset + count).min(slot_merged.built_rooms.len());
+                for room in &slot_merged.built_rooms[room_offset..slice_end] {
+                    if (geom_cursor as usize) >= ROOM_GEOMS {
+                        break;
+                    }
+                    let first_tri = tri_cursor;
+                    let tri_count = if let Some(tris) = room.tris.as_deref() {
+                        tri_bytes.reserve(tris.len() * ROOM_TRI_BYTES as usize);
+                        for t in tris.iter() {
+                            let wn = room
+                                .placed
+                                .transform_vector3(Vec3::from_array(t.local_normal))
+                                .normalize_or_zero();
+                            let packed_n = pack_oct_normal(wn);
+                            tri_bytes.extend_from_slice(&t.albedo_flags.to_le_bytes());
+                            tri_bytes.extend_from_slice(&t.emissive_rgb9e5.to_le_bytes());
+                            tri_bytes.extend_from_slice(&packed_n.to_le_bytes());
+                        }
+                        let n = tris.len().min(0x00ff_ffff) as u32;
+                        tri_cursor = tri_cursor.saturating_add(n);
+                        n
+                    } else {
+                        0
+                    };
+                    // M10: non-primary slots write `NO_ROOM` (255) so neighbor
+                    // room indices never collide with the primary cell's light grid.
+                    let room_byte = if is_primary { room.room } else { NO_ROOM };
+                    let meta = (tri_count << 8) | u32::from(room_byte);
+                    geom_bytes.extend_from_slice(&first_tri.to_le_bytes());
+                    geom_bytes.extend_from_slice(&meta.to_le_bytes());
+                    geom_cursor += 1;
+                }
+                room_offset = slice_end;
+            }
+        }
+
+        if !geom_bytes.is_empty() {
+            queue.write_buffer(room_geoms, 0, &geom_bytes);
+        }
+        let total_tris = tri_cursor as usize;
+        if total_tris > *room_tris_cap {
+            let new_cap = total_tris.next_power_of_two().max(INITIAL_ROOM_TRIS);
+            *room_tris = device.create_buffer(&BufferDescriptor {
+                label: Some("ray_structures_room_tris"),
+                size: (new_cap as u64) * ROOM_TRI_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            *room_tris_cap = new_cap;
+        }
+        if !tri_bytes.is_empty() {
+            queue.write_buffer(room_tris, 0, &tri_bytes);
+        }
     }
-    Some(inputs)
+
+    built_entries
 }
 
 /// Builds the structures for this frame, after the tile pass has placed
@@ -1599,9 +2136,21 @@ pub(crate) fn build(
         Swayed(PosedKey),
         Still(AssetId<Mesh>),
         Props(usize, usize),
-        Rooms(usize),
+        Rooms(StreamSlot, usize),
     }
-    let mut instances: Vec<(Of, [f32; 12], u32)> = Vec::new();
+    let primary_slot = structures.primary_slot;
+    let mut candidates: Vec<TlasCandidate<(Of, [f32; 12], u32)>> = Vec::new();
+    let mut seq = 0u64;
+    let mut push_cand = |slot: StreamSlot, kind: TlasKind, item: (Of, [f32; 12], u32)| {
+        let tie_break = seq;
+        seq += 1;
+        candidates.push(TlasCandidate {
+            slot,
+            kind,
+            tie_break,
+            payload: item,
+        });
+    };
     let mut unfit = 0u64;
     let mut character_triangles = 0u64;
     let mut rigid = 0u64;
@@ -1650,7 +2199,11 @@ pub(crate) fn build(
                     character_triangles += u64::from(held.size.index_count.unwrap_or(0) / 3);
                 }
                 active_posed += 1;
-                instances.push((Of::Posed(key), IDENTITY, piece.number));
+                push_cand(
+                    primary_slot,
+                    TlasKind::Character,
+                    (Of::Posed(key), IDENTITY, piece.number),
+                );
             }
             RayPlaced::Swayed {
                 matrix,
@@ -1697,7 +2250,11 @@ pub(crate) fn build(
                 if let Some(held) = structures.swayed.get(&key) {
                     character_triangles += u64::from(held.size.index_count.unwrap_or(0) / 3);
                 }
-                instances.push((Of::Swayed(key), rows(placed), piece.number));
+                push_cand(
+                    primary_slot,
+                    TlasKind::Character,
+                    (Of::Swayed(key), rows(placed), piece.number),
+                );
             }
             RayPlaced::Rigid(matrix) => {
                 let Some(&placed) = matrices.get(matrix as usize) else {
@@ -1710,7 +2267,11 @@ pub(crate) fn build(
                     piece.opaque,
                     &device,
                 ) {
-                    instances.push((Of::Still(piece.mesh), rows(placed), piece.number));
+                    push_cand(
+                        primary_slot,
+                        TlasKind::Character,
+                        (Of::Still(piece.mesh), rows(placed), piece.number),
+                    );
                     rigid += 1;
                 } else {
                     unfit += 1;
@@ -1737,7 +2298,7 @@ pub(crate) fn build(
     let props = std::mem::take(&mut structures.props);
     let prop_inputs = [0, 1].map(|kind| {
         settle_props(
-            (&mut structures.merged_props[kind], kind),
+            (&mut structures.merged_props[kind], kind, primary_slot),
             &props,
             (frame, per, queries.metal),
             buffers,
@@ -1761,7 +2322,17 @@ pub(crate) fn build(
             prop.opaque,
             &device,
         ) {
-            instances.push((Of::Still(prop.mesh), rows(prop.placed), prop.number));
+            let origin = structures.slot_origin(prop.slot);
+            let world_mat = if origin.is_identity() {
+                prop.placed
+            } else {
+                origin.to_tlas_mat() * prop.placed
+            };
+            push_cand(
+                prop.slot,
+                TlasKind::PropOrDoor,
+                (Of::Still(prop.mesh), rows(world_mat), prop.number),
+            );
             if door {
                 doors += 1;
             } else {
@@ -1774,21 +2345,31 @@ pub(crate) fn build(
     for (kind, merged) in structures.merged_props.iter().enumerate() {
         for (chunk_idx, chunk) in merged.chunks.iter().enumerate() {
             if let Some(chunk) = chunk {
-                instances.push((
-                    Of::Props(kind, chunk_idx),
-                    IDENTITY,
-                    MERGED | chunk.part.base,
-                ));
+                let origin = structures.slot_origin(chunk.slot);
+                let xf = if origin.is_identity() {
+                    IDENTITY
+                } else {
+                    rows(origin.to_tlas_mat())
+                };
+                push_cand(
+                    chunk.slot,
+                    TlasKind::PropOrDoor,
+                    (Of::Props(kind, chunk_idx), xf, MERGED | chunk.part.base),
+                );
             }
         }
     }
     let structures_props = props.len();
     structures.props = props;
-    // The rooms come last.
+    // The rooms come last (primary slot strictly before neighbor slots).
     let rooms = std::mem::take(&mut structures.rooms);
+    let max_non_primary_chunks =
+        kjk_game::hardware_budget::HardwareBudget::current().rt_room_chunks_per_frame;
     let room_inputs = settle_rooms(
         &mut structures.merged_rooms,
-        (&rooms, structures.rooms_generation),
+        &rooms,
+        primary_slot,
+        max_non_primary_chunks,
         (frame, per, queries.metal),
         buffers,
         (&device, &queue),
@@ -1798,13 +2379,24 @@ pub(crate) fn build(
             &mut structures.room_tris_cap,
         ),
     );
-    for (at, part) in structures.merged_rooms.parts.iter().enumerate() {
-        instances.push((Of::Rooms(at), IDENTITY, ROOM | (part.base & 0xffff)));
+    for (&slot, slot_merged) in &structures.merged_rooms.slots {
+        let origin = structures.slot_origin(slot);
+        let xf = if origin.is_identity() {
+            IDENTITY
+        } else {
+            rows(origin.to_tlas_mat())
+        };
+        for (at, part) in slot_merged.parts.iter().enumerate() {
+            push_cand(
+                slot,
+                TlasKind::Room,
+                (Of::Rooms(slot, at), xf, ROOM | (part.base & 0xffff)),
+            );
+        }
     }
-    let room_meshes = rooms.len();
+    let room_meshes: usize = rooms.values().map(|l| l.list.len()).sum();
     structures.rooms = rooms;
-    let dropped = instances.len().saturating_sub(INSTANCES);
-    instances.truncate(INSTANCES);
+    let (instances, dropped) = pack_tlas_instances(primary_slot, candidates, INSTANCES);
     // What the instances hold, and which structures they still use.
     let mut triangles = 0u64;
     for (of, ..) in &instances {
@@ -1820,7 +2412,7 @@ pub(crate) fn build(
                     triangles += chunk.part.triangles;
                 }
             }
-            Of::Posed(_) | Of::Swayed(_) | Of::Rooms(_) => {}
+            Of::Posed(_) | Of::Swayed(_) | Of::Rooms(_, _) => {}
         }
     }
     triangles += character_triangles;
@@ -1918,7 +2510,11 @@ pub(crate) fn build(
                     .get(*chunk_idx)
                     .and_then(Option::as_ref)
                     .map(|chunk| &chunk.part.blas),
-                Of::Rooms(at) => merged_rooms.parts.get(*at).map(|part| &part.blas),
+                Of::Rooms(slot, at) => merged_rooms
+                    .slots
+                    .get(slot)
+                    .and_then(|s| s.parts.get(*at))
+                    .map(|part| &part.blas),
             };
             if let Some(blas) = blas {
                 slots[used] = Some(TlasInstance::new(blas, *transform, *number, mask));
@@ -1937,7 +2533,7 @@ pub(crate) fn build(
             + still_to_build.len()
             + prop_inputs[0].len()
             + prop_inputs[1].len()
-            + merged_rooms.parts.len(),
+            + room_inputs.len(),
     );
     if let Some(skinned) = skinned {
         for (key, first_index) in &valid_char_builds {
@@ -2008,8 +2604,14 @@ pub(crate) fn build(
             }
         }
     }
-    if let Some(inputs) = room_inputs.as_deref() {
-        all_blas.extend(part_entries(&merged_rooms.parts, inputs, per));
+    for (slot, part_idx, inputs) in &room_inputs {
+        if let Some(part) = merged_rooms
+            .slots
+            .get(slot)
+            .and_then(|s| s.parts.get(*part_idx))
+        {
+            all_blas.push(one_part_entry(part, inputs));
+        }
     }
 
     let built_characters = !valid_char_builds.is_empty() || !valid_swayed_builds.is_empty();
@@ -2028,11 +2630,24 @@ pub(crate) fn build(
             .map(|chunk| u64::from(chunk.part.geometries))
             .sum()
     };
+    let room_structures: u64 = merged_rooms
+        .slots
+        .values()
+        .map(|s| s.parts.len() as u64)
+        .sum();
     let room_geometries: u64 = merged_rooms
-        .parts
-        .iter()
+        .slots
+        .values()
+        .flat_map(|s| s.parts.iter())
         .map(|part| u64::from(part.geometries))
         .sum();
+    let room_triangles: u64 = merged_rooms
+        .slots
+        .values()
+        .flat_map(|s| s.parts.iter())
+        .map(|part| part.triangles)
+        .sum();
+    let room_unfit: u64 = merged_rooms.slots.values().map(|s| s.unfit as u64).sum();
     CHARACTER_STRUCTURES.store(active_posed, Ordering::Relaxed);
     STILL_STRUCTURES.store(still.len() as u64, Ordering::Relaxed);
     INSTANCES_USED.store(used as u64, Ordering::Relaxed);
@@ -2049,14 +2664,11 @@ pub(crate) fn build(
     PROP_GEOMETRIES.store(chunk_geoms(&merged_props[0]), Ordering::Relaxed);
     DOOR_STRUCTURES.store(chunk_count(&merged_props[1]), Ordering::Relaxed);
     DOOR_GEOMETRIES.store(chunk_geoms(&merged_props[1]), Ordering::Relaxed);
-    ROOM_STRUCTURES.store(merged_rooms.parts.len() as u64, Ordering::Relaxed);
+    ROOM_STRUCTURES.store(room_structures, Ordering::Relaxed);
     ROOM_GEOMETRIES.store(room_geometries, Ordering::Relaxed);
-    ROOM_TRIANGLES.store(
-        merged_rooms.parts.iter().map(|part| part.triangles).sum(),
-        Ordering::Relaxed,
-    );
+    ROOM_TRIANGLES.store(room_triangles, Ordering::Relaxed);
     ROOM_MESHES.store(room_meshes as u64, Ordering::Relaxed);
-    ROOM_UNFIT.store(merged_rooms.unfit as u64, Ordering::Relaxed);
+    ROOM_UNFIT.store(room_unfit, Ordering::Relaxed);
     FRAMES.fetch_add(1, Ordering::Relaxed);
     if built_characters {
         CHARACTER_BUILDS.fetch_add(1, Ordering::Relaxed);
@@ -2078,8 +2690,7 @@ fn forget(structures: &mut RayStructures, ctx: &mut RenderContext) {
             .merged_props
             .iter()
             .all(|merged| merged.chunks.is_empty() && merged.standing.is_empty())
-        && structures.merged_rooms.parts.is_empty()
-        && structures.merged_rooms.built.is_none()
+        && structures.merged_rooms.slots.is_empty()
     {
         return;
     }
@@ -2097,6 +2708,8 @@ fn forget(structures: &mut RayStructures, ctx: &mut RenderContext) {
     structures.props.clear();
     structures.merged_props = Default::default();
     structures.merged_rooms = MergedRooms::default();
+    structures.rooms.clear();
+    structures.rooms_generation = 0;
     ctx.command_encoder()
         .build_acceleration_structures(&[], [&structures.tlas]);
     for count in [
@@ -2233,4 +2846,186 @@ fn facts(queries: Res<RayQueries>, mut facts: ResMut<console::DumpFacts>) {
             "build_cpu_max_us": BUILD_CPU_MAX_US.swap(0, Ordering::Relaxed),
         }),
     );
+}
+
+/// Verifies `gather_rooms` per-`StreamSlot` generation isolation, `RemovedComponents`
+/// slot routing (`M6`), spatial sorting (`H6`), and RT-off zero-work invariance
+/// inside a real Bevy `App` (invoked by M2 probes).
+#[cfg(feature = "probes")]
+pub fn probe_gather_rooms_slot_isolation() -> Result<String, String> {
+    let mut app = App::new();
+    app.insert_resource(RayQueries {
+        offered: true,
+        available: true,
+        traced: true,
+        held: false,
+        metal: false,
+    })
+    .insert_resource(PrimaryRaySlot(StreamSlot(1)))
+    .init_resource::<RayRooms>()
+    .init_resource::<SlotOrigins>()
+    .init_resource::<Assets<Mesh>>()
+    .add_systems(Update, gather_rooms);
+
+    let mesh_a1 = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        ));
+    let mesh_a2 = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        ));
+    let mesh_b1 = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        ));
+
+    // Spawn Slot 1 rooms (one explicit RaySlot(1), one unmarked defaulting to PrimaryRaySlot(1)).
+    let s1_a = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh_a1.clone()),
+            GlobalTransform::from_xyz(100.0, 0.0, 0.0),
+            RayRoom(0),
+            RaySlot(StreamSlot(1)),
+        ))
+        .id();
+    let s1_b = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh_a2.clone()),
+            GlobalTransform::from_xyz(1.0, 0.0, 0.0),
+            RayRoom(1),
+        ))
+        .id();
+    app.update();
+
+    let slot1_gen_initial = app
+        .world()
+        .resource::<RayRooms>()
+        .slots
+        .get(&StreamSlot(1))
+        .map(|s| (s.generation, s.list.len(), s.list[0].placed.w_axis.x))
+        .ok_or("slot 1 missing after initial gather_rooms")?;
+    if slot1_gen_initial.1 != 2 {
+        return Err(format!(
+            "expected 2 rooms in slot 1, got {}",
+            slot1_gen_initial.1
+        ));
+    }
+    // Spatial sort should place x=1.0 before x=100.0.
+    if slot1_gen_initial.2 > 50.0 {
+        return Err(format!(
+            "spatial sort failed: first room x={}",
+            slot1_gen_initial.2
+        ));
+    }
+
+    // Stream in Slot 2 room -> Slot 1's generation MUST NOT bump!
+    let slot2_ent = app
+        .world_mut()
+        .spawn((
+            Mesh3d(mesh_b1.clone()),
+            GlobalTransform::from_xyz(500.0, 0.0, 0.0),
+            RayRoom(0),
+            RaySlot(StreamSlot(2)),
+        ))
+        .id();
+    app.update();
+
+    let (s1_after_add, s2_after_add) = {
+        let rr = app.world().resource::<RayRooms>();
+        (
+            rr.slots.get(&StreamSlot(1)).map(|s| s.generation),
+            rr.slots
+                .get(&StreamSlot(2))
+                .map(|s| (s.generation, s.list.len())),
+        )
+    };
+    if s1_after_add != Some(slot1_gen_initial.0) {
+        return Err(format!(
+            "slot 1 generation bumped when slot 2 loaded: {:?} vs {}",
+            s1_after_add, slot1_gen_initial.0
+        ));
+    }
+    if s2_after_add.map(|(_, len)| len) != Some(1) {
+        return Err(format!("slot 2 expected 1 room, got {s2_after_add:?}"));
+    }
+
+    // Despawn Slot 2 room -> RemovedComponents routes ONLY to Slot 2; Slot 1 untouched!
+    app.world_mut().entity_mut(slot2_ent).despawn();
+    app.update();
+
+    let (s1_after_rm, s2_present) = {
+        let rr = app.world().resource::<RayRooms>();
+        (
+            rr.slots.get(&StreamSlot(1)).map(|s| s.generation),
+            rr.slots.contains_key(&StreamSlot(2)),
+        )
+    };
+    if s1_after_rm != Some(slot1_gen_initial.0) || s2_present {
+        return Err(format!(
+            "slot 2 removal leaked into slot 1 or left slot 2 behind: s1={s1_after_rm:?}, s2_present={s2_present}"
+        ));
+    }
+
+    // H3 regression check: hiding slot 1 with `DormantCell` empties slot 1, and
+    // promoting slot 1 (removing `DormantCell`) MUST repopulate slot 1's 2 rooms!
+    app.world_mut()
+        .entity_mut(s1_a)
+        .insert(kjk_game::scene::DormantCell);
+    app.world_mut()
+        .entity_mut(s1_b)
+        .insert(kjk_game::scene::DormantCell);
+    app.update();
+    if app
+        .world()
+        .resource::<RayRooms>()
+        .slots
+        .contains_key(&StreamSlot(1))
+    {
+        return Err("H3: dormant slot 1 rooms were not excluded from RayRooms!".into());
+    }
+    app.world_mut()
+        .entity_mut(s1_a)
+        .remove::<kjk_game::scene::DormantCell>();
+    app.world_mut()
+        .entity_mut(s1_b)
+        .remove::<kjk_game::scene::DormantCell>();
+    app.update();
+    let revived = app
+        .world()
+        .resource::<RayRooms>()
+        .slots
+        .get(&StreamSlot(1))
+        .map_or(0, |s| s.list.len());
+    if revived != 2 {
+        return Err(format!(
+            "H3: removing DormantCell failed to repopulate slot 1 RayRooms (got {revived}, expected 2)!"
+        ));
+    }
+
+    // RT-off zero-work check: turning traced=false clears lists and does no work.
+    app.world_mut().resource_mut::<RayQueries>().traced = false;
+    app.update();
+    let gen_after_off = app.world().resource::<RayRooms>().generation;
+    app.update();
+    let gen_after_off_2 = app.world().resource::<RayRooms>().generation;
+    if !app.world().resource::<RayRooms>().slots.is_empty() || gen_after_off != gen_after_off_2 {
+        return Err("RT-off did not short-circuit cleanly".into());
+    }
+
+    Ok(format!(
+        "slot 1 gen stayed {} across slot 2 load/unload; spatial sort & RT-off verified",
+        slot1_gen_initial.0
+    ))
 }

@@ -64,7 +64,9 @@ use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{
+    ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
+};
 use crate::viewer::{Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
@@ -1838,10 +1840,10 @@ fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,
     parents: Query<&ChildOf>,
     models: Query<&SceneModel>,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scenes) = scenes else { return };
     for (mesh, tag) in &meshes {
         let mut at = mesh;
         let mut owner = None;
@@ -1849,7 +1851,8 @@ fn own_armed_meshes(
             let Ok(parent) = parents.get(at) else { break };
             at = parent.parent();
             if let Ok(model) = models.get(at)
-                && let Some(placed) = scene.0.models.get(model.index)
+                && let Some(scene) = scenes.scene_of(model.cell)
+                && let Some(placed) = scene.models.get(model.index)
             {
                 owner = Some(placed.hook.map_or(model.index, |(body, _)| body));
                 break;
@@ -1901,8 +1904,9 @@ pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
 
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
-    placed: Query<(&SceneModel, &GlobalTransform)>,
-    scene: Option<Res<SceneContent>>,
+    placed: Query<(&SceneModel, &GlobalTransform), Without<DormantCell>>,
+    primary: PrimaryScene,
+    render_origin: Option<Res<RenderOrigin>>,
     (culling, scene_lights, area): (
         Res<crate::scene::Culling>,
         Res<crate::scene::SceneLights>,
@@ -1911,15 +1915,18 @@ fn light_objects(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut state: Local<ProbeState>,
+    mut last_rev: Local<u64>,
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
 ) {
-    let Some(scene) = scene else { return };
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
+    let primary_cell = primary.cell();
+    let rev = primary.rev();
     // A new scene's models take their numbers afresh: the old list goes.
     let mut changed = false;
-    if scene.is_changed() {
+    if *last_rev != rev {
+        *last_rev = rev;
         changed = state.shown;
         *state = ProbeState::new(&loaded.models, &loaded.rooms);
     }
@@ -1955,7 +1962,15 @@ fn light_objects(
         for entry in &mut state.entries {
             entry.seen = false;
         }
+        let origin_ref = render_origin.as_deref();
+        let to_game_pt = |p: Vec3| match origin_ref {
+            Some(o) => to_game_world(p, Some(o)),
+            None => to_game(p),
+        };
         for (model, at) in &placed {
+            if Some(model.cell) != primary_cell {
+                continue;
+            }
             let index = model.index;
             let Some(model_placed) = loaded.models.get(index) else {
                 continue;
@@ -1973,20 +1988,24 @@ fn light_objects(
             let entry = &mut state.entries[index];
             entry.seen = true;
             let origin = at.translation();
-            if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+            let game_origin = to_game_pt(origin);
+            if entry.worked && !lamps_changed && game_origin.distance(entry.at) <= MOVED {
                 continue;
             }
             entry.worked = true;
-            entry.at = origin;
+            entry.at = game_origin;
             let height = state
                 .sample_heights
                 .get(index)
                 .copied()
                 .unwrap_or(SAMPLE_HEIGHT);
             let sample = origin + Vec3::Y * height;
-            let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
+            let room = culling.fight.room_of(&loaded.rooms, game_origin);
             entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
-            match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
+            match loaded
+                .probes
+                .light_at(&loaded.rooms, room, to_game_pt(sample))
+            {
                 Ok(probed) => {
                     if entry.hybrid != probed.hybrid {
                         entry.hybrid = probed.hybrid;

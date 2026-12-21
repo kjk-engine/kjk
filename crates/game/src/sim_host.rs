@@ -19,7 +19,7 @@
 //! and plans the module on a thread of its own (the sim's level and the
 //! scene: `lifecycle::Installer`). Once it is ready the plan is committed
 //! (the world swaps in one call, recorded as an install), the new scene
-//! replaces the old (`SceneContent`, `SceneSwap`), and stepping goes on
+//! replaces the old (`ActiveScenes`, `SceneSwap`), and stepping goes on
 //! from the tick it stopped at. A transition that fails to plan (its
 //! module, arriving at its tag) is not asked for again; the world goes on
 //! where it is. A replay installs the modules its recording did, after
@@ -55,7 +55,7 @@ use sim::{
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
-use crate::scene::{Headless, SceneContent};
+use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
@@ -567,9 +567,15 @@ pub fn shown_ms(presented: &Presented, waited: Option<&Waited>) -> f64 {
 #[derive(Resource)]
 pub struct SceneSwap {
     pub generation: u32,
+    /// Monotonic session counter: increments ONLY on a true session reset
+    /// (new game, save reload, menu return), NOT on ordinary module transitions.
+    pub session_generation: u32,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
+    /// Module archive resolver already opened off-thread by `Installer::prepare`,
+    /// handed straight to `dialogue_view` to avoid main-thread archive opens.
+    pub resolver: Option<Arc<vfs::resolver::Resolver>>,
 }
 
 /// The loading screen's state, for the view that draws it
@@ -1151,6 +1157,7 @@ struct Authority {
     declined: Vec<(String, Option<String>)>,
     installs: Vec<Installed>,
     generation: u32,
+    session_generation: u32,
     /// The session: the server, the player's client, the loopback.
     solo: Solo,
     /// A live world's ticks streamed to the run's folder (a replay's are
@@ -1393,6 +1400,7 @@ impl Plugin for SimHostPlugin {
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
+            .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
@@ -1685,9 +1693,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         ));
         app.insert_resource(SceneSwap {
             generation: 0,
+            session_generation: 1,
             body: None,
             level: world.level().clone(),
             scene: false,
+            resolver: None,
         });
         app.get_resource_or_insert_with(States::default)
             .0
@@ -1728,6 +1738,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             declined: Vec::new(),
             installs: Vec::new(),
             generation: 0,
+            session_generation: 1,
             solo,
             flight,
             autosave_asked: false,
@@ -3096,6 +3107,7 @@ fn probe_host_clock_offset(
         .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
         .insert_resource(RunFolder(dir.clone()));
 
@@ -3616,13 +3628,26 @@ fn advance(
         Res<CameraAim>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        bar_use,
+        wheel,
+        mut replay,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        last_cam,
+        mod_cursor,
+        preload_intent,
+    ): (
         Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<Res<crate::view_mods::LastSceneCamera>>,
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::preload::PreloadIntent>>,
     ),
 ) {
     let authority = &mut *authority;
@@ -3901,6 +3926,9 @@ fn advance(
                 authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
+                if was_reload {
+                    authority.session_generation += 1;
+                }
                 let mut body = None;
                 let scene = prepared.scene.is_some();
                 if let Some(scene) = prepared.scene {
@@ -3912,13 +3940,15 @@ fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: authority.generation,
+                    session_generation: authority.session_generation,
                     body,
                     level: authority.world.level().clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -4634,23 +4664,51 @@ fn advance(
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
-    // Opportunistic KOTOR transition preloading (PR 1.3): disabled during
-    // replays, paused in combat on Potato, respects low-memory floor.
+    // Opportunistic KOTOR transition preloading (PR 1.3 + Guardrail): disabled
+    // during replays, paused in combat on Potato, respects low-memory floor,
+    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), live
+    // `LastSceneCamera` yaw/pitch in radians (`High #4`), and explicit RTwP
+    // cursor hover (`ModCursor::pick`, `High #5`, `Medium #6`, `Low #15`).
     if authority.job.is_none()
         && let Some(lifecycle) = &authority.lifecycle
     {
         let is_replay = matches!(authority.source, Source::Replay { .. });
         let want_scene = lifecycle.body.is_some();
         let installer = lifecycle.installer.clone();
-        let snapshot = authority.last.clone();
         let seat = authority.seat;
-        authority.preload.tick(
+        let cam_angles = last_cam
+            .as_deref()
+            .filter(|c| c.viewport_w > 0.0)
+            .map(|c| (c.yaw.to_radians(), c.pitch.to_radians()));
+        // When `ModCursor` is present (live play), cursor pick is authoritative
+        // (`None` when not hovering anything, avoiding stale fallback hover, `Low #15`).
+        // Automatic crosshair targeting (`Targeted::object`) is intentionally NOT
+        // treated as an explicit hover so walk-past `DWELL_SECS` stays intact (`Medium #6`).
+        let hovered_entity = match mod_cursor.as_deref() {
+            Some(cursor) => cursor
+                .pick
+                .filter(|p| p.entity_id != mod_abi::NO_ID)
+                .map(|p| sim::SimId(p.entity_id)),
+            None => preload_intent.as_deref().and_then(|i| i.hovered_entity),
+        };
+        let intent = crate::preload::PreloadIntent {
+            camera_yaw: cam_angles
+                .map(|(yaw, _)| yaw)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_yaw)),
+            camera_pitch: cam_angles
+                .map(|(_, pitch)| pitch)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_pitch)),
+            hovered_entity,
+        };
+        authority.preload.tick_with_intent(
             &installer,
-            &snapshot,
+            &authority.last,
             &swap.level,
             seat,
             is_replay,
             want_scene,
+            time.delta_secs(),
+            &intent,
         );
     }
     // Where the play is, for a crash's report.

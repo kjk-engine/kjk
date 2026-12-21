@@ -91,7 +91,7 @@ use kjk_game::fight_effects::{
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::quad_batch::Batch;
-use kjk_game::scene::{SceneContent, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, game_to_bevy};
 use kjk_game::script_fx::{HookVisual, HookVisuals, Place};
 use kjk_game::shots::{self, Fate, Handover, OwnBolt, OwnFire, Shot};
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
@@ -315,12 +315,12 @@ struct Cried {
 fn cries(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<SceneSwap>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut cried: ResMut<Cried>,
     mut cues: ResMut<Cues>,
     mut bank: ResMut<kjk_game::sound::Added>,
 ) {
-    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, primary.get()) else {
         return;
     };
     if cried.generation != swap.generation {
@@ -342,7 +342,6 @@ fn cries(
                 continue;
             }
             let Some((name, clip)) = scene
-                .0
                 .creature_views
                 .iter()
                 .find(|view| view.object == index)
@@ -506,7 +505,7 @@ fn seed(a: u32, b: u32) -> Rng {
     kjk_game::view_rng::ja_seed(a, b.wrapping_mul(0x85eb_ca6b))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
@@ -536,10 +535,11 @@ fn draw(
         Option<ResMut<HookVisuals>>,
         ResMut<BlasterShots>,
     ),
-    (rooms, mut level, doors): (
+    (rooms, mut level, doors, origin): (
         Option<Res<kjk_game::shadows::RoomSurfaces>>,
         Local<DrawnLevel>,
         Res<kjk_game::sim_host::PresentedDoors>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
     ),
 ) {
     let Some(mut drawn) = drawn else { return };
@@ -783,8 +783,9 @@ fn draw(
     let Some(camera) = cameras.iter().next() else {
         return;
     };
-    let eye = kjk_game::scene_camera::eye_of(camera);
-    let to_bevy = |p: Vec3| game_to_bevy() * (p * UNIT);
+    let origin_ref = origin.as_deref();
+    let eye = kjk_game::scene_camera::eye_of_with_origin(camera, origin_ref);
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
     // The host's copies of own bolts: each drawn as far off as the own bolt
     // was when it took over, closing; none for one that stopped.
     let mut offsets: BTreeMap<SimId, Option<Vec3>> = BTreeMap::new();

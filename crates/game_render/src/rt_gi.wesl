@@ -49,6 +49,7 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 
 struct DdgiProbe {
@@ -92,6 +93,11 @@ struct LightList {
     combat_count: u32,
     visual_scales: u32,
     lights: array<GpuLight, 32>,
+    light_masks: vec4<u32>,
+    tile_viewport: vec4<f32>,
+    tile_masks: array<vec4<u32>, 144>,
+    world_origin: vec4<f32>,
+    world_phase_xz: vec4<f32>,
 }
 
 struct RayTri {
@@ -496,6 +502,11 @@ fn sample_cascade_prev(is_far: bool, pos: vec3<f32>, n: vec3<f32>, use_dyn: bool
         is_far,
     );
     let gen = gi_params.header.bounce_params.w;
+    let cell_bias = gi_params.header.origin_blocks.xyz * select(
+        vec3<i32>(32, 12, 32),
+        vec3<i32>(9, 6, 9),
+        is_far,
+    );
     // Probes sit at cell centres, (cell + 0.5) * spacing, so the half cell is taken off
     // before the trilinear lookup.
     let grid_f = pos / spacing - vec3<f32>(0.5);
@@ -529,10 +540,11 @@ fn sample_cascade_prev(is_far: bool, pos: vec3<f32>, n: vec3<f32>, use_dyn: bool
                 if trilinear <= 1e-4 {
                     continue;
                 }
-                let slot = select(near_slot_of_cell(cell), far_slot_of_cell(cell), is_far);
+                let abs_cell = cell + cell_bias;
+                let slot = select(near_slot_of_cell(abs_cell), far_slot_of_cell(abs_cell), is_far);
                 let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
                 let rel_w = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].reloc.w;
-                if cs.w <= 0 || any(cs.xyz != cell) || abs(rel_w - gen) >= 0.5 {
+                if cs.w <= 0 || any(cs.xyz != abs_cell) || abs(rel_w - gen) >= 0.5 {
                     continue;
                 }
                 let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
@@ -871,21 +883,24 @@ fn update_far(
     let sz = (local_slot >> 8u) & 15u;
 
     let origin = gi_params.header.far_origin_unused.xyz;
+    let cell_bias = gi_params.header.origin_blocks.xyz * vec3<i32>(9, 6, 9);
+    let abs_origin = origin + cell_bias;
     let flags = gi_params.header.near_origin_flags.w;
     let spacing = gi_params.header.far_spacing_maxd.xyz;
     let frame_f = gi_params.header.near_spacing_frame.w;
     let frame_u = u32(frame_f);
     let gen = gi_params.header.bounce_params.w;
 
-    let cx = origin.x + i32((sx - u32(origin.x)) & 15u);
-    let cy = origin.y + i32((sy - u32(origin.y)) & 15u);
-    let cz = origin.z + i32((sz - u32(origin.z)) & 15u);
-    let cell = vec3<i32>(cx, cy, cz);
+    let abs_cx = abs_origin.x + i32((sx - u32(abs_origin.x)) & 15u);
+    let abs_cy = abs_origin.y + i32((sy - u32(abs_origin.y)) & 15u);
+    let abs_cz = abs_origin.z + i32((sz - u32(abs_origin.z)) & 15u);
+    let abs_cell = vec3<i32>(abs_cx, abs_cy, abs_cz);
+    let cell = abs_cell - cell_bias;
 
     let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
     let reloc = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].reloc;
     let vis0_w = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
-    let same_cell = all(cs.xyz == cell) && abs(reloc.w - gen) < 0.5 && cs.w > 0;
+    let same_cell = all(cs.xyz == abs_cell) && abs(reloc.w - gen) < 0.5 && cs.w > 0;
 
     // Pair-aligned stagger keeps both probes in a 64-thread workgroup on the same cadence.
     let pair_id = wg_id.x;
@@ -907,7 +922,7 @@ fn update_far(
     let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + prev_reloc;
 
     if do_trace {
-        trace_probe_ray(lid.x, ray_idx, cell, probe_pos, frame_f, flags, true, false, false);
+        trace_probe_ray(lid.x, ray_idx, abs_cell, probe_pos, frame_f, flags, true, false, false);
     }
     workgroupBarrier();
 
@@ -916,7 +931,7 @@ fn update_far(
             slot,
             sh_base,
             ray_idx,
-            cell,
+            abs_cell,
             same_cell,
             true,
             spacing,
@@ -945,21 +960,24 @@ fn update_near(
     let sz = (slot >> 7u) & 15u;
 
     let origin = gi_params.header.near_origin_flags.xyz;
+    let cell_bias = gi_params.header.origin_blocks.xyz * vec3<i32>(32, 12, 32);
+    let abs_origin = origin + cell_bias;
     let flags = gi_params.header.near_origin_flags.w;
     let spacing = gi_params.header.near_spacing_frame.xyz;
     let frame_f = gi_params.header.near_spacing_frame.w;
     let frame_u = u32(frame_f);
     let gen = gi_params.header.bounce_params.w;
 
-    let cx = origin.x + i32((sx - u32(origin.x)) & 15u);
-    let cy = origin.y + i32((sy - u32(origin.y)) & 7u);
-    let cz = origin.z + i32((sz - u32(origin.z)) & 15u);
-    let cell = vec3<i32>(cx, cy, cz);
+    let abs_cx = abs_origin.x + i32((sx - u32(abs_origin.x)) & 15u);
+    let abs_cy = abs_origin.y + i32((sy - u32(abs_origin.y)) & 7u);
+    let abs_cz = abs_origin.z + i32((sz - u32(abs_origin.z)) & 15u);
+    let abs_cell = vec3<i32>(abs_cx, abs_cy, abs_cz);
+    let cell = abs_cell - cell_bias;
 
     let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
     let reloc = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].reloc;
     let vis0_w = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
-    let same_cell = all(cs.xyz == cell) && abs(reloc.w - gen) < 0.5 && cs.w > 0;
+    let same_cell = all(cs.xyz == abs_cell) && abs(reloc.w - gen) < 0.5 && cs.w > 0;
 
     let prev_reloc = select(vec3<f32>(0.0), reloc.xyz, same_cell);
     let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + prev_reloc;
@@ -1003,7 +1021,7 @@ fn update_near(
 }
 
     if do_trace {
-        trace_probe_ray(lid.x, ray_idx, cell, probe_pos, frame_f, flags, false, need_dyn, in_combat);
+        trace_probe_ray(lid.x, ray_idx, abs_cell, probe_pos, frame_f, flags, false, need_dyn, in_combat);
     }
     workgroupBarrier();
 
@@ -1012,7 +1030,7 @@ fn update_near(
             slot,
             sh_base,
             ray_idx,
-            cell,
+            abs_cell,
             same_cell,
             false,
             spacing,

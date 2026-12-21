@@ -53,7 +53,8 @@ use crate::motion_proxy::MotionProxy;
 use crate::sky_box::SkyBox;
 use kjk_game::play_view::OwnBody;
 use kjk_game::scene::{
-    Culling, FlyCamera, RoomOf, RoomPart, SceneContent, SceneModel, SceneRoot, game_to_bevy,
+    Culling, FlyCamera, PrimaryScene, RenderOrigin, RoomOf, RoomPart, SceneModel, SceneRoot,
+    game_to_bevy, to_game_world,
 };
 
 /// How far (metres) from a room's bounds an object still counts as
@@ -179,11 +180,16 @@ fn abs(m: Mat3) -> Mat3 {
 fn game_box(
     to_game: Mat3,
     abs_to_game: Mat3,
+    origin: Option<&RenderOrigin>,
     global: &GlobalTransform,
     aabb: &Aabb,
 ) -> (Vec3, Vec3) {
     let affine = global.affine();
-    let center = to_game * affine.transform_point3(Vec3::from(aabb.center));
+    let center_bevy = affine.transform_point3(Vec3::from(aabb.center));
+    let center = match origin {
+        Some(origin) => to_game_world(center_bevy, Some(origin)),
+        None => to_game * center_bevy,
+    };
     let half = abs_to_game * abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents);
     (center - half, center + half)
 }
@@ -244,9 +250,9 @@ impl HierarchyChanges<'_, '_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn cull(
-    scene: Option<Res<SceneContent>>,
+    (primary, origin): (PrimaryScene, Option<Res<RenderOrigin>>),
     culling: Res<Culling>,
     entities: &Entities,
     mut cameras: Query<(&mut VisibleEntities, &GlobalTransform), With<FlyCamera>>,
@@ -254,19 +260,21 @@ fn cull(
     owners_of: Owners,
     mut changes: HierarchyChanges,
     (models, own): (Query<&SceneModel>, Option<Res<OwnBody>>),
-    mut tally: ResMut<Tally>,
-    mut facts: ResMut<DumpFacts>,
+    (mut tally, mut facts): (ResMut<Tally>, ResMut<DumpFacts>),
     mut memberships: Local<HashMap<Entity, Membership>>,
     mut owner_cache: Local<HashMap<Entity, Owner>>,
     mut invalidation_stack: Local<Vec<Entity>>,
     mut seen: Local<HashMap<Entity, Seen>>,
     mut owners: Local<Vec<Owner>>,
     mut hidden: Local<HashSet<Entity>>,
+    mut last_rev: Local<u64>,
 ) {
-    let (Some(scene), Ok((mut visible, eye))) = (scene, cameras.single_mut()) else {
+    let (Some(scene), Ok((mut visible, eye))) = (primary.get(), cameras.single_mut()) else {
         return;
     };
-    if scene.is_changed() {
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         *tally = Tally::default();
         memberships.clear();
         owner_cache.clear();
@@ -287,6 +295,7 @@ fn cull(
     let mut room_draws = 0u32;
     let to_game = Mat3::from_quat(game_to_bevy().inverse());
     let abs_to_game = abs(to_game);
+    let origin_ref = origin.as_deref();
     for &entity in visible.get(TypeId::of::<Mesh3d>()) {
         let Ok((global, aabb, proxy)) = meshes.get(entity) else {
             owners.push(Owner::Room);
@@ -302,7 +311,7 @@ fn cull(
             Owner::Outside => {}
             Owner::Object(root) => add_mesh(
                 seen.entry(root).or_insert((None, 0)),
-                aabb.map(|aabb| game_box(to_game, abs_to_game, global, aabb)),
+                aabb.map(|aabb| game_box(to_game, abs_to_game, origin_ref, global, aabb)),
             ),
         }
     }
@@ -312,7 +321,8 @@ fn cull(
         memberships.retain(|&root, _| entities.contains(root));
     }
     let own = own.and_then(|own| own.0);
-    let all = &scene.0.rooms;
+    let primary_cell = primary.cell();
+    let all = &scene.rooms;
     let mut hidden_draws = 0u32;
     let mut entity_draws = 0u32;
     hidden.clear();
@@ -321,7 +331,11 @@ fn cull(
         let Some((low, high)) = bounds else {
             continue;
         };
-        if own.is_some() && models.get(root).is_ok_and(|model| Some(model.index) == own) {
+        if own.is_some()
+            && models
+                .get(root)
+                .is_ok_and(|model| Some(model.index) == own && Some(model.cell) == primary_cell)
+        {
             continue;
         }
         let membership = memberships.entry(root).or_default();
@@ -372,7 +386,10 @@ fn cull(
             "peak_hidden_draws": tally.peak.0,
             "peak_frame_entity_draws": tally.peak.1,
             "now": {
-                "eye": (game_to_bevy().inverse() * eye.translation()).to_array(),
+                "eye": match origin_ref {
+                    Some(origin) => to_game_world(eye.translation(), Some(origin)).to_array(),
+                    None => (game_to_bevy().inverse() * eye.translation()).to_array(),
+                },
                 "room_draws": room_draws,
                 "entity_draws": entity_draws,
                 "hidden_draws": hidden_draws,

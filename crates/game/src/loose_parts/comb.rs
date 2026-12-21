@@ -23,7 +23,7 @@ use loose_wear::hair::Drawn;
 pub(crate) use loose_wear::hair::Hairdo;
 
 use super::Solving;
-use crate::dangly::{Dangly, NO_SLOT, SLOT, SwaySlots};
+use crate::dangly::{Dangly, NO_SLOT, SLOT, SwaySlots, SwaySpace};
 
 /// How one lock's mesh is drawn now, and whether the comb turned its
 /// frustum culling off (`unculled`), which a release turns back on.
@@ -51,8 +51,25 @@ struct Combed {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Combing {
+pub struct Combing {
     combed: HashMap<Entity, Combed>,
+}
+
+impl Combing {
+    /// Shifts cached previous Bevy-world vertex positions by `-shift_bevy` ONLY
+    /// for `Held::Skinned` locks (`SwaySpace::World`). `Held::Dangly` locks live
+    /// in mesh-local space and are NOT shifted (`B7`).
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        for combed in self.combed.values_mut() {
+            for (held, was) in combed.held.iter().zip(&mut combed.was) {
+                if matches!(held, Some(Held::Skinned { .. })) {
+                    for p in was {
+                        *p -= shift_bevy;
+                    }
+                }
+            }
+        }
+    }
 }
 
 type Danglies<'w, 's> = Query<
@@ -136,7 +153,7 @@ fn attach(
                         copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of.clone()));
                         let handle = meshes.add(copy);
                         if idx == 0 {
-                            slots.hold_run(handle.id(), first, wanted);
+                            slots.hold_run_with_space(handle.id(), first, wanted, SwaySpace::World);
                         }
                         commands
                             .entity(entity)

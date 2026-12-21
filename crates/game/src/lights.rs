@@ -159,6 +159,12 @@ pub struct LightList {
     /// Per-tile `u32` bitmasks of overlapping `LIGHT_COMBAT` lights (`32x18` grid,
     /// 4 tiles packed per `UVec4`).
     pub tile_masks: [UVec4; TILE_MASK_WORDS],
+    /// Current `RenderOrigin` in Bevy Y-up metres (`xyz`), `w = 0`.
+    pub world_origin: Vec4,
+    /// Precision-safe `f64`-wrapped Bevy XYZ phase offset in `[-2048, +2048)`
+    /// for periodic world-space shader noise (water, foam, puddles, ripples,
+    /// streaks) so shaders remain invariant even at `±10,000 km` (`H3`).
+    pub world_phase_xz: Vec4,
 }
 
 impl Default for LightList {
@@ -176,6 +182,8 @@ impl Default for LightList {
             light_masks: UVec4::ZERO,
             tile_viewport: Vec4::ZERO,
             tile_masks: [UVec4::ZERO; TILE_MASK_WORDS],
+            world_origin: Vec4::ZERO,
+            world_phase_xz: Vec4::ZERO,
         }
     }
 }

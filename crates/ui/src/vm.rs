@@ -568,6 +568,28 @@ pub struct UpgradeItem {
     /// The headings of requirements in the order this game lists them
     /// (`assets::with_fitted_requirements`).
     pub headings: Vec<Vec<u8>>,
+    /// The name of the party member who has it equipped, as the party
+    /// screens show that member. It is `None` for an item that nobody has
+    /// equipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worn_by: Option<Vec<u8>>,
+}
+
+impl UpgradeItem {
+    /// The item's name as the bench shows it. When a party member has the
+    /// item equipped, the member's name follows in parentheses, as in
+    /// "Lightsaber (Visas Marr)". This is kjk's own addition, which a player
+    /// asked for. An empty name adds nothing.
+    pub fn label(&self) -> Vec<u8> {
+        let mut label = self.item.name.clone();
+        let wearer = self.worn_by.as_deref().map(<[u8]>::trim_ascii);
+        if let Some(wearer) = wearer.filter(|wearer| !wearer.is_empty()) {
+            label.extend_from_slice(b" (");
+            label.extend_from_slice(wearer);
+            label.push(b')');
+        }
+        label
+    }
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it

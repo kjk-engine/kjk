@@ -141,6 +141,12 @@ struct StaticLibrary {
 /// fingerprint, whether it is TSL, and the game.
 static STATIC_LIBRARIES: Recent<([u8; 32], bool, String), StaticLibrary> = Recent::new(4);
 
+/// Clears the process-wide `STATIC_LIBRARIES` cache (used by cold-start probes
+/// such as Seam 10 Spike 17 so every recorded cold run truly starts cold).
+pub fn clear_static_libraries_cache() {
+    STATIC_LIBRARIES.clear();
+}
+
 /// The install's 2DA table `name`, parsed.
 fn parse_twoda(source: &dyn Source, name: &str) -> Option<TwoDa> {
     source
@@ -1219,11 +1225,12 @@ fn body_clips(source: &dyn Source, animation_rows: &[(String, bool)]) -> BTreeMa
     let mut models: BTreeMap<(String, String), Vec<(u16, u32)>> = BTreeMap::new();
     let mut clips = BTreeMap::new();
     for row in 0..u16::try_from(rows).unwrap_or(u16::MAX) {
-        let Ok(look) = creature::resolve_appearance(source, u32::from(row), None, &mut tables)
+        let Ok((body, model_type)) =
+            creature::resolve_body_model(source, u32::from(row), &mut tables)
         else {
             continue;
         };
-        let key = (look.body.to_ascii_lowercase(), look.model_type);
+        let key = (body.to_ascii_lowercase(), model_type);
         let lengths = models.entry(key.clone()).or_insert_with(|| {
             // The model and its supermodels, nearest first (a loop stops
             // at eight).
