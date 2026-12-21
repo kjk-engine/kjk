@@ -1433,3 +1433,25 @@ crates/combat_rtwp_types/src/rows.rs TSL  # bit flag in hud_flags indicating KOT
 crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the rtwp_hud_sync binary layout
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
+crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
+crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
+crates/sim/src/universe.rs LOW_WATERMARK  # remaining lease-block threshold for refilling a cell SimId lease
+crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
+crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
+crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim_core/src/id.rs AREA_ID_BASE  # reserved SimId band start for area pseudo-IDs
+crates/sim_core/src/id.rs AREA_ID_MAX  # reserved SimId band end for area pseudo-IDs
+crates/sim_core/src/id.rs BODY_TAG_BIT  # high bit distinguishing tagged body handles from raw SimIds
+crates/sim_core/src/id.rs ENTITY_ID_LIMIT  # exclusive upper bound for dynamic entity SimIds before reserved bands
+crates/sim_core/src/id.rs FIRST_ITEM  # first reserved SimId for item instances
+crates/sim_core/src/id.rs ITEM_ID_MAX  # upper bound for item instance SimIds
+crates/sim_core/src/id.rs LEGACY_AREA_ID  # fixed NWScript sentinel ID for the legacy single-cell area object
+crates/sim_core/src/id.rs LEGACY_MODULE_ID  # fixed NWScript sentinel ID for the module object
+crates/sim_core/src/id.rs SCRIPT_INVALID_ID  # NWScript OBJECT_INVALID sentinel value
+crates/sim_core/src/id.rs SCRIPT_SENTINEL_BASE  # start of reserved NWScript sentinel SimId range
+crates/sim_core/src/id.rs SPELL_EVENT_BIT  # high bit tagging synthetic spell event handles
+crates/sim_core/src/id.rs SYNTHETIC_PROBE_BASE  # start of reserved SimId band for synthetic probe entities
+crates/sim_core/src/id.rs SYNTHETIC_PROBE_MAX  # end of reserved SimId band for synthetic probe entities
+crates/sim_core/src/universe.rs FRAME_UNIT_SCALE  # fixed-point 1/256 sim-unit scale factor for exact CellFrame origins
+crates/sim_core/src/universe.rs LEASE_BLOCK_SIZE  # number of SimIds granted per deterministic cell lease block
+crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS_M4  # maximum simultaneously active cells supported in Milestone 4

@@ -293,7 +293,7 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
         // Periodic cross-cell campaign intents (globals, gold, CrossCellRangedEffect).
         if tick % 25 == 0 {
             let cell_a = CellId((rng.next_range(3)) as u32);
-            let cell_b = CellId(((cell_a.0 + 1) % 3) as u32);
+            let cell_b = CellId((cell_a.0 + 1) % 3);
             let list = scheduled_intents.entry(tick).or_default();
             list.push((
                 cell_a,

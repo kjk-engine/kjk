@@ -26,6 +26,9 @@ use crate::Bakes;
 pub const SIM_BOUNDS_VERSION: u8 = 2;
 const SIM_BOUNDS_KIND_SUFFIX: &str = "sim-bounds-v1";
 
+/// Cached body animation clip durations keyed by `(appearance, clip)`.
+pub(crate) type BodyClipTable = BTreeMap<(u16, u16), u32>;
+
 /// Cached sim-side derivations from `MDL`/`MDX` resources held inside [`crate::AreaCache`].
 #[derive(Default)]
 pub(crate) struct SimBoundsCache {
@@ -37,7 +40,7 @@ pub(crate) struct SimBoundsCache {
     attacks: Mutex<HashMap<String, (u16, bool)>>,
     humanoid: Mutex<HashMap<String, bool>>,
     camera_clips: Mutex<HashMap<String, Vec<(String, u32)>>>,
-    body_clips: Mutex<HashMap<Vec<u8>, Arc<BTreeMap<(u16, u16), u32>>>>,
+    body_clips: Mutex<HashMap<Vec<u8>, Arc<BodyClipTable>>>,
     minigame: Mutex<HashMap<(String, String, u32), sim::minigame::Rules>>,
 }
 
