@@ -1549,9 +1549,9 @@ impl<'t> Spawner<'t> {
         }
         let m = &area.mask;
         let flow = Vec2::from_array(area.ground.sand_wind).normalize_or_zero();
-        let lift = |p: Vec2| {
+        let exposure = |p: Vec2| {
             let at = ((p - m.min) / m.cell).floor().as_ivec2();
-            let mut distance = 6.0_f32;
+            let mut distance = 15.0_f32;
             let reach = (distance / m.cell).ceil() as i32;
             for y in (at.y - reach).max(0)..=(at.y + reach).min(m.height as i32 - 1) {
                 for x in (at.x - reach).max(0)..=(at.x + reach).min(m.width as i32 - 1) {
@@ -1565,31 +1565,217 @@ impl<'t> Spawner<'t> {
                 }
             }
             let t = ((distance - 2.5) / 3.5).clamp(0.0, 1.0);
+            let apron = ((distance - 2.5) * 0.52 / 6.2).min(1.0);
+            t * t * (3.0 - 2.0 * t) * apron
+        };
+        // A second family of dunes sweeps across the western basin.
+        // Smoothly turn the phase gradient instead of cross-fading heights,
+        // so the split and the hard normal break follow one continuous run.
+        let wind_run = |p: Vec2| {
             let across = flow.perp_dot(p);
-            let run = flow.dot(p) + 3.7 * (across * 0.083).sin() + 1.3 * (p.y * 0.18).cos();
-            let phase = (run / 32.0).rem_euclid(1.0);
-            let ridge = (phase / 0.78).min((1.0 - phase) / 0.22);
-            2.0 * ridge.powi(2) * t * t * (3.0 - 2.0 * t)
+            let down = flow.dot(p);
+            let crosswind = Vec2::new(0.10, 0.995).normalize();
+            let delta = (p - Vec2::new(200.0, 60.0)).dot(crosswind - flow) + 18.0;
+            let turn = 0.5 * (delta - (delta * delta + 196.0).sqrt());
+            down + turn + 2.4 + 6.7 * (across * 0.079 + down * 0.019).sin()
+                + 2.2 * (across * 0.157 - down * 0.028).sin()
+        };
+        let profile = |p: Vec2| {
+            let across = flow.perp_dot(p);
+            let down = flow.dot(p);
+            let run = wind_run(p);
+            let phase = (run / 47.0 + 0.12).rem_euclid(1.0);
+            let ridge = (phase / 0.79).min((1.0 - phase) / 0.21);
+            let head = 0.5 + 0.5 * (across * 0.063 + down * 0.083).cos();
+            let swell = (4.1 + 2.6 * head) * ridge.powf(1.13);
+            // Smaller oblique tongues fill the saddles and die into
+            // the main crest. The walkable floor retains its original bed.
+            let tongue = (run / 17.0 + across * 0.027 + 0.18 * (across * 0.18).sin())
+                .rem_euclid(1.0);
+            let shoulder = (tongue / 0.72).min((1.0 - tongue) / 0.28);
+            // Two wind-built banks matching the private ripple field.
+            // The exposure and border weights below pin paths and seams.
+            let rel = p - Vec2::new(204.74225, 59.50304);
+            let u = flow.dot(rel);
+            let v = flow.perp_dot(rel);
+            let phase = 0.258 * u + 0.94 * (0.117 * v + 0.7).sin() - 0.32;
+            let roll = 0.84 * (phase + 0.36 * phase.sin()).sin()
+                + 0.53 * (0.103 * u - 0.063 * v + 1.2).sin();
+            swell + 1.15 * shoulder.powi(2) * (1.0 - ridge)
+                + (1.37 + roll) * (1.0 - ridge)
         };
         let mut mesh = kjk_game::placeable_light::subdivide_to(part, 1.6, 9, |_, _| true);
+        // A room may end against a different, unsplit mesh. Pin every
+        // open edge and taper the displacement over the neighbouring faces
+        // so that no sky is visible under the raised terrain.
+        let mut points: Vec<_> = mesh.positions.iter()
+            .map(|&v| to_game.transform_point3(Vec3::from_array(v)))
+            .collect();
+        let triangles = mesh.indices.as_chunks::<3>().0;
+        let mut edges = std::collections::HashMap::<(usize, usize), u32>::new();
+        for tri in triangles {
+            let [a, b, c] = tri.map(|i| i as usize);
+            for (i, j) in [(a, b), (b, c), (c, a)] {
+                *edges.entry((i.min(j), i.max(j))).or_default() += 1;
+            }
+        }
+        let mut margin = vec![12.0_f32; points.len()];
+        for (&(a, b), &count) in &edges {
+            if count == 1 {
+                margin[a] = 0.0;
+                margin[b] = 0.0;
+            }
+        }
+        let mut spans: Vec<_> = edges.into_keys()
+            .map(|(a, b)| (a, b, points[a].distance(points[b])))
+            .collect();
+        spans.sort_unstable_by_key(|&(a, b, _)| (a, b));
+        for _ in 0..24 {
+            let mut changed = false;
+            for &(a, b, length) in &spans {
+                if margin[a] > margin[b] + length {
+                    margin[a] = margin[b] + length;
+                    changed = true;
+                } else if margin[b] > margin[a] + length {
+                    margin[b] = margin[a] + length;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let weights: Vec<_> = points.iter().zip(margin).map(|(p, d)| {
+            let t = d / 12.0;
+            exposure(p.truncate()) * t * t * (3.0 - 2.0 * t)
+        }).collect();
+        let mut heights: Vec<_> = points.iter().zip(&weights)
+            .map(|(p, w)| profile(p.truncate()) * w).collect();
+
+        // Clip the drawn triangles along each crest. Share the intersection
+        // along an edge, but give each side its own normal at that point.
+        // Interpolating the envelope keeps pinned borders at zero lift.
+        let phase: Vec<_> = points.iter().map(|p| {
+            (wind_run(p.truncate()) - 0.67 * 47.0 + 23.5).rem_euclid(47.0) - 23.5
+        }).collect();
+        let mut cuts = std::collections::HashMap::new();
+        let mut faces = Vec::with_capacity(mesh.indices.len());
+        for tri in triangles {
+            let ids = tri.map(|i| i as usize);
+            let ds = ids.map(|i| phase[i]);
+            if !ds.iter().any(|&v| v < 0.0) || !ds.iter().any(|&v| v >= 0.0)
+                || ds.iter().any(|v| v.abs() > 12.0)
+            {
+                faces.extend_from_slice(tri);
+                continue;
+            }
+            let mut sides = [[0u32; 4]; 2];
+            let mut counts = [0usize; 2];
+            for k in 0..3 {
+                let i = ids[k];
+                let j = ids[(k + 1) % 3];
+                let side = usize::from(phase[i] >= 0.0);
+                sides[side][counts[side]] = i as u32;
+                counts[side] += 1;
+                if side == usize::from(phase[j] >= 0.0) {
+                    continue;
+                }
+                let (a, b) = (i.min(j), i.max(j));
+                let base = *cuts.entry((a, b)).or_insert_with(|| {
+                    let t = (phase[a] / (phase[a] - phase[b])).clamp(0.001, 0.999);
+                    let p = points[a].lerp(points[b], t);
+                    let w = weights[a] + (weights[b] - weights[a]) * t;
+                    let h = profile(p.truncate()) * w;
+                    let index = points.len();
+                    for _ in 0..2 {
+                        points.push(p);
+                        heights.push(h);
+                        for attr in [&mut mesh.positions, &mut mesh.normals] {
+                            if !attr.is_empty() {
+                                let v = Vec3::from_array(attr[a]).lerp(Vec3::from_array(attr[b]), t);
+                                attr.push(v.to_array());
+                            }
+                        }
+                        for uv in [&mut mesh.uv1, &mut mesh.uv2] {
+                            if !uv.is_empty() {
+                                let v = Vec2::from_array(uv[a]).lerp(Vec2::from_array(uv[b]), t);
+                                uv.push(v.to_array());
+                            }
+                        }
+                    }
+                    index as u32
+                });
+                for s in 0..2 {
+                    sides[s][counts[s]] = base + s as u32;
+                    counts[s] += 1;
+                }
+            }
+            for (poly, count) in sides.into_iter().zip(counts) {
+                for j in 2..count {
+                    faces.extend_from_slice(&[poly[0], poly[j - 1], poly[j]]);
+                }
+            }
+        }
+        mesh.indices = faces;
+        let triangles = mesh.indices.as_chunks::<3>().0;
+
+        // Area-weighted gradients of the final displacement include both
+        // safety margins and preserve the original mesh's smooth normals.
+        let mut slopes = vec![Vec3::ZERO; points.len()];
+        for tri in triangles {
+            let [a, b, c] = tri.map(|i| i as usize);
+            let edge = |i: usize| (points[i] - points[a]).truncate().extend(heights[i] - heights[a]);
+            let n = edge(b).cross(edge(c));
+            if n.z.abs() > 1e-6 {
+                for i in [a, b, c] {
+                    slopes[i] += n * n.z.signum();
+                }
+            }
+        }
         let inv = to_game.inverse();
         let mut moved = 0;
         for (i, v) in mesh.positions.iter_mut().enumerate() {
-            let p = to_game.transform_point3(Vec3::from_array(*v));
-            let xy = p.truncate();
-            let h = lift(xy);
-            if h > 0.0 {
+            if heights[i] > 0.0 {
                 moved += 1;
-                *v = inv.transform_point3(p + Vec3::Z * h).to_array();
+                *v = inv.transform_point3(points[i] + Vec3::Z * heights[i]).to_array();
                 if let Some(n) = mesh.normals.get_mut(i) {
                     let mut normal = to_game.transform_vector3(Vec3::from_array(*n));
-                    normal.x -= normal.z * (lift(xy + Vec2::X * 0.3) - h) / 0.3;
-                    normal.y -= normal.z * (lift(xy + Vec2::Y * 0.3) - h) / 0.3;
+                    let slope = slopes[i] / slopes[i].z.max(1e-6);
+                    normal.x += normal.z * slope.x;
+                    normal.y += normal.z * slope.y;
                     *n = inv.transform_vector3(normal).normalize_or_zero().to_array();
                 }
             }
         }
-        bevy::log::info!("sand: raised {moved} of {} dune vertices", mesh.positions.len());
+        // Optional authoring export of the actual rendered bed, including
+        // pinned edges. No simulation geometry enters the ripple bake.
+        if let Some(dir) = std::env::var_os("KJK_SAND_EXPORT") {
+            use std::io::Write;
+            static PART: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::path::PathBuf::from(dir).join(format!("bed-{id}.bin"));
+            let export = || -> std::io::Result<()> {
+                let mut file = std::io::BufWriter::new(std::fs::File::create_new(&path)?);
+                for tri in triangles {
+                    for &index in tri {
+                        let i = index as usize;
+                        let v = points[i] + Vec3::Z * heights[i];
+                        for value in v.to_array() {
+                            file.write_all(&value.to_le_bytes())?;
+                        }
+                    }
+                }
+                file.flush()
+            };
+            if let Err(e) = export() {
+                bevy::log::warn!("sand: cannot export {}: {e}", path.display());
+            }
+        }
+        bevy::log::info!(
+            "sand: raised {moved} of {} dune vertices, {} triangles",
+            mesh.positions.len(),
+            mesh.indices.len() / 3
+        );
         (moved > 0).then_some(mesh)
     }
 
@@ -1893,7 +2079,9 @@ impl<'t> Spawner<'t> {
             });
             self.lit_part = lit.map(|room| (part_index, room));
             self.keep_part = self.keep_lit && lit.is_some();
-            let merge = (room_merge || prop_merge).then(|| StaticMerge {
+            let heat = dunes.is_some() && self.dunes.as_ref().is_some_and(|g| g.ground.sand.is_some());
+            let air = heat.then(|| to_game().inverse().transform_vector3(Vec3::Z * 0.88));
+            let merge = ((room_merge || prop_merge) && !heat).then(|| StaticMerge {
                 part_index,
                 lit,
                 dynamic: &dyn_nodes,
@@ -1909,6 +2097,9 @@ impl<'t> Spawner<'t> {
                 (light, contact),
                 merge,
             ) {
+                if let Some(offset) = air {
+                    commands.entity(entity).insert(kjk_game::heat_haze::DuneAir(offset));
+                }
                 if let Some(room) = lit {
                     self.light_meshes.meshes.push(VertexLitMesh {
                         mesh,

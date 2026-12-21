@@ -14,7 +14,9 @@ import kjk::odyssey_helpers::{safe_normalize};
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
-@if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain};
+@if(SAND_RELIEF) import kjk::sand_relief::sand_pressed;
+@if(SAND_RELIEF) import kjk::odyssey_sand::quartz_cluster;
+@if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain, sand_divide, sand_summit, local_wind, sand_land};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
@@ -47,6 +49,12 @@ var<private> canvas_t: f32;
 // drawn there. With the pixel's layer weights, footprint and face, for
 // the relief's shadows (`ground_shadow`).
 var<private> sand_air: f32;
+@if(SAND_RELIEF) {
+var<private> quartz_at: vec2<f32>;
+var<private> quartz_dx: vec2<f32>;
+var<private> quartz_dy: vec2<f32>;
+var<private> quartz_normal: vec3<f32>;
+}
 @if(SAND_RELIEF) {
 // The grain's normal and roughness, and its height, at the traced point
 // (`sand_grain`), for its glints.
@@ -158,7 +166,8 @@ fn ground_surface_at(
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
 @if(SAND_RELIEF) {
-            let both = sand_grain(flat_game, across, along, i, lifted);
+            let crest = smoothstep(0.006, 0.038, sand_pressed(flat_game) / max(ground.sand_shape.x, 0.001));
+            let both = sand_grain(flat_game, across, along, i, lifted, crest);
             grain_facet = both.pbr;
             grain_crown = both.colour.a;
 } @else {
@@ -391,8 +400,34 @@ fn ground_surface_at(
     if sand && !covered {
         let width = max(length(across), length(along));
         sand_air = sand_drift(flat_game, wind, face, eye, width, globals.time)
-            * (1.0 - smoothstep(8.0, 32.0, distance(world, view.world_position)));
+            * (1.0 - smoothstep(25.0, 75.0, distance(world, view.world_position)));
     }
+@if(SAND_RELIEF) {
+        let axis = normalize(wind);
+        let side = vec2<f32>(-axis.y,axis.x);
+        let q = vec2<f32>(dot(flat_game,axis),dot(flat_game,side));
+        let divide = sand_divide(q);
+        // Follow contour normals on dunes, phase normals on the floor.
+        let up = vec2<f32>(-sand_land.x,sand_land.z);
+        let uphill = up*sign(dot(up,axis))/max(length(up),0.001);
+        let flow = mix(local_wind,uphill,smoothstep(0.10,0.29,length(up)));
+        let t = globals.time;
+        // Two short, overlapping backtraces prevent the shear growing
+        // with elapsed time. The long gust envelope follows the mean wind.
+        let phase = fract(t*3.1);
+        let u = phase-0.5;
+        let v = fract(phase+0.5)-0.5;
+        let shift = vec2<f32>(dot(flow,axis)-1.0,dot(flow,side))*0.84;
+        let travel = q-vec2<f32>(t*2.604,0.0);
+        let a = ground_value_noise((travel-shift*u)*vec2<f32>(1.7,4.6));
+        let b = ground_value_noise((travel-shift*v)*vec2<f32>(1.7,4.6));
+        let lift = mix(a,b,smoothstep(0.0,0.5,abs(u)));
+        let gust = ground_value_noise((q-vec2<f32>(t*1.72,0.0))*0.37);
+        let scour = smoothstep(0.4,0.83,0.48*lift+0.52*gust);
+        sand_air = 0.30*sand_air + (0.32*(divide.y+0.38*divide.x)
+            + 0.074+0.077*sand_summit)*scour*(1.0-smoothstep(0.15,0.66,eye.y));
+
+}
     return out;
 }
 // Use the parallax hit for both grain populations and the normal from
@@ -401,15 +436,35 @@ fn ground_surface_at(
 fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let width = max(length(ground_hit_across), length(ground_hit_along));
 @if(SAND_RELIEF) {
-    // Mipmaps average the polished faces away. The glints that remain
-    // widen with the footprint and fade before they flicker.
-    let fade = 1.0 - smoothstep(0.00055, 0.0024, width);
-    let polish = 1.0 - smoothstep(0.54, 0.82, grain_facet.b);
-    let facet = ground_shading_normal(ground_hit_face, clamp((grain_facet.rg - 0.5) * 3.2, vec2<f32>(-0.65), vec2<f32>(0.65)));
-    let half_way = safe_normalize(eye + sun, normal);
-    let focus = mix(52.0, 175.0, fade);
-    return ground.sand_grain.z * fade * polish * smoothstep(0.46, 0.81, grain_crown)
-        * pow(max(0.0, dot(half_way, facet)), focus) * max(0.0, dot(sun, facet));
+    // Each world-space cell has one fixed, randomly tipped crystal.
+    // The projected ellipse integrates its energy over a pixel. Only
+    // alignment with this sun's half vector can fire the crystal.
+    let p = quartz_at;
+    let dx = quartz_dx;
+    let dy = quartz_dy;
+    let n = quartz_normal;
+    let h = safe_normalize(eye + sun, n);
+    let incidence = smoothstep(0.02,0.61,dot(n,sun));
+    let path = clamp(-dot(eye.xz,sun.xz)/max(0.001,length(eye.xz)*length(sun.xz)),0.0,1.0);
+    let focus = pow(path,19.0);
+    let projected = max(length(dx),length(dy));
+    if projected > 0.39 || incidence == 0.0 { return 0.0; }
+    let turn = mat2x2<f32>(vec2<f32>(0.6,0.8),vec2<f32>(-0.8,0.6));
+    let near = quartz_cluster(p,dx,dy,n,h,139.0)
+        + quartz_cluster(turn*p,turn*dx,turn*dy,n,h,65.0);
+    let middle = quartz_cluster(p,dx,dy,n,h,32.0)
+        + quartz_cluster(turn*p,turn*dx,turn*dy,n,h,16.0);
+    let far = quartz_cluster(p,dx,dy,n,h,8.3)
+        + quartz_cluster(turn*p,turn*dx,turn*dy,n,h,4.1);
+    let clusters = near + middle + far*smoothstep(0.004,0.018,projected);
+    let distance_m = distance(p,view.world_position.xz*vec2<f32>(1.0,-1.0));
+    let exposure = (0.42 + 0.58*smoothstep(0.65,0.99,n.y))
+        * (1.0-smoothstep(10.0,22.0,distance_m));
+    // Reduce only the outer tail, where a bright cluster can read
+    // as one large white dot. Preserve the full near response.
+    let distant = 1.0-0.92*smoothstep(10.0,17.0,distance_m);
+    return distant * ground.sand_spill.z * ground.sand_grain.z * incidence * clusters
+        * (1.0-smoothstep(0.18,0.39,projected)) * exposure * (75.0*focus);
 } @else {
     if width > 0.065 { return 0.0; }
     let half_way = safe_normalize(eye + sun, normal);

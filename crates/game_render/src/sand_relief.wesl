@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, sand_ripples};
+import kjk::ground_compose::{ground, sand_ripples, sand_bank};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
 // Bevy's clock, which the prints' ages are counted on: binding 11 of the
@@ -137,11 +137,27 @@ fn sand_sole(sole: vec2<f32>, scale: f32, delta: vec2<f32>, wind: vec2<f32>, h: 
     return edge * press * (surface - h);
 }
 
+fn sand_swell(game: vec2<f32>) -> f32 {
+    let rel = game-ground.sand_field.xy;
+    let wind = normalize(ground.hex_look.zw);
+    let p = vec2<f32>(dot(rel,wind),dot(rel,vec2<f32>(-wind.y,wind.x)));
+    let edge = max(abs(p.x),abs(p.y));
+    let camera = vec2<f32>(view.world_position.x,-view.world_position.z);
+    if ground.sand_shape.w == 0.0 || edge >= ground.sand_reach.y {
+        return 0.0;
+    }
+    return ground.sand_shape.w*sand_bank(p)
+        * (1.0-smoothstep(ground.sand_reach.x,ground.sand_reach.y,edge))
+        * (1.0-smoothstep(ground.sand_reach.z,ground.sand_reach.w,distance(game,camera)));
+}
+
 // The sand's height at `game` (game X and Y) with the boots' prints, in
 // metres over the floor's face. The prints are the boots' records in the
 // four index cells nearest the point (`ground_stamps`). A cut wins over a
 // bank where prints overlap.
-fn sand_height(game: vec2<f32>) -> f32 {
+// Press the ripple layer before adding the bank. A print on a swell
+// should sink only into loose grains, never through the whole bank.
+fn sand_pressed(game: vec2<f32>) -> f32 {
     let h = sand_rest(game);
     if stamps[12] == 0u || h <= 0.0 {
         return h;
@@ -174,6 +190,10 @@ fn sand_height(game: vec2<f32>) -> f32 {
         }
     }
     return select(h + bank, max(0.0, h - cut), cut > 0.0);
+}
+
+fn sand_height(game: vec2<f32>) -> f32 {
+    return sand_pressed(game) + sand_swell(game);
 }
 
 // `sand_height` at a world point seen from above (world X and Z).
@@ -288,9 +308,9 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
 // and y the specular. The lee face under the lip is in shade, the lip and
 // the shoulder catch the light, the long windward back varies, and the
 // hollows of the troughs and of the prints are darker.
-fn sand_light(at: vec2<f32>, normal: vec3<f32>) -> vec2<f32> {
+fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let s = ground.sand_shape.x;
-    let surface = sand_at(at);
+    let surface = sand_pressed(vec2<f32>(at.x, -at.y));
     let cut = max(0.0, sand_rest(vec2<f32>(at.x, -at.y)) - surface);
     let tilt = sand_base.xz / max(sand_base.y, 0.2) - normal.xz / max(normal.y, 0.2);
     let grade = dot(tilt, normalize(vec2<f32>(ground.hex_look.z, -ground.hex_look.w)));
@@ -302,12 +322,28 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>) -> vec2<f32> {
     let step_x = vec2<f32>(0.060, 0.0);
     let across = sand_at(at + step_x) + sand_at(at - step_x);
     let along = sand_at(at + step_x.yx) + sand_at(at - step_x.yx);
-    let rise = 0.5 * max(across, along) - surface;
+    let height = surface + sand_swell(vec2<f32>(at.x,-at.y));
+    let rise = 0.5 * max(across, along) - height;
+    // Signed curvature across a ripple rejects broad swells and changes
+    // in the base elevation. Front-lit hollows lack grazing highlights
+    // but still lose diffuse light to their neighbours.
+    let crown = height - 0.25*(across + along);
+    let front = smoothstep(-0.15,0.64,-dot(eye.xz,normalize(vec2<f32>(ground.hex_look.z,-ground.hex_look.w))));
+    let range = distance(view.world_position.xz, at);
+    let resolved = smoothstep(1.0,3.8,range)*(1.0-smoothstep(12.0,23.0,range));
+    let curvature = clamp(crown*136.0,-0.83,1.0);
+    let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature;
     let pocket = smoothstep(0.006, 0.022, rise) * (1.0 - smoothstep(0.006 * s, 0.018 * s, surface));
     let hollow = max(pocket, smoothstep(0.001, 0.013, cut));
-    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * lee * shoulder;
+    // A compact slip face reflects less direct light than a loose back.
+    // Keep the traced sun shadows independent of this material response.
+    let slip = smoothstep(0.135, 0.255, -grade) * smoothstep(0.017 * s, 0.024 * s, surface);
+    let response = mix(lee * shoulder, slip, ground.sand_spill.w);
+    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response;
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
     let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);
-    return vec2<f32>((shade + ground.sand_light.w * windward * back_light) * cover, cover);
+    let sheltered = max(slip, hollow);
+    let specular = cover * (1.0 - ground.sand_spill.w * smoothstep(0.06, 0.65, sheltered));
+    return vec2<f32>((shade + ground.sand_light.w * windward * back_light) * cover * grain_light, specular);
 }

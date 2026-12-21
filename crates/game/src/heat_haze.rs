@@ -121,9 +121,11 @@ impl Plugin for HeatHazePlugin {
             .init_resource::<AnyWater>()
             .add_plugins((
                 ExtractComponentPlugin::<KeepTransmission>::default(),
+                ExtractComponentPlugin::<DuneAir>::default(),
                 ExtractResourcePlugin::<TransmissionNeed>::default(),
                 MaterialPlugin::<HeatHazeMaterial>::default(),
             ))
+            .add_systems(Update, dune_air)
             .add_systems(Last, update_transmission_need.in_set(TransmissionDecided));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -392,11 +394,13 @@ pub struct HeatHazeMaterial {
     #[texture(0)]
     #[sampler(1)]
     art: Option<Handle<Image>>,
+    #[uniform(2)]
+    dune: u32,
 }
 
 impl HeatHazeMaterial {
     pub fn new(art: Option<Handle<Image>>) -> HeatHazeMaterial {
-        HeatHazeMaterial { art }
+        HeatHazeMaterial { art, dune: 0 }
     }
 }
 
@@ -436,5 +440,29 @@ impl Material for HeatHazeMaterial {
             depth.depth_write_enabled = Some(false);
         }
         Ok(())
+    }
+}
+
+/// Local translation to the upper boundary of the hot air over a dune.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct DuneAir(pub Vec3);
+
+fn dune_air(
+    mut commands: Commands,
+    dunes: Query<(Entity, &Mesh3d, &DuneAir), Added<DuneAir>>,
+    mut materials: ResMut<Assets<HeatHazeMaterial>>,
+) {
+    if dunes.is_empty() {
+        return;
+    }
+    let air = materials.add(HeatHazeMaterial { art: None, dune: 1 });
+    for (entity, mesh, offset) in &dunes {
+        commands.entity(entity).with_child((
+            mesh.clone(),
+            MeshMaterial3d(air.clone()),
+            Transform::from_translation(offset.0),
+            bevy::light::NotShadowCaster,
+        ));
     }
 }

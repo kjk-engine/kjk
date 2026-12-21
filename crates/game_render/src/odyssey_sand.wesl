@@ -21,13 +21,45 @@ fn sand_facet(p: vec2<f32>, half_way: vec3<f32>, normal: vec3<f32>, dx: vec2<f32
     let delta = vec2<f32>(offset.x * along.y - offset.y * along.x,
                          offset.y * across.x - offset.x * across.y);
     let pixels = length(delta) / max(det, 0.000001);
-    let radius = 0.94 + 0.55 * h.y;
+    let radius = 0.64 + 0.32 * h.y;
     let point = (1.0 - smoothstep(0.13, radius, pixels)) * (1.0 - smoothstep(0.18, 0.28, length(offset)));
     let angle = h.z * 6.2831853;
     let tip = vec3<f32>(cos(angle), 0.0, sin(angle)) * (0.08 + 1.08 * h.y);
     let facet = normalize(normal + tip);
     let flash = smoothstep(0.967, 0.9994, dot(half_way, facet));
     return (0.16 + 0.84 * h.x * h.x) * point * flash * (1.0 - smoothstep(0.0026, 0.0075, width));
+}
+
+@if(SAND_RELIEF) {
+// Ensembles of subpixel grains at standing distance. Rotate the projected
+// footprint with the lattice. A foreshortened footprint can still resolve
+// different clusters along its short axis, even at grazing incidence.
+fn quartz_cluster(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
+                  normal: vec3<f32>, halfway: vec3<f32>, rate: f32) -> f32 {
+    let q = game * rate;
+    let centre = floor(q);
+    let id = vec2<u32>(vec2<i32>(centre));
+    var seed = (id.x*2246822519u) ^ (id.y*3266489917u);
+    seed = (seed ^ (seed >> 16u))*1597334677u;
+    seed ^= seed >> 13u;
+    let jitter = vec2<f32>(f32(seed & 255u),f32((seed>>8u)&255u))/255.0;
+    let r = fract(q)-0.29-0.42*jitter;
+    let ax = dx*rate;
+    let ay = dy*rate;
+    let area = abs(ax.x*ay.y-ax.y*ay.x);
+    let screen = vec2<f32>(dot(r,vec2<f32>(ay.y,-ay.x)),dot(r,vec2<f32>(-ax.y,ax.x)))/max(area,1e-6);
+    // Gaussian footprint with pixel box variance added on each axis.
+    // Suppress unresolved cells before their neighbours can clip the kernel.
+    let variance = 0.90 + 1.0/12.0;
+    let point = (0.69/variance)*exp(-0.5*dot(screen,screen)/variance)
+        * (1.0-smoothstep(0.21,0.29,length(r)))
+        * (1.0-smoothstep(0.18,0.55,max(length(ax),length(ay))));
+    let angle = f32((seed>>16u)&255u)*0.024543693;
+    let tilt = 0.06+f32(seed>>24u)*0.0028;
+    let facing = normalize(normal + vec3<f32>(cos(angle),0.0,sin(angle))*tilt);
+    let response = smoothstep(0.9966,0.99996,dot(facing,halfway));
+    return point*response*(1.0-smoothstep(0.10,0.51,area));
+}
 }
 
 // Integrate a shallow wind-blown layer between the surface and the
@@ -54,6 +86,6 @@ fn sand_drift(flat_game: vec2<f32>, wind: vec2<f32>, face: vec3<f32>, eye: vec3<
         let fine = (1.0 - smoothstep(0.01, 0.06, footprint)) * (grains - 0.5);
         mass += (1.0 - t) * smoothstep(0.37, 0.83, clump + 0.47 * fine);
     }
-    return min(0.145, veil * mass * (0.052 + 0.006 / rise));
+    return min(0.23, veil * mass * (0.072 + 0.013 / rise));
 }
 }
