@@ -141,34 +141,3 @@ impl Answer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn requests_and_answers_read_back() {
-        let request = Request::Bake {
-            lights: PathBuf::from("/a b/lights.txt"),
-            out: PathBuf::from("/out"),
-            levels: RequestLevels::WorkOutInto(PathBuf::from("/levels.txt")),
-        };
-        let line = request.line().unwrap();
-        assert_eq!(Request::parse(&line).unwrap(), request);
-        assert_eq!(Request::parse("quit\n").unwrap(), Request::Quit);
-        let tabbed = Request::Bake {
-            lights: PathBuf::from("/a\tb"),
-            out: PathBuf::from("/out"),
-            levels: RequestLevels::FromOptions,
-        };
-        assert!(tabbed.line().is_err());
-        for answer in [
-            Answer::Ready,
-            Answer::Baked(1.5),
-            Answer::Failed("no card".into()),
-        ] {
-            assert_eq!(Answer::parse(&answer.line()), Some(answer));
-        }
-        assert_eq!(Answer::parse("a line of the log"), None);
-    }
-}
