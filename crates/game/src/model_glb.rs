@@ -458,7 +458,7 @@ pub fn export_room(
     }
     let walk_tris = walk.indices.len() / 3;
     meshes.push(walk);
-    let cap = (total_tris * 4).min(60_000);
+    let cap = crate::replacement::MOST_TRIANGLES;
     let asset = json!({"room": ir.name, "room_offset": offset, "tris": total_tris, "tri_cap": cap, "walk_tris": walk_tris});
     let manifest = json!({
         "room": ir.name,
