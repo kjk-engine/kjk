@@ -1194,6 +1194,7 @@ struct ViewGrid {
     parity: usize,
     previous: Option<(Mat4, Vec4)>,
     generation: u32,
+    last_origin_epoch: u64,
     last_origin_mm: [i64; 3],
     beams_uploaded: Option<(u64, bool, usize)>,
     lights_scratch: Vec<u8>,
@@ -1507,6 +1508,7 @@ fn pass(
             parity: 0,
             previous: None,
             generation: frame_data.generation,
+            last_origin_epoch: origin.as_deref().map_or(0, |o| o.epoch),
             last_origin_mm: origin.as_deref().map_or([0, 0, 0], |o| o.origin_mm),
             beams_uploaded: None,
             lights_scratch: Vec::with_capacity(1024 * LIGHT_BYTES),
@@ -1524,18 +1526,22 @@ fn pass(
         grid.generation = frame_data.generation;
         grid.previous = None;
     }
-    if let Some(origin) = origin.as_deref()
-        && grid.last_origin_mm != origin.origin_mm
-    {
-        let shift = origin.delta_bevy_from(grid.last_origin_mm);
-        grid.last_origin_mm = origin.origin_mm;
-        if shift != Vec3::ZERO
-            && let Some((prev_vfw, _)) = &mut grid.previous
-        {
-            // Keep volumetric temporal history warm across one or more coalesced
-            // `RenderOrigin` rebases (`M3`): `p_old = p_new + shift`, so
-            // `prev_vfw_new = prev_vfw_old * T(+shift)`.
-            *prev_vfw *= Mat4::from_translation(shift);
+    if let Some(origin) = origin.as_deref() {
+        if grid.last_origin_epoch != origin.epoch {
+            grid.last_origin_epoch = origin.epoch;
+            grid.last_origin_mm = origin.origin_mm;
+            grid.previous = None;
+        } else if grid.last_origin_mm != origin.origin_mm {
+            let shift = origin.delta_bevy_from(grid.last_origin_mm);
+            grid.last_origin_mm = origin.origin_mm;
+            if shift != Vec3::ZERO
+                && let Some((prev_vfw, _)) = &mut grid.previous
+            {
+                // Keep volumetric temporal history warm across one or more coalesced
+                // `RenderOrigin` rebases (`M3`): `p_old = p_new + shift`, so
+                // `prev_vfw_new = prev_vfw_old * T(+shift)`.
+                *prev_vfw *= Mat4::from_translation(shift);
+            }
         }
     }
     if grid.dims != dims {

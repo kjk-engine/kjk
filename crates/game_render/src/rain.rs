@@ -653,11 +653,25 @@ pub(crate) fn update_rain_map(
     });
     // The loader made the map off the main thread (`viewer::module_scene_with`).
     let map = look.and_then(|_| primary.get()?.builds.shared::<RainMap>());
-    let origin_mm = primary.entry().map_or([0, 0, 0], |entry| entry.origin_mm);
-    let cell_offset_bevy = origin.as_deref().map_or_else(
-        || kjk_game::scene::RenderOrigin::default().cell_root_translation(origin_mm),
-        |o| o.cell_root_translation(origin_mm),
+    let default_origin = kjk_game::scene::RenderOrigin::default();
+    let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let root_xf = primary
+        .entry()
+        .and_then(|entry| {
+            kjk_game::scene::cell_root_xform(
+                entry.frame,
+                entry.origin_mm,
+                origin_ref,
+                &kjk_game::scene::FlatFrames,
+            )
+        })
+        .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY);
+    debug_assert_eq!(
+        root_xf.frame_rotation,
+        Quat::IDENTITY,
+        "update_rain_map axis-aligned bounds require identity frame_rotation"
     );
+    let cell_offset_bevy = root_xf.translation;
     let (image, puddles, mut params) = match &map {
         Some(map) => (map.image(), map.puddle_image(), map.params()),
         None => (

@@ -144,6 +144,10 @@ pub struct CellSceneEntry {
     pub cell: RenderCell,
     pub key: Option<CellKey>,
     pub sim_cell: Option<sim::CellId>,
+    /// Reference frame for `origin_mm`. `None` is the default flat world frame;
+    /// Milestone 4 moving frames (ship interior / space frame) set
+    /// `Some(parent_cell_id)` (`Seam 1`).
+    pub frame: Option<sim::CellId>,
     pub scene: Box<LoadedScene>,
     /// Cell world origin in unshifted game-space millimetres (`[x, y, z]`, +Z up).
     pub origin_mm: [i64; 3],
@@ -383,9 +387,20 @@ impl ActiveScenes {
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
+    /// (`HardwareBudget::max_resident_render_cells`), accounting for any
+    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`).
+    pub fn can_admit_hidden_with_draining(
+        &self,
+        max_resident: usize,
+        draining_cells: usize,
+    ) -> bool {
+        self.resident_count().saturating_add(draining_cells) < max_resident.max(1)
+    }
+
+    /// Whether another hidden resident cell may be admitted under `max_resident`
     /// (`HardwareBudget::max_resident_render_cells`).
     pub fn can_admit_hidden(&self, max_resident: usize) -> bool {
-        self.resident_count() < max_resident.max(1)
+        self.can_admit_hidden_with_draining(max_resident, 0)
     }
 
     pub fn primary_rev(&self) -> u64 {
@@ -458,6 +473,7 @@ impl ActiveScenes {
                 cell,
                 key,
                 sim_cell,
+                frame: None,
                 scene,
                 origin_mm,
                 root: None,
@@ -500,6 +516,7 @@ impl ActiveScenes {
                 cell,
                 key,
                 sim_cell: None,
+                frame: None,
                 scene,
                 origin_mm,
                 root: None,
@@ -866,21 +883,32 @@ const _: () = {
     assert!(ORIGIN_SNAP_Y_MM / DDGI_FAR_Y_MM == DDGI_FAR_CELLS_PER_BLOCK.y as i64);
 };
 
-/// Floating-origin state (`L4`).
+/// Floating-origin state (`L4`, `Seam 1`).
 ///
-/// Inactive (`enabled == false`, `origin_mm == [0, 0, 0]`, `generation == 0`)
-/// for classic KOTOR and local play within ±2 km. Consumers compare
-/// `generation` against a `Local<u64>` instead of relying on a single-frame
-/// boolean flag.
+/// Inactive (`frame == None`, `enabled == false`, `origin_mm == [0, 0, 0]`,
+/// `generation == 0`, `epoch == 0`) for classic KOTOR and local play within
+/// ±2 km. Consumers compare `(epoch, generation)` against a `Local` instead of
+/// relying on a single-frame boolean flag; `generation` stays strictly
+/// monotonic even across [`Self::reset`], while `epoch` increments on frame
+/// switches and resets so rebase consumers do not apply a phantom shift.
 #[derive(Resource, ExtractResource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct RenderOrigin {
-    /// Current shifted render origin in game-space millimetres (`[x, y, z]`, +Z up).
+    /// Reference frame for `origin_mm`. `None` is the default flat world frame
+    /// (distinct from `Some(sim::CellId(0))`, which is a real loaded module).
+    pub frame: Option<sim::CellId>,
+    /// Current shifted render origin in game-space millimetres (`[x, y, z]`, +Z up),
+    /// expressed in [`Self::frame`].
     pub origin_mm: [i64; 3],
     /// Whether floating-origin rebasing is active.
     pub enabled: bool,
-    /// Monotonic counter incremented on every non-zero rebase.
+    /// Strictly monotonic counter incremented on every non-zero rebase, frame
+    /// switch, or reset (never reset back to `0`).
     pub generation: u64,
+    /// Monotonic discontinuity epoch incremented on [`Self::reset`] and on
+    /// [`Self::enter_frame`] frame switches. Consumers that apply frame-to-frame
+    /// translation deltas resync without shifting when `epoch` changes.
+    pub epoch: u64,
     /// Most recent rebase delta in game-space millimetres (`new_origin - old_origin`).
     pub last_shift_mm: [i64; 3],
 }
@@ -920,15 +948,35 @@ impl RenderOrigin {
         Some(self.last_shift_bevy())
     }
 
-    /// Resets the origin back to `[0, 0, 0]` (e.g. on `uninstall()`), preserving
-    /// `enabled`.
+    /// Resets the origin back to `(None, [0, 0, 0])` (e.g. on `uninstall()`),
+    /// preserving `enabled`, keeping `generation` strictly monotonic, and
+    /// incrementing `epoch` so rebase consumers resync without applying a
+    /// stale delta shift (`H2`).
     pub fn reset(&mut self) {
+        self.frame = None;
         self.origin_mm = [0, 0, 0];
         self.last_shift_mm = [0, 0, 0];
-        self.generation = 0;
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.generation = self.generation.wrapping_add(1).max(1);
     }
 
-    /// Current origin in unshifted game-space metres (f64 for full precision).
+    /// Atomically switches the render origin's reference frame and starting
+    /// coordinate (`Seam 1`). Increments `epoch` whenever `frame` changes so
+    /// rebase consumers treat it as a discontinuity rather than a translation
+    /// delta.
+    pub fn enter_frame(&mut self, frame: Option<sim::CellId>, origin_mm: [i64; 3]) {
+        let frame_changed = self.frame != frame;
+        self.frame = frame;
+        self.origin_mm = origin_mm;
+        self.last_shift_mm = [0, 0, 0];
+        if frame_changed {
+            self.epoch = self.epoch.wrapping_add(1).max(1);
+        }
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
+    /// Current origin in unshifted game-space metres (f64 for full precision),
+    /// expressed in the root frame ([`Self::frame`]).
     pub fn origin_game_m_f64(&self) -> [f64; 3] {
         [
             self.origin_mm[0] as f64 * 0.001,
@@ -937,7 +985,8 @@ impl RenderOrigin {
         ]
     }
 
-    /// Current origin in game-space metres (f32).
+    /// Current origin in game-space metres (f32), expressed in the root frame
+    /// ([`Self::frame`]).
     pub fn origin_game_m(&self) -> Vec3 {
         if !self.enabled && self.origin_mm == [0, 0, 0] {
             return Vec3::ZERO;
@@ -946,7 +995,8 @@ impl RenderOrigin {
         Vec3::new(x as f32, y as f32, z as f32)
     }
 
-    /// Current origin in Bevy Y-up metres (`game (x, y, z) -> bevy (x, z, -y)`).
+    /// Current origin in Bevy Y-up metres (`game (x, y, z) -> bevy (x, z, -y)`),
+    /// expressed in the root frame ([`Self::frame`]).
     pub fn origin_bevy(&self) -> Vec3 {
         if !self.enabled && self.origin_mm == [0, 0, 0] {
             return Vec3::ZERO;
@@ -1045,9 +1095,193 @@ impl RenderOrigin {
     }
 }
 
-/// Converts a game-space world point (metres, +Z up) into shifted Bevy render
-/// space (metres, +Y up) using `origin` (`B8`). Zero-cost identity when
-/// `origin` is `None` or inactive at `[0, 0, 0]`.
+/// Resolves the relative rigid transform (`(translation_bevy, frame_rotation)`)
+/// from a cell's reference frame into [`RenderOrigin::frame`] (`Seam 1`).
+///
+/// Returns `None` when two distinct frames share no common transform graph
+/// (the cell is not renderable in the current root frame).
+pub trait FrameResolver {
+    fn frame_xform(
+        &self,
+        cell_frame: Option<sim::CellId>,
+        root_frame: Option<sim::CellId>,
+    ) -> Option<(Vec3, Quat)>;
+}
+
+/// Default flat-world [`FrameResolver`] used before Milestone 4 moving frames.
+///
+/// Returns `Some((Vec3::ZERO, Quat::IDENTITY))` when `cell_frame == root_frame`
+/// or either side is `None` (flat world), and `None` when two distinct
+/// `Some(a) != Some(b)` frames have no common parent.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlatFrames;
+
+impl FrameResolver for FlatFrames {
+    #[inline]
+    fn frame_xform(
+        &self,
+        cell_frame: Option<sim::CellId>,
+        root_frame: Option<sim::CellId>,
+    ) -> Option<(Vec3, Quat)> {
+        match (cell_frame, root_frame) {
+            (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (Some(_), Some(_)) => None,
+        }
+    }
+}
+
+/// Rigid render-space placement of a mounted cell's root (`CellSceneRoot`,
+/// `Seam 1`).
+///
+/// Keeps the cell's frame-to-frame rotation (`frame_rotation`, `Quat::IDENTITY`
+/// in flat worlds) cleanly separated from the fixed Z-up-to-Y-up axis
+/// conversion [`game_to_bevy()`] so every forward and inverse transform stays
+/// exact under both flat and rotated moving frames (`B1`, `H1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellRootXform {
+    pub translation: Vec3,
+    pub frame_rotation: Quat,
+}
+
+impl Default for CellRootXform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl CellRootXform {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        frame_rotation: Quat::IDENTITY,
+    };
+
+    /// Recovers a [`CellRootXform`] from a `CellSceneRoot`'s Bevy
+    /// [`GlobalTransform`], factoring out the constant [`game_to_bevy()`] axis
+    /// conversion (`H1`).
+    #[inline]
+    pub fn from_root_global(xf: &GlobalTransform) -> Self {
+        let (_, rot, translation) = xf.to_scale_rotation_translation();
+        let raw_frame = (rot * game_to_bevy().inverse()).normalize();
+        let frame_rotation = if raw_frame.abs_diff_eq(Quat::IDENTITY, 1e-6)
+            || raw_frame.abs_diff_eq(-Quat::IDENTITY, 1e-6)
+        {
+            Quat::IDENTITY
+        } else {
+            raw_frame
+        };
+        Self {
+            translation,
+            frame_rotation,
+        }
+    }
+
+    #[inline]
+    pub fn is_identity(self) -> bool {
+        self.translation == Vec3::ZERO && self.frame_rotation == Quat::IDENTITY
+    }
+
+    /// Bevy [`Transform`] placed on `CellSceneRoot`: preserves the `-90° X`
+    /// [`game_to_bevy()`] child-space axis conversion (`B1`).
+    #[inline]
+    pub fn to_transform(self) -> Transform {
+        Transform {
+            translation: self.translation,
+            rotation: self.frame_rotation * game_to_bevy(),
+            scale: Vec3::ONE,
+        }
+    }
+
+    /// Converts a render-space Bevy position into cell-local game space (+Z up).
+    #[inline]
+    pub fn to_cell_local_game(self, render_pos: Vec3) -> Vec3 {
+        let local_bevy = if self.frame_rotation == Quat::IDENTITY {
+            render_pos - self.translation
+        } else {
+            self.frame_rotation.inverse() * (render_pos - self.translation)
+        };
+        game_to_bevy().inverse() * local_bevy
+    }
+
+    /// Converts a cell-local game-space position (+Z up) into render-space Bevy.
+    #[inline]
+    pub fn to_render_pos(self, cell_local_game: Vec3) -> Vec3 {
+        let local_bevy = game_to_bevy() * cell_local_game;
+        if self.frame_rotation == Quat::IDENTITY {
+            self.translation + local_bevy
+        } else {
+            self.translation + self.frame_rotation * local_bevy
+        }
+    }
+
+    /// Rigid inverse matrix mapping a render-space Bevy child matrix into
+    /// cell-local Bevy space (for BLAS-invariant `RoomDraw`/`PropDraw`
+    /// placement in `ray_structures.rs`).
+    #[inline]
+    pub fn to_cell_local_bevy_mat(self) -> Mat4 {
+        if self.is_identity() {
+            Mat4::IDENTITY
+        } else if self.frame_rotation == Quat::IDENTITY {
+            Mat4::from_translation(-self.translation)
+        } else {
+            Mat4::from_rotation_translation(self.frame_rotation, self.translation).inverse()
+        }
+    }
+
+    /// Rigid matrix mapping cell-local Bevy space back into render-space Bevy
+    /// (for TLAS instance transforms in `ray_structures.rs`).
+    #[inline]
+    pub fn to_tlas_mat(self) -> Mat4 {
+        if self.is_identity() {
+            Mat4::IDENTITY
+        } else if self.frame_rotation == Quat::IDENTITY {
+            Mat4::from_translation(self.translation)
+        } else {
+            Mat4::from_rotation_translation(self.frame_rotation, self.translation)
+        }
+    }
+}
+
+/// Computes a cell's rigid [`CellRootXform`] relative to `origin` through
+/// `frames` (`Seam 1`). Every cell-root writer and inverse consumer routes
+/// through this helper so moving frames in Milestone 4 require zero scatter
+/// edits.
+pub fn cell_root_xform(
+    cell_frame: Option<sim::CellId>,
+    cell_origin_mm: [i64; 3],
+    origin: &RenderOrigin,
+    frames: &impl FrameResolver,
+) -> Option<CellRootXform> {
+    let (frame_trans, frame_rot) = frames.frame_xform(cell_frame, origin.frame)?;
+    let translation = if frame_rot == Quat::IDENTITY && frame_trans == Vec3::ZERO {
+        // Exact `i64` millimetre subtraction for flat/same-frame cells (zero
+        // float drift even at `±10,000 km`).
+        origin.cell_root_translation(cell_origin_mm)
+    } else {
+        let cell_in_own_frame = RenderOrigin::default().cell_root_translation(cell_origin_mm);
+        frame_trans + frame_rot * cell_in_own_frame - origin.origin_bevy()
+    };
+    Some(CellRootXform {
+        translation,
+        frame_rotation: frame_rot,
+    })
+}
+
+/// Convenience helper returning the full Bevy [`Transform`] for `CellSceneRoot`
+/// (preserving `frame_rotation * game_to_bevy()`).
+pub fn cell_root_transform(
+    cell_frame: Option<sim::CellId>,
+    cell_origin_mm: [i64; 3],
+    origin: &RenderOrigin,
+    frames: &impl FrameResolver,
+) -> Option<Transform> {
+    cell_root_xform(cell_frame, cell_origin_mm, origin, frames).map(CellRootXform::to_transform)
+}
+
+/// Converts a game-space point in the root frame ([`RenderOrigin::frame`],
+/// metres, +Z up) into shifted Bevy render space (metres, +Y up) using
+/// `origin` (`B8`, `L2`). Zero-cost identity when `origin` is `None` or
+/// inactive at `[0, 0, 0]`.
 #[inline]
 pub fn to_bevy_world(game_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
     let local_game = match origin {
@@ -1058,7 +1292,8 @@ pub fn to_bevy_world(game_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
 }
 
 /// Converts a shifted Bevy render-space point (metres, +Y up) back into
-/// unshifted game-space world coordinates (metres, +Z up) using `origin` (`B8`).
+/// unshifted game-space coordinates in the root frame ([`RenderOrigin::frame`],
+/// metres, +Z up) using `origin` (`B8`, `L2`).
 #[inline]
 pub fn to_game_world(bevy_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
     let local_game = game_to_bevy().inverse() * bevy_m;

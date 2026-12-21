@@ -508,12 +508,13 @@ struct SlotRoomList {
 #[derive(Resource, Default, Clone)]
 pub struct DeadRaySlots(pub HashSet<StreamSlot>);
 
-/// Per-slot `CellSceneRoot` world translations in Bevy space (`H1`).
-/// Built in main world from `CellSceneRoot` transforms and extracted into
-/// `RayStructures` so room & prop BLASes remain cell-local and a
-/// `RenderOrigin` rebase updates ONLY TLAS instance transforms (0 BLAS builds).
+/// Per-slot `CellSceneRoot` rigid transforms in Bevy space (`H1`, `Seam 1`).
+/// Built in main world from `CellSceneRoot` transforms (`CellRootXform::from_root_global`)
+/// and extracted into `RayStructures` so room & prop BLASes remain cell-local
+/// and a `RenderOrigin` rebase or moving-frame rotation updates ONLY TLAS
+/// instance transforms (0 BLAS builds).
 #[derive(Resource, Default, Clone)]
-pub struct SlotOrigins(pub BTreeMap<StreamSlot, Vec3>);
+pub struct SlotOrigins(pub BTreeMap<StreamSlot, kjk_game::scene::CellRootXform>);
 
 fn mat4_approx_eq(a: &Mat4, b: &Mat4, eps: f32) -> bool {
     let ac = a.to_cols_array();
@@ -888,8 +889,8 @@ pub struct RayStructures {
     merged_props: [MergedProps; 2],
     /// Active primary slot extracted from `PrimaryRaySlot`.
     primary_slot: StreamSlot,
-    /// Per-slot `CellSceneRoot` world translations (`H1`).
-    slot_origins: BTreeMap<StreamSlot, Vec3>,
+    /// Per-slot `CellSceneRoot` rigid transforms (`H1`, `Seam 1`).
+    slot_origins: BTreeMap<StreamSlot, kjk_game::scene::CellRootXform>,
     /// The rooms' meshes partitioned by `StreamSlot` (`RayRooms`), and the
     /// overall generation of the map they were copied from.
     rooms: BTreeMap<StreamSlot, SlotRoomList>,
@@ -901,8 +902,11 @@ pub struct RayStructures {
 }
 
 impl RayStructures {
-    fn slot_origin(&self, slot: StreamSlot) -> Vec3 {
-        self.slot_origins.get(&slot).copied().unwrap_or(Vec3::ZERO)
+    fn slot_origin(&self, slot: StreamSlot) -> kjk_game::scene::CellRootXform {
+        self.slot_origins
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY)
     }
 
     /// The top-level structure, which ray-tracing Odyssey materials bind.
@@ -1033,7 +1037,10 @@ fn gather_props(
 ) {
     slot_origins.0.clear();
     for (cell_root, xf) in &cell_roots {
-        slot_origins.0.insert(cell_root.0.slot(), xf.translation());
+        slot_origins.0.insert(
+            cell_root.0.slot(),
+            kjk_game::scene::CellRootXform::from_root_global(xf),
+        );
     }
     props.0.clear();
     if !queries.traced {
@@ -1048,12 +1055,12 @@ fn gather_props(
         if dead_slots.as_deref().is_some_and(|d| d.0.contains(&slot)) {
             continue;
         }
-        let origin = slot_origins.0.get(&slot).copied().unwrap_or(Vec3::ZERO);
-        let to_local = if origin == Vec3::ZERO {
-            Mat4::IDENTITY
-        } else {
-            Mat4::from_translation(-origin)
-        };
+        let to_local = slot_origins
+            .0
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY)
+            .to_cell_local_bevy_mat();
         let number = (model.index as u32 & 0x3ff) | PROP | if door { DOOR } else { 0 };
         for &entity in models.of(model.index) {
             let Ok((mesh, placed, shown, material)) = meshes.get(entity) else {
@@ -1131,7 +1138,10 @@ fn gather_rooms(
     mut list: ResMut<RayRooms>,
 ) {
     for (cell_root, xf) in &cell_roots {
-        slot_origins.0.insert(cell_root.0.slot(), xf.translation());
+        slot_origins.0.insert(
+            cell_root.0.slot(),
+            kjk_game::scene::CellRootXform::from_root_global(xf),
+        );
     }
     let list = &mut *list;
     list.frame = list.frame.wrapping_add(1);
@@ -1183,11 +1193,15 @@ fn gather_rooms(
         return;
     }
     let slot_local = |slot: StreamSlot, placed: &GlobalTransform| -> Mat4 {
-        let origin = slot_origins.0.get(&slot).copied().unwrap_or(Vec3::ZERO);
-        if origin == Vec3::ZERO {
+        let origin = slot_origins
+            .0
+            .get(&slot)
+            .copied()
+            .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY);
+        if origin.is_identity() {
             placed.to_matrix()
         } else {
-            Mat4::from_translation(-origin) * placed.to_matrix()
+            origin.to_cell_local_bevy_mat() * placed.to_matrix()
         }
     };
     for (entity, mesh, placed, ray_slot, dormant) in &changed {
@@ -2309,10 +2323,10 @@ pub(crate) fn build(
             &device,
         ) {
             let origin = structures.slot_origin(prop.slot);
-            let world_mat = if origin == Vec3::ZERO {
+            let world_mat = if origin.is_identity() {
                 prop.placed
             } else {
-                Mat4::from_translation(origin) * prop.placed
+                origin.to_tlas_mat() * prop.placed
             };
             push_cand(
                 prop.slot,
@@ -2332,10 +2346,10 @@ pub(crate) fn build(
         for (chunk_idx, chunk) in merged.chunks.iter().enumerate() {
             if let Some(chunk) = chunk {
                 let origin = structures.slot_origin(chunk.slot);
-                let xf = if origin == Vec3::ZERO {
+                let xf = if origin.is_identity() {
                     IDENTITY
                 } else {
-                    rows(Mat4::from_translation(origin))
+                    rows(origin.to_tlas_mat())
                 };
                 push_cand(
                     chunk.slot,
@@ -2367,10 +2381,10 @@ pub(crate) fn build(
     );
     for (&slot, slot_merged) in &structures.merged_rooms.slots {
         let origin = structures.slot_origin(slot);
-        let xf = if origin == Vec3::ZERO {
+        let xf = if origin.is_identity() {
             IDENTITY
         } else {
-            rows(Mat4::from_translation(origin))
+            rows(origin.to_tlas_mat())
         };
         for (at, part) in slot_merged.parts.iter().enumerate() {
             push_cand(

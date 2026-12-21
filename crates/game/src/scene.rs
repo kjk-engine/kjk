@@ -35,10 +35,11 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 pub use crate::active_scenes::{
     ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
-    CellRenderState, CellSceneEntry, CellSceneRoot, CellStaticHandle, DDGI_FAR_CELLS_PER_BLOCK,
-    DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell, ORIGIN_SNAP_XZ_MM,
-    ORIGIN_SNAP_Y_MM, PendingTeardown, PrimaryCellChanged, PrimaryScene, PrimarySceneRev,
-    RenderCell, RenderOrigin, TeardownPolicy, has_primary_scene, primary_scene_changed,
+    CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
+    DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
+    FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
+    PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
+    cell_root_transform, cell_root_xform, has_primary_scene, primary_scene_changed,
     set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
     sync_primary_rev, to_bevy_world, to_game_world,
 };
@@ -2145,16 +2146,16 @@ pub fn cull_rooms(
         occlusion.stop();
         return;
     }
-    let cell_offset_bevy = scene.entry().map_or(Vec3::ZERO, |entry| {
-        origin.as_deref().map_or_else(
-            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
-            |o| o.cell_root_translation(entry.origin_mm),
-        )
-    });
+    let default_origin = RenderOrigin::default();
+    let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let root_xf = scene
+        .entry()
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
-    // shifted Bevy root) so `RoomView.floor` and `Culling.bounds` match even
-    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased.
-    let eye = game_to_bevy().inverse() * (camera.translation - cell_offset_bevy);
+    // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased (`Seam 1`).
+    let eye = root_xf.to_cell_local_game(camera.translation);
     // `find_controlled` runs before this system, so `controlled` already holds
     // the new scene's room; skip `see_controlled` only while the scene itself
     // just changed and `culling.picked` is being rebuilt.
@@ -2319,16 +2320,16 @@ fn cull_rooms_at_cut(
     if !cut || all.is_empty() || culling.picked.len() != all.len() {
         return;
     }
-    let cell_offset_bevy = scene.entry().map_or(Vec3::ZERO, |entry| {
-        origin.as_deref().map_or_else(
-            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
-            |o| o.cell_root_translation(entry.origin_mm),
-        )
-    });
+    let default_origin = RenderOrigin::default();
+    let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let root_xf = scene
+        .entry()
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
-    // shifted Bevy root) so `RoomView.floor` and `Culling.bounds` match even
-    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased.
-    let eye = game_to_bevy().inverse() * (camera.translation - cell_offset_bevy);
+    // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased (`Seam 1`).
+    let eye = root_xf.to_cell_local_game(camera.translation);
     let current = culling.eye_rooms(all, eye);
     let from = culling.shown_from(current.clone());
     let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));

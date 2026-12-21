@@ -35,15 +35,15 @@ use crate::quad_list::{QuadList, Quads};
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
-    CellAdded, CellAreaData, CellMember, CellRemoved, CellRenderState, CellSceneRoot, ControlledAt,
-    ControlledRoom, Culling, DormantCell, DrawnBlades, EncodedView, FlyCamera, LightsPicked,
-    LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell,
-    RenderOrigin, RetiredBlades, RoomOf, RoomsCulled, SceneEntity, SceneLights, SceneModel,
-    SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy, VariantImages,
-    add_cut_culling, animate, animation_seconds, animator, blade_mesh, cull_rooms, fill_variant,
-    find_controlled, flipbook_images, fly, game_to_bevy, local_bounds, local_triangles,
-    material_image, minimized_frame, odyssey_mesh, placement, primary_scene_changed,
-    reserve_variant, room_at, to_game_world, to_mat4, within,
+    CellAdded, CellAreaData, CellMember, CellRemoved, CellRenderState, CellRootXform,
+    CellSceneRoot, ControlledAt, ControlledRoom, Culling, DormantCell, DrawnBlades, EncodedView,
+    FlatFrames, FlyCamera, LightsPicked, LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene,
+    PrimarySceneRev, RenderCell, RenderOrigin, RetiredBlades, RoomOf, RoomsCulled, SceneEntity,
+    SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy,
+    VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
+    cell_root_xform, cull_rooms, fill_variant, find_controlled, flipbook_images, fly, game_to_bevy,
+    local_bounds, local_triangles, material_image, minimized_frame, odyssey_mesh, placement,
+    primary_scene_changed, reserve_variant, room_at, to_game_world, to_mat4, within,
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::Placed;
@@ -3185,6 +3185,7 @@ pub(crate) fn spawn_cells(
         let Some(entry) = scenes.entry_mut(cell) else {
             continue;
         };
+        let cell_frame = entry.frame;
         let origin_mm = entry.origin_mm;
         let loaded = entry.scene.as_ref();
         let culling = Culling::of_scene(loaded);
@@ -3263,10 +3264,11 @@ pub(crate) fn spawn_cells(
         spawner.dormant = hidden;
         spawner.ray_slot = Some(slot);
 
-        let cell_root_pos = origin.cell_root_translation(origin_mm);
+        let cell_root_xf = cell_root_xform(cell_frame, origin_mm, &origin, &FlatFrames)
+            .unwrap_or(CellRootXform::IDENTITY);
         // Lights stored in unshifted module-local Bevy space (`H2`) so hidden
         // cells never go stale across `RenderOrigin` rebases; `activate_area`
-        // applies `cell_root_translation(entry.origin_mm)` exactly once.
+        // applies `cell_root_xform(entry.frame, entry.origin_mm, ...)` exactly once.
         let mut lights = Vec::new();
         let mut light_rooms = Vec::new();
         let mut flagged = 0usize;
@@ -3407,7 +3409,7 @@ pub(crate) fn spawn_cells(
         };
         let root = commands
             .spawn((
-                Transform::from_translation(cell_root_pos).with_rotation(game_to_bevy()),
+                cell_root_xf.to_transform(),
                 root_vis,
                 SceneEntity,
                 CellSceneRoot(cell),
@@ -3824,24 +3826,36 @@ pub(crate) fn apply_render_origin_rebase(
     mut danglies: Query<&mut kjk_game::dangly::Dangly>,
     mut res: RebaseResources,
     mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
-    mut last_origin_mm: Local<[i64; 3]>,
+    mut last_state: Local<(u64, Option<sim::CellId>, [i64; 3])>,
 ) {
     let Some(origin) = origin else {
         return;
     };
-    if origin.origin_mm == *last_origin_mm {
+    let current = (origin.epoch, origin.frame, origin.origin_mm);
+    if current == *last_state {
         return;
     }
-    let shift_bevy = origin.delta_bevy_from(*last_origin_mm);
-    *last_origin_mm = origin.origin_mm;
+    let epoch_changed = origin.epoch != last_state.0;
+    // On an epoch discontinuity (`RenderOrigin::reset()` or `enter_frame()`),
+    // resync cached origin and recompute cell roots WITHOUT applying a stale
+    // translation delta to cameras, atmosphere, or temporal caches (`H2`).
+    let shift_bevy = if epoch_changed {
+        Vec3::ZERO
+    } else {
+        origin.delta_bevy_from(last_state.2)
+    };
+    *last_state = current;
     let origin_bevy = origin.origin_bevy();
     let wrapped_phase = origin.wrapped_phase_bevy();
 
-    // 1. Recompute every mounted cell root translation from exact `i64` mm delta.
+    // 1. Recompute every mounted cell root rigid transform via `cell_root_xform` (`Seam 1`).
     if let Some(scenes) = scenes.as_deref() {
         for (cell_root, mut transform) in &mut cell_roots {
-            if let Some(entry) = scenes.entry(cell_root.0) {
-                transform.translation = origin.cell_root_translation(entry.origin_mm);
+            if let Some(entry) = scenes.entry(cell_root.0)
+                && let Some(xf) =
+                    cell_root_xform(entry.frame, entry.origin_mm, &origin, &FlatFrames)
+            {
+                *transform = xf.to_transform();
             }
         }
     } else if shift_bevy != Vec3::ZERO {
@@ -4106,12 +4120,18 @@ pub(crate) fn activate_area(
             .origin
             .as_deref()
             .map_or(Vec3::ZERO, RenderOrigin::origin_bevy);
-        // Exact shifted render-space offset for this cell (`cell_origin - render_origin`,
-        // `H2`), applied ONCE to every module-space area resource.
-        let cell_offset_bevy = state.origin.as_deref().map_or_else(
-            || RenderOrigin::default().cell_root_translation(entry.origin_mm),
-            |o| o.cell_root_translation(entry.origin_mm),
+        // Exact shifted render-space offset for this cell (`cell_root_xform`,
+        // `H2`, `Seam 1`), applied ONCE to every module-space area resource.
+        let default_origin = RenderOrigin::default();
+        let origin_ref = state.origin.as_deref().unwrap_or(&default_origin);
+        let root_xf = cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames)
+            .unwrap_or(CellRootXform::IDENTITY);
+        debug_assert_eq!(
+            root_xf.frame_rotation,
+            Quat::IDENTITY,
+            "activate_area axis-aligned bounds require identity frame_rotation"
         );
+        let cell_offset_bevy = root_xf.translation;
         if let Some(culling) = state.culling.as_deref_mut() {
             *culling = area.culling.clone();
             if cell_offset_bevy != Vec3::ZERO {

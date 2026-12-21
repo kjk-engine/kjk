@@ -57,11 +57,12 @@ use kjk_game::probe_kit::{Checks, not_installed};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::room_queries::RoomQueries;
 use kjk_game::scene::{
-    ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, CellMember, Culling, DDGI_FAR_CELLS_PER_BLOCK,
-    DDGI_NEAR_CELLS_PER_BLOCK, DormantCell, FlyCamera, Headless, KeepSceneTexturePixels,
-    LiveBlades, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PrimaryScene, PrimarySceneRev, RenderCell,
-    RenderOrigin, SceneEntity, SceneLights, SceneRoot, TEXTURE_SIDE, TeardownPolicy,
-    current_anisotropy, reset_upload_fallback_count, set_anisotropy_for_probe,
+    ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, CellMember, CellRootXform, Culling,
+    DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DormantCell, FlatFrames, FlyCamera,
+    FrameResolver, Headless, KeepSceneTexturePixels, LiveBlades, ORIGIN_SNAP_XZ_MM,
+    ORIGIN_SNAP_Y_MM, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, SceneEntity,
+    SceneLights, SceneRoot, TEXTURE_SIDE, TeardownPolicy, cell_root_transform, cell_root_xform,
+    current_anisotropy, game_to_bevy, reset_upload_fallback_count, set_anisotropy_for_probe,
     set_primary_scene_world, texture_side, to_bevy_world, to_game_world, upload_fallback_count,
 };
 use kjk_game::shadows::RoomSurfaces;
@@ -1259,7 +1260,7 @@ fn spike_m3_7_render_origin_snap_and_ddgi_invariance() -> Result<String, String>
             origin_mm: snapped,
             enabled: true,
             generation: 1,
-            last_shift_mm: [0, 0, 0],
+            ..Default::default()
         };
         let cell_mm = [snapped[0] + 12_345, snapped[1] - 6_789, snapped[2] + 4_321];
         let pos = origin.cell_root_translation(cell_mm);
@@ -2352,6 +2353,187 @@ fn spike_m3_16_real_k1_despawn_baseline_vs_sliced() -> Result<String, String> {
     Ok(report.join("; "))
 }
 
+// ---------------------------------------------------------------------------
+// M3-17 (S3): Seam 1 — RenderOrigin frame/epoch & rigid CellRootXform invariants
+// ---------------------------------------------------------------------------
+fn spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform() -> Result<String, String> {
+    // 1. Flat-world bit-identity (`B1`): `cell_root_transform` MUST preserve
+    // `game_to_bevy()` (`-90° X`) and exact `cell_root_translation`.
+    let mut origin = RenderOrigin {
+        enabled: true,
+        ..Default::default()
+    };
+    origin.rebase_by_mm([72_000, -144_000, 24_000]);
+    let cell_mm = [216_000, -72_000, 48_000];
+    let xf = cell_root_xform(None, cell_mm, &origin, &FlatFrames)
+        .ok_or("FlatFrames unexpectedly returned None for flat cell")?;
+    let expected_t = origin.cell_root_translation(cell_mm);
+    if xf.translation != expected_t || xf.frame_rotation != Quat::IDENTITY {
+        return Err(format!(
+            "S3 flat CellRootXform mismatch: got {:?}, expected translation {expected_t:?} + identity rot",
+            xf
+        ));
+    }
+    let root_tf = cell_root_transform(None, cell_mm, &origin, &FlatFrames)
+        .ok_or("cell_root_transform returned None")?;
+    if root_tf.translation != expected_t || root_tf.rotation != game_to_bevy() {
+        return Err(format!(
+            "S3 B1 violation: CellSceneRoot Transform lost game_to_bevy()! got {:?}",
+            root_tf
+        ));
+    }
+
+    // 2. FlatFrames disjoint-frame safety (`H3`): `None` (flat) is distinct from
+    // `Some(CellId(0))`, and two distinct `Some(a) != Some(b)` return `None`.
+    let c0 = Some(sim::CellId(0));
+    let c1 = Some(sim::CellId(1));
+    if FlatFrames.frame_xform(c0, c0) != Some((Vec3::ZERO, Quat::IDENTITY))
+        || FlatFrames.frame_xform(None, c0) != Some((Vec3::ZERO, Quat::IDENTITY))
+        || FlatFrames.frame_xform(c0, None) != Some((Vec3::ZERO, Quat::IDENTITY))
+        || FlatFrames.frame_xform(c0, c1).is_some()
+    {
+        return Err("S3 H3 violation: FlatFrames frame_xform contract failed".into());
+    }
+
+    // 3. Non-identity rotated moving-frame rigid inverse (`H1`): `to_render_pos` <->
+    // `to_cell_local_game`, `from_root_global`, and `SlotOrigins` BLAS/TLAS round-trip!
+    struct RotatedFrame;
+    impl FrameResolver for RotatedFrame {
+        fn frame_xform(
+            &self,
+            _cell_frame: Option<sim::CellId>,
+            _root_frame: Option<sim::CellId>,
+        ) -> Option<(Vec3, Quat)> {
+            let rot = (Quat::from_rotation_y(0.73) * Quat::from_rotation_z(-0.41)).normalize();
+            Some((Vec3::new(15.5, -4.25, 22.0), rot))
+        }
+    }
+    let rot_xf = cell_root_xform(c1, [3_000, -5_000, 2_000], &origin, &RotatedFrame)
+        .ok_or("RotatedFrame returned None")?;
+    let sample_game = Vec3::new(7.25, -3.5, 1.75);
+    let rendered = rot_xf.to_render_pos(sample_game);
+    let back_game = rot_xf.to_cell_local_game(rendered);
+    if back_game.distance(sample_game) > 1e-4 {
+        return Err(format!(
+            "S3 H1 game/render round-trip drifted: {sample_game:?} -> {rendered:?} -> {back_game:?}"
+        ));
+    }
+    let recovered = CellRootXform::from_root_global(&GlobalTransform::from(rot_xf.to_transform()));
+    if recovered.translation.distance(rot_xf.translation) > 1e-4
+        || recovered
+            .frame_rotation
+            .angle_between(rot_xf.frame_rotation)
+            > 1e-4
+    {
+        return Err(format!(
+            "S3 H1 from_root_global mismatch: got {recovered:?}, expected {rot_xf:?}"
+        ));
+    }
+    let child_world =
+        Mat4::from_rotation_translation(Quat::from_rotation_x(0.35), Vec3::new(-9.0, 4.5, 11.25));
+    let child_local = recovered.to_cell_local_bevy_mat() * child_world;
+    let rebuilt_world = recovered.to_tlas_mat() * child_local;
+    if !rebuilt_world.abs_diff_eq(child_world, 1e-4) {
+        return Err("S3 H1 SlotOrigins rigid BLAS/TLAS inverse failed under rotation".into());
+    }
+
+    // 4. `RenderOrigin::reset()` & `enter_frame()` monotonicity + zero-stale-shift
+    // camera check (`H2`) in a real `apply_render_origin_rebase` Bevy `App`!
+    let mut app = App::new();
+    app.init_resource::<ActiveScenes>();
+    app.insert_resource(RenderOrigin {
+        enabled: true,
+        ..Default::default()
+    });
+    app.add_systems(Update, crate::spawn::apply_render_origin_rebase);
+    let cam = app
+        .world_mut()
+        .spawn((
+            FlyCamera::default(),
+            Transform::from_translation(Vec3::new(100.0, 2.0, 50.0)),
+        ))
+        .id();
+    app.update();
+
+    // First rebase (+72 m X) MUST shift camera from 100.0 -> 28.0.
+    app.world_mut()
+        .resource_mut::<RenderOrigin>()
+        .rebase_by_mm([72_000, 0, 0]);
+    app.update();
+    let cam_after_rebase = app.world().get::<Transform>(cam).unwrap().translation;
+    if (cam_after_rebase.x - 28.0).abs() > 1e-4 {
+        return Err(format!(
+            "S3 H2 setup failed: expected cam.x == 28.0 after rebase, got {}",
+            cam_after_rebase.x
+        ));
+    }
+
+    // Now simulate `uninstall()` calling `RenderOrigin::reset()` AND placing a
+    // fresh menu/new-area camera at `x = 5.0`. `epoch` increments, `generation`
+    // stays strictly monotonic, and `apply_render_origin_rebase` MUST NOT apply
+    // a bogus `+72 m` shift back to the camera!
+    let (gen_before, epoch_before) = {
+        let o = app.world().resource::<RenderOrigin>();
+        (o.generation, o.epoch)
+    };
+    app.world_mut().resource_mut::<RenderOrigin>().reset();
+    app.world_mut()
+        .get_mut::<Transform>(cam)
+        .unwrap()
+        .translation = Vec3::new(5.0, 1.5, 0.0);
+    app.update();
+    let (gen_after, epoch_after) = {
+        let o = app.world().resource::<RenderOrigin>();
+        (o.generation, o.epoch)
+    };
+    let cam_after_reset = app.world().get::<Transform>(cam).unwrap().translation;
+    if gen_after <= gen_before || epoch_after <= epoch_before {
+        return Err(format!(
+            "S3 H2 violation: reset() failed monotonicity (gen {gen_before}->{gen_after}, epoch {epoch_before}->{epoch_after})"
+        ));
+    }
+    if (cam_after_reset.x - 5.0).abs() > 1e-4 {
+        return Err(format!(
+            "S3 H2 violation: stale shift applied to camera after RenderOrigin::reset()! cam.x={}",
+            cam_after_reset.x
+        ));
+    }
+
+    // `enter_frame` atomically sets `frame` + `origin_mm` and bumps `epoch` + `generation`.
+    {
+        let mut o = app.world_mut().resource_mut::<RenderOrigin>();
+        o.enter_frame(c0, [72_000, 0, 0]);
+        if o.frame != c0 || o.origin_mm != [72_000, 0, 0] || o.epoch <= epoch_after {
+            return Err(format!("S3 enter_frame contract failed: {o:?}"));
+        }
+    }
+
+    // 5. `ActiveScenes::can_admit_hidden_with_draining` (`M5`).
+    let mut scenes = ActiveScenes::default();
+    let c = scenes.allocate_cell(None);
+    scenes.replace_primary(
+        c,
+        None,
+        None,
+        Box::new(make_synthetic_scene(
+            "m5_cap",
+            "m5_tex",
+            [128, 128, 128, 255],
+            1,
+            1,
+            [0.0, 0.0, 0.0],
+        )),
+        [0, 0, 0],
+    );
+    if !scenes.can_admit_hidden_with_draining(2, 0) || scenes.can_admit_hidden_with_draining(2, 1) {
+        return Err("S3 M5 violation: can_admit_hidden_with_draining ignored draining cell".into());
+    }
+
+    Ok(format!(
+        "Seam 1 verified: B1 game_to_bevy bit-identity, H1 rotated CellRootXform+SlotOrigins round-trip, H2 reset() monotonic gen={gen_after} epoch={epoch_after} zero stale cam shift, H3 FlatFrames disjoint=None, M5 draining cap"
+    ))
+}
+
 /// Complete Milestone 3 battle-test probe suite (`kjk sim probes --only "world streaming m3"`).
 pub fn probes() -> Checks {
     let tier = HardwareBudget::current().tier;
@@ -2412,6 +2594,10 @@ pub fn probes() -> Checks {
         (
             "M3-16 real K1 end_m01aa & tar_m02aa sync despawn baseline vs sliced teardown",
             spike_m3_16_real_k1_despawn_baseline_vs_sliced(),
+        ),
+        (
+            "M3-17 Seam 1 RenderOrigin frame/epoch & rigid CellRootXform bit-identity",
+            spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform(),
         ),
     ]
 }
