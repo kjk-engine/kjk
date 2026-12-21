@@ -310,8 +310,12 @@ static RT_DIRECT_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 static COMPUTE_SHADOW_RAYS_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 
 /// Whether pre-main-pass compute shadow rays are allowed (`KJK_COMPUTE_SHADOW_RAYS`,
-/// default on when HW RT is available).
+/// default on when HW RT is available; off in `disk-shaders` dev builds where
+/// `OdysseyKey::widened` forces inline shader variants).
 pub fn compute_shadow_rays_enabled() -> bool {
+    if cfg!(feature = "disk-shaders") {
+        return false;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("KJK_COMPUTE_SHADOW_RAYS").map_or(true, |v| {

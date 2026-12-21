@@ -229,9 +229,6 @@ fn mark_prepass_needs(
     queries: Option<Res<RayQueries>>,
     mut needs: ResMut<PrepassNeeds>,
 ) {
-    if cfg!(feature = "disk-shaders") {
-        return;
-    }
     let traced = queries.is_some_and(|q| q.traced);
     let enhanced = lighting.is_some_and(|m| m.enhanced());
     if kjk_game::render_options::available()
@@ -270,28 +267,26 @@ fn sync_output_capacity(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
 ) {
     let mut needed = 0u64;
-    if !cfg!(feature = "disk-shaders") {
-        let traced = queries.is_some_and(|q| q.traced);
-        let enhanced = lighting.is_some_and(|m| m.enhanced());
-        let fitted = kjk_game::light_mode::in_shaders();
-        let shadow_debug = shadow_debug_active();
-        // Match `update_state`'s single active scene camera.
-        for (camera, resolution, hdr, msaa) in &cameras {
-            if compute_shadow_rays_active_for(
-                traced,
-                enhanced,
-                fitted,
-                shadow_debug,
-                hdr,
-                *msaa == Msaa::Off,
-            ) {
-                let size = resolution
-                    .map(|r| r.0)
-                    .or_else(|| camera.physical_viewport_size())
-                    .unwrap_or(UVec2::new(1280, 800));
-                needed = tiled_pixels(size.x, size.y);
-                break;
-            }
+    let traced = queries.is_some_and(|q| q.traced);
+    let enhanced = lighting.is_some_and(|m| m.enhanced());
+    let fitted = kjk_game::light_mode::in_shaders();
+    let shadow_debug = shadow_debug_active();
+    // Match `update_state`'s single active scene camera.
+    for (camera, resolution, hdr, msaa) in &cameras {
+        if compute_shadow_rays_active_for(
+            traced,
+            enhanced,
+            fitted,
+            shadow_debug,
+            hdr,
+            *msaa == Msaa::Off,
+        ) {
+            let size = resolution
+                .map(|r| r.0)
+                .or_else(|| camera.physical_viewport_size())
+                .unwrap_or(UVec2::new(1280, 800));
+            needed = tiled_pixels(size.x, size.y);
+            break;
         }
     }
     if needed > 0 {
@@ -345,14 +340,12 @@ fn update_state(
     let enhanced = lighting_mode.enhanced();
     let fitted = kjk_game::light_mode::in_shaders();
     let shadow_debug = shadow_debug_active();
-    let disk_shaders = cfg!(feature = "disk-shaders");
 
     // Only one scene camera drives the shared `output` / `params_buf` per frame.
     let mut any_on = false;
     let mut active_ssao = false;
     for (entity, hdr, msaa, has_ssao, has_comp) in &cameras {
-        let on = !disk_shaders
-            && !any_on
+        let on = !any_on
             && compute_shadow_rays_active_for(
                 traced,
                 enhanced,
