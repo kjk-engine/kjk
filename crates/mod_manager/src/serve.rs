@@ -101,6 +101,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   the mods of a profile.
 /// - `ignore_warnings`: the commands `ignore` and `unignore` hide or show
 ///   any `M2xx` warning for a set of mods until one of them changes.
+/// - `touched_mods`: `history` lines and `change` messages list the mods
+///   that each change touched in `mods`.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -113,6 +115,7 @@ pub const FEATURES: &[&str] = &[
     "issue_bodies",
     "file_search",
     "ignore_warnings",
+    "touched_mods",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -552,6 +555,7 @@ pub fn change_message(revision: &Revision) -> Value {
         "plan": revision.plan,
         "approved_by": revision.approved_by,
         "profiles": revision.touched(),
+        "mods": revision.touched_mods(),
         "untrusted_metadata": untrusted::metadata([("summary", revision.summary.clone().into())]),
     })
 }

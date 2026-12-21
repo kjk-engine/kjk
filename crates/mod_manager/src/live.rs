@@ -92,6 +92,15 @@ pub struct HistoryLine {
     /// The slugs of the profiles that the change touched
     /// ([`store::Revision::touched`]).
     pub profiles: Vec<String>,
+    /// The slugs of the mods that the change touched
+    /// ([`store::Revision::touched_mods`]).
+    pub mods: Vec<String>,
+    /// The revision that this one took back, for an undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_of: Option<u64>,
+    /// The revision that this one applied again, for a redo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redo_of: Option<u64>,
     /// The summary, which names archive files.
     pub untrusted_metadata: Value,
 }
@@ -100,6 +109,9 @@ impl HistoryLine {
     pub fn of(revision: store::Revision) -> HistoryLine {
         HistoryLine {
             profiles: revision.touched(),
+            mods: revision.touched_mods(),
+            undo_of: revision.undo_of,
+            redo_of: revision.redo_of,
             rev: revision.rev,
             time: revision.time,
             actor: untrusted::clean(&revision.actor),

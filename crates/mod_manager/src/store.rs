@@ -2,12 +2,12 @@
 //! stacks (`state.json`), one history file per revision, the profiles and
 //! the active profiles in `settings.json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use serde::{Deserialize, Serialize};
 use vfs::Game;
-use vfs::profile::Profile;
+use vfs::profile::{LayerKind, Profile};
 
 use crate::{Error, ErrorCode, Paths, Result, fsio};
 
@@ -97,10 +97,178 @@ impl Revision {
             .filter(|slug| crate::slug::is_slug(slug));
         (self.profiles.keys().chain(switched))
             .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
     }
+
+    /// The slugs of the non-foundation mods that the revision touched,
+    /// sorted. A load-order move marks only the mods outside the longest
+    /// common subsequence of the old and new order, so moving one mod names
+    /// only that mod. A profile rename, lock, copy or delete lists none.
+    pub fn touched_mods(&self) -> Vec<String> {
+        let mut touched = BTreeSet::new();
+        for change in self.profiles.values() {
+            let (Some(before_text), Some(after_text)) = (&change.before, &change.after) else {
+                continue;
+            };
+            let (Ok(before), Ok(after)) = (
+                Profile::from_toml(before_text),
+                Profile::from_toml(after_text),
+            ) else {
+                continue;
+            };
+            profile_touched_mods(&before, &after, &mut touched);
+        }
+        touched.into_iter().collect()
+    }
+}
+
+/// Inserts every non-foundation mod slug that differs between `before` and
+/// `after` into `touched`.
+fn profile_touched_mods(before: &Profile, after: &Profile, touched: &mut BTreeSet<String>) {
+    fn layers_of(profile: &Profile) -> (Vec<&str>, BTreeMap<&str, LayerKey<'_>>) {
+        let mut order = Vec::new();
+        let mut map = BTreeMap::new();
+        for layer in (profile.layers.iter()).filter(|layer| !layer.kind.is_foundation()) {
+            let name = layer.name.as_str();
+            order.push(name);
+            map.insert(
+                name,
+                (
+                    layer.kind,
+                    layer.path.as_deref(),
+                    layer.namespace.as_deref(),
+                    layer.enabled,
+                    layer.hidden_files.as_slice(),
+                ),
+            );
+        }
+        (order, map)
+    }
+    fn group_of(profile: &Profile) -> BTreeMap<&str, &str> {
+        let mut map = BTreeMap::new();
+        for group in &profile.manager.groups {
+            for slug in &group.mods {
+                map.insert(slug.as_str(), group.name.as_str());
+            }
+        }
+        map
+    }
+    fn rules_of(profile: &Profile) -> BTreeSet<(&str, &str)> {
+        profile
+            .manager
+            .order_rules
+            .iter()
+            .map(|rule| (rule.first.as_str(), rule.then.as_str()))
+            .collect()
+    }
+    fn ignored_of(profile: &Profile) -> BTreeSet<(&str, &[String], &[String])> {
+        profile
+            .manager
+            .ignored
+            .iter()
+            .map(|entry| {
+                (
+                    entry.code.as_str(),
+                    entry.mods.as_slice(),
+                    entry.stamps.as_slice(),
+                )
+            })
+            .collect()
+    }
+    let (before_order, before_map) = layers_of(before);
+    let (after_order, after_map) = layers_of(after);
+    for slug in before_map.keys().chain(after_map.keys()) {
+        if before_map.get(slug) != after_map.get(slug) {
+            touched.insert((*slug).to_string());
+        }
+    }
+    let common_before: Vec<&str> = before_order
+        .into_iter()
+        .filter(|slug| after_map.contains_key(slug))
+        .collect();
+    let common_after: Vec<&str> = after_order
+        .into_iter()
+        .filter(|slug| before_map.contains_key(slug))
+        .collect();
+    if common_before != common_after {
+        for slug in moved_mods(&common_before, &common_after) {
+            touched.insert(slug.to_string());
+        }
+    }
+    let before_pins: BTreeSet<&str> = before.manager.pins.iter().map(String::as_str).collect();
+    let after_pins: BTreeSet<&str> = after.manager.pins.iter().map(String::as_str).collect();
+    for slug in before_pins.symmetric_difference(&after_pins) {
+        touched.insert((*slug).to_string());
+    }
+    let (before_groups, after_groups) = (group_of(before), group_of(after));
+    for slug in before_groups.keys().chain(after_groups.keys()) {
+        if before_groups.get(slug) != after_groups.get(slug) {
+            touched.insert((*slug).to_string());
+        }
+    }
+    for slug in before
+        .manager
+        .notes
+        .keys()
+        .chain(after.manager.notes.keys())
+    {
+        if before.manager.notes.get(slug) != after.manager.notes.get(slug) {
+            touched.insert(slug.clone());
+        }
+    }
+    for (first, then) in rules_of(before).symmetric_difference(&rules_of(after)) {
+        touched.insert((*first).to_string());
+        touched.insert((*then).to_string());
+    }
+    for (_, mods, _) in ignored_of(before).symmetric_difference(&ignored_of(after)) {
+        for slug in *mods {
+            touched.insert(slug.clone());
+        }
+    }
+}
+
+type LayerKey<'a> = (
+    LayerKind,
+    Option<&'a std::path::Path>,
+    Option<&'a str>,
+    bool,
+    &'a [String],
+);
+
+/// Returns the slugs in `before` that sit outside the longest common
+/// subsequence of `before` and `after`.
+fn moved_mods<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<&'a str> {
+    let (m, n) = (before.len(), after.len());
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if before[i] == after[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut in_lcs = vec![false; m];
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if before[i] == after[j] {
+            in_lcs[i] = true;
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    before
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &slug)| (!in_lcs[idx]).then_some(slug))
+        .collect()
 }
 
 /// Takes the mods folder's lock (`<kjk>/mods/.lock`). Every program that

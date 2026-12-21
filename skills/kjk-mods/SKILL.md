@@ -79,7 +79,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `plan <command>...` | Shows what the commands would change, the health after them and the issues that they add or solve. It writes nothing. |
 | `batch [--file <file>]` | Applies one command per line as one revision. kjk applies all of them or none of them. |
 | `pending [plan_id]` | Lists the plans, or shows one plan. |
-| `history`, `undo`, `redo`, `restore <rev>` | Lists, takes back or applies changes again. |
+| `history`, `undo`, `redo`, `restore <rev>` | Lists, takes back or applies changes again. Each history line and change message lists the touched profiles in `profiles` and the touched mods in `mods`. |
 | `access [pause]` | Shows the access mode, or pauses AI changes. |
 | `report` | Writes a Markdown report of the profile for a chat. |
 | `kjk profile list\|new\|copy\|use\|rename\|delete` | Works with profiles (MCP: `profiles`, `profile_new` and the others). |

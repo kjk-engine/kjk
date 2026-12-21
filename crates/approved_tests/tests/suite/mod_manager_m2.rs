@@ -3253,3 +3253,71 @@ fn the_player_ignores_and_unignores_a_warning() {
     issues::drop_ignored(&updated, &mut back);
     assert_eq!(back.len(), 1);
 }
+
+#[test]
+fn history_and_change_events_name_the_touched_mods() {
+    let kjk = kjk("touched-mods");
+    let last_mods = |kjk: &Kjk| -> Vec<String> {
+        let rev = rev(kjk);
+        let revision = Revision::read(kjk.paths(), rev).expect("reads revision");
+        let message = serve::change_message(&revision);
+        let history = query::history_lines(kjk.paths(), 1).expect("history");
+        let live = live::build(kjk.paths()).expect("live");
+        let from_rev = revision.touched_mods();
+        assert_eq!(message["mods"], json!(from_rev));
+        assert_eq!(history[0].mods, from_rev);
+        assert_eq!(live.history[0].mods, from_rev);
+        from_rev
+    };
+
+    kjk.add("alpha");
+    assert_eq!(last_mods(&kjk), ["alpha"]);
+    kjk.add("beta");
+    assert_eq!(last_mods(&kjk), ["beta"]);
+    let gamma = kjk.download("gamma");
+    write_files(&gamma, &[("override/gamma.2da", b"g")]);
+    kjk.run(vec![add(&gamma)]);
+    assert_eq!(last_mods(&kjk), ["gamma"]);
+
+    // Moving one mod names only that mod, not the ones it passed.
+    kjk.run(vec![ModCommand::Move {
+        name: "gamma".into(),
+        to: Place::Top,
+    }]);
+    assert_eq!(last_mods(&kjk), ["gamma"]);
+
+    // Toggle, pin, group, ignore, profile-only and remove.
+    kjk.run(vec![disable("beta")]);
+    assert_eq!(last_mods(&kjk), ["beta"]);
+    kjk.run(vec![ModCommand::Pin {
+        name: "alpha".into(),
+    }]);
+    assert_eq!(last_mods(&kjk), ["alpha"]);
+    kjk.run(vec![ModCommand::GroupNew {
+        name: "Core".into(),
+    }]);
+    assert!(last_mods(&kjk).is_empty());
+    kjk.run(vec![ModCommand::GroupAdd {
+        name: "Core".into(),
+        mods: vec!["alpha".into()],
+    }]);
+    assert_eq!(last_mods(&kjk), ["alpha"]);
+    kjk.run(vec![ModCommand::Ignore {
+        code: "M202".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    assert_eq!(last_mods(&kjk), ["alpha", "beta"]);
+    kjk.run(vec![ModCommand::ProfileRename {
+        slug: "default-tsl".into(),
+        name: "Renamed".into(),
+    }]);
+    assert!(last_mods(&kjk).is_empty());
+    kjk.run(vec![ModCommand::Remove {
+        name: "gamma".into(),
+    }]);
+    assert_eq!(last_mods(&kjk), ["gamma"]);
+    kjk.run(vec![ModCommand::Undo]);
+    let undo_line = &query::history_lines(kjk.paths(), 1).expect("history")[0];
+    assert_eq!(undo_line.mods, ["gamma"]);
+    assert!(undo_line.undo_of.is_some());
+}
