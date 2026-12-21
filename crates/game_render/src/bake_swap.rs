@@ -163,6 +163,9 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     if !shown.baked || !new.baked {
         return Err("the shown scene or the new one shows no bake".into());
     }
+    if shown.indirect_bake != new.indirect_bake {
+        return Err("one bake leaves the suns' direct light out and the other does not".into());
+    }
     let names = |scene: &LoadedScene| -> Vec<String> {
         (scene.textures.keys())
             .filter(|name| is_lightmap(scene, name))

@@ -123,7 +123,10 @@ impl SceneCameraFeatures<'_> {
             msaa,
         );
         let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked);
+        // A bake that leaves the suns' direct light out (`indirect_bake`)
+        // needs them drawn live, so "auto" turns the ray-traced direct
+        // light on for it.
+        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked && !s.0.indirect_bake);
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;
