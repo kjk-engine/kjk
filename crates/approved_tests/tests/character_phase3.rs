@@ -920,3 +920,202 @@ fn rig_options_move_style_and_collar_limits_defaults() {
     assert!((mhr.hold_most_rad.to_degrees() - 25.0).abs() < 1e-4);
     assert!((mhr.reach_most_rad.to_degrees() - 25.0).abs() < 1e-4);
 }
+
+/// A node of a small test model: no mesh, unturned.
+fn rig_node(name: &str, position: [f32; 3], children: Vec<Node>) -> Node {
+    Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position,
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children,
+        animated: false,
+    }
+}
+
+/// One textured triangle, skinned if `skin` is given.
+fn rig_mesh(texture: &str, skin: Option<fmt_odyssey::mdl::Skin>) -> fmt_odyssey::mdl::Mesh {
+    fmt_odyssey::mdl::Mesh {
+        bounds: [-1.0, -1.0, 0.0, 1.0, 1.0, 2.0],
+        textures: [texture.into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.2, 0.0, 1.4], [0.2, 0.1, 1.4], [0.3, 0.0, 1.2]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        uv2: Vec::new(),
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        skin,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    }
+}
+
+fn rig_model(root: Node) -> ModelIr {
+    ModelIr::from_model(&Model {
+        name: root.name.clone(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    })
+}
+
+/// The MHR bodies carry a retail body's name, so their movement style and
+/// collar limits come from their meshes. A retail body keeps the defaults.
+#[test]
+fn mhr_bodies_ask_for_their_own_move_style() {
+    use asset_ja::rig::{CollarLimits, MoveStyle, body_traits};
+
+    let body = |mesh_node: &str, texture: &str| {
+        let mut skin = rig_node(mesh_node, [0.0; 3], Vec::new());
+        skin.mesh = Some(rig_mesh("p_bastilaba01", None));
+        let mut worn = rig_node("mhr_underwear", [0.0; 3], Vec::new());
+        worn.mesh = Some(rig_mesh(texture, None));
+        rig_model(rig_node("p_bastilaba", [0.0; 3], vec![skin, worn]))
+    };
+    let woman = body_traits(&body("mhr_body_bare", "mpfbf_undw"));
+    assert_eq!(woman, (MoveStyle::Woman, CollarLimits::MHR));
+    let man = body_traits(&body("mhr_body_clothed", "mpfbm_undw"));
+    assert_eq!(man, (MoveStyle::Man, CollarLimits::MHR));
+    let retail = body_traits(&body("torso", "p_bastilaba01"));
+    assert_eq!(retail, (MoveStyle::Auto, CollarLimits::default()));
+}
+
+/// An arm mesh bound in another pose than the skeleton's rest pose (MHR's
+/// arms, whose bind matrices turn them onto the retail rest pose) still
+/// points where Jedi Academy's arm does. `rbicepl_g`, which no JA bone moves,
+/// sits between the shoulder and the elbow as in every retail body.
+#[test]
+fn ja_arms_follow_through_a_turned_bind_pose() {
+    use asset_ja::rig::{Options, Retargeter};
+    use fmt_ja::ghoul2::{Bone, Gla};
+    use fmt_odyssey::mdl::Skin;
+    use glam::Quat;
+
+    let bone = |name: &str, parent: i32, at_m: [f32; 3]| {
+        let p = at_m.map(|v| v / asset_ja::UNIT);
+        let placed = |s: f32| {
+            [
+                [1.0, 0.0, 0.0, s * p[0]],
+                [0.0, 1.0, 0.0, s * p[1]],
+                [0.0, 0.0, 1.0, s * p[2]],
+            ]
+        };
+        Bone {
+            name: name.into(),
+            flags: 0,
+            parent,
+            base_pose: placed(1.0),
+            base_pose_inverse: placed(-1.0),
+            children: Vec::new(),
+        }
+    };
+    // JA's right is -X, KOTOR's +X. JA's base pose holds the arm 45° out.
+    let gla = Gla {
+        name: "test_ja".into(),
+        scale: 1.0,
+        bones: vec![
+            bone("pelvis", -1, [0.0, 0.0, 1.0]),
+            bone("rclavical", 0, [0.0, 0.0, 1.4]),
+            bone("rhumerus", 1, [-0.2, 0.0, 1.4]),
+            bone("rradius", 2, [-0.4, 0.0, 1.2]),
+            bone("rhand", 3, [-0.6, 0.0, 1.0]),
+        ],
+        frame_count: 1,
+        frames: vec![0; 5],
+        pool: vec![[0x8000; 7]],
+    };
+
+    // The skeleton rests with the arm straight down.
+    for bound_out_deg in [0.0_f32, 8.0, 20.0, 40.0] {
+        let hand = rig_node("rhand_g", [0.0, 0.0, -0.25], Vec::new());
+        let forearm = rig_node("rforearm_g", [0.0, 0.0, -0.09], vec![hand]);
+        let lower = rig_node("rbicepl_g", [0.0, 0.0, -0.21], vec![forearm]);
+        let bicep = rig_node("rbicep_g", [0.2, 0.0, 0.0], vec![lower]);
+        let collar = rig_node("rcollar_g", [0.0, 0.0, 1.4], vec![bicep]);
+        let pelvis = rig_node("pelvis_g", [0.0, 0.0, 1.0], Vec::new());
+        let mut root = rig_node("body", [0.0; 3], vec![pelvis, collar]);
+        // The mesh's upper arm points this far out from straight down, and
+        // its bind matrix turns it back about the shoulder.
+        let out = Quat::from_rotation_y(-bound_out_deg.to_radians());
+        let back = out.inverse();
+        let shoulder = Vec3::new(0.2, 0.0, 1.4);
+        // Nodes in file order: body, pelvis_g, rcollar_g, rbicep_g, ...
+        let mut skin = Skin {
+            bone_map: vec![-1.0; 7],
+            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 7],
+            t_bones: vec![[0.0; 3]; 7],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            bones: vec![[0.0; 4]; 3],
+        };
+        skin.bone_map[3] = 0.0;
+        skin.q_bones[3] = [back.w, back.x, back.y, back.z];
+        skin.t_bones[3] = (-(back * shoulder)).to_array();
+        root.mesh = Some(rig_mesh("arm", Some(skin)));
+        let ir = rig_model(root);
+        assert!(ir.nodes[3].name.eq_ignore_ascii_case("rbicep_g"));
+
+        let retargeter = Retargeter::new(&ir, &gla, &Options::default());
+        let locals = vec![(Quat::IDENTITY, Vec3::ZERO); gla.bones.len()];
+        let posed = retargeter.pose(
+            &locals,
+            Vec3::ZERO,
+            (&[], &[], &[]),
+            (&mut Default::default(), 0.0),
+            0.0,
+        );
+        let mut local = vec![Quat::IDENTITY; ir.nodes.len()];
+        for (node, rotation) in posed.rotations {
+            local[node] = rotation;
+        }
+        let global = |mut node: usize| {
+            let mut turn = local[node];
+            while let Some(parent) = ir.nodes[node].parent {
+                turn = local[parent] * turn;
+                node = parent;
+            }
+            turn
+        };
+        let ja_arm = Vec3::new(0.2, 0.0, -0.2).normalize();
+        let mesh_arm = global(3) * back * (out * Vec3::NEG_Z);
+        let off = mesh_arm.angle_between(ja_arm).to_degrees();
+        assert!(
+            off < 2.6,
+            "bound {bound_out_deg}° out, the arm is {off:.1}° off JA's"
+        );
+        let elbow = global(3) * Vec3::NEG_Z;
+        let joint = elbow.angle_between(ja_arm).to_degrees();
+        assert!(
+            joint < 2.6,
+            "bound {bound_out_deg}° out, the elbow is {joint:.1}° off JA's"
+        );
+    }
+}

@@ -456,6 +456,7 @@ impl<'a> Kotor<'a> {
                 .position(|node| node.name.eq_ignore_ascii_case(name))
         };
         let mut mapped = BTreeMap::new();
+        let mut aims: BTreeMap<usize, Vec3> = BTreeMap::new();
         for pair in HUMANOID {
             let (Some(k), Some(b)) = (node(pair.kotor), ja.bone(pair.ja)) else {
                 continue;
@@ -470,6 +471,7 @@ impl<'a> Kotor<'a> {
                     let kotor_points = kotor_points?;
                     let target = kotor_points.iter().sum::<Vec3>() / kotor_points.len() as f32;
                     let from = (target - rest[k].position).try_normalize()?;
+                    aims.insert(k, from);
                     let to = (TURN * (ja.base_mean(ja_aim)? - ja.base(b))).try_normalize()?;
                     Some(Quat::from_rotation_arc(from, to))
                 })
@@ -556,16 +558,22 @@ impl<'a> Kotor<'a> {
             }
             let q = skinned_rot[node].quat();
             let delta = (q * rest[node].rotation.inverse()).normalize();
-            let ok = mapped_children
-                .get(&node)
-                .into_iter()
-                .flatten()
-                .all(
-                    |&child| match (rest[child].position - rest[node].position).try_normalize() {
-                        Some(dir) => (delta * dir).dot(dir) > 0.98,
-                        None => true,
-                    },
-                );
+            let ok = match aims.get(&node) {
+                // `align` lines up the rest pose's direction, so a mesh bound
+                // along another one keeps the rest rotation: its bind matrix
+                // already turns it onto the rest pose (MHR's arms and hands).
+                Some(&dir) => (delta * dir).dot(dir) > BIND_AIM_COS,
+                None => mapped_children
+                    .get(&node)
+                    .into_iter()
+                    .flatten()
+                    .all(|&child| {
+                        match (rest[child].position - rest[node].position).try_normalize() {
+                            Some(dir) => (delta * dir).dot(dir) > 0.98,
+                            None => true,
+                        }
+                    }),
+            };
             if ok {
                 bind_rot[node] = q;
             }
@@ -863,6 +871,10 @@ fn spans(
     Some(spans)
 }
 
+/// The cosine (2.6°) within which a mesh's bind rotation points a bone the way
+/// its rest pose does, so that JA's turns may start from the bind rotation.
+const BIND_AIM_COS: f32 = 0.999;
+
 /// How far from the body's middle (metres, across) a collar may start and
 /// still be lined up with JA's clavicle.
 const OFF_SPINE: f32 = 0.03;
@@ -1018,6 +1030,41 @@ impl CollarLimits {
     };
 }
 
+/// The movement style and collar limits a body's own meshes ask for. The MHR
+/// bodies are packed under a retail body's name (`p_bastilaba`, `p_carthba`),
+/// so they are known by their mesh nodes, and the woman from the man by the
+/// underwear's texture. Every other body gets the defaults.
+pub fn body_traits(body: &ModelIr) -> (MoveStyle, CollarLimits) {
+    let starts = |text: &str, with: &str| {
+        text.get(..with.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(with))
+    };
+    let mhr = body
+        .nodes
+        .iter()
+        .any(|node| starts(&node.name, MHR_BODY_NODE));
+    if !mhr {
+        return (MoveStyle::default(), CollarLimits::default());
+    }
+    let wears = |prefix: &str| {
+        body.meshes
+            .iter()
+            .filter_map(|mesh| mesh.texture.as_deref())
+            .any(|texture| starts(texture, prefix))
+    };
+    let style = if wears("mpfbf_") {
+        MoveStyle::Woman
+    } else if wears("mpfbm_") {
+        MoveStyle::Man
+    } else {
+        MoveStyle::Auto
+    };
+    (style, CollarLimits::MHR)
+}
+
+/// What the skin meshes of an MHR body are called, up to their variant.
+const MHR_BODY_NODE: &str = "mhr_body_";
+
 /// What else a retargeted clip carries.
 #[derive(Default)]
 pub struct Options<'a> {
@@ -1037,9 +1084,11 @@ pub struct Options<'a> {
     /// stand 3.1 units up), so a foot's lift is measured from standing.
     /// KOTOR bodies stand on their origin.
     pub ja_sole: f32,
-    /// Movement style override (`Auto` keeps retail `off_spine` detection).
+    /// Movement style override (`Auto` takes the body's own, `body_traits`,
+    /// which for a retail body is the `off_spine` detection).
     pub style: MoveStyle,
-    /// Per-skeleton collar shrug & vertical rise limits (`Default` keeps retail 40°/45°).
+    /// Per-skeleton collar shrug & vertical rise limits (`Default` takes the
+    /// body's own, `body_traits`: retail 40°/45°).
     pub collar_limits: CollarLimits,
 }
 
@@ -1271,7 +1320,17 @@ impl<'a> Retargeter<'a> {
             .node("lthigh_g")
             .zip(k.node("rthigh_g"))
             .map(<[usize; 2]>::from);
-        let woman = Woman::of(&k, options.style);
+        let (own_style, own_limits) = body_traits(kotor);
+        let style = match options.style {
+            MoveStyle::Auto => own_style,
+            asked => asked,
+        };
+        let collar_limits = if options.collar_limits == CollarLimits::default() {
+            own_limits
+        } else {
+            options.collar_limits
+        };
+        let woman = Woman::of(&k, style);
         let count = kotor.nodes.len();
         let feet = FEET
             .iter()
@@ -1315,7 +1374,7 @@ impl<'a> Retargeter<'a> {
                 .filter(|bolt| bolt.bone < gla.bones.len())
                 .map(|bolt| (bolt.bone, Frame::of(&bolt.matrix))),
             ja_sole: options.ja_sole,
-            collar_limits: options.collar_limits,
+            collar_limits,
         }
     }
 
@@ -1987,11 +2046,14 @@ impl<'a> Retargeter<'a> {
                 let name = kotor.nodes[c].name.as_bytes();
                 name.len() >= 8 && name[name.len() - 8..].eq_ignore_ascii_case(b"collar_g")
             });
-            if let Some(turn) =
-                collar.and_then(|c| {
-                    reach_collar(&posing.globals, [c, upper, fore, hand], wanted, self.collar_limits)
-                })
-            {
+            if let Some(turn) = collar.and_then(|c| {
+                reach_collar(
+                    &posing.globals,
+                    [c, upper, fore, hand],
+                    wanted,
+                    self.collar_limits,
+                )
+            }) {
                 posing.turn(turn);
                 update(&mut posing);
             }
@@ -3848,7 +3910,13 @@ fn reach_collar(
     wanted: Vec3,
     limits: CollarLimits,
 ) -> Option<(usize, Quat)> {
-    collar_toward(globals, chain, wanted, limits.reach_most_rad, limits.most_rise_m)
+    collar_toward(
+        globals,
+        chain,
+        wanted,
+        limits.reach_most_rad,
+        limits.most_rise_m,
+    )
 }
 
 /// The same, the collar turned at most `most` (radians) and optional vertical rise cap (metres).

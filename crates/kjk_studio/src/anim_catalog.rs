@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use asset_ja::rig::{CollarLimits, MoveStyle};
+use asset_ja::rig::MoveStyle;
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use fmt_ja::animation_cfg::AnimationConfig;
@@ -900,12 +900,9 @@ impl JaRigContext {
         };
 
         let hold = sample_kotor_finger_hold(body, resolver, game, grip.kotor_pose_clip());
+        // An MHR body's own style and collar limits come from the retargeter
+        // (`asset_ja::rig::body_traits`): its name is a retail body's.
         let style = infer_move_style(&body.name);
-        let collar_limits = if body.name.to_ascii_lowercase().starts_with("mpfb") {
-            CollarLimits::MHR
-        } else {
-            CollarLimits::default()
-        };
         let mut retargeted = asset_ja::rig::retarget_with(
             body,
             &self.gla,
@@ -917,7 +914,7 @@ impl JaRigContext {
                 hold,
                 ja_sole: self.sole_height,
                 style,
-                collar_limits,
+                ..asset_ja::rig::Options::default()
             },
         );
         retargeted.name = clip_id.to_string();

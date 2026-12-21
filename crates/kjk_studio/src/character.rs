@@ -1596,15 +1596,15 @@ fn run_tier2_character_respawn(
         .active_clip
         .clone()
         .filter(|id| anim_catalog::is_ja_clip_id(id));
+    // A retargeted clip is made for one skeleton, and a repacked body keeps
+    // its name, so no cached clip outlives the body it was made for.
+    char_state.ja_clip_cache.clear();
     if char_state.available_clips.is_empty() || body_changed {
         char_state.available_clips = kjk_game::viewer::list_clips_in_chain(
             &mut loader.models,
             resolver,
             &new_models[body_local].ir,
         );
-        if body_changed {
-            char_state.ja_clip_cache.clear();
-        }
         char_state.refresh_clip_catalog(resolver);
     }
     char_state.active_clip = new_models[body_local].clip.as_ref().map(|c| c.name.clone());
