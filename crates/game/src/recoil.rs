@@ -203,15 +203,8 @@ impl ShotKind {
     /// (`now`). A steadying let go is a Sniper Shot. A charge let go is a
     /// Power Blast, charged as long as it was held, up to
     /// `specials::CHARGE_STEPS` steps. A burst under way is a Rapid Shot.
-    /// Anything else is a plain shot.
-    pub(crate) fn of(
-        then: &sim::combat::specials::Shooting,
-        now: &sim::combat::specials::Shooting,
-        at_ms: f64,
-    ) -> ShotKind {
-        Self::of_with_rules(then, now, at_ms, &rules::DEFAULTS)
-    }
-
+    /// Anything else is a plain shot. How long a gun takes to steady is
+    /// `book`'s.
     pub(crate) fn of_with_rules(
         then: &sim::combat::specials::Shooting,
         now: &sim::combat::specials::Shooting,
@@ -1676,13 +1669,16 @@ mod checks {
                     sniper_queued: true,
                     ..idle
                 };
-                let early = ShotKind::of(&holding, &idle, (1000 + steady - 1) as f64);
-                let ready = ShotKind::of(&holding, &idle, (1000 + steady) as f64);
-                let later = ShotKind::of(&queued, &idle, 1050.0);
+                let kind = |then: &Shooting, at_ms: u64, book: &rules::RuleBook| {
+                    ShotKind::of_with_rules(then, &idle, at_ms as f64, book)
+                };
+                let early = kind(&holding, 1000 + steady - 1, &rules::DEFAULTS);
+                let ready = kind(&holding, 1000 + steady, &rules::DEFAULTS);
+                let later = kind(&queued, 1050, &rules::DEFAULTS);
                 let mut custom = rules::DEFAULTS.clone();
                 custom.feats.specials.sniper_shot.steady_ms[0] = 900;
-                let custom_early = ShotKind::of_with_rules(&holding, &idle, 1700.0, &custom);
-                let custom_ready = ShotKind::of_with_rules(&holding, &idle, 1900.0, &custom);
+                let custom_early = kind(&holding, 1700, &custom);
+                let custom_ready = kind(&holding, 1900, &custom);
                 check(
                     early == ShotKind::Plain
                         && ready == ShotKind::SniperShot

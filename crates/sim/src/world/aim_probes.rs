@@ -1787,7 +1787,10 @@ fn steady_dies() -> Result<String, String> {
     for (name, mut ground, command) in cases {
         let before = ground.fired.len();
         let under_way = ground.fighter.shooting.holds_up();
-        ground.poke(|fighter, _| fighter.hp = 0);
+        ground.poke(|fighter, _| {
+            fighter.hp = 0;
+            fighter.life = crate::combat::fighter::Life::Dead;
+        });
         ground.hold(MSEC, command)?;
         let dead = !ground.fighter.alive();
         ground.hold(1000, idle())?;
