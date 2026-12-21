@@ -482,7 +482,7 @@ fn disruptor_beams() {
 /// A texture the graphics card has no memory for (`kjk_game::video_memory::probes`).
 /// The renderer makes the texture smaller and the refusal never reaches the
 /// program, which used to end the game (#1310). Needs `--features rig` and a
-/// graphics card; no installs (proposed 2026-12-20, awaiting approval).
+/// graphics card; no installs (proposed 2026-12-20, approved 2026-12-21).
 #[test]
 fn texture_memory() {
     approved_tests::init_stage_plugins();
