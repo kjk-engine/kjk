@@ -1095,10 +1095,10 @@ pub(crate) struct Spawner<'t> {
     /// (`ray_structures::RayRoom`).
     pub walled: bool,
     /// The room spawned now is one of the area's sky rooms
-    /// (`look_file::AreaLook::sky_rooms`), drawn with the bake's sky.
+    /// (`look_file::Look::sky_rooms`), drawn with the bake's sky.
     pub sky_room: bool,
     /// The room spawned now is a sky room that the look file asks to be
-    /// drawn unlit under a bake (`look_file::AreaLook::sky_unlit`).
+    /// drawn unlit under a bake (`look_file::Look::sky_unlit`).
     pub sky_unlit: bool,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
@@ -3844,11 +3844,14 @@ pub(crate) fn spawn_scene(
         });
         spawner.sky_room = room.is_some_and(|room| {
             let name = loaded.rooms[room].name.to_ascii_lowercase();
-            kjk_game::look_file::Look::area(spawner.look.as_deref())
-                .is_some_and(|look| look.sky_rooms.iter().any(|sky| name.starts_with(sky.as_str())))
+            (spawner.look.as_deref()).is_some_and(|look| {
+                look.sky_rooms
+                    .iter()
+                    .any(|sky| name.starts_with(sky.as_str()))
+            })
         });
-        spawner.sky_unlit = spawner.sky_room
-            && kjk_game::look_file::Look::area(spawner.look.as_deref()).is_some_and(|look| look.sky_unlit);
+        spawner.sky_unlit =
+            spawner.sky_room && spawner.look.as_deref().is_some_and(|look| look.sky_unlit);
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
         spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
