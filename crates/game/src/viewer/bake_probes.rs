@@ -203,6 +203,7 @@ fn folder_of(pngs: &[&str], stored: &[&str]) -> BakeFolder {
         fills: names().map(|name| (name, 0.5)).collect(),
         floors: BTreeMap::new(),
         unlit: false,
+        indirect: false,
         stored: stored.iter().map(|name| (*name).to_string()).collect(),
         stamp: None,
         source: crate::level_data::BakeSource::Dir(path),
