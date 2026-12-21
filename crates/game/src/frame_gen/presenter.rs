@@ -1524,6 +1524,10 @@ impl Drop for FgPresenterInner {
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
+        // The timer waits for the GPU as it goes. The fields go in the order
+        // they are declared, which would destroy the timeline's semaphore
+        // before that wait.
+        self.pass_timer.take();
     }
 }
 

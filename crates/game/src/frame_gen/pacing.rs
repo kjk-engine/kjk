@@ -91,7 +91,13 @@ impl TrimmedPacer {
         }
     }
 
+    /// Starts the measuring over. `resets` counts it when there was
+    /// something measured to throw away, so a run of frames without
+    /// generation counts once.
     pub(crate) fn reset(&mut self) {
+        if self.previous.is_some() || self.len > 0 {
+            self.resets = self.resets.saturating_add(1);
+        }
         self.previous = None;
         self.prev_already_done = false;
         self.len = 0;
@@ -108,7 +114,6 @@ impl TrimmedPacer {
     pub(crate) fn sample_paced(&mut self, input: PacerSample) -> (Duration, Duration) {
         if input.reset {
             self.reset();
-            self.resets = self.resets.saturating_add(1);
             self.previous = Some(input.completed);
             self.prev_already_done = input.already_done;
             return (Duration::ZERO, Duration::ZERO);
@@ -597,7 +602,43 @@ pub fn probes() -> sim::probe::Checks {
         )
     };
 
+    let counted_resets = || {
+        let mut pacer = TrimmedPacer::new();
+        let mut t = Instant::now();
+        let mut frame = |pacer: &mut TrimmedPacer, reset| {
+            t += Duration::from_millis(12);
+            let _ = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done: false,
+                unthrottled_period: None,
+                gpu_period: None,
+                frame_limit_period: None,
+                reset,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        };
+        frame(&mut pacer, true);
+        frame(&mut pacer, false);
+        let first = pacer.resets();
+        // Ten frames shown without generation, as in a menu.
+        for _ in 0..10 {
+            pacer.reset();
+        }
+        let menu = pacer.resets();
+        frame(&mut pacer, false);
+        // A camera cut: the presenter resets, and the sample says so too.
+        pacer.reset();
+        frame(&mut pacer, true);
+        let cut = pacer.resets();
+        check(
+            [first, menu, cut] == [0, 1, 2],
+            format!("{first} resets at the start, {menu} after a menu, {cut} after a camera cut"),
+        )
+    };
+
     vec![
+        ("pacer counts each reset once", counted_resets()),
         (
             "pacer recovers from 60 ms stall without reset or self-sleep lock",
             stall_recovery(),

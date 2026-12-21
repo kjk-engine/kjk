@@ -52,7 +52,7 @@ use kjk_game::ui_composite::UiComposite;
 
 /// The layer the target's mesh copies are on: only the glow's camera draws
 /// it.
-pub const MASK_LAYER: usize = 23;
+pub use kjk_game::gui_scene::MASK_LAYER;
 
 /// The glow round a target that is not hostile in `game`, in the world's
 /// stored (gamma-encoded) values: the colour the game's screens and HUD
@@ -436,17 +436,24 @@ fn fade(
     }
 }
 
-/// Maximum number of scene occluder copies spawned per frame in the background
-/// while no target glow is showing, spreading load-time setup across frames so
-/// hovering the first target mid-combat does not trigger a 50-80 ms spike.
+/// The most occluder copies spawned in a frame while no glow is showing. The
+/// copies are made over the frames after a load, so the first target hovered
+/// in a fight does not cost 50 to 80 ms in one frame.
 const BACKGROUND_OCCLUDERS_PER_FRAME: usize = 16;
 
 /// Keeps an occluder copy (`GlowMaterial::occluder`) on every solid mesh of
 /// the scene that is not part of a glowing target: the rooms, the doors and
-/// placeables, and every body, the player's own too. While no glow is showing,
-/// new occluders are pre-built in small batches (`BACKGROUND_OCCLUDERS_PER_FRAME`)
-/// so the first hover does not spawn every occluder and cutout pipeline in one
-/// frame; while a glow is showing, any remaining occluders spawn immediately.
+/// placeables, and every body, the player's own too. The glow's camera draws
+/// them first, so the mask knows how far away the nearest surface is at each
+/// pixel. The target's outline is hidden where any of them stands in front of
+/// it, and the glow is not painted over a surface nearer than the outline it
+/// comes from (`ui_composite.wgsl`). A mesh that becomes part of a target
+/// loses its copy, and a mesh that goes takes its copy with it.
+///
+/// While no glow is showing, `BACKGROUND_OCCLUDERS_PER_FRAME` copies are made
+/// a frame. While one is showing, all that are missing are made at once. The
+/// glow's camera is off until then, so the copies' pipelines are first asked
+/// for when a glow shows.
 #[allow(clippy::type_complexity)]
 fn occlude(
     glows: &mut Glows,

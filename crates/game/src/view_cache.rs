@@ -9,9 +9,11 @@
 //!
 //! Instead, [`ViewCachePlugin`] extracts the set of all existing main-world
 //! `Camera` entities (active or inactive) plus `RemovedComponents<Camera>` into
-//! [`LiveViews`]. Per-view caches retain entries whose owning `Camera` still
-//! exists, immediately reclaiming GPU targets when temporary cameras (such as
-//! GUI preview cameras) despawn while keeping inactive scene cameras warm.
+//! [`LiveViews`]. Per-view caches keep the entries whose `Camera` still
+//! exists. A pass that keeps its cache in a `Local` prunes it the next time
+//! the pass runs for any view, so the targets of a temporary camera (such as
+//! a GUI preview's) are freed when the next camera is drawn, and an inactive
+//! scene camera keeps its own.
 
 use bevy::log::info;
 use bevy::platform::collections::HashMap;
@@ -19,7 +21,7 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::RetainedViewEntity;
-use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -33,7 +35,8 @@ impl Plugin for ViewCachePlugin {
         };
         render_app
             .init_resource::<LiveViews>()
-            .add_systems(ExtractSchedule, extract_live_views);
+            .add_systems(ExtractSchedule, extract_live_views)
+            .add_systems(Render, prune_masks.in_set(RenderSystems::Cleanup));
     }
 }
 
@@ -73,6 +76,14 @@ fn extract_live_views(
     views.despawned.extend(removed.read().map(MainEntity::from));
     views.ready = true;
     views.frame = views.frame.wrapping_add(1);
+}
+
+/// The published transparency masks are kept in a resource, which no pass
+/// prunes as it does its own cache.
+fn prune_masks(views: Res<LiveViews>, masks: Option<Res<crate::passes::LegacyTransparencyMasks>>) {
+    if let Some(masks) = masks {
+        masks.prune(&views);
+    }
 }
 
 /// Any map keyed by [`RetainedViewEntity`] (`std::collections::HashMap`,

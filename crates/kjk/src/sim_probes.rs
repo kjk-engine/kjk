@@ -153,6 +153,8 @@ const GROUPS: &[Group] = &[
     #[cfg(feature = "fsr")]
     ("frame gen pacing", kjk_game::frame_gen::pacing::probes),
     ("view cache", kjk_game::view_cache::probes),
+    ("first person layers", kjk_game::first_person::probes),
+    ("shadow cutouts", game_render::shadow_tiles::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),
