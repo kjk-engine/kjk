@@ -426,6 +426,23 @@ pub fn gather_for_run(
             parts.push(text(name, tail(bytes, LOG_KEPT)));
         }
     }
+    let mut mismatches: Vec<(String, Vec<u8>)> = std::fs::read_dir(run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            if !(name.starts_with("coop-mismatch-") && name.ends_with(".txt")) {
+                return None;
+            }
+            let bytes = std::fs::read(entry.path()).ok()?;
+            Some((name, tail(bytes, LOG_KEPT)))
+        })
+        .collect();
+    mismatches.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (name, bytes) in mismatches {
+        parts.push(text(&name, bytes));
+    }
     let mut segments: Vec<Part> = std::fs::read_dir(run)
         .into_iter()
         .flatten()

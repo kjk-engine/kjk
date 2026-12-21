@@ -24,6 +24,7 @@
 //! What a seat asked and could not have is a notice for its player
 //! (`crate::notice`). A save loads with none held open (`let_go`).
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 
 use super::party::bit;
@@ -58,7 +59,7 @@ pub fn ahead_with_rules(
     let (dx, dy) = (at[0] - me[0], at[1] - me[1]);
     let distance = crate::math::flat_distance(at, me);
     let length = (forward[0] * forward[0] + forward[1] * forward[1]).sqrt();
-    let facing = (dx * forward[0] + dy * forward[1]) / (distance * length).max(f32::EPSILON);
+    let facing = (dx * forward[0] + dy * forward[1]) / (distance * length).fmax(f32::EPSILON);
     let c = &book.items.containers;
     (distance <= c.reach && facing >= c.facing).then_some(distance)
 }

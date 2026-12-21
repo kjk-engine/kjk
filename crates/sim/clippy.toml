@@ -1,15 +1,5 @@
-# `unwrap_or_default()` hides which fallback a site takes; `unwrap_or(explicit)`
-# names it.
-#
-# This crate decides sim state, which every machine must compute to the same
-# bits (`docs/SIM.md`): the platform's own transcendental functions differ
-# between C libraries in their last bits, so they are refused here.
-# `collision::trig` is the portable trigonometry; `sqrt` and `+ - * /` are
-# exact on every platform.
-#
-# `force::of_row` knows only the first-party rows. A mod's row has a shape
-# too, so the sim reads every row through `force::Shapes::of_row`, the one
-# caller of `of_row`.
+# Determinism guard (`docs/SIM.md`): platform libm, FMA, and SIMD vector types
+# can round differently between x86_64 and aarch64, so they are refused here.
 disallowed-methods = [
   { path = "sim::combat::force::of_row", reason = "a mod's row has a shape too; use force::Shapes::of_row" },
   "std::option::Option::unwrap_or_default",
@@ -24,15 +14,59 @@ disallowed-methods = [
   { path = "f32::atan2", reason = "platform libm; use collision::trig::atan2_deg" },
   { path = "f32::hypot", reason = "platform libm; use sqrt(x * x + y * y)" },
   { path = "f32::powf", reason = "platform libm" },
+  { path = "f32::powi", reason = "platform libm or varying rounding; multiply explicitly" },
   { path = "f32::exp", reason = "platform libm" },
+  { path = "f32::exp2", reason = "platform libm" },
   { path = "f32::ln", reason = "platform libm" },
+  { path = "f32::log2", reason = "platform libm" },
+  { path = "f32::log10", reason = "platform libm" },
+  { path = "f32::cbrt", reason = "platform libm" },
+  { path = "f32::sinh", reason = "platform libm" },
+  { path = "f32::cosh", reason = "platform libm" },
+  { path = "f32::tanh", reason = "platform libm" },
+  { path = "f32::asinh", reason = "platform libm" },
+  { path = "f32::acosh", reason = "platform libm" },
+  { path = "f32::atanh", reason = "platform libm" },
+  { path = "f32::mul_add", reason = "hardware FMA differs from unfused mul+add; write a * b + c" },
   { path = "f64::sin", reason = "platform libm; use collision::trig" },
   { path = "f64::cos", reason = "platform libm; use collision::trig" },
+  { path = "f64::sin_cos", reason = "platform libm; use collision::trig" },
   { path = "f64::tan", reason = "platform libm" },
+  { path = "f64::asin", reason = "platform libm" },
   { path = "f64::acos", reason = "platform libm" },
+  { path = "f64::atan", reason = "platform libm" },
   { path = "f64::atan2", reason = "platform libm" },
   { path = "f64::hypot", reason = "platform libm" },
   { path = "f64::powf", reason = "platform libm" },
+  { path = "f64::powi", reason = "platform libm or varying rounding; multiply explicitly" },
   { path = "f64::exp", reason = "platform libm" },
+  { path = "f64::exp2", reason = "platform libm" },
   { path = "f64::ln", reason = "platform libm" },
+  { path = "f64::log2", reason = "platform libm" },
+  { path = "f64::log10", reason = "platform libm" },
+  { path = "f64::cbrt", reason = "platform libm" },
+  { path = "f64::sinh", reason = "platform libm" },
+  { path = "f64::cosh", reason = "platform libm" },
+  { path = "f64::tanh", reason = "platform libm" },
+  { path = "f64::asinh", reason = "platform libm" },
+  { path = "f64::acosh", reason = "platform libm" },
+  { path = "f64::atanh", reason = "platform libm" },
+  { path = "f64::mul_add", reason = "hardware FMA differs from unfused mul+add; write a * b + c" },
+  { path = "f32::max", reason = "x86 maxnum and ARM fmaxnm differ on -0.0 and +0.0; use fmax" },
+  { path = "f32::min", reason = "x86 minnum and ARM fminnm differ on -0.0 and +0.0; use fmin" },
+  { path = "f64::max", reason = "x86 maxnum and ARM fmaxnm differ on -0.0 and +0.0; use fmax_f64" },
+  { path = "f64::min", reason = "x86 minnum and ARM fminnm differ on -0.0 and +0.0; use fmin_f64" },
+]
+
+disallowed-types = [
+  { path = "glam::Quat", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Vec3", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Vec3A", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Vec4", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Mat3", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Mat4", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "glam::Affine3A", reason = "SIMD math differs between SSE2 and NEON; use scalar math" },
+  { path = "asset_ja::g2::Player", reason = "renderer evaluator uses glam SIMD; use session::ja_anims or sim_world::skeleton" },
+  { path = "std::collections::HashMap", reason = "randomized and SIMD-width-dependent iteration order; use BTreeMap or sorted Vec" },
+  { path = "std::collections::HashSet", reason = "randomized and SIMD-width-dependent iteration order; use BTreeSet or sorted Vec" },
 ]

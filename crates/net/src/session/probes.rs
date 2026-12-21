@@ -296,6 +296,7 @@ enum Host {
     Waiting,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Pending {
     Join(LevelRequest),
     Install(InstallRequest),
@@ -369,6 +370,7 @@ fn credentials(name: &str) -> Credentials {
         name: name.to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
@@ -1390,6 +1392,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             collision: 0,
             allow_client_mods: true,
             ja_assets: true,
+            host_target: crate::wire::PeerTarget::current(),
         }),
         Message::Level(LevelRequest::Stage(Level::arena().id())),
         Message::Snapshot(&payloads[0]),

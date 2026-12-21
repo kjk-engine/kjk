@@ -734,6 +734,17 @@ pub struct ShadowList {
     pub near_boxes: [UVec4; NEAR_BOXES],
     /// The shadow tiles drawn this frame (`GpuCaster::tiles`).
     pub tiles: [GpuTile; TILES],
+    /// Main-camera physical viewport `[min_x, min_y, width, height]` that the
+    /// caster/box screen-space tile masks were built for; `z <= 0 || w <= 0`
+    /// disables tile lookup.
+    pub tile_viewport: Vec4,
+    /// Per-tile `u32` bitmasks of character casters (`0..32`) whose shadow
+    /// reach spheres cover each tile, packed 4 tiles per `UVec4`.
+    pub tile_casters: [UVec4; crate::lights::TILE_MASK_WORDS],
+    /// Per-tile `u32` bitmasks of near shadow boxes (`0..32` and `32..64`)
+    /// whose reach spheres cover each tile, packed 4 tiles per `UVec4`.
+    pub tile_boxes_lo: [UVec4; crate::lights::TILE_MASK_WORDS],
+    pub tile_boxes_hi: [UVec4; crate::lights::TILE_MASK_WORDS],
 }
 
 impl Default for ShadowList {
@@ -751,6 +762,10 @@ impl Default for ShadowList {
             capsules: [GpuCapsule::default(); CAPSULES],
             near_boxes: [UVec4::ZERO; NEAR_BOXES],
             tiles: [GpuTile::default(); TILES],
+            tile_viewport: Vec4::ZERO,
+            tile_casters: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
+            tile_boxes_lo: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
+            tile_boxes_hi: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
         }
     }
 }
@@ -1033,6 +1048,13 @@ impl Default for ShadowDebug {
             Err(_) => None,
         })
     }
+}
+
+/// Whether `KJK_SHADOW_DEBUG` is enabled in the environment, using the same
+/// parsing rules as [`ShadowDebug`].
+pub fn shadow_debug_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| ShadowDebug::default().0.is_some())
 }
 
 /// Whether each light saw each character when last tested. The key is the
@@ -1951,7 +1973,10 @@ fn upload(
         Res<ShadowSettings>,
         Option<Res<crate::render_options::RayQueries>>,
     ),
-    cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
+    cameras: Query<
+        (&Camera, &GlobalTransform, &Projection, Option<&Frustum>),
+        With<crate::scene::FlyCamera>,
+    >,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<console::DumpFacts>,
     (mut last, mut seen, mut frame): (Local<Box<ShadowList>>, Local<Seen>, Local<u32>),
@@ -1974,16 +1999,32 @@ fn upload(
         sticky.clear();
     }
     sticky.begin_frame();
-    let settings = settings.drawn(rays.is_some_and(|rays| rays.traced));
+    let rays_traced = rays.is_some_and(|rays| rays.traced);
+    let settings = settings.drawn(rays_traced);
     // A door opened or closed: every line is traced again.
     let now_doors = casters.sight.as_ref().and_then(|sight| sight.doors.clone());
     if *doors != now_doors {
         seen.0.clear();
         *doors = now_doors;
     }
-    let (eye, cam_frustum) = cameras
-        .single()
-        .map_or((Vec3::ZERO, None), |(xf, f)| (xf.translation(), f));
+    let (eye, cam_frustum, tile_cam) =
+        cameras
+            .single()
+            .map_or((Vec3::ZERO, None, None), |(cam, xf, proj, f)| {
+                let tile = cam.physical_viewport_rect().and_then(|rect| {
+                    let size = rect.size();
+                    (size.x > 0 && size.y > 0).then(|| {
+                        let vp = Vec4::new(
+                            rect.min.x as f32,
+                            rect.min.y as f32,
+                            size.x as f32,
+                            size.y as f32,
+                        );
+                        (xf.to_matrix().inverse(), proj.get_clip_from_view(), vp)
+                    })
+                });
+                (xf.translation(), f, tile)
+            });
     let shown_rooms: &[bool] = culling.as_deref().map_or(&[], crate::scene::Culling::shown);
     let frustum_cull = frustum_cull_enabled();
     let mut frustum_culled_casters = 0usize;
@@ -2001,7 +2042,9 @@ fn upload(
                 .trial()
         }),
         low: u32::from(settings.low()),
-        rays: u32::from(settings == ShadowSettings::Ultra),
+        // Drive `shadows.rays` directly from `RayQueries::traced` so it stays
+        // in lockstep with `RAY_QUERIES` shader compilation (including `KJK_RAYS=on`).
+        rays: u32::from(rays_traced),
         ..default()
     });
     // The lights about the casters nearest the camera, for the dump.
@@ -2375,6 +2418,41 @@ fn upload(
             .map(|near| boxes.shown[near.x as usize].2.centre),
         BOX_REACH,
     );
+    if let Some((view_from_world, proj, viewport)) = tile_cam
+        && (list.count > 0 || list.box_count > 0)
+    {
+        list.tile_viewport = viewport;
+        for c in 0..(list.count as usize) {
+            let caster = list.casters[c];
+            let floor_y = f32::from_bits(caster.tiles.z);
+            let reach = caster.sphere.w + SHADOW_REACH + airborne_reach(caster.sphere, floor_y);
+            crate::lights::stamp_sphere_tiles(
+                &mut list.tile_casters,
+                1u32 << c,
+                caster.sphere.truncate(),
+                reach,
+                view_from_world,
+                proj,
+            );
+        }
+        for k in 0..(list.box_count as usize) {
+            let centre = boxes.shown[list.near_boxes[k].x as usize].2.centre;
+            let reach = centre.w + BOX_REACH;
+            let target = if k < 32 {
+                &mut list.tile_boxes_lo
+            } else {
+                &mut list.tile_boxes_hi
+            };
+            crate::lights::stamp_sphere_tiles(
+                target,
+                1u32 << (k & 31),
+                centre.truncate(),
+                reach,
+                view_from_world,
+                proj,
+            );
+        }
+    }
     // A test not asked for again this frame is of a character or a light
     // gone.
     let now = *frame;

@@ -1099,10 +1099,12 @@ Running and checking:
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
   - Interaction Stepping (`display.interaction_stepping`): it starts on,
     and an unset setting counts as on (`draw::interaction_stepping`). On,
-    Swap to previous and next interaction and the mouse wheel step past the
-    target's interactions to other objects ("Targeting and use", "The
-    block"). Off, they only move through the target's own interactions
-    and go round again, as in v0.25.0. With no target, they do nothing.
+    Swap to previous and next interaction step past the target's
+    interactions to other objects ("Targeting and use", "The block"). Off,
+    they only move through the target's own interactions and go round
+    again, as in v0.25.0. With no target, they do nothing. The mouse wheel
+    always works as these keys do with the option off, and it never steps
+    to another object or, locked on, to another enemy.
     A revision 1 settings file saved it off, and its first load drops that
     value (`camera_tune::retire_old_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the

@@ -2,6 +2,7 @@
 //! melee weapon in hand.
 
 use collision::Contents;
+use sim_core::math::DetFloat as _;
 
 use crate::sabers::{duel_rules, meter, power, throw};
 use sim_world::combat::fighter::keep_out;
@@ -424,7 +425,7 @@ impl Step<'_, '_> {
         }
         if !saber.second_off {
             saber.second_off = true;
-            saber.style = arms.kit.single_for(arms.fighter.hand, saber.style);
+            saber.style = arms.kit.lit_style(arms.fighter.hand, true, saber.style);
             saber.queued = None;
         }
     }
@@ -600,14 +601,9 @@ impl Step<'_, '_> {
         if held && !saber.cycle_held {
             match forced {
                 Some(Style::Staff) if saber.second_off && saber.thrown.is_some() => {}
-                Some(both @ (Style::Staff | Style::Dual)) => {
+                Some(Style::Staff | Style::Dual) => {
                     saber.second_off = !saber.second_off;
-                    let single = (both == Style::Dual).then_some(Style::Fast);
-                    saber.style = if saber.second_off {
-                        kit.single_for(hand, single)
-                    } else {
-                        Some(both)
-                    };
+                    saber.style = kit.lit_style(hand, saber.second_off, saber.style);
                     saber.queued = None;
                 }
                 _ => {
@@ -883,6 +879,7 @@ impl Step<'_, '_> {
     /// swing) on the ground with both attacks held and no keys, and the
     /// Force to pay for it. The pair's kata sends both blades about the
     /// body, so it is a Force user's alone (stamina pays for the others).
+    /// A pair with its second saber off has no kata (`Kit::secondary`).
     fn kata_possible(&mut self, arms: &Arms) -> bool {
         let saber = &arms.fighter.saber;
         let Some(style) = saber.style else {
@@ -890,7 +887,7 @@ impl Step<'_, '_> {
         };
         let current = saber.current_move;
         (style != Style::Dual || arms.kit.max_fp > 0)
-            && !arms.kit.secondary(arms.fighter.hand, style)
+            && !arms.kit.secondary(arms.fighter.hand, saber)
             && (current == READY || current.start())
             && !current.kata()
             && !is_kata(self.ps.legs.anim)
@@ -1148,13 +1145,14 @@ impl Step<'_, '_> {
     }
 
     /// The swing the keys ask for, with the specials they call up, then the
-    /// pair's mirror attacks.
+    /// pair's mirror attacks. A pair with its second saber off calls up no
+    /// special but the fast lunge (`Kit::secondary`).
     fn keys_attack(&mut self, arms: &mut Arms, current: SaberMove) -> SaberMove {
         let Some(style) = arms.fighter.saber.style else {
             return NONE;
         };
         let hand = arms.fighter.hand;
-        let secondary = arms.kit.secondary(hand, style);
+        let secondary = arms.kit.secondary(hand, &arms.fighter.saber);
         let torso = self.ps.torso.anim;
 
         let mut next = if self.cmd.right != 0 {
@@ -1383,10 +1381,9 @@ impl Step<'_, '_> {
             return m;
         }
 
-        if secondary {
-            return NONE;
-        }
-        if !self.on_ground() {
+        // The secondary style stabs no one down, but swings the plain
+        // downward slash, as Jedi Academy's single player does.
+        if secondary || !self.on_ground() {
             return A_T2B;
         }
         if arms.player {
@@ -1467,7 +1464,7 @@ impl Step<'_, '_> {
         let (forward, right, up) = self.flat_view();
         let d = math::sub(enemy, self.ps.origin);
         let distance = math::length(d);
-        let n = math::scale(d, 1.0 / distance.max(f32::EPSILON));
+        let n = math::scale(d, 1.0 / distance.fmax(f32::EPSILON));
         let facing = math::dot(n, forward);
         let low = self.ps.ducked() || self.cmd.up < 0;
         let creatures = &self.rules.saber_moves.creatures;

@@ -1,6 +1,7 @@
 //! The step's blades (`Stage::CombatSabers`), after the moves and the shots,
 //! before the bolts fly.
 
+use sim_core::math::DetFloat as _;
 pub mod clash;
 pub mod defence;
 pub(crate) mod duel;
@@ -1519,7 +1520,7 @@ impl Step<'_> {
             return;
         };
         let down = &self.book.saber_throw.down;
-        let speed = math::length(motion).max(down.disarm_least) * down.disarm_times;
+        let speed = math::length(motion).fmax(down.disarm_least) * down.disarm_times;
         let mut way = motion;
         math::normalize(&mut way);
         let knocked = Thrown::knocked(hilt.now.muzzle, math::scale(way, speed), self.now);
@@ -1885,7 +1886,7 @@ impl Step<'_> {
             _ => 0.5,
         };
         let reach = if air_kick && bare {
-            kick.reach.min(self.book.duel.kicks.bare_air_reach)
+            kick.reach.fmin(self.book.duel.kicks.bare_air_reach)
         } else {
             kick.reach
         };

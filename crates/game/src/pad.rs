@@ -34,6 +34,7 @@ use bevy::prelude::*;
 use sim::combat::bar::{Bar, Content};
 use sim::combat::items::Shelf;
 
+use crate::input_devices::{Echoes, Reading, Source};
 use crate::settings::{Action, BAR, Input, KeyMap, Mods};
 
 /// LB, the default button held for a chord's second layer, which has the
@@ -612,7 +613,7 @@ pub struct Sticks {
 }
 
 /// The pads with their sticks as play takes them, for the screens.
-pub(crate) type Pads<'w, 's> = Query<'w, 's, (&'static Gamepad, &'static Sticks)>;
+pub(crate) type Pads<'w, 's> = Query<'w, 's, (Entity, &'static Gamepad, &'static Sticks)>;
 
 /// Each pad's `Sticks` for this frame, from the axes' changes heard since
 /// it connected; a parked axis in the run's log, to tell from a report
@@ -1614,6 +1615,7 @@ pub(crate) fn sample(
         Local<f32>,
     ),
     aim: Option<Res<crate::play_view::Aim>>,
+    (reading, mut echoes): (Option<Res<Reading>>, Local<Echoes<Press>>),
 ) {
     if headless.0 && !scripted_play.as_ref().is_some_and(|p| p.keys_scripted()) {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1637,6 +1639,8 @@ pub(crate) fn sample(
     let key_map = key_map.as_deref().unwrap_or(KeyMap::defaults());
     let pad_map = pad_map.as_deref().unwrap_or(PadMap::defaults());
     let feel = feel.as_deref().copied().unwrap_or_else(PadFeel::default);
+    let reading = reading.as_deref().copied().unwrap_or(Reading::ALL);
+    echoes.tick(time.delta_secs());
     let taken = Taken::of(taken).with_photo(photo.is_some_and(|photo| photo.is_on()));
     let menus = !matches!(taken, Taken::Play | Taken::Photo);
     // The wheel's state is the frame before's: `wheel_view::steer` runs
@@ -1693,6 +1697,7 @@ pub(crate) fn sample(
         next.held &= !mask;
         next.pressed &= !mask;
     }
+    next.pressed = fresh_actions(&mut echoes, next.pressed, Source::Keys);
     let mut active_mod_pad_chords: Vec<Chord> = Vec::new();
     let mut raw_held = Vec::new();
     if let Some(mod_keys) = mod_key_map.as_deref()
@@ -1720,7 +1725,7 @@ pub(crate) fn sample(
                     }
                     mod_actions.held.push(idx);
                 }
-                if went {
+                if went && echoes.fresh(Press::Mod(idx), Source::Keys) {
                     mod_actions.pressed.push(idx);
                 }
             }
@@ -1754,13 +1759,17 @@ pub(crate) fn sample(
             let on = gamepads.iter().any(|(_, gp, _)| {
                 crate::settings::ModPadMap::chord_held_with_modifier(chord, gp, pad_modifier)
             });
-            let went = gamepads.iter().any(|(_, gp, _)| {
-                crate::settings::ModPadMap::chord_just_pressed_with_modifier(
-                    chord,
-                    gp,
-                    pad_modifier,
-                )
-            });
+            // The pad that pressed the chord this frame, if one did.
+            let went = gamepads
+                .iter()
+                .find(|(_, gp, _)| {
+                    crate::settings::ModPadMap::chord_just_pressed_with_modifier(
+                        chord,
+                        gp,
+                        pad_modifier,
+                    )
+                })
+                .map(|(entity, ..)| entity);
             if on && !raw_held.contains(&idx) {
                 raw_held.push(idx);
             }
@@ -1773,7 +1782,10 @@ pub(crate) fn sample(
                         mod_actions.held.push(idx);
                     }
                 }
-                if went && !mod_actions.pressed.contains(&idx) {
+                if let Some(pad) = went
+                    && echoes.fresh(Press::Mod(idx), Source::Pad(pad))
+                    && !mod_actions.pressed.contains(&idx)
+                {
                     mod_actions.pressed.push(idx);
                 }
             }
@@ -1794,8 +1806,15 @@ pub(crate) fn sample(
         .mouse
         .as_deref()
         .is_some_and(|mouse| mouse.get_just_pressed().next().is_some());
-    if typed || clicked {
+    if typed || clicked || !reading.pads {
         next.device = Device::Keys;
+    }
+    // Controller only: the prompts are a pad's from the start.
+    if !reading.keys
+        && next.device == Device::Keys
+        && let Some((_, pad, _)) = gamepads.iter().next()
+    {
+        next.device = Device::Pad(PadKind::of(pad.vendor_id(), pad.product_id()));
     }
 
     presses.pressed.clear();
@@ -1850,8 +1869,12 @@ pub(crate) fn sample(
             .as_ref()
             .filter(|_| !menus)
             .and_then(|picking| picking.choosing);
+        let source = Source::Pad(entity);
         for (button, step) in PICK_STEPS {
-            if choosing.is_some() && pad.just_pressed(button) {
+            if choosing.is_some()
+                && pad.just_pressed(button)
+                && echoes.fresh(Press::Pick(step), source)
+            {
                 next.pick_step += step;
                 *stepping = true;
             }
@@ -1860,9 +1883,13 @@ pub(crate) fn sample(
         if wheeling
             && pad_map.chord(Action::Wheel) != Some(alone(wheel_step_button))
             && pad.just_pressed(wheel_step_button)
+            && echoes.fresh(Press::WheelStep, source)
         {
             next.wheel_step += 1;
         }
+        // The actions this pad pressed this frame, kept apart from the
+        // other devices' until their echoes are dropped.
+        let mut pad_pressed: Bits = 0;
         pressed.press(entity, pad, wheeling, pad_map);
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (action, chord) in &pad_map.bindings {
@@ -1930,9 +1957,10 @@ pub(crate) fn sample(
                 *action
             };
             next.held |= Bits::from(pad.pressed(effective_chord.button)) * bit(action);
-            next.pressed |=
+            pad_pressed |=
                 Bits::from(pad.just_pressed(effective_chord.button) && !on_release) * bit(action);
         }
+        next.pressed |= fresh_actions(&mut echoes, pad_pressed, source);
         if menus {
             continue;
         }
@@ -1947,7 +1975,7 @@ pub(crate) fn sample(
                 && pad.just_released(orbit.button)
                 && !*turned
             {
-                next.pressed |= bit(TAP_ON_ORBIT);
+                next.pressed |= fresh_actions(&mut echoes, bit(TAP_ON_ORBIT), source);
             }
         }
         let stick = rest(left, feel.dead);
@@ -2012,6 +2040,53 @@ pub(crate) fn sample(
     }
     *roll_left = (*roll_left - time.delta_secs() * 1000.0).max(0.0);
     *actions = next;
+}
+
+/// What a press did in play, as `Echoes` tells a press from its echo: an
+/// action (by its bit, `bit`), a mod's input (by its index in
+/// `ModKeyMap::entries`), a step of the item picker, or a step of the
+/// power wheel.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Press {
+    Action(u32),
+    Mod(usize),
+    Pick(i8),
+    WheelStep,
+}
+
+impl std::fmt::Debug for Press {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named = |index: u32| {
+            crate::settings::ACTIONS
+                .iter()
+                .find(|(action, ..)| *action as u32 == index)
+                .map(|(action, ..)| *action)
+        };
+        match self {
+            Press::Action(index) => match named(*index) {
+                Some(action) => write!(f, "{action:?}"),
+                None => write!(f, "action {index}"),
+            },
+            Press::Mod(index) => write!(f, "mod input {index}"),
+            Press::Pick(step) => write!(f, "item picker step {step}"),
+            Press::WheelStep => write!(f, "power wheel step"),
+        }
+    }
+}
+
+/// The actions of `pressed` that `source` pressed anew, without the echoes
+/// of presses another device made a moment before (`Echoes::fresh`).
+pub(crate) fn fresh_actions(echoes: &mut Echoes<Press>, pressed: Bits, source: Source) -> Bits {
+    let mut fresh = 0;
+    let mut left = pressed;
+    while left != 0 {
+        let index = left.trailing_zeros();
+        left &= left - 1;
+        if echoes.fresh(Press::Action(index), source) {
+            fresh |= 1 << index;
+        }
+    }
+    fresh
 }
 
 /// How long a press of Crouch (toggle) while running holds Crouch, so that
@@ -2980,10 +3055,20 @@ impl Plugin for PadPlugin {
             .init_resource::<ModActions>()
             .init_resource::<ScriptedPad>()
             .init_resource::<PadPresses>()
+            .init_resource::<crate::input_devices::Reading>()
             .add_message::<Rumble>()
             // Bevy's, which a run without its gamepad plugin (headless)
             // lacks.
             .add_message::<GamepadRumbleRequest>()
+            // The devices the player chose are the only ones any reader
+            // hears (`input_devices`).
+            .add_systems(
+                PreUpdate,
+                crate::input_devices::lock
+                    .after(bevy::input::InputSystems)
+                    .before(Settled)
+                    .before(crate::swallow::hold_up),
+            )
             .add_systems(
                 PreUpdate,
                 // Photo mode keeps the actions for itself and leaves play

@@ -170,9 +170,10 @@ pub fn plan_verb(
         }
     };
     let client_request = Request::of(&decoded);
-    let client = installer.prepare(&client_request, false);
-    let (client_check, client_after) = match &client {
+    let mut client = installer.prepare(&client_request, false);
+    let (client_check, client_after) = match &mut client {
         Ok(client) => {
+            client.plan.adopt_voices(&decoded);
             let check = client.plan.check(&decoded);
             let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena())
                 .expect("one seat in the arena");

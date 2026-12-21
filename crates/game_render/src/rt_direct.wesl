@@ -14,7 +14,10 @@ enable wgpu_ray_query;
 
 const RT_DI_W: u32 = 960u;
 const RT_DI_H: u32 = 540u;
-const RT_DI_PIXELS: u32 = 518400u;
+// 8x8 tiled capacity covering 960x544 (120 x 68 tiles x 64 texels/tile).
+const RT_DI_PIXELS: u32 = 522240u;
+// 8x8 tiled full-res capacity covering 2560x1440 (320 x 180 tiles x 64 texels/tile).
+const RT_DI_FULL_PIXELS: u32 = 3686400u;
 
 const FITTED_CELLS: u32 = 648u;
 const FITTED_COLOUR_MOST: f32 = 4.0;
@@ -37,15 +40,14 @@ struct RtDirectHeader {
     sun1_col_sun2: vec4<f32>,
 }
 
-struct RtDirectTexel {
-    irrad_depth: vec4<f32>,
-    dom_sun: vec4<f32>,
-    normal_sun2: vec4<f32>,
-}
-
+// Packed 16-byte ReSTIR DI texel stored in 8x8 tile order:
+// Half-res: x = f16(rad.x, rad.y), y = f16(rad.z, lin_depth),
+//   z = snorm8(dom_dir.xyz) | unorm8(sqrt(dom_len / 16)) << 24,
+//   w = oct8(surf_n) | unorm8(sun1_vis) << 16 | unorm8(sun2_vis) << 24.
+// Full-res (flag bit 32): y.hi = f16(upsample_weight), w.lo = f16(prepass_view_dist).
 struct RtDirectGrid {
     header: RtDirectHeader,
-    texels: array<RtDirectTexel, 518400>,
+    texels: array<vec4<u32>, 3686400>,
 }
 
 struct RtReservoir {
@@ -63,7 +65,7 @@ struct RtDirectParams {
     sun2_dir_on: vec4<f32>,
     sun2_col_reset: vec4<f32>,
     tex_dims: vec4<u32>,
-    extra: vec4<f32>,
+    extra: vec4<u32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -79,6 +81,7 @@ struct RtDirectParams {
 @group(0) @binding(10) var<storage, read_write> out_grid: RtDirectGrid;
 @group(0) @binding(11) var<storage, read> irrad_prev: array<RtIrradHistory>;
 @group(0) @binding(12) var<storage, read_write> irrad_next: array<RtIrradHistory>;
+@group(0) @binding(13) var<storage, read_write> half_grid: array<vec4<u32>, 522240>;
 
 fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
     let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
@@ -123,6 +126,37 @@ fn pcg_next(state: ptr<function, u32>) -> f32 {
     let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
     let out = (word >> 22u) ^ word;
     return f32(out & 0xffffffu) / 16777216.0;
+}
+
+fn tiled_idx(xy: vec2<u32>, tiles_x: u32) -> u32 {
+    let tile = (xy.y >> 3u) * tiles_x + (xy.x >> 3u);
+    return min((tile << 6u) | ((xy.y & 7u) << 3u) | (xy.x & 7u), RT_DI_PIXELS - 1u);
+}
+
+fn oct8_encode(n: vec3<f32>) -> u32 {
+    let s = abs(n.x) + abs(n.y) + abs(n.z);
+    var p = n.xy / max(s, 1e-6);
+    if n.z < 0.0 {
+        let sign_x = select(-1.0, 1.0, p.x >= 0.0);
+        let sign_y = select(-1.0, 1.0, p.y >= 0.0);
+        p = vec2<f32>((1.0 - abs(p.y)) * sign_x, (1.0 - abs(p.x)) * sign_y);
+    }
+    return pack4x8snorm(vec4<f32>(clamp(p, vec2<f32>(-1.0), vec2<f32>(1.0)), 0.0, 0.0)) & 0xffffu;
+}
+
+fn pack_rt_di_texel(rad: vec3<f32>, lin_depth: f32, dom: vec3<f32>, surf_n: vec3<f32>, sun1: f32, sun2: f32) -> vec4<u32> {
+    let r = clamp(rad, vec3<f32>(0.0), vec3<f32>(65000.0));
+    let d = clamp(lin_depth, 0.0, 65000.0);
+    let w0 = pack2x16float(vec2<f32>(r.x, r.y));
+    let w1 = pack2x16float(vec2<f32>(r.z, d));
+    let dom_len = length(dom);
+    let dom_dir = select(vec3<f32>(0.0), dom / dom_len, dom_len > 1e-6);
+    let dom_mag = u32(round(clamp(sqrt(dom_len * 0.0625), 0.0, 1.0) * 255.0));
+    let w2 = (pack4x8snorm(vec4<f32>(dom_dir, 0.0)) & 0x00ffffffu) | (dom_mag << 24u);
+    let s1 = u32(round(clamp(sun1, 0.0, 1.0) * 255.0));
+    let s2 = u32(round(clamp(sun2, 0.0, 1.0) * 255.0));
+    let w3 = oct8_encode(surf_n) | (s1 << 16u) | (s2 << 24u);
+    return vec4<u32>(w0, w1, w2, w3);
 }
 
 fn oct_encode(n: vec3<f32>) -> u32 {
@@ -289,7 +323,8 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= dims.x || gid.y >= dims.y {
         return;
     }
-    let idx = gid.y * dims.x + gid.x;
+    let tiles_x = (dims.x + 7u) >> 3u;
+    let idx = tiled_idx(gid.xy, tiles_x);
     let tap = vp_tap_of(gid.xy, dims);
     let depth_val = textureLoad(depth_tex, tap, 0i);
     if depth_val <= 1e-6 {
@@ -383,7 +418,7 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 min(u32(prev_uv.x * f32(dims.x)), dims.x - 1u),
                 min(u32(prev_uv.y * f32(dims.y)), dims.y - 1u),
             );
-            let prev_idx = pxy.y * dims.x + pxy.x;
+            let prev_idx = tiled_idx(pxy, tiles_x);
             let prev = res_prev[min(prev_idx, RT_DI_PIXELS - 1u)];
             if prev.light_data.x != NONE_LIGHT && prev.light_data.y > 0u {
                 let prev_depth = bitcast<f32>(prev.light_data.w);
@@ -422,20 +457,22 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= dims.x || gid.y >= dims.y {
         return;
     }
-    if gid.x == 0u && gid.y == 0u {
+    let full_up = di_params.extra.z != 0u;
+    if gid.x == 0u && gid.y == 0u && !full_up {
         out_grid.header = di_params.header;
     }
-    let idx = gid.y * dims.x + gid.x;
+    let tiles_x = (dims.x + 7u) >> 3u;
+    let idx = tiled_idx(gid.xy, tiles_x);
     let tap = vp_tap_of(gid.xy, dims);
     let depth_val = textureLoad(depth_tex, tap, 0i);
     if depth_val <= 1e-6 {
         res_next[min(idx, RT_DI_PIXELS - 1u)] = empty_reservoir();
         irrad_next[min(idx, RT_DI_PIXELS - 1u)] = RtIrradHistory(vec4<f32>(0.0), vec4<f32>(0.0));
-        out_grid.texels[min(idx, RT_DI_PIXELS - 1u)] = RtDirectTexel(
-            vec4<f32>(0.0),
-            vec4<f32>(0.0, 1.0, 0.0, 1.0),
-            vec4<f32>(0.0, 1.0, 0.0, 1.0),
-        );
+        if full_up {
+            half_grid[min(idx, RT_DI_PIXELS - 1u)] = vec4<u32>(0u);
+        } else {
+            out_grid.texels[min(idx, RT_DI_FULL_PIXELS - 1u)] = vec4<u32>(0u);
+        }
         return;
     }
     let center = res_temp[min(idx, RT_DI_PIXELS - 1u)];
@@ -460,7 +497,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rad = 1.5 + pcg_next(&rng) * 4.5;
         let off = vec2<i32>(i32(round(cos(ang) * rad)), i32(round(sin(ang) * rad)));
         let nxy = clamp(vec2<i32>(gid.xy) + off, vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
-        let n_idx = u32(nxy.y) * dims.x + u32(nxy.x);
+        let n_idx = tiled_idx(vec2<u32>(nxy), tiles_x);
         let nb = res_temp[min(n_idx, RT_DI_PIXELS - 1u)];
         if nb.light_data.x == NONE_LIGHT || nb.light_data.y == 0u {
             continue;
@@ -597,7 +634,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if pc.x < 0 || pc.y < 0 || pc.x >= i32(dims.x) || pc.y >= i32(dims.y) {
                         continue;
                     }
-                    let pidx = u32(pc.y) * dims.x + u32(pc.x);
+                    let pidx = tiled_idx(vec2<u32>(pc), tiles_x);
                     let p_res = res_prev[min(pidx, RT_DI_PIXELS - 1u)];
                     let p_hist = irrad_prev[min(pidx, RT_DI_PIXELS - 1u)];
                     if p_hist.irrad_hist.w <= 0.0 {
@@ -644,13 +681,203 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let suns_packed = bitcast<f32>(pack2x16unorm(vec2<f32>(acc_sun1, acc_sun2)));
+    let clean_rad = sanitize_hdr(acc_rad);
+    let clean_dom = sanitize_signed(acc_dom);
     irrad_next[min(idx, RT_DI_PIXELS - 1u)] = RtIrradHistory(
-        vec4<f32>(sanitize_hdr(acc_rad), hist_len),
-        vec4<f32>(sanitize_signed(acc_dom), suns_packed),
+        vec4<f32>(clean_rad, hist_len),
+        vec4<f32>(clean_dom, suns_packed),
     );
-    out_grid.texels[min(idx, RT_DI_PIXELS - 1u)] = RtDirectTexel(
-        vec4<f32>(sanitize_hdr(acc_rad), sanitize_scalar(lin_depth, 60000.0)),
-        vec4<f32>(sanitize_signed(acc_dom), sanitize_scalar(acc_sun1, 1.0)),
-        vec4<f32>(surf_n, sanitize_scalar(acc_sun2, 1.0)),
+    let packed_texel = pack_rt_di_texel(
+        clean_rad,
+        sanitize_scalar(lin_depth, 60000.0),
+        clean_dom,
+        surf_n,
+        sanitize_scalar(acc_sun1, 1.0),
+        sanitize_scalar(acc_sun2, 1.0),
+    );
+    if full_up {
+        half_grid[min(idx, RT_DI_PIXELS - 1u)] = packed_texel;
+    } else {
+        out_grid.texels[min(idx, RT_DI_FULL_PIXELS - 1u)] = packed_texel;
+    }
+}
+
+var<workgroup> sh_irr_depth: array<vec4<f32>, 49>;
+var<workgroup> sh_dom_s1: array<vec4<f32>, 49>;
+var<workgroup> sh_n_s2: array<vec4<f32>, 49>;
+
+fn rt_di_oct8_decode(packed: u32) -> vec3<f32> {
+    let e = unpack4x8snorm(packed).xy;
+    var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if v.z < 0.0 {
+        let sx = select(-1.0, 1.0, v.x >= 0.0);
+        let sy = select(-1.0, 1.0, v.y >= 0.0);
+        let vx = (1.0 - abs(v.y)) * sx;
+        let vy = (1.0 - abs(v.x)) * sy;
+        v.x = vx;
+        v.y = vy;
+    }
+    return select(vec3<f32>(0.0, 1.0, 0.0), normalize(v), dot(v, v) > 1e-8);
+}
+
+fn pack_rt_di_full(
+    irrad: vec3<f32>,
+    weight: f32,
+    view_dist: f32,
+    dom_vec: vec3<f32>,
+    sun1_vis: f32,
+    sun2_vis: f32,
+) -> vec4<u32> {
+    let r = clamp(irrad, vec3<f32>(0.0), vec3<f32>(65000.0));
+    let dom_len = length(dom_vec);
+    let dom_dir = select(vec3<f32>(0.0), dom_vec / max(dom_len, 1e-6), dom_len > 1e-6);
+    let dom_s = u32(round(sqrt(clamp(dom_len, 0.0, 16.0) / 16.0) * 255.0));
+    let dom_xyz = pack4x8snorm(vec4<f32>(dom_dir, 0.0)) & 0x00ffffffu;
+    let depth_f16 = pack2x16float(vec2<f32>(sanitize_scalar(view_dist, 65000.0), 0.0)) & 0xffffu;
+    let s1 = u32(round(clamp(sun1_vis, 0.0, 1.0) * 255.0));
+    let s2 = u32(round(clamp(sun2_vis, 0.0, 1.0) * 255.0));
+    return vec4<u32>(
+        pack2x16float(vec2<f32>(r.x, r.y)),
+        pack2x16float(vec2<f32>(r.z, sanitize_scalar(weight, 65000.0))),
+        dom_xyz | (dom_s << 24u),
+        depth_f16 | (s1 << 16u) | (s2 << 24u),
+    );
+}
+
+// Full-resolution 3x3 bilateral upsample of `half_grid` using a 7x7 LDS halo
+// (`49` decoded half-res texels shared by all 64 pixels in an 8x8 workgroup).
+@compute @workgroup_size(8, 8, 1)
+fn upsample_full(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let vp_dims = di_params.extra.xy;
+    let half_dims = active_dims();
+    let half_tiles_x = (half_dims.x + 7u) >> 3u;
+    let half_max = vec2<i32>(half_dims) - vec2<i32>(1);
+    let vp_origin = di_params.header.vp_bounds.xy;
+    let vp_size = max(di_params.header.vp_bounds.zw, vec2<f32>(1.0));
+
+    let uv_min = clamp((vec2<f32>(wid.xy * 8u) + vec2<f32>(0.5)) / vp_size, vec2<f32>(0.0), vec2<f32>(0.9999));
+    let tile_origin = vec2<i32>(round(uv_min * vec2<f32>(half_dims) - vec2<f32>(0.5))) - vec2<i32>(1);
+
+    let lid_linear = lid.y * 8u + lid.x;
+    if lid_linear < 49u {
+        let lx = i32(lid_linear % 7u);
+        let ly = i32(lid_linear / 7u);
+        let hp = vec2<u32>(clamp(tile_origin + vec2<i32>(lx, ly), vec2<i32>(0), half_max));
+        let hidx = tiled_idx(hp, half_tiles_x);
+        let texel = half_grid[min(hidx, RT_DI_PIXELS - 1u)];
+        let rg = unpack2x16float(texel.x);
+        let bz = unpack2x16float(texel.y);
+        let dom_s = f32(texel.z >> 24u) * (1.0 / 255.0);
+        let dom_vec = unpack4x8snorm(texel.z).xyz * (dom_s * dom_s * 16.0);
+        let tap_n = rt_di_oct8_decode(texel.w);
+        let sun1 = f32((texel.w >> 16u) & 0xffu) * (1.0 / 255.0);
+        let sun2 = f32(texel.w >> 24u) * (1.0 / 255.0);
+        sh_irr_depth[lid_linear] = vec4<f32>(rg.x, rg.y, bz.x, bz.y);
+        sh_dom_s1[lid_linear] = vec4<f32>(dom_vec, sun1);
+        sh_n_s2[lid_linear] = vec4<f32>(tap_n, sun2);
+    }
+    workgroupBarrier();
+
+    if gid.x >= vp_dims.x || gid.y >= vp_dims.y {
+        return;
+    }
+    if gid.x == 0u && gid.y == 0u {
+        out_grid.header = RtDirectHeader(
+            vec4<u32>(vp_dims.x, vp_dims.y, di_params.header.dims_flags.z | 32u, di_params.header.dims_flags.w),
+            di_params.header.vp_bounds,
+            di_params.header.sun1_dir_on,
+            di_params.header.sun1_col_sun2,
+        );
+    }
+    let full_tiles_x = (vp_dims.x + 7u) >> 3u;
+    let full_idx = (((gid.y >> 3u) * full_tiles_x + (gid.x >> 3u)) << 6u) | ((gid.y & 7u) << 3u) | (gid.x & 7u);
+
+    let tex_max = max(vec2<i32>(di_params.tex_dims.xy), vec2<i32>(1)) - vec2<i32>(1);
+    let tap = clamp(vec2<i32>(vp_origin) + vec2<i32>(gid.xy), vec2<i32>(0), tex_max);
+    let depth_val = textureLoad(depth_tex, tap, 0i);
+    if depth_val <= 1e-6 {
+        out_grid.texels[min(full_idx, RT_DI_FULL_PIXELS - 1u)] = vec4<u32>(0u, 0u, 0u, 0xffff0000u);
+        return;
+    }
+    let view_dist = view_distance(depth_val);
+    let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
+    let has_n = dot(raw_n, raw_n) > 1e-6;
+    let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
+
+    let uv = clamp((vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vp_size, vec2<f32>(0.0), vec2<f32>(0.9999));
+    let coord = uv * vec2<f32>(half_dims) - vec2<f32>(0.5);
+    let base = vec2<i32>(round(coord));
+    let rel_base = base - tile_origin;
+
+    var acc_irr = vec3<f32>(0.0);
+    var acc_dom = vec3<f32>(0.0);
+    var acc_sun1 = 0.0;
+    var acc_sun2 = 0.0;
+    var acc_w = 0.0;
+    var best_w = -1.0;
+    var best_irr = vec3<f32>(0.0);
+    var best_dom = vec3<f32>(0.0);
+    var best_s1 = 1.0;
+    var best_s2 = 1.0;
+    let inv_d_scale = 1.0 / max(view_dist * 0.07, 0.10);
+
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let lp = clamp(rel_base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(6));
+            let lidx = u32(lp.y * 7 + lp.x);
+            let irr_d = sh_irr_depth[lidx];
+            let tap_depth = irr_d.w;
+            if tap_depth <= 1e-4 {
+                continue;
+            }
+            let dom_s1 = sh_dom_s1[lidx];
+            let n_s2 = sh_n_s2[lidx];
+            let off = vec2<f32>(base + vec2<i32>(dx, dy)) - coord;
+            let nd = max(dot(n_s2.xyz, geom_n), 0.0);
+            let nd2 = nd * nd;
+            let nw = select(1.0, nd2 * nd2 + 0.02, has_n);
+            let w = exp(-dot(off, off) * 1.15 - abs(tap_depth - view_dist) * inv_d_scale) * nw;
+            if w > best_w {
+                best_w = w;
+                best_irr = irr_d.xyz;
+                best_dom = dom_s1.xyz;
+                best_s1 = dom_s1.w;
+                best_s2 = n_s2.w;
+            }
+            acc_irr = acc_irr + irr_d.xyz * w;
+            acc_dom = acc_dom + dom_s1.xyz * w;
+            acc_sun1 = acc_sun1 + dom_s1.w * w;
+            acc_sun2 = acc_sun2 + n_s2.w * w;
+            acc_w = acc_w + w;
+        }
+    }
+
+    var out_irr = vec3<f32>(0.0);
+    var out_dom = vec3<f32>(0.0);
+    var out_s1 = 1.0;
+    var out_s2 = 1.0;
+    if acc_w > 1e-4 {
+        let inv = 1.0 / acc_w;
+        out_irr = acc_irr * inv;
+        out_dom = acc_dom * inv;
+        out_s1 = acc_sun1 * inv;
+        out_s2 = acc_sun2 * inv;
+    } else if best_w >= 0.0 {
+        out_irr = best_irr;
+        out_dom = best_dom;
+        out_s1 = best_s1;
+        out_s2 = best_s2;
+    }
+    out_grid.texels[min(full_idx, RT_DI_FULL_PIXELS - 1u)] = pack_rt_di_full(
+        out_irr,
+        acc_w,
+        view_dist,
+        out_dom,
+        out_s1,
+        out_s2,
     );
 }

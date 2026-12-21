@@ -11,6 +11,7 @@
 //! snapshot's objects refer to it by number and carry only what changes
 //! (a door's state, who stands in a trigger).
 
+use crate::math::DetFloat as _;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -451,7 +452,7 @@ impl ForceRoom {
     pub fn new(rating: i32, faces: Vec<[[f32; 2]; 3]>) -> ForceRoom {
         let bounds = faces.iter().flatten().fold(
             [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
-            |[x0, y0, x1, y1], [x, y]| [x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)],
+            |[x0, y0, x1, y1], [x, y]| [x0.fmin(*x), y0.fmin(*y), x1.fmax(*x), y1.fmax(*y)],
         );
         ForceRoom {
             rating,
@@ -534,7 +535,7 @@ impl ForceRules {
                 force_costs.charisma_ease_k1
             };
             if factor > 1.0 && charisma > 0 && ease > 0.0 {
-                factor = (factor + charisma as f32 * -ease).max(1.0);
+                factor = (factor + charisma as f32 * -ease).fmax(1.0);
             }
             cost = (cost as f32 * factor) as i32;
         }

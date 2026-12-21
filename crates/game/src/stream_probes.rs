@@ -1279,6 +1279,7 @@ pub fn probes() -> Checks {
             // Real imported-store path check (`Medium #8`): run against the
             // installer's real `AreaCache` (with bakes/import when present) and
             // assert 0 disallowed reads + 0 voice reads whenever `gathered_stored`.
+            // Its plan must also match the cold plan (the digest check below).
             rec.clear();
             let rec_live = session::plan_with_additions(
                 &rec,
@@ -1314,6 +1315,7 @@ pub fn probes() -> Checks {
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
                 || rec_cold.level.digest() != rec_warm.level.digest()
+                || rec_cold.level.digest() != rec_live.level.digest()
             {
                 return Err(format!("{label}/{module} Plan digest mismatch"));
             }

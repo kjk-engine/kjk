@@ -64,6 +64,7 @@ use ui::vm::{DialogView, RequestsView};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
+use crate::input_devices::{Echoes, Source};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
@@ -85,6 +86,16 @@ const DIGITS: [(KeyCode, KeyCode); 9] = [
     (KeyCode::Digit9, KeyCode::Numpad9),
 ];
 pub(crate) const CONFIRM: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
+
+/// What a press does in a conversation, as `Echoes` tells a press from its
+/// echo: confirm (an answer, or a skip), leave, or a move of the highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Confirm,
+    Leave,
+    Up,
+    Down,
+}
 
 /// Whether the conversation screen reads `key` itself: a reply's number,
 /// a key that picks the reply in focus or moves on the line (`CONFIRM`),
@@ -1341,7 +1352,13 @@ fn answer(
     mut wheel: MessageReader<MouseWheel>,
     mut last: Local<Option<Vec2>>,
     pad: Res<PadPresses>,
+    (reading, time, mut echoes): (
+        Option<Res<crate::input_devices::Reading>>,
+        Res<Time>,
+        Local<Echoes<Reply>>,
+    ),
 ) {
+    echoes.tick(time.delta_secs());
     let Some(own) = own else {
         return;
     };
@@ -1392,9 +1409,19 @@ fn answer(
     }
     // A pad's A confirms, B leaves, the D-pad or the stick moves the
     // highlight (what it held is taken as the conversation lets it go,
-    // `pad::sample`).
+    // `pad::sample`). One press heard from the keyboard and from a pad is
+    // one press (`input_devices::Echoes`). `PadPresses` has already merged
+    // the pads into one.
+    let pads = Source::Pad(Entity::PLACEHOLDER);
+    let mut once = |reply: Reply, by_keys: bool, by_pad: bool| {
+        (by_keys && echoes.fresh(reply, Source::Keys)) | (by_pad && echoes.fresh(reply, pads))
+    };
     let pressed = |codes: &[KeyCode]| codes.iter().any(|code| keys.just_pressed(*code));
-    let confirmed = pressed(&CONFIRM) || pad.any(&[GamepadButton::South]);
+    let confirmed = once(
+        Reply::Confirm,
+        pressed(&CONFIRM),
+        pad.any(&[GamepadButton::South]),
+    );
     let clicked = buttons
         .as_ref()
         .is_some_and(|b| b.just_pressed(MouseButton::Left));
@@ -1410,8 +1437,12 @@ fn answer(
     };
     // The screen as it was last drawn, and the pointer in window pixels.
     let window_size = windows.iter().next().map(|(window, _)| window.size());
+    // "Controller only" leaves the pointer out too, so a trackpad that
+    // moves the mouse does not move the highlight.
+    let pointing = reading.as_deref().is_none_or(|reading| reading.keys);
     let pointer = windows
         .iter()
+        .filter(|_| pointing)
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
     let custom_dialog = ui
         .as_deref()
@@ -1446,9 +1477,11 @@ fn answer(
     let leave_key = map.key(KeyAction::LeaveTalk);
     let on_leave = pointer_hit == Some(ui::over_play::DialogHit::Leave);
     if snapshot.may_leave(own.0, talk) == Some(true)
-        && (map.key_pressed(KeyAction::LeaveTalk, &keys)
-            || pad.any(&[GamepadButton::East])
-            || clicked && on_leave)
+        && (once(
+            Reply::Leave,
+            map.key_pressed(KeyAction::LeaveTalk, &keys),
+            pad.any(&[GamepadButton::East]),
+        ) || clicked && on_leave)
     {
         input.pick = Some(Pick::Leave);
         take(&mut swallowed);
@@ -1552,10 +1585,17 @@ fn answer(
         take(&mut swallowed);
         return;
     }
-    let step =
-        i32::from(keys.just_pressed(KeyCode::ArrowDown) || pad.any(&[GamepadButton::DPadDown]))
-            - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
-            - pad.flick.y;
+    let down = once(
+        Reply::Down,
+        keys.just_pressed(KeyCode::ArrowDown),
+        pad.any(&[GamepadButton::DPadDown]),
+    );
+    let up = once(
+        Reply::Up,
+        keys.just_pressed(KeyCode::ArrowUp),
+        pad.any(&[GamepadButton::DPadUp]),
+    );
+    let step = i32::from(down) - i32::from(up) - pad.flick.y;
     input.focus = (i32::from(input.focus) + step).rem_euclid(i32::from(offered)) as u8;
     if step != 0
         && let Some((placed, _)) = &placed

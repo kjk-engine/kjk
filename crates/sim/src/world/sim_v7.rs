@@ -3,6 +3,7 @@
 //! `kjk_combat_tick` / `kjk_on_mode_change` / ABI v7 `kjk_on_action` dispatch
 //! (PR 5.2).
 
+use crate::math::DetFloat as _;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -126,7 +127,7 @@ impl ActorSnap {
                 ),
                 None => ([0.0; 3], [0.0; 3], 0.0, [0.0; 3], [0.0; 3]),
             };
-            let personal_space_m = super::movement::personal_space(object).max(0.25);
+            let personal_space_m = super::movement::personal_space(object).fmax(0.25);
             let in_party = super::in_party(avatar, &fighting.0);
             let faction = fighting.0.faction.unwrap_or(effective.faction);
             let side = Side {
@@ -1255,7 +1256,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             .facts
             .nearest_use_point(soles_m)
             .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
-        Some(d_center.min(d_use))
+        Some(d_center.fmin(d_use))
     }
 
     fn query_round_anim(
@@ -2408,10 +2409,10 @@ fn spawn_classic_grenade(
     let horiz = (dx * dx + dy * dy).sqrt();
     let dist_m = (dx * dx + dy * dy + dz * dz).sqrt() * UNIT;
     let g = book.movement.air.gravity;
-    let speed_mps = (launched.speed_per_log * collision::trig::ln(dist_m.max(1.0))
+    let speed_mps = (launched.speed_per_log * collision::trig::ln(dist_m.fmax(1.0))
         + launched.speed_base)
-        .max(1.0);
-    let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).max(0.20);
+        .fmax(1.0);
+    let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).fmax(0.20);
     let flight_s = (dist_m / speed_mps).clamp(0.20, max_flight_s);
     let velocity = if horiz > 1.0 {
         [

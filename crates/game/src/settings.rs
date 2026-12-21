@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 93] = [
+const DEFAULTS: [(&str, &str); 94] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1401,6 +1401,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     ("pad.deadzone", "0.13"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
+    (ui::screens::options::INPUT_DEVICES, "auto"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
     ("sound.music", "1.00"),
@@ -1866,6 +1867,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
             crate::aim_assist_tune::ON,
+            ui::screens::options::INPUT_DEVICES,
         ],
         "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
@@ -2644,6 +2646,16 @@ impl Settings {
                 }
                 Some((*action, chord))
             }),
+        )
+    }
+
+    /// The devices the game reads, as the controller page sets them
+    /// (`input_devices`).
+    pub fn input_devices(&self) -> crate::input_devices::InputDevices {
+        crate::input_devices::InputDevices::named(
+            self.values
+                .get(ui::screens::options::INPUT_DEVICES)
+                .map_or("auto", String::as_str),
         )
     }
 
@@ -3717,6 +3729,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
+            .insert_resource(settings.input_devices())
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.display())
@@ -3828,10 +3841,11 @@ pub(crate) fn apply(
         ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, ui): (
+    (mut occlusion, mut cloth, ui, mut devices): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
         Option<ResMut<Ui>>,
+        ResMut<crate::input_devices::InputDevices>,
     ),
 ) {
     let mut changed = false;
@@ -3852,6 +3866,7 @@ pub(crate) fn apply(
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
+        devices.set_if_neq(settings.input_devices());
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         display.set_if_neq(settings.display());

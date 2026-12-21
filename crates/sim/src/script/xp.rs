@@ -10,6 +10,7 @@
 //! challenge rating is worth at the party's level (`xptable.2da`): the
 //! engine's, no script gives it.
 
+use crate::math::DetFloat as _;
 use script_ncs::vm::{ObjectId, Value};
 
 use super::engine::{Bound, Engine, int, object, text};
@@ -59,7 +60,7 @@ impl Experience {
         let Some(row) = self.kills.get(row) else {
             return 0;
         };
-        let column = (challenge.max(0.0) as usize).min(row.len().saturating_sub(1));
+        let column = (challenge.fmax(0.0) as usize).min(row.len().saturating_sub(1));
         row.get(column).copied().unwrap_or(0)
     }
 

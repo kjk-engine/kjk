@@ -4,6 +4,7 @@
 //! While the world holds (`super::holds`) it waits hidden where it is, and
 //! comes back behind the leader as the hold ends.
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 use collision::{Contents, Extents, UNIT};
 
@@ -180,7 +181,7 @@ pub(in crate::world) fn fly(
             (ahead * sin - right * cos) * flight_rules.speed_m,
             up * flight_rules.climb_m,
         ];
-        let closing = (flight_rules.response * dt).min(1.0);
+        let closing = (flight_rules.response * dt).fmin(1.0);
         for (v, want) in remote.velocity.iter_mut().zip(wanted) {
             *v += (want - *v) * closing;
         }
@@ -238,8 +239,8 @@ pub(in crate::world) fn fly(
         let up = level.with(states, |world| {
             world.trace(from, to, &Extents::POINT, Contents::SOLID)
         });
-        let high = (up.end[2] - 2.0 * flight_rules.half_size_m).max(low);
-        let target_z = next[2].clamp(low, high.min(floor + flight_rules.floor_max_m));
+        let high = (up.end[2] - 2.0 * flight_rules.half_size_m).fmax(low);
+        let target_z = next[2].clamp(low, high.fmin(floor + flight_rules.floor_max_m));
         let vert = [remote.at[0], remote.at[1], target_z];
         let part = level.with(states, |world| {
             world.trace(remote.at, vert, &bounds, DROID_SOLID)
@@ -261,7 +262,14 @@ pub(crate) fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
 
 /// [`leashed`] using a configured leash radius.
 pub(crate) fn leashed_with_rules(party: &[[f32; 3]], at: [f32; 3], leash_m: f32) -> [f32; 3] {
-    let apart = |of: &[f32; 3]| (0..3).map(|i| (of[i] - at[i]).powi(2)).sum::<f32>();
+    let apart = |of: &[f32; 3]| {
+        (0..3)
+            .map(|i| {
+                let d = of[i] - at[i];
+                d * d
+            })
+            .sum::<f32>()
+    };
     let Some(anchor) = party
         .iter()
         .copied()

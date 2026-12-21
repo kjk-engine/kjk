@@ -149,7 +149,10 @@ fn launches() -> Result<String, String> {
     let near = at.is_some_and(|at| {
         let wanted = [stood[0], stood[1], stood[2] + 1.5];
         (0..3)
-            .map(|i| (at[i] - wanted[i]).powi(2))
+            .map(|i| {
+                let d = at[i] - wanted[i];
+                d * d
+            })
             .sum::<f32>()
             .sqrt()
             <= 1.0
