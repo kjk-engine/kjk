@@ -12,6 +12,7 @@ mod ground_materials;
 mod ground_query;
 mod light_files;
 mod look_files;
+mod metal_materials;
 mod replacement_models;
 mod return_to_menu;
 mod room_parts;

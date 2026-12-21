@@ -5485,6 +5485,11 @@ pub fn module_scene_with(
     if let Some(stones) = stones {
         scene.builds.insert(Arc::new(stones));
     }
+    match area_data.metals() {
+        Ok(metals) if metals.is_empty() => {}
+        Ok(metals) => scene.builds.insert(Arc::new(crate::surface_metal::AreaMetals::load(metals, None))),
+        Err(why) => bevy::log::warn!("metal: {why}, so no metal is drawn"),
+    }
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)
 }

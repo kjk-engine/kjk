@@ -415,6 +415,18 @@ impl AreaData {
         Ok(materials.barks.first().cloned())
     }
 
+    /// The metals and cloth of the area (`surface_metal`), those of every
+    /// mod's surface file in load order, without their pictures.
+    pub fn metals(&self) -> Result<Vec<crate::surface_metal::Metal>, String> {
+        let mut metals = Vec::new();
+        for file in &self.walls.metals {
+            let read = crate::surface_walls::Materials::read(file)
+                .map_err(|why| format!("{}: {why}", file.display()))?;
+            metals.extend(read.metals);
+        }
+        Ok(metals)
+    }
+
     /// The water map and the area's water file (`water_files`), when a mod
     /// has either and they parse.
     pub fn water(&self) -> Option<Arc<crate::water_files::WaterFiles>> {
@@ -783,6 +795,9 @@ impl Part for GroundPart {
 #[derive(Clone, Default)]
 struct WallsPart {
     file: Option<PathBuf>,
+    /// The surface files with `[[metal]]` entries (`surface_metal`), one a
+    /// mod at most, in load order.
+    metals: Vec<PathBuf>,
     bake: Vec<PathBuf>,
     /// The area's floor shape bake (`floor_bake`).
     floor_bake: Option<PathBuf>,
@@ -794,17 +809,31 @@ impl Part for WallsPart {
     const SYSTEM: System = System::Walls;
 
     fn read(mods: &[ModSource], area: &str) -> WallsPart {
-        let file = mods.iter().rev().find_map(|source| {
-            let ModSource::Dir(root) = source else {
-                return None;
-            };
-            // An authored rock atlas can be local to one area's replacement meshes.
-            let local = root.join("surface").join(format!("{area}.materials.toml"));
-            if local.is_file() {
-                return Some(local);
-            }
-            crate::surface_walls::file_of(root)
-        });
+        let files: Vec<(PathBuf, String)> = mods
+            .iter()
+            .filter_map(|source| {
+                let ModSource::Dir(root) = source else {
+                    return None;
+                };
+                // An authored rock atlas can be local to one area's replacement meshes.
+                let local = root.join("surface").join(format!("{area}.materials.toml"));
+                let file = if local.is_file() {
+                    local
+                } else {
+                    crate::surface_walls::file_of(root)?
+                };
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                Some((file, text))
+            })
+            .collect();
+        // A file of metals alone leaves the rock to the mods before it.
+        let file = (files.iter().rev())
+            .find(|(_, text)| !crate::surface_metal::metals_alone(text))
+            .map(|(file, _)| file.clone());
+        let metals: Vec<PathBuf> = (files.iter())
+            .filter(|(_, text)| text.contains("[[metal]]"))
+            .map(|(file, _)| file.clone())
+            .collect();
         let bake = mods
             .iter()
             .rev()
@@ -854,8 +883,21 @@ impl Part for WallsPart {
                 }
             }
         }
+        for file in &metals {
+            file.hash(&mut hasher);
+            std::fs::read(file).ok().hash(&mut hasher);
+            match crate::surface_walls::Materials::read(file) {
+                Ok(read) => {
+                    for path in read.metals.iter().flat_map(|metal| metal.pictures()) {
+                        stamp_path(path, &mut hasher);
+                    }
+                }
+                Err(why) => problem = Some(format!("{}: {why}", file.display())),
+            }
+        }
         WallsPart {
             file,
+            metals,
             bake,
             floor_bake,
             print: hasher.finish(),
