@@ -125,7 +125,9 @@ instead of ending the game.
 
 The render facts `vram_budget_mib` and `textures_reduced` and the dump
 facts under `video_memory` show the budget, the reserve, the pressure and
-the counts. On a capped run on an integrated card or on lavapipe, the
+the counts. `KJK_VIDEO_MEMORY_TRACE=1` adds one log line a second, under
+the target `video_memory_trace`, with the same numbers, for a chart of a
+run. On a capped run on an integrated card or on lavapipe, the
 memory in use is what wgpu has allocated, because lavapipe counts all of
 the system's memory as in use.
 

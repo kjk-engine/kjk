@@ -508,11 +508,48 @@ pub fn track(images: Option<Res<Assets<Image>>>, mut facts: Option<ResMut<consol
             pending / MIB,
         );
     }
+    trace(reading, used);
     if let Some(facts) = facts.as_deref_mut() {
         facts
             .0
             .insert("video_memory".into(), facts_json(reading, used));
     }
+}
+
+/// The variable that turns on one log line a second with the budget, the
+/// use, the reserve and the pressure, for charts of a run.
+const TRACE_VAR: &str = "KJK_VIDEO_MEMORY_TRACE";
+
+/// Logs the budget, the use, the reserve and the pressure under the target
+/// `video_memory_trace`, at most once a second, when `KJK_VIDEO_MEMORY_TRACE`
+/// is set.
+fn trace(reading: Reading, used: u64) {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os(TRACE_VAR).is_some());
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !*ON {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    info!(
+        target: "video_memory_trace",
+        "budget_mib={} driver_used_mib={} used_mib={} reserve_mib={} headroom_mib={} pressure={} \
+         reduced={} promoted={} refusals={} evictions={}",
+        reading.budget / MIB,
+        reading.used / MIB,
+        used / MIB,
+        RESERVE.load(Ordering::Relaxed) / MIB,
+        headroom() / MIB,
+        pressure().name(),
+        bevy::render::texture::textures_reduced(),
+        PROMOTED.load(Ordering::Relaxed),
+        REFUSALS.load(Ordering::Relaxed),
+        EVICTIONS.load(Ordering::Relaxed),
+    );
 }
 
 fn facts_json(reading: Reading, used: u64) -> serde_json::Value {
