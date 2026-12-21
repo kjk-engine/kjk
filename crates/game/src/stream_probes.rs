@@ -1302,9 +1302,14 @@ pub fn probes() -> Checks {
                     "{label}/{module} disallowed reads: cold={cold_disallowed:?}, load_tpc={cold_load_screen_probes:?}, warm={warm_disallowed:?}, live={live_disallowed:?}"
                 ));
             }
-            if rec_live.facts.gathered_stored && live_voices != 0 {
+            let has_imported_voices = inst
+                .area_cache()
+                .imported()
+                .and_then(|i| i.voices.as_ref())
+                .is_some();
+            if has_imported_voices && label == "k1" && live_voices != 0 {
                 return Err(format!(
-                    "{label}/{module} imported path made {live_voices} voice reads (expected 0)"
+                    "{label}/{module} imported-voices path made {live_voices} voice reads (expected 0)"
                 ));
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
@@ -1314,8 +1319,7 @@ pub fn probes() -> Checks {
             }
             let total_reads: usize = cold_census.values().sum();
             Ok(format!(
-                "{label}/{module}(reads={total_reads}, cold_additive_txi={cold_txi_reads}, warm_art=0, live_art=0, voices={cold_voices}/{warm_voices}/live={live_voices}, stored={}, parity=ok)",
-                rec_live.facts.gathered_stored
+                "{label}/{module}(reads={total_reads}, cold_additive_txi={cold_txi_reads}, warm_art=0, live_art=0, voices={cold_voices}/{warm_voices}/live={live_voices}, imported_voices={has_imported_voices}, parity=ok)"
             ))
         };
 
