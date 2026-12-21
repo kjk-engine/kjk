@@ -934,13 +934,20 @@ Sniper Shots in a row can leave at the gun's own rate. Until the shot
 leaves, the character walks and cannot jump. A stun, a knockdown, a
 weapon switch, putting the gun away or a medpac drops the shot, and a
 dropped shot costs nothing. The balance measurement
-(`kjk combat duel --only sniper_balance`, written up in
-`docs/superpowers/specs/2026-11-17-gunplay-sniper-balance.md`) found that
-Sniper Shot is worth using at long range while aiming. There it deals 1%
-to 64% more damage a second than plain aimed fire, and more against harder
-targets. Up close it is about even with plain aimed fire. Power Blast
-deals 1.4 to 4.1 times its damage a second, and 2.3 to 12 times its damage
-for each point of stamina. Without a special
+is `kjk combat duel --only sniper_balance`. It was first written up in
+`docs/superpowers/specs/2026-11-17-gunplay-sniper-balance.md`, before a
+Sniper Shot counted as at least 800 ms. The figures here are from
+2026-12-22. Sniper Shot is worth using at long range while aiming. At 30 m
+it deals 9% to 100% more damage a second than plain aimed fire with one
+pistol, two pistols or a blaster rifle. With a repeating blaster, whose
+plain shots scatter, it deals 122% to 269% more, which is still no more
+than about a pistol's Sniper Shot deals. At 6 m it deals from 17% less to
+43% more with the first three, and 40% to 107% more with a repeating
+blaster. Power Blast deals 1.2 to 3.8 times its damage a second with the
+first three, and 1.6 to 6.6 times its damage for each point of stamina.
+With a repeating blaster raised to aim, Power Blast deals 1 to 2.2 times
+its damage a second. From the hip at 30 m most of a repeating blaster's
+Power Blasts miss, and there Sniper Shot deals more. Without a special
 or the bar, [Feat attack] fires the primary. Creatures use theirs
 (`ai::choose_special`). Held, each gun shows KOTOR's own feat visual for as
 long as the button (`aim_fx`): a Power Blast's charge-up (`v_pb_p_gen`,
