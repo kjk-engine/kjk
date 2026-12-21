@@ -53,6 +53,37 @@ K1_DIR = os.environ.get("KJK_K1_DIR") or os.environ.get("KJK_KOTOR1") or ""
 UNDERWEAR_SWATCHES = ("charcoal", "navy", "olive", "sand", "burgundy")
 MACRO_KEYS = ("gender", "age", "muscle", "weight", "proportions", "height", "cupsize", "firmness")
 RACE_KEYS = ("caucasian", "asian", "african")
+
+# How far (metres) `pelvis_g` sits under `torso_g`. The two are siblings under `rootdummy`, so a clip
+# turns each about its own pivot. The retail bodies keep the pivots 16 mm (Carth) and 61 mm (Bastila)
+# apart. MHR's own hip centre is 171 mm and 96 mm under the spine joint, which tore the waist in flips.
+# The thighs keep MHR's own hip sockets.
+PELVIS_UNDER_TORSO_M = {"male": 0.018, "female": 0.025}
+
+# MHR finger -> the letter its retail bones carry (`rafngrb_g` is the right index finger's base).
+# A retail finger has two bones where MHR's has three, so MHR's middle and end joints share the tip.
+FINGERS = (("index", "afngr"), ("middle", "bfngr"), ("ring", "cfngr"), ("pinky", "dfngr"), ("thumb", "thumb"))
+FINGER_BONE_OF = {
+    f"{side}{mhr}_{joint}_g": f"{side}{retail}{part}_g"
+    for side in "lr"
+    for mhr, retail in FINGERS
+    for joint, part in (("b", "b"), ("t", "t"), ("d", "t"))
+}
+FINGER_BONES = tuple(dict.fromkeys(FINGER_BONE_OF.values()))
+# Where `bicepl_g` sits between the shoulder and the elbow. A clip only twists this bone along the arm.
+BICEPL_ALONG = 0.7
+# The elbow. A vertex blended between the upper arm and the forearm moves toward the joint as the arm
+# bends, so the elbow point flattens and the crook collapses. `ELBOW_BONES` are two extra bones per arm.
+# Each one rides still on the bone named here, but its bind matrix holds the skin `ELBOW_REACH` elbow
+# half-depths too far along that bone. One reaches past the elbow and the other reaches back from it.
+# A vertex follows both with the same weight. On a straight arm the two offsets cancel. On a bent arm
+# they add up to a push toward the elbow point, which grows with the bend.
+ELBOW_BONES = {
+    f"{s}{helper}_g": f"{s}{carrier}_g"
+    for s in "lr"
+    for helper, carrier in (("elbowu", "bicepl"), ("elbowf", "forearm"))
+}
+ELBOW_REACH = 1.8
 CURATED_SLIDER_IDS = (
     # Face (18)
     "head_width", "head_length", "face_shape", "forehead_height",
@@ -261,10 +292,16 @@ class GlbBuilder:
         )
         return mi
 
-    def add_skin_no_ibm(self, name: str, joint_nodes: list[int]) -> int:
+    def add_skin(self, name: str, joint_nodes: list[int]) -> int:
         si = len(self.g["skins"])
         self.g["skins"].append({"name": name, "joints": [int(j) for j in joint_nodes]})
         return si
+
+    def set_skin_binds(self, skin: int, binds: np.ndarray):
+        """`binds[i]` takes a vertex of the mesh into joint `i`'s own space (column-vector 4x4)."""
+        assert len(binds) == len(self.g["skins"][skin]["joints"])
+        columns = np.asarray(binds, dtype=np.float32).transpose(0, 2, 1).reshape(len(binds), 16)
+        self.g["skins"][skin]["inverseBindMatrices"] = self._append_acc(columns, 5126, "MAT4")
 
     def write(self, out_path: Path):
         while len(self.buf) % 4 != 0:
@@ -397,6 +434,7 @@ def project_glb_weights_to_mdl(
     remap_neck_to_torsoupr: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Maps 86-bone glb skin indices/weights cleanly onto the Track A KOTOR MDL skeleton.
+    Finger joints go to the retail finger bones (`FINGER_BONE_OF`) when `mdl_bones` has them.
     When `remap_neck_to_torsoupr=True`, routes `necklwr_g` and all head/neck descendants into
     `torsoupr_g` so the body neck seam stays 100% locked to `headhook` (child of `torsoupr_g`)."""
     mdl_map = {nm: i for i, nm in enumerate(mdl_bones)}
@@ -404,9 +442,9 @@ def project_glb_weights_to_mdl(
     i_tupr = mdl_map["torsoupr_g"]
     for gi, nm in enumerate(glb_bones):
         cur = gi
-        while cur >= 0 and glb_bones[cur] not in mdl_map:
+        while cur >= 0 and FINGER_BONE_OF.get(glb_bones[cur], glb_bones[cur]) not in mdl_map:
             cur = int(kotor_parent[cur])
-        mi = mdl_map[glb_bones[cur]] if cur >= 0 else 0
+        mi = mdl_map[FINGER_BONE_OF.get(glb_bones[cur], glb_bones[cur])] if cur >= 0 else 0
         if remap_neck_to_torsoupr and mdl_bones[mi] == "necklwr_g":
             mi = i_tupr
         g2m[gi] = mi
@@ -472,6 +510,69 @@ def weld_body_neck_to_torsoupr(
                 J_out[i, k] = j
                 W_out[i, k] = w / tot
     return J_out, W_out
+
+
+def shape_elbows(
+    V: np.ndarray, joints: dict[str, np.ndarray], bones: list[str], J4: np.ndarray, W4: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Shares the weight of `bicep_g` and `forearm_g` out again, between them, `bicepl_g` and `ELBOW_BONES`.
+
+    MHR's own weights cross from one bone to the other over the same length all around the arm, below
+    the joint. All other bones keep their weights. `V` and `joints` are in the mesh's own pose. The third
+    result holds, by elbow bone, how far its bind matrix holds the skin off its carrier.
+
+    Every length below is in elbow half-depths (about 40 mm on the female and 58 mm on the male), so the
+    same numbers fit both bodies. They were searched for over one pose from each of 12 clips.
+    """
+    def smooth(x: np.ndarray) -> np.ndarray:
+        x = np.clip(x, 0.0, 1.0)
+        return x * x * (3.0 - 2.0 * x)
+
+    W = np.zeros((len(V), len(bones)))
+    np.add.at(W, (np.arange(len(V))[:, None], J4), W4)
+    offsets: dict[str, np.ndarray] = {}
+    for s in "lr":
+        shoulder, elbow, wrist = (joints[s + n] for n in ("bicep_g", "forearm_g", "hand_g"))
+        length = np.linalg.norm(elbow - shoulder)
+        upper, fore = (elbow - shoulder) / length, (wrist - elbow) / np.linalg.norm(wrist - elbow)
+        # Three axes at the elbow: down the arm, out toward the elbow point, and across toward the body.
+        F = _frame(upper + fore, upper - fore)
+        F[:, 2] *= 1.0 if s == "r" else -1.0
+        near = (V[:, 0] * elbow[0] > 0) & (np.linalg.norm(V - elbow, axis=1) < 0.13)
+        at = (V - elbow) @ F
+        half = np.abs(at[near & (np.abs(at[:, 0]) < 0.010), 1]).max()
+        down, out, across = (at / half).T
+
+        i_up, i_twist, i_fore, i_eu, i_ef = (
+            bones.index(s + n) for n in ("bicep_g", "bicepl_g", "forearm_g", "elbowu_g", "elbowf_g")
+        )
+        arm = W[:, i_up] + W[:, i_fore]
+        mhr = np.divide(W[:, i_fore], arm, out=np.zeros(len(V)), where=arm > 1e-6)
+        # The crook folds along a line that leans a little, as the rows of the mesh do there. Its blend is
+        # centred on that line. The outer side keeps MHR's blend, because a narrower one creases there.
+        fold = down - 0.12 * across - 0.07 * (out + 0.6)
+        outer = smooth((out + 0.21) / 1.21)
+        f = outer * mhr + (1.0 - outer) * smooth((fold - 0.29) / 2.82 + 0.5)
+        # The elbow hinge turns with the twist of `bicepl_g`, so the skin above it has to twist as well.
+        twist = (1.0 - f) * smooth(((V - shoulder) @ upper / length - 0.32) / 0.31)
+        # The push rounds out the elbow point, and on the inside it draws one narrow line into a fold.
+        push = 0.16 * np.maximum(out, 0.0) * np.clip(1.0 - ((down - 0.42) / 1.48) ** 2, 0.0, 1.0) ** 2
+        push += 0.14 * np.clip(1.0 - np.abs(fold - 0.23) / 0.26, 0.0, 1.0) * smooth((0.30 - out) / 1.18)
+        push = np.minimum(push / ELBOW_REACH, np.minimum(f, twist))
+
+        W[:, i_up] = arm * (1.0 - f - twist)
+        W[:, i_twist] = arm * (twist - push)
+        W[:, i_fore] = arm * (f - push)
+        W[:, i_eu] = W[:, i_ef] = arm * push
+        offsets[s + "elbowu_g"] = upper * ELBOW_REACH * half
+        offsets[s + "elbowf_g"] = -fore * ELBOW_REACH * half
+
+    W[W < 1e-6] = 0.0
+    J_out = np.argsort(-W, axis=1, kind="stable")[:, :4]
+    W_out = np.take_along_axis(W, J_out, axis=1)
+    assert np.all(W.sum(axis=1) - W_out.sum(axis=1) < 1e-3), "an elbow vertex follows more than four bones"
+    J_out[W_out == 0.0] = 0
+    return J_out.astype(np.int32), (W_out / W_out.sum(axis=1, keepdims=True)).astype(np.float32), offsets
 
 
 def map_head_weights(
@@ -576,6 +677,98 @@ def refit_glb_skeleton_translations(
     return new_world
 
 
+def _arc(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The shortest rotation taking direction `a` onto direction `b`."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    v, c = np.cross(a, b), float(a @ b)
+    assert c > -0.99, "opposite directions have no shortest rotation"
+    K = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return np.eye(3) + K + K @ K / (1.0 + c)
+
+
+def _frame(along: np.ndarray, across: np.ndarray) -> np.ndarray:
+    """Columns: `along`, `across` squared to it, and their cross product."""
+    x = along / np.linalg.norm(along)
+    y = across - x * float(across @ x)
+    y /= np.linalg.norm(y)
+    return np.stack([x, y, np.cross(x, y)], axis=1)
+
+
+def retail_finger_tips(g: dict, nodes: list[dict], world: list[np.ndarray], read_acc) -> dict[str, np.ndarray]:
+    """Where each retail finger ends: the middle of the three vertices of its tip bone
+    (`rafngrt_g`, ...) that lie farthest from that bone's joint."""
+    points: dict[str, list[np.ndarray]] = {}
+    for ni, nd in enumerate(nodes):
+        if "mesh" not in nd or "skin" not in nd:
+            continue
+        joints = [nodes[j].get("name", "").lower() for j in g["skins"][nd["skin"]]["joints"]]
+        for prim in g["meshes"][nd["mesh"]]["primitives"]:
+            at = prim["attributes"]
+            P = read_acc(at["POSITION"]).astype(np.float64) @ world[ni][:3, :3].T + world[ni][:3, 3]
+            J, W = read_acc(at["JOINTS_0"]).astype(np.int64), read_acc(at["WEIGHTS_0"]).astype(np.float64)
+            for slot, name in enumerate(joints):
+                if name in FINGER_BONES and name.endswith("t_g"):
+                    points.setdefault(name, []).append(P[((J == slot) * W).sum(axis=1) > 0.5])
+    names = {nd.get("name", "").lower(): i for i, nd in enumerate(nodes)}
+    tips = {}
+    for name, parts in points.items():
+        P = np.concatenate(parts)
+        far = np.linalg.norm(P - world[names[name]][:3, 3], axis=1)
+        tips[name] = P[np.argsort(far)[-3:]].mean(axis=0)
+    return tips
+
+
+def fit_arms_to_retail_rest(
+    mhr: dict[str, np.ndarray], retail: dict[str, np.ndarray], tips: dict[str, np.ndarray]
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Lays MHR's arm joints along the retail rest directions, at MHR's own bone lengths.
+
+    A retail clip replaces every bone's local rotation, so an arm bone points where the clip says only
+    if the joint after it lies in the retail direction. MHR's forearms lie about 40 degrees and its hands
+    21 to 34 degrees off, which raised every hand. The mesh keeps MHR's pose: the second result holds,
+    by bone, the rigid motion from the mesh's pose to the new rest pose, for the skin's bind matrices.
+
+    `mhr` and `retail` are joint positions by lower-case name, in the same axes.
+    """
+    joints: dict[str, np.ndarray] = {}
+    moves: dict[str, np.ndarray] = {}
+
+    def move(name: str, turn: np.ndarray, old: np.ndarray, new: np.ndarray):
+        M = np.eye(4)
+        M[:3, :3] = turn
+        M[:3, 3] = new - turn @ old
+        moves[name], joints[name] = M, new
+
+    for s in "lr":
+        shoulder, elbow, wrist = (mhr[s + n] for n in ("bicep_g", "forearm_g", "hand_g"))
+        r_shoulder, r_elbow, r_wrist = (retail[s + n] for n in ("bicep_g", "forearm_g", "hand_g"))
+        upper = _arc(elbow - shoulder, r_elbow - r_shoulder)
+        fore = _arc(wrist - elbow, r_wrist - r_elbow)
+        elbow2 = shoulder + upper @ (elbow - shoulder)
+        wrist2 = elbow2 + fore @ (wrist - elbow)
+        move(s + "bicep_g", upper, shoulder, shoulder)
+        move(s + "forearm_g", fore, elbow, elbow2)
+        joints[s + "bicepl_g"] = shoulder + BICEPL_ALONG * (elbow2 - shoulder)
+        moves[s + "bicepl_g"] = moves[s + "bicep_g"]
+
+        # The hand: along its knuckles' middle, across from the little finger's to the index finger's.
+        knuckles = [(mhr[f"{s}{m}_b_g"], retail[f"{s}{r}b_g"]) for m, r in FINGERS[:4]]
+        mine = _frame(np.mean([k[0] for k in knuckles], axis=0) - wrist, knuckles[0][0] - knuckles[3][0])
+        theirs = _frame(np.mean([k[1] for k in knuckles], axis=0) - r_wrist, knuckles[0][1] - knuckles[3][1])
+        hand = theirs @ mine.T
+        move(s + "hand_g", hand, wrist, wrist2)
+        for m, r in FINGERS:
+            base, middle, end = (mhr[f"{s}{m}_{j}_g"] for j in "btd")
+            r_base, r_tip = retail[f"{s}{r}b_g"], retail[f"{s}{r}t_g"]
+            base2 = wrist2 + hand @ (base - wrist)
+            low = _arc(hand @ (middle - base), r_tip - r_base) @ hand
+            middle2 = base2 + low @ (middle - base)
+            high = _arc(low @ (end - middle), tips[f"{s}{r}t_g"] - r_tip) @ low
+            move(f"{s}{r}b_g", low, base, base2)
+            move(f"{s}{r}t_g", high, middle, middle2)
+    return joints, moves
+
+
 def write_custom_sidecar(
     ref_sidecar_path: Path,
     out_sidecar_path: Path,
@@ -603,6 +796,21 @@ def write_custom_sidecar(
     out_sidecar_path.write_text("\n".join(out), encoding="utf-8")
 
 
+def low_back_files(gender: str) -> tuple[Path, Path, Path] | None:
+    """The body, underwear and skin maps written by `sculpt_female_low_back.py`.
+
+    The three files fit only each other, so the result is None unless all of them exist.
+    """
+    skin = V2_DIR / "skin_4k" / f"{gender}_v3_low_back"
+    files = (
+        V2_DIR / f"{gender}_low_back_bind.npz",
+        V2_DIR / "underwear" / f"{gender}_mhr_underwear_low_back.npz",
+        skin,
+    )
+    maps = [skin / f"{gender}_{m}_4k.png" for m in ("albedo", "normal_dx_rgba", "rm_rgba")]
+    return files if all(p.is_file() for p in (*files[:2], *maps)) else None
+
+
 def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, override_dir: Path, use_stage_b: bool = False):
     """Compiles locked 4K MHR v1.2.2 skin PBR maps into KOTOR `.tpc` textures.
 
@@ -619,6 +827,8 @@ def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, 
     v3_a3_dir = V2_DIR / "skin_4k" / f"{gender}_v3_a3"
     if use_stage_b and (v3_b_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
         v3_dir = v3_b_dir
+    elif low_back_files(gender):
+        v3_dir = low_back_files(gender)[2]
     elif (v3_a3_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
         v3_dir = v3_a3_dir
     else:
@@ -1329,12 +1539,15 @@ def export_gender(
 
     print(f"\n==================== EXPORTING MHR {gender.upper()} ({prefix}) ====================", flush=True)
 
-    # 1. Load locked MHR v1.2.2 assets (preferring Stage B Option 2A refined -> Stage A -> A3 posterior -> torso_v3 -> bind_state!)
+    # 1. Load locked MHR v1.2.2 assets (preferring Stage B Option 2A refined -> low back -> Stage A -> A3 posterior -> torso_v3 -> bind_state!)
     sb_p = V2_DIR / f"{gender}_stage_b_refined.npz"
     sa_p = V2_DIR / f"{gender}_stage_a_bind.npz"
     a3_p = V2_DIR / f"{gender}_posterior_a3_bind.npz"
     v3_p = V2_DIR / f"{gender}_torso_v3_bind.npz"
     bs_p = sa_p if sa_p.is_file() else (a3_p if a3_p.is_file() else (v3_p if v3_p.is_file() else (V2_DIR / f"{gender}_bind_state.npz")))
+    low_back = low_back_files(gender)
+    if low_back:
+        bs_p = low_back[0]
     bs = np.load(bs_p)
     has_posterior_a3 = is_female and (sb_p.is_file() or sa_p.is_file() or a3_p.is_file())
 
@@ -1342,6 +1555,9 @@ def export_gender(
     other_a3 = V2_DIR / f"{other_gender}_posterior_a3_bind.npz"
     other_v3 = V2_DIR / f"{other_gender}_torso_v3_bind.npz"
     bso_p = other_sa if other_sa.is_file() else (other_a3 if other_a3.is_file() else (other_v3 if other_v3.is_file() else (V2_DIR / f"{other_gender}_bind_state.npz")))
+    low_back_other = low_back_files(other_gender)
+    if low_back_other:
+        bso_p = low_back_other[0]
     bs_other = np.load(bso_p)
 
     uw_sb = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_b.npz"
@@ -1349,6 +1565,8 @@ def export_gender(
     uw_a3 = V2_DIR / "underwear" / f"{gender}_mhr_underwear_a3.npz"
     has_stage_b = use_stage_b and is_female and sb_p.is_file() and uw_sb.is_file()
     uw_p = uw_sb if has_stage_b else (uw_sa if uw_sa.is_file() else (uw_a3 if uw_a3.is_file() else (V2_DIR / "underwear" / f"{gender}_mhr_underwear.npz")))
+    if low_back and not has_stage_b:
+        uw_p = low_back[1]
     undw = np.load(uw_p)
 
     faces1_orig = bs["faces1"].astype(np.int32)
@@ -1438,7 +1656,7 @@ def export_gender(
     body_face_mask_clothed = body_face_mask_bare & keep_undw_faces
 
     glb_bones = [str(s) for s in rz["glb_bones"]]
-    mdl_bones = [str(s) for s in rz["mdl_bones"]]
+    mdl_bones = [str(s) for s in rz["mdl_bones"]] + list(FINGER_BONES) + ["lbicepl_g", "rbicepl_g"] + list(ELBOW_BONES)
     kotor_parent = rz["kotor_parent"].astype(np.int32)
     kotor_pos_mhr = rz[f"{gender}_kotor_pos"].astype(np.float64).copy()
     if "skull_shift_z_m" in bs:
@@ -1457,7 +1675,7 @@ def export_gender(
     kotor_pos_g = mhr_to_gltf(kotor_pos_mhr)
     kpos_map_g = {glb_bones[i].lower(): kotor_pos_g[i] for i in range(len(glb_bones))}
 
-    # Body MDL weights: project smooth 55 mm cervical-seam GLB weights onto the 17 body bones
+    # Body MDL weights: project smooth 55 mm cervical-seam GLB weights onto the body and finger bones
     # (routing necklwr_g -> torsoupr_g) + weld neck_loop1 & 10 mm band 100% to `torsoupr_g`!
     glb_idx1_base = rz[f"{gender}_glb_idx1"].astype(np.int32)
     glb_w1_base = rz[f"{gender}_glb_w1"].astype(np.float32)
@@ -1498,6 +1716,7 @@ def export_gender(
         V_nat_mhr, V_nat_mhr[neck_loop1], neck_ring_dist1,
         mdl_idx1_raw, mdl_w1_raw, mdl_bones.index("torsoupr_g"),
     )
+    mdl_idx1, mdl_w1, elbow_offsets = shape_elbows(V_nat_g, kpos_map_g, mdl_bones, mdl_idx1, mdl_w1)
 
     # Underwear mesh + projected weights (necklwr_g -> torsoupr_g for clean upper-strap animation)
     uV_mhr = undw["lod1_V"].astype(np.float64)
@@ -1629,7 +1848,7 @@ def export_gender(
     ref_h_mdl = ref_head_dir / f"{head_stem}.mdl"
     ref_h_sc = ref_head_dir / f"unp_{head_stem}" / f"{head_stem}.kjkmdl.toml"
 
-    ref_b_g, ref_b_buf, ref_b_nodes, ref_b_parents, _, ref_b_ni, _ = load_glb(ref_b_glb)
+    ref_b_g, ref_b_buf, ref_b_nodes, ref_b_parents, ref_b_world, ref_b_ni, ref_b_acc = load_glb(ref_b_glb)
     ref_h_g, ref_h_buf, ref_h_nodes, ref_h_parents, _, ref_h_ni, _ = load_glb(ref_h_glb)
 
     # 3. Build Body GLB with refit MHR skeleton pivots + 3 synced meshes!
@@ -1638,20 +1857,45 @@ def export_gender(
         nd.pop("mesh", None)
         nd.pop("skin", None)
 
-    # Position the 18 KOTOR MDL bones + `headhook` (at `necklwr_g`!) to MHR's exact anatomical pivots,
+    # Position the KOTOR MDL bones + `headhook` (at `necklwr_g`!) to MHR's exact anatomical pivots,
     # keeping `rootdummy` at retail height so KOTOR animation root translation keys stay grounded on floor!
     necklwr_g_pos = kpos_map_g["necklwr_g"].copy()
     body_bone_targets = {bn.lower(): kpos_map_g[bn.lower()] for bn in mdl_bones if bn.lower() in kpos_map_g}
     body_bone_targets["headhook"] = necklwr_g_pos
+    body_bone_targets["pelvis_g"] = body_bone_targets["torso_g"] - np.array([0.0, PELVIS_UNDER_TORSO_M[gender], 0.0])
+    arm_joints, arm_moves = fit_arms_to_retail_rest(
+        kpos_map_g,
+        {nm: ref_b_world[i][:3, 3] for nm, i in ref_b_ni.items()},
+        retail_finger_tips(ref_b_g, ref_b_nodes, ref_b_world, ref_b_acc),
+    )
+    body_bone_targets.update(arm_joints)
     new_b_world = refit_glb_skeleton_translations(gb_b, ref_b_parents, ref_b_ni, body_bone_targets)
+    # An elbow bone sits on its carrier with no turn or shift of its own. Only its bind matrix differs.
+    for bone, carrier in ELBOW_BONES.items():
+        ci = ref_b_ni[carrier]
+        ref_b_ni[bone] = len(gb_b.g["nodes"])
+        gb_b.g["nodes"].append({"name": bone})
+        gb_b.g["nodes"][ci].setdefault("children", []).append(ref_b_ni[bone])
+        new_b_world.append(new_b_world[ci])
+        shift = np.eye(4)
+        shift[:3, 3] = elbow_offsets[bone]
+        arm_moves[bone] = arm_moves[carrier] @ shift
 
     # Map mdl_bones indices (0..17) -> glTF skin joint slots (p_carthba uses `headhook` in place of `necklwr_g`)
     b_joints = [
         ref_b_ni[bn.lower()] if bn.lower() in ref_b_ni else ref_b_ni["headhook"]
         for bn in mdl_bones
     ]
-    b_skin_idx = gb_b.add_skin_no_ibm(f"skin_mhr_{prefix}", b_joints)
+    b_skin_idx = gb_b.add_skin(f"skin_mhr_{prefix}", b_joints)
     root_b_ni = 0  # model root node
+    # The skin meshes hang under the root, so a bind matrix goes root -> arm's new rest pose -> bone.
+    gb_b.set_skin_binds(
+        b_skin_idx,
+        np.stack([
+            np.linalg.inv(new_b_world[j]) @ arm_moves.get(bn.lower(), np.eye(4)) @ new_b_world[root_b_ni]
+            for bn, j in zip(mdl_bones, b_joints)
+        ]),
+    )
 
     # Extract UV-split clothed body & bare body sub-meshes (with C0 contact split normals on Female A3!)
     V_bc, N_bc, UV_bc, T_bc, VI_bc, J4_bc, W4_bc = split_uv_submesh(
@@ -1723,7 +1967,7 @@ def export_gender(
     new_h_world = refit_glb_skeleton_translations(gb_h, ref_h_parents, ref_h_ni, head_pivot_targets)
 
     h_joints = [ref_h_ni[bn] for bn in ("necklwr_g", "neck_g", "head_g") if bn in ref_h_ni]
-    h_skin_idx = gb_h.add_skin_no_ibm(f"skin_head_{prefix}", h_joints)
+    h_skin_idx = gb_h.add_skin(f"skin_head_{prefix}", h_joints)
     head_node_ni = ref_h_ni.get("head", 0)
 
     J4_h_full, W4_h_full = map_head_weights(
