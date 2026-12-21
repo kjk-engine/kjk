@@ -92,10 +92,12 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     if dot(wind, wind) > 0.0001 {
         let area = abs(cross(dx, dy));
         let axis = area / max(length(area), 1.0e-12);
-        let reliable = smoothstep(vec3<f32>(0.06), vec3<f32>(0.45), axis);
-        let filtered = slope * reliable;
-        let fallback = 1.0 - smoothstep(0.01, 0.14, dot(filtered, vec3<f32>(1.0)));
-        slope = mix(filtered, axis * axis, fallback);
+        // A small share of the smooth normal keeps adjacent projections
+        // continuous when the mesh turns across a large triangle.
+        let reliable = smoothstep(vec3<f32>(0.01), vec3<f32>(0.25), axis);
+        let filtered = slope * mix(vec3<f32>(0.24), vec3<f32>(1.0), reliable);
+        let fallback = 1.0 - smoothstep(0.0, 0.35, dot(filtered, vec3<f32>(1.0)));
+        slope = mix(filtered, axis * axis, 0.28 * fallback);
     }
 }
 @if(BARK) {
