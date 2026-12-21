@@ -254,16 +254,20 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     static CACHE: OnceLock<Mutex<HashMap<String, Built>>> = OnceLock::new();
     let labels: Vec<String> = files.iter().map(|file| file.label()).collect();
     // Two models of the same name, such as a game's own and a mod's
-    // override, fit a file differently, so the key holds the model's print.
+    // override, fit a file differently, so the key holds the loaded model's
+    // identity and its print. A model made in code has no identity, shares
+    // no cache (`ModelIr::id`), and is fitted each time.
     let key = format!(
-        "{}|{}|{:016x}",
+        "{}|{}|{}|{:016x}",
         labels.join(";"),
         ir.name.to_ascii_lowercase(),
+        ir.id,
         model_print(ir)
     );
     let stamps: Vec<FileRevision> = files.iter().map(|file| file.revision()).collect();
     let cache = CACHE.get_or_init(Default::default);
-    if let Ok(cache) = cache.lock()
+    if ir.id != 0
+        && let Ok(cache) = cache.lock()
         && let Some((when, hit)) = cache.get(&key)
         && *when == stamps
     {
@@ -293,7 +297,9 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             ir.name
         );
     }
-    if let Ok(mut cache) = cache.lock() {
+    if ir.id != 0
+        && let Ok(mut cache) = cache.lock()
+    {
         if cache.len() >= CACHE_MOST {
             cache.clear();
         }
@@ -314,13 +320,18 @@ pub fn triangle_cap(ir: &ModelIr, is_room: bool) -> usize {
     }
 }
 
-/// A print of the meshes of model `ir` that a file fits to: their nodes,
+/// A print of the meshes of model `ir` that a file fits to: their nodes and
+/// where those stand, whether a mesh may be replaced (`Fit::apply`), their
 /// maps, corners and triangles.
 fn model_print(ir: &ModelIr) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     for mesh in &ir.meshes {
         mesh.node.hash(&mut hasher);
+        if let Some(node) = ir.nodes.get(mesh.node) {
+            node.world.iter().flatten().map(|value| value.to_bits()).for_each(|bits| bits.hash(&mut hasher));
+        }
+        (mesh.skin.is_some(), mesh.dangly.is_some(), mesh.referenced).hash(&mut hasher);
         mesh.texture.hash(&mut hasher);
         mesh.lightmap.hash(&mut hasher);
         mesh.indices.hash(&mut hasher);

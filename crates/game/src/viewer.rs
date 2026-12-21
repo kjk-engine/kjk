@@ -4323,6 +4323,9 @@ fn new_room_lightmaps(
     models: &[Placed],
 ) -> Vec<crate::replacement::NewLightmap> {
     let mut out: Vec<crate::replacement::NewLightmap> = Vec::new();
+    if !area_data.has_replacements() {
+        return out;
+    }
     for placed in rooms.iter().filter_map(|room| models.get(room.model?)) {
         for new in crate::replacement::room_new_lightmaps(area_data, &placed.ir) {
             if !out.iter().any(|known| known.name == new.name) {
