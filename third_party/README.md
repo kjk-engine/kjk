@@ -340,6 +340,17 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       meshes that waited and were allocated in this frame, so that kjk can
       extract the entities that use them again. Bevy read their first vertex
       and index while the mesh had none.
+    - `bevy_render/src/render_resource/buffer_vec.rs`,
+      `storage_buffer.rs` and `uniform_buffer.rs`: a buffer vector, a
+      storage buffer or a uniform buffer that has to grow keeps its old
+      buffer and its old capacity when the larger buffer is refused. It
+      writes only the data that fits in the old buffer (`fitting`), and it
+      tries to grow again at the next write. A dynamic uniform buffer then
+      gives no writer for that frame. The sparse buffer vectors, the
+      texture cache and the render targets of optional passes still make
+      their resources the upstream way. A refusal there reaches kjk's render
+      error handler, which logs up to 8 frames in a row of such errors
+      before it ends the program.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports

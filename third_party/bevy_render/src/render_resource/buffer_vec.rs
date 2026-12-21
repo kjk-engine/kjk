@@ -156,13 +156,18 @@ impl<T: NoUninit> RawBufferVec<T> {
     pub fn reserve(&mut self, capacity: usize, device: &RenderDevice) {
         let size = self.item_size * capacity;
         if capacity > self.capacity || (self.changed && size > 0) {
-            self.capacity = capacity;
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            // kjk: when the graphics card has no memory for the larger buffer,
+            // the old buffer and its capacity stay (issue 1310).
+            let Some(buffer) = device.try_create_buffer(&wgpu::BufferDescriptor {
                 label: make_buffer_label::<Self>(&self.label),
                 size: size as BufferAddress,
                 usage: BufferUsages::COPY_DST | self.buffer_usage,
                 mapped_at_creation: false,
-            }));
+            }) else {
+                return;
+            };
+            self.capacity = capacity;
+            self.buffer = Some(buffer);
             self.changed = false;
         }
     }
@@ -180,7 +185,7 @@ impl<T: NoUninit> RawBufferVec<T> {
         if let Some(buffer) = &self.buffer {
             let range = 0..self.item_size * self.values.len();
             let bytes: &[u8] = must_cast_slice(&self.values);
-            queue.write_buffer(buffer, 0, &bytes[range]);
+            queue.write_buffer(buffer, 0, fitting(buffer, 0, &bytes[range]));
         }
     }
 
@@ -207,7 +212,8 @@ impl<T: NoUninit> RawBufferVec<T> {
         if let Some(buffer) = &self.buffer {
             // Cast only the bytes we need to write
             let bytes: &[u8] = must_cast_slice(&self.values[range.start..range.end]);
-            render_queue.write_buffer(buffer, (range.start * self.item_size) as u64, bytes);
+            let offset = (range.start * self.item_size) as u64;
+            render_queue.write_buffer(buffer, offset, fitting(buffer, offset, bytes));
             Ok(())
         } else {
             Err(WriteBufferRangeError::BufferNotInitialized)
@@ -385,13 +391,18 @@ where
     pub fn reserve(&mut self, capacity: usize, device: &RenderDevice) {
         let size = size_of::<T::Blob>() * capacity;
         if capacity > self.capacity || (self.changed && size > 0) {
-            self.capacity = capacity;
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            // kjk: when the graphics card has no memory for the larger buffer,
+            // the old buffer and its capacity stay (issue 1310).
+            let Some(buffer) = device.try_create_buffer(&wgpu::BufferDescriptor {
                 label: make_buffer_label::<Self>(&self.label),
                 size: size as BufferAddress,
                 usage: BufferUsages::COPY_DST | self.buffer_usage,
                 mapped_at_creation: false,
-            }));
+            }) else {
+                return;
+            };
+            self.capacity = capacity;
+            self.buffer = Some(buffer);
             self.changed = false;
         }
     }
@@ -439,7 +450,7 @@ where
                 (range.end - range.start) * size_of::<T::Blob>(),
             );
             let start_offset = range.start as u64 * size_of::<T::Blob>() as u64;
-            queue.write_buffer(buffer, start_offset, bytes);
+            queue.write_buffer(buffer, start_offset, fitting(buffer, start_offset, bytes));
         }
     }
 
@@ -610,14 +621,19 @@ where
             return;
         }
 
-        self.capacity = capacity;
         let size = u64::from(T::min_size()) as usize * capacity;
-        self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        // kjk: when the graphics card has no memory for the larger buffer,
+        // the old buffer and its capacity stay (issue 1310).
+        let Some(buffer) = device.try_create_buffer(&wgpu::BufferDescriptor {
             label: make_buffer_label::<Self>(&self.label),
             size: size as BufferAddress,
             usage: BufferUsages::COPY_DST | self.buffer_usage,
             mapped_at_creation: false,
-        }));
+        }) else {
+            return;
+        };
+        self.capacity = capacity;
+        self.buffer = Some(buffer);
         self.label_changed = false;
     }
 
@@ -634,7 +650,7 @@ where
         self.reserve(self.data.len() / u64::from(T::min_size()) as usize, device);
 
         let Some(buffer) = &self.buffer else { return };
-        queue.write_buffer(buffer, 0, &self.data);
+        queue.write_buffer(buffer, 0, fitting(buffer, 0, &self.data));
     }
 
     /// Queues writing of data from system RAM to VRAM using the [`RenderDevice`]
@@ -794,14 +810,19 @@ where
             return;
         }
 
-        self.capacity = capacity;
         let size = self.item_size * capacity;
-        self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        // kjk: when the graphics card has no memory for the larger buffer,
+        // the old buffer and its capacity stay (issue 1310).
+        let Some(buffer) = device.try_create_buffer(&wgpu::BufferDescriptor {
             label: make_buffer_label::<Self>(&self.label),
             size: size as BufferAddress,
             usage: BufferUsages::COPY_DST | self.buffer_usage,
             mapped_at_creation: false,
-        }));
+        }) else {
+            return;
+        };
+        self.capacity = capacity;
+        self.buffer = Some(buffer);
 
         self.label_changed = false;
     }
@@ -885,13 +906,18 @@ where
         }
 
         let size = size_of::<T>() * capacity;
-        self.capacity = capacity;
-        self.buffer = Some(render_device.create_buffer(&wgpu::BufferDescriptor {
+        // kjk: when the graphics card has no memory for the larger buffer,
+        // the old buffer and its capacity stay (issue 1310).
+        let Some(buffer) = render_device.try_create_buffer(&wgpu::BufferDescriptor {
             label: Some(&self.label),
             size: size as u64,
             usage: self.buffer_usages,
             mapped_at_creation: false,
-        }));
+        }) else {
+            return;
+        };
+        self.capacity = capacity;
+        self.buffer = Some(buffer);
     }
 
     /// Writes the buffer to the GPU.
@@ -909,7 +935,11 @@ where
         let Some(ref buffer) = self.buffer else {
             return;
         };
-        render_queue.write_buffer(buffer, 0, must_cast_slice(&self.values[..]));
+        render_queue.write_buffer(
+            buffer,
+            0,
+            fitting(buffer, 0, must_cast_slice(&self.values[..])),
+        );
     }
 
     /// Returns true if this buffer is empty: i.e. if [`Self::len`] would return
@@ -1020,4 +1050,12 @@ mod tests {
         let buffer = UninitBufferVec::<Padded>::new(BufferUsages::STORAGE);
         assert_eq!(buffer.item_size, 16);
     }
+}
+
+/// kjk: the part of `bytes` that fits in `buffer` from `offset`. A buffer
+/// vector keeps its old buffer when the graphics card has no memory for a
+/// larger one, and must not write past its end (issue 1310).
+fn fitting<'a>(buffer: &Buffer, offset: u64, bytes: &'a [u8]) -> &'a [u8] {
+    let room = usize::try_from(buffer.size().saturating_sub(offset)).unwrap_or(usize::MAX);
+    &bytes[..bytes.len().min(room)]
 }
