@@ -112,26 +112,143 @@ pub struct BakeEntry {
     pub open_sky: bool,
     /// The rooms that are the area's sky (`sky_rooms`, `--sky-rooms`).
     pub sky_rooms: Vec<String>,
-    /// The sky's other numbers, by their key, as `bake.sh` passes them:
-    /// `sky_horizon`, `sky_mist`, `sky_least`, `sky_least_walls`,
-    /// `sky_mist_gain`, `sky_bounces` and `sky_bounce_gain` become
-    /// `--sky-horizon` and so on.
+    /// The sky's other numbers, by their key: `sky_horizon`, `sky_mist`,
+    /// `sky_least`, `sky_least_walls`, `sky_mist_gain` and
+    /// `sky_bounce_gain` become `--sky-horizon` and so on.
     pub sky: Vec<(String, f32)>,
+    /// How many times the sky's light bounces (`sky_bounces`,
+    /// `--sky-bounces`), a whole number.
+    pub sky_bounces: Option<u32>,
+    /// Whether the least sky share stays out of the light's direction
+    /// (`sky_least_undirected = true`, `--sky-least-undirected`).
+    pub sky_least_undirected: bool,
+    /// The entry's settings that cannot be used, each with why. A bake of
+    /// an entry with a problem is refused.
+    pub problems: Vec<String>,
 }
 
-/// The sky's numbers of a bake entry (`BakeEntry::sky`), in the order
-/// `bake.sh` passes them.
-pub const SKY_KEYS: [&str; 7] = [
+/// The sky's numbers of a bake entry (`BakeEntry::sky`), in the order they
+/// become flags.
+pub const SKY_KEYS: [&str; 6] = [
     "sky_horizon",
     "sky_mist",
     "sky_least",
     "sky_least_walls",
     "sky_mist_gain",
-    "sky_bounces",
     "sky_bounce_gain",
 ];
 
 impl BakeEntry {
+    /// The flags of `kjk detail-bake` that the entry sets, besides the sun
+    /// (`sun_args`), the skylights and the room levels: `--no-even`,
+    /// `--fill-stored`, `--every-room`, `--stored-backdrop`, `--open-sky`,
+    /// `--sky-rooms`, `--least`, `--most`, `--floor`, the sky's numbers,
+    /// `--sky-bounces` and `--sky-least-undirected`. One argument an item.
+    /// Studio and `tools/light-kinds/bake.sh` both pass these.
+    pub fn flags(&self) -> Vec<String> {
+        let mut flags: Vec<String> = Vec::new();
+        for (on, flag) in [
+            (!self.even, "--no-even"),
+            (self.fill_stored, "--fill-stored"),
+            (self.every_room, "--every-room"),
+            (self.stored_backdrop, "--stored-backdrop"),
+            (self.open_sky, "--open-sky"),
+        ] {
+            if on {
+                flags.push(flag.into());
+            }
+        }
+        if !self.sky_rooms.is_empty() {
+            flags.extend(["--sky-rooms".into(), self.sky_rooms.join(",")]);
+        }
+        let numbers = [
+            ("least", self.least),
+            ("most", self.most),
+            ("floor", self.floor),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_string(), value?)))
+        .chain(self.sky.iter().cloned());
+        for (key, value) in numbers {
+            flags.extend([format!("--{}", key.replace('_', "-")), value.to_string()]);
+        }
+        if let Some(bounces) = self.sky_bounces {
+            flags.extend(["--sky-bounces".into(), bounces.to_string()]);
+        }
+        if self.sky_least_undirected {
+            flags.push("--sky-least-undirected".into());
+        }
+        flags
+    }
+
+    /// The flags of `flags` that choose which rooms the bake lights:
+    /// `--every-room` and `--sky-rooms`. A bake that only measures the
+    /// rooms' levels (`tools/light-kinds/rebake.sh`) passes these too, so
+    /// it measures the rooms that the bake lights.
+    pub fn room_flags(&self) -> Vec<String> {
+        let mut flags: Vec<String> = Vec::new();
+        if self.every_room {
+            flags.push("--every-room".into());
+        }
+        if !self.sky_rooms.is_empty() {
+            flags.extend(["--sky-rooms".into(), self.sky_rooms.join(",")]);
+        }
+        flags
+    }
+
+    /// The entry as `tools/light-kinds/bake.sh` reads it, one setting a
+    /// line: the setting's name, a tab and its value. A flag of `flags`
+    /// is one `flag` line for each argument, and a flag of `room_flags` is
+    /// a `room_flag` line too. An error when the entry has a problem
+    /// (`problems`) or a levels file outside the light data.
+    pub fn script_lines(&self) -> Result<String, String> {
+        if let Some(problem) = self.problems.first() {
+            return Err(problem.clone());
+        }
+        let mut lines: Vec<(&str, String)> = Vec::new();
+        match (self.levels_file()?, self.share) {
+            (Some(file), _) => lines.push(("levels", file.to_string())),
+            (None, Some(share)) => lines.push(("share", share.to_string())),
+            (None, None) => return Err("the bake entry gives no levels file and no share".into()),
+        }
+        lines.push(("of", self.of.clone()));
+        lines.push(("scale", self.scale.unwrap_or(1.0).to_string()));
+        // A ceiling is written into a levels file's first line as it is
+        // read here, so a whole number keeps its `.0`, as Python writes it.
+        let ceiling = match self.ceiling {
+            Some(most) if most.fract() == 0.0 => format!("{most:.1}"),
+            Some(most) => most.to_string(),
+            None => "none".into(),
+        };
+        lines.push(("ceiling", ceiling));
+        lines.push((
+            "dark_unlit",
+            if self.dark_unlit { "yes" } else { "no" }.into(),
+        ));
+        if let Some(sun) = &self.sun_args {
+            lines.push(("sun", sun.clone()));
+        }
+        if let Some(skylights) = &self.skylights {
+            lines.push(("skylights", skylights.clone()));
+        }
+        lines.extend(self.flags().into_iter().map(|flag| ("flag", flag)));
+        lines.extend(
+            self.room_flags()
+                .into_iter()
+                .map(|flag| ("room_flag", flag)),
+        );
+        if let Some((name, value)) = (lines.iter()).find(|(_, value)| value.contains(['\t', '\n']))
+        {
+            return Err(format!(
+                "the bake setting {name} holds a tab or a line break: {value:?}"
+            ));
+        }
+        Ok(lines
+            .iter()
+            .map(|(name, value)| format!("{name}\t{value}\n"))
+            .collect())
+    }
+
     /// The entry's levels file, by its name inside the light data. `None`
     /// when the entry names no file. An error when the name is not a
     /// plain one (`plain_file`).
@@ -176,11 +293,34 @@ pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
 /// The bake an area's light file (`lights/<area>.toml` in a mod) sets in
 /// its `[bake]` table, with the same keys as an entry of `bake.toml`.
 /// `None` where the file has no such table. A light file's table comes
-/// before `bake.toml`'s entry for the area.
+/// before `bake.toml`'s entry for the area (`module_entry`).
 pub fn light_file_entry(text: &str) -> Option<BakeEntry> {
     let document = text.parse::<DocumentMut>().ok()?;
     let table = document.get("bake")?;
     Some(entry_of(Some(table), true))
+}
+
+/// `module`'s bake: the `[bake]` table of the area's light file
+/// (`light_file`, its text) where it has one, else `bake.toml`'s entry for
+/// the module (`bake_toml`, its text). A light file's table that sets
+/// neither a levels file nor a share takes the levels of `bake.toml`'s
+/// entry: its levels file, share, ceiling, scale and kind of level (`of`).
+/// kjk Studio and `kjk detail-bake --bake-settings` both read a module's
+/// bake here.
+pub fn module_entry(light_file: Option<&str>, bake_toml: &str, module: &str) -> BakeEntry {
+    let module = module.to_ascii_lowercase();
+    let listed = bake_entry(bake_toml, &module);
+    let Some(mut entry) = light_file.and_then(light_file_entry) else {
+        return listed;
+    };
+    if entry.levels.is_none() && entry.share.is_none() {
+        entry.levels = listed.levels;
+        entry.share = listed.share;
+        entry.ceiling = listed.ceiling;
+        entry.scale = listed.scale;
+        entry.of = listed.of;
+    }
+    entry
 }
 
 /// A bake entry from its table (`None` for none).
@@ -193,6 +333,21 @@ fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
             .filter(|value| value.is_finite())
     };
     let text = |key: &str| table?.get(key)?.as_str().map(str::to_string);
+    let mut problems = Vec::new();
+    let sky_bounces = table
+        .and_then(|table| table.get("sky_bounces"))
+        .and_then(|item| {
+            let bounces = item
+                .as_integer()
+                .and_then(|count| u32::try_from(count).ok());
+            if bounces.is_none() {
+                problems.push(format!(
+                    "sky_bounces is {}, and it must be a whole number of 0 or more",
+                    item.to_string().trim()
+                ));
+            }
+            bounces
+        });
     let flag = |key: &str| {
         table
             .and_then(|table| table.get(key))
@@ -240,6 +395,9 @@ fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
             .iter()
             .filter_map(|key| Some((key.to_string(), number(key)?)))
             .collect(),
+        sky_bounces,
+        sky_least_undirected: flag("sky_least_undirected"),
+        problems,
     }
 }
 

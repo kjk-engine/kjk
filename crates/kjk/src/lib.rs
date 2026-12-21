@@ -583,33 +583,38 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
-    /// Write a module's rooms as `.glb` files (UV1, UV2, normals,
-    /// `texture|lightmap` materials, mesh indices, walkmesh), to make a
-    /// mod's `rooms/<room>.glb` replacements from. Opens no window.
+    /// Write a module's rooms as `.glb` files, to make a mod's
+    /// `rooms/<room>.glb` replacements from. Each file holds the room's
+    /// meshes with both sets of texture coordinates, their normals, their
+    /// `texture|lightmap` materials and their numbers in the room, and the
+    /// room's walkmesh. Opens no window.
     ExportRoom {
-        /// Module, e.g. 301nar
+        /// The module, for example 301nar
         module: String,
-        /// Room models; every room of the module when none
+        /// The room models to write. Every room of the module is written
+        /// when none is given
         rooms: Vec<String>,
-        /// k1 or tsl
+        /// The game, k1 or tsl
         #[arg(long, default_value = "tsl")]
         game: String,
-        /// A `.glb` file (one room) or a folder
+        /// Where to write. It is a `.glb` file when one room is written,
+        /// and a folder otherwise
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
     /// Write placeable and door models as `.glb` files, to make a mod's
     /// `models/<model>.glb` replacements from. Opens no window.
     ExportModel {
-        /// Model names, e.g. dor_nar01 plc_metalbox
+        /// The models' names, for example dor_nar01 plc_metalbox
         models: Vec<String>,
-        /// The module whose files are searched too, e.g. 301nar
+        /// A module whose files are searched too, for example 301nar
         #[arg(long)]
         module: Option<String>,
-        /// k1 or tsl
+        /// The game, k1 or tsl
         #[arg(long, default_value = "tsl")]
         game: String,
-        /// A `.glb` file (one model) or a folder
+        /// Where to write. It is a `.glb` file when one model is written,
+        /// and a folder otherwise
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -1696,13 +1701,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),

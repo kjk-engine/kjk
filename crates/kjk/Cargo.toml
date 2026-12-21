@@ -60,7 +60,9 @@ rules.workspace = true
 net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml = "1"
+# `kjk detail-bake --bake-settings` reads a module's bake settings as
+# kjk Studio reads them (`studio_core::levels::module_entry`).
+studio_core = { workspace = true, optional = true }
 saves.workspace = true
 image.workspace = true
 # `kjk detail-bake --gpu`: its own device with ray queries, the same wgpu
@@ -111,7 +113,7 @@ probes = [
 # package is built with it, `wasm-mods` and `fsr`, so that editor bakes,
 # audits and tries (`src/editor_tools.rs`). The player's kjk is built
 # without it.
-editor_tools = ["collision/audit"]
+editor_tools = ["collision/audit", "dep:studio_core"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
 steam = ["game/steam"]
 # Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).

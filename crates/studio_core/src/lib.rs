@@ -8,6 +8,7 @@
 
 pub mod agent_link;
 pub mod area;
+pub mod bake_serve;
 pub mod blocks;
 pub mod bus;
 pub mod checks;

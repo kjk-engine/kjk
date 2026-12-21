@@ -14,76 +14,52 @@
 # the file, so an approved file can be made darker and stay as it was. The result is bake/<label>
 # in the area's folder, and levels-<label>.txt there holds the levels used.
 # A module with a sun in data/lights/bake.toml is baked with it.
-# Its `even`, `fill`, `least`, `most`, `floor`, `sky_horizon`, `sky_mist`, `sky_least`,
-# `sky_least_walls`, `sky_mist_gain`, `sky_bounces`, `sky_bounce_gain`, `open_sky` and
-# `sky_rooms` there become detail-bake's flags.
+# Its `even`, `fill`, `every_room`, `backdrop`, `least`, `most`, `floor`,
+# `open_sky`, `sky_rooms`, `sky_horizon`, `sky_mist`, `sky_least`,
+# `sky_least_walls`, `sky_least_undirected`, `sky_mist_gain`, `sky_bounces`
+# and `sky_bounce_gain` there become detail-bake's flags.
+# Where KJK_PROFILE names a profile, the [bake] table of the area's light file
+# in the profile's mods takes the place of the module's entry, as in kjk
+# Studio.
 # The bake has the placeables block rays and lights them at their vertices,
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
 # for the lighting download, with the same flags.
-[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,21p' "$0"; exit 2; }
+[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,27p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
 . "$(dirname "$0")/bake-env.sh" "$folder"
-# The area's light file in the profile's mods may set the bake in its [bake]
-# table, as kjk Studio reads it. kjk prints that table in bake.toml's layout,
-# and it then takes the place of data/lights/bake.toml.
-SETTINGS=$ROOT/data/lights/bake.toml
-"$KJK" detail-bake "$module" --game "$game" --bake-settings > "$HERE/settings-$label.toml" 2> "$HERE/settings-$label.log" || { tail -3 "$HERE/settings-$label.log"; exit 1; }
-if [ -s "$HERE/settings-$label.toml" ]; then
-  SETTINGS=$HERE/settings-$label.toml
-  echo "$module takes its bake settings from its light file"
-fi
-set -- $(python -I - "$SETTINGS" "$module" <<'PY'
-import sys, tomllib
-path, module = sys.argv[1], sys.argv[2]
-data = tomllib.load(open(path, 'rb'))
-entry = data.get('modules', {}).get(module, data.get('default'))
-if 'levels' in entry:
-    print('levels', entry['levels'], entry.get('of', 'original'), entry.get('scale', 1.0))
-else:
-    print('share', entry['share'], entry.get('ceiling', 'none'), entry.get('of', 'original'))
-PY
-)
-KJK_BAKE_SUN=$(python -I - "$SETTINGS" "$module" <<'PY'
-import sys, tomllib
-data = tomllib.load(open(sys.argv[1], 'rb'))
-sun = data.get('modules', {}).get(sys.argv[2], {}).get('sun')
-if sun:
-    print(' '.join(str(number) for key in ('toward', 'colour', 'sky', 'toward2', 'colour2') for number in sun.get(key, [])), sun.get('width', ''))
-PY
-)
-KJK_BAKE_SKYLIGHTS=$(python -I - "$SETTINGS" "$module" <<'PY'
-import sys, tomllib
-data = tomllib.load(open(sys.argv[1], 'rb'))
-print(' '.join(data.get('modules', {}).get(sys.argv[2], {}).get('sun', {}).get('skylights', [])))
-PY
-)
-KJK_BAKE_EVEN=$(python -I - "$SETTINGS" "$module" <<'PY'
-import sys, tomllib
-data = tomllib.load(open(sys.argv[1], 'rb'))
-entry = data.get('modules', {}).get(sys.argv[2], {})
-flags = [] if entry.get('even', True) else ['--no-even']
-if entry.get('fill') == 'stored':
-    flags.append('--fill-stored')
-if entry.get('every_room'):
-    flags.append('--every-room')
-if entry.get('backdrop') == 'stored':
-    flags.append('--stored-backdrop')
-if entry.get('open_sky'):
-    flags.append('--open-sky')
-if entry.get('sky_rooms'):
-    flags += ['--sky-rooms', ','.join(entry['sky_rooms'])]
-for key in ('least', 'most', 'floor', 'sky_horizon', 'sky_mist', 'sky_least', 'sky_least_walls', 'sky_mist_gain', 'sky_bounces', 'sky_bounce_gain'):
-    if key in entry:
-        flags += ['--' + key.replace('_', '-'), str(entry[key])]
-print(' '.join(flags))
-PY
-)
-export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_EVEN
+# kjk reads the module's bake settings as kjk Studio reads them, and prints
+# one setting a line: its name, a tab and its value. A flag of detail-bake
+# is one line for each of its arguments.
+settings=$("$KJK" ${KJK_PROFILE:+"--profile=$KJK_PROFILE"} detail-bake "$module" --game "$game" --bake-settings "$ROOT/data/lights/bake.toml") || exit 1
+nl='
+'
+tab=$(printf '\t')
+kind= amount= of= scale= ceiling= dark= source=
+KJK_BAKE_SUN= KJK_BAKE_SKYLIGHTS= KJK_BAKE_EVEN= KJK_BAKE_ROOMS=
+while IFS=$tab read -r name value; do
+  case $name in
+    source) source=$value ;;
+    levels|share) kind=$name amount=$value ;;
+    of) of=$value ;;
+    scale) scale=$value ;;
+    ceiling) ceiling=$value ;;
+    dark_unlit) dark=$value ;;
+    sun) KJK_BAKE_SUN=$value ;;
+    skylights) KJK_BAKE_SKYLIGHTS=$value ;;
+    flag) KJK_BAKE_EVEN=$KJK_BAKE_EVEN$value$nl ;;
+    room_flag) KJK_BAKE_ROOMS=$KJK_BAKE_ROOMS$value$nl ;;
+  esac
+done <<SETTINGS
+$settings
+SETTINGS
+# KJK_BAKE_EVEN and KJK_BAKE_ROOMS hold one argument a line.
+export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_EVEN KJK_BAKE_ROOMS
+[ "$source" = "the light file" ] && echo "$module takes its bake settings from its light file"
 [ -n "$KJK_BAKE_SUN" ] && echo "$module has a sun: $KJK_BAKE_SUN"
-case "$1" in
+case "$kind" in
   levels)
-    echo "$module is held to data/lights/$2"
-    python -I - "$ROOT/data/lights/$2" "$4" > "$HERE/levels-$label.txt" <<'PY' || exit 1
+    echo "$module is held to data/lights/$amount"
+    python -I - "$ROOT/data/lights/$amount" "$scale" > "$HERE/levels-$label.txt" <<'PY' || exit 1
 import sys
 for line in open(sys.argv[1]):
     parts = line.split()
@@ -92,16 +68,16 @@ for line in open(sys.argv[1]):
     else:
         print(parts[0], f'{float(parts[1]) * float(sys.argv[2]):.4f}')
 PY
-    "$BIN/rebake-held.sh" "$folder" "$module" "$game" "levels-$label.txt" "$label" "$3" ;;
+    "$BIN/rebake-held.sh" "$folder" "$module" "$game" "levels-$label.txt" "$label" "$of" ;;
   share)
-    echo "$module aims at $2 of each room's $4 level, ceiling $3"
-    "$BIN/rebake.sh" "$folder" "$module" "$game" "$label" "$2" "$3" "$4" ;;
-  *) echo "data/lights/bake.toml gave no level for $module"; exit 1 ;;
+    echo "$module aims at $amount of each room's $of level, ceiling $ceiling"
+    "$BIN/rebake.sh" "$folder" "$module" "$game" "$label" "$amount" "$ceiling" "$of" ;;
+  *) echo "kjk gave no level for $module"; exit 1 ;;
 esac
 # A module whose entry has `dark_unlit = true` gets `unlit.txt` in its set,
 # and the game then shows its rooms' surfaces with no lightmap dark.
 status=$?
-if python -I -c "import tomllib,sys;sys.exit(0 if tomllib.load(open(sys.argv[1],'rb')).get('modules',{}).get(sys.argv[2],{}).get('dark_unlit') else 1)" "$SETTINGS" "$module"; then
+if [ "$dark" = yes ]; then
   for set_ in "$HERE/bake/$label"/*/b; do [ -d "$set_" ] && echo "dark" > "$set_/unlit.txt"; done
 fi
 exit $status

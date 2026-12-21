@@ -47,7 +47,7 @@ struct Params {
     // The way to the sun, for `MODE_SKY`. `w` is half the sun's width where
     // the area gives one, and 0 for `SUN_WIDTH`.
     sun: vec4<f32>,
-    // The sky's shape, for `MODE_SKY` (`Sky` in `gpu.rs`): x its brightness
+    // The sky's shape, for `MODE_SKY` (`Sun::sky_shape` in `gpu.rs`): x its brightness
     // at the horizon over its brightness straight up, y what a level
     // surface under the whole sky sees of that shape, which the light is
     // divided by. A sky of one brightness has 1 and 1. z is the mist's
@@ -70,9 +70,9 @@ struct Params {
 @group(0) @binding(4) var<storage, read> cells: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> cell_lights: array<u32>;
 @group(0) @binding(6) var<uniform> params: Params;
-// The fixed directions of the wall rays, around +Z. Binding 7 is not used.
 // Each place's cell of the light grid (`cells`).
 @group(0) @binding(7) var<storage, read> place_cells: array<u32>;
+// The fixed directions of the wall rays, around +Z.
 @group(0) @binding(8) var<storage, read> wall_dirs: array<vec4<f32>>;
 // Each lightmap: where its texels start in a field, its width, its height,
 // and 1 when it clamps.
@@ -206,19 +206,26 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
 // horizon's gain. It may be over 1: a covered floor then takes more than
 // an open one, as the references' corridor floor shows, while open ground
 // keeps the sky's own light.
-fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> f32 {
+//
+// It gives two values: `x` is the light the ray brings itself, and `y` is
+// that light with the least share.
+fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> vec2<f32> {
     let shine = mix(params.sky.x, 1.0, toward.z) / params.sky.y;
     if params.sky.z <= 0.0 {
-        return select(shine, least, hit_any(origin, toward, SKY_REACH, BLOCKERS));
+        if hit_any(origin, toward, SKY_REACH, BLOCKERS) {
+            return vec2<f32>(0.0, least);
+        }
+        return vec2<f32>(shine);
     }
     var query: ray_query;
     rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
     _ = rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        return shine;
+        return vec2<f32>(shine);
     }
-    return max(shine * params.sky2.y * (1.0 - exp(-hit.t / params.sky.z)), least);
+    let mist = shine * params.sky2.y * (1.0 - exp(-hit.t / params.sky.z));
+    return vec2<f32>(mist, max(mist, least));
 }
 
 // The least share of the sky a blocked ray brings to a surface facing
@@ -461,13 +468,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
                 if direction.z > 0.0 {
                     let shine = sky_ray(at, direction, least_for(face));
-                    free += shine;
+                    free += shine.y;
                     // Under `--sky-least-undirected` the way takes only the
                     // light the ray brings itself, not the least share.
-                    var toward = shine;
-                    if params.sky2.z > 0.5 {
-                        toward = sky_ray(at, direction, 0.0);
-                    }
+                    let toward = select(shine.y, shine.x, params.sky2.z > 0.5);
                     sky_dir += direction * toward;
                 }
             }

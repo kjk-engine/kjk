@@ -9,7 +9,7 @@
 use bevy::math::{IVec3, Vec3};
 
 use super::super::{Point, Stored};
-use super::{BOUNCE_RINGS, Gpu, PLACE_CELL, PLACE_REACH, SMOOTH_RINGS, float_bytes, word_bytes};
+use super::{BOUNCE_RINGS, Gpu, PLACE_REACH, Places, float_bytes, word_bytes};
 
 /// A texel that does not count has no slot.
 const NONE: u32 = u32::MAX;
@@ -80,40 +80,36 @@ fn cell_hash(cell: IVec3) -> u32 {
         ^ (cell.z as u32).wrapping_mul(83_492_791)
 }
 
-fn cells(points: &[Point], counts: &[bool]) -> Cells {
-    let mut by_cell: super::super::FastMap<IVec3, Vec<u32>> = super::super::FastMap::default();
-    for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
-        by_cell
-            .entry((point.at / PLACE_CELL).floor().as_ivec3())
-            .or_default()
-            .push(index as u32);
-    }
+/// The table of the cells of `places`, the index the smoothing on the
+/// main processor uses too.
+fn cells(points: &[Point], places: &Places) -> Cells {
+    let by_cell = &places.cells;
     let size = (by_cell.len() * 2).next_power_of_two().max(2);
     let mask = (size - 1) as u32;
     let mut keys = vec![[0i32; 4]; size];
     let mut starts = vec![0u32; size];
     let mut items = Vec::with_capacity(points.len());
-    for (cell, texels) in by_cell {
+    for (&cell, texels) in by_cell {
         let mut h = cell_hash(cell) & mask;
         while keys[h as usize][3] != 0 {
             h = (h + 1) & mask;
         }
         keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
         starts[h as usize] = items.len() as u32;
-        items.extend(texels);
+        items.extend(texels.iter().copied());
     }
     Cells { keys, starts, items, mask }
 }
 
 impl FieldPasses {
     /// Sets up the passes for the texels `points`, whose fields are laid
-    /// out as `map_words` says (`gpu.rs`). `places` and `results` are the
-    /// bounce pass's buffers, and `field_a` and `field_b` the fields it
-    /// reads.
+    /// out as `map_words` says (`gpu.rs`), with the cells of the counted
+    /// texels `near` (`Places`). `places` and `results` are the bounce
+    /// pass's buffers, and `field_a` and `field_b` the fields it reads.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         gpu: std::rc::Rc<Gpu>,
-        (maps, points, counts): (&[Stored], &[Point], &[bool]),
+        (maps, points, counts, near): (&[Stored], &[Point], &[bool], &Places),
         (map_words, field_size): (&[u32], usize),
         (places, results, map_buffer): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer),
         (field_a, field_b): (&wgpu::Buffer, &wgpu::Buffer),
@@ -125,11 +121,15 @@ impl FieldPasses {
                 let map = &maps[point.map];
                 let near = (point.size / map.scale as f32 * 0.5).max(0.01);
                 let reach = |rings: i64| (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
-                let slot = if counts { map_words[4 * point.map] + point.texel as u32 } else { NONE };
-                [near, reach(BOUNCE_RINGS), reach(SMOOTH_RINGS), f32::from_bits(slot)]
+                let slot = if counts {
+                    map_words[4 * point.map] + point.texel as u32
+                } else {
+                    NONE
+                };
+                [near, reach(BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
             })
             .collect();
-        let cells = cells(points, counts);
+        let cells = cells(points, near);
         let device = &gpu.device;
         let info = gpu.storage("detail_bake_texel_info", &float_bytes(&info));
         let keys: Vec<u8> = cells.keys.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();

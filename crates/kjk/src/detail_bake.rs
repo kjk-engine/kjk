@@ -160,146 +160,325 @@ fn bake_module(
     let built =
         ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let mut reader = Reader::new(&resolver, module);
-    let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
-    bake_areas((install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
+    bake_areas(
+        (install, &resolver, &built, &mut reader),
+        lights,
+        options,
+        out,
+        None,
+    )
 }
 
-/// Runs `kjk detail-bake --bake-settings`: prints the `[bake]` table of
-/// the module's light file under `[modules.<module>]`, as
-/// `data/lights/bake.toml` lays out an entry, or nothing where the light
-/// file has none. `tools/light-kinds/bake.sh` then reads it in place of
-/// `bake.toml`, as kjk Studio does (`studio_core::levels::light_file_entry`).
+/// Runs `kjk detail-bake --bake-settings`: prints `module`'s bake settings
+/// as kjk Studio reads them (`studio_core::levels::module_entry`), one
+/// setting a line (`BakeEntry::script_lines`). They come from the `[bake]`
+/// table of the area's light file in the profile's mods, or else from the
+/// module's entry in `bake_toml`. `tools/light-kinds/bake.sh` reads them.
+/// Without a profile no install is opened, as there is no mod to read.
 pub fn print_bake_settings(
     discovery: &Discovery,
     module: &str,
-    game: Option<&str>,
-    profile: Option<&LoadedProfile>,
+    (game, profile): (Option<&str>, Option<&LoadedProfile>),
+    bake_toml: &Path,
 ) -> ExitCode {
     let module = module.to_ascii_lowercase();
-    let (_, install) = match install_with(discovery, &module, game, profile) {
-        Ok(found) => found,
+    let light_file = match profile {
+        None => None,
+        Some(profile) => match install_with(discovery, &module, game, Some(profile)) {
+            Ok((_, install)) => kjk_game::area_data::AreaData::load(install.level_data(), &module)
+                .light_file()
+                .map(str::to_string),
+            Err(error) => {
+                eprintln!("detail-bake: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let bake_toml_text = match std::fs::read_to_string(bake_toml) {
+        Ok(text) => text,
         Err(error) => {
-            eprintln!("detail-bake: {error}");
+            eprintln!("detail-bake: {}: {error}", bake_toml.display());
             return ExitCode::FAILURE;
         }
     };
-    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &module);
-    let Some(text) = area_data.light_file() else {
-        return ExitCode::SUCCESS;
-    };
-    let Ok(document) = text.parse::<toml::Table>() else {
-        eprintln!("detail-bake: the light file of {module} is not TOML");
-        return ExitCode::FAILURE;
-    };
-    let Some(bake) = document.get("bake").filter(|bake| bake.is_table()) else {
-        return ExitCode::SUCCESS;
-    };
-    let mut modules = toml::Table::new();
-    modules.insert(module.clone(), bake.clone());
-    let mut settings = toml::Table::new();
-    settings.insert("modules".into(), toml::Value::Table(modules));
-    let out = settings.to_string();
-    outln!("{out}");
-    ExitCode::SUCCESS
+    let entry = studio_core::levels::module_entry(light_file.as_deref(), &bake_toml_text, &module);
+    match entry.script_lines() {
+        Ok(lines) => {
+            let source = match light_file
+                .as_deref()
+                .and_then(studio_core::levels::light_file_entry)
+            {
+                Some(_) => "the light file",
+                None => "bake.toml",
+            };
+            outln!("source\t{source}\n{}", lines.trim_end());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("detail-bake: the bake settings of {module}: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// A map by places in the area, which the bake only looks up: its hasher is
 /// much faster than the standard one's, and the lookups are the same.
 type FastMap<K, V> = bevy::platform::collections::HashMap<K, V>;
 
-/// The first word of each line `serve` answers with on its output.
-pub const SERVE_TAG: &str = "detail-bake-serve";
-
 /// Runs `kjk detail-bake --serve`: a bake that stays open for its module,
 /// so that each bake after the first reuses what did not change
-/// (`gpu::Kept`). It reads one request a line on its input, with tabs
-/// between the words: `bake`, the lights' dump, the output folder, a levels
-/// file or nothing, and the file for the levels it works out or nothing.
-/// The options are those of the command line. It answers each request with
-/// one line, `detail-bake-serve`, then `baked` and the seconds it took, or
-/// `failed` and why. It writes `detail-bake-serve ready` first, and ends at
-/// the end of its input or at the line `quit`.
+/// (`gpu::Kept`). It reads one request a line on its input and answers each
+/// with one line (`studio_core::bake_serve`). The options are those of the
+/// command line. It writes that it is ready first, and ends at the end of
+/// its input or at a request to quit.
+///
+/// Each request bakes what a bake of its own would bake. Before a request
+/// the bake reads the print of what it was opened from (`OpenedFrom`): the
+/// profile's file, `profile_path`, and every file of the profile's mods.
+/// When the print changed, such as after kjk Studio saved a moved panel, it
+/// opens the install, the module and its mods again, and keeps nothing. It
+/// keeps nothing after a request that failed either, so a lost graphics card
+/// is opened again for the next request.
 pub fn serve(
     discovery: &Discovery,
     module: &str,
-    game: Option<&str>,
-    profile: Option<&LoadedProfile>,
+    (game, profile_path): (Option<&str>, Option<&Path>),
     options: &GpuOptions,
 ) -> ExitCode {
     use std::io::{BufRead as _, Write as _};
+    use studio_core::bake_serve::{Answer, Request, RequestLevels};
     let module = module.to_ascii_lowercase();
-    let answer = |words: &[&str]| {
+    let answer = |answer: Answer| {
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{SERVE_TAG}\t{}", words.join("\t"));
+        let _ = out.write_all(answer.line().as_bytes());
         let _ = out.flush();
     };
-    let (_game, install) = match install_with(discovery, &module, game, profile) {
-        Ok(found) => found,
-        Err(error) => {
-            answer(&["failed", &error]);
-            return ExitCode::FAILURE;
+    let mut lines = std::io::stdin().lock().lines();
+    let mut print = OpenedFrom::default();
+    // A request read before the bake found that it must open again.
+    let mut pending: Option<Request> = None;
+    let mut ready = false;
+    'open: loop {
+        let opened = open_module(discovery, &module, (game, profile_path));
+        let (install, resolver, built) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                answer(Answer::Failed(error));
+                return ExitCode::FAILURE;
+            }
+        };
+        let seen = print.of(profile_path, &install.level_data().mods);
+        let mut reader = Reader::new(&resolver, &module);
+        let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
+        if !ready {
+            answer(Answer::Ready);
+            ready = true;
         }
-    };
-    let opened = install.resolver(Some(&module)).and_then(|resolver| {
-        let built = ModuleIr::build(&module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
-        Ok((resolver, built))
-    });
-    let (resolver, built) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            answer(&["failed", &error]);
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut reader = Reader::new(&resolver, &module);
-    let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
-    answer(&["ready"]);
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        let words: Vec<&str> = line.split('\t').collect();
-        match words.as_slice() {
-            ["quit"] => break,
-            ["bake", lights, out, levels, levels_out] => {
-                let started = std::time::Instant::now();
-                let mut asked = options.clone();
-                asked.levels = (!levels.is_empty()).then(|| PathBuf::from(levels));
-                if let Some(levels_of) = asked.levels_of.as_mut() {
-                    levels_of.out = (!levels_out.is_empty()).then(|| PathBuf::from(levels_out));
+        loop {
+            let request = match pending.take() {
+                Some(request) => request,
+                None => {
+                    let Some(Ok(line)) = lines.next() else {
+                        return ExitCode::SUCCESS;
+                    };
+                    match Request::parse(&line) {
+                        Ok(request) => {
+                            let now = print.of(profile_path, &install.level_data().mods);
+                            if now != seen {
+                                outln!(
+                                    "detail-bake: the profile or a file of its mods changed, so the module is opened again"
+                                );
+                                pending = Some(request);
+                                continue 'open;
+                            }
+                            request
+                        }
+                        Err(error) => {
+                            answer(Answer::Failed(error));
+                            continue;
+                        }
+                    }
                 }
-                let result = bake_areas(
-                    (&install, &resolver, &built, &mut reader),
-                    Path::new(lights),
-                    &asked,
-                    Path::new(out),
-                    &mut kept,
-                );
-                match result {
-                    Ok(()) => answer(&["baked", &format!("{:.3}", started.elapsed().as_secs_f64())]),
-                    Err(error) => answer(&["failed", &error.replace(['\t', '\n'], " ")]),
+            };
+            let (lights, out, levels) = match request {
+                Request::Quit => return ExitCode::SUCCESS,
+                Request::Bake {
+                    lights,
+                    out,
+                    levels,
+                } => (lights, out, levels),
+            };
+            let started = std::time::Instant::now();
+            let mut asked = options.clone();
+            match levels {
+                RequestLevels::FromOptions => {}
+                RequestLevels::File(file) => asked.levels = Some(file),
+                RequestLevels::WorkOutInto(file) => match asked.levels_of.as_mut() {
+                    Some(levels_of) => levels_of.out = Some(file),
+                    None => {
+                        answer(Answer::Failed(
+                            "the request asks for worked-out levels, and the bake was started without --levels-of".into(),
+                        ));
+                        continue;
+                    }
+                },
+            }
+            if asked.levels.is_some() && asked.levels_of.is_some() {
+                answer(Answer::Failed(
+                    "the request gives a levels file, and the bake was started with --levels-of"
+                        .into(),
+                ));
+                continue;
+            }
+            let result = bake_areas(
+                (&install, &resolver, &built, &mut reader),
+                &lights,
+                &asked,
+                &out,
+                Some(&mut kept),
+            );
+            match result {
+                Ok(()) => answer(Answer::Baked(started.elapsed().as_secs_f64())),
+                Err(error) => {
+                    answer(Answer::Failed(error));
+                    // A failed bake may leave its graphics card lost or its
+                    // kept parts half made, so the next request starts
+                    // afresh, as a bake of its own does.
+                    kept = built.areas.iter().map(|_| gpu::Kept::default()).collect();
                 }
             }
-            _ => answer(&["failed", &format!("not a request: {line}")]),
         }
     }
-    ExitCode::SUCCESS
+}
+
+/// The install of `module`, its resolver and the module, as a bake of its
+/// own opens them, with the profile read from `profile_path`.
+fn open_module(
+    discovery: &Discovery,
+    module: &str,
+    (game, profile_path): (Option<&str>, Option<&Path>),
+) -> Result<(Arc<Install>, Resolver, ModuleIr), String> {
+    let profile = match profile_path {
+        Some(path) => Some(
+            LoadedProfile::from_file(path)
+                .map_err(|error| format!("the profile {}: {error}", path.display()))?,
+        ),
+        None => None,
+    };
+    let (_game, install) = install_with(discovery, module, game, profile.as_ref())?;
+    let resolver = install.resolver(Some(module))?;
+    let built = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|error| format!("{error:?}"))?;
+    Ok((install, resolver, built))
+}
+
+/// The print of what a bake that stays open was opened from, besides the
+/// game's own files: the profile's file and each file of the profile's
+/// mods, by their bytes. kjk Studio writes every file of its project when it
+/// saves, so a file's time alone would change at each bake. A file whose
+/// size and time did not change keeps the digest it had, and only the others
+/// are read again. Files and folders whose names start with a dot, such as
+/// kjk Studio's own `.kjk-studio`, are left out.
+#[derive(Default)]
+struct OpenedFrom {
+    known: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, blake3::Hash)>,
+}
+
+impl OpenedFrom {
+    /// The print of the profile at `profile` and the mods `mods` now.
+    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> blake3::Hash {
+        let mut files: Vec<PathBuf> = profile.map(Path::to_path_buf).into_iter().collect();
+        for source in mods {
+            match source {
+                record::ModSource::Dir(root) => files_under(root, 0, &mut files),
+                record::ModSource::Archive(archive) => {
+                    files.extend(archive.source_path().map(Path::to_path_buf));
+                }
+            }
+        }
+        files.sort();
+        let mut known = HashMap::new();
+        let mut print = blake3::Hasher::new();
+        for file in files {
+            let meta = std::fs::metadata(&file).ok();
+            let (size, time) = (
+                meta.as_ref().map_or(0, std::fs::Metadata::len),
+                meta.and_then(|meta| meta.modified().ok()),
+            );
+            let digest = match self.known.get(&file) {
+                Some((was_size, was_time, digest)) if (*was_size, *was_time) == (size, time) => {
+                    *digest
+                }
+                _ => match std::fs::read(&file) {
+                    Ok(bytes) => blake3::hash(&bytes),
+                    Err(_) => blake3::hash(b"a file that does not read"),
+                },
+            };
+            print.update(file.as_os_str().as_encoded_bytes());
+            print.update(&[0]);
+            print.update(digest.as_bytes());
+            known.insert(file, (size, time, digest));
+        }
+        self.known = known;
+        print.finalize()
+    }
+}
+
+/// Every file under the folder `folder`, into `files`, but for those whose
+/// names start with a dot. It goes at most 16 folders deep.
+fn files_under(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < 16 {
+                files_under(&path, depth + 1, files);
+            }
+        } else {
+            files.push(path);
+        }
+    }
 }
 
 /// Bakes each area of the module `built` from the lights in `lights` into
-/// `out`, reusing what `kept` holds for each area.
+/// `out`, reusing what `kept` holds for each area. Without `kept`, as in a
+/// bake of its own, each area keeps nothing, and what it made is let go
+/// before the next area is baked.
 fn bake_areas(
     (install, resolver, built, reader): (&Install, &Resolver, &ModuleIr, &mut Reader),
     lights: &Path,
     options: &GpuOptions,
     out: &Path,
-    kept: &mut [gpu::Kept],
+    mut kept: Option<&mut [gpu::Kept]>,
 ) -> Result<(), String> {
     // A light that reaches farther than `FAR_LIGHT` is no lamp of a room.
     let (far, fitted): (Vec<Fitted>, Vec<Fitted>) =
         read_fitted(lights)?.into_iter().partition(|light| light.radius > FAR_LIGHT);
     set_switched(read_switched(lights)?);
-    for (area, kept) in built.areas.iter().zip(kept) {
+    // Each area adds its rooms' levels to the levels file (`gpu::bake_lights`).
+    if let Some(path) = options
+        .levels_of
+        .as_ref()
+        .and_then(|levels_of| levels_of.out.as_ref())
+        && path.exists()
+    {
+        std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &built.name);
+    for (number, area) in built.areas.iter().enumerate() {
         let folder = out.join(&area.resref);
-        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let mut own = gpu::Kept::default();
+        let kept = match kept.as_deref_mut().and_then(|kept| kept.get_mut(number)) {
+            Some(kept) => kept,
+            None => &mut own,
+        };
         let report = gpu::bake_lights(
             (reader, resolver, install.level_data()),
             (&built.name, area),
@@ -308,13 +487,14 @@ fn bake_areas(
             &folder,
             kept,
         )?;
+        drop(own);
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
         // Each set the bake wrote gets the fingerprint of the files it was
         // made from, so that the game shows it only over those files. Each
         // set's exact lines name the lightmaps of its own PNGs.
-        let current = kjk_game::bake_fingerprint::current(resolver, area);
+        let current = kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data);
         for set in [folder.clone(), folder.join("a"), folder.join("b")] {
             if holds_lightmaps(&set) {
                 stamp_set(&set, &current)?;
@@ -422,9 +602,12 @@ fn print_or_stamp(
 ) -> Result<(), String> {
     let (_game, install) = install_with(discovery, module, game, profile)?;
     let resolver = install.resolver(Some(module))?;
-    let built = ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
-    let prints: Vec<kjk_game::bake_fingerprint::Current> =
-        (built.areas.iter()).map(|area| kjk_game::bake_fingerprint::current(&resolver, area)).collect();
+    let built = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|error| format!("{error:?}"))?;
+    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), module);
+    let prints: Vec<kjk_game::bake_fingerprint::Current> = (built.areas.iter())
+        .map(|area| kjk_game::bake_fingerprint::current_drawn(&resolver, area, &area_data))
+        .collect();
     for kjk_game::bake_fingerprint::Current { print, .. } in &prints {
         outln!(
             "area {} format {} rooms {} placeables {}",
@@ -474,6 +657,12 @@ struct Stored {
     /// whose level it takes, and its line of `props.txt`
     /// (`project_props::baked_line`). `None` for a room's.
     prop: Option<PropMap>,
+    /// The room a new lightmap of a room's replacement belongs to
+    /// (`new_lightmaps`), whose level it takes. Its name, such as
+    /// `m18aa_01a_tr`, need not start with the room's. `None` for a
+    /// lightmap of the game files, whose room its name gives
+    /// (`room_of_name`).
+    room: Option<String>,
 }
 
 /// What the bake knows of a prop's lightmap (`Stored::prop`).
@@ -549,6 +738,7 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         clamp: texture.facts.clamp,
         scale: SCALE,
         prop: None,
+        room: None,
     })
 }
 
@@ -623,6 +813,13 @@ fn new_lightmaps(
         let Some(drawn) = drawn else {
             continue;
         };
+        // The room, as its own first lightmap names it, as `texels` names it.
+        let room = (object.model.ir.meshes.iter())
+            .find_map(|mesh| mesh.lightmap.as_deref())
+            .map_or_else(
+                || object.model.ir.name.to_ascii_lowercase(),
+                |name| room_of_name(&name.to_ascii_lowercase()),
+            );
         for new in kjk_game::replacement::new_lightmaps(&object.model.ir, drawn) {
             let (mut world, mut uv) = (0.0f32, 0.0f32);
             let mut holds_trunk = false;
@@ -641,12 +838,17 @@ fn new_lightmaps(
                 }
             }
             let metres = if uv > 0.0 { (world / uv).sqrt() } else { 0.0 };
-            let texel = if holds_trunk { TRUNK_TEXEL_M } else { NEW_TEXEL_M };
-            let side = ((metres / texel).ceil() as usize).next_power_of_two().clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
-            let before = (new.stands_for.as_deref())
-                .and_then(|name| read_stored(resolver, name))
-                .map(|stored| mean_light(&stored.texels));
-            let [r, g, b] = before.unwrap_or(new.shown).map(|v| v.clamp(0.0, 1.0));
+            let texel = if holds_trunk {
+                TRUNK_TEXEL_M
+            } else {
+                NEW_TEXEL_M
+            };
+            let side = ((metres / texel).ceil() as usize)
+                .next_power_of_two()
+                .clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
+            let stood_for = (new.stands_for.as_deref())
+                .and_then(|name| TextureIr::from_texture(&resolver.texture(name)?, None));
+            let [r, g, b] = new.fallback(stood_for.as_ref());
             out.entry(new.name.clone()).or_insert(Stored {
                 name: new.name,
                 width: side,
@@ -655,6 +857,7 @@ fn new_lightmaps(
                 clamp: true,
                 scale: SCALE,
                 prop: None,
+                room: Some(room.clone()),
             });
         }
     }
@@ -666,12 +869,6 @@ const NEW_TEXEL_M: f32 = 1.0;
 /// dark between the buttresses sharp.
 const TRUNK_TEXEL_M: f32 = 0.16;
 
-/// The mean colour of a lightmap's texels.
-fn mean_light(texels: &[[f32; 4]]) -> [f32; 3] {
-    let n = texels.len().max(1) as f32;
-    let sum = texels.iter().fold([0.0f32; 3], |s, t| [s[0] + t[0], s[1] + t[1], s[2] + t[2]]);
-    sum.map(|v| v / n)
-}
 const NEW_SIDE_LEAST: usize = 32;
 const NEW_SIDE_MOST: usize = 512;
 
@@ -1042,7 +1239,7 @@ fn texels(
     let mut room_names: Vec<Option<String>> = vec![None; walkable.len()];
     // A room is baked as the game draws it: with its replacement from the
     // profile's mods, when it has one (`kjk_game::replacement`).
-    let area_data = kjk_game::area_data::AreaData::load(level_data, &area.resref);
+    let area_data = kjk_game::area_data::AreaData::load(level_data, reader.module());
     let drawn: Vec<Option<std::sync::Arc<Vec<MeshIr>>>> = (objects.iter())
         .map(|object| match object.owner {
             Owner::Room(_) => kjk_game::replacement::draw_meshes(&area_data, &object.model.ir, true),
@@ -1330,7 +1527,14 @@ fn texels(
             normals,
         );
     }
-    let grass = grass_texels(resolver, area, objects, walkable, &mut maps, &mut map_of, &mut claims);
+    let grass = grass_texels(
+        resolver,
+        area,
+        (objects, walkable, sky_rooms),
+        &mut maps,
+        &mut map_of,
+        &mut claims,
+    );
     if maps.is_empty() {
         return Err(format!("{}: no lightmap on a room", area.resref));
     }
@@ -1455,6 +1659,7 @@ fn prop_texels(
                 room,
                 line: project_props::baked_line(prop, &name),
             }),
+            room: None,
         });
         claims.push(Vec::new());
         densities.push((0.0, 0.0));
@@ -1632,8 +1837,7 @@ const GRASS_LIFT: f32 = 0.1;
 fn grass_texels(
     resolver: &Resolver,
     area: &AreaIr,
-    objects: &[room_lights::Object],
-    walkable: &[bool],
+    (objects, walkable, sky_rooms): (&[room_lights::Object], &[bool], &[String]),
     maps: &mut Vec<Stored>,
     map_of: &mut BTreeMap<String, Option<usize>>,
     claims: &mut Vec<Vec<Option<Claim>>>,
@@ -1651,7 +1855,10 @@ fn grass_texels(
         let Owner::Room(room) = object.owner else {
             continue;
         };
-        if !walkable[room] {
+        // A sky room is not baked (`texels`), and neither is the grass on it.
+        let is_sky =
+            (sky_rooms.iter()).any(|name| name.eq_ignore_ascii_case(&object.model.ir.name));
+        if !walkable[room] || is_sky {
             continue;
         }
         let Ok(Some(model)) = crate::viewer::parsed(resolver, &area.rooms[room].model) else {
@@ -2339,6 +2546,7 @@ pub fn probes() -> sim::probe::Checks {
                 clamp: false,
                 scale,
                 prop: None,
+                room: None,
             })
             .collect();
         fit_field("probe", &mut maps, middles, most);
