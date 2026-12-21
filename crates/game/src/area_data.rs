@@ -17,10 +17,14 @@
 //! new system is a new part, and the two calls stay as they are.
 //!
 //! A reload keeps the last good state of a system whose fresh files do
-//! not parse (`Part::problem`), so a file saved half-written or with a
-//! typo leaves the area as it was. The refusal is reported once for each
+//! not parse (`Part::problem`), so a light file saved half-written or with
+//! a typo leaves the area as it was. The refusal is reported once for each
 //! version of the broken file (`Changed::refused`), and it stays listed
-//! (`AreaData::refused`) until the file parses again.
+//! (`AreaData::refused`) until the file parses again. The replacements'
+//! part reads only which files there are and their revisions. A broken
+//! replacement file is found when a room or a model is drawn with it
+//! (`replacement`). That file is then left out, and a room or a model that
+//! no file fits is drawn as it is without mods.
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
