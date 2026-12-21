@@ -938,11 +938,11 @@ impl Passes<'_> {
     }
 }
 
-/// `tris` without the triangles that lie exactly on an earlier one of
-/// `tris`, with the same three corners. Which of two such triangles a ray
-/// query meets first depends on how the acceleration structure was built,
-/// and on 401dxn it changed from one build to the next. That changed which
-/// texels counted (`counts` in `gpu.wgsl`), and so the sunlit share and the
+/// `tris` without the triangles that lie on an earlier one of `tris`, with
+/// the same three corners (`welded_corners`). Which of two such triangles
+/// a ray query meets first depends on how the acceleration structure was
+/// built, and on 401dxn it changed from one build to the next. That changed
+/// which texels counted (`counts` in `gpu.wgsl`), and so the sunlit share and the
 /// colours of the texels near them. The triangle with the lowest number
 /// stays. A triangle that faces the other way is its twin, in `twins`: a
 /// ray that meets the triangle from behind takes the twin's facts.
@@ -952,16 +952,16 @@ impl Passes<'_> {
 /// triangles of its set that are not a placeable's.
 fn one_of_each(
     tris: &[u32],
-    (surfaces, facts): (&[Surface], &[Facts]),
+    (welded, facts): (&[[u32; 3]], &[Facts]),
     twins: &mut [Option<u32>],
     sides: &mut [u32],
 ) -> Vec<u32> {
     let key = |t: u32| {
-        let mut corners = surfaces[t as usize].corners.map(corner_bits);
+        let mut corners = welded[t as usize];
         corners.sort_unstable();
         corners
     };
-    let mut first: super::FastMap<[[u32; 3]; 3], u32> = super::FastMap::default();
+    let mut first: super::FastMap<[u32; 3], u32> = super::FastMap::default();
     let mut kept = Vec::with_capacity(tris.len());
     for &t in tris {
         match first.get(&key(t)) {
@@ -983,10 +983,73 @@ fn one_of_each(
     kept
 }
 
-/// A corner's coordinates as bits, with -0.0 taken as 0.0, so two triangles
-/// whose corners are equal have equal keys (`one_of_each`).
+/// A corner's coordinates as bits, with -0.0 taken as 0.0.
 fn corner_bits(corner: Vec3) -> [u32; 3] {
     corner.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+/// How far apart two corners may lie and still be one corner
+/// (`welded_corners`), in metres.
+const SAME_CORNER: f32 = 1e-4;
+
+/// The number of each corner of each of `surfaces`, where corners closer
+/// than `SAME_CORNER` have one number. Two meshes can place one surface
+/// with corners that differ in their last bits, as end_m01aa's two
+/// trims of `lhr_trim03` do, and their triangles then lie on each other
+/// as surely as triangles with equal corners (`one_of_each`). A corner
+/// takes the number of the first corner within `SAME_CORNER` of it, in the
+/// order of the triangles, so the numbers are the same in every bake.
+fn welded_corners(surfaces: &[Surface]) -> Vec<[u32; 3]> {
+    // A cell is larger than `SAME_CORNER`, so a corner within it of
+    // another lies in the other's cell or in a cell next to it on a side
+    // that it is near.
+    let cell_size = 4.0 * SAME_CORNER;
+    let mut exact: super::FastMap<[u32; 3], u32> = super::FastMap::default();
+    let mut cells: super::FastMap<IVec3, Vec<u32>> = super::FastMap::default();
+    let mut places: Vec<Vec3> = Vec::new();
+    let mut number = |corner: Vec3| -> u32 {
+        if let Some(&known) = exact.get(&corner_bits(corner)) {
+            return known;
+        }
+        let scaled = corner / cell_size;
+        let home = scaled.floor();
+        let low = (scaled - home).cmplt(Vec3::splat(0.25));
+        let high = (scaled - home).cmpgt(Vec3::splat(0.75));
+        let steps = |axis: usize| {
+            let mut steps = vec![0];
+            if low.test(axis) {
+                steps.push(-1);
+            }
+            if high.test(axis) {
+                steps.push(1);
+            }
+            steps
+        };
+        let home = home.as_ivec3();
+        let mut found = None;
+        'search: for dx in steps(0) {
+            for dy in steps(1) {
+                for dz in steps(2) {
+                    let Some(near) = cells.get(&(home + IVec3::new(dx, dy, dz))) else {
+                        continue;
+                    };
+                    if let Some(&id) = near.iter().find(|&&id| places[id as usize].distance(corner) <= SAME_CORNER) {
+                        found = Some(id);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| {
+            let id = places.len() as u32;
+            places.push(corner);
+            cells.entry(home).or_default().push(id);
+            id
+        });
+        exact.insert(corner_bits(corner), id);
+        id
+    };
+    surfaces.iter().map(|surface| surface.corners.map(&mut number)).collect()
 }
 
 /// The values of four floats of one triangle in the shader (`Tri` in
@@ -999,14 +1062,13 @@ const TRI_VALUES: usize = 6;
 /// triangle reads the twin's lightmap at the same place.
 fn twin_corners(
     mut values: Vec<[f32; 4]>,
-    surfaces: &[Surface],
+    welded: &[[u32; 3]],
     facts: &[Facts],
     twins: &[Option<u32>],
 ) -> Vec<[f32; 4]> {
     for (stays, twin) in twins.iter().enumerate().filter_map(|(stays, twin)| Some((stays, (*twin)? as usize))) {
-        let corner_of =
-            |of: usize, corner: Vec3| surfaces[of].corners.iter().position(|other| corner_bits(*other) == corner_bits(corner));
-        let uv: Vec<Vec2> = (surfaces[stays].corners.iter())
+        let corner_of = |of: usize, corner: u32| welded[of].iter().position(|&other| other == corner);
+        let uv: Vec<Vec2> = (welded[stays].iter())
             .filter_map(|corner| corner_of(twin, *corner).map(|at| facts[twin].uv[at]))
             .collect();
         if let [a, b, c] = uv[..] {
@@ -1623,15 +1685,16 @@ pub(super) fn bake_lights(
     let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
     let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
     let before = blocking.len() + glass.len() + held.iter().map(Vec::len).sum::<usize>();
-    let blocking = one_of_each(&blocking, (surfaces, facts), &mut twins, &mut sides);
-    let glass = one_of_each(&glass, (surfaces, facts), &mut twins, &mut sides);
+    let welded = welded_corners(surfaces);
+    let blocking = one_of_each(&blocking, (&welded, facts), &mut twins, &mut sides);
+    let glass = one_of_each(&glass, (&welded, facts), &mut twins, &mut sides);
     let held: Vec<Vec<u32>> = (held.iter())
-        .map(|tris| one_of_each(tris, (surfaces, facts), &mut twins, &mut sides))
+        .map(|tris| one_of_each(tris, (&welded, facts), &mut twins, &mut sides))
         .collect();
     let left_out = before - blocking.len() - glass.len() - held.iter().map(Vec::len).sum::<usize>();
     if left_out > 0 {
         outln!(
-            "  {left_out} triangles lie exactly on another and are left out of the acceleration structure. {} of them face the other way and are twins",
+            "  {left_out} triangles lie on another and are left out of the acceleration structure. {} of them face the other way and are twins",
             twins.iter().flatten().count()
         );
     }
@@ -1661,7 +1724,7 @@ pub(super) fn bake_lights(
             ]
         })
         .collect();
-    let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, surfaces, facts, &twins);
+    let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, &welded, facts, &twins);
     let mut ids = blocking.clone();
     let mut starts = vec![(0u32, 1u8)];
     starts.push((ids.len() as u32, 2u8));
