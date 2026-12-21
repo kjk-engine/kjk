@@ -144,7 +144,8 @@ impl CampaignState {
     /// intact.
     pub(crate) fn apply_to_world(&self, world: &mut World) {
         *world.resource_mut::<Clock>() = self.clock;
-        world.resource_mut::<NextId>().0 = self.next_id;
+        // Preserve each cell's leased `NextId` block (`B3`): never overwrite it with
+        // the campaign-wide high-water mark when syncing campaign state!
         world.resource_mut::<NextCell>().0 = self.next_cell;
         world.resource_mut::<SeatsHeld>().0 = self.seats_held;
         world.resource_mut::<Personas>().0 = Arc::clone(&self.personas);

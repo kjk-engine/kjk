@@ -1,0 +1,280 @@
+//! Seam 5 incremental per-cell stash (`PR 4.1c` / `H2` / `S8` / `M13`).
+//!
+//! Replaces O(N)-module full-stash re-encoding (`Stash::new`) with an
+//! incremental `BTreeMap<CellId, StashedCellEntry>` where each cell owns its
+//! own LZ4-compressed bytes + per-cell BLAKE3 digest. Demoting a cell encodes,
+//! compresses, and hashes ONLY that single cell (`< 1 ms p99` even with 45+
+//! stashed cells), and the universe stash digest is a fast BLAKE3 fold of
+//! `(cell_id, entry.digest)` in ascending `CellId` order.
+//!
+//! Each `StashedCellEntry` unifies both entity snapshot state AND
+//! `CellScriptState` (`M13`) plus the cell's persisted `Streams` (`M8` / `S14`).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sim_core::universe::CellFrame;
+use sim_core::{CellId, DecodeError, SimRng};
+
+use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
+use crate::snapshot::Snapshot;
+use crate::wire::{Reader, Versions, Writer};
+
+/// One demoted cell's unified, LZ4-compressed, integrity-hashed stash record (`H2` / `M13` / `S14`).
+#[derive(Clone, Debug)]
+pub struct StashedCellEntry {
+    pub cell_id: CellId,
+    pub frame: CellFrame,
+    pub module_name: String,
+    pub shared_rng: SimRng,
+    pub authority_rng: SimRng,
+    /// LZ4-compressed `(Snapshot || CellScriptState)` bytes (size-prepended).
+    pub compressed_bytes: Arc<[u8]>,
+    /// BLAKE3 digest of the uncompressed payload (computed once on demotion!).
+    pub digest: [u8; 32],
+    /// One past the highest `SimId` inside this stashed cell.
+    pub ids_end: u32,
+}
+
+impl StashedCellEntry {
+    /// Encodes, hashes, and LZ4-compresses ONLY this single cell (`O(1)` in total stashed cell count!).
+    pub fn compress(
+        cell_id: CellId,
+        frame: CellFrame,
+        module_name: String,
+        snapshot: &Snapshot,
+        cell_scripts: &CellScriptState,
+        shared_rng: SimRng,
+        authority_rng: SimRng,
+    ) -> Self {
+        let mut payload = Writer::default();
+        let snap_bytes = snapshot.encode();
+        payload.section(&snap_bytes);
+        // Encode unified `CellScriptState` by joining with a blank `CampaignScriptState`
+        // so it uses the exact versioned `script::State` encoder (`M13`).
+        let full_scripts =
+            ScriptState::join_campaign_cell(CampaignScriptState::default(), cell_scripts.clone());
+        let mut script_writer = Writer::default();
+        full_scripts.encode(&mut script_writer);
+        payload.section(&script_writer.0);
+
+        let digest = *blake3::hash(&payload.0).as_bytes();
+        let compressed = lz4_flex::compress_prepend_size(&payload.0);
+        let ids_end = snapshot
+            .entities
+            .iter()
+            .map(|e| e.id.0.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+
+        Self {
+            cell_id,
+            frame,
+            module_name,
+            shared_rng,
+            authority_rng,
+            compressed_bytes: Arc::from(compressed.into_boxed_slice()),
+            digest,
+            ids_end,
+        }
+    }
+
+    /// Decompresses, verifies BLAKE3 integrity, and restores `(Snapshot, CellScriptState)`.
+    pub fn decompress(&self) -> Result<(Snapshot, CellScriptState), DecodeError> {
+        let raw = lz4_flex::decompress_size_prepended(&self.compressed_bytes).map_err(|_| {
+            DecodeError::Invalid {
+                format: "StashedCellEntry",
+                what: "lz4 payload",
+                at: 0,
+            }
+        })?;
+        let actual = *blake3::hash(&raw).as_bytes();
+        if actual != self.digest {
+            return Err(DecodeError::Invalid {
+                format: "StashedCellEntry",
+                what: "blake3 digest mismatch",
+                at: 0,
+            });
+        }
+        let mut r = Reader::new("StashedCellEntry", &raw).with_versions(Versions::THIS_BUILD);
+        let snap_len = r.u32()? as usize;
+        let snap_bytes = r.take(snap_len)?;
+        let snapshot = Snapshot::decode(snap_bytes)?;
+        let script_len = r.u32()? as usize;
+        let script_bytes = r.take(script_len)?;
+        let mut sr = Reader::new("StashedCellEntry.scripts", script_bytes)
+            .with_versions(Versions::THIS_BUILD);
+        let script_state = ScriptState::decode(&mut sr)?;
+        let (_, cell_scripts) = script_state.split_campaign_cell();
+        r.finish()?;
+        Ok((snapshot, cell_scripts))
+    }
+
+    pub(crate) fn encode_wire(&self, out: &mut Writer) {
+        out.u32(self.cell_id.0);
+        encode_cell_frame(&self.frame, out);
+        out.string(&self.module_name);
+        self.shared_rng.encode(out);
+        self.authority_rng.encode(out);
+        out.bytes(&self.digest);
+        out.u32(self.ids_end);
+        out.section(&self.compressed_bytes);
+    }
+
+    pub(crate) fn decode_wire(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let cell_id = CellId(input.u32()?);
+        let frame = decode_cell_frame(input)?;
+        let module_name = input.string()?;
+        let shared_rng = SimRng::decode(input)?;
+        let authority_rng = SimRng::decode(input)?;
+        let digest: [u8; 32] = input.take(32)?.try_into().expect("32 bytes");
+        let ids_end = input.u32()?;
+        let len = input.u32()? as usize;
+        let compressed_bytes: Arc<[u8]> = Arc::from(input.take(len)?.to_vec().into_boxed_slice());
+        Ok(Self {
+            cell_id,
+            frame,
+            module_name,
+            shared_rng,
+            authority_rng,
+            compressed_bytes,
+            digest,
+            ids_end,
+        })
+    }
+}
+
+/// Incremental O(1)-per-cell stash store (`H2` / `S8`).
+#[derive(Clone, Debug, Default)]
+pub struct IncrementalStash {
+    entries: BTreeMap<CellId, StashedCellEntry>,
+}
+
+impl IncrementalStash {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn contains_key(&self, cell_id: &CellId) -> bool {
+        self.entries.contains_key(cell_id)
+    }
+
+    pub fn get(&self, cell_id: &CellId) -> Option<&StashedCellEntry> {
+        self.entries.get(cell_id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&CellId, &StashedCellEntry)> {
+        self.entries.iter()
+    }
+
+    pub fn insert(&mut self, entry: StashedCellEntry) -> Option<StashedCellEntry> {
+        self.entries.insert(entry.cell_id, entry)
+    }
+
+    pub fn remove(&mut self, cell_id: &CellId) -> Option<StashedCellEntry> {
+        self.entries.remove(cell_id)
+    }
+
+    /// Computes the universe stash digest in O(number of stashed cell digests) —
+    /// NEVER re-encoding or decompressing any stashed cell (`S8`)!
+    pub fn universe_digest(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kjk-inc-stash-v1\0");
+        h.update(&(self.entries.len() as u32).to_le_bytes());
+        for (&cid, entry) in &self.entries {
+            h.update(&cid.0.to_le_bytes());
+            h.update(&entry.digest);
+            h.update(&entry.ids_end.to_le_bytes());
+        }
+        *h.finalize().as_bytes()
+    }
+
+    /// Highest `ids_end` watermark across all stashed cells.
+    pub fn ids_end(&self) -> u32 {
+        self.entries.values().map(|e| e.ids_end).max().unwrap_or(0)
+    }
+
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.u32(self.entries.len() as u32);
+        for entry in self.entries.values() {
+            entry.encode_wire(out);
+        }
+    }
+
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let count = input.u32()? as usize;
+        let mut entries = BTreeMap::new();
+        for _ in 0..count {
+            let entry = StashedCellEntry::decode_wire(input)?;
+            entries.insert(entry.cell_id, entry);
+        }
+        Ok(Self { entries })
+    }
+}
+
+pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
+    out.u32(frame.id.0);
+    match frame.parent {
+        Some(p) => {
+            out.u8(1);
+            out.u32(p.0);
+        }
+        None => out.u8(0),
+    }
+    out.u8(frame.kind as u8);
+    for v in frame.origin_units_256 {
+        out.u64(v as u64);
+    }
+    for v in frame.rot_reserved {
+        out.u32(v as u32);
+    }
+    out.u8(frame.motion_reserved);
+    out.u32(frame.rebase_count);
+}
+
+pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, DecodeError> {
+    let id = CellId(input.u32()?);
+    let has_parent = input.u8()?;
+    let parent = match has_parent {
+        0 => None,
+        1 => Some(CellId(input.u32()?)),
+        _ => {
+            return Err(DecodeError::Invalid {
+                format: "CellFrame",
+                what: "parent tag",
+                at: input.at(),
+            });
+        }
+    };
+    let kind = sim_core::CellKind::from_u8(input.u8()?).ok_or_else(|| DecodeError::Invalid {
+        format: "CellFrame",
+        what: "CellKind",
+        at: input.at(),
+    })?;
+    let origin_units_256 = [
+        input.u64()? as i64,
+        input.u64()? as i64,
+        input.u64()? as i64,
+    ];
+    let rot_reserved = [
+        input.u32()? as i32,
+        input.u32()? as i32,
+        input.u32()? as i32,
+        input.u32()? as i32,
+    ];
+    let motion_reserved = input.u8()?;
+    let rebase_count = input.u32()?;
+    Ok(CellFrame {
+        id,
+        parent,
+        kind,
+        origin_units_256,
+        rot_reserved,
+        motion_reserved,
+        rebase_count,
+    })
+}

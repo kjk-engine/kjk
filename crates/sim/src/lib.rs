@@ -84,6 +84,8 @@ pub mod trace;
 pub mod transition;
 pub mod traps;
 pub mod universe;
+pub mod universe_io;
+pub mod universe_stash;
 pub mod visuals;
 pub mod walk;
 mod wire;
@@ -131,6 +133,12 @@ pub use snapshot::{
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use universe::{StashedCell, Universe, UniverseStep};
+pub use universe_io::{
+    CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
+    UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
+    UniverseRecordedTick, UniverseRecording,
+};
+pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;

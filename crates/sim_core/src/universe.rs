@@ -469,6 +469,18 @@ impl CampaignIdAllocator {
     pub const fn highest_leased_entity_id(&self) -> u32 {
         self.next_entity_id
     }
+
+    pub const fn next_item_id(&self) -> u32 {
+        self.next_item_id
+    }
+
+    pub const fn next_effect_id(&self) -> u32 {
+        self.next_effect_id
+    }
+
+    pub const fn next_deferred_order(&self) -> u64 {
+        self.next_deferred_order
+    }
 }
 
 /// Derives deterministic independent `(shared, authority)` [`SimRng`] streams for a

@@ -73,7 +73,7 @@ pub struct Universe {
     frames: BTreeMap<CellId, CellFrame>,
     portals: Vec<PortalSpec>,
     cells: BTreeMap<CellId, CellWorld>,
-    stashed_cells: BTreeMap<CellId, StashedCell>,
+    stashed_cells: crate::universe_stash::IncrementalStash,
     seat_cells: BTreeMap<Seat, CellId>,
     primary_cell: CellId,
     last_crossings: Vec<CrossingEntry>,
@@ -112,7 +112,7 @@ impl Universe {
             frames,
             portals: Vec::new(),
             cells,
-            stashed_cells: BTreeMap::new(),
+            stashed_cells: crate::universe_stash::IncrementalStash::default(),
             seat_cells: BTreeMap::new(),
             primary_cell: cell_id,
             last_crossings: Vec::new(),
@@ -204,8 +204,51 @@ impl Universe {
         self.cells.keys().copied().collect()
     }
 
-    pub fn stashed_cells(&self) -> &BTreeMap<CellId, StashedCell> {
+    pub fn stashed_cells(&self) -> &crate::universe_stash::IncrementalStash {
         &self.stashed_cells
+    }
+
+    pub fn incremental_stash(&self) -> &crate::universe_stash::IncrementalStash {
+        &self.stashed_cells
+    }
+
+    pub fn incremental_stash_mut(&mut self) -> &mut crate::universe_stash::IncrementalStash {
+        &mut self.stashed_cells
+    }
+
+    pub fn universe_seed(&self) -> u64 {
+        self.universe_seed
+    }
+
+    pub(crate) fn replace_allocator(&mut self, alloc: CampaignIdAllocator) {
+        self.id_allocator = alloc;
+    }
+
+    pub(crate) fn replace_frames_and_portals(
+        &mut self,
+        frames: BTreeMap<CellId, CellFrame>,
+        portals: Vec<PortalSpec>,
+    ) {
+        self.frames = frames;
+        self.portals = portals;
+    }
+
+    pub(crate) fn replace_incremental_stash(
+        &mut self,
+        stash: crate::universe_stash::IncrementalStash,
+    ) {
+        self.stashed_cells = stash;
+    }
+
+    pub(crate) fn insert_restored_cell(
+        &mut self,
+        cell_id: CellId,
+        frame: CellFrame,
+        cell: CellWorld,
+    ) {
+        self.frames.insert(cell_id, frame);
+        self.cells.insert(cell_id, cell);
+        self.rebuild_entity_index();
     }
 
     pub fn seat_cell(&self, seat: Seat) -> Option<CellId> {
@@ -487,8 +530,9 @@ impl Universe {
         }
 
         let mut cell = if let Some(stashed) = self.stashed_cells.remove(&cell_id) {
-            let mut restored = CellWorld::from_snapshot(cell_id, &stashed.snapshot, level)
-                .map_err(|e| e.to_string())?;
+            let (snap, cell_scripts) = stashed.decompress().map_err(|e| e.to_string())?;
+            let mut restored =
+                CellWorld::from_snapshot(cell_id, &snap, level).map_err(|e| e.to_string())?;
             {
                 let world = &mut restored.sim_mut().world;
                 let mut streams = world.resource_mut::<Streams>();
@@ -497,7 +541,7 @@ impl Universe {
                 let mut scripts = world.resource_mut::<Scripts>();
                 scripts.state = crate::script::State::join_campaign_cell(
                     self.campaign.scripts.clone(),
-                    stashed.cell_scripts,
+                    cell_scripts,
                 );
             }
             restored
@@ -549,17 +593,17 @@ impl Universe {
             .get(&cell_id)
             .copied()
             .unwrap_or_else(|| CellFrame::root(cell_id));
-        self.stashed_cells.insert(
+        let module_name = cell.sim().level().name().to_string();
+        let entry = crate::universe_stash::StashedCellEntry::compress(
             cell_id,
-            StashedCell {
-                cell_id,
-                frame,
-                snapshot,
-                cell_scripts,
-                shared_rng,
-                authority_rng,
-            },
+            frame,
+            module_name,
+            &snapshot,
+            &cell_scripts,
+            shared_rng,
+            authority_rng,
         );
+        self.stashed_cells.insert(entry);
         if self.primary_cell == cell_id {
             if let Some(&first) = self.cells.keys().next() {
                 self.primary_cell = first;
