@@ -256,13 +256,21 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
     assert_eq!(step2.crossings.len(), 1);
     assert_eq!(step2.crossings[0].sim_id, seat1_id);
 
-    // Verify zero ping-pong on next tick when Seat 1 stays at X_B = -90 (outside b_to_a)!
-    let step2b = u.step(3, &TickInput::default(), 8, StepReason::Authority);
-    assert!(
-        step2b.crossings.is_empty(),
-        "hysteresis deadband must prevent ping-pong"
-    );
-    assert_eq!(u.seat_cell(Seat(1)), Some(CellId(1)));
+    // Verify zero ping-pong on next ticks when Seat 1 stays at X_B = -90 (outside b_to_a),
+    // and clear the 4-tick per-entity anti-thrash cooldown (`M7`, tick 2 -> tick 6).
+    for cooldown_tick in 3..=5 {
+        let step_cd = u.step(
+            cooldown_tick,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        );
+        assert!(
+            step_cd.crossings.is_empty(),
+            "hysteresis deadband must prevent ping-pong on tick {cooldown_tick}"
+        );
+        assert_eq!(u.seat_cell(Seat(1)), Some(CellId(1)));
+    }
 
     // Now place Seat 0 in Cell 0's portal box ([110, 0, 40]) AND Seat 1 in Cell 1's
     // portal box ([-110, 0, -24]) simultaneously!
@@ -298,7 +306,7 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
             .unwrap();
     }
 
-    let step3 = u.step(4, &TickInput::default(), 8, StepReason::Authority);
+    let step3 = u.step(6, &TickInput::default(), 8, StepReason::Authority);
     assert_eq!(
         step3.crossings.len(),
         2,
