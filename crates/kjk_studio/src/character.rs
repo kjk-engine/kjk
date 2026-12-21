@@ -294,6 +294,10 @@ pub(crate) struct CharacterState {
     pub(crate) builder_last_export: Option<serde_json::Value>,
     /// Mounted mod directories for live re-mounting after `char export`.
     pub(crate) mounted_mods: Vec<PathBuf>,
+    /// Timestamp of the last `Copy Repro` action for brief UI confirmation.
+    pub(crate) repro_copied_at: Option<Instant>,
+    /// Deferred `KJK-REPRO/1` snapshot waiting for an appearance/character reload to finish.
+    pub(crate) pending_repro: Option<crate::repro::ReproSnapshot>,
     /// Live MakeHuman / MPFB2 slider recipes, asset catalog, and Blender worker bridge.
     pub(crate) mpfb: crate::mpfb::MpfbSliderState,
 }
@@ -379,12 +383,16 @@ impl CharacterState {
             builder_mhrpack: std::env::var_os("KJK_MHRPACK").map(PathBuf::from),
             builder_last_export: None,
             mounted_mods: Vec::new(),
+            repro_copied_at: None,
+            pending_repro: None,
             mpfb,
         }
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.pending_reload.is_some() || self.triptych.is_some()
+        self.pending_reload.is_some()
+            || self.triptych.is_some()
+            || self.pending_repro.is_some()
     }
 
     /// Rebuilds the unified human-readable animation catalog for the current
@@ -3414,6 +3422,28 @@ pub(crate) fn handle_command(
             });
             Some(format!("ok: triptych started ({w}x{h})"))
         }
+        ["repro"] | ["repro", "copy"] => {
+            let line = crate::repro::format_repro(cs);
+            state.copied = Some(line.clone());
+            cs.repro_copied_at = Some(Instant::now());
+            Some(line)
+        }
+        ["repro", "apply", rest @ ..] => {
+            let raw = rest.join(" ");
+            match crate::repro::parse_repro(&raw) {
+                Ok(snap) => Some(apply_repro_snapshot(
+                    snap,
+                    state,
+                    cs,
+                    camera_request,
+                    commands,
+                    content,
+                    scene_models,
+                    transforms,
+                )),
+                Err(why) => Some(format!("repro apply failed: {why}")),
+            }
+        }
         ["clip", "play"] => {
             cs.clip_playing = true;
             Some("ok: clip playing".into())
@@ -3970,6 +4000,23 @@ pub(crate) fn run_pending_commands(
     mut transforms: Query<&mut Transform>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    // Finish any deferred `repro apply` once an appearance/character reload finishes.
+    if cs.pending_reload.is_none()
+        && let Some(snap) = cs.pending_repro.take()
+    {
+        let reply = apply_repro_now(
+            &snap,
+            &mut state,
+            &mut cs,
+            &mut camera_request,
+            &mut commands,
+            content.as_mut(),
+            &scene_models,
+            &mut transforms,
+        );
+        state.say(reply);
+    }
+
     // Apply any Showcase Reel step (or post-reload JA clip resume) cleanly
     // before draining interactive commands.
     if let Some(reel_clip) = cs.pending_reel_clip.take()
@@ -4076,6 +4123,31 @@ pub(crate) fn character_panel(
                 ui.horizontal(|ui| {
                     if ui.button("Reload (F5)").clicked() {
                         state.manual_reload_requested = true;
+                    }
+                    let just_copied = cs
+                        .repro_copied_at
+                        .is_some_and(|t| t.elapsed().as_secs_f32() < 2.0);
+                    let copy_btn = if just_copied {
+                        egui::Button::new(
+                            egui::RichText::new("Copied!")
+                                .strong()
+                                .color(theme::ON_ACCENT),
+                        )
+                        .fill(theme::OK)
+                    } else {
+                        egui::Button::new(egui::RichText::new("Copy Repro").strong())
+                    };
+                    if ui
+                        .add(copy_btn)
+                        .on_hover_text(
+                            "Copy ultra-condensed KJK-REPRO/1 snapshot (clip, exact frame, camera, proportions & settings) to clipboard (Ctrl+Shift+C). Paste back anytime with Ctrl+V.",
+                        )
+                        .clicked()
+                    {
+                        let line = crate::repro::format_repro(cs);
+                        state.copied = Some(line);
+                        cs.repro_copied_at = Some(Instant::now());
+                        state.say("Copied KJK-REPRO/1 snapshot to clipboard.");
                     }
                     if let Some(w) = watcher {
                         ui.checkbox(&mut w.enabled, "Auto-watch");
@@ -4347,6 +4419,160 @@ pub(crate) fn character_panel(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_repro_snapshot(
+    snap: crate::repro::ReproSnapshot,
+    state: &mut EditorState,
+    cs: &mut CharacterState,
+    camera_request: &mut console::CameraRequest,
+    commands: &mut Commands,
+    content: Option<&mut ResMut<SceneContent>>,
+    scene_models: &Query<(Entity, &SceneModel)>,
+    transforms: &mut Query<&mut Transform>,
+) -> String {
+    let mut needs_reload = false;
+    if let Some(app) = snap.appearance
+        && cs.spec.appearance != Some(app)
+    {
+        cs.spec.appearance = Some(app);
+        needs_reload = true;
+    }
+    if let Some(ref armor) = snap.armor
+        && cs.spec.armor.as_deref() != Some(armor.as_str())
+    {
+        cs.spec.armor = Some(armor.clone());
+        needs_reload = true;
+    }
+    if let Some(ref rhand) = snap.rhand
+        && cs.spec.rhand.as_deref() != Some(rhand.as_str())
+    {
+        cs.spec.rhand = Some(rhand.clone());
+        needs_reload = true;
+    }
+    if let Some(ref lhand) = snap.lhand
+        && cs.spec.lhand.as_deref() != Some(lhand.as_str())
+    {
+        cs.spec.lhand = Some(lhand.clone());
+        needs_reload = true;
+    }
+    if needs_reload {
+        if let Some(is_fem) = snap.is_female {
+            cs.mpfb.active_female = is_fem;
+        }
+        cs.pending_repro = Some(snap);
+        cs.pending_reload = Some(PendingAction::CharacterOnly);
+        return "ok: repro switching character and applying snapshot".into();
+    }
+    apply_repro_now(
+        &snap,
+        state,
+        cs,
+        camera_request,
+        commands,
+        content,
+        scene_models,
+        transforms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_repro_now(
+    snap: &crate::repro::ReproSnapshot,
+    state: &mut EditorState,
+    cs: &mut CharacterState,
+    camera_request: &mut console::CameraRequest,
+    commands: &mut Commands,
+    content: Option<&mut ResMut<SceneContent>>,
+    scene_models: &Query<(Entity, &SceneModel)>,
+    transforms: &mut Query<&mut Transform>,
+) -> String {
+    crate::repro::apply_recipe_and_view(cs, snap);
+
+    // Apply exact camera orbit + FOV immediately.
+    camera_request.0 = Some(orbit_to_camera_pose_fov(
+        cs.orbit_target,
+        cs.orbit_distance,
+        cs.orbit_yaw_deg,
+        cs.orbit_pitch_deg,
+        cs.fov_deg,
+    ));
+
+    // Queue secondary lighting / LOD / debug switches only when they differ.
+    if let Some(lyaw) = snap.light_yaw
+        && (cs.light_yaw_deg - lyaw).abs() > 0.05
+    {
+        state.pending_commands.push(format!("light_yaw {lyaw:.1}"));
+    }
+    if let Some(ss) = snap.self_shadow
+        && cs.self_shadow != ss
+    {
+        state.pending_commands.push(format!(
+            "debug self_shadow {}",
+            if ss { "on" } else { "off" }
+        ));
+    }
+    if let Some(ibl) = snap.studio_ibl
+        && cs.studio_ibl != ibl
+    {
+        state.pending_commands.push(format!(
+            "debug studio_ibl {}",
+            if ibl { "on" } else { "off" }
+        ));
+    }
+    if let Some(ref lod) = snap.lod
+        && !cs.lod_override.eq_ignore_ascii_case(lod)
+    {
+        state.pending_commands.push(format!("lod {lod}"));
+    }
+    if let Some(ref dbg) = snap.debug {
+        let cur = match &cs.debug {
+            DebugMode::Off => "off",
+            DebugMode::Wireframe => "wireframe",
+            DebugMode::Bones => "bones",
+            DebugMode::Dangly => "dangly",
+            DebugMode::Capsules => "capsules",
+            DebugMode::Channel(ch) => ch.as_str(),
+            DebugMode::Shader(_, name) => name,
+        };
+        if !cur.eq_ignore_ascii_case(dbg) {
+            let cmd = match dbg.as_str() {
+                "albedo" | "normal" | "roughness" | "metalness" | "cavity" | "coat" => {
+                    format!("debug channel {dbg}")
+                }
+                other => format!("debug {other}"),
+            };
+            state.pending_commands.push(cmd);
+        }
+    }
+
+    // Apply exact clip paused at the reported timestamp so the bug frame is locked.
+    cs.reel.active = false;
+    cs.pending_reel_clip = None;
+    cs.clip_speed = snap.speed;
+    cs.clip_time = snap.time_s;
+    cs.clip_playing = false;
+
+    let Some(content) = content else {
+        return "repro apply: no scene loaded".into();
+    };
+    let scene = &mut *content.bypass_change_detection().0;
+    match apply_clip_live(
+        commands,
+        &state.setup.resolver,
+        cs,
+        &snap.clip,
+        scene,
+        scene_models,
+        transforms,
+    ) {
+        Ok(msg) => format!(
+            "ok: repro applied ({msg} @ {:.3}s, f={}, cam d={:.2} y={:.1} p={:.1})",
+            snap.time_s, snap.frame_30fps, cs.orbit_distance, cs.orbit_yaw_deg, cs.orbit_pitch_deg
+        ),
+        Err(why) => format!("repro applied view/morphs, clip '{}' error: {why}", snap.clip),
+    }
+}
+
 /// Renders the high-UX `"Animation & Action Reel"` section in the Character
 /// Studio sidebar: Now Playing + scrubber, one-click Showcase Reels, slow-mo
 /// speed presets, natural-language search with dual human-name + raw-ID rows,
@@ -4440,6 +4666,32 @@ fn draw_animation_section(
                             {
                                 cs.clip_playing = false;
                                 cs.clip_time = (phase + 1.0 / 30.0).rem_euclid(active_len);
+                            }
+                            let just_copied = cs
+                                .repro_copied_at
+                                .is_some_and(|t| t.elapsed().as_secs_f32() < 2.0);
+                            let btn = if just_copied {
+                                egui::Button::new(
+                                    egui::RichText::new("Copied!")
+                                        .small()
+                                        .strong()
+                                        .color(theme::ON_ACCENT),
+                                )
+                                .fill(theme::OK)
+                            } else {
+                                egui::Button::new(egui::RichText::new("Copy").small())
+                            };
+                            if ui
+                                .add(btn)
+                                .on_hover_text(
+                                    "Copy exact clip, keyframe, camera angle & proportions (Ctrl+Shift+C)",
+                                )
+                                .clicked()
+                            {
+                                let line = crate::repro::format_repro(cs);
+                                state.copied = Some(line);
+                                cs.repro_copied_at = Some(Instant::now());
+                                state.say("Copied KJK-REPRO/1 snapshot to clipboard.");
                             }
                         });
                     }

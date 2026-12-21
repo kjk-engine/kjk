@@ -373,6 +373,13 @@ impl Link {
                             "char commands require Character Preview mode".to_string()
                         }
                     }
+                    ["repro"] | ["repro", "copy"] if state.character_mode => {
+                        if let Some(cs) = char_state.as_deref() {
+                            crate::repro::format_repro(cs)
+                        } else {
+                            "repro requires Character Preview mode".to_string()
+                        }
+                    }
                     ["lighting", ..]
                     | ["light_yaw", ..]
                     | ["stage", ..]
@@ -385,6 +392,7 @@ impl Link {
                     | ["physics", ..]
                     | ["debug", ..]
                     | ["mpfb", ..]
+                    | ["repro", ..]
                         if state.character_mode =>
                     {
                         state
@@ -983,6 +991,7 @@ impl Link {
                 "available_clips": cs.available_clips.len(),
                 "catalog_clips": cs.clip_catalog.len(),
                 "ja_clips_available": cs.ja_available,
+                "repro": crate::repro::format_repro(cs),
                 "reload_history": reload_history,
                 "builder": {
                     "name": cs.builder_recipe.name,

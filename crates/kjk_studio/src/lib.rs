@@ -38,6 +38,7 @@ mod play_lighting;
 mod quest_links;
 mod quests;
 mod recover;
+mod repro;
 mod script_edit;
 mod script_view;
 mod scripts_ws;

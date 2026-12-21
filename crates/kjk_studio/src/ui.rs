@@ -949,6 +949,7 @@ fn panels(
                         | "physics"
                         | "debug"
                         | "camera"
+                        | "repro"
                 )
             )
         {
@@ -965,18 +966,33 @@ fn panels(
         ctx.copy_text(text);
     }
     if !elsewhere && !ctx.egui_wants_keyboard_input() {
+        // Character Studio: Ctrl+Shift+C copies a KJK-REPRO/1 snapshot to clipboard.
+        if state.character_mode
+            && let Some(cs) = char_state.as_deref_mut()
+            && ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C))
+        {
+            let line = crate::repro::format_repro(cs);
+            ctx.copy_text(line);
+            cs.repro_copied_at = Some(std::time::Instant::now());
+            state.say("Copied KJK-REPRO/1 snapshot to clipboard.");
+        }
         let pasted = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) if text.starts_with(studio_core::clip::HEAD) => {
-                    Some(text.clone())
-                }
+                egui::Event::Paste(text) => Some(text.clone()),
                 _ => None,
             })
         });
-        if let Some(text) = pasted
-            && let Err(why) = state::paste(state, &text, &cameras)
-        {
-            state.say(why);
+        if let Some(text) = pasted {
+            let trimmed = text.trim().trim_matches('`').trim_matches('"').trim();
+            if state.character_mode && trimmed.starts_with(crate::repro::REPRO_HEADER) {
+                state
+                    .pending_commands
+                    .push(format!("repro apply {trimmed}"));
+            } else if text.starts_with(studio_core::clip::HEAD)
+                && let Err(why) = state::paste(state, &text, &cameras)
+            {
+                state.say(why);
+            }
         }
     }
     // The selection copied as text for an agent, and the agent link's turn.
