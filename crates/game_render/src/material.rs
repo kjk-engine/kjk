@@ -560,6 +560,7 @@ impl Plugin for OdysseyMaterialPlugin {
             .add_plugins((
                 MaterialPlugin::<OdysseyMaterial>::default(),
                 crate::motion_proxy::MotionProxyPlugin,
+                crate::prepass_wait::PrepassWaitPlugin,
             ));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(

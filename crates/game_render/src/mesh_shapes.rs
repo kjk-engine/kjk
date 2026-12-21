@@ -419,6 +419,18 @@ pub fn probes() -> sim::probe::Checks {
             "motion_proxy recovers a fresh proxy after its source mesh is held and restored",
             crate::motion_proxy::held_mesh_proxy_restore_probe(),
         ),
+        (
+            "a mesh and a motion proxy stay out of the prepass while their main pass compiles",
+            crate::prepass_wait::wait_probe(),
+        ),
+        (
+            "a creature made in play stays out of sight until its meshes' pipelines are compiled",
+            crate::warmup::held_probe(),
+        ),
+        (
+            "a creature shown after it waited hangs under the scene's root with its transform",
+            crate::warmup::show_probe(),
+        ),
     ]
 }
 

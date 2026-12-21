@@ -833,12 +833,32 @@ pub fn track<H: RenderHub>(
         Res<crate::headgear::TalkHides>,
     ),
     transforms: Query<&mut Transform>,
+    compiled: Option<Res<crate::pipelines::Compiled>>,
 ) {
     let models = H::Models::models(&mut models);
     let at = (roots, lives, domes);
+    let hold = Hold(compiled.is_some());
     track_with(
-        made, presented, scene, at, models, commands, dump, hides, transforms,
+        made, presented, scene, at, models, commands, dump, hides, transforms, hold,
     );
+}
+
+/// Whether a creature made in play waits out of sight until the pipelines
+/// of its meshes are compiled (`pipelines::ShowWhenCompiled`). It does when
+/// the game draws with a renderer, whose warm-up shows it again.
+#[derive(Clone, Copy)]
+struct Hold(bool);
+
+impl Hold {
+    /// The entity to spawn a creature's models under: the scene's `root`,
+    /// or a hidden entity under it while the creature waits.
+    fn parent(self, root: Entity, commands: &mut Commands) -> Entity {
+        if self.0 {
+            crate::pipelines::ShowWhenCompiled::spawn(commands, root)
+        } else {
+            root
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -859,6 +879,7 @@ fn track_with(
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
+    hold: Hold,
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -965,9 +986,10 @@ fn track_with(
         let (models, read_ms, drawn) = match read {
             Ok(ready) => {
                 let ms = ready.ms;
+                let parent = hold.parent(root, &mut commands);
                 let models = made.spawn(
                     (index, entity, ready),
-                    (scene, root),
+                    (scene, parent),
                     (&mut lives, &mut *models, &mut commands),
                 );
                 (Some(models), ms, "drawn".to_string())
@@ -1025,7 +1047,7 @@ fn track_with(
         track_disguises(
             made,
             (snapshot, &objects, level, &hidden),
-            (scene, root),
+            (scene, root, hold),
             (&mut lives, &mut *models, &mut commands),
         );
     }
@@ -1289,7 +1311,7 @@ fn track_disguises(
         &sim::Level,
         crate::headgear::Hidden,
     ),
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hold): (&mut LoadedScene, Entity, Hold),
     (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) {
     // The alignment each creature's own body was dressed for.
@@ -1371,8 +1393,9 @@ fn track_disguises(
         let (guised, drawn) = match read {
             Ok(mut ready) => {
                 made.notes.append(&mut ready.notes);
+                let parent = hold.parent(root, commands);
                 let (view, _, body, models) =
-                    spawned(ready, (scene, root), (lives, models, commands));
+                    spawned(ready, (scene, parent), (lives, models, commands));
                 commands.entity(body).insert(Visibility::Hidden);
                 let guised = Guised {
                     root: body,

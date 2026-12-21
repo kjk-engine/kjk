@@ -260,6 +260,44 @@ pub struct PrewarmInMenu;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WarmupStart;
 
+/// On a hidden entity that a creature made in play is spawned under
+/// (`made`), when the game draws with a renderer. Bevy compiles a mesh's
+/// pipelines the first time the mesh is drawn, and until then it leaves the
+/// mesh out. A creature whose meshes need a pipeline nobody compiled yet
+/// would show without those meshes. While this entity is hidden, the
+/// warm-up (`warmup::show_when_compiled`) compiles the pipelines of the
+/// creature's meshes through stand-ins. Once they are compiled, it moves the
+/// creature's models under this entity's parent, the scene's root, and
+/// despawns this entity. The creature then shows whole.
+#[derive(Component)]
+pub struct ShowWhenCompiled {
+    /// When the creature was spawned.
+    pub since: Instant,
+    /// How many frames the warm-up has looked at it.
+    pub frames: u32,
+    /// Whether its pairs are remembered for every area yet.
+    pub remembered: bool,
+}
+
+impl ShowWhenCompiled {
+    /// The hidden entity to spawn a creature made in play under, as a child
+    /// of the scene's `root`.
+    pub fn spawn(commands: &mut Commands, root: Entity) -> Entity {
+        commands
+            .spawn((
+                ShowWhenCompiled {
+                    since: Instant::now(),
+                    frames: 0,
+                    remembered: false,
+                },
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                ChildOf(root),
+            ))
+            .id()
+    }
+}
+
 /// Seconds with nothing compiled after which a pipeline still compiling
 /// counts as stuck. Cold driver caches with checked shaders can pause >10 s
 /// before completing a large batch of mesh/post-process pipelines.

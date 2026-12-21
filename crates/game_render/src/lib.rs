@@ -45,6 +45,7 @@ pub mod mesh_shapes;
 pub mod motion_proxy;
 mod near_cut;
 pub mod own_fx;
+mod prepass_wait;
 pub mod quad_list;
 pub mod rain;
 pub mod rain_fall;
