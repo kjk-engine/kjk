@@ -34,7 +34,7 @@ use net::{NetTime, Peer, Transport};
 use sim::{Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_thread::{NetThread, Shared, lock};
-use crate::scene::SceneContent;
+use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
     PresentedSnapshot, Read, SceneSwap, SelectedPower, player_command,
@@ -626,6 +626,8 @@ pub(crate) struct Joined {
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     generation: u32,
+    session_generation: u32,
+    welcome_epoch: u16,
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
@@ -700,14 +702,17 @@ pub fn install(
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
+        session_generation: 1,
         body: None,
         level: level.clone(),
         scene: false,
+        resolver: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
         .extend(states.0);
     app.insert_resource(waiting_screen(&level, lifecycle.as_ref()));
+    let initial_epoch = joining.epoch;
     app.insert_resource(Joined {
         joining,
         level,
@@ -720,6 +725,8 @@ pub fn install(
         lifecycle,
         job: None,
         generation: 0,
+        session_generation: 1,
+        welcome_epoch: initial_epoch,
         provide: true,
         rebuilt,
         ended: None,
@@ -1024,9 +1031,11 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: 1,
+                    session_generation: joined.session_generation,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
+                    resolver: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
@@ -1058,6 +1067,11 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 info!(target: "net", seat = welcome.seat.0, "joined again");
+                if welcome.epoch != joined.welcome_epoch {
+                    joined.welcome_epoch = welcome.epoch;
+                    joined.session_generation = joined.session_generation.wrapping_add(1);
+                    swap.session_generation = joined.session_generation;
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(welcome.epoch);
                 }
@@ -1129,13 +1143,15 @@ pub(crate) fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: joined.generation,
+                    session_generation: joined.session_generation,
                     body,
                     level: joined.level.clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());

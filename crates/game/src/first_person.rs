@@ -433,7 +433,7 @@ pub(crate) fn place(
 pub(crate) fn hung(
     node: Entity,
     children: &Query<&Children>,
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<crate::scene::DormantCell>>,
 ) -> Vec<(Entity, usize)> {
     children
         .get(node)

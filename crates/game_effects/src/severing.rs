@@ -2562,9 +2562,11 @@ fn uncut_rehung_probe() -> Result<String, String> {
     world.init_resource::<Assets<Mesh>>();
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
+        session_generation: 1,
         body: None,
         level: sim::Level::arena(),
         scene: true,
+        resolver: None,
     });
 
     let whole_mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
@@ -2768,9 +2770,11 @@ fn uncut_dead_hook_probe() -> Result<String, String> {
     world.init_resource::<ReboundWeapons>();
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
+        session_generation: 1,
         body: None,
         level: sim::Level::arena(),
         scene: true,
+        resolver: None,
     });
 
     let dead_hook = world.spawn(Transform::IDENTITY).id();

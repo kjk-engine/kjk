@@ -393,7 +393,7 @@ impl TextureIr {
             encoding: Encoding::Rgba8,
             mips: chain(&self.mips),
             frame_mips: self.frame_mips.iter().map(chain).collect(),
-            faces: self.faces.clone(),
+            faces: self.faces.iter().map(chain).collect(),
             facts: self.facts.clone(),
             ..*self
         }

@@ -66,7 +66,7 @@ use crate::lifecycle_view::{OverlayCamera, PictureWait};
 use crate::lights::{AreaLight, GpuLight, LightList};
 use crate::model_spawn::{Batch, SpawnModels};
 use crate::pipelines::{Compiled, WarmingUp};
-use crate::scene::{SceneContent, SceneModel, bounds_where, to_mat4};
+use crate::scene::{PrimaryScene, SceneModel, bounds_where, to_mat4};
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
 use crate::ui_composite::UiComposite;
 use crate::ui_view::Ui;
@@ -1192,7 +1192,7 @@ fn drawn(layers: &[DrawList], window: Vec2, scale: f32) -> BTreeMap<u32, UVec2> 
 /// What a party member's view is made from in play: the scene, the
 /// presented snapshot, this player's body model and seat, the level.
 type InPlay<'w> = (
-    Option<Res<'w, SceneContent>>,
+    PrimaryScene<'w>,
     Option<Res<'w, PresentedSnapshot>>,
     Option<Res<'w, crate::play_view::OwnBody>>,
     Option<Res<'w, OwnSeat>>,
@@ -1259,7 +1259,7 @@ fn want_with(
             let body = body.as_ref().and_then(|body| body.0);
             member(
                 nth,
-                (&content.as_ref()?.0, made.as_deref()),
+                (content.get()?, made.as_deref()),
                 snapshot,
                 (own.as_ref()?.0, body),
             )

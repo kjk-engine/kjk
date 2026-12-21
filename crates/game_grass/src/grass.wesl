@@ -96,7 +96,7 @@ fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32>
     let near2 = grass.shape.z;
     let wind = vec2<f32>(grass.wind.x, -grass.wind.y);
     let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
-    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
+    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3 + clock.w);
     return wind * sway * grass.shape.x * gust * near;
 }
 

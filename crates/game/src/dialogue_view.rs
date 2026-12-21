@@ -67,7 +67,7 @@ use vfs::{Discovery, Game};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
-use crate::scene::{Animator, SceneContent, SceneModel};
+use crate::scene::{Animator, DormantCell, PrimaryScene, SceneModel};
 use crate::settings::{Action as KeyAction, KeyMap};
 use crate::sim_host::{AuthoritySnapshot, OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Cue, Cues, Forget, Hush, HushAll};
@@ -1656,14 +1656,35 @@ impl Screen {
     }
 }
 
-/// The module's resolver for the scene swap shown, made once a swap.
-fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
+/// Counts fallback main-thread archive opens in [`module_resolver`] (when
+/// `swap.resolver` was not pre-opened off-thread). Used by M3-3 probes to prove
+/// zero main-thread archive opening during module transitions.
+static MAIN_THREAD_RESOLVER_OPENS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns how many times `dialogue_view::module_resolver` fell back to opening
+/// module archives on the main thread.
+pub fn main_thread_resolver_opens() -> u64 {
+    MAIN_THREAD_RESOLVER_OPENS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The module's resolver for the scene swap shown, reused from the off-thread
+/// `Prepared::resolver` handed in via `SceneSwap` without opening archives on
+/// the main thread.
+pub(crate) fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
     if let Some((generation, resolver)) = &screen.module
         && *generation == swap.generation
     {
         return Some(resolver.clone());
     }
+    if let Some(resolver) = &swap.resolver {
+        let cloned = (**resolver).clone();
+        screen.models.clear();
+        screen.module = Some((swap.generation, cloned.clone()));
+        return Some(cloned);
+    }
     let module = swap.level.module()?;
+    MAIN_THREAD_RESOLVER_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let resolver = screen.install.as_ref()?.resolver(&module.name).ok()?;
     // What was read through another module's resources is not kept.
     screen.models.clear();
@@ -1696,12 +1717,12 @@ fn lips(
     screen: Option<ResMut<Screen>>,
     presented: Res<PresentedSnapshot>,
     (own, watching): (Option<Res<OwnSeat>>, Res<Watching>),
-    (scene, swap, made): (Option<Res<SceneContent>>, Res<SceneSwap>, Option<Res<Made>>),
-    models: Query<(Entity, &SceneModel)>,
+    (primary, swap, made): (PrimaryScene, Res<SceneSwap>, Option<Res<Made>>),
+    models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
-    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, scene) else {
+    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, primary.get()) else {
         return;
     };
     // The speaker's mouth as last bound and posed, for dumps.
@@ -1714,7 +1735,7 @@ fn lips(
     let screen = &mut *screen;
     let snapshot = presented.0.current();
     let speaker = shown(snapshot, own.0, watching.0).map(|talk| SimId(talk.speaker.0));
-    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), &scene.0, snapshot, speaker));
+    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), scene, snapshot, speaker));
     if screen.face.as_ref().map(|face| (face.speaker, face.body)) != speaker.map(|s| (s, body)) {
         if let Some(Face {
             talk: Some((talk, rig)),
@@ -1737,10 +1758,10 @@ fn lips(
     if let Some(face) = screen.face.as_ref()
         && let Some(body) = face.body
         && face.talk.is_none()
-        && face.models != scene.0.models.len()
+        && face.models != scene.models.len()
     {
-        let count = scene.0.models.len();
-        let talk = head_talk(screen, (&scene.0, &swap), &models, body);
+        let count = scene.models.len();
+        let talk = head_talk(screen, (scene, &swap), &models, body);
         if let Some(face) = screen.face.as_mut() {
             face.talk = talk;
             face.models = count;
@@ -1814,7 +1835,7 @@ fn drawn_body(
 fn head_talk(
     screen: &mut Screen,
     (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
     body: usize,
 ) -> Option<(Animator, Option<crate::speech::Rig>)> {
     let resolver = module_resolver(screen, swap)?;

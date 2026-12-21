@@ -782,9 +782,11 @@ fn occlude_and_swap_probe() -> Result<String, String> {
         .init_resource::<Glows>()
         .insert_resource(SceneSwap {
             generation: 1,
+            session_generation: 1,
             body: None,
             level: sim::Level::arena(),
             scene: true,
+            resolver: None,
         })
         .add_systems(PostUpdate, (fade, sync_copies).chain());
 

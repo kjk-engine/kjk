@@ -31,8 +31,18 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
+pub use crate::active_scenes::{
+    ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
+    CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
+    DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
+    FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
+    PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
+    cell_root_transform, cell_root_xform, has_primary_scene, primary_scene_changed,
+    set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
+    sync_primary_rev, to_bevy_world, to_game_world,
+};
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
 
@@ -48,9 +58,6 @@ pub struct SceneSpawn;
 #[derive(Resource)]
 pub struct FrameSize(pub u32, pub u32);
 
-#[derive(Resource)]
-pub struct SceneContent(pub Box<LoadedScene>);
-
 /// Marker inserted by tools such as `kjk_studio` that inspect or edit
 /// `LoadedScene::textures` pixels live after scene spawn, disabling
 /// post-spawn CPU pixel pruning.
@@ -59,7 +66,7 @@ pub struct KeepSceneTexturePixels;
 
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct FlyCamera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
@@ -75,10 +82,12 @@ pub struct RoomOf(pub usize);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct RoomPart(pub usize);
 
-/// A placed model's root: its index in `LoadedScene::models` and its node
-/// entities (in the model's node order), for systems that pose it live.
+/// A placed model's root: its owning [`RenderCell`], its append-only index in
+/// `LoadedScene::models`, and its node entities (in the model's node order),
+/// for systems that pose it live.
 #[derive(Component)]
 pub struct SceneModel {
+    pub cell: RenderCell,
     pub index: usize,
     pub nodes: Vec<Entity>,
 }
@@ -91,7 +100,7 @@ const EYE_ROOM_MARGIN: f32 = 0.5;
 
 /// What the room culling knows: each room's bounds (game space), from the
 /// scene's spawn, and which rooms show.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Culling {
     /// Each room's model's corners, lowest and highest; `None` without one.
     bounds: Vec<Option<(Vec3, Vec3)>>,
@@ -135,6 +144,14 @@ impl Culling {
             picked: Vec::new(),
             picked_at: None,
             controlled_room: None,
+        }
+    }
+
+    /// Shifts cached camera pose inside `Culling` by `-shift_bevy` on a
+    /// `RenderOrigin` rebase so `cull_rooms_at_cut` does not false-trigger.
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        if let Some((at, _)) = &mut self.picked_at {
+            *at -= shift_bevy;
         }
     }
 
@@ -741,8 +758,24 @@ pub static BLOCKS_ON_GPU: AtomicBool = AtomicBool::new(false);
 pub static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(8192);
 
 /// The longest side of a texture the GPU takes (`TEXTURE_SIDE`).
-pub(crate) fn texture_side() -> u32 {
+pub fn texture_side() -> u32 {
     TEXTURE_SIDE.load(Ordering::Relaxed)
+}
+
+/// Counts every time [`upload`] fell back to a 1x1 black placeholder because
+/// a texture had stripped pixels or zero dimensions. Must stay `0` across
+/// every normal play path, staging path, soak, and Studio test.
+static UPLOAD_FALLBACK_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the process-wide count of 1x1 black fallback texture uploads.
+pub fn upload_fallback_count() -> u64 {
+    UPLOAD_FALLBACK_COUNT.load(Ordering::Relaxed)
+}
+
+/// Resets the fallback counter for isolated probe runs.
+#[cfg(feature = "probes")]
+pub fn reset_upload_fallback_count() {
+    UPLOAD_FALLBACK_COUNT.store(0, Ordering::Relaxed);
 }
 
 /// `texture` reduced to fit the GPU (`TextureIr::within`). `None` when it
@@ -777,6 +810,18 @@ static ANISOTROPY: AtomicU16 = AtomicU16::new(16);
 /// Sets the anisotropic filtering of textures uploaded from now on: 1
 /// (off), 2, 4, 8 or 16.
 pub(crate) fn set_anisotropy(samples: u16) {
+    ANISOTROPY.store(samples, Ordering::Relaxed);
+}
+
+/// Returns the active anisotropic filtering clamp applied to newly uploaded
+/// textures (`ANISOTROPY`).
+pub fn current_anisotropy() -> u16 {
+    ANISOTROPY.load(Ordering::Relaxed)
+}
+
+/// Probe helper to override `ANISOTROPY` (must be restored by a RAII guard).
+#[cfg(feature = "probes")]
+pub fn set_anisotropy_for_probe(samples: u16) {
     ANISOTROPY.store(samples, Ordering::Relaxed);
 }
 
@@ -841,6 +886,7 @@ pub(crate) fn upload(texture: &TextureIr) -> Image {
         !texture.mips.is_empty() && !texture.mips[0].is_empty()
     };
     if !has_pixels || texture.width == 0 || texture.height == 0 {
+        UPLOAD_FALLBACK_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut fallback = Image::new_fill(
             Extent3d {
                 width: 1,
@@ -1013,6 +1059,10 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+    /// Per-texture physical VFS/synthetic provenance (`TextureProvenance`) used
+    /// by `AssetTexturePool` for zero-hash cross-area texture reuse without
+    /// same-name or Studio same-bytes aliasing.
+    provenance: std::sync::Mutex<BTreeMap<String, crate::vram_pool::TextureProvenance>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -1033,6 +1083,7 @@ impl SharedImages {
             return false;
         }
         let _ = images.insert(id, material_image(texture));
+        crate::vram_pool::record_mutated_image_asset(id);
         true
     }
 
@@ -1075,6 +1126,7 @@ impl SharedImages {
                 continue;
             };
             let _ = images.insert(id, img);
+            crate::vram_pool::record_mutated_image_asset(id);
             updated = true;
         }
         if updated && let Ok(mut known) = self.textures.lock() {
@@ -1162,6 +1214,242 @@ impl SharedImages {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((texture, handles));
     }
+
+    /// Records the physical provenance of texture `name` (lowercase key).
+    pub fn set_provenance(&self, name: &str, provenance: crate::vram_pool::TextureProvenance) {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_ascii_lowercase(), provenance);
+    }
+
+    /// Returns the recorded provenance of texture `name`, if known.
+    pub fn provenance_of(&self, name: &str) -> Option<crate::vram_pool::TextureProvenance> {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Clones the full provenance table (used by `play::compose`).
+    pub fn clone_provenance(&self) -> BTreeMap<String, crate::vram_pool::TextureProvenance> {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Merges `map` into this `SharedImages`'s provenance table.
+    pub fn adopt_provenance(&self, map: BTreeMap<String, crate::vram_pool::TextureProvenance>) {
+        self.provenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(map);
+    }
+
+    /// Pre-seeds an already-uploaded image `id` for `(name, variant, frame)`
+    /// (used when `spawn_scene` adopts handles pre-uploaded by `CellUploadQueue`).
+    pub fn seed_handle(&self, name: &str, variant: u8, frame: u16, id: AssetId<Image>) {
+        self.remember((name.to_string(), variant, frame), id);
+    }
+
+    /// Builds a `TexturePoolKey` for `name` if provenance is known and
+    /// `texture` has real pixels.
+    pub fn pool_key(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        variant: u8,
+        frame: u16,
+        builder: crate::vram_pool::ImageBuilder,
+    ) -> Option<crate::vram_pool::TexturePoolKey> {
+        if !crate::vram_pool::texture_ir_has_pixels(texture) {
+            return None;
+        }
+        let provenance = self.provenance_of(name)?;
+        Some(crate::vram_pool::TexturePoolKey {
+            name: name.to_ascii_lowercase(),
+            provenance,
+            variant,
+            frame,
+            builder,
+            blocks_on_gpu: BLOCKS_ON_GPU.load(Ordering::Relaxed),
+            fitted_side: texture_side(),
+            clamp: texture.facts.clamp,
+            aniso: current_anisotropy(),
+        })
+    }
+
+    /// Acquires the stock (`variant = 0`, `frame = 0`) image of `name`,
+    /// consulting `pool` (unless `bypass_pool` is set, e.g. in Studio) before
+    /// uploading. Returns `(handle, vram_bytes, pool_key_if_static)`.
+    pub fn image_pooled(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+        mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
+        bypass_pool: bool,
+    ) -> (
+        Handle<Image>,
+        usize,
+        Option<crate::vram_pool::TexturePoolKey>,
+    ) {
+        let key = (name.to_string(), 0, 0);
+        if let Some(handle) = self.loaded(&key, images) {
+            let bytes = images
+                .get(handle.id())
+                .map_or(0, crate::vram_pool::image_vram_bytes);
+            let pkey = (!bypass_pool)
+                .then(|| {
+                    self.pool_key(
+                        name,
+                        texture,
+                        0,
+                        0,
+                        crate::vram_pool::ImageBuilder::Material,
+                    )
+                })
+                .flatten();
+            return (handle, bytes, pkey);
+        }
+        let pool_key = if bypass_pool {
+            None
+        } else {
+            self.pool_key(
+                name,
+                texture,
+                0,
+                0,
+                crate::vram_pool::ImageBuilder::Material,
+            )
+        };
+        if let (Some(pool_ref), Some(pkey)) = (pool.as_deref_mut(), pool_key) {
+            if let Some((handle, bytes)) = pool_ref.lookup(&pkey, images) {
+                self.remember(key, handle.id());
+                return (handle, bytes, Some(pkey));
+            }
+            let img = material_image(texture);
+            let bytes = crate::vram_pool::image_vram_bytes(&img);
+            let handle = images.add(img);
+            self.remember(key, handle.id());
+            if crate::vram_pool::texture_ir_has_pixels(texture) {
+                pool_ref.register_live(pkey.clone(), handle.id(), bytes);
+                return (handle, bytes, Some(pkey));
+            }
+            return (handle, bytes, None);
+        }
+        if bypass_pool && let Some(pool_ref) = pool {
+            pool_ref.bypassed += 1;
+        }
+        let img = material_image(texture);
+        let bytes = crate::vram_pool::image_vram_bytes(&img);
+        let handle = images.add(img);
+        self.remember(key, handle.id());
+        (handle, bytes, None)
+    }
+
+    /// Acquires all flip-book frames of `name`, reusing any frame already
+    /// loaded in `SharedImages` or `AssetTexturePool` (fixing the per-Spawner
+    /// flipbook re-upload path).
+    #[allow(clippy::type_complexity)]
+    pub fn flipbook_images_pooled(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+        mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
+        bypass_pool: bool,
+    ) -> Option<(
+        Vec<Handle<Image>>,
+        f32,
+        Vec<(
+            Option<crate::vram_pool::TexturePoolKey>,
+            Handle<Image>,
+            usize,
+        )>,
+    )> {
+        let (_, fps) = flipbook_rate(texture)?;
+        let mut handles = Vec::with_capacity(texture.frame_mips.len());
+        let mut recorded = Vec::with_capacity(texture.frame_mips.len());
+        for (idx, mips) in texture.frame_mips.iter().enumerate() {
+            let frame_num = (idx + 1) as u16;
+            let key = (name.to_string(), 0, frame_num);
+            if let Some(handle) = self.loaded(&key, images) {
+                let bytes = images
+                    .get(handle.id())
+                    .map_or(0, crate::vram_pool::image_vram_bytes);
+                let pkey = (!bypass_pool)
+                    .then(|| {
+                        self.pool_key(
+                            name,
+                            texture,
+                            0,
+                            frame_num,
+                            crate::vram_pool::ImageBuilder::Material,
+                        )
+                    })
+                    .flatten();
+                recorded.push((pkey, handle.clone(), bytes));
+                handles.push(handle);
+                continue;
+            }
+            let pkey = if bypass_pool {
+                None
+            } else {
+                self.pool_key(
+                    name,
+                    texture,
+                    0,
+                    frame_num,
+                    crate::vram_pool::ImageBuilder::Material,
+                )
+            };
+            if let (Some(pool_ref), Some(pk)) = (pool.as_deref_mut(), pkey) {
+                if let Some((handle, bytes)) = pool_ref.lookup(&pk, images) {
+                    self.remember(key, handle.id());
+                    recorded.push((Some(pk), handle.clone(), bytes));
+                    handles.push(handle);
+                    continue;
+                }
+                let img = frame_image(texture, mips);
+                let bytes = crate::vram_pool::image_vram_bytes(&img);
+                let handle = images.add(img);
+                self.remember(key, handle.id());
+                if !mips.is_empty()
+                    && !mips[0].is_empty()
+                    && texture.width > 0
+                    && texture.height > 0
+                {
+                    pool_ref.register_live(pk.clone(), handle.id(), bytes);
+                    recorded.push((Some(pk), handle.clone(), bytes));
+                } else {
+                    recorded.push((None, handle.clone(), bytes));
+                }
+                handles.push(handle);
+                continue;
+            }
+            let img = frame_image(texture, mips);
+            let bytes = crate::vram_pool::image_vram_bytes(&img);
+            let handle = images.add(img);
+            self.remember(key, handle.id());
+            recorded.push((None, handle.clone(), bytes));
+            handles.push(handle);
+        }
+        Some((handles, fps, recorded))
+    }
+}
+
+/// Public helper exposing [`frame_image`] for `CellUploadQueue` early flipbook
+/// staging.
+pub fn flipbook_frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
+    frame_image(texture, mips)
+}
+
+/// Public helper exposing [`flipbook_rate`] for `CellUploadQueue`.
+pub fn texture_flipbook_rate(texture: &TextureIr) -> Option<(usize, f32)> {
+    flipbook_rate(texture)
 }
 
 /// A flip-book texture's frame count and rate, as `flipbook_images` reads
@@ -1375,7 +1663,7 @@ pub fn animate(
     time: Res<Time>,
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
-    animators: Query<&Animator>,
+    animators: Query<&Animator, Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
 ) {
     let seconds = animation_seconds(&time, &held) / slow.map_or(1.0, |slow| slow.0.max(0.01));
@@ -1791,14 +2079,15 @@ fn floor_at_band(
 /// body's feet in the presented snapshot (the own seat's, seat 0's
 /// without one), else the floor under the camera.
 pub fn find_controlled(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
     cameras: Query<&Transform, crate::lifecycle_view::SceneCamera>,
     (mut at, mut room): (ResMut<ControlledAt>, ResMut<ControlledRoom>),
 ) {
-    let Some(scene) = scene else { return };
-    let rooms = &scene.0.rooms;
+    let Some(loaded) = scene.get() else { return };
+    let rooms = &loaded.rooms;
     // In walk mode the player stands still and the camera is where the
     // player would be.
     let feet = presented
@@ -1810,7 +2099,7 @@ pub fn find_controlled(
             crate::script_fx::feet(current, current.body(seat)?.id)
         });
     let under_eye = || {
-        let eye = game_to_bevy().inverse() * cameras.iter().next()?.translation;
+        let eye = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
         let floor = floor_at_z(rooms, eye)
             .or_else(|| floor_at(rooms, eye.x, eye.y))
             .map_or(eye.z - EYE_HEIGHT, |(_, z)| z);
@@ -1830,11 +2119,12 @@ pub fn find_controlled(
 /// those, the occlusion queries leave out the rooms hidden behind walls and
 /// closed doors (`room_queries`). The frustum culling of each mesh then
 /// draws only those in view.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn cull_rooms(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
-    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
     mut occlusion: crate::room_queries::Occlusion,
     mut facts: ResMut<DumpFacts>,
@@ -1846,16 +2136,26 @@ pub fn cull_rooms(
         Local<Vec<bool>>,
     ),
 ) {
-    let (Some(scene), Ok((camera, frustum))) = (scene, cameras.single()) else {
+    let (Some(loaded), Ok((camera, frustum))) = (scene.get(), cameras.single()) else {
         occlusion.stop();
         return;
     };
-    let all = &scene.0.rooms;
+    let primary_cell = scene.cell();
+    let all = &loaded.rooms;
     if all.is_empty() {
         occlusion.stop();
         return;
     }
-    let eye = game_to_bevy().inverse() * camera.translation;
+    let default_origin = RenderOrigin::default();
+    let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let root_xf = scene
+        .entry()
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .unwrap_or(CellRootXform::IDENTITY);
+    // Module-local game-space eye (exact `f32` relative to the primary cell's
+    // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased (`Seam 1`).
+    let eye = root_xf.to_cell_local_game(camera.translation);
     // `find_controlled` runs before this system, so `controlled` already holds
     // the new scene's room; skip `see_controlled` only while the scene itself
     // just changed and `culling.picked` is being rebuilt.
@@ -1866,7 +2166,7 @@ pub fn cull_rooms(
     let mut picked_changed = false;
     if let Some(current) = &current {
         let from = culling.shown_from(current.clone());
-        let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+        let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));
         *exempt = (0..all.len())
             .map(|index| {
                 from.as_deref().is_none_or(|here| here.contains(&index))
@@ -1892,7 +2192,7 @@ pub fn cull_rooms(
         doors_moved || pose_changed,
     );
     if shown != culling.shown {
-        show_rooms(&mut rooms, &shown);
+        show_rooms(&mut rooms, &shown, primary_cell);
         culling.shown = shown;
     }
     let occluded_count = (0..all.len())
@@ -1948,14 +2248,23 @@ pub fn cull_rooms(
 
 /// How far from the eye, in metres, the fog of `scene` hides everything.
 /// In an area without fog it is infinite.
-fn fog_far(scene: &SceneContent) -> f32 {
-    scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
+fn fog_far(scene: &LoadedScene) -> f32 {
+    scene.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
 }
 
 /// Shows each room whose flag in `shown` is set and hides the others. A
 /// room past the end of `shown` shows.
-fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
-    for (room, mut visibility) in rooms {
+fn show_rooms(
+    rooms: &mut Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
+    shown: &[bool],
+    primary_cell: Option<RenderCell>,
+) {
+    for (room, mut visibility, member) in rooms {
+        if let (Some(primary), Some(member)) = (primary_cell, member)
+            && member.0 != primary
+        {
+            continue;
+        }
         visibility.set_if_neq(if shown.get(room.0).copied().unwrap_or(true) {
             Visibility::Inherited
         } else {
@@ -1995,24 +2304,35 @@ pub fn add_cut_culling(app: &mut App) {
 /// The lights (`pick_lights`) and the grass still follow the camera one
 /// frame later.
 fn cull_rooms_at_cut(
-    scene: Option<Res<SceneContent>>,
+    scene: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     cameras: Query<&Transform, With<FlyCamera>>,
-    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     mut culling: ResMut<Culling>,
 ) {
-    let (Some(scene), Ok(camera)) = (scene, cameras.single()) else {
+    let (Some(loaded), Ok(camera)) = (scene.get(), cameras.single()) else {
         return;
     };
-    let all = &scene.0.rooms;
+    let primary_cell = scene.cell();
+    let all = &loaded.rooms;
     let now = (camera.translation, camera.rotation);
     let cut = (culling.picked_at).is_some_and(|before| crate::room_queries::is_cut(before, now));
     if !cut || all.is_empty() || culling.picked.len() != all.len() {
         return;
     }
-    let eye = game_to_bevy().inverse() * camera.translation;
+    let default_origin = RenderOrigin::default();
+    let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let root_xf = scene
+        .entry()
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .unwrap_or(CellRootXform::IDENTITY);
+    // Module-local game-space eye (exact `f32` relative to the primary cell's
+    // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
+    // when `entry.origin_mm != [0, 0, 0]` or `RenderOrigin` has rebased (`Seam 1`).
+    let eye = root_xf.to_cell_local_game(camera.translation);
     let current = culling.eye_rooms(all, eye);
     let from = culling.shown_from(current.clone());
-    let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+    let picked = culling.pick(all, from.as_deref(), eye, fog_far(loaded));
     culling.picked_at = Some(now);
     if picked != culling.picked {
         log_picked(
@@ -2022,7 +2342,7 @@ fn cull_rooms_at_cut(
         );
     }
     if picked != culling.shown {
-        show_rooms(&mut rooms, &picked);
+        show_rooms(&mut rooms, &picked, primary_cell);
     }
     culling.shown.clone_from(&picked);
     culling.picked = picked;
@@ -2063,8 +2383,17 @@ pub(crate) fn restore_menu_camera(world: &mut World) {
 /// menu camera, and resets the scene's and the lighting's state on return to
 /// the menu. The rendering hub resets its own caches after it
 /// (`teardown::Step::Scene`).
-pub(crate) fn uninstall(world: &mut World) {
-    world.remove_resource::<SceneContent>();
+pub fn uninstall(world: &mut World) {
+    if let Some(mut active) = world.get_resource_mut::<ActiveScenes>() {
+        active.clear_all();
+        let next_rev = active.primary_rev();
+        if let Some(mut rev) = world.get_resource_mut::<PrimarySceneRev>() {
+            rev.0 = next_rev;
+        }
+    }
+    if let Some(mut origin) = world.get_resource_mut::<RenderOrigin>() {
+        origin.reset();
+    }
     let entities: Vec<Entity> = world
         .query_filtered::<Entity, With<SceneEntity>>()
         .iter(world)
@@ -2126,4 +2455,10 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<crate::loose_view::Slow>();
     world.remove_resource::<crate::loose_view::Orbit>();
+    if let Some(mut ledger) = world.get_resource_mut::<crate::vram_pool::CellVramLedger>() {
+        ledger.clear_all();
+    }
+    if let Some(mut pool) = world.get_resource_mut::<crate::vram_pool::AssetTexturePool>() {
+        pool.evict_all_dormant();
+    }
 }

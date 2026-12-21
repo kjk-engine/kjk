@@ -38,18 +38,113 @@ use crate::viewer::LoadedScene;
 /// indefinitely.
 pub const WARM_SCENE_TTL: Duration = Duration::from_secs(30);
 
-/// Deterministic key identifying a streamable cell/module.
+/// Opaque, ASCII-lowercased catalog key identifying a non-module cell or space
+/// system (e.g. a mod-authored `Record` cell or a star system name).
+///
+/// Kept deliberately separate from `record::RecordId` so `CellKey` carries no
+/// cross-layer dependencies and normalizes case consistently on construction
+/// (`Seam 8`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CellKey {
-    pub game: Game,
-    pub module: String,
+pub struct CatalogKey(String);
+
+impl CatalogKey {
+    pub fn new(raw: &str) -> Self {
+        Self(raw.to_ascii_lowercase())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for CatalogKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Deterministic key identifying a streamable cell (`Seam 8`).
+///
+/// Generalized beyond Odyssey modules so Milestone 4+ mod-authored cells and
+/// space blocks share the same `StreamLoader` / `ActiveScenes` / `CellUploadQueue`
+/// identity vocabulary without touching any M1–M3 table keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CellKey {
+    /// Classic KOTOR / TSL Odyssey module (`game` + lowercased module resref).
+    Module { game: Game, module: String },
+    /// Standalone mod-authored cell record (Milestone 4+).
+    Record(CatalogKey),
+    /// Space-sector block within a star system (Space phases).
+    Space { system: CatalogKey, block: [i32; 3] },
 }
 
 impl CellKey {
     pub fn module(game: Game, module: &str) -> Self {
-        Self {
+        Self::Module {
             game,
             module: module.to_ascii_lowercase(),
+        }
+    }
+
+    pub fn record(id: &str) -> Self {
+        Self::Record(CatalogKey::new(id))
+    }
+
+    pub fn space(system: &str, block: [i32; 3]) -> Self {
+        Self::Space {
+            system: CatalogKey::new(system),
+            block,
+        }
+    }
+
+    pub fn as_module(&self) -> Option<(Game, &str)> {
+        match self {
+            Self::Module { game, module } => Some((*game, module.as_str())),
+            Self::Record(_) | Self::Space { .. } => None,
+        }
+    }
+
+    pub fn module_name(&self) -> Option<&str> {
+        match self {
+            Self::Module { module, .. } => Some(module.as_str()),
+            Self::Record(_) | Self::Space { .. } => None,
+        }
+    }
+
+    pub fn is_module(&self) -> bool {
+        matches!(self, Self::Module { .. })
+    }
+
+    pub fn thread_label(&self) -> String {
+        match self {
+            Self::Module { module, .. } => module.clone(),
+            Self::Record(id) => format!("rec-{}", id.as_str()),
+            Self::Space { system, block } => {
+                format!(
+                    "space-{}-{}-{}-{}",
+                    system.as_str(),
+                    block[0],
+                    block[1],
+                    block[2]
+                )
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for CellKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Module { game, module } => write!(f, "{game:?}:{module}"),
+            Self::Record(id) => write!(f, "record:{}", id.as_str()),
+            Self::Space { system, block } => write!(
+                f,
+                "space:{}:{},{},{}",
+                system.as_str(),
+                block[0],
+                block[1],
+                block[2]
+            ),
         }
     }
 }
@@ -222,12 +317,23 @@ pub fn drop_off_thread<T: Send + 'static>(value: T) {
 
 /// Warm pre-built render scene awaiting consumption by a matching `P0` commit.
 pub struct WarmScene {
+    /// Monotonic publication identifier (`H8`) used by `CellUploadQueue` to
+    /// tag early-uploaded GPU texture handles and release them immediately on
+    /// replacement, expiration, cancellation, or consumption.
+    pub id: u64,
     pub key: CellKey,
     pub inputs: SceneInputs,
     pub scene: LoadedScene,
     pub scene_ms: f64,
     pub created: Instant,
     pub(crate) scratch: Arc<Mutex<crate::viewer::SpeculativeScratch>>,
+}
+
+/// Global monotonic counter for [`WarmScene::id`].
+static NEXT_WARM_SCENE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_warm_scene_id() -> u64 {
+    NEXT_WARM_SCENE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Result delivered on a background warm-up ticket (`plan_ahead`).
@@ -375,6 +481,12 @@ impl StreamLoader {
         })
     }
 
+    /// Returns the process-wide `StreamLoader` if it has already been
+    /// initialized, without lazily spawning worker threads.
+    pub fn try_global() -> Option<&'static Arc<StreamLoader>> {
+        GLOBAL_STREAM_LOADER.get()
+    }
+
     /// Shuts down the process-wide `StreamLoader` if it was initialized,
     /// without lazily spawning it during CLI exit (N1).
     pub fn shutdown_global_if_initialized() {
@@ -471,8 +583,25 @@ impl StreamLoader {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let key = target.key.clone();
+        // Seam 8: Refuse unsupported non-module keys immediately before touching
+        // the worker queue, fault hooks, or memory-headroom guards (`Low #13`).
+        if !key.is_module() {
+            done.store(true, Ordering::Release);
+            let _ = tx.send(WarmOutcome::Failed {
+                key: key.clone(),
+                error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
+            });
+            return PlanTicket {
+                key,
+                priority,
+                cancel,
+                done,
+                rx: Mutex::new(rx),
+                started: Instant::now(),
+            };
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.bg_submitted.fetch_add(1, Ordering::Relaxed);
 
         let (lock, cv) = &*self.queue;
@@ -549,6 +678,14 @@ impl StreamLoader {
     ) where
         F: FnOnce(Option<WarmScene>, TaskBudget) + Send + 'static,
     {
+        if !key.is_module() {
+            bevy::log::warn!(
+                target: "stream",
+                key = %key,
+                "refusing foreground spawn for unsupported non-module CellKey"
+            );
+            return;
+        }
         self.fg_submitted.fetch_add(1, Ordering::Relaxed);
         // H2 + N5: Serialize fg_epoch bump and warm_scene take under the same
         // warm_scene mutex as run_bg_warm's publish check, making a
@@ -577,7 +714,7 @@ impl StreamLoader {
 
         let bg_panicked = Arc::clone(&self.bg_panicked);
         std::thread::Builder::new()
-            .name(format!("kjk-p0-{}", key.module))
+            .name(format!("kjk-p0-{}", key.thread_label()))
             .spawn(move || {
                 if !delay.is_zero() {
                     let deadline = Instant::now() + delay;
@@ -635,6 +772,88 @@ impl StreamLoader {
         {
             drop_off_thread(old);
         }
+    }
+
+    /// Returns metadata `(warm_id, key, created)` of the currently parked
+    /// non-expired `WarmScene` without taking or mutating it (`H8`).
+    /// Drops expired warm scenes off-thread automatically.
+    pub fn warm_scene_info(&self) -> Option<(u64, CellKey, Instant)> {
+        let mut slot = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match slot.as_ref() {
+            Some(entry) if entry.created.elapsed() <= WARM_SCENE_TTL => {
+                Some((entry.id, entry.key.clone(), entry.created))
+            }
+            Some(_) => {
+                if let Some(expired) = slot.take() {
+                    drop_off_thread(expired);
+                }
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Read-only borrow of the parked `WarmScene` if its `id` matches
+    /// `expected_id` and it has not expired (`H8`, `B1`). Never removes the
+    /// scene (preserving M1's P0 warm hit) and never mutates its pixels.
+    pub fn with_warm_scene_ref<R>(
+        &self,
+        expected_id: u64,
+        f: impl FnOnce(&LoadedScene, &SceneInputs) -> R,
+    ) -> Option<R> {
+        let mut slot = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expired = slot
+            .as_ref()
+            .is_some_and(|e| e.created.elapsed() > WARM_SCENE_TTL);
+        if expired {
+            if let Some(old) = slot.take() {
+                drop_off_thread(old);
+            }
+            return None;
+        }
+        let entry = slot.as_ref()?;
+        if entry.id != expected_id {
+            return None;
+        }
+        Some(f(&entry.scene, &entry.inputs))
+    }
+
+    /// Publishes a synthetic or prebuilt `LoadedScene` directly into the
+    /// `warm_scene` slot for M2 probes, returning its monotonic `warm_id`.
+    #[cfg(feature = "probes")]
+    pub fn publish_warm_scene_for_probe(
+        &self,
+        key: CellKey,
+        inputs: SceneInputs,
+        scene: LoadedScene,
+        created: Instant,
+    ) -> u64 {
+        let id = next_warm_scene_id();
+        let replaced = {
+            let mut slot = self
+                .warm_scene
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.replace(WarmScene {
+                id,
+                key,
+                inputs,
+                scene,
+                scene_ms: 0.0,
+                created,
+                scratch: Arc::new(Mutex::new(crate::viewer::SpeculativeScratch::default())),
+            })
+        };
+        if let Some(old) = replaced {
+            drop_off_thread(old);
+        }
+        id
     }
 
     /// Returns whether a valid (non-expired) warm scene is currently staged for
@@ -896,6 +1115,12 @@ fn run_bg_warm(
 ) -> WarmOutcome {
     let started = Instant::now();
     let key = target.key.clone();
+    let Some((_, module_name)) = key.as_module() else {
+        return WarmOutcome::Failed {
+            key: key.clone(),
+            error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
+        };
+    };
     if check_fault(FaultPhase::Open, cancel) {
         return WarmOutcome::Cancelled {
             key,
@@ -917,7 +1142,7 @@ fn run_bg_warm(
     // Stage 1: Warm AreaCache (collision + nav) + StaticExtras + ModuleIr.
     // Never creates a Resolver shared across tickets (Opus H4).
     let (resolver, ir, area_idx, area_was_cached) =
-        match target.installer.warm_area_with_resolver(&key.module) {
+        match target.installer.warm_area_with_resolver(module_name) {
             Ok(v) => v,
             Err(session::PlanError::Cancelled) => {
                 return WarmOutcome::Cancelled {
@@ -956,7 +1181,7 @@ fn run_bg_warm(
                 max_cancel_stretch_us: budget.max_stretch_us(),
             };
         }
-        let inputs = SceneInputs::capture(&target.installer, &key.module);
+        let inputs = SceneInputs::capture(&target.installer, module_name);
         let (_spec_guard, scratch) = crate::viewer::enter_speculative_cache();
         match target
             .installer
@@ -991,6 +1216,7 @@ fn run_bg_warm(
                         };
                     }
                     slot.replace(WarmScene {
+                        id: next_warm_scene_id(),
                         key: key.clone(),
                         inputs,
                         scene,

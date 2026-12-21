@@ -3802,7 +3802,7 @@ impl Settings {
 
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
-    (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
+    (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
     (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
@@ -3857,7 +3857,7 @@ pub(crate) fn apply(
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
-        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), scene.is_some());
+        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
@@ -3883,23 +3883,28 @@ pub struct AreaFollowed;
 /// the shaders hold the fitted lights (`crate::light_mode::in_shaders`). The
 /// renderer then prepares its materials again (`material::follow_lights`).
 fn follow_area(
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     settings: Res<Settings>,
     mut lighting: ResMut<crate::rolloff::LightingMode>,
     (mut visual, mut area_visual): (
         ResMut<crate::visual_settings::VisualSettings>,
         ResMut<crate::visual_settings::AreaVisual>,
     ),
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+    let rev = primary.rev();
+    if *last_rev == rev {
+        return;
+    }
+    *last_rev = rev;
+    let Some(scene) = primary.get() else {
         return;
     };
-    crate::lighting_bakes::note_shown(scene.0.lightmaps);
-    crate::light_mode::note_scene_mode(scene.0.lighting_mode);
+    crate::lighting_bakes::note_shown(scene.lightmaps);
+    crate::light_mode::note_scene_mode(scene.lighting_mode);
     lighting.set_if_neq(settings.lighting());
     // The area's look file tunes the visual settings while it is drawn.
     let area = scene
-        .0
         .look
         .as_ref()
         .map_or_else(Default::default, |look| look.visual);

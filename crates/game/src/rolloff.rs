@@ -332,14 +332,14 @@ fn mark(
     temporal: Option<Res<crate::temporal::Temporal>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     mut cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    let baked = primary.get().is_some_and(|s| s.baked);
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
@@ -451,7 +451,7 @@ fn tell_shader(
     lighting: Res<LightingMode>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -489,7 +489,7 @@ fn tell_shader(
             0
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
-        let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+        let baked = primary.get().is_some_and(|s| s.baked);
         let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {

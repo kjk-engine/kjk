@@ -46,7 +46,9 @@ use kjk_game::light_probes::fallback_suns;
 use kjk_game::lights::{AREA_LIGHTS, AreaLights, LIGHT_COMBAT, LightList};
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
-use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::scene::{
+    DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, PrimaryScene, RenderOrigin, SceneLights,
+};
 
 const SHADER: Handle<Shader> = crate::shaders::RT_GI.handle();
 
@@ -84,12 +86,12 @@ const COMBAT_TAIL_FRAMES: u32 = 48;
 /// Extra bounce reach (m) added around the active combat light bounding sphere.
 const COMBAT_BOUNCE_MARGIN: f32 = 12.0;
 
-/// Header (128 B) + 6,144 probes * (3 * 6 * 16 + 32 = 320 B) = 1,966,208 B.
-const HEADER_BYTES: u64 = 128;
+/// Header (144 B = 9 vec4) + 6,144 probes * (3 * 6 * 16 + 32 = 320 B) = 1,966,224 B.
+const HEADER_BYTES: u64 = 144;
 const PROBE_BYTES: u64 = 320;
 pub(crate) const VOLUME_BYTES: u64 = HEADER_BYTES + (DDGI_TOTAL_COUNT as u64) * PROBE_BYTES;
-/// `DdgiHeader` (128 B = 8 vec4) + 4 sun vec4s (64 B) + `combat_bounds` (16 B) = 208 B (13 vec4).
-const PARAMS_BYTES: usize = 208;
+/// `DdgiHeader` (144 B = 9 vec4) + 4 sun vec4s (64 B) + `combat_bounds` (16 B) = 224 B (14 vec4).
+const PARAMS_BYTES: usize = 224;
 
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
@@ -187,6 +189,7 @@ struct RtGiState {
     flags: i32,
     near_origin: IVec3,
     far_origin: IVec3,
+    origin_blocks: IVec3,
     cam_center: Vec3,
     sky_ambient: Vec4,
     sun1_dir_on: Vec4,
@@ -241,13 +244,15 @@ fn update_state(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     scene_lights: Option<Res<SceneLights>>,
     area_lights: Option<Res<AreaLights>>,
     msaa_q: Query<&Msaa, SceneCamera>,
     cam_q: Query<(Entity, &GlobalTransform, Has<RtGiEnabled>), SceneCamera>,
-    mut last_gen: Local<(u32, bool, bool)>,
+    mut last_gen: Local<(u32, bool, bool, u64)>,
     mut prev_origins: Local<Option<(IVec3, IVec3)>>,
+    mut last_origin_blocks: Local<IVec3>,
     mut combat_tail: Local<u32>,
     mut state: ResMut<RtGiState>,
     mut commands: Commands,
@@ -255,7 +260,7 @@ fn update_state(
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let linear = linear_main_active(lighting.as_deref(), &msaa_q);
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    let baked = primary.get().is_some_and(|s| s.baked);
     let gi_on = visual.rt_gi;
     // The RT reflection fallback samples the DDGI volume; when RT GI itself is off,
     // only the far cascade (C1) needs to update.
@@ -273,13 +278,28 @@ fn update_state(
         }
     }
 
-    let reset = scene.as_ref().is_some_and(DetectChanges::is_changed)
-        || (active && !last_gen.1)
-        || (active && !c1_only && last_gen.2);
+    let origin_blocks = origin
+        .as_deref()
+        .map_or(IVec3::ZERO, RenderOrigin::origin_blocks_bevy);
+    let rev = primary.rev();
+    let rev_changed = last_gen.3 != rev;
+    last_gen.3 = rev;
+    let reset = rev_changed || (active && !last_gen.1) || (active && !c1_only && last_gen.2);
     if reset {
         last_gen.0 = last_gen.0.wrapping_add(1);
         *prev_origins = None;
+        *last_origin_blocks = origin_blocks;
         *combat_tail = 0;
+    } else if origin_blocks != *last_origin_blocks {
+        // Floating-origin rebase (`B6`): shift cached local cascade origins by
+        // `-delta_blocks * cells_per_block` WITHOUT bumping `generation` so all
+        // 6,144 toroidal probes keep `same_cell == true` and 0 probes reset!
+        let delta = origin_blocks - *last_origin_blocks;
+        *last_origin_blocks = origin_blocks;
+        if let Some((prev_near, prev_far)) = prev_origins.as_mut() {
+            *prev_near -= delta * DDGI_NEAR_CELLS_PER_BLOCK;
+            *prev_far -= delta * DDGI_FAR_CELLS_PER_BLOCK;
+        }
     }
     last_gen.1 = active;
     last_gen.2 = c1_only;
@@ -323,10 +343,9 @@ fn update_state(
     }
     let dyn_active = !c1_only && *combat_tail > 0;
 
-    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = scene.as_ref() {
-        if let Some(sun) = loaded.0.probes.sun {
+    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = primary.get() {
+        if let Some(sun) = loaded.probes.sun {
             let s2 = loaded
-                .0
                 .probes
                 .sun2
                 .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
@@ -353,13 +372,12 @@ fn update_state(
         (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
     };
 
-    let (sky_ambient, indoor) = if let Some(loaded) = scene.as_ref() {
+    let (sky_ambient, indoor) = if let Some(loaded) = primary.get() {
         let fog_lin = loaded
-            .0
             .fog
             .as_ref()
             .map_or(Vec3::ZERO, |f| decode_22_color(f.color));
-        let amb_lin = decode_22_color(loaded.0.ambient);
+        let amb_lin = decode_22_color(loaded.ambient);
         let fog_luma = fog_lin.dot(Vec3::new(0.299, 0.587, 0.114));
         let has_sun = sun1_dir_on.w > 0.5 || sun2_dir_on.w > 0.5;
         if has_sun || fog_luma > 0.08 {
@@ -412,6 +430,7 @@ fn update_state(
     state.flags = flags;
     state.near_origin = near_origin;
     state.far_origin = far_origin;
+    state.origin_blocks = origin_blocks;
     state.cam_center = cam_center;
     state.sky_ambient = sky_ambient;
     state.sun1_dir_on = sun1_dir_on;
@@ -436,7 +455,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
             ShaderStages::COMPUTE,
             (
                 storage_buffer_sized(false, NonZero::new(VOLUME_BYTES)),
-                uniform_buffer::<[Vec4; 13]>(false),
+                uniform_buffer::<[Vec4; 14]>(false),
                 acceleration_structure(),
                 storage_buffer_read_only::<LightList>(false),
                 storage_buffer_read_only::<Vec4>(false),
@@ -571,6 +590,17 @@ fn pack_params(state: &RtGiState, frame: u32) -> [u8; PARAMS_BYTES] {
         &mut at,
         [ALPHA_FAR, NEAR_MOMENT_CAP, FAR_MOMENT_CAP, 0.0].map(f32::to_bits),
     );
+    write_words(
+        &mut out,
+        &mut at,
+        [
+            state.origin_blocks.x,
+            state.origin_blocks.y,
+            state.origin_blocks.z,
+            0,
+        ]
+        .map(i32::cast_unsigned),
+    );
     // Sun & combat parameters (80 bytes = 5 vec4s)
     write_words(
         &mut out,
@@ -657,6 +687,10 @@ fn update_pass(
         structures.room_geoms().id(),
         structures.room_tris().id(),
     ];
+    // M9: Drop cached bind groups referencing superseded room_geoms/room_tris
+    // buffers immediately so old GPU buffers do not linger in VRAM after resize.
+    res.bind_groups
+        .retain(|(k, _)| k[2] == key[2] && k[3] == key[3]);
     let bind_group = if let Some(pos) = res.bind_groups.iter().position(|(k, _)| *k == key) {
         let last = res.bind_groups.len() - 1;
         if pos != last {
@@ -801,8 +835,8 @@ pub fn probes() -> sim::probe::Checks {
     let reloc_lim = Vec3::from_array(DDGI_FAR_SPACING) * 0.42;
     let clamped = Vec3::new(10.0, -10.0, 0.5).clamp(-reloc_lim, reloc_lim);
     let reloc_ok = clamped.x <= reloc_lim.x + 1e-5 && clamped.y >= -reloc_lim.y - 1e-5;
-    let size_ok = VOLUME_BYTES == 128 + 6144 * 320
-        && PARAMS_BYTES == 208
+    let size_ok = VOLUME_BYTES == 144 + 6144 * 320
+        && PARAMS_BYTES == 224
         && DDGI_NEAR_COUNT.is_multiple_of(PROBES_PER_WG)
         && DDGI_FAR_COUNT.is_multiple_of(PROBES_PER_WG);
 

@@ -484,6 +484,21 @@ item gone leaves the slots empty. The
 recoloured saber is drawn by its own template (`weapons::sheet_models`:
 the worn item's `ModelVariation`).
 
+The bench names who has each item equipped. This is kjk's own addition,
+and neither game does it. A player asked for it on 20 December 2026,
+because they keep every lightsaber they find and could not tell which one
+each companion holds. When a party member has an item equipped in one of
+their slots, the second weapon set included, the item's row in the list
+shows the member's name in parentheses after the item's name, as in
+"Lightsaber (Visas Marr)". The slot screen's title shows the same words.
+The name is the one the party screens show for that member. An item in
+the party's inventory, an item that a member holds without having it
+equipped, and an item whose wearer has no name show the item's name
+alone. On a base such as the Ebon Hawk, the bench also lists the items of
+the companions who wait there, so their items show their names too
+(`character::upgrades`, `UpgradeItem::worn_by` and `UpgradeItem::label`).
+UI probe `upgrade_wearer`.
+
 Party selection (`party`, KOTOR 2's `partyselect_p`, `game::script_screens`)
 is KOTOR's over the party table the host tells (`vm::PartySelectionView`,
 `docs/WORLD-STATE.md`, "The selection screen"): each available companion's

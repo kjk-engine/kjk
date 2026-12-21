@@ -1065,7 +1065,7 @@ pub(crate) fn redraw(
     match draw(&mut state) {
         Ok(scene) => {
             state.draw_failed = None;
-            commands.insert_resource(SceneContent(Box::new(scene)));
+            set_primary_scene_commands(&mut commands, Box::new(scene));
         }
         Err(why) => {
             state.say(format!("Failed to render area: {why}"));
@@ -1086,11 +1086,11 @@ pub(crate) fn redraw(
 /// redraws)` so idle frames do zero work (finding 60).
 pub(crate) fn follow(
     state: Res<EditorState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut roots: Query<(&SceneModel, &mut Transform)>,
     mut last: Local<Option<(u64, u64)>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let key = (state.editor.changes(), state.redraws as u64);
     if *last == Some(key) {
         return;
@@ -1121,7 +1121,7 @@ pub(crate) fn follow(
             _ => None,
         };
         for &model in models {
-            let Some(placed) = scene.0.models.get(model) else {
+            let Some(placed) = scene.models.get(model) else {
                 continue;
             };
             if placed.hook.is_some() {
