@@ -1183,7 +1183,7 @@ pub fn resolve_body_model(
     appearance: u32,
     tables: &mut Tables,
 ) -> Result<(String, String), CreatureRefusal> {
-    let appearances = match tables.load(source, "appearance") {
+    let appearances = match tables.get_checked(source, "appearance") {
         Ok(table) => table,
         Err(TableError::Missing) => return Err(CreatureRefusal::NoAppearanceTable),
         Err(TableError::Parse(why)) => return Err(CreatureRefusal::BadAppearanceTable(why)),
