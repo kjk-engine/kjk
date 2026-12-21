@@ -357,6 +357,7 @@ dependencies = [
  "wasm-encoder",
  "wasm_host",
  "wesl",
+ "wgpu",
  "xtask",
  "zip",
 ]

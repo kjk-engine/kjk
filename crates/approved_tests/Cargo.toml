@@ -95,6 +95,9 @@ wasm-encoder = { version = "=0.263.0", optional = true }
 kjk = { path = "../kjk", optional = true }
 game = { workspace = true, optional = true }
 game_render = { workspace = true, optional = true }
+# Runs the sand's height on the graphics card (`sand_relief`), as the game's
+# own wgpu does.
+wgpu = { version = "30", default-features = false, features = ["wgsl"], optional = true }
 game_effects = { workspace = true, optional = true }
 # The grass, a rendering system in a crate of its own (`grass_in_scenes`).
 game_grass = { path = "../game_grass", optional = true }
@@ -113,6 +116,7 @@ rig = [
     "dep:game_action_hud",
     "dep:game_rtwp_hud",
     "dep:console",
+    "dep:wgpu",
     "kjk/probes",
     "game/probes",
     "game_render/probes",
