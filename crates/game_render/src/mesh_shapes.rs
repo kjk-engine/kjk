@@ -443,6 +443,10 @@ pub fn probes() -> sim::probe::Checks {
             "a creature shown after it waited hangs under the scene's root with its transform",
             crate::warmup::show_probe(),
         ),
+        (
+            "every forecast set is looked up, also one set over the last area's",
+            crate::warmup::forecast_probe(),
+        ),
     ]
 }
 

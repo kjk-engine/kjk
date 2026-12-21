@@ -1386,17 +1386,19 @@ fn forecast_key(forecast: &Forecast) -> store::Key {
 
 /// Asks for the creatures that play may make in the module just entered
 /// (`Forecast`), unless an earlier visit remembered their pairs for it.
-/// Once every one of them is read and its pairs taken
+/// Each forecast set is looked up once (`Forecast::checked`): the first
+/// area of a session, every area entered later, a save loaded in place and
+/// a second session. Once every one of them is read and its pairs taken
 /// (`show_when_compiled`), the store notes that the module's pairs hold
 /// them, and later visits skip the reads.
-fn forecast(mut forecast: ResMut<Forecast>, mut noted: Local<bool>) {
-    if forecast.is_added() {
+fn forecast(mut forecast: ResMut<Forecast>) {
+    if !forecast.checked {
+        forecast.checked = true;
         let store = store::Store::open();
         let remembered = store
             .as_ref()
             .is_some_and(|store| store.get(PAIRS, &forecast_key(&forecast)).is_some());
         forecast.wanted = !forecast.templates.is_empty() && !remembered;
-        *noted = false;
         info!(
             target: "pipelines",
             module = %forecast.module,
@@ -1406,10 +1408,10 @@ fn forecast(mut forecast: ResMut<Forecast>, mut noted: Local<bool>) {
         );
         return;
     }
-    if !forecast.wanted || *noted || !forecast.done() {
+    if !forecast.wanted || forecast.noted || !forecast.done() {
         return;
     }
-    *noted = true;
+    forecast.noted = true;
     if let Some(store) = store::Store::open() {
         let _ = store.put(PAIRS, &forecast_key(&forecast), b"1");
     }
@@ -2689,4 +2691,26 @@ pub(crate) fn show_probe() -> Result<String, String> {
         return Err("the body's transform changed".into());
     }
     Ok("the body hangs under the scene's root with its transform".into())
+}
+
+/// Each forecast that is set is looked up in the store, also one set over
+/// an earlier one. An area entered after the first, a save loaded in place
+/// and a second session each set a forecast over the last one, and Bevy
+/// keeps the old resource's added tick then, so a lookup on `is_added` saw
+/// only the first area of a run.
+#[cfg(feature = "probes")]
+pub(crate) fn forecast_probe() -> Result<String, String> {
+    let mut app = App::new();
+    app.add_systems(Update, forecast.run_if(resource_exists::<Forecast>));
+    let mut seen = Vec::new();
+    for module in ["kjk-probe-first-area", "kjk-probe-second-area"] {
+        app.insert_resource(Forecast::new(module, vec!["kjk_probe_creature".into()]));
+        app.update();
+        let forecast = app.world().resource::<Forecast>();
+        seen.push(format!("{module}: wanted {}", forecast.wanted));
+        if !forecast.wanted {
+            return Err(format!("a forecast was not looked up: {}", seen.join("; ")));
+        }
+    }
+    Ok(seen.join("; "))
 }

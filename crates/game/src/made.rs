@@ -142,6 +142,16 @@ pub struct Forecast {
     pub templates: Vec<String>,
     /// Set by the render host when it wants the creatures read.
     pub wanted: bool,
+    /// Whether the render host has looked up this forecast in its store
+    /// yet, which sets `wanted`. Every forecast starts with this false, so
+    /// the render host looks up each one that is set, also one that is set
+    /// over an earlier one. Bevy's `is_added` cannot tell this, because a
+    /// resource inserted over one of the same type keeps the old one's
+    /// added tick.
+    pub checked: bool,
+    /// Whether the render host has noted in its store that the module's
+    /// pairs hold these creatures.
+    pub noted: bool,
     /// How many `Foreseen` entities the render host has taken the pairs of
     /// and despawned.
     pub taken: usize,
