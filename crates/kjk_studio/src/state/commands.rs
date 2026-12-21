@@ -1316,6 +1316,14 @@ pub(super) fn command_words(
             if value == "classic" {
                 state.light_view = kjk_game::light_mode::Mode::Off;
             }
+            // Under Enhanced Lightmaps a player sees the area's bake, so the
+            // view shows it too: Studio's newest bake, else the mods' bake.
+            if value == kjk_game::lighting_bakes::SETTING_VALUE {
+                state.light_view = kjk_game::light_mode::Mode::Baked;
+                if state.bake.is_none() {
+                    state.bake = state.setup.bakes.first().cloned();
+                }
+            }
             state.reload_asked = true;
             state.quiet = SETTLE_FRAMES;
             state.say(format!("lighting: {value}; the area is drawn again with it"));

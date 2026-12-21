@@ -78,11 +78,17 @@ pub fn mode_of_area(baked: bool) -> Mode {
 /// Enhanced Lightmaps). Under Classic lighting (decision D23), mod lights,
 /// mod lamps, and mod bakes stay off.
 pub fn classic() -> bool {
+    !option().enhanced()
+}
+
+/// The player's Lighting option: `KJK_LIGHTING` (`rolloff::forced`) when
+/// it is set, else the settings file's. It reads the settings file.
+pub fn option() -> crate::rolloff::LightingMode {
     let value = match crate::rolloff::forced() {
         Some(forced) => Some(forced.to_string()),
         None => crate::settings::stored().get("display.lighting").cloned(),
     };
-    !crate::rolloff::LightingMode::named(value.as_deref().unwrap_or("classic")).enhanced()
+    crate::rolloff::LightingMode::named(value.as_deref().unwrap_or("classic"))
 }
 
 /// Resolves the fitted-lights `Mode` and whether baked lightmaps are active
