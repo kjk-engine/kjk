@@ -690,8 +690,10 @@ impl Kit {
 
     /// Whether the blades lit in `hand` fight in Jedi Academy's secondary
     /// style. Only a pair with its second saber off does. Such a fighter
-    /// makes no special attack except the fast style's lunge, and no kata,
-    /// but a plain swing in every direction.
+    /// makes no special attack except the fast style's lunge, but a plain
+    /// swing in every direction. It still makes the kata of the style it
+    /// fights in. Jedi Academy refuses the secondary style a kata, and kjk
+    /// allows it by the owner's decision for issue 1286.
     ///
     /// A staff with its second blade off fights as a single lightsaber,
     /// with every move of its single style. Jedi Academy's single player

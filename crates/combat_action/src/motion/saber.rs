@@ -879,7 +879,10 @@ impl Step<'_, '_> {
     /// swing) on the ground with both attacks held and no keys, and the
     /// Force to pay for it. The pair's kata sends both blades about the
     /// body, so it is a Force user's alone (stamina pays for the others).
-    /// A pair with its second saber off has no kata (`Kit::secondary`).
+    /// A pair with its second saber off makes the kata of the single style
+    /// it fights in, at the same cost. Jedi Academy refuses that pair a
+    /// kata (`Kit::secondary`), and kjk allows it by the owner's decision
+    /// for issue 1286.
     fn kata_possible(&mut self, arms: &Arms) -> bool {
         let saber = &arms.fighter.saber;
         let Some(style) = saber.style else {
@@ -887,7 +890,6 @@ impl Step<'_, '_> {
         };
         let current = saber.current_move;
         (style != Style::Dual || arms.kit.max_fp > 0)
-            && !arms.kit.secondary(arms.fighter.hand, saber)
             && (current == READY || current.start())
             && !current.kata()
             && !is_kata(self.ps.legs.anim)
