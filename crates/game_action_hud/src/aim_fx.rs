@@ -246,7 +246,7 @@ fn barrel(guns: &Guns, places: &Query<&GlobalTransform>, (who, hand): (SimId, u8
 /// Whether a gunner holds a feat's visual: it charges a Power Blast or
 /// steadies a Sniper Shot. A gun that is only aimed shows none.
 pub(crate) fn holds_feat(shooting: &sim::combat::specials::Shooting) -> bool {
-    shooting.charging_from.is_some() || shooting.steadying
+    shooting.charging_from.is_some() || shooting.steadying || shooting.sniper_queued
 }
 
 /// A gunner charging a Power Blast or steadying a Sniper Shot this frame.

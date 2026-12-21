@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 use kjk_game::hud_api::{
     ActiveModeCapabilities, OwnFire, PlayViewDrawn, ReticleInput, TargetViewUpdated, Ui, UiFloated,
-    photo_mode_off,
+    UiSoundsHeard, photo_mode_off,
 };
 #[cfg(feature = "probes")]
 use kjk_game::hud_api::{sheet as cast_sheet, weapon as cast_weapon};
@@ -37,9 +37,16 @@ impl Plugin for ReticleViewPlugin {
     }
 }
 
-/// Computes the raw blaster spread crosshair from the compact inputs written by `play_view`.
-fn compute(modes: Option<Res<ActiveModeCapabilities>>, fire: Option<ResMut<OwnFire>>) {
+/// Computes the raw blaster spread crosshair from the compact inputs written by `play_view`,
+/// and emits a crisp interface tick once when a Sniper Shot finishes steadying.
+fn compute(
+    modes: Option<Res<ActiveModeCapabilities>>,
+    fire: Option<ResMut<OwnFire>>,
+    mut heard: Option<ResMut<UiSoundsHeard>>,
+    mut was_steady: Local<bool>,
+) {
     let Some(mut fire) = fire else {
+        *was_steady = false;
         return;
     };
     if modes
@@ -47,8 +54,19 @@ fn compute(modes: Option<Res<ActiveModeCapabilities>>, fire: Option<ResMut<OwnFi
         .is_some_and(|modes| modes.has(sim::hooks::ModeCaps::FREE_CURSOR))
     {
         fire.reticle = None;
+        *was_steady = false;
         return;
     }
+    let steady = fire
+        .reticle_input
+        .is_some_and(|input| input.shooting.sniper_ready(input.now_ms));
+    if steady
+        && !*was_steady
+        && let Some(heard) = heard.as_deref_mut()
+    {
+        heard.0.push(ui::intent::GuiSound::Check);
+    }
+    *was_steady = steady;
     fire.reticle = fire.reticle_input.and_then(of_input);
 }
 
@@ -102,6 +120,7 @@ fn of_input(input: ReticleInput) -> Option<ReticleView> {
         family: family_of(input.blaster),
         cone,
         fov: input.fov,
+        sniper_steady: input.shooting.sniper_ready(input.now_ms),
     })
 }
 
@@ -171,6 +190,29 @@ pub fn probes() -> sim::probe::Checks {
     let widened = ease(1.0, 2.0, 16.0);
     let narrowing = ease(2.0, 1.0, 16.0);
     let settled = ease(2.0, 1.0, 1000.0);
+    let steady_hip = rules::feats::specials::sniper_shot::STEADY_MS[0];
+    let steadying = sim::combat::specials::Shooting {
+        charging_from: Some(1000),
+        steadying: true,
+        ..Default::default()
+    };
+    let ps = sim::motion::MotionState::standing([0.0; 3], 0.0);
+    let before_ready = of_input(ReticleInput {
+        ps,
+        shooting: steadying,
+        blaster: Blaster::Rifle,
+        now_ms: 1000 + steady_hip - 1,
+        fov: 60.0,
+    })
+    .map(|v| v.sniper_steady);
+    let at_ready = of_input(ReticleInput {
+        ps,
+        shooting: steadying,
+        blaster: Blaster::Rifle,
+        now_ms: 1000 + steady_hip,
+        fov: 60.0,
+    })
+    .map(|v| v.sniper_steady);
     vec![
         (
             "family_by_blaster",
@@ -193,6 +235,13 @@ pub fn probes() -> sim::probe::Checks {
                     && narrowing < 2.0
                     && (settled - 1.0).abs() < 1e-3,
                 format!("1→2 in 16 ms: {widened}; 2→1 in 16 ms: {narrowing}, in 1 s: {settled}"),
+            ),
+        ),
+        (
+            "sniper_steady_indicator",
+            sim::probe::check(
+                before_ready == Some(false) && at_ready == Some(true),
+                format!("before steady_ms: {before_ready:?}, at steady_ms: {at_ready:?}"),
             ),
         ),
     ]

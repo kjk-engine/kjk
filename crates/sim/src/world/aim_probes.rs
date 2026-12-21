@@ -122,6 +122,7 @@ pub fn probes() -> Checks {
         ("steady_early", steady_early()),
         ("steady_in_refire", steady_in_refire()),
         ("steady_chained", steady_chained()),
+        ("steady_double_press", steady_double_press()),
         ("steady_early_refire", steady_early_refire()),
         ("steady_lowered", steady_lowered()),
         ("feat_change", feat_change()),
@@ -1229,22 +1230,31 @@ fn steady_fires() -> Result<String, String> {
     )
 }
 
-/// A Sniper Shot let go well before it is steady fires nothing. The
-/// stamina and the weapon's timer are the same as before the hold.
+/// A Sniper Shot let go well before it is steady while the gun is ready fires
+/// a plain shot at zero stamina cost, advancing the weapon's refire timer.
 fn steady_early() -> Result<String, String> {
-    let mut ground = Ground::drawn(sniping(Blaster::Pistol))?;
+    let sheet = sniping(Blaster::Pistol);
+    let mut ground = Ground::drawn(sheet)?;
     ground.hold(200, idle())?;
-    let (pool, timer) = (ground.fighter.fp, ground.fighter.weapon_wait_ms);
+    let pool = ground.fighter.fp;
     ground.hold(short_of(STEADY_MS[0]), feat(0))?;
     ground.hold(MSEC, idle())?;
     let after = (ground.fighter.fp, ground.fighter.weapon_wait_ms);
     ground.hold(200, idle())?;
     check(
-        ground.fired.is_empty() && after == (pool, timer),
+        matches!(&ground.fired[..], [bolt] if !sniped(bolt, &sheet))
+            && after.0 == pool
+            && after.1 > 0,
         format!(
-            "{} bolts; (stamina, timer) {:?} before, {after:?} after the release",
+            "{} bolts (sniped {:?}); stamina {pool} before, {} after; timer {} ms",
             ground.fired.len(),
-            (pool, timer)
+            ground
+                .fired
+                .iter()
+                .map(|bolt| sniped(bolt, &sheet))
+                .collect::<Vec<_>>(),
+            after.0,
+            after.1
         ),
     )
 }
@@ -1339,6 +1349,31 @@ fn steady_chained() -> Result<String, String> {
             ground.fired.len(),
             STEADY_MS[1]
         ),
+    )
+}
+
+/// Pressing [Feat attack] a second time while a steadied Sniper Shot is queued
+/// awaiting refire fires the first shot as soon as the gun is ready and starts
+/// steadying the second shot cleanly, so two presses produce two Sniper Shots.
+fn steady_double_press() -> Result<String, String> {
+    let sheet = sniping(Blaster::Pistol);
+    let mut ground = after_plain_shot()?;
+    // 1st press during refire: steady and release while pistol is still cooling down.
+    ground.hold(past(STEADY_MS[0]), feat(0))?;
+    ground.hold(MSEC, idle())?;
+    let queued = ground.fighter.shooting.sniper_queued;
+    // 2nd press immediately while 1st shot is still queued awaiting refire:
+    // hold past steady_ms across the refire boundary, then release.
+    ground.hold(past(STEADY_MS[0]), feat(0))?;
+    ground.hold(1200, idle())?;
+    let snipes: Vec<bool> = ground
+        .fired
+        .iter()
+        .map(|bolt| sniped(bolt, &sheet))
+        .collect();
+    check(
+        queued && snipes == [false, true, true],
+        format!("queued after 1st release {queued}; bolts sniped {snipes:?}"),
     )
 }
 
@@ -1452,7 +1487,8 @@ fn feat_change() -> Result<String, String> {
             ground.watch(charge, feat(0), |_, fighter| tally(fighter))?;
             let command = if waiting { idle() } else { feat(0) };
             ground.watch(MSEC, command, |_, fighter| tally(fighter))?;
-            let under_way = ground.fighter.shooting.charging_from.is_some()
+            let under_way = (ground.fighter.shooting.charging_from.is_some()
+                || ground.fighter.shooting.sniper_queued)
                 && (!waiting || ground.fighter.weapon_wait_ms > 0);
             ground.step(command, Some(Action::NextFeat { hand: 0 }))?;
             tally(&ground.fighter);
@@ -1477,23 +1513,39 @@ fn feat_change() -> Result<String, String> {
 }
 
 /// With the gun aimed first, a Sniper Shot held a little past the aimed
-/// steadying time fires one bolt. Held as long from the hip, it fires none.
+/// steadying time fires one Sniper Shot. Held as long from the hip, it is
+/// short of hip steadying so releasing fires a plain shot at zero stamina cost.
 fn steady_aimed() -> Result<String, String> {
+    let sheet = sniping(Blaster::Pistol);
     let hold = past(STEADY_MS[1]);
-    let mut aimed = Ground::drawn(sniping(Blaster::Pistol))?;
+    let mut aimed = Ground::drawn(sheet)?;
     aimed.hold(300, aiming())?;
     let up = aimed.fighter.shooting.aiming;
     aimed.hold(hold, keys(0, holds::AIM | holds::FEAT))?;
     aimed.hold(200, aiming())?;
-    let mut hip = Ground::drawn(sniping(Blaster::Pistol))?;
+    let mut hip = Ground::drawn(sheet)?;
+    let hip_pool = hip.fighter.fp;
     hip.hold(hold, feat(0))?;
+    hip.hold(MSEC, idle())?;
+    let hip_after_fp = hip.fighter.fp;
     hip.hold(200, idle())?;
     check(
-        up && aimed.fired.len() == 1 && hip.fired.is_empty(),
+        up && matches!(&aimed.fired[..], [bolt] if sniped(bolt, &sheet))
+            && matches!(&hip.fired[..], [bolt] if !sniped(bolt, &sheet))
+            && hip_after_fp == hip_pool,
         format!(
-            "held {hold} ms: aimed {up}, {} bolts; from the hip, {} bolts",
+            "held {hold} ms: aimed {up}, {} bolts (sniped {:?}); from the hip, {} bolts (sniped {:?}), fp {hip_pool}->{hip_after_fp}",
             aimed.fired.len(),
-            hip.fired.len()
+            aimed
+                .fired
+                .iter()
+                .map(|b| sniped(b, &sheet))
+                .collect::<Vec<_>>(),
+            hip.fired.len(),
+            hip.fired
+                .iter()
+                .map(|b| sniped(b, &sheet))
+                .collect::<Vec<_>>()
         ),
     )
 }
@@ -1634,13 +1686,14 @@ fn steady_drops() -> Result<String, String> {
                 holds: if waiting { 0 } else { holds::FEAT },
                 ..command
             };
+            let sheet = sniping(Blaster::Pistol);
             let (mut ground, plain) = if waiting {
                 let mut ground = after_plain_shot()?;
                 ground.hold(past(STEADY_MS[0]), feat(0))?;
                 ground.hold(MSEC, idle())?;
                 (ground, 1)
             } else {
-                let mut ground = Ground::drawn(sniping(Blaster::Pistol))?;
+                let mut ground = Ground::drawn(sheet)?;
                 ground.hold(200, idle())?;
                 ground.hold(short_of(STEADY_MS[1]), feat(0))?;
                 (ground, 0)
@@ -1673,13 +1726,17 @@ fn steady_drops() -> Result<String, String> {
                     ..command
                 },
             )?;
+            let snipes = ground.fired[plain..]
+                .iter()
+                .filter(|bolt| sniped(bolt, &sheet))
+                .count();
             Ok((
                 name,
                 waiting,
                 before,
                 after.charging_from,
                 after.steadying,
-                ground.fired.len() - plain,
+                snipes,
                 pool - ground.fighter.fp,
             ))
         })

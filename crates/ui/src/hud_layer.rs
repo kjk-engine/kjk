@@ -418,7 +418,12 @@ pub(crate) fn append_combat_markers(markers: &CombatMarkers<'_>, out: &mut DrawL
         // While the main character blocks with targeted blocks on, the arcs of
         // targeted blocks take the crosshair's place.
         if let (Some(shown), None) = (vm.reticle, vm.block_reticle) {
-            let quads = reticle(frame_at, shown.family, gap, pixel, tint);
+            let reticle_tint = if shown.sniper_steady {
+                hud::SNIPER_READY_TINT
+            } else {
+                tint
+            };
+            let quads = reticle(frame_at, shown.family, gap, pixel, reticle_tint);
             drawn("RETICLE", quads, out);
         }
         // A landed shot's mark about it.

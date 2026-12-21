@@ -74,7 +74,7 @@ applies = ["kind:lightsaber"]
 
 [pistol]
 title = "Blaster Pistols"
-summary = "Fires one shot every {weapons.pistol.refire_ms:s}. Dual-wielding pistols alternates hands (firing twice as fast) and grants +{weapons.pistol.pair_aim:bare} to hit to offset two-weapon penalties."
+summary = "Fires one shot every {weapons.pistol.refire_ms:s}. Dual-wielding pistols alternates hands (firing twice as fast) and grants up to +{weapons.pistol.pair_aim:bare} to hit to offset two-weapon penalties (capped at 0)."
 applies = ["kind:pistol", "baseitem:Blaster_Pistol", "baseitem:Heavy_Blaster", "baseitem:Hold_Out_Blaster"]
 
 [pistol.refire_ms]
@@ -103,7 +103,7 @@ name = "Two Pistols' Aim"
 value = 3
 unit = "points"
 range = [0, 10]
-summary = "A character with a pistol in each hand gains +{weapons.pistol.pair_aim:bare} to hit with each pistol. This bonus offsets part of the two-weapon fighting penalties."
+summary = "A character with a pistol in each hand gains up to +{weapons.pistol.pair_aim:bare} to hit with each pistol to offset two-weapon fighting penalties, capped so the combined two-weapon modifier never exceeds 0."
 detail = "In playtests, two pistols missed too often under KOTOR's two-weapon fighting penalties alone. The owner asked for about 15% more hits. Each point of attack bonus adds 5% to the chance to hit, because the attack roll is a d20."
 source = "the owner's playtest (2026-10-26)"
 see = "sim::combat::passive::hand_attack"

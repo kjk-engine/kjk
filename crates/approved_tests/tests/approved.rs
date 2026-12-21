@@ -5409,9 +5409,10 @@ fn dual_pistols() {
 /// With a blaster, [Feat attack] fires the feat attack, [Attack] counts as
 /// not held while it is, and [Alt attack] does nothing. A Sniper Shot held
 /// for `feats.specials.sniper_shot.steady_ms` fires one shot on the
-/// release, with no spread, for one cost. Let go sooner, it fires nothing
-/// and costs nothing. It may steady while the gun cools down after a shot.
-/// Let go once steady, it leaves on the first step the gun is ready, so a
+/// release, with no spread, for one cost. Let go sooner when ready, it fires a
+/// plain shot at no stamina cost. It may steady while the gun cools down after a
+/// shot, and pressing [Feat attack] a second time while queued starts steadying
+/// the next shot. Let go once steady, it leaves on the first step the gun is ready, so a
 /// rifle's chained Sniper Shots leave one refire apart. While it steadies,
 /// the character walks and cannot jump. A weapon switch, the holster, a
 /// stun, a knockdown and a medpac each end it, also while a steady shot

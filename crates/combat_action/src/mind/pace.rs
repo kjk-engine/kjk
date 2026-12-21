@@ -2242,15 +2242,19 @@ impl PacePriv for Pace {
     /// weapon (each weighted) and its Aggression so far.
     fn rate(&mut self, sight: &Sight, book: &rules::RuleBook) {
         let rating = &book.ai.blades.rating;
-        let health = sight.health / rating.health_full;
+        let health = (sight.health / rating.health_full).fmax(0.0).fmin(1.0);
         let [against_saber, against_other] = rating.health_weight;
         let [saber, gun_near, gun_far, other] = rating.weapon_weight;
         let gun_near_gap = book.ai.blades.aggression.gun_near;
         let (health, weapon) = match sight.arms {
             Arms::Saber { .. } => (health * against_saber, saber),
             Arms::Gun { .. } if sight.gap < gun_near_gap => (health * against_other, gun_near),
-            // The healthier it is, the more it hangs back from a far gun.
-            Arms::Gun { .. } => (against_other - health * against_other, gun_far),
+            // The healthier it is, the more it hangs back from a far gun,
+            // floored so a full-health melee creature still closes in.
+            Arms::Gun { .. } => (
+                (against_other - health * against_other).fmax(rating.gun_far_health_min),
+                gun_far,
+            ),
             Arms::Other => (health * against_other, other),
         };
         let mean = (((health + weapon) + f32::from(self.aggression)) / 3.0).ceil();

@@ -622,7 +622,8 @@ pub fn two_weapon_mod_classic_with_rules(
 /// Real-time (`sim`) Two-Weapon Fighting attack modifier when dual-wielding or
 /// using a double-bladed weapon: counts TWF rows (`count_tier`), applies
 /// Superior TWF in both games (for lent TSL feats), and adds `pair_aim` for
-/// dual pistols.
+/// dual pistols (capped at `0` so dual pistols never gain a net bonus above a
+/// single pistol).
 #[inline]
 pub fn two_weapon_mod_realtime_with_rules(
     feats: &Feats,
@@ -632,19 +633,20 @@ pub fn two_weapon_mod_realtime_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let tier = count_tier(feats, &feats::TWO_WEAPON_FIGHTING).min(3) as usize;
-    let pair = if pistol_pair {
-        book.weapons.pistol.pair_aim
-    } else {
-        0
-    };
     let tw = &book.feats.two_weapon;
-    if hand == 1 {
+    let base = if hand == 1 {
         let superior = by_tier(feats, &feats::SUPERIOR_TWO_WEAPON, &tw.superior_off, 0);
-        return tw.off_hand[tier] + superior + pair;
+        tw.off_hand[tier] + superior
+    } else {
+        let superior = by_tier(feats, &feats::SUPERIOR_TWO_WEAPON, &tw.superior_main, 0);
+        let balanced_bonus = if balanced { tw.balanced } else { 0 };
+        tw.main_hand[tier] + balanced_bonus + superior
+    };
+    if pistol_pair {
+        (base + book.weapons.pistol.pair_aim).min(0)
+    } else {
+        base
     }
-    let superior = by_tier(feats, &feats::SUPERIOR_TWO_WEAPON, &tw.superior_main, 0);
-    let balanced_bonus = if balanced { tw.balanced } else { 0 };
-    tw.main_hand[tier] + balanced_bonus + superior + pair
 }
 
 /// Dueling attack/defense bonus (`0..=3`) when eligible.

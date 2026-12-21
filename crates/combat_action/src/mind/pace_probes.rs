@@ -107,7 +107,7 @@ fn duel_sight(apart: f32) -> Sight {
         deflects: false,
         shot_at: 0,
         bolt_incoming: false,
-        health: 100.0,
+        health: 1.0,
         saber_move: 0,
         bounced: false,
         broken: false,
@@ -1391,6 +1391,88 @@ fn powers_are_free() -> Result<String, String> {
     )
 }
 
+/// Rating a new enemy scales with remaining vitality fraction (`hp / max_hp`)
+/// for both allies and hostiles across all four enemy weapon categories:
+/// full-HP level-3 melee (30/30 -> 1.0) advances against melee/saber/near gun
+/// (Aggression >= 6), holds without fleeing against a distant blaster (> 256 u,
+/// Aggression >= 4), and a near-death ally can still drop below `back_below`
+/// to retreat.
+fn rate_scales_with_max_hp() -> Result<String, String> {
+    let mut failures = Vec::new();
+    let arms = [
+        ("saber", Arms::Saber { lit: true }, 100.0, 6i8),
+        ("near_gun", Arms::Gun { firing: false }, 120.0, 6i8),
+        ("far_gun", Arms::Gun { firing: false }, 400.0, 4i8),
+        ("melee", Arms::Other, 100.0, 6i8),
+    ];
+    for ally in [true, false] {
+        for (label, weapon, gap, min_full) in arms {
+            // Full HP (e.g. level-3 30/30 -> 1.0)
+            let mut pace = Pacing::default();
+            let mut sight = duel_sight(gap);
+            sight.ally = ally;
+            sight.arms = weapon;
+            sight.health = 1.0;
+            let mut dice = Dice::new(1000, SimId(1));
+            let (way, _) = pace.decide(&sight, 1000, &mut dice, &|_, _| true);
+            if pace.aggression < min_full {
+                failures.push(format!(
+                    "ally={ally} {label} full HP: aggr {} < {min_full}",
+                    pace.aggression
+                ));
+            }
+            if label == "far_gun" && way == Way::Retreat {
+                failures.push(format!(
+                    "ally={ally} far_gun full HP retreated (aggr {})",
+                    pace.aggression
+                ));
+            }
+            if label != "far_gun" && way != Way::Advance {
+                failures.push(format!(
+                    "ally={ally} {label} full HP did not advance: {way:?} (aggr {})",
+                    pace.aggression
+                ));
+            }
+            // Low HP (e.g. level-3 3/30 -> 0.1): melee/saber drops below full-HP aggression
+            let mut low = Pacing::default();
+            sight.health = 0.1;
+            let mut dice = Dice::new(1000, SimId(2));
+            let _ = low.decide(&sight, 1000, &mut dice, &|_, _| true);
+            if label != "far_gun" && low.aggression >= pace.aggression {
+                failures.push(format!(
+                    "ally={ally} {label} low HP aggr {} not below full HP {}",
+                    low.aggression, pace.aggression
+                ));
+            }
+        }
+    }
+    // 1 HP ally can still drop to Aggression < back_below (4) and retreat when broken.
+    let mut hurt = Pacing::default();
+    let mut sight = duel_sight(20.0);
+    sight.ally = true;
+    sight.arms = Arms::Saber { lit: true };
+    sight.health = 1.0 / 30.0;
+    let mut dice = Dice::new(1000, SimId(3));
+    let _ = hurt.decide(&sight, 1000, &mut dice, &|_, _| true);
+    sight.saber_move = 1;
+    sight.broken = true;
+    let (way, _) = hurt.decide(&sight, 1600, &mut dice, &|_, _| true);
+    if hurt.aggression >= rules::ai::blades::distance::BACK_BELOW || way != Way::Retreat {
+        failures.push(format!(
+            "hurt ally did not retreat after guard break: aggr {}, way {way:?}",
+            hurt.aggression
+        ));
+    }
+    check(
+        failures.is_empty(),
+        if failures.is_empty() {
+            "all 4 weapon classes x ally/hostile at full & low HP + hurt ally retreat".into()
+        } else {
+            failures.join("; ")
+        },
+    )
+}
+
 pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     vec![
         ("companion_is_never_a_boss", companion_is_never_a_boss()),
@@ -1473,5 +1555,6 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ("reach_table", reach_table()),
         ("fallback_table", fallback_table()),
         ("powers_are_free_out_of_reach", powers_are_free()),
+        ("rate_scales_with_max_hp", rate_scales_with_max_hp()),
     ]
 }

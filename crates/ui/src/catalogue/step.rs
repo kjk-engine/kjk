@@ -248,6 +248,7 @@ pub const STEPS: &[Form] = &[
                 family: named(&FAMILIES, step.word(0))?,
                 cone: 2.0,
                 fov: 55.0,
+                sniper_steady: false,
             });
             Ok(None)
         },

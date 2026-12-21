@@ -203,7 +203,7 @@ fn gaps(fired: &[Fired]) -> Vec<u64> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 20] = [
+    let cases: [(&'static str, Case); 21] = [
         ("pair_hands_alternate", alternate),
         ("pair_hands_to_hit", to_hit),
         ("pair_two_weapon_ranks", ranks),
@@ -217,6 +217,7 @@ pub fn probes() -> Checks {
         ("pair_power_blast_marked", power_marked),
         ("pair_power_blast_tap", tap),
         ("pair_sniper_both", sniper),
+        ("pair_sniper_early_and_double_press", pair_sniper_feel),
         ("pair_no_feats_fire_plain", untrained),
         ("pair_creature_fires_both", creature),
         ("pair_holster_draw_plain", holster_draw),
@@ -283,13 +284,14 @@ fn to_hit() -> Result<String, String> {
 }
 
 /// The two pistols' to hit in each hand by the two-weapon feats a sheet
-/// knows, less the two pistols' aim (`rules::weapons::pistol::PAIR_AIM`, the
-/// owner's): the main hand's and the off hand's totals that the feats'
-/// descriptions give with a balanced weapon in the off hand. A pistol is
-/// small, so both games' executables count it as balanced.
+/// knows: `pair_aim` offsets two-weapon penalties up to 0 (never becoming a
+/// positive attack bonus over a single pistol), while non-pistol dual-wielding
+/// keeps the games' raw totals. A pistol is small, so both games' executables
+/// count it as balanced.
 fn ranks() -> Result<String, String> {
     let twf = &feats::TWO_WEAPON_FIGHTING;
     let superior = &feats::SUPERIOR_TWO_WEAPON;
+    let pair_aim = rules::weapons::pistol::PAIR_AIM;
     let cases: [(&[u16], &[u16], [i32; 2]); 7] = [
         (&[], &[], [-4, -10]),
         (&twf[..1], &[], [-4, -6]),
@@ -303,16 +305,31 @@ fn ranks() -> Result<String, String> {
         .iter()
         .filter_map(|(lines, more, games)| {
             let sheet = trained(&[*lines, *more].concat());
-            let got = [0, 1]
-                .map(|hand| passive::hand_attack(&sheet, hand) - rules::weapons::pistol::PAIR_AIM);
-            (got != *games)
-                .then(|| format!("feats {lines:?} {more:?}: {got:?}, the games' {games:?}"))
+            let got = [0, 1].map(|hand| passive::hand_attack(&sheet, hand));
+            let want_pair = games.map(|m| (m + pair_aim).min(0));
+            let non_pistol = [0u8, 1].map(|hand| {
+                combat_rules::combat_feats::two_weapon_mod_realtime_with_rules(
+                    &sheet.feats,
+                    true,
+                    false,
+                    hand,
+                    &rules::DEFAULTS,
+                )
+            });
+            (got != want_pair || non_pistol != *games).then(|| {
+                format!(
+                    "feats {lines:?} {more:?}: pair {got:?} (want {want_pair:?}), non-pistol {non_pistol:?} (want {games:?})"
+                )
+            })
         })
         .collect();
     check(
         wrong.is_empty(),
         if wrong.is_empty() {
-            format!("{} ranks as the feats' descriptions give them", cases.len())
+            format!(
+                "{} ranks capped at 0 for dual pistols and unchanged for melee",
+                cases.len()
+            )
         } else {
             wrong.join("; ")
         },
@@ -551,6 +568,45 @@ fn steadied(sheet: Sheet) -> Result<(Vec<Fired>, i32), String> {
     range.run(steady.next_multiple_of(MSEC) + 2 * MSEC, feat());
     range.run(200, idle());
     Ok((range.fired.clone(), before - range.pool()))
+}
+
+/// Dual pistols with Sniper Shot: releasing early while ready fires one plain
+/// right-hand shot at zero stamina cost, and two rapid presses across refire
+/// produce two paired Sniper Shots (4 bolts total).
+fn pair_sniper_feel() -> Result<String, String> {
+    let sheet = trained(&[feats::SNIPER_SHOT[0]]);
+    let steady = rules::feats::specials::sniper_shot::STEADY_MS[0] as u32;
+    let hold_steady = steady.next_multiple_of(MSEC) + 2 * MSEC;
+
+    // 1. Early release while ready -> 1 plain right-hand shot, 0 stamina spent.
+    let mut early = Range::new(sheet)?;
+    early.fighter(|fighter, _| fighter.sheath = crate::combat::Sheath::Drawn);
+    early.run(200, idle());
+    let fp_before = early.pool();
+    early.run(steady / 2, feat());
+    early.run(MSEC, idle());
+    let fp_after = early.pool();
+    let early_ok = early.fired.len() == 1 && !early.fired[0].left() && fp_after == fp_before;
+
+    // 2. Plain shot to start cooldown, then 2 rapid steady presses -> 2 paired Sniper Shots (4 bolts).
+    let mut dbl = Range::new(sheet)?;
+    dbl.fighter(|fighter, _| fighter.sheath = crate::combat::Sheath::Drawn);
+    dbl.run(200, idle());
+    dbl.run(MSEC, firing());
+    let after_plain = dbl.fired.len();
+    dbl.run(hold_steady, feat());
+    dbl.run(MSEC, idle());
+    dbl.run(hold_steady, feat());
+    dbl.run(1200, idle());
+    let extra = dbl.fired.len() - after_plain;
+
+    check(
+        early_ok && extra == 4,
+        format!(
+            "early: {} bolts (fp {fp_before}->{fp_after}); double press: {extra} bolts after plain",
+            early.fired.len()
+        ),
+    )
 }
 
 /// A Sniper Shot steadied and let go: a bolt from each gun on the same

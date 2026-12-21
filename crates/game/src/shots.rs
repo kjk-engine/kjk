@@ -149,9 +149,9 @@ pub fn shots(
             let special = (!is_hybrid)
                 .then(|| {
                     Special::of(&sheet, blaster).filter(|special| match special {
-                        Special::PowerBlast(_) => then.charging_from.is_some(),
+                        Special::PowerBlast(_) => then.charging_from.is_some() && !then.steadying,
                         Special::RapidShot(_) => then.burst > 0 || shooting_now.burst > 0,
-                        Special::SniperShot(_) => then.steadying,
+                        Special::SniperShot(_) => then.sniper_ready(now.time_ms),
                     })
                 })
                 .flatten();

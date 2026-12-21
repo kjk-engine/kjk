@@ -519,6 +519,7 @@ fn dot_hidden_while_blocking() -> Result<String, String> {
         family: ui::screens::hud::Family::Cross,
         cone: 1.0,
         fov: 70.0,
+        sniper_steady: false,
     };
     let mut rows = Vec::new();
     for crosshair in [false, true] {

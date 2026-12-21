@@ -109,20 +109,22 @@ pub fn pull_with_rules(
         refire_ms,
         pace_ms,
     } = trigger;
-    let (press, let_go) = (alt && !shooting.alt_held, !alt && shooting.alt_held);
+    let (press, _let_go) = (alt && !shooting.alt_held, !alt && shooting.alt_held);
     shooting.alt_held = alt;
     // Power Blast charges with `steadying == false`, while Sniper Shot
-    // steadies with `steadying == true`. Switching feat lines cancels an
-    // in-progress charge or steady without firing.
-    let kept = shooting.charging_from.is_some()
+    // steadies with `steadying == true` (or holds a queued shot in
+    // `sniper_queued`). Switching feat lines cancels an in-progress charge,
+    // steady, or queued Sniper Shot without firing.
+    let kept = (shooting.charging_from.is_some() || shooting.sniper_queued)
         && match special {
-            Some(Special::PowerBlast(_)) => !shooting.steadying,
-            Some(Special::SniperShot(_)) => shooting.steadying,
+            Some(Special::PowerBlast(_)) => !shooting.steadying && !shooting.sniper_queued,
+            Some(Special::SniperShot(_)) => shooting.steadying || shooting.sniper_queued,
             _ => false,
         };
     if !kept {
         shooting.charging_from = None;
         shooting.steadying = false;
+        shooting.sniper_queued = false;
     }
     if !matches!(special, Some(Special::RapidShot(_))) {
         shooting.burst = 0;
@@ -177,28 +179,74 @@ pub fn pull_with_rules(
             }
         }
         Some(special @ Special::SniperShot(_)) => {
+            let need = book.feats.specials.sniper_shot.steady_ms[usize::from(shooting.aiming)];
+            let cadence = pace_ms
+                .max(need as u32)
+                .max(book.feats.specials.sniper_shot.min_cadence_ms);
+
+            // A steadied shot queued during cooldown fires as soon as the gun
+            // is ready, even if the player has already pressed [Feat] again to
+            // begin steadying the next shot.
+            if shooting.sniper_queued {
+                if press && shooting.charging_from.is_none() && *pool >= cost {
+                    shooting.charging_from = Some(now);
+                    shooting.steadying = true;
+                } else if !alt
+                    && let Some(from) = shooting.charging_from
+                    && now.saturating_sub(from) < need
+                {
+                    shooting.charging_from = None;
+                }
+                if ready {
+                    shooting.sniper_queued = false;
+                    if shooting.charging_from.is_none() {
+                        shooting.steadying = false;
+                    }
+                    if afford(pool, cost) {
+                        *timer_ms += refire_ms as i32;
+                        expose_with_rules(shooting, special, now, book);
+                        return Some(Shot {
+                            special: Some(special),
+                            cadence_ms: cadence,
+                        });
+                    }
+                }
+                return None;
+            }
+
             if let Some(from) = shooting.charging_from {
                 if alt {
                     return None;
                 }
-                // Release before steadying drops the shot without firing.
-                // A steady shot waits until the gun is ready, then fires if
-                // the resource pool is still sufficient.
-                let need = book.feats.specials.sniper_shot.steady_ms[usize::from(shooting.aiming)];
-                let steady = !let_go || now.saturating_sub(from) >= need;
-                if steady && !ready {
+                let steady = now.saturating_sub(from) >= need;
+                shooting.charging_from = None;
+                if !steady {
+                    shooting.steadying = false;
+                    // Releasing early while the gun is ready fires a plain
+                    // shot at zero stamina cost instead of silently eating the tap.
+                    if ready {
+                        *timer_ms += refire_ms as i32;
+                        return Some(Shot {
+                            special: None,
+                            cadence_ms: pace_ms,
+                        });
+                    }
                     return None;
                 }
-                shooting.charging_from = None;
+                if !ready {
+                    // Steadier finished during refire: queue it until ready.
+                    shooting.sniper_queued = true;
+                    return None;
+                }
                 shooting.steadying = false;
-                if !steady || !afford(pool, cost) {
+                if !afford(pool, cost) {
                     return None;
                 }
                 *timer_ms += refire_ms as i32;
                 expose_with_rules(shooting, special, now, book);
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms.max(book.feats.specials.sniper_shot.min_cadence_ms),
+                    cadence_ms: cadence,
                 });
             }
             if alt && (ready || press) && *pool >= cost {

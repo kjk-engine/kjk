@@ -2141,6 +2141,8 @@ pub struct ReticleView {
     pub family: crate::screens::hud::Family,
     pub cone: f32,
     pub fov: f32,
+    #[serde(default)]
+    pub sniper_steady: bool,
 }
 
 /// A side of an enemy as the player sees it: the side a swing comes from,

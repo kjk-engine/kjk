@@ -104,7 +104,9 @@ pub fn pull_special_with_rules(
     let affordable = *pool >= cost;
     let special_on = match special {
         Some(Special::PowerBlast(_) | Special::SniperShot(_)) => {
-            shooting.charging_from.is_some() || (trigger.alt && affordable)
+            shooting.charging_from.is_some()
+                || shooting.sniper_queued
+                || (trigger.alt && affordable)
         }
         Some(Special::RapidShot(_)) => {
             shooting.burst > 0 || shooting.off_burst || (press && affordable)
@@ -127,6 +129,9 @@ pub fn pull_special_with_rules(
                     ..shot
                 });
                 shooting.off_ms = shooting.off_ms.max(0) + hands.refires[1] as i32;
+            }
+            (Some(Special::SniperShot(_)), Some(shot)) if shot.special.is_none() => {
+                shooting.off_ms = shooting.off_ms.max(gap_with_rules(hands.refires[1], book));
             }
             (Some(rapid @ Special::RapidShot(_)), _) => {
                 let begun = !bursting && shooting.burst > 0;
@@ -162,6 +167,7 @@ pub fn pull_special_with_rules(
     } else {
         shooting.charging_from = None;
         shooting.steadying = false;
+        shooting.sniper_queued = false;
         shooting.burst = 0;
         shooting.off_burst = false;
         let plain = Trigger {

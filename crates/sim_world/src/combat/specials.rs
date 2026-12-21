@@ -155,6 +155,7 @@ pub struct Shooting {
     pub aiming: bool,
     pub aim: u32,
     pub steadying: bool,
+    pub sniper_queued: bool,
     pub exposed: (i8, i8, u64),
     pub off_ms: i32,
     pub next_off: bool,
@@ -220,7 +221,25 @@ impl Shooting {
 
     #[inline]
     pub fn slowed(&self) -> bool {
-        self.aim > 0 || self.steadying
+        self.aim > 0 || self.steadying || self.sniper_queued
+    }
+
+    /// Whether a Sniper Shot is steady and ready to fire at `now_ms`: either
+    /// already queued awaiting gun cooldown, or held past `steady_ms`.
+    #[inline]
+    pub fn sniper_ready(&self, now_ms: u64) -> bool {
+        self.sniper_ready_with_rules(now_ms, &rules::DEFAULTS)
+    }
+
+    /// [`Shooting::sniper_ready`] reading a live [`rules::RuleBook`].
+    #[inline]
+    pub fn sniper_ready_with_rules(&self, now_ms: u64, book: &rules::RuleBook) -> bool {
+        self.sniper_queued
+            || (self.steadying
+                && self.charging_from.is_some_and(|from| {
+                    let need = book.feats.specials.sniper_shot.steady_ms[usize::from(self.aiming)];
+                    now_ms.saturating_sub(from) >= need
+                }))
     }
 
     #[inline]
@@ -240,6 +259,7 @@ impl Shooting {
         self.off_ms = 0;
         self.lower();
         self.steadying = false;
+        self.sniper_queued = false;
         self.next_off = false;
         self.off_burst = false;
         self.clear_bloom();
@@ -254,8 +274,9 @@ impl Shooting {
 
     #[inline]
     pub fn drop_steadying(&mut self) {
-        if self.steadying {
+        if self.steadying || self.sniper_queued {
             self.steadying = false;
+            self.sniper_queued = false;
             self.charging_from = None;
         }
     }

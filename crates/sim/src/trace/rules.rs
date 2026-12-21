@@ -57,7 +57,7 @@ fn sight(g: &mut Gen, now: u64) -> Sight {
         deflects: false,
         shot_at: 0,
         bolt_incoming: false,
-        health: g.range(0.0, 100.0),
+        health: g.range(0.0, 1.0),
         saber_move: g.below(162) as u8,
         bounced: g.chance(0.1),
         broken: g.chance(0.05),

@@ -1634,6 +1634,8 @@ pub const BLOCK_MARK_UNLIT: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
 /// toward the swing's side.
 pub const BLOCK_MARK_WARNING: [f32; 4] = [HOSTILE[0], HOSTILE[1], HOSTILE[2], 1.0];
 pub const BLOCK_MARK_CONFIRM: [f32; 4] = [POISONED[0], POISONED[1], POISONED[2], 1.0];
+/// Tint applied to the blaster crosshair once a Sniper Shot has finished steadying.
+pub const SNIPER_READY_TINT: [f32; 3] = [POISONED[0], POISONED[1], POISONED[2]];
 
 /// The radius of the circle of the arcs of targeted blocks, in pixels at a
 /// 1080-high layout.

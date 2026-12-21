@@ -580,6 +580,7 @@ bind_visible = "mod:hud-b:show_btn"
                     family: Family::Cross,
                     cone: 3.0,
                     fov: 60.0,
+                    sniper_steady: false,
                 });
             },
             Some("RETICLE"),

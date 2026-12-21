@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `05b682ed0fabd57c`.
+Edition `75e3152bf05da8b3`.
 
 ## Contents
 
@@ -1463,7 +1463,7 @@ A blaster bolt can be deflected by a lightsaber.
 
 ### <a id="weapons-pistol"></a>Blaster Pistols
 
-Fires one shot every 0.8 seconds. Dual-wielding pistols alternates hands (firing twice as fast) and grants +3 to hit to offset two-weapon penalties.
+Fires one shot every 0.8 seconds. Dual-wielding pistols alternates hands (firing twice as fast) and grants up to +3 to hit to offset two-weapon penalties (capped at 0).
 
 <a id="weapons-pistol-refire-ms"></a>**Rate of Fire** = **0.8 seconds** (`800 ms`) · `weapons.pistol.refire_ms`
 
@@ -1481,7 +1481,7 @@ In KOTOR, a character with two pistols attacks once with each hand every round.
 
 <a id="weapons-pistol-pair-aim"></a>**Two Pistols' Aim** = **3 points** · `weapons.pistol.pair_aim`
 
-A character with a pistol in each hand gains +3 to hit with each pistol. This bonus offsets part of the two-weapon fighting penalties.
+A character with a pistol in each hand gains up to +3 to hit with each pistol to offset two-weapon fighting penalties, capped so the combined two-weapon modifier never exceeds 0.
 
 In playtests, two pistols missed too often under KOTOR's two-weapon fighting penalties alone. The owner asked for about 15% more hits. Each point of attack bonus adds 5% to the chance to hit, because the attack roll is a d20.
 
@@ -2342,7 +2342,8 @@ Hold [Saber throw/kata/ranged feat] for
 0.5 seconds
 (0.25 seconds while aiming) to steady your
 shot, then release to fire with no spread (fires both pistols if
-dual-wielding). Grants +4 /
+dual-wielding; releasing early when the gun is ready fires a plain shot at no
+stamina cost). Grants +4 /
 +6 /
 +8 to hit and
 2× /
@@ -2384,11 +2385,11 @@ Inflicts -5 Defense for one round after firing.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::exposure`.</sub>
 
-<a id="feats-specials-sniper-shot-min-cadence-ms"></a>**Sniper Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.sniper_shot.min_cadence_ms`
+<a id="feats-specials-sniper-shot-min-cadence-ms"></a>**Sniper Shot Minimum Cadence** = **0.8 seconds** (`800 ms`) · `feats.specials.sniper_shot.min_cadence_ms`
 
-A steadied Sniper Shot counts at least 0.35 seconds of attack time when scaling damage. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Sniper Shot damage to match a blaster rifle.
+A steadied Sniper Shot counts at least 0.8 seconds of attack time (and at least its steadying time) when scaling damage, giving fast weapons like blaster rifles and repeaters full per-shot weight for their stamina cost.
 
-<sub>Source: ours (matching Blaster Rifle cadence floor for Sniper Shot). Code: `sim::combat::specials::pull`.</sub>
+<sub>Source: ours (matching Blaster Pistol cadence floor for Sniper Shot). Code: `sim::combat::specials::pull`.</sub>
 
 ### <a id="feats-sneak-attack"></a>Sneak Attack
 
@@ -7780,18 +7781,25 @@ When a creature faces a new enemy, it sets its Aggression to the average of
 three numbers, rounded up. The first is a score for its health. The second
 is a score for the enemy's weapon. The third is its Aggression before.
 
-The health score is the creature's vitality points divided by
-200, then multiplied by a factor that
-depends on the enemy's weapon. Against a ranged weapon farther away than
-6.5 meters, the health score counts the vitality
-points the creature is missing instead. A healthier creature therefore stays
-farther back from a distant enemy with a ranged weapon.
+The health score is the creature's remaining vitality fraction divided by
+1 (clamped to 0..1), then multiplied by a
+factor that depends on the enemy's weapon. Against a ranged weapon farther away
+than 6.5 meters, the health score counts the vitality
+fraction the creature is missing instead, floored at
+5 so a healthy melee creature still
+closes on a distant blaster.
 
-<a id="ai-blades-rating-health-full"></a>**Full Vitality** = **200 HP** · `ai.blades.rating.health_full`
+<a id="ai-blades-rating-health-full"></a>**Full Vitality** = **1** · `ai.blades.rating.health_full`
 
-When a creature judges a new enemy, 200 vitality points count as full health.
+When a creature judges a new enemy, 1 of its maximum vitality counts as full health.
 
-<sub>Source: JA: a Jedi NPC's rating of a new enemy. Code: `sim::combat::pace::Pace::rate`.</sub>
+<sub>Source: ours (scaled from JA's flat 200 HP denominator so low-level creatures rate their own health proportionally). Code: `sim::combat::pace::Pace::rate`.</sub>
+
+<a id="ai-blades-rating-gun-far-health-min"></a>**Distant Ranged Health Floor** = **5** · `ai.blades.rating.gun_far_health_min`
+
+Against a ranged weapon farther away than 6.5 meters, the health score never drops below 5, keeping healthy melee creatures from retreating from distant blasters.
+
+<sub>Source: ours (keeps healthy melee creatures advancing against distant blasters). Code: `sim::combat::pace::Pace::rate`.</sub>
 
 <a id="ai-blades-rating-health-weight"></a>**Health Factor** = **6 / 8** · `ai.blades.rating.health_weight`
 

@@ -1510,7 +1510,7 @@ pub(super) fn think(
             saber_move: fighter.saber.current_move,
             busy: fighter.weapon_wait_ms > 0,
             pain_until: fighter.pain_until,
-            health: fighter.hp as f32 / 100.0,
+            health: choices::health(fighter, &me),
             ally: in_party,
             duel: rules.0.paced_enemies(),
             points: i32::from(fighter.saber.duel.points),

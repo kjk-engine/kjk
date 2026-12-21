@@ -210,8 +210,10 @@ impl ShotKind {
         at_ms: f64,
     ) -> ShotKind {
         use sim::combat::specials::{CHARGE_STEP_MS, CHARGE_STEPS};
-        if then.steadying {
+        if then.sniper_ready(at_ms.max(0.0) as u64) {
             ShotKind::SniperShot
+        } else if then.steadying {
+            ShotKind::Plain
         } else if let Some(from) = then.charging_from {
             let full = (CHARGE_STEP_MS * CHARGE_STEPS) as f64;
             ShotKind::PowerBlast(((at_ms - from as f64) / full).clamp(0.0, 1.0) as f32)

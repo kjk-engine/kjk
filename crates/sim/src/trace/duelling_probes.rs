@@ -607,7 +607,7 @@ pub(crate) fn duel_sight(apart: f32) -> Sight {
         deflects: false,
         shot_at: 0,
         bolt_incoming: false,
-        health: 100.0,
+        health: 1.0,
         saber_move: 0,
         bounced: false,
         broken: false,

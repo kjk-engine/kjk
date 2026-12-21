@@ -28,7 +28,8 @@ impl ShootingWire for Shooting {
             | u8::from(self.next_off) << 2
             | (self.hands & 3) << 3
             | u8::from(self.off_burst) << 5
-            | u8::from(self.steadying) << 6);
+            | u8::from(self.steadying) << 6
+            | u8::from(self.sniper_queued) << 7);
         let (attack, defence, until) = self.exposed;
         out.i8(attack);
         out.i8(defence);
@@ -49,9 +50,15 @@ impl ShootingWire for Shooting {
         let burst = input.u8()?;
         let at = input.at();
         let flags = input.u8()?;
-        if flags > 127 {
-            return Err(input.invalid("shooting flags", at));
-        }
+        let sniper_queued =
+            if input.since(crate::since::snapshot::FIX_COMBAT_BALANCE_SNIPER_BLASTERS) {
+                flags & 128 != 0
+            } else {
+                if flags > 127 {
+                    return Err(input.invalid("shooting flags", at));
+                }
+                false
+            };
         let exposed = (input.i8()?, input.i8()?, input.u64()?);
         let off_ms = input.u32()? as i32;
         let (bloom_mdeg, kick_mdeg, fired_at) =
@@ -79,6 +86,7 @@ impl ShootingWire for Shooting {
             aiming,
             aim,
             steadying,
+            sniper_queued,
             next_off: flags & 4 != 0,
             hands: flags >> 3 & 3,
             off_burst: flags & 32 != 0,
