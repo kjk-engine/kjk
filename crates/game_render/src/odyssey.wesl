@@ -34,7 +34,8 @@ import kjk::odyssey_bindings::{
 @if(SHADOW_DEBUG) import kjk::odyssey_bindings::{tile_atlas, tile_sampler};
 @if(MATERIAL_MAPS) import kjk::odyssey_bindings::{maps};
 @if(MATERIAL_WEATHER) import kjk::odyssey_bindings::{rain_map_params, weather};
-@if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_bindings::{ddgi, rt_direct};
+@if(COMPUTE_SHADOW_RAYS) import kjk::odyssey_bindings::{shadow_rays_out};
 import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr, view_distance};
 @if(!PARTICLE_SURFACE && WET_SURFACE) import kjk::odyssey_weather::{
     PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
@@ -42,7 +43,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
 @if(HAS_EMISSIVE_MAP) import kjk::odyssey_material_maps::{add_glow};
-@if(RAY_QUERIES) import kjk::odyssey_ray_gi::{ddgi_sample, rt_direct_sample};
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_ray_gi::{ddgi_sample, rt_direct_sample};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{ray_pixel};
 @if(RAY_QUERIES && RT_DIRECT_SHADING) import kjk::odyssey_ray_shadows::{ray_visibility};
 @if(RAY_QUERIES && SHADOW_DEBUG) import kjk::odyssey_ray_shadows::{ray_debug};
@@ -59,7 +60,7 @@ import kjk::odyssey_probes::{
 import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
 };
-@if(!NON_ROOM_SURFACE) import kjk::odyssey_room_shadow::{room_shadow};
+@if(!NON_ROOM_SURFACE && !COMPUTE_SHADOW_RAYS) import kjk::odyssey_room_shadow::{room_shadow};
 import kjk::odyssey_fight_lights::{
     add_fight_light, combat_lights_fused, fight_highlights, fight_highlights_pbr
 };
@@ -95,6 +96,52 @@ var<private> detail_normal: vec3<f32>;
 // Rain's film of water between the puddles (`wet_surface`): x its share,
 // y its roughness, z the paint's own coat under it. Zero where it is dry.
 var<private> wet_film: vec3<f32>;
+}
+
+@if(COMPUTE_SHADOW_RAYS) {
+fn shadow_rays_read(pixel_xy: vec2<f32>) -> vec4<u32> {
+    if (shadow_rays_out.dims_flags.z & 1u) == 0u {
+        return vec4<u32>(0u);
+    }
+    let vp = shadow_rays_out.vp_bounds;
+    if abs(view.main_pass_viewport.z - vp.z) > 1.5
+        || abs(view.main_pass_viewport.w - vp.w) > 1.5
+        || abs(view.main_pass_viewport.x - vp.x) > 1.5
+        || abs(view.main_pass_viewport.y - vp.y) > 1.5
+    {
+        return vec4<u32>(0u);
+    }
+    let dims = shadow_rays_out.dims_flags.xy;
+    let p = vec2<i32>(floor(pixel_xy - vp.xy));
+    if p.x < 0 || p.y < 0 || u32(p.x) >= dims.x || u32(p.y) >= dims.y {
+        return vec4<u32>(0u);
+    }
+    let tiles_x = (dims.x + 7u) >> 3u;
+    let px = u32(p.x);
+    let py = u32(p.y);
+    let idx = (((py >> 3u) * tiles_x + (px >> 3u)) << 6u) | ((py & 7u) << 3u) | (px & 7u);
+    let out_cap = max(arrayLength(&shadow_rays_out.pixels), 1u) - 1u;
+    return shadow_rays_out.pixels[min(idx, out_cap)];
+}
+
+fn shadow_rays_char_vis(sr: vec4<u32>, light_idx: u32) -> f32 {
+    if (sr.x & 0x80000000u) == 0u {
+        return 1.0;
+    }
+    if (sr.z & 0xffu) == light_idx {
+        return f32(sr.y & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 8u) & 0xffu) == light_idx {
+        return f32((sr.y >> 8u) & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 16u) & 0xffu) == light_idx {
+        return f32((sr.y >> 16u) & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 24u) & 0xffu) == light_idx {
+        return f32((sr.y >> 24u) & 0xffu) * (1.0 / 255.0);
+    }
+    return 1.0;
+}
 }
 
 @if(PARTICLE_SURFACE) {
@@ -1057,10 +1104,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         lighting = min(vec3<f32>(1.0), dull_glow + unlit_kept);
     }
     // The characters whose shadows may fall on this fragment.
+@if(COMPUTE_SHADOW_RAYS) {
+    let sr = shadow_rays_read(in.position.xy);
+    let near = no_casters();
+} @else {
+    let sr = vec4<u32>(0u);
 @if(SHADOWED_SURFACE) {
     var near = no_casters();
 } @else {
     let near = no_casters();
+}
 }
     // Under Enhanced lighting, what a fight's lights give this fragment.
     // It is added to the finished colour as linear light (below). Under
@@ -1137,7 +1190,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var indirect_raw = vec3<f32>(0.0);
         var hybrid_ao = vec3<f32>(1.0);
         var char_ddgi = vec4<f32>(0.0);
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
         let want_char_ddgi = (params.flags & HAS_LIGHTMAP) == 0u
             && !vertex_lit
             && (hybrid_probe || !is_static || enhanced_room_foliage)
@@ -1164,7 +1217,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
             indirect_raw = probe_indirect_linear(owner, probe_n);
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
             if want_char_ddgi {
                 let gi_strength = ddgi.header.bounce_params.z;
                 indirect_raw = mix(indirect_raw * gi_strength, char_ddgi.rgb, char_ddgi.w);
@@ -1205,7 +1258,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                 }
             }
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
             if want_char_ddgi {
                 let gi_strength = ddgi.header.bounce_params.z;
                 let amb_lin = mix(decode_22(area_ambient) * gi_strength, char_ddgi.rgb, char_ddgi.w);
@@ -1256,7 +1309,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let origin = get_world_from_local(in.instance_index)[3].xyz;
         // The characters whose shadows fall here, leaving out the mesh's
         // own character.
-@if(!TRANSPARENT_SURFACE) {
+@if(!TRANSPARENT_SURFACE && !COMPUTE_SHADOW_RAYS) {
 @if(SHADOWED_SURFACE) {
         if (params.flags & SHADOWED) != 0u {
             var near_owner = owner;
@@ -1288,6 +1341,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 is_static && !enhanced_room_foliage,
                 near,
                 in.position.xy,
+                sr,
             );
             fight = res.lit;
             fused_fight_spec = res.spec;
@@ -1331,7 +1385,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
                     if facing > 0.0 {
+@if(COMPUTE_SHADOW_RAYS) {
+                        kept = shadow_rays_char_vis(sr, i);
+} @else {
                         kept = light_visibility(i, light, position, surface_normal, near);
+}
                     }
 }
                     diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
@@ -1384,7 +1442,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 var kept = 1.0;
 @if(!TRANSPARENT_SURFACE) {
                 if facing > 0.0 {
+@if(COMPUTE_SHADOW_RAYS) {
+                    kept = shadow_rays_char_vis(sr, i);
+} @else {
                     kept = light_visibility(i, light, position, surface_normal, near);
+}
                 }
 }
                 diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
@@ -1544,7 +1606,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
-@if(RAY_QUERIES && !NON_ROOM_SURFACE && RT_DIRECT_SHADING) {
+@if((RAY_QUERIES || COMPUTE_SHADOW_RAYS) && !NON_ROOM_SURFACE && RT_DIRECT_SHADING) {
     let rt_is_water = (params.flags & WATER) != 0u
         || ((params.flags & OPAQUE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u);
     let rt_direct_on = enhanced && !rt_is_water && linear_output
@@ -1568,6 +1630,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(!TRANSPARENT_SURFACE && !NON_ROOM_SURFACE) {
 @if(SHADOWED_SURFACE) {
     if run_room_shadow {
+@if(COMPUTE_SHADOW_RAYS) {
+@if(RT_DIRECT_SHADING && !SHADOW_DEBUG) {
+        let skip_room_shadow = rt_direct_on && ddgi_res.w >= 0.999 && !trial
+            && (params.flags & SHORE_WATER) == 0u;
+} @else {
+        let skip_room_shadow = false;
+}
+        if !skip_room_shadow && raw_has_normal && (sr.x & 0x80000000u) != 0u {
+            let mult = vec3<f32>(
+                f32(sr.y & 0xffu),
+                f32((sr.y >> 8u) & 0xffu),
+                f32((sr.y >> 16u) & 0xffu),
+            ) * (1.0 / 255.0);
+            let shaded = lighting * mult;
+            unshadowed = saturate(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4));
+            lighting = shaded;
+        }
+} @else {
         // A room's light is baked, so a shadow takes the blocked lights'
         // share of it. A mesh without normals (some rooms' walls) takes no
         // shadow. A fight's light is shadowed where it is added (below).
@@ -1619,6 +1699,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         );
         lighting = shaded;
         }
+}
     }
 }
 }
@@ -1648,6 +1729,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             false,
             near,
             in.position.xy,
+            sr,
         );
         var fight = combat_res.lit;
         fused_fight_spec = combat_res.spec;
@@ -1929,7 +2011,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 @if(HAS_HEIGHT_MAP) {
-@if(!(RAY_QUERIES && !NON_ROOM_SURFACE && RT_DIRECT_SHADING)) {
+@if(!((RAY_QUERIES || COMPUTE_SHADOW_RAYS) && !NON_ROOM_SURFACE && RT_DIRECT_SHADING)) {
     let rt_direct_on = false;
 }
     // The height map's raised parts shade the baked light from its main
@@ -2028,7 +2110,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // alpha masks that as it masks the env map.
         let lit = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
         var rt_handled = false;
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
 @if(!NON_ROOM_SURFACE && RT_DIRECT_SHADING) {
         if lit && linear_output && rt_gi_on && (ddgi_flags & 24) != 0 {
             return vec4<f32>(sanitize_hdr(ddgi_res.rgb * ddgi_res.w), 1.0);
@@ -2059,10 +2141,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if s_way.w > 0.5 && raw_has_normal {
                     let s_face = max(0.0, dot(geom_normal, s_way.xyz));
                     if s_face > 0.0 && s_vis > 0.01 {
+@if(COMPUTE_SHADOW_RAYS) {
+                        if (sr.x & 0x80000000u) != 0u {
+                            let c_vis = select(
+                                f32((sr.x >> 24u) & 0x7fu) * (1.0 / 127.0),
+                                f32((sr.w >> 24u) & 0xffu) * (1.0 / 255.0),
+                                si == 1u,
+                            );
+                            s_vis = s_vis * c_vis;
+                        }
+} @else {
                         if near.caster_mask != 0u && shadows.rays != 0u {
                             let c_vis = ray_visibility(in.world_position.xyz, geom_normal, s_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), 0u, false, 1u);
                             s_vis = s_vis * c_vis;
                         }
+}
                         let s_col = s_col_raw * (s_face * s_vis);
                         rt_sun_irrad = rt_sun_irrad + s_col;
                         rt_dom = rt_dom + s_way.xyz * dot(s_col, LUMA);

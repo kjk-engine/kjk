@@ -36,6 +36,7 @@ const MAIN_CLAMPED: &[&str] = &[
     "ddgi.probes[",
     "ddgi.dyn_irrad[",
     "rt_direct.texels[",
+    "shadow_rays_out.pixels[",
 ];
 
 /// The main surface shader, `kjk::odyssey`.
@@ -98,6 +99,26 @@ pub const RT_GI: SystemShader = system_shader!(checked_by_build_script
         "ray_tris[",
     ]
 );
+pub const SHADOW_RAYS: SystemShader = system_shader!(checked_by_build_script
+    "shadow_rays.wesl",
+    clamped = [
+        "ray_numbers[",
+        "lights.lights[",
+        "lights.tile_masks[",
+        "lights.linear_colors[",
+        "shadows.casters[",
+        "shadows.capsules[",
+        "shadows.near_boxes[",
+        "shadows.tile_casters[",
+        "shadows.tile_boxes_lo[",
+        "shadows.tile_boxes_hi[",
+        "boxes.boxes[",
+        "probe_list.room_lights[",
+        "ddgi.probes[",
+        "out_shadows.pixels[",
+        "near_cache[",
+    ]
+);
 pub const VOLUMETRICS: SystemShader =
     system_shader!(checked_by_build_script "volumetrics.wesl", clamped = ["vol.lights["]);
 pub const SKY_HAZE: SystemShader = system_shader!(checked_by_build_script "sky_haze.wesl");
@@ -133,7 +154,7 @@ pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
 );
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 26] = [
+const OWN: [SystemShader; 27] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -151,6 +172,7 @@ const OWN: [SystemShader; 26] = [
     SSR,
     RT_DIRECT,
     RT_GI,
+    SHADOW_RAYS,
     VOLUMETRICS,
     SKY_HAZE,
     FOG_GRID,
@@ -259,7 +281,8 @@ fn mismatched_lengths() -> Vec<String> {
     use kjk_game::shadows;
     let source = &main_source();
     let prepass = &ODYSSEY_PREPASS.text();
-    let wanted: [(&str, Option<usize>, usize); 26] = [
+    let shadow_rays = &SHADOW_RAYS.text();
+    let wanted: [(&str, Option<usize>, usize); 49] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
             "NEAR_BOXES",
@@ -369,6 +392,121 @@ fn mismatched_lengths() -> Vec<String> {
             "room_lights",
             wgsl_array(source, "room_lights"),
             kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        (
+            "shadow_rays CASTERS",
+            wgsl_const(shadow_rays, "CASTERS"),
+            shadows::CASTERS,
+        ),
+        (
+            "shadow_rays NEAR_BOXES",
+            wgsl_const(shadow_rays, "NEAR_BOXES"),
+            shadows::NEAR_BOXES,
+        ),
+        (
+            "shadow_rays CAPSULES",
+            wgsl_const(shadow_rays, "CAPSULES"),
+            shadows::CAPSULES,
+        ),
+        (
+            "shadow_rays TILES",
+            wgsl_const(shadow_rays, "TILES"),
+            shadows::TILES,
+        ),
+        (
+            "shadow_rays BOXES",
+            wgsl_const(shadow_rays, "BOXES"),
+            shadows::BOXES,
+        ),
+        (
+            "shadow_rays KEPT_TILES",
+            wgsl_const(shadow_rays, "KEPT_TILES"),
+            shadows::KEPT_TILES,
+        ),
+        (
+            "shadow_rays MAX_LIGHTS",
+            wgsl_const(shadow_rays, "MAX_LIGHTS"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "shadow_rays TILE_MASK_WORDS",
+            wgsl_const(shadow_rays, "TILE_MASK_WORDS"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "shadow_rays PROBE_SLOTS",
+            wgsl_const(shadow_rays, "PROBE_SLOTS"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        (
+            "shadow_rays casters",
+            wgsl_array(shadow_rays, "casters"),
+            shadows::CASTERS,
+        ),
+        (
+            "shadow_rays capsules",
+            wgsl_array(shadow_rays, "capsules"),
+            shadows::CAPSULES,
+        ),
+        (
+            "shadow_rays near_boxes",
+            wgsl_array(shadow_rays, "near_boxes"),
+            shadows::NEAR_BOXES,
+        ),
+        (
+            "shadow_rays boxes",
+            wgsl_array(shadow_rays, "boxes"),
+            shadows::BOXES,
+        ),
+        (
+            "shadow_rays lights",
+            wgsl_array(shadow_rays, "lights"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "shadow_rays tile_masks",
+            wgsl_array(shadow_rays, "tile_masks"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "shadow_rays linear_colors",
+            wgsl_array(shadow_rays, "linear_colors"),
+            kjk_game::lights::MAX_LIGHTS,
+        ),
+        (
+            "shadow_rays tile_casters",
+            wgsl_array(shadow_rays, "tile_casters"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "shadow_rays tile_boxes_lo",
+            wgsl_array(shadow_rays, "tile_boxes_lo"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "shadow_rays tile_boxes_hi",
+            wgsl_array(shadow_rays, "tile_boxes_hi"),
+            kjk_game::lights::TILE_MASK_WORDS,
+        ),
+        (
+            "shadow_rays entries",
+            wgsl_array(shadow_rays, "entries"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        (
+            "shadow_rays room_lights",
+            wgsl_array(shadow_rays, "room_lights"),
+            kjk_game::light_probes::PROBE_SLOTS,
+        ),
+        (
+            "prepass SR_CASTERS",
+            wgsl_const(prepass, "SR_CASTERS"),
+            shadows::CASTERS,
+        ),
+        (
+            "prepass casters",
+            wgsl_array(prepass, "casters"),
+            shadows::CASTERS,
         ),
     ];
     wanted

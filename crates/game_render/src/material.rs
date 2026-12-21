@@ -1094,6 +1094,9 @@ const DDGI_BINDING: u32 = 30;
 /// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey_bindings.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
 
+/// The binding of pre-main-pass compute shadow-ray outputs (`odyssey_bindings.wesl`'s `shadow_rays_out`).
+const SHADOW_RAYS_OUT_BINDING: u32 = 43;
+
 impl OdysseyMaterial {
     /// The texture and the alpha at or under which the scene draws nothing
     /// of this surface, if its alpha cuts holes in it (`Surface::is_cut`):
@@ -1241,6 +1244,7 @@ impl AsBindGroup for OdysseyMaterial {
         Option<SRes<crate::ray_structures::RayStructures>>,
         Option<SRes<crate::rt_gi::RtGiResources>>,
         Option<SRes<crate::rt_direct::RtDirectResources>>,
+        Option<SRes<crate::shadow_rays::ShadowRaysResources>>,
     );
 
     fn label() -> &'static str {
@@ -1325,9 +1329,12 @@ impl AsBindGroup for OdysseyMaterial {
             })
             .collect();
         if kjk_game::render_options::available() {
-            let (Some(structures), Some(rt_gi), Some(rt_direct)) =
-                (param.1.as_ref(), param.2.as_ref(), param.3.as_ref())
-            else {
+            let (Some(structures), Some(rt_gi), Some(rt_direct), Some(shadow_rays)) = (
+                param.1.as_ref(),
+                param.2.as_ref(),
+                param.3.as_ref(),
+                param.4.as_ref(),
+            ) else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
             let can_trace = self.particles.id() == NO_PARTICLES.id()
@@ -1354,6 +1361,10 @@ impl AsBindGroup for OdysseyMaterial {
             entries.push(BindGroupEntry {
                 binding: RT_DIRECT_BINDING,
                 resource: rt_direct.output().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: SHADOW_RAYS_OUT_BINDING,
+                resource: shadow_rays.output().as_entire_binding(),
             });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
@@ -1400,6 +1411,16 @@ impl AsBindGroup for OdysseyMaterial {
             });
             entries.push(BindGroupLayoutEntry {
                 binding: RT_DIRECT_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: SHADOW_RAYS_OUT_BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
@@ -3349,6 +3370,9 @@ pub struct OdysseyKey {
     traced: bool,
     /// Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms (`kjk_game::render_options::rt_direct_in_shaders`).
     rt_direct: bool,
+    /// Full-res RT shadow rays run in the pre-main compute pass (`shadow_rays.wesl`)
+    /// so opaque pipelines compile without `enable wgpu_ray_query;`.
+    compute_shadows: bool,
     /// Unlit static opaque room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
     room_unlit: bool,
     /// Lit non-room surface (`(ROOM | UNLIT) == 0`), compiling out room shadow, room combat,
@@ -3464,6 +3488,11 @@ impl OdysseyKey {
             rt_direct: kjk_game::render_options::rt_direct_in_shaders()
                 && !particles
                 && material.params.flags & ROOM != 0,
+            compute_shadows: kjk_game::render_options::compute_shadow_rays_in_shaders()
+                && !particles
+                && depth_write
+                && surface_blend.is_none()
+                && !material.on_top,
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
                 && !particles
                 && depth_write
@@ -3528,6 +3557,7 @@ impl OdysseyKey {
             plain_unlit: split && !self.wound_cap,
             room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
             rt_direct: self.traced && !self.particles,
+            compute_shadows: false,
             non_room: false,
             slot_tint: true,
             emissive_map: mapped,
@@ -3898,6 +3928,9 @@ impl Material for OdysseyMaterial {
             } else {
                 swayed(descriptor, layout)?;
             }
+            let write_surface_id = key.compute_shadows
+                && !key.motion_only
+                && kjk_game::detail_normals::takes_prepass_surface_id(descriptor);
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 prune_fragment_defs(&mut fragment.shader_defs, true);
                 if key.motion_only {
@@ -3917,6 +3950,11 @@ impl Material for OdysseyMaterial {
                 }
                 if key.near_cut {
                     fragment.shader_defs.push("NEAR_CUT".into());
+                }
+                if write_surface_id {
+                    fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
+                    fragment.targets[2] =
+                        kjk_game::detail_normals::prepass_surface_id_target(ColorWrites::ALL);
                 }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
             }
@@ -3962,9 +4000,14 @@ impl Material for OdysseyMaterial {
                 && !key.particles
                 && key.depth_write
                 && !key.on_top;
-            // `RAY_QUERIES` also turns on the shader's
-            // `enable wgpu_ray_query;` line.
-            if use_rays {
+            let use_compute_rays = use_rays && key.compute_shadows;
+            // Under `COMPUTE_SHADOW_RAYS`, opaque surfaces read precomputed RT
+            // shadows from `shadow_rays.wesl` without `enable wgpu_ray_query;`
+            // (`0 B` scratch spills on RADV). `OpaqueAlpha` (`blend.is_some()`)
+            // and other depth-writing blended surfaces still use inline `RAY_QUERIES`.
+            if use_compute_rays {
+                fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
+            } else if use_rays {
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
             let overdraw = overdraw_debug();

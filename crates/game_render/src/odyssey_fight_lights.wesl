@@ -104,7 +104,7 @@ fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_norm
 // there (`ray_visibility`). Step 1's rooms linked by VIS are then not used.
 // Every other setting keeps them (`reaches_room`).
 fn fight_reaches(light: GpuLight, room: u32) -> bool {
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
     if shadows.rays != 0u {
         return true;
     }
@@ -219,6 +219,24 @@ fn combat_shadow_select(
     return vec2<u32>(chosen, best_bit);
 }
 
+@if(COMPUTE_SHADOW_RAYS) {
+fn shadow_rays_combat_vis(sr: vec4<u32>, light_idx: u32) -> f32 {
+    if (sr.x & 0x80000000u) == 0u {
+        return 1.0;
+    }
+    if (sr.w & 0xffu) == light_idx {
+        return f32(sr.x & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.w >> 8u) & 0xffu) == light_idx {
+        return f32((sr.x >> 8u) & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.w >> 16u) & 0xffu) == light_idx {
+        return f32((sr.x >> 16u) & 0xffu) * (1.0 / 255.0);
+    }
+    return 1.0;
+}
+}
+
 // Evaluates combat diffuse and specular highlights together in one pass over
 // the active combat lights, sharing one shadow visibility query per light and
 // lifting shadow rays along `geom_normal`.
@@ -239,6 +257,7 @@ fn combat_lights_fused(
     static_only: bool,
     near: Near,
     frag_xy: vec2<f32>,
+    sr: vec4<u32>,
 ) -> CombatResult {
     var mask = 0u;
 @if(TILED_LIGHTS) {
@@ -258,9 +277,21 @@ fn combat_lights_fused(
     let spec_n = select(geom_normal, shade_normal, pbr_on);
     let mirrored = select(vec3<f32>(0.0, 1.0, 0.0), reflect(-view_dir, spec_n), want_spec);
     let ggx_surf = ggx_surface_prep(shade_normal, view_dir, roughness, f0);
+@if(COMPUTE_SHADOW_RAYS) {
+    var sr_mask = 0u;
+    if (sr.x & 0x80000000u) != 0u && (sr.x & 0x00ffffffu) != 0x00ffffffu {
+        let s0 = sr.w & 0xffu;
+        let s1 = (sr.w >> 8u) & 0xffu;
+        let s2 = (sr.w >> 16u) & 0xffu;
+        if s0 < 32u { sr_mask |= 1u << s0; }
+        if s1 < 32u { sr_mask |= 1u << s1; }
+        if s2 < 32u { sr_mask |= 1u << s2; }
+    }
+} @else {
     let shadow_sel = combat_shadow_select(mask, position, room, is_room, static_only);
     let shadow_mask = shadow_sel.x;
     let primary_bit = shadow_sel.y;
+}
     var lit_sum = vec3<f32>(0.0);
     var spec_sum = vec3<f32>(0.0);
     while mask != 0u {
@@ -366,12 +397,22 @@ fn combat_lights_fused(
         }
         var vis = 1.0;
 @if(!TRANSPARENT_SURFACE) {
+@if(COMPUTE_SHADOW_RAYS) {
+        if (sr_mask & (1u << i)) != 0u {
+            let contrib = max(max3(lit_raw), max3(spec_add));
+            if contrib > COMBAT_SHADOW_SKIP {
+                let raw_vis = shadow_rays_combat_vis(sr, i);
+                vis = mix(1.0, raw_vis, smoothstep(COMBAT_SHADOW_SKIP, COMBAT_SHADOW_FULL, contrib));
+            }
+        }
+} @else {
         let contrib = max(max3(lit_raw), max3(spec_add));
         if (shadow_mask & (1u << i)) != 0u && contrib > COMBAT_SHADOW_SKIP {
             let samples = select(1u, 2u, (primary_bit & (1u << i)) != 0u);
             let raw_vis = light_visibility_samples(i, light, position, surface_normal, near, samples);
             vis = mix(1.0, raw_vis, smoothstep(COMBAT_SHADOW_SKIP, COMBAT_SHADOW_FULL, contrib));
         }
+}
 }
         if has_diff {
             let colour = select(

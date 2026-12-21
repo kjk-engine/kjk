@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 use bevy::render::settings::WgpuFeatures;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Bits of `LightList::enhanced`:
@@ -304,6 +305,47 @@ static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 /// `rt_direct = off/auto` (unforced Enhanced) compile out ReSTIR DI + fitted fallback.
 static RT_DIRECT_IN_SHADERS: AtomicBool = AtomicBool::new(false);
 
+/// Whether the pre-main-pass compute shader (`shadow_rays.wesl`) is tracing
+/// full-resolution Ultra RT shadow rays for opaque surfaces.
+static COMPUTE_SHADOW_RAYS_IN_SHADERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether pre-main-pass compute shadow rays are allowed (`KJK_COMPUTE_SHADOW_RAYS`,
+/// default on when HW RT is available; off in `disk-shaders` dev builds where
+/// `OdysseyKey::widened` forces inline shader variants).
+pub fn compute_shadow_rays_enabled() -> bool {
+    if cfg!(feature = "disk-shaders") {
+        return false;
+    }
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KJK_COMPUTE_SHADOW_RAYS").map_or(true, |v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+        })
+    })
+}
+
+/// Shared predicate deciding whether pre-main-pass compute shadow rays are active
+/// for a scene camera. Used by `shadow_rays`, `spawn`, `scene_camera`, and `material`
+/// so shader specialization, prepass target writes, and compute dispatch stay in lockstep.
+pub fn compute_shadow_rays_active_for(
+    traced: bool,
+    enhanced: bool,
+    fitted_in_shaders: bool,
+    shadow_debug: bool,
+    hdr: bool,
+    msaa_off: bool,
+) -> bool {
+    available()
+        && traced
+        && enhanced
+        && compute_shadow_rays_enabled()
+        && !fitted_in_shaders
+        && !shadow_debug
+        && hdr
+        && msaa_off
+}
+
 /// Whether the structures can be built this run (`RayQueries::available`).
 /// The Odyssey material's layout then has the top-level structure, and a
 /// build can read Bevy's buffers.
@@ -330,6 +372,16 @@ pub fn rt_direct_in_shaders() -> bool {
 /// Records whether Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms.
 pub fn set_rt_direct_in_shaders(active: bool) {
     RT_DIRECT_IN_SHADERS.store(active, Ordering::Relaxed);
+}
+
+/// Whether pre-main-pass compute shadow rays (`shadow_rays.wesl`) are active in shaders.
+pub fn compute_shadow_rays_in_shaders() -> bool {
+    COMPUTE_SHADOW_RAYS_IN_SHADERS.load(Ordering::Relaxed)
+}
+
+/// Records whether pre-main-pass compute shadow rays (`shadow_rays.wesl`) are active in shaders.
+pub fn set_compute_shadow_rays_in_shaders(active: bool) {
+    COMPUTE_SHADOW_RAYS_IN_SHADERS.store(active, Ordering::Relaxed);
 }
 
 /// Whether the card offers ray queries, whether the structures can be
