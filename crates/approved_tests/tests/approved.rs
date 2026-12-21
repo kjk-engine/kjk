@@ -438,7 +438,7 @@ fn grunts() {
 /// in that frame, not with its arms out in its bind pose (#1307). A model
 /// the clips had already posed keeps what later systems did to it, and one
 /// whose clip was taken off stays at rest. Needs `--features rig`; no
-/// installs (proposed 2026-12-20, awaiting approval).
+/// installs (proposed 2026-12-20, approved 2026-12-21).
 #[test]
 fn first_pose() {
     approved_tests::init_stage_plugins();
@@ -454,7 +454,7 @@ fn first_pose() {
 /// empty view that the black panel shows through (#1307). A new view with
 /// no picture before it in its place shows nothing until its own picture is
 /// whole, not a backdrop without its figure. Needs `--features rig`; no
-/// installs (proposed 2026-12-20, awaiting approval).
+/// installs (proposed 2026-12-20, approved 2026-12-21).
 #[test]
 fn view_stand_ins() {
     approved_tests::init_stage_plugins();
