@@ -110,6 +110,9 @@ struct GroundParams {
     // is moved, y the square of the metres of the change and z 1 where there
     // is a second wind.
     dune_turn: array<vec4<f32>, 2>,
+    // Each obstacle's wind shadow: its foot's game X and Y, the wake's half
+    // width and its length, which is 0 for no wake.
+    sand_wakes: array<vec4<f32>, 8>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -581,16 +584,12 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // progressively burying the smaller crosswind trains.
     let repose = smoothstep(0.13,0.44,incline);
     let drift = (floor_share-resolve) * (1.0-smoothstep(0.24,0.66,span));
-    // Approximate obstacle feet from the Dune Sea overhead survey.
-    // The crawler and the spire group each have multiple deposition sites.
+    // The fines that gather behind the area's obstacles.
     var wake = vec2<f32>(0.0);
-    if distance(ground.sand_field.xy,vec2<f32>(204.74225,59.50304))<0.1 {
-        wake = sand_wake(game-vec2<f32>(217.0,34.0),wind,vec2<f32>(2.4,29.0))
-            + sand_wake(game-vec2<f32>(173.0,139.0),wind,vec2<f32>(8.0,42.0))
-            + sand_wake(game-vec2<f32>(197.0,168.0),wind,vec2<f32>(13.0,56.0))
-            + sand_wake(game-vec2<f32>(254.0,70.0),wind,vec2<f32>(7.0,49.0))
-            + sand_wake(game-vec2<f32>(267.0,51.0),wind,vec2<f32>(9.0,64.0))
-            + sand_wake(game-vec2<f32>(277.0,28.0),wind,vec2<f32>(6.0,52.0));
+    for (var i = 0; i < 8; i++) {
+        let foot = ground.sand_wakes[i];
+        if foot.w == 0.0 { break; }
+        wake += sand_wake(game-foot.xy,wind,foot.zw);
     }
     let peak = smoothstep(0.08,0.68,relief) * resolve;
     // Average visible crest area when a pixel covers several ripples.

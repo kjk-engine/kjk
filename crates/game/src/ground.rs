@@ -259,6 +259,8 @@ struct FileToml {
     specular_aa: f32,
     sand: Option<crate::sand_relief::SandToml>,
     dunes: Option<crate::dunes::Dunes>,
+    #[serde(default)]
+    sand_wakes: Vec<crate::sand_relief::SandWake>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -472,6 +474,9 @@ pub struct Ground {
     /// The drawn shape of its dunes (`dunes`), from the file's `[dunes]`
     /// table, or none.
     pub dunes: Option<crate::dunes::Dunes>,
+    /// The obstacles whose wind shadows the sand shows, from the file's
+    /// `[[sand_wakes]]` (at most `sand_relief::MAX_WAKES`).
+    pub sand_wakes: Vec<crate::sand_relief::SandWake>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -716,6 +721,15 @@ impl Ground {
         if let Some(dunes) = &parsed.dunes {
             dunes.check(parsed.sand_wind)?;
         }
+        if parsed.sand_wakes.len() > crate::sand_relief::MAX_WAKES {
+            return Err(format!(
+                "`[[sand_wakes]]`: an area has at most {}",
+                crate::sand_relief::MAX_WAKES
+            ));
+        }
+        for wake in &parsed.sand_wakes {
+            wake.check()?;
+        }
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -751,6 +765,7 @@ impl Ground {
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             sand,
             dunes: parsed.dunes,
+            sand_wakes: parsed.sand_wakes,
             shape: parsed.shape,
             prints,
         })
@@ -1660,6 +1675,9 @@ impl AreaGround {
         if let Some(turn) = self.ground.dunes.as_ref().and_then(|d| d.turn) {
             params.dune_turn = turn.rows();
         }
+        for (row, wake) in params.sand_wakes.iter_mut().zip(&self.ground.sand_wakes) {
+            *row = wake.row();
+        }
         params
     }
 }
@@ -1772,6 +1790,10 @@ pub struct GroundParams {
     /// metres of the change, z 1 where there is a second wind. All 0
     /// without one.
     pub dune_turn: [Vec4; 2],
+    /// Each obstacle's wind shadow on the sand
+    /// (`sand_relief::SandWake::row`): x and y its game X and Y, z the
+    /// wake's half width, w its length, 0 for no wake.
+    pub sand_wakes: [Vec4; crate::sand_relief::MAX_WAKES],
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

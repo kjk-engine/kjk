@@ -33,6 +33,39 @@ const SOLE_REACH_M: f32 = 0.25;
 /// know whether the boot broke a crest from its windward or its lee side.
 const SOLE_WIND_M: f32 = 0.055;
 
+/// The most obstacles whose wind shadows an area's sand may show
+/// (`SandWake`), as in `ground_compose.wesl`.
+pub const MAX_WAKES: usize = 8;
+
+/// An obstacle whose wind shadow gathers sand: a `[[sand_wakes]]` entry of
+/// the ground file. The traced sand draws its wake.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandWake {
+    /// The game X and Y of the obstacle's foot.
+    pub at: [f32; 2],
+    /// The wake's half width at the obstacle and its length down the wind.
+    pub half_m: f32,
+    pub length_m: f32,
+}
+
+impl SandWake {
+    /// The wake as `GroundParams::sand_wakes` holds it.
+    pub fn row(&self) -> Vec4 {
+        Vec4::new(self.at[0], self.at[1], self.half_m, self.length_m)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let sound = self.at.iter().all(|v| v.is_finite())
+            && [self.half_m, self.length_m]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0);
+        sound.then_some(()).ok_or_else(|| {
+            "`[[sand_wakes]]` needs a place, and a `half_m` and a `length_m` over 0".into()
+        })
+    }
+}
+
 /// A ground file's `[sand]` table. Every number of the sand's look is in
 /// it. The optional mineral controls default to zero for older files.
 #[derive(Deserialize)]
