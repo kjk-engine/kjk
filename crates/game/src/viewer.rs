@@ -340,6 +340,10 @@ pub struct LoadedScene {
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
+    /// Whether a used bake of the area leaves the suns' direct light out of
+    /// its lightmaps (`indirect.txt`, `indirect_bake`). The game then draws
+    /// the suns over the bake itself.
+    pub indirect_bake: bool,
     /// The lightmaps the game's data stores where the area shows a baked
     /// one in their place (`baked_lightmaps`), by name in lower case. The
     /// fitted lights are levelled against the stored light
@@ -1226,6 +1230,9 @@ struct BakeFolder {
     /// Whether the bake asks for its rooms' surfaces with no lightmap to be
     /// dark (`unlit.txt`, `dark_unlit`).
     unlit: bool,
+    /// Whether the set's lightmaps leave out the suns' direct light
+    /// (`indirect.txt`, `indirect_bake`).
+    indirect: bool,
     /// The lightmaps the set shows from the player's own stored lightmaps
     /// at their stored light, by name in lower case
     /// (`stored_fill::STORED_FILE`). It holds no PNG of them.
@@ -1309,6 +1316,7 @@ fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
         fills: baked_numbers(&source, "fill.txt"),
         floors: baked_numbers(&source, "floor.txt"),
         unlit: source.has("unlit.txt"),
+        indirect: source.has("indirect.txt"),
         stored,
         stamp,
         source,
@@ -1643,6 +1651,16 @@ fn takes_bake(used: &[Used], area: &str) -> bool {
 /// of module `danm13` is found too. `used` holds the module's used folders.
 fn dark_unlit(used: &[Used], area: &str, module: &str) -> bool {
     (used.iter()).any(|Used { folder, .. }| folder.unlit && holds_area(folder, area, module))
+}
+
+/// Whether area `area` of module `module` has a used bake whose lightmaps
+/// leave out the suns' direct light: the bake's set holds `indirect.txt`
+/// (`kjk detail-bake --indirect-sun`). The game then draws the two suns
+/// over it: with "Ray-traced direct light", which its "auto" value turns on
+/// for such a bake, where the card offers ray queries, and else from each
+/// texel's sunlit share in the lightmap's alpha.
+fn indirect_bake(used: &[Used], area: &str, module: &str) -> bool {
+    (used.iter()).any(|Used { folder, .. }| folder.indirect && holds_area(folder, area, module))
 }
 
 /// Under the baked trial, the probes the bake wrote for the rooms of
@@ -4597,6 +4615,7 @@ pub fn module_scene_with(
         has_accepted_bake,
     );
     let dark = dark_unlit(&used, &area.resref, module);
+    let indirect = indirect_bake(&used, &area.resref, module);
     let walkable = walkable_surfaces(resolver);
     let mut models = Vec::new();
     let mut missing_models = Vec::new();
@@ -5338,6 +5357,7 @@ pub fn module_scene_with(
             area: Arc::new(area.clone()),
         }),
         dark_unlit: dark,
+        indirect_bake: indirect,
         stored_lightmaps,
         water_sdf: None,
         surroundings: None,

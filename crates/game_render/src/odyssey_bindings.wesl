@@ -310,6 +310,9 @@ const SOFT_PARTICLES_BIT: u32 = 64u;
 const RT_DIRECT_BIT: u32 = 128u;
 const RT_GI_BIT: u32 = 256u;
 const RT_REFLECTIONS_BIT: u32 = 512u;
+// The bake leaves the suns' direct light out of its lightmaps
+// (`render_options::INDIRECT_BAKE_BIT`).
+const INDIRECT_BAKE_BIT: u32 = 1024u;
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
 const DDGI_NEAR_DIM_Z: u32 = 16u;
