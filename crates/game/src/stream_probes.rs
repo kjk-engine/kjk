@@ -1246,7 +1246,18 @@ pub fn probes() -> Checks {
                 &|_| {},
             )
             .map_err(|e| format!("{label}/{module} rec cold: {e}"))?;
-            let cold_disallowed = rec.disallowed_reads();
+            let cold_disallowed = rec.disallowed_cold_collision_reads();
+            let cold_txi_reads = rec
+                .disallowed_reads()
+                .len()
+                .saturating_sub(cold_disallowed.len());
+            let cold_load_screen_probes: Vec<_> = rec
+                .reads()
+                .into_iter()
+                .filter(|r| {
+                    r.resref.starts_with("load_") && r.restype == Some(fmt_odyssey::ResType::TPC)
+                })
+                .collect();
             let cold_voices = rec.voice_reads().len();
             let cold_census = rec.census();
 
@@ -1283,11 +1294,12 @@ pub fn probes() -> Checks {
             let live_voices = rec.voice_reads().len();
 
             if !cold_disallowed.is_empty()
+                || !cold_load_screen_probes.is_empty()
                 || !warm_disallowed.is_empty()
                 || !live_disallowed.is_empty()
             {
                 return Err(format!(
-                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, warm={warm_disallowed:?}, live={live_disallowed:?}"
+                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, load_tpc={cold_load_screen_probes:?}, warm={warm_disallowed:?}, live={live_disallowed:?}"
                 ));
             }
             if rec_live.facts.gathered_stored && live_voices != 0 {
@@ -1302,7 +1314,7 @@ pub fn probes() -> Checks {
             }
             let total_reads: usize = cold_census.values().sum();
             Ok(format!(
-                "{label}/{module}(reads={total_reads}, disallowed=0, voices={cold_voices}/{warm_voices}/live={live_voices}, stored={}, parity=ok)",
+                "{label}/{module}(reads={total_reads}, cold_additive_txi={cold_txi_reads}, warm_art=0, live_art=0, voices={cold_voices}/{warm_voices}/live={live_voices}, stored={}, parity=ok)",
                 rec_live.facts.gathered_stored
             ))
         };

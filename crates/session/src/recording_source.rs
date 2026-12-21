@@ -110,6 +110,14 @@ pub const SIM_ALLOWED_RESTYPES: &[ResType] = &[
     ResType::MDX,
 ];
 
+/// Resource types consulted ONLY during unbaked cold `collision_odyssey::build_area`
+/// (`Loader::additive` reads a room mesh texture's `TXI` / `TPC` TXI trailer to
+/// skip `blending additive` light-beam meshes from solid collision).
+///
+/// Baked / warm `AreaCache` runs MUST NOT read these — they must satisfy the
+/// strict [`SIM_ALLOWED_RESTYPES`] allowlist with zero exceptions.
+pub const COLD_COLLISION_TXI_RESTYPES: &[ResType] = &[ResType::TXI, ResType::TPC];
+
 /// Returns `true` iff `restype` is on the explicit [`SIM_ALLOWED_RESTYPES`]
 /// simulation-planning allowlist (default-deny for art and unknown types).
 pub fn is_sim_allowed_restype(restype: ResType) -> bool {
@@ -165,6 +173,25 @@ impl<'a, S: Source + ?Sized> RecordingSource<'a, S> {
         self.reads()
             .into_iter()
             .filter(|r| r.restype.is_some_and(|rt| !is_sim_allowed_restype(rt)))
+            .collect()
+    }
+
+    /// Variant of [`Self::disallowed_reads`] for cold, unbaked
+    /// `collision_odyssey::build_area` runs that permits ONLY `SourceOp::Read`
+    /// of [`COLD_COLLISION_TXI_RESTYPES`] (`TXI`/`TPC` trailers inspected by
+    /// `Loader::additive`), still rejecting `Exists(TPC)`, `load_*.tpc`, `TGA`,
+    /// `WAV`, `BIK`, `PLT`, `GUI`, `SSF`, and every other presentation type.
+    pub fn disallowed_cold_collision_reads(&self) -> Vec<SourceRead> {
+        self.reads()
+            .into_iter()
+            .filter(|r| {
+                r.restype.is_some_and(|rt| {
+                    if is_sim_allowed_restype(rt) {
+                        return false;
+                    }
+                    !(r.op == SourceOp::Read && COLD_COLLISION_TXI_RESTYPES.contains(&rt))
+                })
+            })
             .collect()
     }
 

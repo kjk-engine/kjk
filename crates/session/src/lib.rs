@@ -63,7 +63,8 @@ pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
 pub use parallel::{load_map, par_map, par_slices};
 pub use recording_source::{
-    RecordingSource, SIM_ALLOWED_RESTYPES, SourceOp, SourceRead, is_sim_allowed_restype,
+    COLD_COLLISION_TXI_RESTYPES, RecordingSource, SIM_ALLOWED_RESTYPES, SourceOp, SourceRead,
+    is_sim_allowed_restype,
 };
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
