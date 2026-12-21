@@ -111,6 +111,11 @@ const LIGHT_ON_PROP: f32 = 0.5;
 /// and the lamps' glass (`gpu.wgsl`).
 const HOLDER_GROUPS: usize = 6;
 const HOLDER_MASK: u32 = 4;
+/// The sides of a triangle that a bake without the placeables meets
+/// (`Tri::sides` in `gpu.wgsl`): its front, and the front of a triangle
+/// that lies on it facing the other way (`one_of_each`).
+const MEASURED_FRONT: u32 = 1;
+const MEASURED_BACK: u32 = 2;
 
 const MODE_DIRECT_SOFT: u32 = 1;
 const MODE_BOUNCE_NEW: u32 = 3;
@@ -792,10 +797,11 @@ struct Passes<'g> {
     /// The sky's shape, for `Params::sky` and `Params::sky2`
     /// (`Sun::sky_shape`).
     sky: [f32; 8],
-    /// 1 when the direct pass also gives the places that count as a bake
-    /// without the placeables sees them (`Params::first_run`), and 0
-    /// otherwise.
-    first_run: f32,
+    /// How many places, from the first, the direct pass also tells whether
+    /// they count as a bake without the placeables sees them
+    /// (`Params::first_run`). It is the number of texels when the bake works
+    /// out its levels, and 0 otherwise.
+    first_run: u32,
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -939,9 +945,18 @@ impl Passes<'_> {
 /// colours of the texels near them. The triangle with the lowest number
 /// stays. A triangle that faces the other way is its twin, in `twins`: a
 /// ray that meets the triangle from behind takes the twin's facts.
-fn one_of_each(tris: &[u32], surfaces: &[Surface], facts: &[Facts], twins: &mut [Option<u32>]) -> Vec<u32> {
+///
+/// `sides` gives each triangle that stays the sides a bake without the
+/// placeables would meet (`MEASURED_FRONT` and `MEASURED_BACK`), from the
+/// triangles of its set that are not a placeable's.
+fn one_of_each(
+    tris: &[u32],
+    (surfaces, facts): (&[Surface], &[Facts]),
+    twins: &mut [Option<u32>],
+    sides: &mut [u32],
+) -> Vec<u32> {
     let key = |t: u32| {
-        let mut corners = surfaces[t as usize].corners.map(|corner| corner.to_array().map(f32::to_bits));
+        let mut corners = surfaces[t as usize].corners.map(corner_bits);
         corners.sort_unstable();
         corners
     };
@@ -958,10 +973,18 @@ fn one_of_each(tris: &[u32], surfaces: &[Surface], facts: &[Facts], twins: &mut 
                 if facing_away && twins[stays as usize].is_none() {
                     twins[stays as usize] = Some(t);
                 }
+                if !facts[t as usize].placeable {
+                    sides[stays as usize] |= if facing_away { MEASURED_BACK } else { MEASURED_FRONT };
+                }
             }
         }
     }
     kept
+}
+
+/// A corner's coordinates as bits, the key of `one_of_each`.
+fn corner_bits(corner: Vec3) -> [u32; 3] {
+    corner.to_array().map(f32::to_bits)
 }
 
 /// `values` (`Tri` in `gpu.wgsl`, five values to a triangle) with each
@@ -975,9 +998,8 @@ fn twin_corners(
     twins: &[Option<u32>],
 ) -> Vec<[f32; 4]> {
     for (stays, twin) in twins.iter().enumerate().filter_map(|(stays, twin)| Some((stays, (*twin)? as usize))) {
-        let corner_of = |of: usize, corner: Vec3| {
-            surfaces[of].corners.iter().position(|other| other.to_array().map(f32::to_bits) == corner.to_array().map(f32::to_bits))
-        };
+        let corner_of =
+            |of: usize, corner: Vec3| surfaces[of].corners.iter().position(|other| corner_bits(*other) == corner_bits(corner));
         let uv: Vec<Vec2> = (surfaces[stays].corners.iter())
             .filter_map(|corner| corner_of(twin, *corner).map(|at| facts[twin].uv[at]))
             .collect();
@@ -1018,7 +1040,9 @@ pub(crate) struct Kept {
     /// The lamps' light of the last bake, for the same lights.
     lamps: Option<std::rc::Rc<LampPart>>,
     /// The sun's and the sky's light of the last bake, for the same counted
-    /// texels and the same lamps' glass, which the sun's rays pass through.
+    /// texels and the same triangles in the same groups with the same twins
+    /// (`tri_key`). The sun's rays pass through the lamps' glass, and a
+    /// bounce takes its light from the side of a triangle it meets.
     sun: Option<std::rc::Rc<SunPart>>,
     /// Each texel's stored light and what it counts for in its room's
     /// level (`GpuOptions::weigh`), for the scene.
@@ -1029,6 +1053,9 @@ pub(crate) struct Kept {
     /// The acceleration structure and its bottom levels, for the triangles
     /// in their groups (`tlas_key`).
     tlas: Option<(Vec<u32>, std::rc::Rc<SceneTlas>)>,
+    /// The groups, twins and sides that `SceneBuffers::tris` was written
+    /// for (`tri_key`).
+    tris_for: Option<std::rc::Rc<Vec<u32>>>,
 }
 
 impl Kept {
@@ -1087,7 +1114,7 @@ struct LampPart {
 /// The sun's and the sky's part of a bake (`Kept::sun`).
 struct SunPart {
     counts: Vec<bool>,
-    glass: Vec<bool>,
+    tris: std::rc::Rc<Vec<u32>>,
     sky_light: Vec<Vec3>,
     sun_light: Vec<Vec3>,
     sun_bounce_dir: Vec<Vec3>,
@@ -1415,6 +1442,7 @@ pub(super) fn bake_lights(
             kept.stored = None;
             kept.nearest = None;
             kept.tlas = None;
+            kept.tris_for = None;
             scene
         }
     };
@@ -1586,9 +1614,12 @@ pub(super) fn bake_lights(
     // Triangles that lie on each other in one group leave one of them in
     // the structure (`one_of_each`).
     let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
+    let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
     let before = blocking.len() + held.iter().map(Vec::len).sum::<usize>();
-    let blocking = one_of_each(&blocking, surfaces, facts, &mut twins);
-    let held: Vec<Vec<u32>> = (held.iter()).map(|tris| one_of_each(tris, surfaces, facts, &mut twins)).collect();
+    let blocking = one_of_each(&blocking, (surfaces, facts), &mut twins, &mut sides);
+    let held: Vec<Vec<u32>> = (held.iter())
+        .map(|tris| one_of_each(tris, (surfaces, facts), &mut twins, &mut sides))
+        .collect();
     let left_out = before - blocking.len() - held.iter().map(Vec::len).sum::<usize>();
     if left_out > 0 {
         outln!(
@@ -1597,17 +1628,18 @@ pub(super) fn bake_lights(
         );
     }
     // Each triangle's facts as the shader reads them (`Tri`). A triangle
-    // with a twin holds the twin's number plus one in `uv2.z`, and the
-    // twin's texture coordinates are in the order of its own corners.
+    // with a twin holds the twin's number plus one, and the twin's texture
+    // coordinates are in the order of its own corners. The twin and the
+    // sides are whole numbers, written as their bits.
     let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
         .flat_map(|(number, fact)| {
-            let twin = twins[number].map_or(0.0, |twin| (twin + 1) as f32);
+            let twin = twins[number].map_or(0, |twin| twin + 1);
             [
                 four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
                 four(fact.albedo, 0.0),
                 four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
                 [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
-                [fact.uv[2].x, fact.uv[2].y, twin, 0.0],
+                [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
             ]
         })
         .collect();
@@ -1636,6 +1668,16 @@ pub(super) fn bake_lights(
     let tlas_key: Vec<u32> = (ids.iter().copied())
         .chain(parts.iter().flat_map(|(part, start, mask)| [*start, u32::from(*mask), part.len() as u32]))
         .collect();
+    // The triangles in their groups with their twins and sides. A lamp edit
+    // can change the lamps' glass or the props that hold a light, and so
+    // the groups and the twins. The triangles' buffer and the sun's kept
+    // part are for one such key.
+    let tri_key: std::rc::Rc<Vec<u32>> = std::rc::Rc::new(
+        (tlas_key.iter().copied())
+            .chain(twins.iter().map(|twin| twin.map_or(0, |twin| twin + 1)))
+            .chain(sides.iter().copied())
+            .collect(),
+    );
     let kept_tlas = kept.tlas.as_ref().filter(|(key, _)| *key == tlas_key).map(|(_, tlas)| tlas.clone());
     let tlas = match kept_tlas {
         Some(tlas) => tlas,
@@ -1751,9 +1793,17 @@ pub(super) fn bake_lights(
                 tri_light: blank("detail_bake_tri_light", facts.len() * 16, storage),
             };
             kept.buffers = Some(buffers.clone());
+            kept.tris_for = Some(tri_key.clone());
             buffers
         }
     };
+    if kept.tris_for.as_ref() != Some(&tri_key) {
+        if laps() {
+            eprintln!("The triangles' facts are written again, because their groups or their twins changed.");
+        }
+        gpu.queue.write_buffer(&buffers.tris, 0, &float_bytes(&tri_values));
+        kept.tris_for = Some(tri_key.clone());
+    }
     // An edit that keeps the lamps' part binds no cells, as no pass of the
     // lamps runs.
     let place_cell_buffer = gpu.storage("detail_bake_place_cells", &word_bytes(&place_cells));
@@ -1885,7 +1935,7 @@ pub(super) fn bake_lights(
         group,
         params,
         sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
-        first_run: if options.levels_of.is_some() { 1.0 } else { 0.0 },
+        first_run: if options.levels_of.is_some() { points.len() as u32 } else { 0 },
         field_a,
         field_b,
         tri_light,
@@ -1984,9 +2034,9 @@ pub(super) fn bake_lights(
     // The index of the texels, made where the direct pass did not run.
     let near = kept.near(points, &counts);
     // The sun's part of the last bake is kept for the same counted texels and
-    // the same lamps' glass (`Kept::sun`). A lamp's edit casts no ray of the
-    // sun or the sky.
-    let sun_kept = kept.sun.clone().filter(|part| part.counts == counts && part.glass == lamps.glass);
+    // the same triangles (`Kept::sun`). A lamp's edit that changes neither
+    // casts no ray of the sun or the sky.
+    let sun_kept = kept.sun.clone().filter(|part| part.counts == counts && part.tris == tri_key);
 
     // The sun's and the sky's light on each texel, for `b` alone. It is
     // nothing in an area without a sun. It is kept apart from the lamps'
@@ -2410,7 +2460,7 @@ pub(super) fn bake_lights(
     if sun_kept.is_none() {
         kept.sun = Some(std::rc::Rc::new(SunPart {
             counts: counts.clone(),
-            glass: lamps.glass.clone(),
+            tris: tri_key.clone(),
             sky_light,
             sun_light: sun_light.clone(),
             sun_bounce_dir: sun_bounce_dir.clone(),

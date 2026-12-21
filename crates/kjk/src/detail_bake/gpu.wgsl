@@ -6,15 +6,19 @@ enable wgpu_ray_query;
 
 // A room triangle that blocks rays. `normal.w` is its lightmap's number,
 // or -1 when it has none. `uv01` holds the lightmap coordinates of its
-// first two corners and `uv2.xy` those of the third. `uv2.z` is its twin's
-// number plus one, or 0 (`twin_of`). `glow.w` is 1 for a placeable's
-// triangle and 0 for any other.
+// first two corners and `uv2` those of the third. `twin` is the number
+// plus one of the triangle that lies on it facing the other way, or 0
+// (`one_of_each` in `gpu.rs`). `sides` holds the sides a bake without the
+// placeables meets (`MEASURED_FRONT` and `MEASURED_BACK`). `glow.w` is 1
+// for a placeable's triangle and 0 for any other.
 struct Tri {
     normal: vec4<f32>,
     albedo: vec4<f32>,
     glow: vec4<f32>,
     uv01: vec4<f32>,
-    uv2: vec4<f32>,
+    uv2: vec2<f32>,
+    twin: u32,
+    sides: u32,
 }
 
 // A place that gathers light. Its cell of the light grid is in
@@ -43,10 +47,11 @@ struct Params {
     samples: u32,
     rays: u32,
     seed: u32,
-    // 1 when the direct pass also tells whether each place counts as a
-    // bake without the placeables sees it (`counts_without_placeables`),
-    // and 0 otherwise.
-    first_run: f32,
+    // How many places, from the first, the direct pass also tells whether
+    // they count as a bake without the placeables sees them (`counts`).
+    // These are the texels. It is 0 when the bake does not work out the
+    // rooms' levels.
+    first_run: u32,
     lift: f32,
     // The way to the sun, for `MODE_SKY`. `w` is half the sun's width where
     // the area gives one, and 0 for `SUN_WIDTH`.
@@ -97,19 +102,27 @@ struct Params {
 // data is where its triangles start here.
 @group(0) @binding(15) var<storage, read> ids: array<u32>;
 
-// Every ray query here calls `rayQueryProceed` once, not in a loop. Every
-// triangle of the scene is opaque, so the first call walks the whole
-// structure on Vulkan and returns false, and no hit is ever left for the
-// shader to confirm. On Metal, wgpu 29's naga writes `rayQueryProceed` as a
-// flag that stays true after the walk, so a `while rayQueryProceed` loop
-// never ends there. The card then stops the command buffer, and wgpu waits
-// for it for ever (`ray_structures.rs` in the game has the same note).
+// A ray query of an opaque ray calls `rayQueryProceed` once, not in a
+// loop. Every triangle of the scene is opaque, so the first call walks the
+// whole structure on Vulkan and returns false, and no hit is ever left for
+// the shader to confirm. On Metal, wgpu 29's naga writes `rayQueryProceed`
+// as a flag that stays true after the walk, so a `while rayQueryProceed`
+// loop over an opaque ray never ends there. The card then stops the
+// command buffer, and wgpu waits for it for ever (`ray_structures.rs` in
+// the game has the same note). The one query that loops is
+// `first_but_placeables`, whose ray forces every triangle to be a
+// candidate the shader confirms. That loop ends on Metal and on Vulkan,
+// and every bake that works out its levels runs it.
 
 // The instance masks: the triangles that cast shadows, the lamps' glass,
 // which casts none on the lights, and the props that hold a light, in six
 // groups from bit 2 up (`HOLDER_GROUPS` in `gpu.rs`). A light's shadow rays
 // leave out the group of the prop that holds it (`Light::aim`'s w as integer float).
 const BLOCKERS: u32 = 0xfdu;
+
+// `Tri::sides` (`MEASURED_FRONT` and `MEASURED_BACK` in `gpu.rs`).
+const MEASURED_FRONT: u32 = 1u;
+const MEASURED_BACK: u32 = 2u;
 
 const MODE_DIRECT_SOFT: u32 = 1u;
 const MODE_BOUNCE_NEW: u32 = 3u;
@@ -264,32 +277,11 @@ fn reaches(at: vec3<f32>, goal: vec3<f32>, short: f32, mask: u32) -> bool {
     return !hit_any(at, way / far, far - short, mask);
 }
 
-// Whether a place at `at` facing `normal` counts toward its room's level
-// as `counts` says, with the placeables that block rays left out. This is
-// how the measuring run of `tools/light-kinds/rebake.sh`, which bakes
-// without the placeables, sees it. A bake that works out the rooms' levels
-// itself measures them over these places, so it gives the levels of that
-// run.
-fn counts_without_placeables(at: vec3<f32>, normal: vec3<f32>) -> bool {
-    let side = side_of(normal);
-    let up = cross(normal, side);
-    let total = arrayLength(&wall_dirs);
-    var backs = 0u;
-    for (var k = 0u; k < total; k++) {
-        let d = wall_dirs[k].xyz;
-        let direction = side * d.x + up * d.y + normal * d.z;
-        let met = first_but_placeables(at, direction, WALL_NEAR);
-        if met != 0u && facing_away(tris[met - 1u], direction) {
-            backs += 1u;
-        }
-    }
-    return f32(backs) < BACK_SHARE * f32(total);
-}
-
 // The number plus one of the nearest triangle a ray meets within `reach`
-// that is not a placeable's (`Tri::glow.w` is 1 for a placeable's), or 0
-// where it meets none. Of two at the same distance, the first one the query
-// gives stays.
+// that a bake without the placeables would meet, or 0 where it meets none.
+// A triangle is left out when no triangle of its own or lying on it is
+// anything but a placeable's (`Tri::sides` is 0). Of two at the same
+// distance, the first one the query gives stays.
 fn first_but_placeables(origin: vec3<f32>, toward: vec3<f32>, reach: f32) -> u32 {
     var query: ray_query;
     rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, 0.0, reach, origin, toward));
@@ -298,7 +290,7 @@ fn first_but_placeables(origin: vec3<f32>, toward: vec3<f32>, reach: f32) -> u32
     while rayQueryProceed(&query) {
         let candidate = rayQueryGetCandidateIntersection(&query);
         let number = tri_of(candidate);
-        if tris[number].glow.w < 0.5 && candidate.t < nearest {
+        if tris[number].sides != 0u && candidate.t < nearest {
             nearest = candidate.t;
             met = number + 1u;
         }
@@ -311,16 +303,18 @@ fn tri_of(hit: RayIntersection) -> u32 {
     return ids[hit.instance_custom_data + hit.primitive_index];
 }
 
-// The number plus one of the triangle that lies on `tri` and faces the
-// other way (`one_of_each` in `gpu.rs`), or 0 where it has none.
-fn twin_of(tri: Tri) -> u32 {
-    return u32(tri.uv2.z);
-}
-
 // Whether a ray toward `toward` meets the back of `tri`. A triangle with a
 // twin has no back: a ray from behind meets the twin's front.
 fn facing_away(tri: Tri, toward: vec3<f32>) -> bool {
-    return dot(tri.normal.xyz, toward) >= 0.0 && twin_of(tri) == 0u;
+    return dot(tri.normal.xyz, toward) >= 0.0 && tri.twin == 0u;
+}
+
+// Whether a ray toward `toward` meets the back of `tri` in a bake without
+// the placeables: no triangle that is not a placeable's, among `tri` and
+// those lying on it, faces the ray. A placeable's twin gives no front here.
+fn measured_back(tri: Tri, toward: vec3<f32>) -> bool {
+    let away = dot(tri.normal.xyz, toward) >= 0.0;
+    return (tri.sides & select(MEASURED_FRONT, MEASURED_BACK, away)) == 0u;
 }
 
 // Two directions across `normal` (`across` in `detail_bake.rs`).
@@ -371,7 +365,12 @@ fn random(seed: ptr<function, u32>) -> f32 {
 // metres above it, and whole triangles of sand were left out and filled
 // from their neighbours, in hard triangles of light and shade (22 November
 // 2026).
-fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
+//
+// With `measured`, the placeables are left out. This is how the measuring
+// run of `tools/light-kinds/rebake.sh`, which bakes without the
+// placeables, sees it. A bake that works out the rooms' levels itself
+// measures them over these places, so it gives the levels of that run.
+fn counts(at: vec3<f32>, normal: vec3<f32>, measured: bool) -> bool {
     let side = side_of(normal);
     let up = cross(normal, side);
     let total = arrayLength(&wall_dirs);
@@ -379,9 +378,16 @@ fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
     for (var k = 0u; k < total; k++) {
         let d = wall_dirs[k].xyz;
         let direction = side * d.x + up * d.y + normal * d.z;
-        let hit = first_hit(at, direction, WALL_NEAR);
-        if hit.kind != RAY_QUERY_INTERSECTION_NONE && facing_away(tris[tri_of(hit)], direction) {
-            backs += 1u;
+        if measured {
+            let met = first_but_placeables(at, direction, WALL_NEAR);
+            if met != 0u && measured_back(tris[met - 1u], direction) {
+                backs += 1u;
+            }
+        } else {
+            let hit = first_hit(at, direction, WALL_NEAR);
+            if hit.kind != RAY_QUERY_INTERSECTION_NONE && facing_away(tris[tri_of(hit)], direction) {
+                backs += 1u;
+            }
         }
     }
     return f32(backs) < BACK_SHARE * f32(total);
@@ -453,11 +459,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             open += given;
             lit += contrib;
         }
-        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal)));
+        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
         results[4u * index + 1u] = vec4<f32>(open, 0.0);
         results[4u * index + 2u] = vec4<f32>(dir_sum, 0.0);
-        if params.first_run > 0.5 {
-            results[4u * index + 3u] = vec4<f32>(select(0.0, 1.0, counts_without_placeables(at, normal)), 0.0, 0.0, 0.0);
+        if index < params.first_run {
+            results[4u * index + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
         }
         return;
     }
@@ -572,10 +578,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if dot(tri.normal.xyz, direction) >= 0.0 {
             // A ray that meets a triangle from behind takes its twin's
             // facts, where it has one.
-            if twin_of(tri) == 0u {
+            if tri.twin == 0u {
                 continue;
             }
-            number = twin_of(tri) - 1u;
+            number = tri.twin - 1u;
             tri = tris[number];
         }
         var from_a = tri_light[number].xyz;
