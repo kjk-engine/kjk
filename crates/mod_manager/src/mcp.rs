@@ -830,7 +830,7 @@ const fn read(
 }
 
 /// Every tool. Each change applies as one revision, and `undo` takes it back.
-static TOOLS: [Tool; 38] = [
+static TOOLS: [Tool; 39] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -857,6 +857,16 @@ static TOOLS: [Tool; 38] = [
                 server.checks
             };
             to_value(query::issues(server.service, &target(args), checks)?)
+        },
+    ),
+    read(
+        "files",
+        "Searches the file names shipped by the mods of a profile. Case does not matter. Each match lists at most 20 files in untrusted_metadata.files and reports the total in file_count.",
+        &[need("query", "The text to look for in file names.")],
+        true,
+        |server, args, _| {
+            let text = text_arg(args, "query").unwrap_or_else(String::new);
+            to_value(query::files(server.service, &target(args), &text)?)
         },
     ),
     read(

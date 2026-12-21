@@ -97,6 +97,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   second line of its card. A path on this computer goes in `path`, and
 ///   the error text of a mod's file or installer goes in `error`, so the
 ///   title and the body never show them.
+/// - `file_search`: the `files` request searches the file names shipped by
+///   the mods of a profile.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -107,6 +109,7 @@ pub const FEATURES: &[&str] = &[
     "titles",
     "pair_warnings",
     "issue_bodies",
+    "file_search",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -173,6 +176,9 @@ struct Message {
     library: Option<std::path::PathBuf>,
     #[serde(default)]
     keep_downloads: Option<bool>,
+    /// The text of `files`.
+    #[serde(default)]
+    query: Option<String>,
 }
 
 /// One client's session.
@@ -382,6 +388,11 @@ impl Session<'_> {
             "profiles" => to_value(query::profiles(paths)?),
             "history" => to_value(query::history_lines(paths, message.count.unwrap_or(20))?),
             "issues" => to_value(query::issues(self.service, &message.target, None)?),
+            "files" => {
+                let query =
+                    (message.query.as_deref()).ok_or_else(|| Error::bad("files needs a query"))?;
+                to_value(query::files(self.service, &message.target, query)?)
+            }
             "explain" => {
                 let code =
                     (message.code.as_deref()).ok_or_else(|| Error::bad("explain needs a code"))?;

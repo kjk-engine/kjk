@@ -216,6 +216,13 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Search the file names shipped by the mods of a profile. Case does not
+    /// matter.
+    Files {
+        query: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
     /// List the newest changes, newest first.
     History {
         #[arg(long, default_value_t = 20)]
@@ -856,6 +863,11 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             let answer =
                 service().and_then(|s| query::issues(&s, &target(&flags, profile)?, checks));
             finish(&flags, answer, |found| issues_text(found))
+        }
+        C::Files { query, flags } => {
+            let answer =
+                service().and_then(|s| query::files(&s, &target(&flags, profile)?, &query));
+            finish(&flags, answer, query::files_text)
         }
         C::History { count, flags } => finish(
             &flags,

@@ -1,9 +1,10 @@
-//! The questions that change nothing: `status`, `list`, `issues`,
+//! The questions that change nothing: `status`, `list`, `issues`, `files`,
 //! `library`, `profiles` and `history` (plan section 9.2).
 //!
 //! In JSON, the text that comes from mods' archives goes in
 //! `untrusted_metadata` (plan section 9.5).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Serialize, Serializer};
@@ -16,7 +17,7 @@ use crate::issues::{Health, Issue};
 use crate::library::{self, Entry};
 use crate::scan::{self, Checks};
 use crate::store::{self, Revision, State};
-use crate::{Paths, Result, fsio, live, untrusted};
+use crate::{Error, Paths, Result, fsio, live, untrusted};
 
 /// The answer of `status`.
 #[derive(Clone, Debug, Serialize)]
@@ -267,6 +268,136 @@ fn title_of(
         _ => None,
     }?;
     Some((manifest.name, MOD_TOML))
+}
+
+/// How many matched file names `files` sends per mod in JSON, at most. The
+/// match's `file_count` says how many files matched in all.
+pub const FILE_SEARCH_LIMIT: usize = 20;
+
+/// The answer of `files`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FileSearch {
+    pub profile: String,
+    pub query: String,
+    pub matches: Vec<FileSearchMatch>,
+}
+
+/// One mod whose shipped files match `files`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileSearchMatch {
+    /// The layer name of the mod.
+    pub layer: String,
+    /// How many unique file names matched in this mod.
+    pub file_count: usize,
+    /// The first [`FILE_SEARCH_LIMIT`] matched file names, sorted.
+    pub files: Vec<String>,
+}
+
+impl Serialize for FileSearchMatch {
+    fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = out.serialize_map(Some(3))?;
+        map.serialize_entry("mod", &self.layer)?;
+        map.serialize_entry("file_count", &self.file_count)?;
+        map.serialize_entry(
+            untrusted::KEY,
+            &untrusted::metadata([("files", json!(self.files))]),
+        )?;
+        map.end()
+    }
+}
+
+/// Searches the file names shipped by the mods of the profile `target`.
+/// Case does not matter. Parts of the game are skipped.
+pub fn files(service: &Service, target: &Target, raw_query: &str) -> Result<FileSearch> {
+    let query = raw_query.trim().to_string();
+    let needle = query.to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err(Error::bad("files needs text to search for"));
+    }
+    let paths = &service.paths;
+    let slug = service.resolve(target)?;
+    let profile = store::read_profile(paths, &slug)?;
+    let base = paths.profiles();
+    let mut matches = Vec::new();
+    for layer in (profile.layers.iter()).filter(|layer| !layer.kind.is_foundation()) {
+        let Some(raw) = layer.path.as_ref() else {
+            continue;
+        };
+        let full = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            base.join(raw)
+        };
+        let found: BTreeSet<String> = layer_files(layer.kind, &full)
+            .into_iter()
+            .filter(|rel| rel.to_ascii_lowercase().contains(&needle))
+            .collect();
+        if !found.is_empty() {
+            let file_count = found.len();
+            let files = found.into_iter().take(FILE_SEARCH_LIMIT).collect();
+            matches.push(FileSearchMatch {
+                layer: layer.name.clone(),
+                file_count,
+                files,
+            });
+        }
+    }
+    Ok(FileSearch {
+        profile: slug,
+        query,
+        matches,
+    })
+}
+
+/// The relative file paths shipped by one mod layer, with forward slashes.
+fn layer_files(kind: LayerKind, full: &Path) -> Vec<String> {
+    match kind {
+        LayerKind::ModFolder | LayerKind::TslPatch if full.is_dir() => crate::import::walk(full)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|(rel, _)| rel.replace('\\', "/"))
+                    .collect()
+            })
+            .unwrap_or_else(|_| Vec::new()),
+        LayerKind::KjkMod if full.is_file() => vfs::kjkm::KjkmArchive::open(full)
+            .map(|archive| {
+                archive
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.path.replace('\\', "/"))
+                    .collect()
+            })
+            .unwrap_or_else(|_| Vec::new()),
+        _ => Vec::new(),
+    }
+}
+
+/// The result of `files` as plain text, with file names cleaned.
+pub fn files_text(found: &FileSearch) -> String {
+    if found.matches.is_empty() {
+        return untrusted::clean(&format!(
+            "No mod in {} has a file matching {}.",
+            found.profile, found.query
+        ));
+    }
+    let mut lines = Vec::new();
+    for entry in &found.matches {
+        let mut names = entry.files.join(", ");
+        if entry.file_count > entry.files.len() {
+            names.push_str(&format!(
+                " and {} more",
+                entry.file_count - entry.files.len()
+            ));
+        }
+        lines.push(untrusted::clean(&format!(
+            "{} ({}): {names}",
+            entry.layer,
+            crate::issues::count(entry.file_count, "file")
+        )));
+    }
+    lines.join("\n")
 }
 
 /// One entry in `library`. In JSON, the mod's name, the name of its archive

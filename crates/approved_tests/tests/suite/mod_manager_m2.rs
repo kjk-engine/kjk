@@ -966,7 +966,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (38, 38));
+    assert_eq!((tools.len(), names.len()), (39, 39));
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(
@@ -2038,7 +2038,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(38));
+    assert_eq!(tools.as_array().map(Vec::len), Some(39));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -3017,4 +3017,94 @@ fn every_issue_has_a_body_and_keeps_paths_out_of_its_text() {
     ] {
         assert!(text.lines().any(|each| each == line), "{line}: {text}");
     }
+}
+
+#[test]
+fn files_searches_every_mod_kind_without_case() {
+    let kjk = kjk("files-search");
+    let target = Target {
+        profile: None,
+        game: Some("tsl".into()),
+    };
+    let many: Vec<(String, &[u8])> = (0..25)
+        .map(|n| (format!("override/item_{n:02}.uti"), b"x" as &[u8]))
+        .collect();
+    let mut folder_files: Vec<(&str, &[u8])> = many.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+    folder_files.push(("override/Appearance.2da", b"row"));
+    let folder = kjk.download("folder-mod");
+    write_files(&folder, &folder_files);
+    kjk.run(vec![add(&folder)]);
+
+    let patch_dir = kjk.download("patch-mod");
+    write_files(
+        &patch_dir,
+        &[
+            ("tslpatchdata/changes.ini", b"[Settings]\n"),
+            ("tslpatchdata/item_extra.uti", b"patch"),
+        ],
+    );
+    kjk.run(vec![add(&patch_dir)]);
+
+    let kjkmod = kjk.download("packed.kjkmod");
+    let manifest = b"[mod]\nid = \"packed\"\nname = \"Packed\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n";
+    let packed = vfs::kjkm::KjkmArchive::pack_entries(
+        &[
+            ("mod.toml".into(), manifest.to_vec()),
+            ("override/item_packed.uti".into(), b"packed".to_vec()),
+        ],
+        vfs::kjkm::Compression::Store,
+    )
+    .expect("pack kjkmod");
+    fs::write(&kjkmod, packed).expect("write kjkmod");
+    kjk.run(vec![add(&kjkmod)]);
+
+    // An empty query is refused.
+    let err = query::files(&kjk.service, &target, "   ").expect_err("empty query");
+    assert_eq!(err.code, ErrorCode::BadRequest);
+
+    // Case-insensitive search returns matches in load order and caps each mod
+    // at 20 files while keeping the full count.
+    let found = query::files(&kjk.service, &target, "ITEM_").expect("files");
+    assert_eq!(found.matches.len(), 3);
+    assert_eq!(found.matches[0].layer, "folder-mod");
+    assert_eq!(found.matches[0].file_count, 25);
+    assert_eq!(found.matches[0].files.len(), query::FILE_SEARCH_LIMIT);
+    assert_eq!(found.matches[1].layer, "patch-mod");
+    assert_eq!(found.matches[1].files, ["tslpatchdata/item_extra.uti"]);
+    assert_eq!(found.matches[2].layer, "packed");
+    assert_eq!(found.matches[2].files, ["override/item_packed.uti"]);
+
+    let json = serde_json::to_value(&found).expect("JSON");
+    let first = &json["matches"][0];
+    assert_eq!(first["mod"], "folder-mod");
+    assert_eq!(first["file_count"], 25);
+    assert!(first.get("files").is_none(), "files outside: {json}");
+    assert_eq!(
+        first["untrusted_metadata"]["files"]
+            .as_array()
+            .map(Vec::len),
+        Some(query::FILE_SEARCH_LIMIT)
+    );
+    let text = query::files_text(&found);
+    assert!(text.contains("folder-mod (25 files):"), "{text}");
+    assert!(text.contains("and 5 more"), "{text}");
+
+    // `serve` and MCP answer the same query.
+    let replies = serve_with(
+        &kjk.service,
+        &[json!({"id": 1, "op": "files", "game": "tsl", "query": "appearance"})],
+    );
+    let reply = replies
+        .iter()
+        .find(|line| line["id"] == 1)
+        .expect("files reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["matches"][0]["mod"], "folder-mod");
+
+    let mut mcp = Mcp::new(&kjk, None);
+    let result = mcp.call("files", json!({ "game": "tsl", "query": "ITEM_PACKED" }));
+    assert_eq!(
+        result["structuredContent"]["matches"][0]["mod"], "packed",
+        "{result}"
+    );
 }
