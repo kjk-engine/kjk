@@ -40,7 +40,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v9"
+OUT_ROOT = LIB_MALE / "pmm_polished_v10"
 ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
@@ -146,6 +146,10 @@ STANDING_PLUMB_CLIPS = STAGGERED_STANDING_CLIPS | {
     "meditatestand", "offhood", "onhood", "victory", "taunt",
     "forcecrush", "forcerage", "b11a3", "cuthand", "lhandchop",
 }
+# v10 Upper-body coronal leveling & proud shoulder retraction (excludes pause3 crossed arms, gestures, combat, injured)
+POSTURE_V10 = {"pause1", "pause2", "pausebrd", "standstill", "listen", "walk"}
+# v10 Relaxed hanging-arm coronal symmetry & clearance (excludes pause3 crossed arms and walk swing)
+ARM_HANG_V10 = {"pause1", "pause2", "pausebrd", "standstill", "listen"}
 
 # Strafe travel yaw fixes (lower-body world Z rotation deg; negative rotates back-left -> pure left +X)
 STRAFE_YAW_FIX_DEG = {
@@ -945,21 +949,142 @@ def polish_clip(
             for bn, qs_l in new_leg_qs.items():
                 bone_quats[bn] = ensure_continuity(qs_l)
 
-            # Re-ground Hips.z smoothly so soles stay flush at Z = +0.002 m after straightening knees
-            bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_z_{clip_name}")
-            deps_p = bpy.context.evaluated_depsgraph_get()
-            sample_ks = sorted({0, n_raw // 3, (2 * n_raw) // 3, n_raw - 1})
-            z_samples = []
-            for sk in sample_ks:
-                bpy.context.scene.frame_set(sk + 1)
+        # v10 Pass 1A-Coronal: Balanced A-frame coronal stance + midpoint recentering (preserves v9 fore-aft & flat soles!)
+        n_cyc_stand = max(1, n_raw - 1) if is_loop else n_raw
+        def _coronal_deg_mix(v: mathutils.Vector) -> float:
+            return math.degrees(math.atan2(v.x, -v.z))
+
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_coronal_meas_{clip_name}")
+        mw_c = arm.matrix_world
+        cor_deltas = {}
+        for side in SIDES:
+            s_sign = 1.0 if side == "Left" else -1.0
+            th_cs, sh_cs = [], []
+            for k in range(n_cyc_stand):
+                bpy.context.scene.frame_set(k + 1)
                 bpy.context.view_layer.update()
-                z_samples.append(measure_mesh_min_z(mesh_objs, deps_p))
-            z_shift = min(z_samples) - 0.002
-            if abs(z_shift) > 0.001:
-                hips_locs = [
-                    hips_rest_inv @ (arm_mw_inv @ (arm_mw @ (hips_rest_mat @ hl) - mathutils.Vector((0.0, 0.0, z_shift))))
-                    for hl in hips_locs
-                ]
+                p_th = mw_c @ arm.pose.bones[f"mixamorig:{side}UpLeg"].head
+                p_kn = mw_c @ arm.pose.bones[f"mixamorig:{side}Leg"].head
+                p_ft = mw_c @ arm.pose.bones[f"mixamorig:{side}Foot"].head
+                th_cs.append(_coronal_deg_mix(p_kn - p_th))
+                sh_cs.append(_coronal_deg_mix(p_ft - p_kn))
+            th_cs.sort()
+            sh_cs.sort()
+            med_th = th_cs[len(th_cs) // 2]
+            med_sh = sh_cs[len(sh_cs) // 2]
+            if is_staggered:
+                if side == "Left":
+                    tgt_th, tgt_sh = 3.20, 2.40
+                else:
+                    tgt_th, tgt_sh = 2.00, 1.80
+            elif clip_name == "salute":
+                tgt_th, tgt_sh = 0.55, 0.45
+            else:
+                tgt_th, tgt_sh = 1.35, 1.05
+            d_th = max(-7.0, min(7.0, med_th - s_sign * tgt_th))
+            d_sh = max(-7.0, min(7.0, med_sh - s_sign * tgt_sh))
+            cor_deltas[side] = (d_th, d_sh)
+
+        if any(abs(dt) > 0.15 or abs(ds) > 0.15 for dt, ds in cor_deltas.values()):
+            new_cor_qs = {
+                f"mixamorig:{side}{part}": []
+                for side in SIDES
+                for part in ("UpLeg", "Leg", "Foot", "ToeBase")
+            }
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                for side in SIDES:
+                    d_th, d_sh = cor_deltas[side]
+                    pb_th = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+                    pb_sh = arm.pose.bones[f"mixamorig:{side}Leg"]
+                    pb_ft = arm.pose.bones[f"mixamorig:{side}Foot"]
+                    pb_tb = arm.pose.bones[f"mixamorig:{side}ToeBase"]
+                    R_th_o = (arm.matrix_world @ pb_th.matrix).to_3x3().normalized()
+                    R_sh_o = (arm.matrix_world @ pb_sh.matrix).to_3x3().normalized()
+                    R_ft_o = (arm.matrix_world @ pb_ft.matrix).to_3x3().normalized()
+                    R_tb_o = (arm.matrix_world @ pb_tb.matrix).to_3x3().normalized()
+
+                    # World +Y rotation reduces +X coronal angle while preserving Y fore-aft geometry
+                    q_th = set_pose_bone_world_rot(arm, pb_th, (mathutils.Matrix.Rotation(math.radians(d_th), 3, "Y") @ R_th_o).normalized())
+                    bpy.context.view_layer.update()
+                    q_sh = set_pose_bone_world_rot(arm, pb_sh, (mathutils.Matrix.Rotation(math.radians(d_sh), 3, "Y") @ R_sh_o).normalized())
+                    bpy.context.view_layer.update()
+                    q_ft = set_pose_bone_world_rot(arm, pb_ft, R_ft_o)
+                    bpy.context.view_layer.update()
+                    q_tb = set_pose_bone_world_rot(arm, pb_tb, R_tb_o)
+                    bpy.context.view_layer.update()
+
+                    new_cor_qs[f"mixamorig:{side}UpLeg"].append(q_th)
+                    new_cor_qs[f"mixamorig:{side}Leg"].append(q_sh)
+                    new_cor_qs[f"mixamorig:{side}Foot"].append(q_ft)
+                    new_cor_qs[f"mixamorig:{side}ToeBase"].append(q_tb)
+            for bn, qs_c in new_cor_qs.items():
+                bone_quats[bn] = ensure_continuity(qs_c)
+
+        # Midpoint refinement: recenter ankle midpoint beneath true hip-bar center (preserves symmetrical / \ stance!)
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_coronal_mid_{clip_name}")
+        mids, hts = [], []
+        for k in range(n_cyc_stand):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            p_lh = mw_c @ arm.pose.bones["mixamorig:LeftUpLeg"].head
+            p_rh = mw_c @ arm.pose.bones["mixamorig:RightUpLeg"].head
+            p_lf = mw_c @ arm.pose.bones["mixamorig:LeftFoot"].head
+            p_rf = mw_c @ arm.pose.bones["mixamorig:RightFoot"].head
+            mids.append(0.5 * (p_lf.x + p_rf.x) - 0.5 * (p_lh.x + p_rh.x))
+            hts.append(max(0.4, 0.5 * (p_lh.z + p_rh.z) - 0.5 * (p_lf.z + p_rf.z)))
+        mean_mid = sum(mids) / len(mids)
+        mean_ht = sum(hts) / len(hts)
+        if abs(mean_mid) > 0.005:
+            common_roll = max(-1.0, min(1.0, math.degrees(math.atan2(mean_mid, mean_ht))))
+            R_mid = mathutils.Matrix.Rotation(math.radians(common_roll), 3, "Y")
+            new_mid_qs = {
+                f"mixamorig:{side}{part}": []
+                for side in SIDES
+                for part in ("UpLeg", "Leg", "Foot", "ToeBase")
+            }
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                for side in SIDES:
+                    pb_th = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+                    pb_sh = arm.pose.bones[f"mixamorig:{side}Leg"]
+                    pb_ft = arm.pose.bones[f"mixamorig:{side}Foot"]
+                    pb_tb = arm.pose.bones[f"mixamorig:{side}ToeBase"]
+                    R_th_o = (arm.matrix_world @ pb_th.matrix).to_3x3().normalized()
+                    R_sh_o = (arm.matrix_world @ pb_sh.matrix).to_3x3().normalized()
+                    R_ft_o = (arm.matrix_world @ pb_ft.matrix).to_3x3().normalized()
+                    R_tb_o = (arm.matrix_world @ pb_tb.matrix).to_3x3().normalized()
+                    q_th = set_pose_bone_world_rot(arm, pb_th, (R_mid @ R_th_o).normalized())
+                    bpy.context.view_layer.update()
+                    q_sh = set_pose_bone_world_rot(arm, pb_sh, (R_mid @ R_sh_o).normalized())
+                    bpy.context.view_layer.update()
+                    q_ft = set_pose_bone_world_rot(arm, pb_ft, R_ft_o)
+                    bpy.context.view_layer.update()
+                    q_tb = set_pose_bone_world_rot(arm, pb_tb, R_tb_o)
+                    bpy.context.view_layer.update()
+                    new_mid_qs[f"mixamorig:{side}UpLeg"].append(q_th)
+                    new_mid_qs[f"mixamorig:{side}Leg"].append(q_sh)
+                    new_mid_qs[f"mixamorig:{side}Foot"].append(q_ft)
+                    new_mid_qs[f"mixamorig:{side}ToeBase"].append(q_tb)
+            for bn, qs_m in new_mid_qs.items():
+                bone_quats[bn] = ensure_continuity(qs_m)
+
+        # Re-ground Hips.z across ALL frames so soles stay flush at Z = +0.002 m after sagittal + coronal balance
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_z_{clip_name}")
+        deps_p = bpy.context.evaluated_depsgraph_get()
+        z_samples = []
+        for sk in range(n_raw):
+            bpy.context.scene.frame_set(sk + 1)
+            bpy.context.view_layer.update()
+            z_samples.append(measure_mesh_min_z(mesh_objs, deps_p))
+        z_shift = min(z_samples) - 0.002
+        if abs(z_shift) > 0.001:
+            hips_locs = [
+                hips_rest_inv @ (arm_mw_inv @ (arm_mw @ (hips_rest_mat @ hl) - mathutils.Vector((0.0, 0.0, z_shift))))
+                for hl in hips_locs
+            ]
 
     # v7 Pass 1B: Global GVHMR Upright Thoracic + Cervical Posture Calibration
     # Removes systematic monocular forward spine hunch + tech-neck BEFORE gaze calibration
@@ -1250,6 +1375,221 @@ def polish_clip(
                 hips_rest_inv @ (arm_mw_inv @ (arm_mw @ (hips_rest_mat @ hips_locs[k]) - mathutils.Vector((0.0, 0.0, final_z_shifts[k]))))
                 for k in range(n_raw)
             ]
+
+    # v10 Pass 1D: Upper-body coronal leveling, walk shoulder yaw balance, proud shoulder retraction & arm hang
+    # Placed immediately before gaze calibration so the gaze pass automatically levels chin/head pitch afterward!
+    if clip_name in POSTURE_V10:
+        n_cyc_u = max(1, n_raw - 1) if is_loop else n_raw
+        mw_u = arm.matrix_world
+
+        # 1D.1: Spine coronal shoulder-leveling, walk shoulder yaw bias removal, and mild proud thoracic extension
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_v10_upper_{clip_name}")
+        sh_rolls, sh_yaws = [], []
+        for k in range(n_cyc_u):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            p_la = mw_u @ arm.pose.bones["mixamorig:LeftArm"].head
+            p_ra = mw_u @ arm.pose.bones["mixamorig:RightArm"].head
+            d_sh = p_la - p_ra
+            sh_rolls.append(math.degrees(math.atan2(d_sh.z, math.hypot(d_sh.x, d_sh.y))))
+            sh_yaws.append(math.degrees(math.atan2(-d_sh.y, d_sh.x)))
+
+        if clip_name == "walk":
+            roll_fix = max(-2.0, min(2.0, 0.80 * (sum(sh_rolls) / len(sh_rolls))))
+            yaw_fix = max(-5.5, min(5.5, 1.20 * (sum(sh_yaws) / len(sh_yaws))))
+        else:
+            s_rolls = sorted(sh_rolls)
+            roll_fix = max(-3.5, min(3.5, 0.90 * s_rolls[len(s_rolls) // 2]))
+            yaw_fix = 0.0
+
+        ext_total_map = {
+            "pause1": -1.5, "pause2": -1.5,
+            "walk": -1.1,
+            "pausebrd": -0.5,
+            "standstill": -0.4, "listen": -0.4,
+        }
+        ext_total = ext_total_map.get(clip_name, 0.0)
+
+        if abs(roll_fix) > 0.08 or abs(yaw_fix) > 0.08 or abs(ext_total) > 0.05:
+            sp_chain = [
+                ("mixamorig:Spine",  0.40, 0.00),
+                ("mixamorig:Spine1", 0.35, 0.35),
+                ("mixamorig:Spine2", 0.25, 0.65),
+            ]
+            upd_sp = {bn: [] for bn, _, _ in sp_chain}
+            upd_sp["mixamorig:Neck"] = []
+            upd_sp["mixamorig:Head"] = []
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                orig_rw = {
+                    bn: (arm.matrix_world @ arm.pose.bones[bn].matrix).to_3x3().normalized()
+                    for bn in ("mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head")
+                }
+                c_roll, c_yaw, c_ext = 0.0, 0.0, 0.0
+                for bn, w_ry, w_ex in sp_chain:
+                    c_roll += roll_fix * w_ry
+                    c_yaw += yaw_fix * w_ry
+                    c_ext += ext_total * w_ex
+                    R_d = (
+                        mathutils.Matrix.Rotation(math.radians(c_yaw), 3, "Z")
+                        @ mathutils.Matrix.Rotation(math.radians(c_roll), 3, "Y")
+                        @ mathutils.Matrix.Rotation(math.radians(c_ext), 3, "X")
+                    )
+                    q_n = set_pose_bone_world_rot(arm, arm.pose.bones[bn], (R_d @ orig_rw[bn]).normalized())
+                    bpy.context.view_layer.update()
+                    upd_sp[bn].append(q_n)
+                # Preserve original head heading & level head roll smoothly across Neck -> Head
+                R_neck_d = (
+                    mathutils.Matrix.Rotation(math.radians(0.5 * yaw_fix), 3, "Z")
+                    @ mathutils.Matrix.Rotation(math.radians(0.5 * roll_fix), 3, "Y")
+                    @ mathutils.Matrix.Rotation(math.radians(ext_total), 3, "X")
+                )
+                q_nk = set_pose_bone_world_rot(arm, arm.pose.bones["mixamorig:Neck"], (R_neck_d @ orig_rw["mixamorig:Neck"]).normalized())
+                bpy.context.view_layer.update()
+                upd_sp["mixamorig:Neck"].append(q_nk)
+                R_head_d = mathutils.Matrix.Rotation(math.radians(ext_total), 3, "X")
+                q_hd = set_pose_bone_world_rot(arm, arm.pose.bones["mixamorig:Head"], (R_head_d @ orig_rw["mixamorig:Head"]).normalized())
+                bpy.context.view_layer.update()
+                upd_sp["mixamorig:Head"].append(q_hd)
+            for bn, qs_u in upd_sp.items():
+                bone_quats[bn] = ensure_continuity(qs_u)
+
+        # 1D.2: Bilateral clavicle retraction (pulls shoulder sockets gently back; restores upper-arm world orientation!)
+        retract_map = {
+            "pause1": 3.5, "pause2": 3.5, "walk": 3.5,
+            "standstill": 2.5, "listen": 2.5, "pausebrd": 2.0,
+        }
+        retract_deg = retract_map.get(clip_name, 0.0)
+        if retract_deg > 0.05:
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_v10_collar_{clip_name}")
+            upd_col = {
+                f"mixamorig:{side}{part}": []
+                for side in SIDES
+                for part in ("Shoulder", "Arm")
+            }
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                for side in SIDES:
+                    s_sign = 1.0 if side == "Left" else -1.0
+                    pb_col = arm.pose.bones[f"mixamorig:{side}Shoulder"]
+                    pb_arm = arm.pose.bones[f"mixamorig:{side}Arm"]
+                    R_col_o = (arm.matrix_world @ pb_col.matrix).to_3x3().normalized()
+                    R_arm_o = (arm.matrix_world @ pb_arm.matrix).to_3x3().normalized()
+                    # Mixamo +Y is backward: +Z rotates Left (+X) back, -Z rotates Right (-X) back
+                    R_col_t = (mathutils.Matrix.Rotation(math.radians(s_sign * retract_deg), 3, "Z") @ R_col_o).normalized()
+                    q_col = set_pose_bone_world_rot(arm, pb_col, R_col_t)
+                    bpy.context.view_layer.update()
+                    q_arm = set_pose_bone_world_rot(arm, pb_arm, R_arm_o)
+                    bpy.context.view_layer.update()
+                    upd_col[f"mixamorig:{side}Shoulder"].append(q_col)
+                    upd_col[f"mixamorig:{side}Arm"].append(q_arm)
+            for bn, qs_col in upd_col.items():
+                bone_quats[bn] = ensure_continuity(qs_col)
+
+        # 1D.3: Relaxed hanging-arm coronal symmetry & jacket clearance (plus subtle walk upper-arm bias cleanup)
+        if clip_name in ARM_HANG_V10:
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_v10_arms_{clip_name}")
+            arm_gain = 0.50 if clip_name == "pausebrd" else 1.0
+            arm_cor_deltas = {}
+            for side in SIDES:
+                s_sign = 1.0 if side == "Left" else -1.0
+                ups, lows = [], []
+                for k in range(n_cyc_u):
+                    bpy.context.scene.frame_set(k + 1)
+                    bpy.context.view_layer.update()
+                    p_sh = mw_u @ arm.pose.bones[f"mixamorig:{side}Arm"].head
+                    p_el = mw_u @ arm.pose.bones[f"mixamorig:{side}ForeArm"].head
+                    p_wr = mw_u @ arm.pose.bones[f"mixamorig:{side}Hand"].head
+                    ups.append(math.degrees(math.atan2(p_el.x - p_sh.x, -(p_el.z - p_sh.z))))
+                    lows.append(math.degrees(math.atan2(p_wr.x - p_el.x, -(p_wr.z - p_el.z))))
+                ups.sort()
+                lows.sort()
+                d_up = max(-7.0, min(7.0, arm_gain * (ups[len(ups) // 2] - s_sign * 14.0)))
+                d_lo = max(-11.0, min(11.0, arm_gain * (lows[len(lows) // 2] - s_sign * 9.0)))
+                arm_cor_deltas[side] = (d_up, d_lo)
+
+            if any(abs(du) > 0.15 or abs(dl) > 0.15 for du, dl in arm_cor_deltas.values()):
+                upd_arms = {
+                    f"mixamorig:{side}{part}": []
+                    for side in SIDES
+                    for part in ("Arm", "ForeArm")
+                }
+                for k in range(n_raw):
+                    bpy.context.scene.frame_set(k + 1)
+                    bpy.context.view_layer.update()
+                    for side in SIDES:
+                        d_up, d_lo = arm_cor_deltas[side]
+                        pb_arm = arm.pose.bones[f"mixamorig:{side}Arm"]
+                        pb_fa = arm.pose.bones[f"mixamorig:{side}ForeArm"]
+                        R_arm_o = (arm.matrix_world @ pb_arm.matrix).to_3x3().normalized()
+                        R_fa_o = (arm.matrix_world @ pb_fa.matrix).to_3x3().normalized()
+                        q_arm = set_pose_bone_world_rot(arm, pb_arm, (mathutils.Matrix.Rotation(math.radians(d_up), 3, "Y") @ R_arm_o).normalized())
+                        bpy.context.view_layer.update()
+                        q_fa = set_pose_bone_world_rot(arm, pb_fa, (mathutils.Matrix.Rotation(math.radians(d_lo), 3, "Y") @ R_fa_o).normalized())
+                        bpy.context.view_layer.update()
+                        upd_arms[f"mixamorig:{side}Arm"].append(q_arm)
+                        upd_arms[f"mixamorig:{side}ForeArm"].append(q_fa)
+                for bn, qs_a in upd_arms.items():
+                    bone_quats[bn] = ensure_continuity(qs_a)
+
+            # Fine relaxed wrist-height check: if mean L-R wrist height diff still > 1 cm, nudge mean elbow flexion <= 2 deg/side
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_v10_wrz_{clip_name}")
+            wr_dzs = []
+            for k in range(n_cyc_u):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                p_lw = mw_u @ arm.pose.bones["mixamorig:LeftHand"].head
+                p_rw = mw_u @ arm.pose.bones["mixamorig:RightHand"].head
+                wr_dzs.append(p_lw.z - p_rw.z)
+            wr_dzs.sort()
+            med_wr_dz = wr_dzs[len(wr_dzs) // 2]
+            if abs(med_wr_dz) > 0.010:
+                # Forward-flexed forearm (~25cm): +X world rot lowers forearm slightly, -X raises forearm slightly
+                d_el_deg = max(-2.0, min(2.0, (med_wr_dz / 0.25) * 45.0 * 0.5))
+                upd_el = {"mixamorig:LeftForeArm": [], "mixamorig:RightForeArm": []}
+                for k in range(n_raw):
+                    bpy.context.scene.frame_set(k + 1)
+                    bpy.context.view_layer.update()
+                    for side, sg in (("Left", +1.0), ("Right", -1.0)):
+                        pb_fa = arm.pose.bones[f"mixamorig:{side}ForeArm"]
+                        R_fa_o = (arm.matrix_world @ pb_fa.matrix).to_3x3().normalized()
+                        q_fa = set_pose_bone_world_rot(arm, pb_fa, (mathutils.Matrix.Rotation(math.radians(sg * d_el_deg), 3, "X") @ R_fa_o).normalized())
+                        bpy.context.view_layer.update()
+                        upd_el[f"mixamorig:{side}ForeArm"].append(q_fa)
+                for bn, qs_e in upd_el.items():
+                    bone_quats[bn] = ensure_continuity(qs_e)
+
+        elif clip_name == "walk":
+            # Retain captured walk forearm swing; only remove residual constant L/R upper-arm abduction bias if > 1 deg
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, "_tmp_v10_walk_arms")
+            up_l, up_r = [], []
+            for k in range(n_cyc_u):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                p_ls = mw_u @ arm.pose.bones["mixamorig:LeftArm"].head
+                p_le = mw_u @ arm.pose.bones["mixamorig:LeftForeArm"].head
+                p_rs = mw_u @ arm.pose.bones["mixamorig:RightArm"].head
+                p_re = mw_u @ arm.pose.bones["mixamorig:RightForeArm"].head
+                up_l.append(math.degrees(math.atan2(p_le.x - p_ls.x, -(p_le.z - p_ls.z))))
+                up_r.append(math.degrees(math.atan2(p_re.x - p_rs.x, -(p_re.z - p_rs.z))))
+            asym = (sum(up_l) / len(up_l)) + (sum(up_r) / len(up_r))
+            if abs(asym) > 1.0:
+                d_u = max(-2.5, min(2.5, 0.5 * asym))
+                R_wa = mathutils.Matrix.Rotation(math.radians(d_u), 3, "Y")
+                upd_wa = {"mixamorig:LeftArm": [], "mixamorig:RightArm": []}
+                for k in range(n_raw):
+                    bpy.context.scene.frame_set(k + 1)
+                    bpy.context.view_layer.update()
+                    for side in SIDES:
+                        pb_arm = arm.pose.bones[f"mixamorig:{side}Arm"]
+                        R_arm_o = (arm.matrix_world @ pb_arm.matrix).to_3x3().normalized()
+                        q_arm = set_pose_bone_world_rot(arm, pb_arm, (R_wa @ R_arm_o).normalized())
+                        bpy.context.view_layer.update()
+                        upd_wa[f"mixamorig:{side}Arm"].append(q_arm)
+                for bn, qs_wa in upd_wa.items():
+                    bone_quats[bn] = ensure_continuity(qs_wa)
 
     # Per-class head-relative gaze calibration (50% Neck + exact Head solve, re-measured after upright posture pass!)
     gaze_mode = prof.get("gaze_mode", "neutral")

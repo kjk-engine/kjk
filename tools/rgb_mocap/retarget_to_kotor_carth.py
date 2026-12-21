@@ -44,12 +44,12 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v9")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v10")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
 STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
-WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap")
-MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth")
+WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap_v10")
+MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth_v10")
 
 # G2: Map internal library names -> canonical K1/TSL animations.2da names
 KOTOR_NAME_REMAP = {
@@ -185,6 +185,22 @@ ARM_IK_CLIPS = {
 }
 
 SEATED_FLOOR_CLIPS = {"meditate", "animloop01", "animloop01_front", "animloop02", "animloop03", "kdtlkangry", "kdtlksad"}
+
+# v10 Calibrated anatomical segment-frame 1-DOF knee hinge clips (leaves run, seated, injured, stealth on exact v9 branch)
+CALIBRATED_HINGE_CLIPS = {
+    "pause1", "pause2", "pause3", "pausebrd", "standstill", "listen",
+    "tlknorm", "tlkplead", "tlkangry", "tlksad",
+    "persuade", "shrug", "nodyes", "nodno", "rolleyes", "scanning",
+    "touchheart", "flirt", "greeting",
+    "salute", "point", "pointloop", "pointdown", "uppoint",
+    "meditatestand", "offhood", "onhood", "victory", "taunt",
+    "forcecrush", "forcerage", "b11a3", "cuthand", "lhandchop",
+    "walk",
+}
+
+def _knee_segment_frame_xz(v: mathutils.Vector) -> mathutils.Matrix:
+    """Pure Y-axis coronal alignment so downward -Z follows child offset v in XZ plane."""
+    return mathutils.Matrix.Rotation(math.atan2(-v.x, -v.z), 3, "Y")
 
 # Blender canonical (-Y fwd, +Z up) -> KOTOR (+Y fwd, +Z up) is pure 180 deg around Z
 R_B2K = mathutils.Matrix.Rotation(math.pi, 3, "Z")
@@ -358,8 +374,10 @@ def build_mixamo_reference_in_kotor(kotor_world_pos, carth_world_pos):
 
         mix_ref_world[m_name] = R_base
 
-    # Measure Mixamo standing hips height from polished v2 pause1 (fallback to v1 if pause1 not yet in v2)
-    p1 = POLISHED_ROOT / "root_motion" / "pause1.fbx"
+    # Freeze standing hips height to v9 pause1 so v10 pause1 re-grounding NEVER shifts run or untouched clips!
+    p1 = Path(r"C:\RGBMoCap\library\male\pmm_polished_v9\root_motion\pause1.fbx")
+    if not p1.exists():
+        p1 = POLISHED_ROOT / "root_motion" / "pause1.fbx"
     if not p1.exists():
         p1 = Path(r"C:\RGBMoCap\library\male\pmm_polished_v1\root_motion\pause1.fbx")
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -460,6 +478,11 @@ def retarget_clip(
     # lthigh_g +3.3 deg / lshin_g -6.0 deg leg bend, rootdummy -1.2 deg yaw, and 18.6 deg wrist twist!
     USE_CARTH_REST_BONES = set(BODY_BONE_MAP.keys())
     COLLAR_BONES = {"lcollar_g", "rcollar_g"}
+    use_calibrated_hinge = clip_name in CALIBRATED_HINGE_CLIPS
+    knee_frames = {
+        "lshin_g": (_knee_segment_frame_xz(cb_nodes["lshin_g"]["pos"]), _knee_segment_frame_xz(cb_nodes["lfoot_g"]["pos"]), "lfoot_g"),
+        "rshin_g": (_knee_segment_frame_xz(cb_nodes["rshin_g"]["pos"]), _knee_segment_frame_xz(cb_nodes["rfoot_g"]["pos"]), "rfoot_g"),
+    }
 
     for k_idx, fr in enumerate(eval_frames):
         bpy.context.scene.frame_set(fr)
@@ -498,12 +521,33 @@ def retarget_clip(
                     R_local = (R_local_rest @ R_shrug_damped).normalized()
                     R_target_w = (R_parent_w @ R_local).normalized()
                 if k_name in ("lshin_g", "rshin_g"):
-                    # Human knee is a 1-DOF sagittal X-hinge (matches Stock s_male02 lsh_l=(flex, 0, 0)!):
-                    # eliminates sideways knee valgus (+4.1 deg) caused by p_carthbb's thigh/shin rest mismatch.
                     e_kn = R_local.to_euler("XYZ")
-                    kz = max(math.radians(-6.0), min(math.radians(6.0), e_kn.z)) if is_seated else 0.0
-                    R_local = mathutils.Euler((e_kn.x, 0.0, kz), "XYZ").to_matrix()
-                    R_target_w = (R_parent_w @ R_local).normalized()
+                    flex = e_kn.x
+                    if use_calibrated_hinge:
+                        # v10: Anatomical 1-DOF sagittal hinge in actual thigh/shin segment frames (eliminates ~3.8 deg
+                        # artificial inward shin collapse from unequal p_carthbb thigh/shin child offsets) + 2-iter Newton
+                        # sagittal preservation (< 0.1 mm fore-aft drift vs v9)!
+                        A_th, A_sh, foot_name = knee_frames[k_name]
+                        f_pos = cb_nodes[foot_name]["pos"]
+                        R_old_hinge = mathutils.Euler((flex, 0.0, 0.0), "XYZ").to_matrix()
+                        F_mat = R_parent_w @ A_th
+                        b_vec = A_sh.transposed() @ f_pos
+                        v_old = R_parent_w @ R_old_hinge @ f_pos
+                        theta = flex
+                        for _ in range(2):
+                            c_vec = mathutils.Matrix.Rotation(theta, 3, "X") @ b_vec
+                            err_y = (F_mat @ c_vec).y - v_old.y
+                            deriv_y = (F_mat @ mathutils.Vector((1.0, 0.0, 0.0)).cross(c_vec)).y
+                            if abs(deriv_y) > 0.10:
+                                theta -= err_y / deriv_y
+                        theta = max(flex - math.radians(1.0), min(flex + math.radians(1.0), theta))
+                        R_local = (A_th @ mathutils.Matrix.Rotation(theta, 3, "X") @ A_sh.transposed()).normalized()
+                        R_target_w = (R_parent_w @ R_local).normalized()
+                    else:
+                        # Retain exact v9 1-DOF branch for run, seated, injured, and stealth clips
+                        kz = max(math.radians(-6.0), min(math.radians(6.0), e_kn.z)) if is_seated else 0.0
+                        R_local = mathutils.Euler((flex, 0.0, kz), "XYZ").to_matrix()
+                        R_target_w = (R_parent_w @ R_local).normalized()
                 q_local = R_local.to_quaternion().normalized()
                 cur_world_rot[k_name] = R_target_w
                 frame_local_q[k_name] = q_local
