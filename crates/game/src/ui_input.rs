@@ -15,6 +15,8 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use ui::input::{Key, UiInput};
 
+use crate::input_devices::{Echoes, Reading, Source};
+
 /// A stick past this counts as a press.
 const STICK: f32 = 0.5;
 /// The right stick's sideways push inside this is no push: a stick at rest
@@ -61,13 +63,15 @@ impl Repeat {
     }
 }
 
-/// Both sticks' repeats.
+/// Both sticks' repeats, and the moves of the last moment, for telling a
+/// press from its echo (`input_devices::Echoes`).
 #[derive(Default)]
 pub(crate) struct Held {
     moves: Repeat,
     scroll: Repeat,
     /// The direction last let go, and the seconds since.
     let_go: Option<(Key, f32)>,
+    echoes: Echoes<Key>,
 }
 
 /// The direction opposite `key`'s, for a move of the focus.
@@ -119,7 +123,12 @@ fn stick_key(stick: Vec2) -> Option<Key> {
     })
 }
 
-/// This frame's input for the screens.
+/// This frame's input for the screens. A move one device makes is kept out
+/// when another device made the same move a moment before
+/// (`input_devices::Echoes`). The keyboard and the mouse move nothing while
+/// the game does not read them (`Reading`, "Controller only"), but text
+/// typed into a text box still arrives, because Steam's on-screen keyboard
+/// types as a keyboard does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     keys: Option<&ButtonInput<KeyCode>>,
@@ -133,6 +142,7 @@ pub(crate) fn gather(
     dt: f32,
     held: &mut Held,
     last_pointer: &mut Option<Vec2>,
+    reading: Reading,
 ) -> UiInput {
     let shift =
         keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
@@ -148,7 +158,24 @@ pub(crate) fn gather(
         ctrl,
         ..UiInput::default()
     };
+    held.echoes.tick(dt);
+    // This frame's moves, each with the device that made it, in the order
+    // they are sent.
+    let mut moves: Vec<(Key, Source)> = Vec::new();
     for event in typed.read() {
+        if !reading.keys {
+            // Text and Backspace still reach a text box.
+            if event.state == ButtonState::Pressed {
+                if event.key_code == KeyCode::Backspace {
+                    moves.push((Key::Backspace, Source::Keys));
+                } else if let Some(text) = &event.text {
+                    input
+                        .text
+                        .extend(text.chars().filter(|character| !character.is_control()));
+                }
+            }
+            continue;
+        }
         if event.state != ButtonState::Pressed {
             // A key let go, for binding a modifier key alone (`KeyEntry`).
             input.raw.push(format!(
@@ -166,7 +193,7 @@ pub(crate) fn gather(
         }
         if ctrl && event.key_code == KeyCode::KeyA {
             if !event.repeat {
-                input.keys.push(Key::SelectAll);
+                moves.push((Key::SelectAll, Source::Keys));
             }
             continue;
         }
@@ -177,7 +204,7 @@ pub(crate) fn gather(
             continue;
         }
         if let Some(key) = key_of(event.key_code, shift) {
-            input.keys.push(key);
+            moves.push((key, Source::Keys));
             continue;
         }
         if let Some(text) = &event.text {
@@ -192,7 +219,9 @@ pub(crate) fn gather(
             MouseScrollUnit::Pixel => event.y / 40.0,
         };
     }
-    let pointer = window.and_then(Window::cursor_position);
+    let pointer = window
+        .and_then(Window::cursor_position)
+        .filter(|_| reading.keys);
     input.moved = pointer.is_some() && pointer != *last_pointer;
     *last_pointer = pointer;
     input.pointer = pointer.map(|at| [at.x, at.y]);
@@ -214,31 +243,35 @@ pub(crate) fn gather(
     };
     let pad_map = pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults());
     // A held D-pad direction moves the focus as the held left stick does,
-    // and wins over the stick while both are held.
-    let mut dpad = None;
+    // and wins over the stick while both are held. Each is kept with the
+    // pad whose D-pad is pressed.
+    let mut dpad: Option<(Key, Entity)> = None;
+    let (mut stick_pad, mut flick_pad, mut scroll_pad) = (None, None, None);
     // A slow frame can hold a whole press of the D-pad or a flick of the
     // stick, pressed and let go before the frame reads them. Each still
     // moves the focus once. A D-pad direction let go and pressed again
     // within one frame moves it again.
     let (mut tapped, mut pressed_again, mut flick) = (Vec::new(), false, Vec2::ZERO);
-    for (gamepad, sticks) in gamepads.into_iter().flatten() {
+    for (entity, gamepad, sticks) in gamepads.into_iter().flatten() {
+        let source = Source::Pad(entity);
         let start_chord = pad_map.is_start_chord_held(gamepad);
         dpad = dpad.or_else(|| {
             (DPAD.iter())
                 .find(|(button, _)| gamepad.pressed(*button))
-                .map(|(_, key)| *key)
+                .map(|(_, key)| (*key, entity))
         });
         for (button, key) in DPAD {
             if gamepad.just_pressed(button) && gamepad.just_released(button) {
                 if gamepad.pressed(button) {
                     pressed_again = true;
                 } else {
-                    tapped.push(key);
+                    tapped.push((key, source));
                 }
             }
         }
         if flick.length() < sticks.left_reach.length() {
             flick = sticks.left_reach;
+            flick_pad = Some(entity);
         }
         for (button, key) in [
             (GamepadButton::South, Key::Activate),
@@ -266,7 +299,7 @@ pub(crate) fn gather(
                 || start_chord && button == GamepadButton::Start
                 || button == GamepadButton::Select && gamepad.pressed(GamepadButton::LeftTrigger);
             if gamepad.just_pressed(button) && !play {
-                input.keys.push(key);
+                moves.push((key, source));
             }
         }
         // Each bindable button pressed and released by its raw name
@@ -294,9 +327,11 @@ pub(crate) fn gather(
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
+            stick_pad = Some(entity);
         }
         if scroll.abs() < right.y.abs() {
             scroll = right.y;
+            scroll_pad = Some(entity);
         }
         if input.turn.abs() < right.x.abs() && right.x.abs() > TURN_DEAD {
             input.turn = right.x.clamp(-1.0, 1.0);
@@ -313,7 +348,10 @@ pub(crate) fn gather(
             input.turn = triggers;
         }
     }
-    let moving = dpad.or_else(|| stick_key(stick));
+    let (moving, mover) = match dpad {
+        Some((key, pad)) => (Some(key), Some(pad)),
+        None => (stick_key(stick), stick_pad),
+    };
     if pressed_again {
         held.moves = Repeat::default();
     }
@@ -324,18 +362,30 @@ pub(crate) fn gather(
             .filter(|(_, since)| *since < BOUNCE),
     };
     let bounce = held.let_go.and_then(|(key, _)| opposite(key));
+    // The pad a merged move came from (a held direction, a flick, a
+    // scroll), for its echo.
+    let from = |pad: Option<Entity>| pad.map_or(Source::Keys, Source::Pad);
     if held.moves.key.is_none() && moving.is_none() && tapped.is_empty() {
-        input
-            .keys
-            .extend(stick_key(flick).filter(|key| Some(*key) != bounce));
+        let flicked = stick_key(flick).filter(|key| Some(*key) != bounce);
+        moves.extend(flicked.map(|key| (key, from(flick_pad))));
     }
-    input.keys.extend(tapped);
-    held.moves.hold(moving, dt, &mut input.keys);
+    moves.extend(tapped);
+    let mut repeated = Vec::new();
+    held.moves.hold(moving, dt, &mut repeated);
+    moves.extend(repeated.into_iter().map(|key| (key, from(mover))));
     let scrolling = (scroll.abs() > STICK).then_some(if scroll > 0.0 {
         Key::ScrollUp
     } else {
         Key::ScrollDown
     });
-    held.scroll.hold(scrolling, dt, &mut input.keys);
+    let mut scrolled = Vec::new();
+    held.scroll.hold(scrolling, dt, &mut scrolled);
+    moves.extend(scrolled.into_iter().map(|key| (key, from(scroll_pad))));
+    input.keys.extend(
+        moves
+            .into_iter()
+            .filter(|(key, source)| held.echoes.fresh(*key, *source))
+            .map(|(key, _)| key),
+    );
     input
 }

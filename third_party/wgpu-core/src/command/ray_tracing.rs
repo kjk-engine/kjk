@@ -1113,7 +1113,7 @@ fn map_blas<'a>(
         entries,
         scratch_buffer_offset,
     } = storage;
-    const REFIT_REBUILD_PERIOD: u32 = 300;
+    let refit_rebuild_period = blas.device.blas_refit_rebuild_period();
     let can_update = blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
         && blas
             .flags
@@ -1126,7 +1126,7 @@ fn map_blas<'a>(
         && !blas
             .refit_count
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-            .is_multiple_of(REFIT_REBUILD_PERIOD);
+            .is_multiple_of(refit_rebuild_period);
     let raw = blas.try_raw(snatch_guard)?;
 
     let state_lock = blas.compacted_state.lock();

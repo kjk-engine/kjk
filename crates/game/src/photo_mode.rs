@@ -642,7 +642,7 @@ impl Controls<'_, '_> {
             })
         };
         let pad = |button: GamepadButton| {
-            (self.pads.iter()).any(|(pad, _)| {
+            (self.pads.iter()).any(|(_, pad, _)| {
                 if just {
                     pad.just_pressed(button)
                 } else {

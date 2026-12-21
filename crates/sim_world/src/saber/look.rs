@@ -2,6 +2,7 @@
 //! and neck turn, so that its skeleton (and so its blades) is posed as the
 //! game's server poses it.
 
+use crate::math::DetFloat as _;
 use crate::math::{Vec3, atan2_deg};
 use crate::motion::anim::{is_flip, is_knockdown, is_leap, is_roll, is_special_move, is_spin};
 use crate::motion::{Anim, MotionState};
@@ -95,7 +96,7 @@ fn travel_turn(head_yaw: f32, velocity: Vec3, keys: u8, book: &::rules::RuleBook
     let from = if t < 180.0 { t } else { t - 360.0 };
     let off = from.abs();
     let behind = off < 90.0;
-    let mut lean = (if behind { off } else { 180.0 - off }).min(book.sabers.look.lean);
+    let mut lean = (if behind { off } else { 180.0 - off }).fmin(book.sabers.look.lean);
     if behind && matches!(keys, 3..=5) {
         lean = -lean;
     }

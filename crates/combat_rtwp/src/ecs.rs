@@ -5,6 +5,7 @@
 //! Actor queries read from a tick-start snapshot so earlier actors in the loop
 //! do not expose mid-tick `Fighting` or `Player` edits to later actors.
 
+use sim_core::math::DetFloat as _;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -204,7 +205,7 @@ impl EcsSnapshot {
                     None => ([0.0; 3], [0.0; 3], 0.0, [0.0; 3], [0.0; 3]),
                 };
                 let personal_space_m =
-                    personal_space_of(object.and_then(|o| o.facts.as_deref())).max(0.25);
+                    personal_space_of(object.and_then(|o| o.facts.as_deref())).fmax(0.25);
                 let actor_in_party = in_party(avatar, &fighting.0);
                 let faction = fighting.0.faction.unwrap_or(effective.faction);
                 let side = Side {
@@ -1290,7 +1291,7 @@ impl<'a> EcsHost<'a> {
             .facts
             .nearest_use_point(soles_m)
             .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
-        Some(d_center.min(d_use))
+        Some(d_center.fmin(d_use))
     }
 
     pub(crate) fn round_anim(

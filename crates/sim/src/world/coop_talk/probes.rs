@@ -7,6 +7,7 @@ use crate::combat::fighter::{Fighter, FighterSimExt as _};
 use crate::combat::mind;
 use crate::combat::sheet::skills;
 use crate::input::{Command, Seat, TickInput, buttons};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectData, ObjectKind, Placement};
 use crate::motion::{self};
 use crate::notice::{Notice, Screen};
@@ -1173,7 +1174,7 @@ fn least_most(distances: &BTreeMap<SimId, f32>) -> (f32, f32) {
     distances
         .values()
         .fold((f32::MAX, 0.0f32), |(least, most), d| {
-            (least.min(*d), most.max(*d))
+            (least.fmin(*d), most.fmax(*d))
         })
 }
 
@@ -2549,7 +2550,7 @@ fn faces_off(run: &Run, who: SimId, toward: SimId) -> Result<f32, String> {
     let yaw = from.player.as_ref().ok_or("it does not move")?.view[1];
     let (a, b) = (from.position, to.position);
     let off = (yaw - crate::math::atan2_deg(b[1] - a[1], b[0] - a[0])).rem_euclid(360.0);
-    Ok(off.min(360.0 - off))
+    Ok(off.fmin(360.0 - off))
 }
 
 /// R1, R7, R10: what holds every seat, and placeables' uses.

@@ -61,6 +61,7 @@
 //! down, which reaches some ledges a real arc would not; crouching and
 //! slopes a player slides down are not modelled.
 
+use crate::vector::DetFloat as _;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -1221,7 +1222,7 @@ const DROP_COLUMNS: u32 = 1 << 20;
 /// The level's drop index over the grid.
 fn drop_index(level: &Level, config: &Config, origin: [f32; 2], [nx, ny]: [u32; 2]) -> DropIndex {
     let (width, depth) = (nx as f32 * config.cell, ny as f32 * config.cell);
-    let mut cell = DROP_CELL.max(config.cell);
+    let mut cell = DROP_CELL.fmax(config.cell);
     let size = |cell: f32| [(width / cell) as u32 + 1, (depth / cell) as u32 + 1];
     while size(cell)[0] * size(cell)[1] > DROP_COLUMNS {
         cell *= 2.0;
@@ -1475,8 +1476,8 @@ fn level_regions(audit: &Audit, leaks: &[Leak], accepts: &[Accept], level: u8) -
             for &s in &members {
                 let f = feet(s);
                 for i in 0..3 {
-                    min[i] = min[i].min(f[i]);
-                    max[i] = max[i].max(f[i]);
+                    min[i] = min[i].fmin(f[i]);
+                    max[i] = max[i].fmax(f[i]);
                     sum[i] += f[i];
                 }
             }

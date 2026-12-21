@@ -6,6 +6,7 @@ use crate::combat::Sheet;
 use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1, PLAYER};
 use crate::input::Seat;
 use crate::inventory::{Catalog, FIRST_ITEM, Item, PARTY};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};
 use crate::notice::Notice;
 use crate::probe::check;
@@ -2780,7 +2781,7 @@ fn mine_walk(stand: [f32; 2], run_in: usize) -> Result<MineWalk, String> {
             .iter()
             .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
         {
-            nearest = nearest.min(crate::math::flat_distance(me.position, middle));
+            nearest = nearest.fmin(crate::math::flat_distance(me.position, middle));
         }
         let told: Vec<(Seat, Notice)> = notices.to_vec();
         sprung |= told

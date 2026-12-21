@@ -284,7 +284,7 @@ impl Default for CameraRig {
 /// written with `+ - * /` only, because this crate refuses the platform's
 /// `exp` (see the crate's clippy.toml).
 fn follow_part(rate: f32, dt: f32) -> f32 {
-    let x = (rate * dt).max(0.0);
+    let x = sim::math::fmax(rate * dt, 0.0);
     1.0 - 1.0 / (1.0 + x + x * x / 2.0)
 }
 
@@ -456,12 +456,13 @@ impl CameraRig {
             RigView::OverShoulder => SHOULDER_M,
         };
         let pivot = [focus[0] + sin_y * side, focus[1] - cos_y * side, focus[2]];
-        let zoom_scale = (self.distance_m / self.style.distance_m.max(0.5)).clamp(0.4, 3.0);
+        let zoom_scale =
+            (self.distance_m / sim::math::fmax(self.style.distance_m, 0.5)).clamp(0.4, 3.0);
         let base_dist = self.distance_m;
         let base_height = self.height_m * zoom_scale;
         let delta_pitch = self.pitch_deg - self.style.pitch_deg;
         let (sp, cp) = sim::math::sin_cos_deg(delta_pitch);
-        let dist_h = (base_dist * cp - base_height * sp).max(0.4);
+        let dist_h = sim::math::fmax(base_dist * cp - base_height * sp, 0.4);
         let height_v = base_dist * sp + base_height * cp;
         let wanted = [
             pivot[0] - cos_y * dist_h,
@@ -1259,8 +1260,8 @@ pub struct GroundHit {
 /// cylinder of `target`, if it does.
 fn cylinder_hit(origin: [f32; 3], dir: [f32; 3], target: &PickTarget) -> Option<f32> {
     let [cx, cy, bottom] = target.feet_m;
-    let top = bottom + target.height_m.max(0.0);
-    let radius = target.radius_m.max(0.0);
+    let top = bottom + sim::math::fmax(target.height_m, 0.0);
+    let radius = sim::math::fmax(target.radius_m, 0.0);
     let (ox, oy) = (origin[0] - cx, origin[1] - cy);
     let a = dir[0] * dir[0] + dir[1] * dir[1];
     let c = ox * ox + oy * oy - radius * radius;
@@ -1285,8 +1286,8 @@ fn cylinder_hit(origin: [f32; 3], dir: [f32; 3], target: &PickTarget) -> Option<
     } else {
         let low = (bottom - origin[2]) / dir[2];
         let high = (top - origin[2]) / dir[2];
-        enter = enter.max(low.min(high));
-        exit = exit.min(low.max(high));
+        enter = sim::math::fmax(enter, sim::math::fmin(low, high));
+        exit = sim::math::fmin(exit, sim::math::fmax(low, high));
     }
     (enter <= exit && enter > 0.0).then_some(enter)
 }
@@ -1389,10 +1390,9 @@ pub fn nearest_head<K: Copy>(
     let mut near: Vec<(f32, K)> = heads
         .into_iter()
         .map(|(key, at)| {
-            (
-                (at[0] - cursor[0]).powi(2) + (at[1] - cursor[1]).powi(2),
-                key,
-            )
+            let dx = at[0] - cursor[0];
+            let dy = at[1] - cursor[1];
+            (dx * dx + dy * dy, key)
         })
         .filter(|(apart, _)| *apart <= reach)
         .collect();

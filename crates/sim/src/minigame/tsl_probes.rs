@@ -20,6 +20,7 @@
 //!   107per's bolts on the area's creatures and walls; a conversation the
 //!   scripts start while it plays answered by the player.
 
+use crate::math::DetFloat as _;
 use fmt_odyssey::ncs::{Const, Op};
 use script_ncs::probes::Asm;
 use script_ncs::vm::ObjectId;
@@ -228,7 +229,7 @@ fn jump() -> Result<String, String> {
         for step in 1..=400u64 {
             drive(&mut course, rules, Command::default(), 1);
             let z = course.movers[0].offset[2];
-            peak = peak.max(z);
+            peak = peak.fmax(z);
             if peak > 0.0 && z <= 0.0 && landed.is_none() {
                 landed = Some(step as f32 * MSEC as f32 / 1000.0);
             }

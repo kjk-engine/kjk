@@ -405,6 +405,25 @@ impl Level {
         self.scripts.as_ref()
     }
 
+    /// Replaces the script library's voice-duration table with the host's
+    /// ordered durations and clears the cached digest `OnceLock` so digests
+    /// recompute cleanly. Returns `None` if this level has no scripts or the
+    /// table fails validation.
+    pub fn with_adopted_voices(&self, durations: &[Option<u32>]) -> Option<Level> {
+        let adopted = Arc::new(self.scripts.as_ref()?.with_adopted_voices(durations)?);
+        let digests = Arc::new(OnceLock::new());
+        if let Some(existing) = self.digests.get() {
+            let mut updated = existing.clone();
+            updated.scripts = Some(Box::new(adopted.digests()));
+            let _ = digests.set(updated);
+        }
+        Some(Level {
+            scripts: Some(adopted),
+            digests,
+            ..self.clone()
+        })
+    }
+
     /// This level with its module's compiled scripts (its own, or another
     /// level's shared), and with the mod styles of the library
     /// (`with_styles`).

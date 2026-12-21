@@ -2,6 +2,7 @@
 //! paths from their models, the LYT's places): fixed for the module, in the
 //! level's digest. What changes in play is the `Course`.
 
+use crate::math::DetFloat as _;
 use crate::math::Vec3;
 use crate::wire::Writer;
 
@@ -140,7 +141,7 @@ impl Path {
         }
         let next = self.positions.iter().position(|(time, _)| *time > t)?;
         let ((ta, a), (tb, b)) = (self.positions[next - 1], self.positions[next]);
-        let f = (t - ta) / (tb - ta).max(f32::EPSILON);
+        let f = (t - ta) / (tb - ta).fmax(f32::EPSILON);
         let (out, into) = (self.handles[next - 1].1, self.handles[next].0);
         let g = 1.0 - f;
         Some([0, 1, 2].map(|i| {
@@ -160,7 +161,7 @@ impl Path {
                 .map(|v| v * v)
                 .sum::<f32>()
                 .sqrt()
-                .max(f32::EPSILON);
+                .fmax(f32::EPSILON);
             q.map(|v| v / length)
         })
         .unwrap_or(self.rest)
@@ -203,7 +204,7 @@ fn sample<T: Copy>(keys: &[(f32, T)], t: f32, mix: impl Fn(T, T, f32) -> T) -> O
     }
     let next = keys.iter().position(|(time, _)| *time > t)?;
     let (a, b) = (keys[next - 1], keys[next]);
-    Some(mix(a.1, b.1, (t - a.0) / (b.0 - a.0).max(f32::EPSILON)))
+    Some(mix(a.1, b.1, (t - a.0) / (b.0 - a.0).fmax(f32::EPSILON)))
 }
 
 /// A gun bank: what it shoots and how often.

@@ -411,6 +411,7 @@ fn lobby_and_welcome_protocol_v22_roundtrip() {
         collision: 0,
         allow_client_mods: true,
         ja_assets: false,
+        host_target: net::wire::PeerTarget::current(),
     };
     let bytes = Message::Welcome(welcome).to_bytes();
     match Message::decode(&bytes).expect("decode welcome") {

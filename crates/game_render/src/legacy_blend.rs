@@ -731,12 +731,23 @@ fn drawn_extent(
     (full, bounds)
 }
 
+fn legacy_blend_merge_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KJK_LEGACY_BLEND_MERGE").map_or(true, |v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hold_back(
     view: ViewQuery<HeldView, With<LinearLegacyBlend>>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     mut held: ResMut<Held>,
     mut variants: ResMut<Variants>,
+    legacy_bounds: Res<LegacyBounds>,
     masks: Res<LegacyTransparencyMasks>,
     exposure: Option<Res<kjk_game::exposure::ExposureFrame>>,
     compiled: Res<kjk_game::pipelines::Compiled>,
@@ -823,55 +834,215 @@ fn hold_back(
     held.item_entities.clear();
     held.runs.clear();
 
-    let mut has_legacy = false;
-    let mut half_runs = 0;
-    let mut last = Kind::Other;
-    for (at, (key, mut item)) in std::mem::take(&mut phase.items).into_iter().enumerate() {
+    // Group held items into atomic batch units (batch leader + empty-range
+    // followers), then merge non-overlapping screen-space units into minimal
+    // alternating Legacy / Other / Half layers. Any two units whose 2D screen
+    // rects overlap keep their exact back-to-front order (and strict layer
+    // separation across kinds), so every pixel sees the identical draw sequence
+    // while disjoint lightsabers/effects collapse from dozens of passes to ~2.
+    struct BatchUnit {
+        kind: Kind,
+        has_particles: bool,
+        rect: RunRect,
+        items: Vec<((Entity, MainEntity), Transparent3d)>,
+    }
+
+    let mut units: Vec<BatchUnit> = Vec::new();
+    for (at, (key, item)) in std::mem::take(&mut phase.items).into_iter().enumerate() {
         held.order.push(key);
         if at < first {
             phase.items.insert(key, item);
             continue;
         }
-        let (mut kind, is_particle) = held.kinds[at];
-        if item.batch_range.is_empty() {
-            // Batch followers share their leader's kind, so a run never
-            // splits a batch.
-            kind = last;
-        } else if kind == Kind::Half && last != Kind::Half {
-            if half_runs == MAX_HALF_RUNS {
-                kind = Kind::Legacy;
-            } else {
-                half_runs += 1;
-            }
-        }
-        last = kind;
-        has_legacy |= kind == Kind::Legacy;
-        let pipeline = match kind {
-            Kind::Other => None,
-            Kind::Legacy => variants
-                .mrt
-                .get(&item.pipeline)
-                .copied()
-                .flatten()
-                .map(|(mrt, _)| mrt),
-            Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
-        };
-        if let Some(pipeline) = pipeline {
-            item.pipeline = pipeline;
-        }
-        let index = held.items.items.len();
-        held.items.items.insert(key, item);
-        held.item_entities.push(key.1);
-        match held.runs.last_mut() {
-            Some(run) if run.kind == kind => {
-                run.range.end = index + 1;
-                run.has_particles |= is_particle;
-            }
-            _ => held.runs.push(RunInfo {
+        let (kind, is_particle) = held.kinds[at];
+        if item.batch_range.is_empty()
+            && let Some(prev) = units.last_mut()
+        {
+            prev.has_particles |= is_particle;
+            prev.items.push((key, item));
+        } else {
+            units.push(BatchUnit {
                 kind,
                 has_particles: is_particle,
-                range: index..index + 1,
-            }),
+                rect: RunRect::Full,
+                items: vec![(key, item)],
+            });
+        }
+    }
+
+    let mut has_legacy = false;
+    let mut half_runs = 0;
+
+    if legacy_blend_merge_enabled() && units.len() > 1 && units.len() <= 256 {
+        let clip_from_world =
+            extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse();
+        let cam_world = extracted.world_from_view.translation();
+        let vp_area = (bounds[2].saturating_sub(bounds[0]) as u64)
+            * (bounds[3].saturating_sub(bounds[1]) as u64);
+        let mut ents: Vec<MainEntity> = Vec::new();
+        for unit in &mut units {
+            // Only `Legacy` and `Half` units rely on `legacy_bounds` for scissoring;
+            // keep `Other` (HDR glows, modern water, depth-writing `OpaqueAlpha`)
+            // conservative (`Full`) so skinned/vertex-swayed meshes whose `Aabb` may
+            // be tighter than their drawn pixels are never reordered out of order.
+            if unit.kind == Kind::Other {
+                unit.rect = RunRect::Full;
+                continue;
+            }
+            ents.clear();
+            ents.extend(unit.items.iter().map(|(k, _)| k.1));
+            let mut r = project_run_rect(clip_from_world, cam_world, bounds, &ents, &legacy_bounds);
+            if unit.kind == Kind::Half
+                && let RunRect::Scissor([x0, y0, x1, y1]) = r
+            {
+                // Pad by 2 full-res pixels for the 2x2 bilateral upsample footprint.
+                r = RunRect::Scissor([
+                    x0.saturating_sub(2).max(bounds[0]),
+                    y0.saturating_sub(2).max(bounds[1]),
+                    x1.saturating_add(2).min(bounds[2]),
+                    y1.saturating_add(2).min(bounds[3]),
+                ]);
+            }
+            unit.rect = r;
+        }
+
+        let mut layers: Vec<(Kind, RunRect, Vec<usize>)> = Vec::new();
+        let mut unit_layer: Vec<usize> = vec![0; units.len()];
+        for u in 0..units.len() {
+            let mut kind = units[u].kind;
+            let ru = units[u].rect;
+            let find_min_layer = |k: Kind, units: &[BatchUnit], unit_layer: &[usize]| {
+                let mut min_l = 0usize;
+                for prev in 0..u {
+                    if rects_overlap(units[prev].rect, ru) {
+                        let req = if units[prev].kind == k {
+                            unit_layer[prev]
+                        } else {
+                            unit_layer[prev] + 1
+                        };
+                        if req > min_l {
+                            min_l = req;
+                        }
+                    }
+                }
+                min_l
+            };
+            // Never merge two sparse bounded legacy/half runs if their combined
+            // union rect crosses the 50% full-screen ping-pong threshold (which
+            // would turn two small scissored in-place composites on opposite
+            // screen corners into a full-screen 4K ping-pong clear + copy).
+            let can_merge = |layer: &(Kind, RunRect, Vec<usize>), k: Kind| -> bool {
+                if layer.0 != k {
+                    return false;
+                }
+                if k == Kind::Other || vp_area == 0 {
+                    return true;
+                }
+                if rect_is_fullscreen(layer.1, vp_area) || rect_is_fullscreen(ru, vp_area) {
+                    return true;
+                }
+                !rect_is_fullscreen(rect_union(layer.1, ru), vp_area)
+            };
+            let mut min_l = find_min_layer(kind, &units, &unit_layer);
+            let mut chosen = (min_l..layers.len()).find(|&l| can_merge(&layers[l], kind));
+            if chosen.is_none() && kind == Kind::Half && half_runs == MAX_HALF_RUNS {
+                kind = Kind::Legacy;
+                units[u].kind = Kind::Legacy;
+                min_l = find_min_layer(kind, &units, &unit_layer);
+                chosen = (min_l..layers.len()).find(|&l| can_merge(&layers[l], kind));
+            }
+            let l = match chosen {
+                Some(l) => l,
+                None => {
+                    if kind == Kind::Half {
+                        half_runs += 1;
+                    }
+                    layers.push((kind, RunRect::Empty, Vec::new()));
+                    layers.len() - 1
+                }
+            };
+            unit_layer[u] = l;
+            layers[l].1 = rect_union(layers[l].1, ru);
+            layers[l].2.push(u);
+        }
+
+        let mut unit_slots: Vec<Option<BatchUnit>> = units.into_iter().map(Some).collect();
+        for (kind, _, idxs) in layers {
+            has_legacy |= kind == Kind::Legacy;
+            let start = held.items.items.len();
+            let mut layer_particles = false;
+            for u in idxs {
+                let unit = unit_slots[u].take().unwrap();
+                layer_particles |= unit.has_particles;
+                for (key, mut item) in unit.items {
+                    let pipeline = match kind {
+                        Kind::Other => None,
+                        Kind::Legacy => variants
+                            .mrt
+                            .get(&item.pipeline)
+                            .copied()
+                            .flatten()
+                            .map(|(mrt, _)| mrt),
+                        Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
+                    };
+                    if let Some(pipeline) = pipeline {
+                        item.pipeline = pipeline;
+                    }
+                    held.items.items.insert(key, item);
+                    held.item_entities.push(key.1);
+                }
+            }
+            let end = held.items.items.len();
+            if end > start {
+                held.runs.push(RunInfo {
+                    kind,
+                    has_particles: layer_particles,
+                    range: start..end,
+                });
+            }
+        }
+    } else {
+        let mut last = Kind::Other;
+        for unit in units {
+            let mut kind = unit.kind;
+            if kind == Kind::Half && last != Kind::Half {
+                if half_runs == MAX_HALF_RUNS {
+                    kind = Kind::Legacy;
+                } else {
+                    half_runs += 1;
+                }
+            }
+            last = kind;
+            has_legacy |= kind == Kind::Legacy;
+            for (key, mut item) in unit.items {
+                let pipeline = match kind {
+                    Kind::Other => None,
+                    Kind::Legacy => variants
+                        .mrt
+                        .get(&item.pipeline)
+                        .copied()
+                        .flatten()
+                        .map(|(mrt, _)| mrt),
+                    Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
+                };
+                if let Some(pipeline) = pipeline {
+                    item.pipeline = pipeline;
+                }
+                let index = held.items.items.len();
+                held.items.items.insert(key, item);
+                held.item_entities.push(key.1);
+                match held.runs.last_mut() {
+                    Some(run) if run.kind == kind => {
+                        run.range.end = index + 1;
+                        run.has_particles |= unit.has_particles;
+                    }
+                    _ => held.runs.push(RunInfo {
+                        kind,
+                        has_particles: unit.has_particles,
+                        range: index..index + 1,
+                    }),
+                }
+            }
         }
     }
 
@@ -932,11 +1103,45 @@ fn hold_back(
     });
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RunRect {
     Empty,
     Scissor([u32; 4]),
     Full,
+}
+
+fn rects_overlap(a: RunRect, b: RunRect) -> bool {
+    match (a, b) {
+        (RunRect::Empty, _) | (_, RunRect::Empty) => false,
+        (RunRect::Full, _) | (_, RunRect::Full) => true,
+        (RunRect::Scissor(a), RunRect::Scissor(b)) => {
+            a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+        }
+    }
+}
+
+fn rect_union(a: RunRect, b: RunRect) -> RunRect {
+    match (a, b) {
+        (RunRect::Empty, r) | (r, RunRect::Empty) => r,
+        (RunRect::Full, _) | (_, RunRect::Full) => RunRect::Full,
+        (RunRect::Scissor(a), RunRect::Scissor(b)) => RunRect::Scissor([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+    }
+}
+
+fn rect_is_fullscreen(r: RunRect, vp_area: u64) -> bool {
+    match r {
+        RunRect::Empty => false,
+        RunRect::Full => true,
+        RunRect::Scissor([x0, y0, x1, y1]) => {
+            let area = (x1.saturating_sub(x0) as u64) * (y1.saturating_sub(y0) as u64);
+            area * 2 >= vp_area
+        }
+    }
 }
 
 fn project_run_rect(

@@ -1332,6 +1332,7 @@ pub fn probes() -> Checks {
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
                 || rec_cold.level.digest() != rec_warm.level.digest()
+                || rec_cold.level.digest() != rec_live.level.digest()
             {
                 return Err(format!("{label}/{module} Plan digest mismatch"));
             }

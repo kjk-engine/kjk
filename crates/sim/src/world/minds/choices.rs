@@ -4,6 +4,7 @@
 //! allies. It finds the members of each side of the party's fight. It also
 //! writes the lines of the choice log.
 
+use crate::math::{DetFloat as _, fmin};
 use std::collections::BTreeMap;
 
 use collision::UNIT;
@@ -345,7 +346,7 @@ impl Chooser<'_> {
 /// The hit points `fighter` has left as a part of `sheet`'s maximum, from
 /// 0 to 1. Hit points are kept in hundredths.
 pub(super) fn health(fighter: &Fighter, sheet: &Sheet) -> f32 {
-    fighter.hp as f32 / (f32::from(sheet.max_hp) * 100.0).max(1.0)
+    fighter.hp as f32 / (f32::from(sheet.max_hp) * 100.0).fmax(1.0)
 }
 
 /// How far apart two places are (units).
@@ -401,7 +402,7 @@ pub(super) fn lowest_ally_health(
     seen.iter()
         .filter(|entry| ally(entry) && apart(entry.ps.origin, at) <= reach)
         .map(|entry| entry.health)
-        .fold(own, f32::min)
+        .fold(own, fmin)
 }
 
 /// What the hostiles in its fight fight with (`choose::Foes`). `in_fight`

@@ -1514,7 +1514,12 @@ fn step(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Camera, With<UiCamera>>,
     time: Res<Time>,
-    (mut held, mut last, mut sized): (Local<Held>, Local<Option<Vec2>>, Local<Option<(Vec2, f32)>>),
+    (mut held, mut last, mut sized, reading): (
+        Local<Held>,
+        Local<Option<Vec2>>,
+        Local<Option<(Vec2, f32)>>,
+        Option<Res<crate::input_devices::Reading>>,
+    ),
     (mut intents, mut open, mut states, mut kotor_hud, mut switch): (
         ResMut<UiIntents>,
         ResMut<UiOpen>,
@@ -1609,6 +1614,7 @@ fn step(
         time.delta_secs(),
         &mut held,
         &mut last,
+        (reading.as_deref().copied()).unwrap_or(crate::input_devices::Reading::ALL),
     );
     // The held main menu takes no typed key either (Enter on Solo).
     if blind && !movie {
@@ -3186,25 +3192,55 @@ fn draw(
     }
     // A minimized window keeps the screens' meshes made for the last size
     // it had, rather than laying them out 0 points wide.
-    if minimized(pixels) || !drawn.remake(&ui.layers, size) {
-        return;
+    if !minimized(pixels) && drawn.remake(&ui.layers, size) {
+        drawn.fresh = REDRAWN;
+        if let Some(assets) = &ui.assets {
+            drawn.paint_runs(
+                &mut commands,
+                &ui.layers,
+                (size, assets),
+                (&mut *meshes, &mut *materials, &mut *images),
+                Some(&mut *scenes),
+                &mut visibility,
+                LAYER,
+            );
+        }
     }
-    drawn.fresh = REDRAWN;
-    let Some(assets) = &ui.assets else {
-        return;
-    };
-    drawn.paint_runs(
-        &mut commands,
-        &ui.layers,
-        (size, assets),
-        (&mut *meshes, &mut *materials, &mut *images),
-        Some(&mut *scenes),
-        &mut visibility,
-        LAYER,
-    );
+    drawn.show_views(&mut materials, &scenes);
+}
+
+/// Where a run of quads is drawn (`gui_scene::Place`): the box around its
+/// corners, rounded to logical pixels.
+fn place_of(positions: &[[f32; 3]]) -> crate::gui_scene::Place {
+    let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    for &[x, y, _] in positions {
+        low = low.min(Vec2::new(x, y));
+        high = high.max(Vec2::new(x, y));
+    }
+    let size = high - low;
+    [low.x, low.y, size.x, size.y].map(|at| at.round() as i32)
 }
 
 impl Drawn {
+    /// Each 3D view's material samples the image its control shows this
+    /// frame (`GuiScenes::shown`): the view's own, or while the view
+    /// waits for its first whole picture, the picture shown in its place
+    /// before it. `get_mut` marks a material changed, so a material is
+    /// taken only when its image changes.
+    fn show_views(&self, materials: &mut Assets<UiMaterial>, scenes: &crate::gui_scene::GuiScenes) {
+        let views = (self.materials.iter()).filter(|(key, _)| key.0.0 >= TextureId::SCENES);
+        for (key, material) in views {
+            let Some(image) = scenes.shown(key.0) else {
+                continue;
+            };
+            if (materials.get(material)).is_some_and(|shown| shown.texture.as_ref() != Some(&image))
+                && let Some(mut shown) = materials.get_mut(material)
+            {
+                shown.texture = Some(image);
+            }
+        }
+    }
+
     /// Every image and material forgotten, and the meshes made again: the
     /// assets they were made from were replaced by others. The new assets
     /// number their textures from the start again, so each run is given its
@@ -3303,6 +3339,16 @@ impl Drawn {
         }
         let count = runs.len();
         drawn.live = runs.iter().any(|run| assets.scene_of(run.key.0).is_some());
+        // Where each 3D view is laid out: a new view shows the picture
+        // shown there before it until its own is whole (`GuiScenes::place`).
+        if let Some(scenes) = scenes.as_deref_mut() {
+            for run in runs
+                .iter()
+                .filter(|run| assets.scene_of(run.key.0).is_some())
+            {
+                scenes.place(run.key.0, place_of(&run.positions), images);
+            }
+        }
         for (at, run) in runs.into_iter().enumerate() {
             let Run {
                 key,
@@ -3934,6 +3980,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                         0.0,
                         &mut held,
                         &mut None,
+                        crate::input_devices::Reading::ALL,
                     );
                     let actions = crate::pad::Actions::default();
                     play_keys(&mut ui, &mut input, Some(&actions), Some(&no_menu))

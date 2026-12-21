@@ -139,6 +139,7 @@ pub mod holster_view;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;
+pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
 pub mod lamps;

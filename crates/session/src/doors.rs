@@ -183,7 +183,7 @@ pub fn door_open_ms(clips: &[Timing]) -> u16 {
         .iter()
         .filter(|(_, event)| swaps_walkmesh(event))
         .map(|&(at, _)| at)
-        .fold(opening.length, f32::min);
+        .fold(opening.length, sim::math::fmin);
     (seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16
 }
 

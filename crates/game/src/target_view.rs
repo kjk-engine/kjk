@@ -2032,8 +2032,8 @@ fn target(
     let cursor_pick = mod_cursor.as_deref().and_then(|c| c.pick);
     let world_click = mod_cursor.as_deref().is_some_and(|c| c.world_click);
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
-    // step keys and the mouse wheel step from enemy to enemy there, not
-    // through the target's interactions.
+    // step keys step from enemy to enemy there, not through the target's
+    // interactions.
     let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
@@ -2042,6 +2042,10 @@ fn target(
         i8::from(actions.pressed(Action::NextInteraction))
             - i8::from(actions.pressed(Action::PreviousInteraction))
     });
+    // Only these keys step to another object. The mouse wheel moves through
+    // the target's own interactions alone, because a wheel turned by
+    // accident changed the target (owner, 2026-12-21).
+    let keyed = cycled != 0;
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
@@ -2406,13 +2410,15 @@ fn target(
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
     // "Interaction Stepping" on the Reticle Settings page. Off (or under a
-    // view mod's free cursor), the keys and the mouse wheel only move through
-    // the target's own interactions, and no object stepped to is kept.
+    // view mod's free cursor), the keys only move through the target's own
+    // interactions, and no object stepped to is kept. The mouse wheel never
+    // steps to another object (`keyed`).
     let stepping_on = !view_cursor_active && ui::draw::interaction_stepping(&ui.vm.settings);
     if !stepping_on {
         targeted.stepped = None;
         targeted.look_due = false;
     }
+    let steps_away = stepping_on && keyed;
     // What the view picks, unless an object stepped to overrides it while
     // the view still picks what it did then.
     let mut natural = None;
@@ -2468,14 +2474,14 @@ fn target(
             })
         })
     };
-    // With no target, Swap to previous or next interaction (or the mouse
-    // wheel) takes the object nearest the way the view faces, as a step
-    // would (`sim::target::nearest_step`), and turns the view onto it when
-    // the camera does not see it. With Interaction Stepping off, they do
-    // nothing without a target, as on `main`.
+    // With no target, Swap to previous or next interaction takes the object
+    // nearest the way the view faces, as a step would
+    // (`sim::target::nearest_step`), and turns the view onto it when the
+    // camera does not see it. With Interaction Stepping off, the keys do
+    // nothing without a target, as on `main`. The mouse wheel never does.
     if object.is_none()
         && turned != 0.0
-        && stepping_on
+        && steps_away
         && walking.is_none()
         && reviving.is_none()
         && let Some(nearest) = sim::target::nearest_step(&steps())
@@ -2837,17 +2843,17 @@ fn target(
     }
     // A target with no interactions (an enemy) steps straight on to the
     // next object, with Interaction Stepping on. With it off, as on `main`,
-    // the keys do nothing there.
-    if turned != 0.0 && (!choices.is_empty() || stepping_on) {
+    // the keys do nothing there. The mouse wheel does nothing there either.
+    if turned != 0.0 && (!choices.is_empty() || steps_away) {
         let step = if turned > 0.0 { -1 } else { 1 };
         let count = choices.len() as i64;
         let next = targeted.selected as i64 + step;
         // Past the first or the last interaction, the next object along
         // (left to right as the view sees them), else round again.
         let past = !(0..count).contains(&next);
-        // With Interaction Stepping off, round again within the target's
-        // own interactions, as on `main`.
-        let other = (past && stepping_on && walking.is_none() && reviving.is_none())
+        // With Interaction Stepping off, or for a turn of the mouse wheel,
+        // round again within the target's own interactions, as on `main`.
+        let other = (past && steps_away && walking.is_none() && reviving.is_none())
             .then(|| sim::target::step_order(&steps()))
             .and_then(|order| step_object(&order, index, step));
         match other {

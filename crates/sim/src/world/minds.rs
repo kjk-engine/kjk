@@ -27,6 +27,7 @@
 //! In pain, stunned or confused it starts nothing new (JA's pain debounce,
 //! C11); confused it has no enemy (a mind trick).
 
+use crate::math::{DetFloat as _, fmin};
 mod choices;
 
 #[cfg(feature = "probes")]
@@ -2767,7 +2768,7 @@ fn scripted_walk(
 ) -> Command {
     let tasks = &book.minds.tasks;
     let point = crate::walk::on_floor_walkmesh_with_rules(level, goal.point, book);
-    let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks.script_spot_m / UNIT);
+    let short = math::flat_distance(point, ps.origin) > goal.range.fmax(tasks.script_spot_m / UNIT);
     let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     let walker = mind.walk_to_with_links(point, tasks.script_goal_moved, has_links);
     let mut command = if short && walker.arrived_with_rules(level, ps, book) {
@@ -3073,7 +3074,7 @@ fn run_chooser(
             .iter()
             .filter(|entry| entry.downed && side(entry))
             .map(|entry| distance(&entry.ps))
-            .reduce(f32::min),
+            .reduce(fmin),
     };
     let options = chooser.options();
     let ally = |entry: &Seen| entry.alive && side(entry) && !(ctx.hostile)(entry);
@@ -3508,7 +3509,7 @@ fn scene_attack(
             let toward = math::sub(chest, eye);
             let flat = (toward[0] * toward[0] + toward[1] * toward[1])
                 .sqrt()
-                .max(1.0);
+                .fmax(1.0);
             let side = if pick(strike.due_ms, me, 13 + index as u64) < 0.5 {
                 -1.0
             } else {
@@ -3611,7 +3612,7 @@ fn engage(
                 let mut toward = math::sub(ps.origin, target.ps.origin);
                 toward[2] = 0.0;
                 math::normalize(&mut toward);
-                let coming = math::dot(target.ps.velocity, toward).max(0.0);
+                let coming = math::dot(target.ps.velocity, toward).fmax(0.0);
                 let slides = crate::motion::stopping_distance(math::flat_length(ps.velocity))
                     + crate::motion::stopping_distance(coming);
                 command.forward = if apart - stop > slides { 127 } else { 0 };
@@ -3655,11 +3656,11 @@ fn scene_stop_with_rules(
     let scene_reach = book.ai.hands.scene_reach_m / UNIT;
     let stop = match close {
         mind::Attack::Blow(reach) if beast => {
-            scene_reach.min(mind::blow_from_with_rules(reach, book))
+            scene_reach.fmin(mind::blow_from_with_rules(reach, book))
         }
         _ => scene_reach,
     };
-    stop.max(spaces / UNIT)
+    stop.fmax(spaces / UNIT)
 }
 
 /// `command` without its steps where they would carry the body standing as

@@ -1,5 +1,6 @@
 //! Grenade physics, flight, throw, and blast metadata.
 
+use crate::math::DetFloat as _;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::combat::items::{self, Carried, KINDS, Pack, Use};
@@ -287,7 +288,7 @@ pub fn strength(held_ms: u64) -> f32 {
 pub fn strength_with_rules(held_ms: u64, book: &rules::RuleBook) -> f32 {
     let t = &book.grenades.throw;
     let charged = held_ms.saturating_sub(t.prime_ms).min(t.charge_ms);
-    (charged as f32 / t.charge_ms as f32).max(t.min_strength)
+    (charged as f32 / t.charge_ms as f32).fmax(t.min_strength)
 }
 
 #[inline]
@@ -319,7 +320,7 @@ pub fn lob_strength_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
     let (forward, ..) = crate::math::angle_vectors([-t.lob_degrees, 0.0, 0.0]);
     let steep = forward[2] / forward[0];
     let g = book.movement.air.gravity;
-    let d = distance.max(1.0);
+    let d = distance.fmax(1.0);
     let root = (t.lift * t.lift * d * d + 2.0 * g * d * d * d * steep).sqrt();
     let flat = g * d * d / (t.lift * d + root);
     (flat / (t.speed * forward[0])).clamp(t.min_strength, 1.0)
@@ -331,7 +332,7 @@ pub fn lob_seconds(velocity_up: f32, drop: f32) -> f32 {
 
 pub fn lob_seconds_with_rules(velocity_up: f32, drop: f32, book: &rules::RuleBook) -> f32 {
     let g = book.movement.air.gravity;
-    (velocity_up + (velocity_up * velocity_up + 2.0 * g * drop.max(0.0)).sqrt()) / g
+    (velocity_up + (velocity_up * velocity_up + 2.0 * g * drop.fmax(0.0)).sqrt()) / g
 }
 
 pub fn reflex(target: &Sheet, dc: u8, d20: i32) -> bool {

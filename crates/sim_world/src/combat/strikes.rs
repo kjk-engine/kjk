@@ -1,5 +1,6 @@
 //! Pure leaf helpers for unarmed punches, stun baton swings, and beast strikes.
 
+use crate::math::DetFloat as _;
 use collision::UNIT;
 use sim_core::SimId;
 
@@ -27,7 +28,7 @@ pub fn strike_reach_with_rules(
 ) -> f32 {
     let hit = strike
         .hit_distance
-        .min(book.creatures.beasts.max_hit_distance_m);
+        .fmin(book.creatures.beasts.max_hit_distance_m);
     (personal_space + hit) / UNIT + motion::HALF_WIDTH
 }
 
@@ -59,7 +60,7 @@ pub fn player_punch_reach_m() -> f32 {
 #[inline]
 pub fn met_round(id: SimId, ps: &MotionState, bulk: Option<&Bulk>) -> ([f32; 2], f32) {
     let (centre, radius) = round_of(&body(id, ps, bulk));
-    (centre, (radius - motion::HALF_WIDTH).max(0.0))
+    (centre, (radius - motion::HALF_WIDTH).fmax(0.0))
 }
 
 /// How far in metres a striker at `from` stands from a creature standing as

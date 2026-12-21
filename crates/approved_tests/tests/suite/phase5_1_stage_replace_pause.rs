@@ -748,6 +748,7 @@ impl Pair {
             name: name.into(),
             reconnect: None,
             client_mods: net::handshake::ClientModsSummary::default(),
+            target: Default::default(),
         };
         let link = LinkConfig::default();
         let host = Peer::Local(0);

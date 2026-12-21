@@ -1,6 +1,7 @@
 //! Shared area object facts, mutable object state, faction reputation, and the
 //! [`Object`] ECS component.
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -465,7 +466,8 @@ impl ObjectData {
             ]
         };
         let far = |p: &[f32; 3]| {
-            (p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2) + (p[2] - from[2]).powi(2)
+            let (dx, dy, dz) = (p[0] - from[0], p[1] - from[1], p[2] - from[2]);
+            dx * dx + dy * dy + dz * dz
         };
         let mut points: Vec<[f32; 3]> = self.use_points.iter().map(world).collect();
         points.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -478,7 +480,7 @@ impl ObjectData {
         let to = |at: [f32; 3]| math::flat_distance(at, from);
         self.nearest_use_point(from)
             .map_or(f32::INFINITY, to)
-            .min(to(self.position))
+            .fmin(to(self.position))
     }
 
     /// Its tag as its data writes it (a trigger's `GetTag`).
@@ -595,7 +597,7 @@ impl ObjectData {
             .geometry
             .iter()
             .fold((f32::MAX, f32::MIN), |(low, high), p| {
-                (low.min(p[2]), high.max(p[2]))
+                (low.fmin(p[2]), high.fmax(p[2]))
             });
         let (low, high) = (low + self.position[2], high + self.position[2]);
         let floors = nav.and_then(|nav| {

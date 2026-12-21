@@ -14,6 +14,7 @@
 //! for the conversation's owner. The end runs `EndConversation`, an end
 //! cut short `EndConverAbort`.
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -428,7 +429,7 @@ fn fade_ms_with_rules(fade: &NodeFade, book: &rules::RuleBook) -> u64 {
         NodeFade::COVER | NodeFade::UNCOVER => 0.0,
         _ => fade.length,
     };
-    let ms = ((fade.delay + length).max(0.0) * 1000.0) as u64;
+    let ms = ((fade.delay + length).fmax(0.0) * 1000.0) as u64;
     ms.saturating_sub(book.dialogue.lines.fade_starts_ms)
 }
 
@@ -819,13 +820,8 @@ pub const REPLY_ANGLE: u16 = 0x8000;
 /// the games divide; an odd hash walks forward.
 fn angle_walk(name: &str) -> (i8, u8, bool) {
     let name = name.to_ascii_lowercase();
-    let hash = name.bytes().zip(0..).fold(0i32, |hash, (c, i)| {
-        let power = 10f64.powi(i);
-        let power = if power < 2_147_483_648.0 {
-            power as i32
-        } else {
-            i32::MIN
-        };
+    let hash = name.bytes().zip(0u32..).fold(0i32, |hash, (c, i)| {
+        let power = 10i32.checked_pow(i).unwrap_or(i32::MIN);
         let c = i32::from(c as i8);
         hash.wrapping_add(c.wrapping_mul(power.wrapping_add(1)))
     });

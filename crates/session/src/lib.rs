@@ -22,6 +22,7 @@ mod doors;
 pub mod encounters;
 pub mod imported;
 mod items;
+pub mod ja_anims;
 pub mod journal;
 mod library;
 pub mod links;
@@ -1811,6 +1812,12 @@ impl Plan {
             Announcement::new(&self.level, self.request.arrival.as_deref(), &after)
                 .expect("a plan's level has its module"),
         )
+    }
+
+    /// Adopts the host's authoritative voice lengths into this plan's level
+    /// when the scripts match and the local voice lengths differ.
+    pub fn adopt_voices(&mut self, announcement: &Announcement) {
+        self.level = announcement.adopt_voices(self.level.clone());
     }
 
     /// Whether this plan (made here from `announcement`) is the host's.

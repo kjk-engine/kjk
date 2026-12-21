@@ -6,6 +6,7 @@
 //! It is complete: `SimWorld::from_snapshot` rebuilds a world that steps
 //! exactly as the original would have.
 
+use crate::math::DetFloat as _;
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -835,7 +836,7 @@ impl Fade {
         out: bool,
         from: f32,
     ) -> Fade {
-        let ms = |seconds: f32| (seconds.max(0.0) * 1000.0).round() as u32;
+        let ms = |seconds: f32| (seconds.fmax(0.0) * 1000.0).round() as u32;
         Fade {
             start_ms: now_ms,
             wait_ms: ms(wait),
@@ -897,7 +898,7 @@ impl Fade {
         };
         let done = match self.length_ms {
             0 => 1.0,
-            length => (run as f32 / length as f32).min(1.0),
+            length => (run as f32 / length as f32).fmin(1.0),
         };
         if self.out {
             self.from + (1.0 - self.from) * done
@@ -1520,7 +1521,7 @@ impl Going {
     /// How opaque one with `life_ms` left is drawn in the world.
     pub fn alpha(self, life_ms: u32) -> f32 {
         match self {
-            Going::Fades(fade_ms) if fade_ms > 0 => (life_ms as f32 / fade_ms as f32).min(1.0),
+            Going::Fades(fade_ms) if fade_ms > 0 => (life_ms as f32 / fade_ms as f32).fmin(1.0),
             _ => 1.0,
         }
     }
@@ -1574,7 +1575,7 @@ impl Departing {
         if self.fade_ms == 0 {
             return 1.0;
         }
-        (self.left_ms as f32 / self.fade_ms as f32).min(1.0)
+        (self.left_ms as f32 / self.fade_ms as f32).fmin(1.0)
     }
 }
 
@@ -2249,7 +2250,10 @@ impl Snapshot {
                 .filter(|entity| self.in_party(entity) && !self.puppets.contains(&entity.id))
                 .any(|entity| {
                     let d: f32 = (0..3)
-                        .map(|axis| (entity.position[axis] - leader.position[axis]).powi(2))
+                        .map(|axis| {
+                            let delta = entity.position[axis] - leader.position[axis];
+                            delta * delta
+                        })
                         .sum();
                     d > TOGETHER_M * TOGETHER_M
                 })
