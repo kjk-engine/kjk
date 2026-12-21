@@ -524,9 +524,58 @@ def build_iter_preview(out_name: str = "sculpt_iter_preview.png"):
         )
 
 
+def make_horizontal_girth_plot(cur_npz: Path, size: int = 512) -> Image.Image:
+    """Renders a crisp mm-accurate horizontal transverse slice `z(x)` at `y_apex` comparing
+    Natural vs DD-cup vs A-cup so girth/roundness vs forward length is immediately legible."""
+    im = Image.new("RGB", (size, size), (24, 27, 34))
+    dr = ImageDraw.Draw(im)
+    f_sm, f_md = load_font(13), load_font(15)
+    # X: 0..140 mm -> px 52..486; Z: 30..180 mm -> py 462..54
+    def to_px(x_mm: float, z_mm: float) -> tuple[int, int]:
+        px = int(52 + (x_mm / 140.0) * (size - 72))
+        py = int(462 - ((z_mm - 30.0) / 150.0) * 408)
+        return px, py
+
+    for z_g in range(40, 185, 20):
+        _, py = to_px(0, z_g)
+        dr.line([(52, py), (size - 20, py)], fill=(42, 47, 58), width=1)
+        dr.text((8, py - 7), f"{z_g}", fill=(135, 145, 165), font=f_sm)
+    for x_g in range(0, 145, 20):
+        px, _ = to_px(x_g, 30)
+        dr.line([(px, 54), (px, 462)], fill=(42, 47, 58), width=1)
+        dr.text((px - 8, 468), f"{x_g}", fill=(135, 145, 165), font=f_sm)
+
+    dc = np.load(cur_npz)
+    Vn = dc["V_nat"].astype(np.float64) * 1000.0
+    Vdd = (dc["V_nat"] + dc["d_cup_max"]).astype(np.float64) * 1000.0
+    Vaa = (dc["V_nat"] + dc["d_cup_min"]).astype(np.float64) * 1000.0
+    ap_i = int(dc["apex_vert_idx"][0])
+    y_ap = float(Vn[ap_i, 1])
+
+    def h_slice(Vmm: np.ndarray):
+        pts = []
+        for x0 in range(0, 134, 4):
+            m = (Vmm[:, 0] >= x0) & (Vmm[:, 0] < x0 + 6) & (np.abs(Vmm[:, 1] - y_ap) < 6.0) & (Vmm[:, 2] > 25)
+            if m.any():
+                pts.append((x0 + 3.0, float(np.percentile(Vmm[m, 2], 85))))
+        return pts
+
+    for col, Vm in (((135, 145, 165), Vaa), ((235, 95, 95), Vn), ((245, 190, 75), Vdd)):
+        sl = h_slice(Vm)
+        if len(sl) > 1:
+            dr.line([to_px(x, z) for x, z in sl], fill=col, width=3)
+
+    dr.text((58, 12), f"Horizontal Girth Slice z(x) at y={y_ap:.0f}mm", fill=(235, 238, 245), font=f_md)
+    dr.text((260, 62), "RED: Natural (C)", fill=(235, 95, 95), font=f_sm)
+    dr.text((260, 80), "GOLD: DD-Cup (Girth)", fill=(245, 190, 75), font=f_sm)
+    dr.text((260, 98), "GREY: A-Cup", fill=(135, 145, 165), font=f_sm)
+    return im
+
+
 def build_clay_mannequin_sheet(out_name: str = "clay_mannequin_bust_compare.png"):
-    """Renders a 100% pure grey clay mannequin sheet (Front/45/Side/Soft/Perky/A-cup/DD-cup + mm Sagittal Plot)
-    so Astra can evaluate and refine the 3D mannequin bust proportions, perkiness, and slider range cleanly."""
+    """Renders a 100% pure matte grey clay mannequin 3x4 sheet (Natural Front/45/90 + Sagittal Plot,
+    DD-Cup Front/45/90 + Horizontal Girth Plot, A-Cup 58° / Soft 90° / Perky 90° / IMF Close-up 45°)
+    so Astra can evaluate and sculpt round girth, short projection, crisp IMF resting fold, and sliders."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     m_cur = compute_bust_metrics(REF_NPZ)
     print("[CLAY MANNEQUIN METRICS]", json.dumps(m_cur), flush=True)
@@ -534,26 +583,34 @@ def build_clay_mannequin_sheet(out_name: str = "clay_mannequin_bust_compare.png"
         tmp = Path(td)
         mpfb_npz = tmp / "cc0_mpfb2_perky.npz"
         build_cc0_mpfb2_perky_ref(mpfb_npz)
-        plot_im = make_sagittal_plot(mpfb_npz, REF_NPZ)
+        plot_sag = make_sagittal_plot(mpfb_npz, REF_NPZ)
+        plot_gir = make_horizontal_girth_plot(REF_NPZ)
         jobs = [
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 0.0, "dist": 0.92, "out": str(tmp / "c0.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 45.0, "dist": 0.92, "out": str(tmp / "c1.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 90.0, "dist": 0.92, "out": str(tmp / "c2.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_min", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 58.0, "dist": 0.92, "out": str(tmp / "c4.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 90.0, "dist": 0.92, "out": str(tmp / "c5.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_firm_min", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 90.0, "dist": 0.92, "out": str(tmp / "c6.png")},
-            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_firm_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.255, 0.08], "yaw_deg": 90.0, "dist": 0.92, "out": str(tmp / "c7.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 0.0, "dist": 0.90, "out": str(tmp / "c0.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 45.0, "dist": 0.90, "out": str(tmp / "c1.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 90.0, "dist": 0.90, "out": str(tmp / "c2.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 0.0, "dist": 0.90, "out": str(tmp / "c3.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 45.0, "dist": 0.90, "out": str(tmp / "c4.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 90.0, "dist": 0.90, "out": str(tmp / "c5.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_cup_min", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 58.0, "dist": 0.90, "out": str(tmp / "c6.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_firm_min", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 90.0, "dist": 0.90, "out": str(tmp / "c7.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "delta_key": "d_firm_max", "f_key": "F_ref", "mode": "clay", "target": [0.0, 1.250, 0.08], "yaw_deg": 90.0, "dist": 0.90, "out": str(tmp / "c8.png")},
+            {"npz": str(REF_NPZ), "v_key": "V_nat", "f_key": "F_ref", "mode": "clay", "target": [0.05, 1.228, 0.11], "yaw_deg": 40.0, "dist": 0.48, "out": str(tmp / "c9.png")},
         ]
         run_blender_renders(jobs, tmp)
         tiles = [
-            (f"Perky Mannequin Front 0° | y_ap={m_cur['apex_mm'][1]}mm", Image.open(tmp / "c0.png")),
-            (f"Perky Mannequin 45° | span={m_cur['span_mm']}mm ({m_cur['upper_lower_pct']})", Image.open(tmp / "c1.png")),
-            (f"Perky Mannequin Side 90° | apex pitch={m_cur['pitch_deg']:+.1f}°", Image.open(tmp / "c2.png")),
-            ("Sagittal Profile Overlay (RED=New vs CYAN=MPFB2 vs GREEN=45:55)", plot_im),
-            ("A-Cup (cupsize=0.0) Clear 58° Clay", Image.open(tmp / "c4.png")),
+            (f"Natural Clay Front 0° | y_ap={m_cur['apex_mm'][1]}mm", Image.open(tmp / "c0.png")),
+            (f"Natural Clay 45° | span={m_cur['span_mm']}mm ({m_cur['upper_lower_pct']})", Image.open(tmp / "c1.png")),
+            (f"Natural Clay Side 90° | pitch={m_cur['pitch_deg']:+.1f}°", Image.open(tmp / "c2.png")),
+            ("Sagittal Profile Overlay (RED=New vs CYAN=MPFB2)", plot_sag),
+            ("DD-Cup (cupsize=1.0) Front 0° Clay", Image.open(tmp / "c3.png")),
+            ("DD-Cup (cupsize=1.0) Oblique 45° Clay", Image.open(tmp / "c4.png")),
             ("DD-Cup (cupsize=1.0) Side 90° Clay", Image.open(tmp / "c5.png")),
-            ("Soft (firmness=0.0) Side 90° Clay", Image.open(tmp / "c6.png")),
-            ("Perky (firmness=1.0) Side 90° Clay", Image.open(tmp / "c7.png")),
+            ("Horizontal Girth Slice z(x) (Natural vs DD vs A)", plot_gir),
+            ("A-Cup (cupsize=0.0) Clear 58° Clay", Image.open(tmp / "c6.png")),
+            ("Soft (firmness=0.0) Side 90° Clay", Image.open(tmp / "c7.png")),
+            ("Perky (firmness=1.0) Side 90° Clay", Image.open(tmp / "c8.png")),
+            ("Natural Lower-Pole & IMF Fold Close-Up 40° Clay", Image.open(tmp / "c9.png")),
         ]
         compose_sheet(
             OUT_DIR / out_name,
