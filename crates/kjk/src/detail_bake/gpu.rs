@@ -26,16 +26,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use asset_odyssey::module::AreaIr;
-use bevy::math::{IVec3, Vec3};
+use bevy::math::{IVec3, Vec2, Vec3};
 use vfs::resolver::Resolver;
 use wgpu::util::DeviceExt as _;
 
 use super::{
-    FAR_LIGHT, FIELD_BYTES, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
+    FAR_LIGHT, FIELD_BYTES, Facts, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
     Point, SHORT, Still, Stored, Texels, WALL_RAYS, bounds, direct, directions, field_of, points,
     room_of_name, still_placeables, stored_level, texels, write_sets,
 };
-use crate::light_probes::Level;
+use crate::light_probes::{Level, Surface};
 use crate::room_lights::Reader;
 
 /// How long the bake waits for the graphics card to finish one pass before
@@ -895,6 +895,65 @@ impl Passes<'_> {
     }
 }
 
+/// `tris` without the triangles that lie exactly on an earlier one of
+/// `tris`, with the same three corners. Which of two such triangles a ray
+/// query meets first depends on how the acceleration structure was built,
+/// and on 401dxn it changed from one build to the next. That changed which
+/// texels counted (`counts` in `gpu.wgsl`), and so the sunlit share and the
+/// colours of the texels near them. The triangle with the lowest number
+/// stays. A triangle that faces the other way is its twin, in `twins`: a
+/// ray that meets the triangle from behind takes the twin's facts.
+fn one_of_each(tris: &[u32], surfaces: &[Surface], facts: &[Facts], twins: &mut [Option<u32>]) -> Vec<u32> {
+    let key = |t: u32| {
+        let mut corners = surfaces[t as usize].corners.map(|corner| corner.to_array().map(f32::to_bits));
+        corners.sort_unstable();
+        corners
+    };
+    let mut first: super::FastMap<[[u32; 3]; 3], u32> = super::FastMap::default();
+    let mut kept = Vec::with_capacity(tris.len());
+    for &t in tris {
+        match first.get(&key(t)) {
+            None => {
+                first.insert(key(t), t);
+                kept.push(t);
+            }
+            Some(&stays) => {
+                let facing_away = facts[t as usize].normal.dot(facts[stays as usize].normal) < 0.0;
+                if facing_away && twins[stays as usize].is_none() {
+                    twins[stays as usize] = Some(t);
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// `values` (`Tri` in `gpu.wgsl`, five values to a triangle) with each
+/// twin's texture coordinates in the order of the corners of the triangle
+/// it is the twin of (`one_of_each`), so the place a ray meets on that
+/// triangle reads the twin's lightmap at the same place.
+fn twin_corners(
+    mut values: Vec<[f32; 4]>,
+    surfaces: &[Surface],
+    facts: &[Facts],
+    twins: &[Option<u32>],
+) -> Vec<[f32; 4]> {
+    for (stays, twin) in twins.iter().enumerate().filter_map(|(stays, twin)| Some((stays, (*twin)? as usize))) {
+        let corner_of = |of: usize, corner: Vec3| {
+            surfaces[of].corners.iter().position(|other| other.to_array().map(f32::to_bits) == corner.to_array().map(f32::to_bits))
+        };
+        let uv: Vec<Vec2> = (surfaces[stays].corners.iter())
+            .filter_map(|corner| corner_of(twin, *corner).map(|at| facts[twin].uv[at]))
+            .collect();
+        if let [a, b, c] = uv[..] {
+            values[5 * twin + 3] = [a.x, a.y, b.x, b.y];
+            values[5 * twin + 4][0] = c.x;
+            values[5 * twin + 4][1] = c.y;
+        }
+    }
+    values
+}
+
 /// A field laid out as the shader reads it: each lightmap's new texels one
 /// after the other, `w` 1 where a texel has a value.
 fn flat(field: &Field) -> Vec<[f32; 4]> {
@@ -1437,17 +1496,6 @@ pub(super) fn bake_lights(
             ]
         })
         .collect();
-    let tri_values: Vec<[f32; 4]> = (facts.iter())
-        .flat_map(|fact| {
-            [
-                four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
-                four(fact.albedo, 0.0),
-                four(fact.glow, 0.0),
-                [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
-                [fact.uv[2].x, fact.uv[2].y, 0.0, 0.0],
-            ]
-        })
-        .collect();
     let mut map_words: Vec<u32> = Vec::new();
     let mut field_size = 0usize;
     for map in maps.iter() {
@@ -1493,6 +1541,35 @@ pub(super) fn bake_lights(
     let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
         .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
         .collect();
+    // Triangles that lie on each other in one group leave one of them in
+    // the structure (`one_of_each`).
+    let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
+    let before = blocking.len() + held.iter().map(Vec::len).sum::<usize>();
+    let blocking = one_of_each(&blocking, surfaces, facts, &mut twins);
+    let held: Vec<Vec<u32>> = (held.iter()).map(|tris| one_of_each(tris, surfaces, facts, &mut twins)).collect();
+    let left_out = before - blocking.len() - held.iter().map(Vec::len).sum::<usize>();
+    if left_out > 0 {
+        outln!(
+            "  {left_out} triangles lie exactly on another and are left out of the acceleration structure. {} of them face the other way and are twins",
+            twins.iter().flatten().count()
+        );
+    }
+    // Each triangle's facts as the shader reads them (`Tri`). A triangle
+    // with a twin holds the twin's number plus one in `uv2.z`, and the
+    // twin's texture coordinates are in the order of its own corners.
+    let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
+        .flat_map(|(number, fact)| {
+            let twin = twins[number].map_or(0.0, |twin| (twin + 1) as f32);
+            [
+                four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
+                four(fact.albedo, 0.0),
+                four(fact.glow, 0.0),
+                [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
+                [fact.uv[2].x, fact.uv[2].y, twin, 0.0],
+            ]
+        })
+        .collect();
+    let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, surfaces, facts, &twins);
     let mut ids = blocking.clone();
     let mut starts = vec![(0u32, 1u8)];
     starts.push((ids.len() as u32, 2u8));

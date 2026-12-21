@@ -265,6 +265,18 @@ fn tri_of(hit: RayIntersection) -> u32 {
     return ids[hit.instance_custom_data + hit.primitive_index];
 }
 
+// The number plus one of the triangle that lies on `tri` and faces the
+// other way (`one_of_each` in `gpu.rs`), or 0 where it has none.
+fn twin_of(tri: Tri) -> u32 {
+    return u32(tri.uv2.z);
+}
+
+// Whether a ray toward `toward` meets the back of `tri`. A triangle with a
+// twin has no back: a ray from behind meets the twin's front.
+fn facing_away(tri: Tri, toward: vec3<f32>) -> bool {
+    return dot(tri.normal.xyz, toward) >= 0.0 && twin_of(tri) == 0u;
+}
+
 // Two directions across `normal` (`across` in `detail_bake.rs`).
 fn side_of(normal: vec3<f32>) -> vec3<f32> {
     var axis = vec3<f32>(0.0, 0.0, 1.0);
@@ -322,7 +334,7 @@ fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
         let d = wall_dirs[k].xyz;
         let direction = side * d.x + up * d.y + normal * d.z;
         let hit = first_hit(at, direction, WALL_NEAR);
-        if hit.kind != RAY_QUERY_INTERSECTION_NONE && dot(tris[tri_of(hit)].normal.xyz, direction) >= 0.0 {
+        if hit.kind != RAY_QUERY_INTERSECTION_NONE && facing_away(tris[tri_of(hit)], direction) {
             backs += 1u;
         }
     }
@@ -506,10 +518,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if hit.kind == RAY_QUERY_INTERSECTION_NONE {
             continue;
         }
-        let number = tri_of(hit);
-        let tri = tris[number];
+        var number = tri_of(hit);
+        var tri = tris[number];
         if dot(tri.normal.xyz, direction) >= 0.0 {
-            continue;
+            // A ray that meets a triangle from behind takes its twin's
+            // facts, where it has one.
+            if twin_of(tri) == 0u {
+                continue;
+            }
+            number = twin_of(tri) - 1u;
+            tri = tris[number];
         }
         var from_a = tri_light[number].xyz;
         var from_b = from_a;
