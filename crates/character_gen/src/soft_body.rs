@@ -257,8 +257,8 @@ impl RegionOscillator {
 /// Root attachment pivots in KOTOR mesh-local metres (`-X` left, `+Y` forward, `+Z` up)
 /// for pendulum rotation of `[BreastL, BreastR, GluteL, GluteR]`.
 pub const REGION_PIVOTS_KOTOR: [[f32; 3]; 4] = [
-    [-0.074, 0.088, 1.255], // BreastL (chest-wall attachment, matched to v7 compact perky crown)
-    [0.074, 0.088, 1.255],  // BreastR (chest-wall attachment, matched to v7 compact perky crown)
+    [-0.068, 0.088, 1.268], // BreastL (chest-wall attachment, matched to canonical Stage A MHR female bust)
+    [0.068, 0.088, 1.268],  // BreastR (chest-wall attachment, matched to canonical Stage A MHR female bust)
     [-0.068, -0.072, 0.910], // GluteL (pelvic attachment)
     [0.068, -0.072, 0.910],  // GluteR (pelvic attachment)
 ];

@@ -603,7 +603,7 @@ def write_custom_sidecar(
     out_sidecar_path.write_text("\n".join(out), encoding="utf-8")
 
 
-def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, override_dir: Path):
+def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, override_dir: Path, use_stage_b: bool = False):
     """Compiles locked 4K MHR v1.2.2 skin PBR maps into KOTOR `.tpc` textures.
 
     When `v2/skin_4k/{gender}_v3/` exists (Stage 3 analytic shader-exact torso bake), the BODY
@@ -617,7 +617,7 @@ def compile_4k_skin_textures(gender: str, tex_names: list[str], tex_work: Path, 
     src_dir = V2_DIR / "skin_4k" / f"{gender}_v2"
     v3_b_dir = V2_DIR / "skin_4k" / f"{gender}_v3_b"
     v3_a3_dir = V2_DIR / "skin_4k" / f"{gender}_v3_a3"
-    if (v3_b_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
+    if use_stage_b and (v3_b_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
         v3_dir = v3_b_dir
     elif (v3_a3_dir / f"{gender}_normal_dx_rgba_4k.png").is_file():
         v3_dir = v3_a3_dir
@@ -1317,6 +1317,7 @@ def export_gender(
     rz,
     lod1_raw,
     chest_morphs,
+    use_stage_b: bool = False,
 ):
     t0 = time.perf_counter()
     is_female = gender == "female"
@@ -1346,7 +1347,7 @@ def export_gender(
     uw_sb = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_b.npz"
     uw_sa = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_a.npz"
     uw_a3 = V2_DIR / "underwear" / f"{gender}_mhr_underwear_a3.npz"
-    has_stage_b = is_female and sb_p.is_file() and uw_sb.is_file()
+    has_stage_b = use_stage_b and is_female and sb_p.is_file() and uw_sb.is_file()
     uw_p = uw_sb if has_stage_b else (uw_sa if uw_sa.is_file() else (uw_a3 if uw_a3.is_file() else (V2_DIR / "underwear" / f"{gender}_mhr_underwear.npz")))
     undw = np.load(uw_p)
 
@@ -1768,7 +1769,7 @@ def export_gender(
 
     # 5. Compile 4K Skin PBR & 2K Athletic Underwear (5 swatches)
     skin_aliases = [f"{prefix}_skin", body_tex_slot]
-    compile_4k_skin_textures(gender, skin_aliases, tex_work, override_dir)
+    compile_4k_skin_textures(gender, skin_aliases, tex_work, override_dir, use_stage_b=has_stage_b)
     compile_underwear_textures(prefix, tex_work, override_dir)
 
     # 6. Unpack compiled `.mdl` back to GLB to obtain exact post-auto-split-skin vertex order
@@ -2159,8 +2160,19 @@ def export_gender(
     else:
         vx_mm, vy_mm, vz_mm = V_nat_mhr[:, 0] * 1000.0, V_nat_mhr[:, 1] * 1000.0, V_nat_mhr[:, 2] * 1000.0
         vax_mm = np.abs(vx_mm)
-        w_bl = np.zeros(len(V_nat_mhr), dtype=np.float64)
-        w_br = np.zeros(len(V_nat_mhr), dtype=np.float64)
+        if is_female:
+            w_b = (
+                _smoothstep(1208.0, 1236.0, vy_mm)
+                * (1.0 - _smoothstep(1300.0, 1336.0, vy_mm))
+                * _smoothstep(14.0, 42.0, vax_mm)
+                * (1.0 - _smoothstep(104.0, 134.0, vax_mm))
+                * _smoothstep(96.0, 132.0, vz_mm)
+            )
+            w_bl = np.where(vx_mm > 0.0, w_b, 0.0)
+            w_br = np.where(vx_mm < 0.0, w_b, 0.0)
+        else:
+            w_bl = np.zeros(len(V_nat_mhr), dtype=np.float64)
+            w_br = np.zeros(len(V_nat_mhr), dtype=np.float64)
         w_g = (
             _smoothstep(845.0, 883.0, vy_mm)
             * (1.0 - _smoothstep(970.0, 1008.0, vy_mm))
@@ -2247,6 +2259,7 @@ def main():
     import sys
     only_male = "--male-only" in sys.argv
     only_female = "--female-only" in sys.argv
+    use_stage_b = "--stage-b" in sys.argv
     t_all = time.perf_counter()
     override_dir = OUT_MOD / "override"
     models_dir = OUT_MOD / "models"
@@ -2281,6 +2294,7 @@ def main():
             rz=rz,
             lod1_raw=lod1_raw,
             chest_morphs=chest_morphs,
+            use_stage_b=use_stage_b,
         )
     if only_female and "characters" in prev_manifest and "male" in prev_manifest["characters"]:
         res_m = prev_manifest["characters"]["male"]
