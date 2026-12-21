@@ -329,7 +329,11 @@ fn model_print(ir: &ModelIr) -> u64 {
     for mesh in &ir.meshes {
         mesh.node.hash(&mut hasher);
         if let Some(node) = ir.nodes.get(mesh.node) {
-            node.world.iter().flatten().map(|value| value.to_bits()).for_each(|bits| bits.hash(&mut hasher));
+            node.world
+                .iter()
+                .flatten()
+                .map(|value| value.to_bits())
+                .for_each(|bits| bits.hash(&mut hasher));
         }
         (mesh.skin.is_some(), mesh.dangly.is_some(), mesh.referenced).hash(&mut hasher);
         mesh.texture.hash(&mut hasher);

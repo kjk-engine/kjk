@@ -610,10 +610,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             // The bake's one run would measure fewer rooms than the
             // scripts' measuring run, so the levels are measured first by
             // a run of their own, with the measuring run's rooms.
-            say(format!(
-                "Measuring each room's {} level…",
-                plan.entry.of
-            ));
+            say(format!("Measuring each room's {} level…", plan.entry.of));
             measure_levels(plan, share, weigh, &levels_path)?;
             say(format!(
                 "Baking ({share} of each room's {} level)…",

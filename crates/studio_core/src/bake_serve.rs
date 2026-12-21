@@ -98,7 +98,11 @@ impl Request {
         match words.as_slice() {
             ["quit"] => Ok(Request::Quit),
             ["bake", lights, out, kind, rest @ ..] => {
-                if let Some(why) = [lights, out].into_iter().chain(rest).find_map(|path| unfit_path(path)) {
+                if let Some(why) = [lights, out]
+                    .into_iter()
+                    .chain(rest)
+                    .find_map(|path| unfit_path(path))
+                {
                     return Err(format!("the request's {why}: {line}"));
                 }
                 let levels = match (*kind, rest) {
@@ -140,12 +144,18 @@ impl Answer {
             .strip_prefix(TAG)?
             .strip_prefix('\t')?;
         let words: Vec<&str> = rest.splitn(2, '\t').collect();
-        let seconds = |text: &str| text.parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0);
+        let seconds = |text: &str| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+        };
         Some(match words.as_slice() {
             ["ready"] => Ok(Answer::Ready),
             ["baked", time] => match seconds(time) {
                 Some(seconds) => Ok(Answer::Baked(seconds)),
-                None => Err(format!("the bake's time {time:?} is not a number of seconds")),
+                None => Err(format!(
+                    "the bake's time {time:?} is not a number of seconds"
+                )),
             },
             ["failed", why] => Ok(Answer::Failed(why.to_string())),
             _ => Err(format!("the answer {rest:?} is not understood")),

@@ -188,8 +188,11 @@ impl AreaData {
     /// parse: as the area loaded, or as it was read again (`reload`) while
     /// its last good text is kept.
     pub fn light_problem(&self) -> Option<&str> {
-        (self.refused.get(&System::Lights).map(|(_, why)| why.as_str()))
-            .or(self.lights.problem.as_deref())
+        (self
+            .refused
+            .get(&System::Lights)
+            .map(|(_, why)| why.as_str()))
+        .or(self.lights.problem.as_deref())
     }
 
     /// Whether any mod replaces a room or a model.
