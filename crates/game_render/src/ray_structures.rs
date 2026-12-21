@@ -351,9 +351,12 @@ const PROP_MASK: u8 = 4;
 /// hardware-opaque query against `ROOM_MASK | DOOR_MASK` (`10`).
 const DOOR_MASK: u8 = 8;
 
-/// Extra mask bit carried only by characters (`MASK | CHAR_MASK = 17`) so
-/// character-only rays (such as baked-room fitted light shadows) skip
-/// placeables and doors in hardware BVH traversal.
+/// Base mask bit carried only by characters (`bits 4..=7`, 4 buckets indexed
+/// by `caster_slot & 3` combined with `MASK` -> `0x11, 0x21, 0x41, 0x81`).
+/// Splitting characters across 4 hardware TLAS mask buckets lets shadow rays
+/// skip ~75% of non-eligible characters in hardware BVH traversal before
+/// entering their BLAS or candidate intersection callbacks, while `RAY_WALLS`
+/// (`3`) still hits all characters via `MASK`.
 const CHAR_MASK: u8 = 16;
 
 /// Render-side streaming slot owner for a ray-traced room mesh or prop/door
@@ -741,10 +744,23 @@ struct Still {
 /// Stable identity of one posed or swayed character mesh: `(owner_model, mesh, ordinal)`.
 type PosedKey = (u32, AssetId<Mesh>, u16);
 
-/// A character's mesh's structure, built from the placed vertices. Keyed by
-/// stable `(owner_model, mesh, ordinal)` so shifting `SkinOnce` offsets never
-/// invalidates the BLAS handle. `first` is its current first vertex in the
-/// vertex buffer, and `shown` is the last frame an instance used it.
+/// One skinned mesh geometry inside a character's merged `PosedGroup` BLAS.
+struct PosedGeom {
+    mesh: AssetId<Mesh>,
+    first: u32,
+    size: BlasTriangleGeometrySizeDescriptor,
+}
+
+/// All posed skinned meshes of one character merged into a single multi-geometry BLAS.
+struct PosedGroup {
+    geoms: Vec<PosedGeom>,
+    blas: Blas,
+    built: bool,
+    shown: u32,
+}
+
+/// A swaying character mesh's structure, built from the placed vertices. Keyed by
+/// stable `(owner_model, mesh, ordinal)` so shifting offsets never invalidates the BLAS handle.
 struct Posed {
     mesh: AssetId<Mesh>,
     first: u32,
@@ -878,7 +894,7 @@ pub struct RayStructures {
     room_tris: Buffer,
     /// Allocated triangle capacity of `room_tris`.
     room_tris_cap: usize,
-    posed: HashMap<PosedKey, Posed>,
+    posed: HashMap<u32, PosedGroup>,
     swayed: HashMap<PosedKey, Posed>,
     last_skinned: Option<BufferId>,
     last_sway: Option<BufferId>,
@@ -1452,8 +1468,12 @@ fn source_of<'a>(
     })
 }
 
-/// A new bottom-level structure for one mesh of `size`.
-fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fast: bool) -> Blas {
+/// A new bottom-level structure for one or more geometries of `sizes`.
+fn new_blas_multi(
+    device: &RenderDevice,
+    sizes: Vec<BlasTriangleGeometrySizeDescriptor>,
+    fast: bool,
+) -> Blas {
     BLAS_CREATED.fetch_add(1, Ordering::Relaxed);
     device.wgpu_device().create_blas(
         &CreateBlasDescriptor {
@@ -1470,10 +1490,13 @@ fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fa
                 AccelerationStructureUpdateMode::Build
             },
         },
-        BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![size.clone()],
-        },
+        BlasGeometrySizeDescriptors::Triangles { descriptors: sizes },
     )
+}
+
+/// A new bottom-level structure for one mesh of `size`.
+fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fast: bool) -> Blas {
+    new_blas_multi(device, vec![size.clone()], fast)
 }
 
 /// The mesh `id` as one geometry of a merged structure, placed by `placed`.
@@ -1645,7 +1668,7 @@ fn settle_props(
             {
                 continue;
             }
-            if source_of(prop.mesh, buffers, None, prop.opaque)
+            if source_of(prop.mesh, buffers, None, false)
                 .is_some_and(|source| source.vertices.is_some())
             {
                 to_add.push((key, *prop));
@@ -1686,7 +1709,7 @@ fn settle_props(
                 merged.member_chunk.remove(&key);
                 continue;
             };
-            let Some(input) = input_of(prop.mesh, buffers, prop.opaque, rows(prop.placed)) else {
+            let Some(input) = input_of(prop.mesh, buffers, false, rows(prop.placed)) else {
                 merged.member_chunk.remove(&key);
                 continue;
             };
@@ -1744,8 +1767,7 @@ fn settle_props(
                 let Some((key, prop)) = remaining.next() else {
                     break;
                 };
-                let Some(input) = input_of(prop.mesh, buffers, prop.opaque, rows(prop.placed))
-                else {
+                let Some(input) = input_of(prop.mesh, buffers, false, rows(prop.placed)) else {
                     continue;
                 };
                 merged.member_chunk.insert(key, chunk_idx);
@@ -2132,7 +2154,7 @@ pub(crate) fn build(
     };
     // Each instance: which structure, where it is placed, and its number.
     enum Of {
-        Posed(PosedKey),
+        Posed(u32),
         Swayed(PosedKey),
         Still(AssetId<Mesh>),
         Props(usize, usize),
@@ -2155,55 +2177,34 @@ pub(crate) fn build(
     let mut character_triangles = 0u64;
     let mut rigid = 0u64;
     let mut active_posed = 0u64;
-    // Dirty or unbuilt character pieces to rebuild this frame: (key, first_index).
-    let mut character_to_build: Vec<(PosedKey, u32)> = Vec::new();
+    // Dirty or unbuilt character pieces to rebuild this frame.
+    let mut character_to_build: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut swayed_to_build: Vec<(PosedKey, u32)> = Vec::new();
+    type PosedOwnerEntry = (PosedKey, PosedGeom, u32, bool);
+    let mut posed_by_owner: HashMap<u32, (u32, Vec<PosedOwnerEntry>)> = HashMap::new();
     for piece in pieces {
         match piece.placed {
             RayPlaced::Posed { first, count } => {
-                let Some(source) = skinned.and_then(|_| {
-                    source_of(piece.mesh, buffers, Some((first, count)), piece.opaque)
-                }) else {
+                let Some(source) = skinned
+                    .and_then(|_| source_of(piece.mesh, buffers, Some((first, count)), false))
+                else {
                     unfit += 1;
                     continue;
                 };
-                let key = piece.key;
-                let need_build = if let Some(held) = structures.posed.get_mut(&key)
-                    && held.size == source.size
-                {
-                    let offset_changed = held.first != first;
-                    held.first = first;
-                    held.shown = frame;
-                    !held.built || piece.dirty || offset_changed || skinned_changed
-                } else {
-                    if structures.posed.contains_key(&key) {
-                        BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
-                    }
-                    structures.posed.insert(
-                        key,
-                        Posed {
-                            mesh: piece.mesh,
-                            first,
-                            blas: new_blas(&device, &source.size, true),
-                            size: source.size,
-                            built: false,
-                            shown: frame,
-                        },
-                    );
-                    true
-                };
-                if need_build {
-                    character_to_build.push((key, source.indices.1));
-                }
-                if let Some(held) = structures.posed.get(&key) {
-                    character_triangles += u64::from(held.size.index_count.unwrap_or(0) / 3);
-                }
-                active_posed += 1;
-                push_cand(
-                    primary_slot,
-                    TlasKind::Character,
-                    (Of::Posed(key), IDENTITY, piece.number),
-                );
+                let owner = piece.key.0;
+                let entry = posed_by_owner
+                    .entry(owner)
+                    .or_insert_with(|| (piece.number, Vec::new()));
+                entry.1.push((
+                    piece.key,
+                    PosedGeom {
+                        mesh: piece.mesh,
+                        first,
+                        size: source.size,
+                    },
+                    source.indices.1,
+                    piece.dirty,
+                ));
             }
             RayPlaced::Swayed {
                 matrix,
@@ -2213,14 +2214,15 @@ pub(crate) fn build(
                 let Some(&placed) = matrices.get(matrix as usize) else {
                     continue;
                 };
-                let Some(source) = sway_list.and_then(|_| {
-                    source_of(piece.mesh, buffers, Some((first, count)), piece.opaque)
-                }) else {
+                let Some(source) = sway_list
+                    .and_then(|_| source_of(piece.mesh, buffers, Some((first, count)), false))
+                else {
                     unfit += 1;
                     continue;
                 };
                 let key = piece.key;
                 let need_build = if let Some(held) = structures.swayed.get_mut(&key)
+                    && held.mesh == piece.mesh
                     && held.size == source.size
                 {
                     let offset_changed = held.first != first;
@@ -2264,7 +2266,7 @@ pub(crate) fn build(
                     (&mut structures.still, frame),
                     piece.mesh,
                     buffers,
-                    piece.opaque,
+                    false,
                     &device,
                 ) {
                     push_cand(
@@ -2278,6 +2280,78 @@ pub(crate) fn build(
                 }
             }
         }
+    }
+    let mut posed_owners: Vec<(u32, (u32, Vec<PosedOwnerEntry>))> =
+        posed_by_owner.into_iter().collect();
+    posed_owners.sort_unstable_by_key(|(owner, _)| *owner);
+    for (owner, (number, mut entries)) in posed_owners {
+        entries.sort_unstable_by_key(|(key, ..)| *key);
+        entries.truncate(per);
+        if entries.is_empty() {
+            continue;
+        }
+        // Require matching mesh IDs as well as descriptor sizes so swapping a
+        // mesh with identical vertex/index counts never runs an invalid in-place
+        // BLAS refit (`PreferUpdate`) against different index topology.
+        let same_layout = structures.posed.get(&owner).is_some_and(|held| {
+            held.geoms.len() == entries.len()
+                && held
+                    .geoms
+                    .iter()
+                    .zip(entries.iter())
+                    .all(|(h, (_, g, _, _))| h.mesh == g.mesh && h.size == g.size)
+        });
+        let need_build = if same_layout {
+            let held = structures.posed.get_mut(&owner).unwrap();
+            let mut changed = false;
+            for (h, (_, g, _, dirty)) in held.geoms.iter_mut().zip(entries.iter()) {
+                if h.first != g.first || *dirty {
+                    changed = true;
+                }
+                h.first = g.first;
+            }
+            held.shown = frame;
+            !held.built || changed || skinned_changed
+        } else {
+            if structures.posed.contains_key(&owner) {
+                BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+            let sizes: Vec<BlasTriangleGeometrySizeDescriptor> =
+                entries.iter().map(|(_, g, _, _)| g.size.clone()).collect();
+            let geoms: Vec<PosedGeom> = entries
+                .iter()
+                .map(|(_, g, _, _)| PosedGeom {
+                    mesh: g.mesh,
+                    first: g.first,
+                    size: g.size.clone(),
+                })
+                .collect();
+            structures.posed.insert(
+                owner,
+                PosedGroup {
+                    geoms,
+                    blas: new_blas_multi(&device, sizes, true),
+                    built: false,
+                    shown: frame,
+                },
+            );
+            true
+        };
+        if need_build {
+            let first_indices: Vec<u32> = entries.iter().map(|(_, _, fi, _)| *fi).collect();
+            character_to_build.push((owner, first_indices));
+        }
+        if let Some(held) = structures.posed.get(&owner) {
+            for g in &held.geoms {
+                character_triangles += u64::from(g.size.index_count.unwrap_or(0) / 3);
+            }
+        }
+        active_posed += 1;
+        push_cand(
+            primary_slot,
+            TlasKind::Character,
+            (Of::Posed(owner), IDENTITY, number),
+        );
     }
     let posed_before = structures.posed.len();
     structures
@@ -2319,7 +2393,7 @@ pub(crate) fn build(
             (&mut structures.still, frame),
             prop.mesh,
             buffers,
-            prop.opaque,
+            false,
             &device,
         ) {
             let origin = structures.slot_origin(prop.slot);
@@ -2427,14 +2501,17 @@ pub(crate) fn build(
 
     // Mark every BLAS that will be built in the coalesced pass below as built
     // before populating TLAS slots so TLAS and all BLASes build in one call.
-    let mut valid_char_builds: Vec<(PosedKey, u32)> = Vec::new();
+    let mut valid_char_builds: Vec<(u32, Vec<u32>)> = Vec::new();
     if skinned.is_some() {
-        for (key, first_index) in character_to_build {
-            if let Some(held) = structures.posed.get_mut(&key)
-                && allocator.mesh_index_slice(&held.mesh).is_some()
+        for (owner, first_indices) in character_to_build {
+            if let Some(held) = structures.posed.get_mut(&owner)
+                && held
+                    .geoms
+                    .iter()
+                    .all(|g| allocator.mesh_index_slice(&g.mesh).is_some())
             {
                 held.built = true;
-                valid_char_builds.push((key, first_index));
+                valid_char_builds.push((owner, first_indices));
             }
         }
     }
@@ -2490,7 +2567,8 @@ pub(crate) fn build(
             } else if number & (PROP | MERGED) != 0 {
                 MASK | PROP_MASK
             } else {
-                MASK | CHAR_MASK
+                let slot = (number >> 10) & 63;
+                MASK | (CHAR_MASK << (slot & 3))
             };
             let blas = match of {
                 Of::Posed(key) => posed
@@ -2536,23 +2614,29 @@ pub(crate) fn build(
             + room_inputs.len(),
     );
     if let Some(skinned) = skinned {
-        for (key, first_index) in &valid_char_builds {
-            if let Some(held) = posed.get(key)
-                && let Some(indices) = allocator.mesh_index_slice(&held.mesh)
-            {
-                all_blas.push(BlasBuildEntry {
-                    blas: &held.blas,
-                    geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
-                        size: &held.size,
-                        vertex_buffer: skinned,
-                        first_vertex: held.first,
-                        vertex_stride: skin_once::PLACED,
-                        index_buffer: Some(indices.buffer),
-                        first_index: Some(*first_index),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    }]),
-                });
+        for (owner, first_indices) in &valid_char_builds {
+            if let Some(held) = posed.get(owner) {
+                let mut geoms = Vec::with_capacity(held.geoms.len());
+                for (g, &first_index) in held.geoms.iter().zip(first_indices.iter()) {
+                    if let Some(indices) = allocator.mesh_index_slice(&g.mesh) {
+                        geoms.push(BlasTriangleGeometry {
+                            size: &g.size,
+                            vertex_buffer: skinned,
+                            first_vertex: g.first,
+                            vertex_stride: skin_once::PLACED,
+                            index_buffer: Some(indices.buffer),
+                            first_index: Some(first_index),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        });
+                    }
+                }
+                if geoms.len() == held.geoms.len() {
+                    all_blas.push(BlasBuildEntry {
+                        blas: &held.blas,
+                        geometry: BlasGeometries::TriangleGeometries(geoms),
+                    });
+                }
             }
         }
     }
