@@ -83,6 +83,7 @@ pub mod timing;
 pub mod trace;
 pub mod transition;
 pub mod traps;
+pub mod universe;
 pub mod visuals;
 pub mod walk;
 mod wire;
@@ -111,7 +112,16 @@ pub use sim_core::cold_cx::{
     LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
-pub use sim_core::{CellId, DecodeError, LocalOwnerKey, SimId, SimRng, SnapshotHash, id_space};
+pub use sim_core::{
+    CampaignIdAllocator, CellFrame, CellId, CellKind, CrossingEntry, DecodeError, IdLeaseBlock,
+    LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, LocalOwnerKey, MAX_ACTIVE_CELLS_M4,
+    PortalSpec, RigidXform, SimId, SimRng, SnapshotHash, UniverseMode, derive_cell_rng_streams,
+    frame_xform, id_space,
+};
+pub use sim_world::{
+    ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
+    PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
+};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
@@ -120,6 +130,7 @@ pub use snapshot::{
     room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
+pub use universe::{StashedCell, Universe, UniverseStep};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;

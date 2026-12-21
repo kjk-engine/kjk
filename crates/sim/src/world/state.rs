@@ -1283,6 +1283,9 @@ fn populate_resources(
     ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
     world.insert_resource(sim_world::ClassicStepView::default());
+    world.insert_resource(sim_world::CampaignOverlay::default());
+    world.insert_resource(sim_world::UniversePartyView::default());
+    world.insert_resource(sim_world::PortalNeighborView::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));

@@ -32,6 +32,7 @@ pub mod skeleton;
 pub mod stages;
 pub mod stances;
 pub mod step;
+pub mod universe_views;
 pub mod walk;
 pub mod world;
 
@@ -51,7 +52,7 @@ pub use ground_nav::{
     MAX_REPLICATED_EXCHANGES, ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle,
     classify_exchange_kind, creature_model, opt_sim_id, walks_or_runs_motion,
 };
-pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
+pub use history::{Fence, HISTORY, History, REWIND_MS, RehomedHistory, Stand};
 pub use hooks::{
     ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
 };
@@ -88,6 +89,10 @@ pub use step::{
     Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
     SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
     humanoid_space_with_rules,
+};
+pub use universe_views::{
+    ActiveEntityEntry, CampaignIntent, CampaignOverlay, PortalNeighbor, PortalNeighborView,
+    SeamEntityPose, UniversePartyView,
 };
 pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,

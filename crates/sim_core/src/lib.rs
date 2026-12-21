@@ -13,10 +13,16 @@ pub mod math;
 pub mod rng;
 mod row;
 pub mod sim_v7;
+pub mod universe;
 pub mod wire;
 
 pub use hash::SnapshotHash;
 pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use rng::SimRng;
 pub use row::ComponentRow;
+pub use universe::{
+    CampaignIdAllocator, CellFrame, CellKind, CrossingEntry, FRAME_UNIT_SCALE, IdLeaseBlock,
+    LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, MAX_ACTIVE_CELLS_M4, PortalSpec,
+    RigidXform, UniverseMode, derive_cell_rng_streams, frame_xform, world_origin_units_256,
+};
 pub use wire::DecodeError;
