@@ -1657,7 +1657,7 @@ pub(super) fn bake_lights(
                 four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
                 [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
                 [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
-                fact.solid.unwrap_or_default().map(f32::from_bits),
+                fact.solid.unwrap_or([0; 4]).map(f32::from_bits),
             ]
         })
         .collect();
