@@ -5,32 +5,55 @@
 // A bright facet is anchored in each cell. Its intensity varies
 // continuously with the viewing direction. Keep the point away from
 // cell boundaries and fade it before the pixel spans the cell.
-fn sand_facet(p: vec2<f32>, eye: vec3<f32>, width: f32) -> f32 {
-    let q = p * 42.0;
+fn sand_facet(p: vec2<f32>, half_way: vec3<f32>, normal: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let q = p * 57.0;
+    let width = max(length(dx), length(dy));
     let id = floor(q);
     let seed = fract(vec3<f32>(id.x, id.y, id.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
     let s = seed + dot(seed, seed.yzx + vec3<f32>(33.33));
     let h = fract((s.xxy + s.yzz) * s.zyx);
     let offset = fract(q) - (vec2<f32>(0.28) + 0.44 * h.xy);
-    let radius = clamp(width * 42.0, 0.043, 0.22);
-    let point = 1.0 - smoothstep(0.18 * radius, radius, length(offset));
-    let orientation = vec3<f32>(h.xy * 2.0 - 1.0, 0.64);
-    let phase = h.z * 6.2831853 + dot(eye, orientation) * 11.0;
-    let flash = smoothstep(0.84, 0.999, cos(phase));
-    return point * flash * (1.0 - smoothstep(0.003, 0.009, width));
+    // Invert the local pixel footprint to keep a facet round in the
+    // image even when one side of the pixel covers much more ground.
+    let across = dx * 57.0;
+    let along = dy * 57.0;
+    let det = abs(across.x * along.y - along.x * across.y);
+    let delta = vec2<f32>(offset.x * along.y - offset.y * along.x,
+                         offset.y * across.x - offset.x * across.y);
+    let pixels = length(delta) / max(det, 0.000001);
+    let radius = 0.94 + 0.55 * h.y;
+    let point = (1.0 - smoothstep(0.13, radius, pixels)) * (1.0 - smoothstep(0.18, 0.28, length(offset)));
+    let angle = h.z * 6.2831853;
+    let tip = vec3<f32>(cos(angle), 0.0, sin(angle)) * (0.08 + 1.08 * h.y);
+    let facet = normalize(normal + tip);
+    let flash = smoothstep(0.967, 0.9994, dot(half_way, facet));
+    return (0.16 + 0.84 * h.x * h.x) * point * flash * (1.0 - smoothstep(0.0026, 0.0075, width));
 }
 
-fn sand_drift(flat_game: vec2<f32>, wind: vec2<f32>, up: f32, footprint: f32, seconds: f32) -> f32 {
+// Integrate a shallow wind-blown layer between the surface and the
+// eye. Each height samples the same gust with a different wind speed.
+fn sand_drift(flat_game: vec2<f32>, wind: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, footprint: f32, seconds: f32) -> f32 {
     let flow = normalize(wind);
     let side = vec2<f32>(-flow.y, flow.x);
     let p = vec2<f32>(dot(flat_game, flow), dot(flat_game, side));
     let travel = seconds * length(wind);
-    let bend = ground_value_noise(p * vec2<f32>(0.31, 0.64)) - 0.5;
-    let gust = ground_value_noise((p - vec2<f32>(travel * 0.52, 0.0)) * vec2<f32>(0.21, 0.68));
-    let streak = ground_value_noise(vec2<f32>((p.x - travel * 0.28) * 4.2, (p.y + 0.49 * bend) * 57.0));
-    let eddy = ground_value_noise(vec2<f32>((p.x - travel * 0.21) * 1.4, (p.y + 0.3 * bend) * 5.2));
-    let veil = smoothstep(0.43, 0.87, gust) * smoothstep(0.58, 0.93, up);
-    let fine = (1.0 - smoothstep(0.004, 0.022, footprint)) * (streak - 0.5);
-    return 1.0 + veil * (0.038 + 0.095 * eddy + 0.18 * fine);
+    let rise = max(0.09, dot(face, eye));
+    let ray = vec2<f32>(eye.x, -eye.z) / rise;
+    let across = vec2<f32>(dot(ray, flow), dot(ray, side));
+    let gust = ground_value_noise((p - vec2<f32>(travel * 0.32, 0.0)) * vec2<f32>(0.31, 0.51));
+    let veil = smoothstep(0.49, 0.80, gust) * smoothstep(0.54, 0.91, face.y);
+    if veil < 0.003 { return 0.0; }
+    var mass = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let t = (f32(i) + 0.5) * 0.25;
+        let q = p + across * (0.18 * t * t);
+        let bend = ground_value_noise(q * vec2<f32>(0.52, 0.81)) - 0.5;
+        let surge = vec2<f32>(q.x - travel * 0.46, q.y + 0.34 * bend);
+        let clump = ground_value_noise(surge * vec2<f32>(0.83, 6.1));
+        let grains = ground_value_noise((surge - vec2<f32>(travel * 0.14, 0.0)) * vec2<f32>(6.5, 24.0));
+        let fine = (1.0 - smoothstep(0.01, 0.06, footprint)) * (grains - 0.5);
+        mass += (1.0 - t) * smoothstep(0.37, 0.83, clump + 0.47 * fine);
+    }
+    return min(0.145, veil * mass * (0.052 + 0.006 / rise));
 }
 }

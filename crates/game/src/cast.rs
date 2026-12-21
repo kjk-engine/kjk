@@ -5696,6 +5696,7 @@ impl Cast {
                     id,
                     crate::footprints::Walker {
                         at: soles(at.origin).truncate(),
+                        sole_z: soles(at.origin).z,
                         grounded: at.state.ground.is_some(),
                         run: x.hypot(y) * UNIT > 3.0,
                         scale: legs.boot_scale(),

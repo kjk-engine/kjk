@@ -70,6 +70,119 @@ struct AtmosphereAssets {
     cone_tex: Option<Handle<Image>>,
 }
 
+// A step starts two small clouds. Their initial kick falls away as they
+// expand and are carried downwind. The next Update sees last PostUpdate's
+// new contacts, separate from the canvas tiles redrawn for old prints.
+#[derive(Component)]
+struct StepDust {
+    start: Vec3,
+    wind: Vec3,
+    kick: Vec3,
+    born: f32,
+    roll: f32,
+    material: Handle<OdysseyMaterial>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_dust(
+    mut commands: Commands,
+    scene: Option<Res<SceneContent>>,
+    frame: Option<Res<kjk_game::ground::GroundCanvasFrame>>,
+    time: Res<Time>,
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    mut live: Query<(Entity, &StepDust, &mut Transform)>,
+    mut assets: ResMut<AtmosphereAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut animated: ResMut<crate::material::Animated>,
+) {
+    let (Some(scene), Some(frame)) = (scene, frame) else {
+        return;
+    };
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
+    let now = time.elapsed_secs();
+    for (entity, puff, mut tf) in &mut live {
+        let age = now - puff.born;
+        if !(0.0..1.06).contains(&age) || scene.is_changed() {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let t = age / 1.06;
+        let impulse = 1.0 - (-6.0 * age).exp();
+        tf.translation = puff.start + puff.kick * impulse + puff.wind * (age * 0.14 * t);
+        tf.rotation = camera.rotation() * Quat::from_rotation_z(puff.roll + age);
+        tf.scale = Vec3::splat(0.13 + 0.63 * impulse + 0.12 * t);
+        let alpha = 0.98 * (age * 28.0).min(1.0) * (1.0 - t).powi(2);
+        if !animated.tint(puff.material.id(), (Vec3::ONE, alpha), &mut materials)
+            && let Some(mut mat) = materials.get_mut(&puff.material)
+        {
+            mat.params.tint.w = alpha;
+        }
+    }
+    if frame.prints.dust.is_empty() || scene.is_changed() {
+        return;
+    }
+    let quad = assets
+        .mesh
+        .get_or_insert_with(|| meshes.add(make_unit_quad()))
+        .clone();
+    let texture = assets
+        .texture
+        .get_or_insert_with(|| images.add(make_steam_texture()))
+        .clone();
+    let lighting = Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let area = scene.0.area_light();
+    for &(at, wind) in &frame.prints.dust {
+        let start = game_to_bevy() * at;
+        if start.distance_squared(camera.translation()) > 900.0 {
+            continue;
+        }
+        let angle = at.x * 17.1 + at.y * 8.7;
+        for sign in [-1.0_f32, 1.0] {
+            let kick = Vec3::new(angle.cos() * sign, 2.1 + 0.8 * sign, angle.sin() * sign) * 0.10;
+            let mat = OdysseyMaterial::new(
+                Vec4::new(1.0, 0.78, 0.45, 0.55),
+                Some(texture.clone()),
+                None,
+                None,
+                Surface::Blend,
+                &lighting,
+                &area,
+            )
+            .unlit_unshadowed();
+            let material = materials.add(mat);
+            commands.spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(start)
+                    .with_rotation(camera.rotation())
+                    .with_scale(Vec3::splat(0.13)),
+                SceneEntity,
+                StepDust {
+                    start,
+                    wind: game_to_bevy() * wind.extend(0.0),
+                    kick,
+                    born: now,
+                    roll: angle * sign,
+                    material,
+                },
+            ));
+        }
+    }
+}
+
 fn make_steam_texture() -> Image {
     const SIZE: u32 = 128;
     let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
@@ -720,6 +833,7 @@ impl Plugin for WeatherAndFogPlugin {
             crate::water_falls::WaterFallsPlugin,
         ))
         .init_resource::<AtmosphereAssets>()
+        .add_systems(Update, step_dust)
         .add_systems(
             Update,
             // The grid's light texture is sized for the area this frame.

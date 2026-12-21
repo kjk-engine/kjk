@@ -11,6 +11,7 @@ pub const WORDS: usize = LIMIT * (8 + PER_CELL / 2);
 
 pub(crate) struct Walker {
     pub at: Vec2,
+    pub sole_z: f32,
     pub grounded: bool,
     pub run: bool,
     pub scale: f32,
@@ -59,6 +60,8 @@ pub struct Changes {
     pub writes: Vec<(usize, [u32; 8])>,
     pub settled: Vec<(usize, u32)>,
     pub dirty: Vec<Sole>,
+    /// Newly pressed dry sand, game-space contact and wind velocity.
+    pub dust: Vec<(Vec3, Vec2)>,
 }
 
 struct Print {
@@ -83,6 +86,7 @@ pub(crate) struct List {
 }
 
 struct Step {
+    sole_z: f32,
     sole: Sole,
     boot: u32,
     variant: u32,
@@ -115,6 +119,7 @@ impl Track {
                 .wrapping_add(id.rotate_left(17))
                 >> 28;
             steps.push(Step {
+                sole_z: w.sole_z,
                 sole: Sole {
                     at,
                     forward,
@@ -251,14 +256,15 @@ impl List {
         }
         self.serial += 1;
         p.order = self.serial;
-        self.rising.push_back((now + f64::from(p.rise_s), i, p.order));
+        self.rising
+            .push_back((now + f64::from(p.rise_s), i, p.order));
         changes.writes.push((i * 8, p.words));
         changes.dirty.push(p.sole);
         self.prints[i] = Some(p);
     }
 }
 
-fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
+fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, bool)> {
     let set = g.stamps.as_ref()?;
     let (rule, _, ids) = set.boots.as_ref()?;
     let sole = step.sole;
@@ -321,14 +327,17 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<Print> {
             step.boot, sole.at, sole.forward
         );
     }
-    Some(Print {
-        sole,
-        boot: step.boot,
-        depth,
-        words,
-        order: 0,
-        rise_s: look.rise_s,
-    })
+    Some((
+        Print {
+            sole,
+            boot: step.boot,
+            depth,
+            words,
+            order: 0,
+            rise_s: look.rise_s,
+        },
+        here.dust == Some(collision::Ground::Sand) && wet < 0.1,
+    ))
 }
 
 pub(crate) fn update(
@@ -372,7 +381,12 @@ pub(crate) fn update(
     let mut rows = BTreeSet::new();
     for step in steps {
         let pool = water.map_or(0., |w| w.at(step.sole.at));
-        if let Some(p) = press(g, step, pool, time.elapsed_secs_wrapped()) {
+        let contact = step.sole.at.extend(step.sole_z);
+        if let Some((p, sandy)) = press(g, step, pool, time.elapsed_secs_wrapped()) {
+            let wind = Vec2::from_array(g.ground.sand_wind);
+            if sandy && wind.length_squared() > 0.0001 {
+                changes.dust.push((contact, wind));
+            }
             list.add(p, now, canvas, changes, &mut rows);
         }
     }

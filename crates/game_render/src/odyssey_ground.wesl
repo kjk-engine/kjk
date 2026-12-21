@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share
+    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share, print_look
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
@@ -45,6 +45,7 @@ var<private> canvas_t: f32;
 // hollows, over it on the cover's pieces), and how much of the relief is
 // drawn there. With the pixel's layer weights, footprint and face, for
 // the relief's shadows (`ground_shadow`).
+var<private> sand_air: f32;
 var<private> ground_hit: vec4<f32>;
 var<private> ground_hit_w: vec4<f32>;
 var<private> ground_hit_across: vec2<f32>;
@@ -112,7 +113,9 @@ fn ground_surface_at(
     debris: f32,
 ) -> GroundPixel {
     let w = ground_weights(world, lit);
-    let fade = (1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position))) * slope_fade;
+    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    let reach = select(vec2<f32>(8.0, 16.0), vec2<f32>(11.0, 26.0), sand);
+    let fade = (1.0 - smoothstep(reach.x, reach.y, distance(world, view.world_position))) * slope_fade;
     ground_hit_w = w;
     ground_hit_across = across;
     ground_hit_along = along;
@@ -191,7 +194,7 @@ fn ground_surface_at(
     // Only a majority material can carry detail. Its weight goes to
     // zero at a tie so a change of layer never switches grain abruptly.
     let grain = fade * smoothstep(0.5, 0.75, grain_weight * scale);
-    if ground.water_look.y > 0.5 && grain > 0.0 {
+    if !sand && ground.water_look.y > 0.5 && grain > 0.0 {
         let t = ground.tiles[grain_layer] * 4.7;
         let uv = game * t + vec2<f32>(0.24, 0.61);
         let fine = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, grain_layer, across * t, along * t);
@@ -216,7 +219,8 @@ fn ground_surface_at(
         let mud = -(1.0 - mud_height) * relief;
         let rest = -0.5 * relief;
         var st = stamps_at_time(game, across, along, true, globals.time, debris);
-        let pressed = mud + (rest - mud) * 0.85 * st.press + st.dz;
+        let flatten = select(0.85, print_look(st.press_look, 2u).z, sand);
+        let pressed = mud + (rest - mud) * flatten * st.press + st.dz;
         let drawn = ground_hit.w;
         // The boot pressed the mud's grain smooth: inside a print the mud's
         // own tilt and colour give way to the sole's (polish judge), and the
@@ -231,12 +235,23 @@ fn ground_surface_at(
         out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
         out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
-        out.occlusion *= 1.0 - 0.72 * hollow;
-        out.colour *= 1.0 - 0.37 * hollow;
-        out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);
-        out.roughness = mix(out.roughness, 0.59 - 0.24 * grit, st.rim);
-        out.occlusion *= 1.0 - 0.6 * st.around;
-        out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
+        if sand {
+            // Light scattered from the opposite wall keeps dry impressions
+            // warm. Let the raised lip catch direct light on the windward side.
+            let wall_light = dot(st.tilt, -normalize(ground.hex_look.zw));
+            out.normal = mix(out.normal, st.tilt * 0.67, st.boot);
+            out.colour = mix(out.colour, ground_bed, 0.99 * st.boot);
+            out.colour *= 1.0 - 0.32 * hollow + 0.29 * st.rim + 0.34 * wall_light;
+            out.occlusion *= 1.0 - 0.19 * hollow;
+            out.roughness = mix(out.roughness, 0.84, st.boot);
+        } else {
+            out.occlusion *= 1.0 - 0.72 * hollow;
+            out.colour *= 1.0 - 0.37 * hollow;
+            out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);
+            out.roughness = mix(out.roughness, 0.59 - 0.24 * grit, st.rim);
+            out.occlusion *= 1.0 - 0.6 * st.around;
+            out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
+        }
         // The bottom of a deep print holds water, an old one more. Its
         // steep walls do not: there the water would mirror the sky in a
         // thin white crescent (judge, round 2).
@@ -328,7 +343,7 @@ fn ground_surface_at(
         out.roughness = mix(out.roughness, min(out.roughness, 0.3), wet);
         out.colour *= 1.0 - 0.25 * wet * (1.0 - 0.5 * far);
     }
-    out.normal *= 1.0 - 0.4 * far;
+    if !sand { out.normal *= 1.0 - 0.4 * far; }
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     // Over tens of metres (`wander.x` of 9 m), or over the patches a ground
@@ -348,14 +363,29 @@ fn ground_surface_at(
     // A nonzero sand wind opts this floor into drifting grains. The
     // relief stays fixed while fine streamers cross it in broader gusts.
     let wind = ground.hex_look.zw;
-    if dot(wind, wind) > 0.0001 && !covered {
+    if sand && !covered {
         let width = max(length(across), length(along));
-        let spark = sand_facet(game, eye, width) * (1.0 - ground_boot);
-        out.colour += vec3<f32>(2.8, 2.35, 1.7) * spark * out.occlusion;
-        out.colour *= sand_drift(flat_game, wind, face.y, max(length(across), length(along)), globals.time);
+        sand_air = sand_drift(flat_game, wind, face, eye, width, globals.time)
+            * (1.0 - smoothstep(8.0, 32.0, distance(world, view.world_position)));
     }
     return out;
 }
+// Use the parallax hit for both grain populations and the normal from
+// that height sample. The main shader applies the same visibility as
+// the rest of the specular light, including the relief and cast shadows.
+fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let width = max(length(ground_hit_across), length(ground_hit_along));
+    if width > 0.065 { return 0.0; }
+    let half_way = safe_normalize(eye + sun, normal);
+    let exposed = smoothstep(0.64, 0.96, dot(normal, sun)) * (1.0 - ground_boot);
+    let dx = ground_hit_across;
+    let dy = ground_hit_along;
+    let fine = sand_facet(ground_hit.xy, half_way, normal, dx, dy);
+    let middle = sand_facet(ground_hit.xy * 0.37, half_way, normal, dx * 0.37, dy * 0.37);
+    let distant = sand_facet(ground_hit.xy * 0.12, half_way, normal, dx * 0.12, dy * 0.12);
+    return exposed * (2.7 * fine + 1.65 * middle + 0.85 * distant);
+}
+
 // The floor shape bake's water depth at `uv` on its map, in metres, by a
 // cubic B-spline over its cells (four blended taps), so the water's edge
 // curves smoothly between the cells instead of running in straight pieces.
@@ -597,7 +627,8 @@ fn ground_field_top() -> f32 {
 // eases off, where its steps would streak.
 fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f32) -> vec2<f32> {
     let up = dot(eye, face);
-    let fade = far_fade * smoothstep(0.08, 0.35, up);
+    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    let fade = far_fade * select(smoothstep(0.08, 0.35, up), smoothstep(0.052, 0.218, up), sand);
     ground_hit = vec4<f32>(game, 0.0, fade);
     let top = 0.0;
     let bottom = ground.blend.w * fade;
@@ -608,13 +639,13 @@ fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f
     let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
     // How far across the ground the ray goes for each metre it sinks.
     let slant = -side / up;
-    let steps = mix(32.0, 12.0, up);
+    let steps = mix(select(32.0, 44.0, sand), 12.0, up);
     let span = max(top + bottom, 1.0e-4);
     var sunk = -top;
     var above = sunk + ground_relief_step(game + slant * sunk);
     var last_sunk = sunk;
     var last_above = above;
-    for (var i = 0; i < 32; i++) {
+    for (var i = 0; i < 44; i++) {
         if above >= 0.0 || f32(i) >= steps {
             break;
         }
@@ -623,6 +654,21 @@ fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f
         sunk += span / steps;
         // The ray's height is -sunk; the ground stands over it by `above`.
         above = sunk + ground_relief_step(game + slant * sunk);
+    }
+    // Refine the bracketing interval when a grazing view magnifies
+    // small errors in depth into a visible staircase on a slip face.
+    if sand && up < 0.46 && above >= 0.0 && last_above < 0.0 {
+        for (var k = 0; k < 3; k++) {
+            let mid = 0.5 * (sunk + last_sunk);
+            let hit = mid + ground_relief_step(game + slant * mid);
+            if hit >= 0.0 {
+                sunk = mid;
+                above = hit;
+            } else {
+                last_sunk = mid;
+                last_above = hit;
+            }
+        }
     }
     // Where the ray crossed the relief between the last two steps.
     let cross = select(clamp(-last_above / max(above - last_above, 1.0e-6), 0.0, 1.0), 0.0, bottom < 0.001);
@@ -645,12 +691,20 @@ fn ground_shadow(light: vec3<f32>) -> f32 {
     let side = vec2<f32>(dot(light, ground_along_x(face)), dot(light, ground_along_y(face)));
     // How far across the ground the ray to the light goes for each metre it
     // climbs, at most as far as a light 10 degrees up would.
-    let reach = side / max(rise, 0.18);
+    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    // For loose sand keep the azimuth, but lower the sun for the
+    // height-field trace alone. The baked bounce fills the shadow.
+    let reach = side / select(max(rise, 0.18), max(length(side) * 0.215, 0.04), sand);
     var blocked = 0.0;
     for (var i = 1; i <= 8; i++) {
         let up = climb * f32(i) / 8.0;
         let over = ground_field_step(ground_hit.xy + reach * up) - (ground_hit.z + up);
         blocked = max(blocked, over / up);
+    }
+    if sand {
+        let width = max(length(ground_hit_across), length(ground_hit_along));
+        let near = 1.0 - smoothstep(0.009, 0.081, width);
+        return 1.0 - 0.74 * strength * smoothstep(0.02, 0.49, blocked) * near * (1.0 - ground_boot);
     }
     return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
 }
