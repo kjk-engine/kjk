@@ -16,6 +16,7 @@
 //!   same everywhere; no `sin`, `cos` or `powf` from the platform library
 //!   (`crate::math` has the sim's own).
 
+use crate::math::DetFloat as _;
 use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::*;
@@ -637,11 +638,11 @@ fn thrown(
     if distance == 0.0 {
         return;
     }
-    let speed = (strength - push.falloff * distance).max(push.least_shove);
+    let speed = (strength - push.falloff * distance).fmax(push.least_shove);
     ps.velocity = [
         direction[0] * speed,
         direction[1] * speed,
-        ps.velocity[2].max(push.least_lift),
+        ps.velocity[2].fmax(push.least_lift),
     ];
 }
 
@@ -825,8 +826,8 @@ fn made_bodies(
             ] {
                 let turned = [at[0] + x * cos - y * sin, at[1] + x * sin + y * cos];
                 for axis in 0..2 {
-                    min[axis] = min[axis].min(turned[axis]);
-                    max[axis] = max[axis].max(turned[axis]);
+                    min[axis] = min[axis].fmin(turned[axis]);
+                    max[axis] = max[axis].fmax(turned[axis]);
                 }
             }
             // A wall from a body's soles below where it was made (a
@@ -883,8 +884,8 @@ fn made_footprint(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Op
             .iter()
             .fold(([f32::MAX; 2], [f32::MIN; 2]), |(least, most), p| {
                 (
-                    [least[0].min(p[0]), least[1].min(p[1])],
-                    [most[0].max(p[0]), most[1].max(p[1])],
+                    [least[0].fmin(p[0]), least[1].fmin(p[1])],
+                    [most[0].fmax(p[0]), most[1].fmax(p[1])],
                 )
             });
     (least[0] <= most[0]).then_some(Footprint {
@@ -1846,7 +1847,7 @@ fn wander(
             streams.shared.range(-1.0, 1.0),
             streams.shared.range(-1.0, 1.0),
         );
-        let length = (x * x + y * y).sqrt().max(1e-3);
+        let length = (x * x + y * y).sqrt().fmax(1e-3);
         motion.velocity = [x / length * WANDER_SPEED, y / length * WANDER_SPEED, 0.0];
         wanderer.retarget_ms = 500 + streams.shared.below(1500);
     }

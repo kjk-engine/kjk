@@ -18,10 +18,11 @@ use crate::saber::{
 };
 
 pub use anim::{
-    Anim, AnimInfo, AnimTable, Animator, Part, Parts, clip_speed, clip_speed_with_rules,
-    in_special_jump, is_cartwheel, is_flip, is_grapple, is_jump, is_kata, is_kick, is_knockdown,
-    is_landing, is_leap, is_lit_stance, is_roll, is_run, is_saber_swing_anim, is_slope_stance,
-    is_special_move, is_spin, play_flags, roll_playing, roll_spent, single_transition, standing,
+    Anim, AnimDigests, AnimInfo, AnimTable, Animator, Part, Parts, clip_speed,
+    clip_speed_with_rules, in_special_jump, is_cartwheel, is_flip, is_grapple, is_jump, is_kata,
+    is_kick, is_knockdown, is_landing, is_leap, is_lit_stance, is_roll, is_run,
+    is_saber_swing_anim, is_slope_stance, is_special_move, is_spin, play_flags, roll_playing,
+    roll_spent, single_transition, standing,
 };
 
 pub use collision::UNIT;

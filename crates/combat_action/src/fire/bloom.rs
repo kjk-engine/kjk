@@ -4,6 +4,7 @@
 //! and are re-exported here. This module adds shot-time bloom mutation,
 //! multi-pellet sway calculation, and uniform disc sampling.
 
+use sim_core::math::DetFloat as _;
 pub use sim_world::combat::bloom::*;
 
 use sim_core::rng::SimRng;
@@ -30,7 +31,7 @@ pub fn on_shot_with_rules(
     book: &rules::RuleBook,
 ) {
     let most = book.weapons.bloom.kick_limit[0];
-    let bloom = (settled(shooting, tune, now) + tune.per_shot).min(tune.max);
+    let bloom = (settled(shooting, tune, now) + tune.per_shot).fmin(tune.max);
     let [pitch, yaw] = kick_at_with_rules(shooting, now, book);
     let kick = [
         (pitch - tune.kick_up).clamp(-most, most),
@@ -68,7 +69,7 @@ pub fn shot_spread_and_sway_with_rules(
         let [_, aiming, crouched] = book.weapons.bloom.stance;
         let by = |on: bool, factor: f32| if on { factor } else { 1.0 };
         let pellet_cone = base_spread * by(stance.aiming, aiming) * by(stance.crouched, crouched);
-        let sway = (total - pellet_cone).max(0.0);
+        let sway = (total - pellet_cone).fmax(0.0);
         (pellet_cone, sway)
     } else {
         (total, 0.0)

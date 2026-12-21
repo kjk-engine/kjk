@@ -48,6 +48,7 @@
 
 use collision::clip_file::ClipShape;
 use collision::player::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT};
+use collision::vector::{DetFloat as _, fmax};
 use collision::{CollisionWorld, Contents, Extents, Level, PERCH, UNIT};
 
 use crate::Surfaces;
@@ -189,7 +190,7 @@ pub fn walls(
             .iter()
             .filter_map(|(dx, dy)| face_under(x + dx, y + dy, high))
             .map(|(z, _)| z)
-            .reduce(f32::max)?;
+            .reduce(fmax)?;
         // From above the highest jump, or, where the box does not fit
         // there (inside a ship's hull), from the first height a metre at a
         // time lower down where it does.
@@ -227,7 +228,9 @@ pub fn walls(
     // reaches either side of the side's line, so a floor that ends near the
     // line still stops the wall under it.
     let floor_over = |from: [f32; 2], to: [f32; 2], low: f32, high: f32| {
-        let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+        let dx = to[0] - from[0];
+        let dy = to[1] - from[1];
+        let length = (dx * dx + dy * dy).sqrt();
         let across = [-(to[1] - from[1]) / length, (to[0] - from[0]) / length];
         let mut lowest = high;
         for t in [0.0, 0.5, 1.0] {
@@ -248,7 +251,7 @@ pub fn walls(
                         break;
                     }
                     if surfaces.walkable(u32::from(hit.surface.material)) {
-                        lowest = lowest.min(hit.end[2] - FOOT);
+                        lowest = lowest.fmin(hit.end[2] - FOOT);
                         break;
                     }
                     z = hit.end[2] + PAST;
@@ -293,7 +296,7 @@ pub fn walls(
         if max_i < 0.0 || min_i >= count as f32 {
             return None;
         }
-        Some((min_i.max(0.0) as usize, (max_i as usize).min(count - 1)))
+        Some((min_i.fmax(0.0) as usize, (max_i as usize).min(count - 1)))
     };
     let mut candidates = BTreeSet::new();
     for idx in 0..solid.brush_count() {
@@ -403,8 +406,8 @@ pub(crate) fn merge(sides: Vec<(u8, usize, usize, [f32; 2])>) -> Vec<Run> {
             && run.1 == line
             && run.3 == at
         {
-            let feet = [run.4[0][0].min(z[0]), run.4[0][1].max(z[0])];
-            let tops = [run.4[1][0].min(z[1]), run.4[1][1].max(z[1])];
+            let feet = [run.4[0][0].fmin(z[0]), run.4[0][1].fmax(z[0])];
+            let tops = [run.4[1][0].fmin(z[1]), run.4[1][1].fmax(z[1])];
             if feet[1] - feet[0] <= MERGE && tops[1] - tops[0] <= MERGE {
                 run.3 = at + 1;
                 run.4 = [feet, tops];
@@ -424,8 +427,8 @@ fn bounds(walkable: &[([[f32; 3]; 3], u32)]) -> Option<[[f32; 3]; 2]> {
     let first = corners.next()?;
     Some(corners.fold([first, first], |[min, max], p| {
         [
-            std::array::from_fn(|i| min[i].min(p[i])),
-            std::array::from_fn(|i| max[i].max(p[i])),
+            std::array::from_fn(|i| min[i].fmin(p[i])),
+            std::array::from_fn(|i| max[i].fmax(p[i])),
         ]
     }))
 }

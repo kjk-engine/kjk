@@ -148,7 +148,11 @@ pub(super) fn free_shut_in(
         let way = across(door);
         let side_of =
             |p: [f32; 3]| (p[0] - door.position[0]) * way[0] + (p[1] - door.position[1]) * way[1];
-        let far = |p: &[f32; 3]| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2);
+        let far = |p: &[f32; 3]| {
+            let dx = p[0] - at[0];
+            let dy = p[1] - at[1];
+            dx * dx + dy * dy
+        };
         let nearest = bodies
             .iter()
             .filter(|(other, _, shut)| *other != who && shut.is_none())

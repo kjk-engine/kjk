@@ -62,6 +62,7 @@
 //! crosses it. The room above is walled as over furniture. Every other wall
 //! of an open room reaches the sky.
 
+use collision::vector::{DetFloat as _, fmin};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -392,7 +393,7 @@ pub fn walls_and_islands(
                     )
                 })
             };
-            let pieces = (length / PIECE).ceil().max(1.0) as usize;
+            let pieces = (length / PIECE).ceil().fmax(1.0) as usize;
             let open: Vec<bool> = (0..pieces)
                 .map(|piece| open_past(at((piece as f32 + 0.5) / pieces as f32), 0.0, &PROBES))
                 .collect();
@@ -470,8 +471,8 @@ pub fn walls_and_islands(
                     e[0] + dir[0] * after + out_n[0] * back,
                     e[1] + dir[1] * after + out_n[1] * back,
                 ];
-                let base = s[2].max(e[2]);
-                let samples = ((t1 - t0) * length / PIECE).ceil().max(1.0) as usize;
+                let base = s[2].fmax(e[2]);
+                let samples = ((t1 - t0) * length / PIECE).ceil().fmax(1.0) as usize;
                 let point = |k: usize| -> [f32; 2] {
                     let t = k as f32 / samples as f32;
                     std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)
@@ -512,7 +513,7 @@ pub fn walls_and_islands(
                             }
                             let (one, two) = (k.checked_sub(1)?, k + 1);
                             let top = match (found[one], *found.get(two)?) {
-                                (Some(one), Some(two)) => one.min(two),
+                                (Some(one), Some(two)) => one.fmin(two),
                                 (Some(top), None) => stands(two, top).then_some(top)?,
                                 (None, Some(top)) => stands(one, top).then_some(top)?,
                                 (None, None) => return None,
@@ -528,11 +529,11 @@ pub fn walls_and_islands(
                 // it to the higher of the two tops; furniture at one, and
                 // solid standing as high at the other, to the furniture's.
                 let stretch = |k: usize| -> f32 {
-                    let top = tops[k].min(tops[k + 1]);
+                    let top = tops[k].fmin(tops[k + 1]);
                     match (perches[k], perches[k + 1]) {
-                        (Some(one), Some(two)) => top.min(one.max(two)),
-                        (Some(one), None) if stands(k + 1, one) => top.min(one),
-                        (None, Some(two)) if stands(k, two) => top.min(two),
+                        (Some(one), Some(two)) => top.fmin(one.fmax(two)),
+                        (Some(one), None) if stands(k + 1, one) => top.fmin(one),
+                        (None, Some(two)) if stands(k, two) => top.fmin(two),
                         _ => top,
                     }
                 };
@@ -547,15 +548,12 @@ pub fn walls_and_islands(
                     out.push(ClipShape::Wall {
                         from: point(first),
                         to: point(k),
-                        z: [s[2].min(e[2]) - FOOT, top],
+                        z: [s[2].fmin(e[2]) - FOOT, top],
                         thickness: THICKNESS,
                     });
                     // Over furniture the wall goes on above the room a
                     // jump onto it takes.
-                    let whole = tops[first..=k]
-                        .iter()
-                        .copied()
-                        .fold(f32::INFINITY, f32::min);
+                    let whole = tops[first..=k].iter().copied().fold(f32::INFINITY, fmin);
                     if let Some(island) = island.filter(|_| top < whole) {
                         lowered.borrow_mut().insert(island);
                     }
@@ -727,7 +725,7 @@ fn islands(
         }
         found.push(Island {
             ring: ring.iter().map(|p| [p[0], p[1]]).collect(),
-            low: ring.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min),
+            low: ring.iter().map(|p| p[2]).fold(f32::INFINITY, fmin),
             top,
         });
     }
@@ -766,7 +764,7 @@ pub(crate) fn island_top(
     let spread = |i: usize| {
         ring.iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
-                (low.min(p[i]), high.max(p[i]))
+                (low.fmin(p[i]), high.fmax(p[i]))
             })
     };
     let ([x0, x1], [y0, y1], [low, high]) = (
@@ -811,7 +809,7 @@ pub(crate) fn island_top(
                 if hit.start_solid || hit.fraction >= 1.0 || hit.end[2] > reach {
                     return None;
                 }
-                top = Some(top.map_or(hit.end[2], |t| t.max(hit.end[2])));
+                top = Some(top.map_or(hit.end[2], |t| t.fmax(hit.end[2])));
             }
             x += ISLAND_GRID;
         }
@@ -840,8 +838,8 @@ fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Optio
         let mut beside = -PIECE * 0.5;
         while beside <= PIECE * 0.5 {
             let q = [
-                p[0] + across[0] * out.min(at_edge) + along[0] * beside,
-                p[1] + across[1] * out.min(at_edge) + along[1] * beside,
+                p[0] + across[0] * out.fmin(at_edge) + along[0] * beside,
+                p[1] + across[1] * out.fmin(at_edge) + along[1] * beside,
             ];
             let down = solid.trace(
                 [q[0], q[1], from],
@@ -853,7 +851,7 @@ fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Optio
                 return None;
             }
             if down.fraction < 1.0 {
-                near = near.max(down.end[2]);
+                near = near.fmax(down.end[2]);
             }
             beside += ISLAND_STEP * 2.0;
         }
@@ -875,7 +873,7 @@ fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Optio
 pub(crate) fn half_turn(into: [f32; 2], next: [f32; 2]) -> f32 {
     let cos = (into[0] * next[0] + into[1] * next[1]).clamp(-1.0, 1.0);
     // Straight back: 2 / 0, infinite, past the right angle.
-    ((1.0 - cos) / (1.0 + cos)).sqrt().min(1.0)
+    ((1.0 - cos) / (1.0 + cos)).sqrt().fmin(1.0)
 }
 
 /// The lowest walkable face of `walkmesh` over `p` from `low` up to `high`,

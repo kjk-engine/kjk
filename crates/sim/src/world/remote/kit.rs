@@ -6,6 +6,7 @@
 //! dice. Its numbers are fixed (`rules::remote`), so a droid never shifts
 //! what the story rolls next.
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 
@@ -360,8 +361,8 @@ fn entry(from: Vec3, aim: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
             continue;
         }
         let (a, b) = ((min[i] - from[i]) / aim[i], (max[i] - from[i]) / aim[i]);
-        near = near.max(a.min(b));
-        far = far.min(a.max(b));
+        near = near.fmax(a.fmin(b));
+        far = far.fmin(a.fmax(b));
     }
     (near <= far).then_some(near)
 }

@@ -390,7 +390,7 @@ pub(in crate::world) fn apply(
                     .iter()
                     .find(|(id, _)| id.0.0 == who.0)
                     .map(|(_, player)| player.0.origin);
-                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                let object_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
                     objects
                         .iter()
                         .filter(|(id, _)| !destroyed_now.contains(&id.0.0))

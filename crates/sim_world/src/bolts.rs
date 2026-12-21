@@ -1,6 +1,7 @@
 //! Ballistic grenade flight, throw/launch helpers, and bolt hit resolution
 //! shared by `combat_action`, Classic grenades, and cutscene shots.
 
+use crate::math::DetFloat as _;
 use collision::{Bodies, Body, CollisionWorld as _, Contents, Extents, UNIT};
 use sim_core::SimId;
 
@@ -22,7 +23,7 @@ use crate::world::{
 /// read from `book`.
 #[inline]
 fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
-    let metres = (distance * UNIT).max(1.0);
+    let metres = (distance * UNIT).fmax(1.0);
     let launched = &book.grenades.launched;
     (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
         * launched.homing_times

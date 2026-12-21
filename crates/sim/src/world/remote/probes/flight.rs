@@ -6,6 +6,7 @@ use super::super::Remotes;
 use super::super::flight::{self, FLOOR_MAX_M, FLOOR_MIN_M, HALF_SIZE_M, LEASH_M};
 use super::{bare, bare_on, droids};
 use crate::input::{Command, Seat, TickInput, buttons};
+use crate::math::DetFloat as _;
 use crate::probe::{Checks, check};
 use crate::snapshot::Snapshot;
 
@@ -63,7 +64,13 @@ fn droid(snapshot: &Snapshot) -> Result<[f32; 3], String> {
 }
 
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+    (0..3)
+        .map(|i| {
+            let d = a[i] - b[i];
+            d * d
+        })
+        .sum::<f32>()
+        .sqrt()
 }
 
 /// Seat 0's body (m).
@@ -124,7 +131,7 @@ fn leashed() -> Result<String, String> {
     let mut farthest: f32 = 0.0;
     for step in 0..2000 {
         let after = fly(&mut world, keys(127, 0, 0, 0, (step / 400) as f32 * 90.0));
-        farthest = farthest.max(apart(droid(&after)?, leader(&after)?));
+        farthest = farthest.fmax(apart(droid(&after)?, leader(&after)?));
     }
     check(
         farthest <= LEASH_M + 0.5,

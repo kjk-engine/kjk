@@ -13,6 +13,7 @@
 //!   colour) is kept as its first row, by node: what a pose clip sets
 //!   (`charrec_light`'s alignment backdrops are clips of length 0).
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::mdl::{self, Controller, Node};
 
 use crate::model::{Matrix, ModelIr};
@@ -490,7 +491,7 @@ pub fn sample_position(keys: &[(f32, [f32; 3])], time: f32) -> Option<[f32; 3]> 
     }
     let next = keys.iter().position(|(t, _)| *t > time)?;
     let (a, b) = (keys[next - 1], keys[next]);
-    let f = (time - a.0) / (b.0 - a.0).max(f32::EPSILON);
+    let f = (time - a.0) / (b.0 - a.0).fmax(f32::EPSILON);
     Some([0, 1, 2].map(|i| a.1[i] + (b.1[i] - a.1[i]) * f))
 }
 
@@ -506,7 +507,7 @@ pub fn sample_orientation(keys: &[(f32, [f32; 4])], time: f32) -> Option<[f32; 4
     }
     let next = keys.iter().position(|(t, _)| *t > time)?;
     let (a, b) = (keys[next - 1], keys[next]);
-    let f = (time - a.0) / (b.0 - a.0).max(f32::EPSILON);
+    let f = (time - a.0) / (b.0 - a.0).fmax(f32::EPSILON);
     let dot: f32 = (0..4).map(|i| a.1[i] * b.1[i]).sum();
     let sign = if dot < 0.0 { -1.0 } else { 1.0 };
     let q = [0, 1, 2, 3].map(|i| a.1[i] * (1.0 - f) + sign * b.1[i] * f);
@@ -515,6 +516,6 @@ pub fn sample_orientation(keys: &[(f32, [f32; 4])], time: f32) -> Option<[f32; 4
         .map(|v| v * v)
         .sum::<f32>()
         .sqrt()
-        .max(f32::EPSILON);
+        .fmax(f32::EPSILON);
     Some(q.map(|v| v / length))
 }

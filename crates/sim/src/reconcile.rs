@@ -48,7 +48,7 @@
 //! them; a dropped entity's are left as a destroyed object's are (its queue
 //! goes at the next step, its locals and goods are not read again).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -133,14 +133,14 @@ fn key(kind: ObjectKind, template: &str, tag: &str) -> (ObjectKind, String, Stri
 /// n-th of it in `new`, so two alike keep their order. One marked `ANEW`
 /// counts among its alike but maps to nothing: its match is added.
 pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
-    let mut found: HashMap<_, Vec<u32>> = HashMap::new();
+    let mut found: BTreeMap<_, Vec<u32>> = BTreeMap::new();
     for (at, object) in new.iter().enumerate() {
         found
             .entry(key(object.kind, &object.template, &object.tag))
             .or_default()
             .push(at as u32);
     }
-    let mut seen: HashMap<_, usize> = HashMap::new();
+    let mut seen: BTreeMap<_, usize> = BTreeMap::new();
     let map: Vec<Option<u32>> = old
         .iter()
         .map(|origin| {
@@ -152,7 +152,7 @@ pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
             matched.filter(|_| !anew)
         })
         .collect();
-    let taken: HashSet<u32> = map.iter().flatten().copied().collect();
+    let taken: BTreeSet<u32> = map.iter().flatten().copied().collect();
     Renumber {
         added: (0..new.len() as u32)
             .filter(|at| !taken.contains(at))

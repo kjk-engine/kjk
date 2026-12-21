@@ -54,6 +54,10 @@ fn sim_determinism() {
         ground.door_opened_at.is_some(),
         "the pilot never opened the proving ground's door: the run no longer exercises door states"
     );
+    if let Ok(path) = std::env::var("KJK_SIM_DETERMINISM_DIGEST") {
+        std::fs::write(&path, format!("sim_determinism={}\n", report.final_hash))
+            .unwrap_or_else(|err| panic!("failed to write {path}: {err}"));
+    }
     if !left.is_empty() {
         println!("the pin is left to the merge: {}", left.join(", "));
         return;
@@ -10613,6 +10617,7 @@ fn stance_sets_coop() {
         name: "player".to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
     let refused = Err(Refusal::GameData {
         game: STANCE_GAME.to_string(),

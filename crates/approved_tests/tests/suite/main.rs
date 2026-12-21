@@ -75,6 +75,8 @@ mod planar_dismemberment;
 mod planar_dismemberment_pieces;
 mod replay_corpus;
 mod shader_lookdev_rewrite;
+mod sim_inputs_boundary;
+mod sim_inputs_golden;
 mod studio_editor;
 mod studio_formats_and_ja;
 mod studio_level_data;

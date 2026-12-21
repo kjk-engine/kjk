@@ -28,6 +28,7 @@
 
 use crate::combat::fighter::{decode_id, encode_id};
 use crate::combat::sheet::{Feats, Powers, Sheet, feats};
+use crate::math::DetFloat as _;
 use crate::script::Menu;
 use crate::script::effects::Hold;
 use crate::snapshot::SimId;
@@ -1034,7 +1035,7 @@ fn regenerate_tsl_mode_with_rules(
     } else {
         table
             .out_of_combat
-            .max(table.time * 1000.0 / book.force.pool.refill_ms as f32)
+            .fmax(table.time * 1000.0 / book.force.pool.refill_ms as f32)
     };
     rate += table.wis_bonus * sheet.modifier(Ability::Wisdom) as f32;
     if sheet.feats.has(REGENERATE_FEAT) {
@@ -1062,7 +1063,7 @@ fn regenerate_tsl_mode_with_rules(
         }
         return;
     }
-    let per_second = rate / table.time.max(0.0001) * most as f32;
+    let per_second = rate / table.time.fmax(0.0001) * most as f32;
     let gained = per_second * 100.0 * msec as f32 / 1000.0 + state.fp_carry as f32 / 1000.0;
     let whole = gained.trunc();
     let next = *fp + whole as i32;
@@ -1109,7 +1110,7 @@ pub fn regenerate_k1_with_rules(
         rates.out_of_combat
     };
     let k1 = &book.force.k1_regeneration;
-    let per_second = (row_rate * k1.scale * most as f32).max(k1.floor_per_s);
+    let per_second = (row_rate * k1.scale * most as f32).fmax(k1.floor_per_s);
     let gained = per_second * 100.0 * msec as f32 / 1000.0 + state.fp_carry as f32 / 1000.0;
     let whole = gained.trunc();
     let next = *fp + whole as i32;

@@ -16,6 +16,7 @@
 //!   Whirlwind, or stunned by an effect of Force Whirlwind's script takes no
 //!   damage from Force Wave, and the Jedi is still charged.
 
+use crate::math::DetFloat as _;
 use script_ncs::asm::{Expr, call, script};
 use script_ncs::catalog::Catalog;
 
@@ -394,7 +395,7 @@ fn jump_cost(rank: u8, pool: u16) -> Result<(i32, f32), String> {
         for _ in 0..ms / u64::from(MSEC) {
             ground.no_regeneration(me);
             ground.step(command);
-            peak = peak.max(ground.body(me)?.origin[2] - floor);
+            peak = peak.fmax(ground.body(me)?.origin[2] - floor);
         }
     }
     Ok((full - ground.fighter(me)?.fp, peak))

@@ -35,6 +35,7 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod coop_digests;
 mod golden_verbs;
 mod headless_net;
 mod installs_report;
@@ -651,6 +652,11 @@ enum Command {
         #[command(subcommand)]
         verb: ReportVerb,
     },
+    /// Co-op session diagnostics
+    Coop {
+        #[command(subcommand)]
+        verb: CoopVerb,
+    },
     /// A module played headless goal by goal: walking to what a goal
     /// names, using it, answering, fighting, on into the next module; a
     /// goal not met in time is a blocker (`playthrough.rs`)
@@ -979,6 +985,32 @@ enum GoldenVerb {
         #[arg(long)]
         keep: bool,
         /// Print JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CoopVerb {
+    /// Prints the simulation digests co-op compares for one module so two
+    /// machines can compare their built worlds without joining
+    Digests {
+        /// Module name, such as end_m01aa or 001ebo
+        #[arg(long)]
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// Optional arrival door or waypoint tag
+        #[arg(long)]
+        arrival: Option<String>,
+        /// Number of co-op players the module is planned for
+        #[arg(long, default_value_t = 1)]
+        players: u8,
+        /// Build without Jedi Academy animations (KOTOR-only stand-in mode)
+        #[arg(long)]
+        no_ja: bool,
+        /// Print JSON to stdout
         #[arg(long)]
         json: bool,
     },
@@ -1988,6 +2020,24 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 frames,
             } => movie_verbs::compare(&discover(), &game, &names, frames),
             MovieVerb::Import { game, names } => movie_verbs::import(&discover(), &game, &names),
+        },
+        Some(Command::Coop { verb }) => match verb {
+            CoopVerb::Digests {
+                module,
+                game,
+                arrival,
+                players,
+                no_ja,
+                json,
+            } => coop_digests::run(
+                &discover(),
+                &game,
+                &module,
+                arrival.as_deref(),
+                players,
+                no_ja,
+                json,
+            ),
         },
         Some(Command::Report { verb }) => match verb {
             ReportVerb::Show { zip } => report_verbs::show(&zip),

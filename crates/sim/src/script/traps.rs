@@ -222,8 +222,11 @@ impl Engine<'_> {
                                 .is_some_and(|kept| kept.detected_by.contains(&target.0))
                     })
                     .min_by(|a, b| {
-                        let across =
-                            |at: [f32; 3]| (at[0] - from[0]).powi(2) + (at[1] - from[1]).powi(2);
+                        let across = |at: [f32; 3]| {
+                            let dx = at[0] - from[0];
+                            let dy = at[1] - from[1];
+                            dx * dx + dy * dy
+                        };
                         across(a.position).total_cmp(&across(b.position))
                     })
                     .map_or(ObjectId::INVALID, |thing| thing.id);

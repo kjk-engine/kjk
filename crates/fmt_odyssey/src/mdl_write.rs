@@ -4,6 +4,7 @@
 //! engine dependencies. Produces K1 PC or TSL PC binary `.mdl` + `.mdx` pairs
 //! compatible with both `kjk` and the retail KOTOR 1 / KOTOR 2 executables.
 
+use crate::DetFloat as _;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::FormatError;
@@ -420,8 +421,8 @@ fn compute_points_bounds(points: &[[f32; 3]]) -> ([f32; 6], f32, [f32; 3]) {
     for p in points {
         for axis in 0..3 {
             if p[axis].is_finite() {
-                min[axis] = min[axis].min(p[axis]);
-                max[axis] = max[axis].max(p[axis]);
+                min[axis] = min[axis].fmin(p[axis]);
+                max[axis] = max[axis].fmax(p[axis]);
                 sum[axis] += f64::from(p[axis]);
             }
         }
@@ -445,7 +446,7 @@ fn compute_points_bounds(points: &[[f32; 3]]) -> ([f32; 6], f32, [f32; 3]) {
         let dx = p[0] - center[0];
         let dy = p[1] - center[1];
         let dz = p[2] - center[2];
-        radius_sq = radius_sq.max(dx * dx + dy * dy + dz * dz);
+        radius_sq = radius_sq.fmax(dx * dx + dy * dy + dz * dz);
     }
     (
         [min[0], min[1], min[2], max[0], max[1], max[2]],
@@ -460,8 +461,8 @@ fn compute_model_bounds(root: &Node) -> ([f32; 6], f32) {
             for p in &mesh.positions {
                 for axis in 0..3 {
                     if p[axis].is_finite() {
-                        min[axis] = min[axis].min(p[axis]);
-                        max[axis] = max[axis].max(p[axis]);
+                        min[axis] = min[axis].fmin(p[axis]);
+                        max[axis] = max[axis].fmax(p[axis]);
                         *any = true;
                     }
                 }
