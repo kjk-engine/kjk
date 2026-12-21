@@ -60,6 +60,15 @@
 //! scene, so putting it on again is a swap; a character the snapshot no
 //! longer has takes its disguises' bodies with it.
 //!
+//! The creatures that play may make in a module are foreseen behind its
+//! loading screen (`Forecast`). On a module whose pipelines the render host
+//! has not predicted before, each creature template that the module's
+//! encounters, scripts and conversations name, and each one it carries, is
+//! read off the frame as a made creature is, one at a time. The creature
+//! read is spawned out of sight under a `Foreseen` entity. The render host
+//! warms the pipelines its meshes draw with and despawns it, so that a
+//! creature made later in play finds its pipelines compiled.
+//!
 //! Cheap per frame: a made creature is loaded once, off the frame (a
 //! companion carried into a new module, its archives opened for it, takes
 //! up to half a second from a cold disk), and only spawned in one. What
@@ -114,6 +123,58 @@ pub struct Departure {
     pub index: u32,
     pub id: SimId,
     pub root: Entity,
+}
+
+/// The creatures that play may make in the module just entered
+/// (`session::Facts::made`). These are the creature templates that its
+/// encounters make, that its scripts and conversations name, and that it
+/// carries itself. The render host asks for them (`wanted`) unless it has
+/// predicted the module's pairs on an earlier visit. The creatures are then
+/// read off the frame one at a time, so that the reads never take more than
+/// one of the task pool's threads from the pipeline compiles. Each creature
+/// read is spawned out of sight under a `Foreseen` entity (`foresee`). The
+/// render host takes the pairs its meshes draw with, warms them, and
+/// despawns it (`warmup`).
+#[derive(Resource, Default)]
+pub struct Forecast {
+    /// The module the templates are for, in lower case.
+    pub module: String,
+    pub templates: Vec<String>,
+    /// Set by the render host when it wants the creatures read.
+    pub wanted: bool,
+    /// How many `Foreseen` entities the render host has taken the pairs of
+    /// and despawned.
+    pub taken: usize,
+    /// How many of `templates` have been read or refused.
+    read: usize,
+    /// How many `Foreseen` entities have been spawned.
+    spawned: usize,
+    /// The read under way.
+    reading: Option<Task<Result<Ready, String>>>,
+}
+
+impl Forecast {
+    /// The creatures that play may make in `module`, not asked for yet.
+    pub fn new(module: &str, templates: Vec<String>) -> Forecast {
+        Forecast {
+            module: module.to_ascii_lowercase(),
+            templates,
+            ..Forecast::default()
+        }
+    }
+
+    /// Whether every template has been read or refused, and the render host
+    /// has taken every creature read.
+    pub fn done(&self) -> bool {
+        self.read >= self.templates.len() && self.taken >= self.spawned
+    }
+}
+
+/// The hidden entity that a foreseen creature (`Forecast`) is spawned
+/// under, and how many frames it has stood (`warmup`).
+#[derive(Component, Default)]
+pub struct Foreseen {
+    pub frames: u32,
 }
 
 /// What a disguised character's body is.
@@ -833,13 +894,25 @@ pub fn track<H: RenderHub>(
         Res<crate::headgear::TalkHides>,
     ),
     transforms: Query<&mut Transform>,
-    compiled: Option<Res<crate::pipelines::Compiled>>,
+    (compiled, forecast): (
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<ResMut<Forecast>>,
+    ),
 ) {
     let models = H::Models::models(&mut models);
     let at = (roots, lives, domes);
     let hold = Hold(compiled.is_some());
     track_with(
-        made, presented, scene, at, models, commands, dump, hides, transforms, hold,
+        made,
+        presented,
+        scene,
+        at,
+        models,
+        commands,
+        dump,
+        hides,
+        transforms,
+        (hold, forecast),
     );
 }
 
@@ -880,7 +953,7 @@ fn track_with(
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
-    hold: Hold,
+    (hold, mut forecast): (Hold, Option<ResMut<Forecast>>),
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -1021,6 +1094,14 @@ fn track_with(
         );
     }
     made.present = crate::emptied(present);
+    if let (Some(root), Some(forecast)) = (root, forecast.as_deref_mut()) {
+        foresee(
+            made,
+            (forecast, level),
+            (&*scene, root),
+            (&mut *models, &mut commands),
+        );
+    }
     if let Some(root) = root {
         track_props(
             made,
@@ -1207,6 +1288,84 @@ fn spawned(
         }
     }
     (view, arms, body, first..scene.models.len())
+}
+
+/// Reads the next foreseen creature (`Forecast`) once the one before it is
+/// read, and spawns each creature read out of sight under the scene's
+/// `root` (`spawn_foreseen`).
+fn foresee(
+    made: &Made,
+    (forecast, level): (&mut Forecast, &sim::Level),
+    (scene, root): (&LoadedScene, Entity),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    if !forecast.wanted || !forecast.module.eq_ignore_ascii_case(level.name()) {
+        return;
+    }
+    if let Some(task) = forecast.reading.take_if(|task| task.is_finished()) {
+        forecast.read += 1;
+        match block_on(poll_once(task)) {
+            Some(Ok(ready)) => {
+                spawn_foreseen(ready, (scene, root), (models, commands));
+                forecast.spawned += 1;
+            }
+            Some(Err(error)) => {
+                debug!(target: "pipelines", "a foreseen creature is not read: {error}")
+            }
+            None => {}
+        }
+    }
+    if forecast.reading.is_some() {
+        return;
+    }
+    let Some(template) = forecast.templates.get(forecast.read).cloned() else {
+        return;
+    };
+    let has = template.clone();
+    forecast.reading = Some(made.read(
+        level,
+        template.clone(),
+        move |load, resolver| load.has(resolver, &has),
+        move |load, source, models| {
+            load.place(source, (u32::MAX, &template), ([0.0; 3], 0.0), models)
+        },
+    ));
+}
+
+/// Spawns foreseen creature `ready` under a new hidden `Foreseen` entity
+/// under the scene's `root`. Its meshes get the same materials that
+/// `spawned` gives a creature made in play. It stays outside the scene's
+/// models, so no view places, animates or draws it.
+fn spawn_foreseen(
+    ready: Ready,
+    (scene, root): (&LoadedScene, Entity),
+    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    let staging = commands
+        .spawn((
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            Foreseen::default(),
+            Name::new("foreseen creature"),
+        ))
+        .id();
+    commands.entity(root).add_child(staging);
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner = spawning.spawner(
+        (&ready.textures, Some(&scene.images)),
+        scene.area_light(),
+        batch,
+    );
+    for placed in &ready.models {
+        spawner.model(
+            commands,
+            (placed, usize::MAX, !scene.lit),
+            (staging, Transform::IDENTITY),
+        );
+    }
 }
 
 /// The guise `entity` wears in `snapshot`, dressed by the item in its body

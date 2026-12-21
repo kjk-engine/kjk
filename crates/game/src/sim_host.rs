@@ -3942,6 +3942,10 @@ fn advance(
                     };
                     set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
+                commands.insert_resource(crate::made::Forecast::new(
+                    authority.world.level().name(),
+                    std::mem::take(&mut prepared.plan.facts.made),
+                ));
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,

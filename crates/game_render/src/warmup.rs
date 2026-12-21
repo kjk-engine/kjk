@@ -64,6 +64,7 @@ use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use crate::substitute::{PipelineWatch, Substitutes};
 use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::made::{Forecast, Foreseen};
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
     WarmingUp, WarmupModule,
@@ -112,6 +113,7 @@ impl Plugin for WarmupPlugin {
                     // The scene's warm-up then begins after it is gone, and
                     // does not take over a warm-up that is being removed.
                     finish.run_if(resource_exists::<Warmup>).before(start),
+                    forecast.run_if(resource_exists::<Forecast>),
                 ),
             )
             .add_systems(
@@ -1359,6 +1361,55 @@ fn remember(key: &store::Key, new: &[String]) {
     }
 }
 
+/// The key of the note that the pairs of the creatures play may make in a
+/// module (`Forecast`) are remembered for it. The key names the module and
+/// its creature templates, so that a mod that names other creatures in the
+/// module has them foreseen again.
+fn forecast_key(forecast: &Forecast) -> store::Key {
+    let templates = forecast.templates.join(",");
+    store::Key::of(
+        "warmup-forecast-v12",
+        &[forecast.module.as_bytes(), templates.as_bytes()],
+    )
+}
+
+/// Asks for the creatures that play may make in the module just entered
+/// (`Forecast`), unless an earlier visit remembered their pairs for it.
+/// Once every one of them is read and its pairs taken
+/// (`show_when_compiled`), the store notes that the module's pairs hold
+/// them, and later visits skip the reads.
+fn forecast(mut forecast: ResMut<Forecast>, mut noted: Local<bool>) {
+    if forecast.is_added() {
+        let store = store::Store::open();
+        let remembered = store
+            .as_ref()
+            .is_some_and(|store| store.get(PAIRS, &forecast_key(&forecast)).is_some());
+        forecast.wanted = !forecast.templates.is_empty() && !remembered;
+        *noted = false;
+        info!(
+            target: "pipelines",
+            module = %forecast.module,
+            templates = forecast.templates.len(),
+            wanted = forecast.wanted,
+            "the creatures play may make in the module"
+        );
+        return;
+    }
+    if !forecast.wanted || *noted || !forecast.done() {
+        return;
+    }
+    *noted = true;
+    if let Some(store) = store::Store::open() {
+        let _ = store.put(PAIRS, &forecast_key(&forecast), b"1");
+    }
+    info!(
+        target: "pipelines",
+        module = %forecast.module,
+        foreseen = forecast.taken,
+        "the pairs of the creatures play may make in the module are remembered"
+    );
+}
+
 /// Spawns stand-ins for any dynamic scene entities added while a scene warm-up
 /// is still in progress so their pipelines compile behind the loading screen.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1778,7 +1829,8 @@ fn show_when_compiled(
         OdysseyEntity<Without<StandIn>>,
         Query<MarkedData, Without<StandIn>>,
     ),
-    over: Option<Res<OverCharactersList>>,
+    (over, module): (Option<Res<OverCharactersList>>, Option<Res<WarmupModule>>),
+    (mut foreseen, mut forecast): (Query<(Entity, &mut Foreseen)>, Option<ResMut<Forecast>>),
 ) {
     let (Some(shapes), Some(compiled)) = (shapes, compiled) else {
         return;
@@ -1866,6 +1918,39 @@ fn show_when_compiled(
             none
         );
         show(&mut commands, staging, parent, models);
+    }
+    // A creature foreseen out of sight (`Forecast`) stands for two frames,
+    // so that its meshes and materials are made and the scene's warm-up has
+    // seen them. Its pairs are then remembered for the module. Those not
+    // compiled yet go in the background lane, unless the scene's warm-up
+    // draws them already (`extend`).
+    let module = module.as_deref().and_then(|module| module.0.as_deref());
+    for (staging, mut stood) in &mut foreseen {
+        stood.frames = stood.frames.saturating_add(1);
+        if stood.frames < 2 {
+            continue;
+        }
+        let members: Vec<Entity> = children.iter_descendants(staging).collect();
+        let pairs = collect_pairs(
+            (&*meshes, &*shapes),
+            &materials.odyssey,
+            over,
+            odyssey.iter_many(members.iter().copied()).flatten(),
+            marked.iter_many(members.iter().copied()).flatten(),
+        );
+        if let Some(module) = module {
+            remember_pairs(module, &pairs);
+        }
+        if !scene_warming {
+            add_missing(
+                &mut later,
+                pairs.into_iter().filter(|pair| !warm(pair)).collect(),
+            );
+        }
+        commands.entity(staging).try_despawn();
+        if let Some(forecast) = forecast.as_deref_mut() {
+            forecast.taken += 1;
+        }
     }
     if urgent.is_empty() && later.is_empty() {
         return;

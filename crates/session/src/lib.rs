@@ -345,6 +345,11 @@ pub struct Facts {
     /// (`BmpResRef`), resolved without probing presentation `TPC` art (`Seam 10`).
     /// The render host (`Installer::loading_screen`) still checks `load_<module>.tpc` first.
     pub load_screen: Option<String>,
+    /// The creature templates play may make in the module (`made_templates`).
+    /// The render host reads these creatures behind the loading screen, so
+    /// that it can compile the pipelines they draw with before play makes
+    /// any of them (`made::Forecast`).
+    pub made: Vec<String>,
 }
 
 /// Default byte budget for `AreaCache` when constructed via `Default`
@@ -1532,12 +1537,20 @@ pub fn plan_with_additions(
     // join the library (a companion's party AI).
     let started = Instant::now();
     let gathered_stored = library.as_ref().is_some_and(|library| library.stored);
+    // The creature templates that the gathered scripts and conversations
+    // name, for `Facts::made`.
+    let mut named_creatures: Vec<String> = Vec::new();
     let library = library.map(
         |library::Library {
              library,
              strings: named,
              ..
          }| {
+            named_creatures = named
+                .iter()
+                .filter(|name| source.exists(name, ResType::UTC))
+                .cloned()
+                .collect();
             let items = match imported {
                 Some(imported) => {
                     let mine =
@@ -1640,6 +1653,7 @@ pub fn plan_with_additions(
         cached,
         gathered_stored,
         load_screen: load_screen(source, ir.areas[area].load_screen),
+        made: made_templates(&data, named_creatures, own(ResType::UTC)),
     };
     let mut level = Level::new(&request.module, built.collision, anims)
         .with_module(data)
@@ -1672,6 +1686,95 @@ pub fn plan_with_additions(
         level,
         facts,
     })
+}
+
+/// The creature templates play may make in `data`'s module (`Facts::made`),
+/// in the order the render host reads them. The templates that the module's
+/// encounters make come first. The templates that its scripts and
+/// conversations name (`named`) come next, and the module's own templates
+/// (`own`) come last. Each template is listed once, in lower case. A
+/// template of a creature that the area places from the start is left out,
+/// because the scene draws that creature already.
+fn made_templates(
+    data: &sim::module::ModuleData,
+    named: Vec<String>,
+    own: Vec<String>,
+) -> Vec<String> {
+    let mut seen: BTreeSet<String> = data
+        .objects()
+        .filter(|object| object.kind == sim::module::ObjectKind::Creature)
+        .map(|object| object.template.to_ascii_lowercase())
+        .collect();
+    let encountered: Vec<String> = data
+        .objects()
+        .filter_map(|object| object.encounter.clone())
+        .flat_map(|encounter| encounter.creatures)
+        .map(|creature| creature.template)
+        .collect();
+    encountered
+        .into_iter()
+        .chain(named)
+        .chain(own)
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect()
+}
+
+/// The creature templates a plan lists for the render host to foresee
+/// (`made_templates`). The proving ground gets a placed creature
+/// `probe_foe` and an encounter that makes `enc_a` and `enc_b`. The
+/// scripts name `P_Mira`, `probe_foe` and `enc_b`, and the module carries
+/// `own_c`, `Enc_A` and `p_mira`. The list must be `enc_a`, `enc_b`,
+/// `p_mira`, `own_c`: the encounter's templates first, each template once,
+/// in lower case, and without the placed creature. For `kjk sim probes`.
+pub fn made_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use sim::module::{ObjectData, ObjectKind, Placement};
+    use sim::spawner::{Creature, Encounter};
+    let ground = sim::determinism::proving_ground();
+    let Some(module) = ground.module() else {
+        return vec![("made templates", Err("the ground has no module".into()))];
+    };
+    let mut data = (**module).clone();
+    let at = data.entry.position;
+    let foe = ObjectData::creature(
+        "probe_foe",
+        "probe_foe",
+        at,
+        sim::combat::Sheet::dev_soldier(),
+    );
+    let creature = |template: &str| Creature {
+        template: template.to_string(),
+        cr: 1.0,
+        single: false,
+        guaranteed: 0,
+    };
+    let mut encounter = foe.clone();
+    encounter.kind = ObjectKind::Encounter;
+    encounter.template = "probe_encounter".into();
+    encounter.encounter = Some(Box::new(Encounter {
+        active: true,
+        reset: false,
+        reset_time_s: 60,
+        respawns: 0,
+        spawn_option: 1,
+        max_creatures: 2,
+        rec_creatures: 2,
+        player_only: true,
+        difficulty: 0,
+        creatures: vec![creature("enc_a"), creature("enc_b")],
+        points: Vec::new(),
+    }));
+    data.placements.push(Placement::Own(foe));
+    data.placements.push(Placement::Own(encounter));
+    let names = |names: [&str; 3]| names.map(str::to_string).to_vec();
+    let made = made_templates(
+        &data,
+        names(["P_Mira", "probe_foe", "enc_b"]),
+        names(["own_c", "Enc_A", "p_mira"]),
+    );
+    let what = format!("{made:?}");
+    let ok = made == ["enc_a", "enc_b", "p_mira", "own_c"];
+    vec![("made templates", if ok { Ok(what) } else { Err(what) })]
 }
 
 /// How far a plan has got (0 to 1) when it has read the module's objects

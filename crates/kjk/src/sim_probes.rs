@@ -17,6 +17,7 @@ const GROUPS: &[Group] = &[
     ("scaling", sim::scaling::probes),
     ("enemy scaling", sim::combat::balance_probes::probes),
     ("encounter count", session::encounters::probes),
+    ("made creatures", session::made_probes),
     ("speeds", speeds),
     ("creature_blades", creature_blades),
     ("k1 force costs", k1_force_costs),
