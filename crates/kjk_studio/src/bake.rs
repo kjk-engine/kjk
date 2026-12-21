@@ -211,10 +211,14 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
     if !entry.sky_rooms.is_empty() {
         push(&["--sky-rooms", &entry.sky_rooms.join(",")]);
     }
-    for (key, value) in [("least", entry.least), ("most", entry.most), ("floor", entry.floor)]
-        .into_iter()
-        .filter_map(|(key, value)| Some((key.to_string(), value?)))
-        .chain(entry.sky.iter().cloned())
+    for (key, value) in [
+        ("least", entry.least),
+        ("most", entry.most),
+        ("floor", entry.floor),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_string(), value?)))
+    .chain(entry.sky.iter().cloned())
     {
         push(&[&format!("--{}", key.replace('_', "-")), &value.to_string()]);
     }
@@ -224,7 +228,15 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
             push(&["--ceiling", &ceiling.to_string()]);
         }
     }
-    push(&["--placeables", "--placeable-light", "--gpu-fields", "--b-only", "--serve", "--", &plan.module]);
+    push(&[
+        "--placeables",
+        "--placeable-light",
+        "--gpu-fields",
+        "--b-only",
+        "--serve",
+        "--",
+        &plan.module,
+    ]);
     args
 }
 
@@ -234,9 +246,12 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
     use std::io::BufRead as _;
     let mut command = std::process::Command::new(program);
     command.args(&args);
-    let child = crate::child::spawn_kept(command).map_err(|error| format!("Failed to start detail-bake: {error}"))?;
+    let child = crate::child::spawn_kept(command)
+        .map_err(|error| format!("Failed to start detail-bake: {error}"))?;
     let (input, output, errors) = {
-        let mut guard = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (guard.stdin.take(), guard.stdout.take(), guard.stderr.take())
     };
     let (Some(input), Some(output), Some(errors)) = (input, output, errors) else {
@@ -247,15 +262,23 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
     let (send, answers) = channel();
     let kept = log.clone();
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
-            match line.strip_prefix(SERVE_TAG).and_then(|rest| rest.strip_prefix('\t')) {
+        for line in std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+        {
+            match line
+                .strip_prefix(SERVE_TAG)
+                .and_then(|rest| rest.strip_prefix('\t'))
+            {
                 Some(answer) => {
                     if send.send(answer.to_string()).is_err() {
                         return;
                     }
                 }
                 None => {
-                    let mut log = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut log = kept
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     log.push_str(&line);
                     log.push('\n');
                 }
@@ -264,24 +287,45 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
     });
     let kept = log.clone();
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(errors).lines().map_while(Result::ok) {
-            let mut log = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for line in std::io::BufReader::new(errors)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let mut log = kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             log.push_str(&line);
             log.push('\n');
         }
     });
-    let open = OpenBake { args, child, input, answers, log };
+    let open = OpenBake {
+        args,
+        child,
+        input,
+        answers,
+        log,
+    };
     match open.answers.recv() {
         Ok(answer) if answer == "ready" => Ok(open),
         Ok(answer) => {
             crate::child::stop_kept(&open.child);
-            Err(format!("detail-bake did not start: {}", answer.replace('\t', " ")))
+            Err(format!(
+                "detail-bake did not start: {}",
+                answer.replace('\t', " ")
+            ))
         }
         Err(_) => {
             crate::child::stop_kept(&open.child);
-            let log = open.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let log = open
+                .log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             let tail: Vec<&str> = log.lines().rev().take(4).collect();
-            Err(format!("detail-bake stopped: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
+            Err(format!(
+                "detail-bake stopped: {}",
+                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+            ))
         }
     }
 }
@@ -289,10 +333,18 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
 /// One bake of `plan` into `out`, by the editor's open bake, with its
 /// output in `log`. The open bake is started first where there is none, or
 /// where its settings differ.
-fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path) -> Result<String, String> {
+fn detail_bake(
+    plan: &Plan,
+    levels: &Levels,
+    weigh: bool,
+    out: &Path,
+    log: &Path,
+) -> Result<String, String> {
     use std::io::Write as _;
     let args = serve_args(plan, levels, weigh);
-    let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut open = OPEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if open.as_ref().is_some_and(|open| open.args != args) {
         if let Some(old) = open.take() {
             crate::child::stop_kept(&old.child);
@@ -304,20 +356,31 @@ fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path
     let Some(bake) = open.as_mut() else {
         return Err("no open bake".into());
     };
-    bake.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    bake.log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
     let path = |path: &Path| path.to_string_lossy().replace(['\t', '\n'], " ");
     let (levels_file, levels_out) = match levels {
         Levels::File(file) => (path(file), String::new()),
         Levels::Share(_, file) => (String::new(), path(file)),
     };
-    let request = format!("bake\t{}\t{}\t{levels_file}\t{levels_out}\n", path(&plan.dump), path(out));
+    let request = format!(
+        "bake\t{}\t{}\t{levels_file}\t{levels_out}\n",
+        path(&plan.dump),
+        path(out)
+    );
     let answer = bake
         .input
         .write_all(request.as_bytes())
         .and_then(|()| bake.input.flush())
         .ok()
         .and_then(|()| bake.answers.recv().ok());
-    let text = bake.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let text = bake
+        .log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let _ = std::fs::write(log, &text);
     match answer {
         Some(answer) if answer.starts_with("baked") => {
@@ -333,7 +396,10 @@ fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path
         Some(answer) => Err(format!(
             "kjk detail-bake failed ({}): {}",
             log.display(),
-            answer.trim_start_matches("failed").trim().replace('\t', " ")
+            answer
+                .trim_start_matches("failed")
+                .trim()
+                .replace('\t', " ")
         )),
         None => {
             // The open bake stopped. The next bake starts another.
@@ -407,7 +473,10 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
         }
         (None, Some(share)) => {
             levels = Levels::Share(share, &levels_path);
-            say(format!("Baking ({share} of each room's {} level)…", plan.entry.of));
+            say(format!(
+                "Baking ({share} of each room's {} level)…",
+                plan.entry.of
+            ));
         }
         (None, None) => {
             return Err(format!(

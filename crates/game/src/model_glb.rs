@@ -335,7 +335,10 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
                 uv1: vec2(opt("TEXCOORD_0", 2)?),
                 uv2: vec2(opt("TEXCOORD_1", 2)?),
                 indices,
-                rise_m: opt("_KJK_RISE_M", 1)?.into_iter().map(|v| v as f32).collect(),
+                rise_m: opt("_KJK_RISE_M", 1)?
+                    .into_iter()
+                    .map(|v| v as f32)
+                    .collect(),
             });
         }
     }

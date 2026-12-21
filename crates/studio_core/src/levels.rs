@@ -230,10 +230,12 @@ fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
             })
             .filter(|names| !names.is_empty()),
         open_sky: flag("open_sky"),
-        sky_rooms: (table.and_then(|table| table.get("sky_rooms")?.as_array()).into_iter())
-            .flatten()
-            .filter_map(|name| name.as_str().map(str::to_string))
-            .collect(),
+        sky_rooms: (table
+            .and_then(|table| table.get("sky_rooms")?.as_array())
+            .into_iter())
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect(),
         sky: SKY_KEYS
             .iter()
             .filter_map(|key| Some((key.to_string(), number(key)?)))

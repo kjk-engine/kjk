@@ -254,7 +254,12 @@ pub const KLM_DEFLATE: u8 = 6;
 pub const KLM_DEFLATE_FAST: u8 = 1;
 
 /// `encode_klm_mip0_bytes` at deflate `level` (0 to 10).
-pub fn encode_klm_mip0_bytes_at(width: u32, height: u32, raw_mip0: &[u8], level: u8) -> io::Result<Vec<u8>> {
+pub fn encode_klm_mip0_bytes_at(
+    width: u32,
+    height: u32,
+    raw_mip0: &[u8],
+    level: u8,
+) -> io::Result<Vec<u8>> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(8))

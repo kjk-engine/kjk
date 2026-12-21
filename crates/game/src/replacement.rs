@@ -109,14 +109,23 @@ impl Trunk {
         }
         let girth_m = facts["girth_m"].as_f64().unwrap_or(0.0) as f32;
         if girth_m.is_nan() || girth_m <= 0.05 || girth_m >= 100.0 {
-            return Err(format!("{}: kjk_trunk needs a girth_m from 0.05 to 100 metres", g.name));
+            return Err(format!(
+                "{}: kjk_trunk needs a girth_m from 0.05 to 100 metres",
+                g.name
+            ));
         }
         let v_per_m = facts["v_per_m"].as_f64().unwrap_or(1.0) as f32;
         if v_per_m.is_nan() || v_per_m <= 0.001 || v_per_m >= 1000.0 {
-            return Err(format!("{}: kjk_trunk's v_per_m is from 0.001 to 1000", g.name));
+            return Err(format!(
+                "{}: kjk_trunk's v_per_m is from 0.001 to 1000",
+                g.name
+            ));
         }
         if g.rise_m.iter().any(|rise| !rise.is_finite()) {
-            return Err(format!("{}: a corner's height over the ground is not a number", g.name));
+            return Err(format!(
+                "{}: a corner's height over the ground is not a number",
+                g.name
+            ));
         }
         let rise_m = if g.rise_m.len() == g.positions.len() {
             g.rise_m.clone()
@@ -127,7 +136,11 @@ impl Trunk {
         for tip in facts["root_tips"].as_array().into_iter().flatten() {
             let three = |key: &str| -> Option<[f32; 3]> {
                 let list = tip[key].as_array()?;
-                let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+                let n = |i: usize| {
+                    list.get(i)
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32)
+                };
                 Some([n(0)?, n(1)?, n(2).unwrap_or(0.0)])
             };
             let (Some(pos), Some(dir)) = (three("pos"), three("dir")) else {
@@ -135,7 +148,10 @@ impl Trunk {
             };
             let width_m = tip["width_m"].as_f64().unwrap_or(0.0) as f32;
             if pos.iter().chain(&dir).any(|v| !v.is_finite()) || !(0.005..=5.0).contains(&width_m) {
-                return Err(format!("{}: a root tip's numbers are out of range (width_m from 0.005 to 5)", g.name));
+                return Err(format!(
+                    "{}: a root tip's numbers are out of range (width_m from 0.005 to 5)",
+                    g.name
+                ));
             }
             root_tips.push(RootTip {
                 pos: transform_point(to_mesh, pos),
@@ -145,14 +161,22 @@ impl Trunk {
         }
         let three = |key: &str| -> Option<[f32; 3]> {
             let list = facts[key].as_array()?;
-            let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+            let n = |i: usize| {
+                list.get(i)
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+            };
             Some([n(0)?, n(1)?, n(2)?])
         };
         let foot = match (three("foot"), three("axis")) {
             (Some(at), Some(axis)) => {
                 let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
                 let fork_m = facts["fork_m"].as_f64().unwrap_or(0.0) as f32;
-                if at.iter().chain(&axis).chain([&fork_m]).any(|v| !v.is_finite())
+                if at
+                    .iter()
+                    .chain(&axis)
+                    .chain([&fork_m])
+                    .any(|v| !v.is_finite())
                     || !(0.5..=2.0).contains(&length)
                     || !(0.0..=100.0).contains(&fork_m)
                 {
@@ -169,7 +193,13 @@ impl Trunk {
             }
             _ => None,
         };
-        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips, foot }))
+        Ok(Some(Trunk {
+            girth_m,
+            v_per_m,
+            rise_m,
+            root_tips,
+            foot,
+        }))
     }
 }
 
@@ -192,7 +222,11 @@ pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Op
 /// area, as under Classic lighting: as `draw_meshes`, but with the room's
 /// own file alone. A room's parts never apply there, so Classic lighting
 /// draws a room as KOTOR did, or as its own file says.
-pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
+pub fn unbaked_meshes(
+    area_data: &AreaData,
+    ir: &ModelIr,
+    is_room: bool,
+) -> Option<Arc<Vec<MeshIr>>> {
     built(area_data, ir, is_room, false).map(|(meshes, _)| meshes)
 }
 
@@ -240,7 +274,10 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         (Arc::new(meshes), Arc::new(trunks))
     });
     if result.is_none() {
-        warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
+        warn!(
+            "replacement: no file of the {kind} {} fits, so the original is drawn",
+            ir.name
+        );
     }
     if let Ok(mut cache) = cache.lock() {
         cache.insert(key, (stamps, result.clone()));
@@ -289,7 +326,11 @@ pub fn new_lightmaps(ir: &ModelIr, drawn: &[MeshIr]) -> Vec<NewLightmap> {
             .find(|stock| stock.node == mesh.node && stock.texture == mesh.texture)
             .and_then(|stock| stock.lightmap.as_deref())
             .map(str::to_ascii_lowercase);
-        out.push(NewLightmap { name, shown, stands_for });
+        out.push(NewLightmap {
+            name,
+            shown,
+            stands_for,
+        });
     }
     out
 }
@@ -341,7 +382,10 @@ impl<'a> Fit<'a> {
 
     /// The name of the node of mesh `mesh`.
     fn node_name(&self, mesh: &MeshIr) -> &str {
-        self.ir.nodes.get(mesh.node).map_or("", |node| node.name.as_str())
+        self.ir
+            .nodes
+            .get(mesh.node)
+            .map_or("", |node| node.name.as_str())
     }
 
     /// Refuses meshes over the room's or the model's cap.
@@ -352,7 +396,11 @@ impl<'a> Fit<'a> {
         } else {
             (original.max(250) * 6).min(60_000)
         };
-        let triangles: usize = own.iter().chain(added).map(|mesh| mesh.indices.len() / 3).sum();
+        let triangles: usize = own
+            .iter()
+            .chain(added)
+            .map(|mesh| mesh.indices.len() / 3)
+            .sum();
         if triangles > cap {
             return Err(format!("{triangles} triangles over the cap of {cap}"));
         }
