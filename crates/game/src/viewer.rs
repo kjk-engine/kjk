@@ -334,12 +334,17 @@ pub struct LoadedScene {
     /// The area's remaster data, read from the profile's mods when the
     /// area loaded (`area_data`).
     pub area_data: Arc<crate::area_data::AreaData>,
-    /// What the area's grass was placed from, kept for the flora's fast
-    /// path (`rebuild_flora`). None for an area without grass.
-    pub grass_source: Option<GrassSource>,
+    /// What the area was read from, kept for the fast paths of the flora
+    /// (`rebuild_flora`) and the ground (`GroundJob`). None for a scene that
+    /// is not a module's area.
+    pub area_source: Option<AreaSource>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
+    /// Whether a used bake of the area leaves the suns' direct light out of
+    /// its lightmaps (`indirect.txt`, `indirect_bake`). The game then draws
+    /// the suns over the bake itself.
+    pub indirect_bake: bool,
     /// The lightmaps the game's data stores where the area shows a baked
     /// one in their place (`baked_lightmaps`), by name in lower case. The
     /// fitted lights are levelled against the stored light
@@ -476,10 +481,10 @@ pub struct GrassPatch {
     pub blades: Option<BladeTufts>,
 }
 
-/// What an area's grass was placed from: the module's resolver and the
-/// area (`LoadedScene::grass_source`).
+/// What an area was read from: the module's resolver and the area
+/// (`LoadedScene::area_source`).
 #[derive(Clone)]
-pub struct GrassSource {
+pub struct AreaSource {
     resolver: Resolver,
     /// A draw makes it anew, so it tells the scene drawn (`redo`).
     pub(crate) area: Arc<asset_odyssey::module::AreaIr>,
@@ -1226,6 +1231,9 @@ struct BakeFolder {
     /// Whether the bake asks for its rooms' surfaces with no lightmap to be
     /// dark (`unlit.txt`, `dark_unlit`).
     unlit: bool,
+    /// Whether the set's lightmaps leave out the suns' direct light
+    /// (`indirect.txt`, `indirect_bake`).
+    indirect: bool,
     /// The lightmaps the set shows from the player's own stored lightmaps
     /// at their stored light, by name in lower case
     /// (`stored_fill::STORED_FILE`). It holds no PNG of them.
@@ -1309,6 +1317,7 @@ fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
         fills: baked_numbers(&source, "fill.txt"),
         floors: baked_numbers(&source, "floor.txt"),
         unlit: source.has("unlit.txt"),
+        indirect: source.has("indirect.txt"),
         stored,
         stamp,
         source,
@@ -1643,6 +1652,16 @@ fn takes_bake(used: &[Used], area: &str) -> bool {
 /// of module `danm13` is found too. `used` holds the module's used folders.
 fn dark_unlit(used: &[Used], area: &str, module: &str) -> bool {
     (used.iter()).any(|Used { folder, .. }| folder.unlit && holds_area(folder, area, module))
+}
+
+/// Whether area `area` of module `module` has a used bake whose lightmaps
+/// leave out the suns' direct light: the bake's set holds `indirect.txt`
+/// (`kjk detail-bake --indirect-sun`). The game then draws the two suns
+/// over it: with "Ray-traced direct light", which its "auto" value turns on
+/// for such a bake, where the card offers ray queries, and else from each
+/// texel's sunlit share in the lightmap's alpha.
+fn indirect_bake(used: &[Used], area: &str, module: &str) -> bool {
+    (used.iter()).any(|Used { folder, .. }| folder.indirect && holds_area(folder, area, module))
 }
 
 /// Under the baked trial, the probes the bake wrote for the rooms of
@@ -4364,7 +4383,7 @@ pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
 /// shapes. The caller puts the result in `LoadedScene::grass`.
 pub struct FloraJob {
     floor_shapes: Option<Arc<crate::floor_bake::FloorShapes>>,
-    source: GrassSource,
+    source: AreaSource,
     area_data: Arc<crate::area_data::AreaData>,
     /// The grass texture and the lightmaps the plants are chosen with.
     textures: BTreeMap<String, TextureIr>,
@@ -4381,9 +4400,8 @@ impl FloraJob {
         scene: &LoadedScene,
         area_data: Arc<crate::area_data::AreaData>,
     ) -> Result<FloraJob, String> {
-        let source = scene
-            .grass_source
-            .clone()
+        let source = (scene.area_source.clone())
+            .filter(|source| source.area.grass.is_some())
             .ok_or_else(|| format!("{} has no grass", scene.name))?;
         // The textures the grass reads: its own, and the lightmaps of the
         // patches drawn now, which a new flora keeps.
@@ -4496,7 +4514,7 @@ impl FloraJob {
 /// the plants standing now. The caller puts the result in
 /// `LoadedScene::ground`.
 pub struct GroundJob {
-    source: GrassSource,
+    source: AreaSource,
     area_data: Arc<crate::area_data::AreaData>,
     plants: Vec<Vec2>,
     /// The rooms' upward faces by texture (`ground::floor_faces`), from
@@ -4506,15 +4524,10 @@ pub struct GroundJob {
 
 impl GroundJob {
     /// The job that makes `scene`'s ground again from its area data's ground
-    /// file. It reads the area through the scene's grass, so an area
-    /// without grass has none.
+    /// file. A scene that is not a module's area has none.
     pub fn new(scene: &LoadedScene) -> Result<GroundJob, String> {
-        let source = scene.grass_source.clone().ok_or_else(|| {
-            format!(
-                "{} has no grass, which the ground is read through",
-                scene.name
-            )
-        })?;
+        let source = (scene.area_source.clone())
+            .ok_or_else(|| format!("{} is not a module's area", scene.name))?;
         let plants = (scene.grass.as_ref())
             .and_then(|grass| {
                 let prepared = grass.prepared.as_ref()?;
@@ -4532,8 +4545,8 @@ impl GroundJob {
         })
     }
 
-    /// The area's grass's area, which a draw replaces: it tells whether
-    /// the scene the job was made from is still drawn.
+    /// The scene's area, which a draw replaces: it tells whether the scene
+    /// the job was made from is still drawn.
     pub fn area(&self) -> std::sync::Weak<asset_odyssey::module::AreaIr> {
         Arc::downgrade(&self.source.area)
     }
@@ -4597,6 +4610,7 @@ pub fn module_scene_with(
         has_accepted_bake,
     );
     let dark = dark_unlit(&used, &area.resref, module);
+    let indirect = indirect_bake(&used, &area.resref, module);
     let walkable = walkable_surfaces(resolver);
     let mut models = Vec::new();
     let mut missing_models = Vec::new();
@@ -5333,11 +5347,12 @@ pub fn module_scene_with(
         lighting_mode,
         level_data: Arc::clone(&level_data),
         area_data: Arc::clone(&area_data),
-        grass_source: area.grass.is_some().then(|| GrassSource {
+        area_source: Some(AreaSource {
             resolver: resolver.clone(),
             area: Arc::new(area.clone()),
         }),
         dark_unlit: dark,
+        indirect_bake: indirect,
         stored_lightmaps,
         water_sdf: None,
         surroundings: None,

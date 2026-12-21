@@ -929,7 +929,9 @@ pub fn floor_faces(meshes: &[crate::wall_shape::RoomMesh]) -> Vec<(String, Vec<[
         let up: Vec<[[f32; 3]; 3]> = m
             .part
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|t| t.iter().all(|&i| (i as usize) < count))
             .map(|t| [at(t[0]), at(t[1]), at(t[2])])
             .filter(|t| {

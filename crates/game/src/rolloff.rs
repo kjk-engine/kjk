@@ -53,7 +53,7 @@ use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::render_options::{
     CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
-    RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
+    INDIRECT_BAKE_BIT, RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
 };
 use crate::scene::AreaFogColor;
 use crate::ui_composite::{
@@ -365,7 +365,9 @@ fn mark(
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    // A bake that leaves the suns' direct light out needs them drawn live,
+    // so "auto" turns the ray-traced direct light on for it.
+    let baked = scene.as_ref().is_some_and(|s| s.0.baked && !s.0.indirect_bake);
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
@@ -515,9 +517,14 @@ fn tell_shader(
             0
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
-        let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+        let baked = scene.as_ref().is_some_and(|s| s.0.baked && !s.0.indirect_bake);
         let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
+        } else {
+            0
+        };
+        let indirect = if scene.as_ref().is_some_and(|s| s.0.baked && s.0.indirect_bake) {
+            INDIRECT_BAKE_BIT
         } else {
             0
         };
@@ -527,7 +534,7 @@ fn tell_shader(
         } else {
             0
         };
-        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft | rt_direct | rt_gi | rt_refl
+        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft | rt_direct | rt_gi | rt_refl | indirect
     } else {
         0
     };

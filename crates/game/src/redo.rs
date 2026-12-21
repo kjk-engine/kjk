@@ -552,7 +552,7 @@ fn follow(
                 };
                 let swapped = made.and_then(|fresh| {
                     let scene = scene.as_mut().ok_or("no area is loaded")?;
-                    let same = (scene.0.grass_source.as_ref()).is_some_and(|source| {
+                    let same = (scene.0.area_source.as_ref()).is_some_and(|source| {
                         std::ptr::eq(Arc::as_ptr(&source.area), area.as_ptr())
                     });
                     if !same {

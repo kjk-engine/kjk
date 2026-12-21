@@ -29,11 +29,14 @@ type NewLight = BTreeMap<(usize, usize), Vec<[f32; 3]>>;
 /// Puts the light of `new`, a new bake of the shown scene, in place of the
 /// shown light. Gives `new` back with the reason when it cannot, and the
 /// caller then spawns it as a new scene.
-pub fn swap_baked_light(world: &mut World, new: LoadedScene) -> Result<(), (String, LoadedScene)> {
+pub fn swap_baked_light(
+    world: &mut World,
+    new: LoadedScene,
+) -> Result<(), (String, Box<LoadedScene>)> {
     let started = std::time::Instant::now();
     let light = match check(world, &new) {
         Ok(light) => light,
-        Err(why) => return Err((why, new)),
+        Err(why) => return Err((why, Box::new(new))),
     };
     let mut new = new;
     // The lightmaps and their direction maps, in the shown images.
@@ -44,7 +47,11 @@ pub fn swap_baked_light(world: &mut World, new: LoadedScene) -> Result<(), (Stri
         let shown = &world.resource::<SceneContent>().0;
         lightmaps
             .iter()
-            .filter(|name| shown.images.replace(name, &new.textures[name.as_str()], &mut images))
+            .filter(|name| {
+                shown
+                    .images
+                    .replace(name, &new.textures[name.as_str()], &mut images)
+            })
             .count()
     });
     if replaced != lightmaps.len() {
@@ -53,7 +60,7 @@ pub fn swap_baked_light(world: &mut World, new: LoadedScene) -> Result<(), (Stri
                 "only {replaced} of the {} lightmaps are shown as images of their own",
                 lightmaps.len()
             ),
-            new,
+            Box::new(new),
         ));
     }
     // The placeables' light, in their meshes' colours.
@@ -64,7 +71,8 @@ pub fn swap_baked_light(world: &mut World, new: LoadedScene) -> Result<(), (Stri
             let Some(mut mesh) = meshes.get_mut(lit.mesh) else {
                 continue;
             };
-            let Some(VertexAttributeValues::Float32x4(colours)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+            let Some(VertexAttributeValues::Float32x4(colours)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
             else {
                 continue;
             };
@@ -82,7 +90,9 @@ pub fn swap_baked_light(world: &mut World, new: LoadedScene) -> Result<(), (Stri
     let shown = &mut content.bypass_change_detection().0;
     std::mem::swap(&mut shown.images, &mut new.images);
     **shown = new;
-    world.resource_mut::<kjk_game::light_probes::ProbesSwapped>().0 += 1;
+    world
+        .resource_mut::<kjk_game::light_probes::ProbesSwapped>()
+        .0 += 1;
     info!(
         "the new bake is shown in place: {replaced} lightmaps and {} meshes of placeables in {:.0} ms",
         lit.len(),
@@ -101,7 +111,13 @@ fn is_lightmap(scene: &LoadedScene, name: &str) -> bool {
 
 /// The bake's light of part `part` of placeable `model` in `scene`.
 fn part_light(scene: &LoadedScene, model: usize, part: usize) -> Option<&Vec<[f32; 3]>> {
-    scene.probes.placeables.get(&model)?.meshes.get(part)?.as_ref()
+    scene
+        .probes
+        .placeables
+        .get(&model)?
+        .meshes
+        .get(part)?
+        .as_ref()
 }
 
 /// Puts `light` in the colours of the vertices of `range`.
@@ -126,7 +142,10 @@ fn write(colours: &mut [[f32; 4]], range: &LitRange, light: &[[f32; 3]]) {
 fn fits(range: &LitRange, light: &[[f32; 3]]) -> Option<usize> {
     match &range.corners {
         None => Some(light.len()),
-        Some(corners) => corners.iter().all(|&c| (c as usize) < light.len()).then_some(corners.len()),
+        Some(corners) => corners
+            .iter()
+            .all(|&c| (c as usize) < light.len())
+            .then_some(corners.len()),
     }
 }
 
@@ -144,6 +163,9 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     if !shown.baked || !new.baked {
         return Err("the shown scene or the new one shows no bake".into());
     }
+    if shown.indirect_bake != new.indirect_bake {
+        return Err("one bake leaves the suns' direct light out and the other does not".into());
+    }
     let names = |scene: &LoadedScene| -> Vec<String> {
         (scene.textures.keys())
             .filter(|name| is_lightmap(scene, name))
@@ -155,7 +177,16 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     }
     let lit = |scene: &LoadedScene| -> Vec<(usize, Vec<Option<usize>>)> {
         (scene.probes.placeables.iter())
-            .map(|(model, light)| (*model, light.meshes.iter().map(|mesh| mesh.as_ref().map(Vec::len)).collect()))
+            .map(|(model, light)| {
+                (
+                    *model,
+                    light
+                        .meshes
+                        .iter()
+                        .map(|mesh| mesh.as_ref().map(Vec::len))
+                        .collect(),
+                )
+            })
             .collect()
     };
     if lit(shown) != lit(new) {
@@ -174,18 +205,24 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
                 let ir = &new.models[*model].ir;
                 let textures = &new.textures;
                 let trunks = room.trunks.as_deref().map(Vec::as_slice);
-                let job = scope.spawn(move || crate::room_flat_light::light(ir, &room.draw, trunks, textures));
+                let job = scope
+                    .spawn(move || crate::room_flat_light::light(ir, &room.draw, trunks, textures));
                 (*model, job)
             })
             .collect();
         (work.into_iter())
-            .map(|(model, job)| (model, job.join().unwrap_or_default()))
+            .map(|(model, job)| (model, job.join().unwrap_or(Vec::new())))
             .collect()
     });
     // A room's mesh that takes a light per corner from the new lightmaps and
     // took none from the old, or the other way round, is drawn otherwise.
     let shown_corners: std::collections::BTreeSet<(usize, usize)> = (meshes.meshes.iter())
-        .flat_map(|lit| lit.parts.iter().filter(|range| range.room).map(|range| (lit.model, range.part)))
+        .flat_map(|lit| {
+            lit.parts
+                .iter()
+                .filter(|range| range.room)
+                .map(|range| (lit.model, range.part))
+        })
         .collect();
     let new_corners: std::collections::BTreeSet<(usize, usize)> = (corners.iter())
         .flat_map(|(model, parts)| {
@@ -200,15 +237,18 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     let assets = world.resource::<Assets<Mesh>>();
     let mut light = NewLight::new();
     for lit in &meshes.meshes {
-        let Some(VertexAttributeValues::Float32x4(colours)) =
-            assets.get(lit.mesh).and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_COLOR))
+        let Some(VertexAttributeValues::Float32x4(colours)) = assets
+            .get(lit.mesh)
+            .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_COLOR))
         else {
             return Err("a mesh lit by the bake keeps no colours in main memory".into());
         };
         for range in &lit.parts {
             let part = match range.room {
                 false => part_light(new, lit.model, range.part),
-                true => corners.get(&lit.model).and_then(|parts| parts.get(range.part)?.as_ref()),
+                true => corners
+                    .get(&lit.model)
+                    .and_then(|parts| parts.get(range.part)?.as_ref()),
             };
             let Some(part) = part else {
                 return Err("a part lit by the shown bake has no light in the new one".into());

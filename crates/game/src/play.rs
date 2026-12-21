@@ -387,7 +387,7 @@ pub fn compose(
     let mut lighting_mode = crate::light_mode::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut area_data = Arc::default();
-    let mut grass_source = None;
+    let mut area_source = None;
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -395,7 +395,7 @@ pub fn compose(
     let mut weather = viewer::SceneWeather::default();
     let mut sound = None;
     let mut probes = Default::default();
-    let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
+    let (mut lightmaps, mut baked, mut dark_unlit, mut indirect_bake) = (false, false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
     let mut ground = None;
     let mut walls = None;
@@ -428,7 +428,7 @@ pub fn compose(
         lighting_mode = module.lighting_mode;
         level_data = module.level_data;
         area_data = module.area_data;
-        grass_source = module.grass_source;
+        area_source = module.area_source;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -447,6 +447,7 @@ pub fn compose(
         lightmaps = module.lightmaps;
         baked = module.baked;
         dark_unlit = module.dark_unlit;
+        indirect_bake = module.indirect_bake;
         stored_lightmaps = module.stored_lightmaps;
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
@@ -508,8 +509,9 @@ pub fn compose(
         lighting_mode,
         level_data,
         area_data,
-        grass_source,
+        area_source,
         dark_unlit,
+        indirect_bake,
         stored_lightmaps,
         water_sdf,
         surroundings,
