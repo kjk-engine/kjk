@@ -10,9 +10,47 @@ use wgpu::{
     BindGroupLayoutEntry, BufferAsyncError, BufferBindingType, PollError, PollStatus,
 };
 
+use std::{
+    sync::{Mutex, PoisonError, RwLock},
+    time::{Duration, Instant},
+};
+use wgpu::ErrorFilter;
+
 wgpu_wrapper! {
     #[derive(Clone)]
     struct WgpuDevice(wgpu::Device);
+}
+
+/// kjk: called whenever the driver refuses an allocation that the renderer
+/// caught, so that the program frees memory (`set_allocation_refused`).
+static ALLOCATION_REFUSED: RwLock<Option<fn()>> = RwLock::new(None);
+
+/// kjk: sets what is called when the driver refuses an allocation that the
+/// renderer caught (`RenderDevice::try_make`, and the textures of images),
+/// or takes it away with `None`.
+pub fn set_allocation_refused(hook: Option<fn()>) {
+    *ALLOCATION_REFUSED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// kjk: tells the program that the driver refused an allocation.
+pub fn note_refusal() {
+    let hook = *ALLOCATION_REFUSED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// kjk: true when the error scope caught an error, which for an
+/// out-of-memory scope means the driver refused what was asked in it.
+pub fn refused(scope: wgpu::ErrorScopeGuard) -> bool {
+    matches!(
+        bevy_tasks::futures::now_or_never(scope.pop()),
+        Some(Some(_))
+    )
 }
 
 /// This GPU device is responsible for the creation of most rendering and compute resources.
@@ -224,6 +262,86 @@ impl RenderDevice {
     pub fn create_buffer_with_data(&self, desc: &wgpu::util::BufferInitDescriptor) -> Buffer {
         let wgpu_buffer = self.device.create_buffer_init(desc);
         Buffer::from(wgpu_buffer)
+    }
+
+    /// kjk: what `make` makes, or `None` when the driver has no memory for
+    /// it. `make` runs inside an out-of-memory error scope, so a refusal
+    /// never reaches the program as an error, and the invalid object a
+    /// refusal leaves is never handed out. After a refusal the program is
+    /// told (`set_allocation_refused`), the graphics card finishes the frames
+    /// it was given so that resources dropped meanwhile are freed
+    /// (`settle`), and `make` is tried once more.
+    pub fn try_make<T>(&self, mut make: impl FnMut() -> T) -> Option<T> {
+        for _ in 0..2 {
+            let scope = self.device.push_error_scope(ErrorFilter::OutOfMemory);
+            let made = make();
+            if !refused(scope) {
+                return Some(made);
+            }
+            drop(made);
+            note_refusal();
+            self.settle();
+        }
+        None
+    }
+
+    /// kjk: [`Self::create_buffer`], or `None` when the driver has no memory
+    /// for the buffer (`try_make`).
+    pub fn try_create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Option<Buffer> {
+        self.try_make(|| self.device.create_buffer(desc))
+            .map(Buffer::from)
+    }
+
+    /// kjk: [`Self::create_texture`], or `None` when the driver has no
+    /// memory for the texture (`try_make`).
+    pub fn try_create_texture(&self, desc: &wgpu::TextureDescriptor) -> Option<Texture> {
+        self.try_make(|| self.device.create_texture(desc))
+            .map(Texture::from)
+    }
+
+    /// kjk: [`Self::create_buffer_with_data`], or `None` when the driver has
+    /// no memory for the buffer. The buffer is made mapped, as wgpu's
+    /// `create_buffer_init` makes it, and its data is written only once it
+    /// was made: the mapping of a refused buffer would panic.
+    pub fn try_create_buffer_with_data(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+    ) -> Option<Buffer> {
+        let len = desc.contents.len() as u64;
+        let align = wgpu::COPY_BUFFER_ALIGNMENT;
+        let buffer = self.try_create_buffer(&wgpu::BufferDescriptor {
+            label: desc.label,
+            size: if len == 0 {
+                0
+            } else {
+                len.next_multiple_of(align).max(align)
+            },
+            usage: desc.usage,
+            mapped_at_creation: len > 0,
+        })?;
+        if len > 0 {
+            buffer.slice(..).get_mapped_range_mut()[..desc.contents.len()]
+                .copy_from_slice(desc.contents);
+            buffer.unmap();
+        }
+        Some(buffer)
+    }
+
+    /// kjk: lets the graphics card finish the frames it was given, for at
+    /// most 500 ms and at most once every 8 ms, so that the memory of the
+    /// resources dropped meanwhile is free before an allocation is tried
+    /// again.
+    pub fn settle(&self) {
+        static SETTLED: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut settled = SETTLED.lock().unwrap_or_else(PoisonError::into_inner);
+        if settled.is_some_and(|at| at.elapsed() < Duration::from_millis(8)) {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_millis(500)),
+        });
+        *settled = Some(Instant::now());
     }
 
     /// Creates a new [`Texture`] and initializes it with the specified data.

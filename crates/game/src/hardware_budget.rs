@@ -185,9 +185,13 @@ impl GpuStreamingClass {
     }
 
     /// Detects the GPU streaming class from Bevy's `RenderAdapterInfo` and
-    /// environment overrides.
+    /// environment overrides. The card's memory comes from the video memory
+    /// authority (`video_memory::dedicated_vram_bytes`): the size of its
+    /// largest Vulkan heap, capped by `KJK_VIDEO_MEMORY_MIB`, so that a
+    /// capped run classifies its card as a card of that size would be.
     pub fn detect(
         adapter: Option<&bevy::render::renderer::RenderAdapterInfo>,
+        device: Option<&bevy::render::renderer::RenderDevice>,
         blocks_on_gpu: bool,
         max_texture_side: u32,
     ) -> Self {
@@ -200,11 +204,10 @@ impl GpuStreamingClass {
                     wgpu::DeviceType::Cpu => GpuDeviceClass::Cpu,
                     wgpu::DeviceType::Other => GpuDeviceClass::Unknown,
                 };
-                let vram = if class == GpuDeviceClass::Discrete {
-                    crate::shadows::detected_dedicated_vram_bytes_for(info.vendor, info.device)
-                } else {
-                    None
-                };
+                let vram = crate::video_memory::dedicated_vram_bytes(
+                    device.map(|device| device.wgpu_device()),
+                    info,
+                );
                 (class, vram)
             }
             None => (GpuDeviceClass::Unknown, None),
@@ -257,11 +260,22 @@ impl GpuStreamingClass {
         budget.vram_pool_dormant_bytes
     }
 
-    /// Effective soft resident VRAM budget for `CellVramLedger` watermark checks.
+    /// Effective soft resident VRAM budget for `CellVramLedger` watermark
+    /// checks. With a video memory budget to keep to, it is at most the
+    /// usable limit (`video_memory::usable_limit`).
     pub fn effective_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
         if let Some(forced) = self.soft_budget_override_bytes {
             return forced;
         }
+        let tier = self.tier_soft_vram_budget(budget);
+        match crate::video_memory::usable_limit() {
+            Some(usable) => tier.min(usize::try_from(usable).unwrap_or(usize::MAX)),
+            None => tier,
+        }
+    }
+
+    /// The soft budget from the tier and the card's size alone.
+    fn tier_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
         let base = if self.low_vram || self.device_class != GpuDeviceClass::Discrete {
             512 * MIB as usize
         } else {

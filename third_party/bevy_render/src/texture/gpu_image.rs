@@ -12,7 +12,6 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, PoisonError, RwLock},
-    time::{Duration, Instant},
 };
 use wgpu::{
     util::TextureDataOrder, ErrorFilter, Extent3d, Origin3d, TexelCopyBufferLayout,
@@ -37,6 +36,59 @@ pub fn set_texture_room(room: Option<TextureRoom>) {
 fn has_room(bytes: u64) -> bool {
     let room = *TEXTURE_ROOM.read().unwrap_or_else(PoisonError::into_inner);
     room.is_none_or(|room| room(bytes))
+}
+
+/// kjk: what the renderer tells the program about the textures it makes
+/// from images (`set_texture_events`).
+#[derive(Clone, Copy)]
+pub struct TextureEvents {
+    /// Called for every texture made from an image's data.
+    pub made: fn(TextureMade),
+    /// Called when a texture did not fit, either because the driver refused
+    /// it or because the budget had no room for it.
+    pub not_fitted: fn(),
+}
+
+/// kjk: a texture made from an image's data.
+#[derive(Clone, Copy, Debug)]
+pub struct TextureMade {
+    pub id: AssetId<Image>,
+    /// The size the texture was made at.
+    pub size: Extent3d,
+    /// The bytes of the data the texture was made from.
+    pub bytes: u64,
+    /// How many of the image's largest mip levels were left out to make it
+    /// fit (0 for a texture made whole).
+    pub dropped: u32,
+}
+
+static TEXTURE_EVENTS: RwLock<Option<TextureEvents>> = RwLock::new(None);
+
+/// kjk: sets what the renderer tells the program about the textures it
+/// makes from images, or takes it away with `None`.
+pub fn set_texture_events(events: Option<TextureEvents>) {
+    *TEXTURE_EVENTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = events;
+}
+
+fn events() -> Option<TextureEvents> {
+    *TEXTURE_EVENTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// kjk: tells the program that `id`'s texture was made from `image`, with
+/// `dropped` of its largest levels left out.
+fn tell_made(id: AssetId<Image>, image: &Image, dropped: u32) {
+    if let Some(events) = events() {
+        (events.made)(TextureMade {
+            id,
+            size: image.texture_descriptor.size,
+            bytes: image.data.as_ref().map_or(0, Vec::len) as u64,
+            dropped,
+        });
+    }
 }
 
 /// kjk: how many textures were made smaller than their image so that they
@@ -352,6 +404,7 @@ fn fitted_texture(
     };
     if let Some(texture) = fits(image) {
         stop_waiting(id);
+        tell_made(id, image, 0);
         return Some((texture, None));
     }
     if waited(id) < WAIT_FRAMES {
@@ -363,6 +416,7 @@ fn fitted_texture(
         if let Some(texture) = fits(&smaller) {
             stop_waiting(id);
             note_reduced(image, &smaller);
+            tell_made(id, &smaller, dropped);
             return Some((texture, Some(smaller)));
         }
         dropped += 1;
@@ -384,9 +438,10 @@ fn stop_waiting(id: AssetId<Image>) {
     waiting.remove(&id);
 }
 
-/// kjk: notes that `id`'s texture did not fit this frame, and lets the
-/// graphics card finish the frames it was given, at most once a frame, so
-/// that the textures they still drew with are freed before the next try.
+/// kjk: notes that `id`'s texture did not fit this frame, tells the program
+/// so that it frees what the player cannot see, and lets the graphics card
+/// finish the frames it was given (`RenderDevice::settle`), so that the
+/// textures they still drew with are freed before the next try.
 fn not_fitted(id: AssetId<Image>, device: &RenderDevice) {
     NOT_FITTED.fetch_add(1, Ordering::Relaxed);
     {
@@ -394,16 +449,10 @@ fn not_fitted(id: AssetId<Image>, device: &RenderDevice) {
         let frames = waiting.entry(id).or_insert(0);
         *frames = frames.saturating_add(1);
     }
-    static SETTLED: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut settled = SETTLED.lock().unwrap_or_else(PoisonError::into_inner);
-    if settled.is_some_and(|at| at.elapsed() < Duration::from_millis(8)) {
-        return;
+    if let Some(events) = events() {
+        (events.not_fitted)();
     }
-    let _ = device.wgpu_device().poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: Some(Duration::from_millis(500)),
-    });
-    *settled = Some(Instant::now());
+    device.settle();
 }
 
 fn note_reduced(image: &Image, smaller: &Image) {
@@ -430,13 +479,14 @@ fn note_reduced(image: &Image, smaller: &Image) {
     );
 }
 
-/// kjk: true when the error scope caught an error, which for an
-/// out-of-memory scope means the driver refused what was asked in it.
+/// kjk: true when the out-of-memory error scope caught a refusal, which the
+/// program is then told of (`note_refusal`).
 fn refused(scope: wgpu::ErrorScopeGuard) -> bool {
-    matches!(
-        bevy_tasks::futures::now_or_never(scope.pop()),
-        Some(Some(_))
-    )
+    let refused = crate::renderer::refused(scope);
+    if refused {
+        crate::renderer::note_refusal();
+    }
+    refused
 }
 
 /// kjk: a texture described by `desc`, or `None` when the driver has no

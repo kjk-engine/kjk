@@ -4676,7 +4676,10 @@ fn advance(
         && let Some(lifecycle) = &authority.lifecycle
     {
         let is_replay = matches!(authority.source, Source::Replay { .. });
-        let want_scene = lifecycle.body.is_some();
+        // Under video memory pressure, the next area's scene is not built
+        // ahead: its textures would only be freed again (`video_memory`).
+        let want_scene = lifecycle.body.is_some()
+            && crate::video_memory::pressure() == crate::video_memory::Pressure::Normal;
         let installer = lifecycle.installer.clone();
         let seat = authority.seat;
         let cam_angles = last_cam

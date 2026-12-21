@@ -103,10 +103,15 @@ impl Plugin for ScenePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 Render,
-                keep_encoded_views
-                    .in_set(RenderSystems::CreateViews)
-                    .after(ResolveCompositingSpaces)
-                    .before(prepare_view_targets),
+                (
+                    keep_encoded_views
+                        .in_set(RenderSystems::CreateViews)
+                        .after(ResolveCompositingSpaces)
+                        .before(prepare_view_targets),
+                    crate::vram_pressure::reextract_late_meshes
+                        .in_set(RenderSystems::PrepareMeshes)
+                        .after(bevy::pbr::collect_meshes_for_gpu_building),
+                ),
             );
         }
         app.add_plugins(kjk_game::visual_settings::VisualSettingsPlugin)
@@ -164,6 +169,7 @@ impl Plugin for ScenePlugin {
                 // `tick_cell_teardown_queue` drains departing cells (immediately for
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
+                    crate::vram_pressure::enforce_vram_pressure,
                     apply_render_origin_rebase,
                     (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
@@ -181,6 +187,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<ActiveWaterSdfParams>()
             .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
+            .init_resource::<crate::vram_pressure::ReducedTextures>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
             .init_resource::<ControlledRoom>()
@@ -263,6 +270,7 @@ impl Plugin for ScenePlugin {
             });
         let gpu_class = kjk_game::hardware_budget::GpuStreamingClass::detect(
             adapter_info.as_ref(),
+            app.world().get_resource::<RenderDevice>(),
             blocks,
             max_side,
         );
@@ -1395,6 +1403,7 @@ impl<'t> Spawner<'t> {
             if let Some(ledger) = ledger.as_deref_mut() {
                 ledger.record_slot_texture(slot, handle.id(), bytes);
             }
+            kjk_game::video_memory::note_pending_image(images, handle.id());
             if let Some(pk) = pkey {
                 static_entries.push((pk, handle.id(), bytes));
             }
@@ -1411,6 +1420,7 @@ impl<'t> Spawner<'t> {
                     if let Some(ledger) = ledger.as_deref_mut() {
                         ledger.record_slot_texture(slot, fb_handle.id(), fb_bytes);
                     }
+                    kjk_game::video_memory::note_pending_image(images, fb_handle.id());
                     if let Some(pk) = pk {
                         static_entries.push((pk, fb_handle.id(), fb_bytes));
                     }

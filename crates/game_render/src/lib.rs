@@ -72,6 +72,7 @@ pub mod ssr;
 mod substitute;
 mod view_materials;
 pub mod volumetrics;
+pub mod vram_pressure;
 pub mod warmup;
 pub mod weather;
 pub mod weather_air;

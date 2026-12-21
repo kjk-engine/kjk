@@ -193,6 +193,13 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - `textures_reduced` and `textures_not_fitted` count the smaller
      textures and the tries that did not fit. `RenderAsset::unload_asset`
      forgets the wait of an image that is removed.
+   - A program can also set two callbacks (`set_texture_events`). The copy
+     calls `made` for every texture it makes from data, with the image's id,
+     its size in bytes and how many mip levels it left out. It calls
+     `not_fitted` for every try that did not fit. kjk's `video_memory`
+     module uses `made` to know which textures were made smaller, so that
+     it can make them whole again later, and `not_fitted` to ask the main
+     world to free memory at once.
 7. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
    `pipeline_cache.rs`: one log line, under the target `shader_reload`,
    for every shader that is replaced while pipelines use it. The line
@@ -305,6 +312,35 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     Without this, that pipeline kept its place in the set for good, and no
     background pipeline started again.
 
+13. Buffers and textures that the graphics card has no memory for no longer
+    end the program (issue 1310). Upstream sent such a refusal to the
+    uncaptured error handler, where kjk quits on any out-of-memory error.
+    - `bevy_render/src/renderer/render_device.rs`: `RenderDevice` has
+      `try_create_buffer`, `try_create_texture`,
+      `try_create_buffer_with_data` and `try_make`. Each makes the resource
+      inside an out-of-memory error scope and returns `None` when the driver
+      refuses it. Before it gives up, it lets the graphics card finish the
+      frames it was given (`settle`, at most 500 ms, at most once every
+      8 ms) and tries once more. `try_create_buffer_with_data` maps the
+      buffer only after the driver made it, because wgpu panics when a
+      refused buffer is mapped. `set_allocation_refused` sets a callback
+      that the copy calls for every refusal. kjk's `video_memory` module
+      uses it to free memory at once.
+    - `bevy_render/src/slab_allocator.rs`: a mesh slab that has to grow
+      keeps its old buffer and its old size when the larger buffer is
+      refused (`reallocate_slab`). `copy_element_data` returns false when
+      the data of an allocation does not fit in the slab's buffer, or when
+      the buffer of a large mesh is refused, and leaves the allocation
+      pending.
+    - `bevy_render/src/mesh/allocator.rs`: a mesh whose data did not fit
+      gives back all its allocations and waits in `MeshAllocator::deferred`.
+      The allocator tries the waiting meshes again every 8 frames
+      (`DEFERRED_EVERY`). A waiting mesh is not drawn. A waiting mesh that is
+      removed or replaced stops waiting. `meshes_allocated_late` lists the
+      meshes that waited and were allocated in this frame, so that kjk can
+      extract the entities that use them again. Bevy read their first vertex
+      and index while the mesh had none.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -319,7 +355,10 @@ The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
 init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
 level and layer of a replaced image, and lets a program recover from a
-texture that the graphics card has no memory for. The reload report, the
+texture that the graphics card has no memory for. The `render_device.rs`,
+`slab_allocator.rs` and `mesh/allocator.rs` parts of item 13 can be removed
+once upstream Bevy lets a program recover from a buffer that the graphics
+card has no memory for. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two

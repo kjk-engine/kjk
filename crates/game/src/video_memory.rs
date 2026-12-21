@@ -1,31 +1,38 @@
-//! The video memory that textures may fill (issue 1310).
+//! The one authority over video memory (issue 1310).
 //!
 //! A player with an RTX 3050 went through five areas in one session, and
 //! the graphics card refused a texture three seconds after 202tel was
-//! installed. That one refusal ended the game. The copy of Bevy's renderer
-//! (`third_party/bevy_render`, `texture/gpu_image.rs`) now catches a refused
-//! texture. The texture waits four frames for memory to be freed, and is then
-//! made without its largest mip levels until it fits.
+//! installed. That one refusal ended the game. This module now decides, for
+//! the whole program, how much video memory the game may fill and how full
+//! it is. The renderer, the World Streaming caches and the shadow atlas all
+//! read the same numbers from here.
 //!
-//! This module tells the renderer how much room the card has, so that the
-//! textures shrink before the driver has to refuse anything. On a discrete
-//! card whose driver reports a memory budget, a texture made from an image
-//! may fill the card up to `reserve` short of that budget. The memory left is
-//! kept for what cannot be made smaller: the buffers of meshes, the render
-//! targets and the ray tracing structures. The budget is read from Vulkan's
-//! `VK_EXT_memory_budget`, and on Windows from DXGI where the game draws with
-//! another API. A card that reports no budget, an integrated GPU that shares
+//! The card's budget is read from Vulkan's `VK_EXT_memory_budget`, and on
+//! Windows from DXGI where the game draws with another API. The size of the
+//! card's largest device-local heap is read from Vulkan as well, so a
+//! discrete card on Linux knows its memory even when its driver offers no
+//! other report. A card that reports no budget, an integrated GPU that shares
 //! the system's memory, and Apple's GPUs get no budget, and only the driver
 //! decides there.
 //!
-//! `KJK_VIDEO_MEMORY_MIB` caps the budget at that many MiB, on any card. A
-//! run with a small cap acts as a card with that much memory would, so a
-//! large graphics card can show what a small one does.
+//! A part of the budget is never filled by textures (`reserve`). It is kept
+//! for what cannot be made smaller: the buffers of meshes, the render
+//! targets that a resize makes again, and the ray tracing structures. The
+//! rest is the usable limit. How close the game is to that limit is the
+//! pressure (`Pressure`). Under pressure, the main world frees what the
+//! player cannot see first (`game_render::vram_pressure`), and only then are
+//! textures made smaller.
+//!
+//! `KJK_VIDEO_MEMORY_MIB` caps the budget and the card's size at that many
+//! MiB, on any card. A run with a small cap acts as a card with that much
+//! memory would, so a large graphics card can show what a small one does.
 //!
 //! `KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full card. wgpu then
 //! refuses any allocation that would take the game past that percent of the
 //! card's budget, as the driver of a full card does (`refuse_over`).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -47,21 +54,123 @@ const READ_EVERY: Duration = Duration::from_millis(50);
 
 const MIB: u64 = 1024 * 1024;
 
-/// The smallest amount of video memory that textures leave free.
-const RESERVE_LEAST: u64 = 256 * MIB;
+/// The least memory kept free when ray tracing is off.
+const RESERVE_FLOOR: u64 = 256 * MIB;
 
-/// The video memory that textures leave free on a card with this budget:
-/// an eighth of the budget, and at least `RESERVE_LEAST`.
-pub fn reserve(budget: u64) -> u64 {
-    (budget / 8).max(RESERVE_LEAST)
+/// The least memory kept free when ray tracing is on. The history of the
+/// ray-traced direct light (83 MiB at 1080p) is made lazily, and the ray
+/// tracing structures of a new area are built after its textures.
+const RESERVE_FLOOR_RAYS: u64 = 384 * MIB;
+
+/// The most memory kept free, whatever the size of the card.
+const RESERVE_CEILING: u64 = 768 * MIB;
+
+/// The least memory kept free under a very small test cap.
+const RESERVE_LEAST_TINY: u64 = 64 * MIB;
+
+/// The memory kept free on a card with this budget: a tenth of the budget,
+/// at least `RESERVE_FLOOR` (or `RESERVE_FLOOR_RAYS` with ray tracing on)
+/// and at most `RESERVE_CEILING`. A budget under three times the floor is a
+/// test cap, such as 480 MiB on a software renderer. There the reserve is
+/// 35% of the budget, and at least `RESERVE_LEAST_TINY`, so that the first
+/// area still has room for its textures.
+pub fn reserve(budget: u64, rays: bool) -> u64 {
+    let floor = if rays {
+        RESERVE_FLOOR_RAYS
+    } else {
+        RESERVE_FLOOR
+    };
+    let target = (budget / 10).clamp(floor, RESERVE_CEILING);
+    if budget < floor * 3 {
+        (budget * 35 / 100).max(RESERVE_LEAST_TINY).min(target)
+    } else {
+        target
+    }
+}
+
+/// How close the game is to the usable limit (the budget less the
+/// reserve). The order of the variants is the order of severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[repr(u8)]
+pub enum Pressure {
+    /// There is room. Every cache may fill.
+    #[default]
+    Normal = 0,
+    /// Less than `margins().0` is left. The main world stops staging the
+    /// next area's textures and frees every cache the player cannot see.
+    Tight = 1,
+    /// Nothing is left. On top of `Tight`, new textures are made smaller.
+    Critical = 2,
+    /// The driver refused an allocation within the last `EMERGENCY_FRAMES`
+    /// frames. On top of `Critical`, optional large buffers are dropped.
+    Emergency = 3,
+}
+
+impl Pressure {
+    fn from_u8(value: u8) -> Pressure {
+        match value {
+            1 => Pressure::Tight,
+            2 => Pressure::Critical,
+            3 => Pressure::Emergency,
+            _ => Pressure::Normal,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pressure::Normal => "normal",
+            Pressure::Tight => "tight",
+            Pressure::Critical => "critical",
+            Pressure::Emergency => "emergency",
+        }
+    }
+}
+
+/// The frames that `Pressure::Emergency` lasts after a refusal.
+const EMERGENCY_FRAMES: u64 = 16;
+
+/// The room left at which the pressure becomes `Tight`, and the room at
+/// which it goes back to `Normal`, for a usable limit of `usable` bytes. The
+/// gap between the two keeps the pressure from flickering. Under a usable
+/// limit of 512 MiB, the margins are a quarter and two fifths of it.
+pub fn margins(usable: u64) -> (u64, u64) {
+    if usable < 512 * MIB {
+        (usable / 4, usable * 2 / 5)
+    } else {
+        (128 * MIB, 256 * MIB)
+    }
+}
+
+/// The pressure after `previous`, with `headroom` bytes left under a usable
+/// limit of `usable` bytes.
+pub fn next_pressure(previous: Pressure, headroom: u64, usable: u64, refused: bool) -> Pressure {
+    if refused {
+        return Pressure::Emergency;
+    }
+    if headroom == 0 {
+        return Pressure::Critical;
+    }
+    let (enter, exit) = margins(usable);
+    let limit = if previous >= Pressure::Tight {
+        exit
+    } else {
+        enter
+    };
+    if headroom < limit {
+        Pressure::Tight
+    } else {
+        Pressure::Normal
+    }
 }
 
 /// Where the budget is read from.
 enum Source {
     /// Vulkan's memory budget extension, for the largest heap on the card.
-    /// The instance's table of functions is large, so it is kept boxed.
+    /// The instance's table of functions is large, so it is kept boxed. The
+    /// device is kept so that the raw handles stay valid.
     #[cfg(any(windows, target_os = "linux"))]
     Vulkan {
+        _device: wgpu::Device,
         instance: Box<ash::Instance>,
         physical: vk::PhysicalDevice,
     },
@@ -71,7 +180,10 @@ enum Source {
     /// wgpu's own count of what it has allocated, with the cap as the
     /// budget. Only used when the cap is set, and the card either reports
     /// nothing or shares the system's memory.
-    Allocator,
+    Allocator(wgpu::Device),
+    /// A fixed budget, with the use in `TEST_USED`, for the probes.
+    #[cfg(feature = "probes")]
+    Fixed(u64),
 }
 
 /// The budget and what the program uses of it, in bytes, as read at `at`.
@@ -83,30 +195,35 @@ struct Reading {
 }
 
 struct Budget {
-    /// The render device, kept so that the raw handles of `source` stay valid.
-    device: wgpu::Device,
     source: Source,
     cap: Option<u64>,
+    /// Whether the render device traces rays, which raises the reserve.
+    rays: bool,
     last: Option<Reading>,
     /// The bytes of the textures made since `last` was read.
     since: u64,
+    /// The images the main world added that the renderer has not made yet,
+    /// with their bytes and when they were added (`note_pending`).
+    pending: HashMap<AssetId<Image>, (u64, Instant)>,
 }
 
 impl Budget {
     fn read(&self) -> Option<(u64, u64)> {
         let (budget, used) = match &self.source {
             #[cfg(any(windows, target_os = "linux"))]
-            Source::Vulkan { instance, physical } => vulkan_budget(instance, *physical)?,
+            Source::Vulkan {
+                instance, physical, ..
+            } => vulkan_budget(instance, *physical)?,
             #[cfg(windows)]
             Source::Dxgi { vendor, device } => {
                 crate::report_perf::video_memory(*vendor, *device)?.budget?
             }
-            Source::Allocator => (
+            Source::Allocator(device) => (
                 u64::MAX,
-                self.device
-                    .generate_allocator_report()?
-                    .total_allocated_bytes,
+                device.generate_allocator_report()?.total_allocated_bytes,
             ),
+            #[cfg(feature = "probes")]
+            Source::Fixed(budget) => (*budget, TEST_USED.load(Ordering::Relaxed)),
         };
         Some((self.cap.map_or(budget, |cap| budget.min(cap)), used))
     }
@@ -124,16 +241,24 @@ impl Budget {
         self.last
     }
 
-    /// Whether `bytes` more fit with the reserve still free. A yes counts
-    /// the bytes as used until the next reading. A no makes the next ask
-    /// read the budget again, so that memory freed meanwhile, such as the
-    /// textures of an area the party left, counts at once.
+    /// The usable limit of a reading: the budget less the reserve.
+    fn usable(&self, reading: Reading) -> u64 {
+        reading
+            .budget
+            .saturating_sub(reserve(reading.budget, self.rays))
+    }
+
+    /// Whether `bytes` more fit under the usable limit. A yes counts the
+    /// bytes as used until the next reading. A no makes the next ask read
+    /// the budget again, so that memory freed meanwhile, such as the
+    /// textures of an area the party left, counts at once. The images the
+    /// main world added but the renderer has not made yet are not counted
+    /// here, as each of them is asked about in turn.
     fn room(&mut self, bytes: u64) -> bool {
         let Some(reading) = self.reading() else {
             return true;
         };
-        let limit = reading.budget.saturating_sub(reserve(reading.budget));
-        let fits = reading.used + self.since + bytes <= limit;
+        let fits = reading.used + self.since + bytes <= self.usable(reading);
         if fits {
             self.since += bytes;
         } else {
@@ -145,22 +270,281 @@ impl Budget {
 
 static BUDGET: Mutex<Option<Budget>> = Mutex::new(None);
 
+/// The use that `Source::Fixed` reports, for the probes.
+#[cfg(feature = "probes")]
+static TEST_USED: AtomicU64 = AtomicU64::new(0);
+
+/// The main world's frame, counted by `track`.
+static FRAME: AtomicU64 = AtomicU64::new(0);
+/// The frame of the last refusal by the driver, plus one (0 for none).
+static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
+static PRESSURE: AtomicU8 = AtomicU8::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+static USABLE: AtomicU64 = AtomicU64::new(u64::MAX);
+static RESERVE: AtomicU64 = AtomicU64::new(0);
+static TRIM: AtomicBool = AtomicBool::new(false);
+static REFUSALS: AtomicU64 = AtomicU64::new(0);
+static EVICTIONS: AtomicU64 = AtomicU64::new(0);
+static PROMOTED: AtomicU64 = AtomicU64::new(0);
+
+/// A texture the renderer made smaller than its image.
+#[derive(Clone, Copy, Debug)]
+pub struct Reduced {
+    pub id: AssetId<Image>,
+    /// The size the texture was made at.
+    pub size: UVec2,
+    /// The bytes of the image's data as made.
+    pub bytes: u64,
+    /// How many of the image's largest mip levels were left out.
+    pub dropped: u32,
+}
+
+/// The textures reduced since the main world last asked (`take_reduced`).
+static REDUCED: Mutex<Vec<Reduced>> = Mutex::new(Vec::new());
+
+fn lock() -> std::sync::MutexGuard<'static, Option<Budget>> {
+    BUDGET.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The check the renderer asks before it makes a texture from an image
 /// (`bevy::render::texture::set_texture_room`).
 fn room(bytes: u64) -> bool {
-    BUDGET
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-        .is_none_or(|budget| budget.room(bytes))
+    lock().as_mut().is_none_or(|budget| budget.room(bytes))
+}
+
+/// Told by the renderer when it made the texture of an image
+/// (`bevy::render::texture::TextureEvents`).
+fn made(event: bevy::render::texture::TextureMade) {
+    if let Some(budget) = lock().as_mut() {
+        budget.pending.remove(&event.id);
+    }
+    if event.dropped > 0 {
+        REDUCED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Reduced {
+                id: event.id,
+                size: UVec2::new(event.size.width, event.size.height),
+                bytes: event.bytes,
+                dropped: event.dropped,
+            });
+    }
+}
+
+/// Told by the renderer when a texture did not fit: the main world frees
+/// what the player cannot see at once, instead of after its cooldown.
+fn not_fitted() {
+    TRIM.store(true, Ordering::Relaxed);
+}
+
+/// Notes that the driver refused an allocation, so that the pressure is
+/// `Emergency` for the next `EMERGENCY_FRAMES` frames and the budget is read
+/// again at once. The renderer calls it for every refusal it catches, and
+/// the render error handler for one that reached the program (`crash`).
+pub fn record_refusal() {
+    REFUSALS.fetch_add(1, Ordering::Relaxed);
+    REFUSED_AT.store(FRAME.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    TRIM.store(true, Ordering::Relaxed);
+    if let Some(budget) = lock().as_mut() {
+        budget.last = None;
+    }
+}
+
+/// The main world's frame, as `track` counts it.
+pub fn frame() -> u64 {
+    FRAME.load(Ordering::Relaxed)
+}
+
+/// Whether this run has a video memory budget to keep to. Without one, the
+/// streaming caches keep their own byte limits, as before.
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The pressure as `track` last worked it out.
+pub fn pressure() -> Pressure {
+    Pressure::from_u8(PRESSURE.load(Ordering::Relaxed))
+}
+
+/// The bytes left under the usable limit, as `track` last worked it out,
+/// with the images that wait for the renderer counted as used.
+pub fn headroom() -> u64 {
+    HEADROOM.load(Ordering::Relaxed)
+}
+
+/// The usable limit in bytes: the budget less the reserve. `None` without a
+/// budget.
+pub fn usable_limit() -> Option<u64> {
+    active().then(|| USABLE.load(Ordering::Relaxed))
+}
+
+/// Whether background staging may add a texture of `bytes`: the pressure is
+/// `Normal`, and the texture leaves at least the margin of `Tight` free. A
+/// run without a budget always may.
+pub fn can_stage_texture(bytes: u64) -> bool {
+    if !active() {
+        return true;
+    }
+    let (enter, _) = margins(USABLE.load(Ordering::Relaxed));
+    pressure() == Pressure::Normal && headroom() >= bytes.saturating_add(enter)
+}
+
+/// The bytes the dormant texture pool may keep, out of the `wanted` bytes
+/// its tier allows: half the room left under `Normal`, and nothing under
+/// any pressure. A run without a budget keeps `wanted`.
+pub fn dormant_allowance(wanted: usize) -> usize {
+    if !active() {
+        return wanted;
+    }
+    if pressure() != Pressure::Normal {
+        return 0;
+    }
+    wanted.min(usize::try_from(headroom() / 2).unwrap_or(usize::MAX))
+}
+
+/// Notes an image the main world added, so that its bytes count as used
+/// until the renderer makes its texture.
+pub fn note_pending(id: AssetId<Image>, bytes: usize) {
+    if let Some(budget) = lock().as_mut() {
+        budget.pending.insert(id, (bytes as u64, Instant::now()));
+    }
+}
+
+/// Notes the image `id` as waiting for the renderer (`note_pending`) when
+/// the renderer has not taken its data yet. An image the main world keeps
+/// its pixels of is not counted, as its data stays after its texture is made.
+pub fn note_pending_image(images: &Assets<Image>, id: AssetId<Image>) {
+    let Some(image) = images.get(id) else {
+        return;
+    };
+    let Some(data) = image.data.as_ref() else {
+        return;
+    };
+    if !image
+        .asset_usage
+        .contains(bevy::asset::RenderAssetUsages::MAIN_WORLD)
+    {
+        note_pending(id, data.len());
+    }
+}
+
+/// Whether a texture did not fit or the driver refused an allocation since
+/// the last call. The main world then frees what it can at once.
+pub fn take_trim_request() -> bool {
+    TRIM.swap(false, Ordering::Relaxed)
+}
+
+/// The textures the renderer reduced since the last call.
+pub fn take_reduced() -> Vec<Reduced> {
+    std::mem::take(&mut *REDUCED.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Counts cells and caches freed because of the pressure.
+pub fn note_eviction() {
+    EVICTIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts a reduced texture made again at a larger size.
+pub fn note_promoted() {
+    PROMOTED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How long an image may wait for the renderer before its bytes stop
+/// counting. An image that is never prepared, such as one removed before
+/// the render world saw it, would otherwise count for ever.
+const PENDING_FOR: Duration = Duration::from_secs(5);
+
+/// Works out this frame's pressure from the budget (read at most every
+/// `READ_EVERY`), the textures made since, and the images that wait for the
+/// renderer. Runs once a frame in the main world, first thing.
+pub fn track(images: Option<Res<Assets<Image>>>, mut facts: Option<ResMut<console::DumpFacts>>) {
+    let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
+    let refused_at = REFUSED_AT.load(Ordering::Relaxed);
+    let refused = refused_at > 0 && frame < refused_at + EMERGENCY_FRAMES;
+    let previous = pressure();
+    let mut guard = lock();
+    let Some(budget) = guard.as_mut() else {
+        drop(guard);
+        let next = if refused {
+            Pressure::Emergency
+        } else {
+            Pressure::Normal
+        };
+        PRESSURE.store(next as u8, Ordering::Relaxed);
+        return;
+    };
+    budget.pending.retain(|id, (_, at)| {
+        at.elapsed() < PENDING_FOR && images.as_ref().is_none_or(|images| images.contains(*id))
+    });
+    let pending: u64 = budget.pending.values().map(|(bytes, _)| bytes).sum();
+    let Some(reading) = budget.reading() else {
+        ACTIVE.store(false, Ordering::Relaxed);
+        return;
+    };
+    let usable = budget.usable(reading);
+    let used = reading.used + budget.since + pending;
+    let headroom = usable.saturating_sub(used);
+    let next = next_pressure(previous, headroom, usable, refused);
+    ACTIVE.store(true, Ordering::Relaxed);
+    USABLE.store(usable, Ordering::Relaxed);
+    HEADROOM.store(headroom, Ordering::Relaxed);
+    RESERVE.store(reading.budget - usable, Ordering::Relaxed);
+    PRESSURE.store(next as u8, Ordering::Relaxed);
+    drop(guard);
+    if next != previous {
+        info!(
+            target: "video_memory",
+            "video memory pressure {} -> {}: {} MiB used of a usable {} MiB ({} MiB waiting for the renderer)",
+            previous.name(),
+            next.name(),
+            used / MIB,
+            usable / MIB,
+            pending / MIB,
+        );
+    }
+    if let Some(facts) = facts.as_deref_mut() {
+        facts
+            .0
+            .insert("video_memory".into(), facts_json(reading, used));
+    }
+}
+
+fn facts_json(reading: Reading, used: u64) -> serde_json::Value {
+    serde_json::json!({
+        "budget_mib": reading.budget / MIB,
+        "driver_used_mib": reading.used / MIB,
+        "used_mib": used / MIB,
+        "reserve_mib": RESERVE.load(Ordering::Relaxed) / MIB,
+        "headroom_mib": headroom() / MIB,
+        "pressure": pressure().name(),
+        "refusals_caught": REFUSALS.load(Ordering::Relaxed),
+        "textures_reduced": bevy::render::texture::textures_reduced(),
+        "textures_promoted": PROMOTED.load(Ordering::Relaxed),
+        "evictions": EVICTIONS.load(Ordering::Relaxed),
+    })
 }
 
 /// The budget and the memory in use, in MiB, as last read. `None` when the
 /// card reports no budget.
 pub fn latest() -> Option<(u64, u64)> {
-    let budget = BUDGET.lock().unwrap_or_else(PoisonError::into_inner);
-    let reading = budget.as_ref()?.last?;
+    let reading = lock().as_ref()?.last?;
     Some((reading.budget / MIB, reading.used / MIB))
+}
+
+/// The reserve in MiB, as last worked out (0 without a budget).
+pub fn reserve_mib() -> u64 {
+    RESERVE.load(Ordering::Relaxed) / MIB
+}
+
+/// The driver refusals caught since the program started.
+pub fn refusals_caught() -> u64 {
+    REFUSALS.load(Ordering::Relaxed)
+}
+
+/// The textures made larger again since the program started.
+pub fn textures_promoted() -> u64 {
+    PROMOTED.load(Ordering::Relaxed)
 }
 
 /// The percent of the card's budget past which wgpu refuses any
@@ -173,10 +557,62 @@ pub fn refuse_over() -> Option<u8> {
     (1..=100).contains(&percent).then_some(percent)
 }
 
-/// The cap that `KJK_VIDEO_MEMORY_MIB` sets, in bytes.
-fn cap() -> Option<u64> {
+/// The cap that `KJK_VIDEO_MEMORY_MIB` sets, in bytes. It needs no render
+/// device, so the shadow atlas can read it before the device is made.
+pub fn cap_bytes() -> Option<u64> {
     let mib: u64 = std::env::var(CAP_VAR).ok()?.trim().parse().ok()?;
     (mib > 0).then(|| mib * MIB)
+}
+
+/// The size in bytes of a discrete card's memory, capped by
+/// `KJK_VIDEO_MEMORY_MIB`. It is read from the largest device-local heap
+/// that Vulkan reports, which every Vulkan driver does, and otherwise from
+/// DXGI on Windows or from the kernel on Linux with an AMD card
+/// (`shadows::detected_dedicated_vram_bytes_for`). `None` for a GPU that
+/// shares the system's memory, and for a discrete card whose size reads
+/// nowhere and no cap is set.
+pub fn dedicated_vram_bytes(
+    device: Option<&wgpu::Device>,
+    info: &wgpu::AdapterInfo,
+) -> Option<u64> {
+    if info.device_type != wgpu::DeviceType::DiscreteGpu {
+        return None;
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    let heap = device.and_then(vulkan_heap_size);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let heap: Option<u64> = {
+        let _ = device;
+        None
+    };
+    let found = heap
+        .or_else(|| crate::shadows::detected_dedicated_vram_bytes_for(info.vendor, info.device));
+    match cap_bytes() {
+        Some(cap) => Some(found.map_or(cap, |size| size.min(cap))),
+        None => found,
+    }
+}
+
+/// The size of the largest device-local heap of a Vulkan render device.
+#[cfg(any(windows, target_os = "linux"))]
+fn vulkan_heap_size(device: &wgpu::Device) -> Option<u64> {
+    // SAFETY: the raw handles are used only within this call, while
+    // `device` keeps them alive.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let shared = hal.shared_instance();
+    // SAFETY: the physical device belongs to the instance, and the call is
+    // core Vulkan 1.0.
+    let memory = unsafe {
+        shared
+            .raw_instance()
+            .get_physical_device_memory_properties(hal.raw_physical_device())
+    };
+    memory
+        .memory_heaps_as_slice()
+        .iter()
+        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|heap| heap.size)
+        .max()
 }
 
 /// The budget and the memory in use of the largest device-local heap, as
@@ -186,8 +622,8 @@ fn vulkan_budget(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Opti
     let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
     let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
     // SAFETY: the instance and the physical device belong to the render
-    // device that `Budget` keeps, and the instance's API version is 1.1 or
-    // later (`vulkan_source`), so the call is loaded.
+    // device that `Source::Vulkan` keeps, and the instance's API version is
+    // 1.1 or later (`vulkan_source`), so the call is loaded.
     unsafe { instance.get_physical_device_memory_properties2(physical, &mut properties) };
     let memory = properties.memory_properties;
     let heaps = memory.memory_heaps_as_slice();
@@ -204,8 +640,8 @@ fn vulkan_budget(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Opti
 /// extension.
 #[cfg(any(windows, target_os = "linux"))]
 fn vulkan_source(device: &wgpu::Device) -> Option<Source> {
-    // SAFETY: the raw handles are used only while `Budget` keeps a clone of
-    // `device`, which it does for the rest of the run.
+    // SAFETY: the raw handles are used only while `Source::Vulkan` keeps a
+    // clone of `device`, which it does for the rest of the run.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
     let shared = hal.shared_instance();
     if !hal
@@ -216,6 +652,7 @@ fn vulkan_source(device: &wgpu::Device) -> Option<Source> {
         return None;
     }
     Some(Source::Vulkan {
+        _device: device.clone(),
         instance: Box::new(shared.raw_instance().clone()),
         physical: hal.raw_physical_device(),
     })
@@ -226,17 +663,15 @@ fn vulkan_source(device: &wgpu::Device) -> Option<Source> {
 /// drivers, such as lavapipe, count the whole system's memory as in use. A
 /// capped run on such a device counts only what wgpu has allocated.
 fn source(device: &wgpu::Device, info: &wgpu::AdapterInfo, capped: bool) -> Option<Source> {
+    let allocator = || capped.then(|| Source::Allocator(device.clone()));
     if info.device_type != wgpu::DeviceType::DiscreteGpu {
-        return capped.then_some(Source::Allocator);
+        return allocator();
     }
     #[cfg(any(windows, target_os = "linux"))]
     let reported = vulkan_source(device);
     // macOS reports no Vulkan or DXGI budget for a discrete card either.
     #[cfg(not(any(windows, target_os = "linux")))]
-    let reported: Option<Source> = {
-        let _ = device;
-        None
-    };
+    let reported: Option<Source> = None;
     #[cfg(windows)]
     let reported = reported.or_else(|| {
         crate::report_perf::video_memory(info.vendor, info.device)
@@ -246,14 +681,23 @@ fn source(device: &wgpu::Device, info: &wgpu::AdapterInfo, capped: bool) -> Opti
                 device: info.device,
             })
     });
-    reported.or_else(|| capped.then_some(Source::Allocator))
+    reported.or_else(allocator)
 }
 
+/// The hooks the renderer calls for every texture made from an image.
+const TEXTURE_EVENTS: bevy::render::texture::TextureEvents =
+    bevy::render::texture::TextureEvents { made, not_fitted };
+
 /// Reads the card's budget once the render device is made, and gives the
-/// renderer its check.
+/// renderer its checks.
 fn start(device: Res<RenderDevice>, info: Res<RenderAdapterInfo>) {
+    bevy::render::renderer::set_allocation_refused(Some(record_refusal));
+    bevy::render::texture::set_texture_events(Some(TEXTURE_EVENTS));
+    let rays = device
+        .features()
+        .contains(crate::render_options::RAY_FEATURES);
     let device = device.wgpu_device().clone();
-    let cap = cap();
+    let cap = cap_bytes();
     let Some(source) = source(&device, &info, cap.is_some()) else {
         info!(
             target: "video_memory",
@@ -264,21 +708,23 @@ fn start(device: Res<RenderDevice>, info: Res<RenderAdapterInfo>) {
         return;
     };
     let mut budget = Budget {
-        device,
         source,
         cap,
+        rays,
         last: None,
         since: 0,
+        pending: HashMap::new(),
     };
     match budget.reading() {
         Some(reading) => info!(
             target: "video_memory",
-            "{}: a video memory budget of {} MiB{}, {} MiB in use, and textures leave {} MiB free",
+            "{}: a video memory budget of {} MiB{}, {} MiB in use, and {} MiB kept free{}",
             info.name,
             reading.budget / MIB,
             if cap.is_some() { format!(" (capped by {CAP_VAR})") } else { String::new() },
             reading.used / MIB,
-            reserve(reading.budget) / MIB,
+            reserve(reading.budget, rays) / MIB,
+            if rays { " for ray tracing and buffers" } else { " for buffers" },
         ),
         None => info!(
             target: "video_memory",
@@ -286,20 +732,69 @@ fn start(device: Res<RenderDevice>, info: Res<RenderAdapterInfo>) {
             info.name
         ),
     }
-    *BUDGET.lock().unwrap_or_else(PoisonError::into_inner) = Some(budget);
+    *lock() = Some(budget);
     bevy::render::texture::set_texture_room(Some(room));
 }
 
-/// Gives the renderer the card's video memory budget (`start`).
+/// Makes this module the video memory authority: the renderer's checks
+/// (`start`) and the main world's pressure (`track`).
 pub struct VideoMemoryPlugin;
 
 impl Plugin for VideoMemoryPlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.add_systems(First, track);
+    }
 
     fn finish(&self, app: &mut App) {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.add_systems(bevy::render::RenderStartup, start);
         }
+    }
+}
+
+/// Puts a fixed budget of `budget` bytes in place for a probe, with `rays`
+/// for the reserve, until the guard is dropped. `set_test_used` sets the
+/// use, and `track` works out the pressure from both.
+#[cfg(feature = "probes")]
+pub fn install_test_budget(budget: u64, rays: bool) -> TestBudget {
+    let kept = lock().replace(Budget {
+        source: Source::Fixed(budget),
+        cap: None,
+        rays,
+        last: None,
+        since: 0,
+        pending: HashMap::new(),
+    });
+    TestBudget { kept }
+}
+
+/// Sets the use that a test budget reports, and reads it at the next ask.
+#[cfg(feature = "probes")]
+pub fn set_test_used(used: u64) {
+    TEST_USED.store(used, Ordering::Relaxed);
+    if let Some(budget) = lock().as_mut() {
+        budget.last = None;
+    }
+}
+
+/// Puts the budget that was in place before `install_test_budget` back.
+#[cfg(feature = "probes")]
+pub struct TestBudget {
+    kept: Option<Budget>,
+}
+
+#[cfg(feature = "probes")]
+impl Drop for TestBudget {
+    fn drop(&mut self) {
+        *lock() = self.kept.take();
+        for flag in [&ACTIVE, &TRIM] {
+            flag.store(false, Ordering::Relaxed);
+        }
+        PRESSURE.store(Pressure::Normal as u8, Ordering::Relaxed);
+        HEADROOM.store(u64::MAX, Ordering::Relaxed);
+        USABLE.store(u64::MAX, Ordering::Relaxed);
+        REFUSED_AT.store(0, Ordering::Relaxed);
+        take_reduced();
     }
 }
 
@@ -504,7 +999,9 @@ const REFUSED_FRAMES: usize = 16;
 #[cfg(all(feature = "probes", any(windows, target_os = "linux")))]
 fn probe_budget(probe: &ProbeDevice) -> Option<(u64, u64)> {
     match vulkan_source(&probe.device)? {
-        Source::Vulkan { instance, physical } => vulkan_budget(&instance, physical),
+        Source::Vulkan {
+            instance, physical, ..
+        } => vulkan_budget(&instance, physical),
         _ => None,
     }
 }

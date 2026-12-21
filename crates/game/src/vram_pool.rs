@@ -745,6 +745,13 @@ impl CellVramLedger {
         if total < watermark {
             return Vec::new();
         }
+        self.unpinned_oldest_first()
+    }
+
+    /// The unpinned slots, the one used longest ago first. The video memory
+    /// authority evicts hidden cells in this order under pressure, whatever
+    /// the ledger's own watermark says (`game_render::vram_pressure`).
+    pub fn unpinned_oldest_first(&self) -> Vec<StreamSlot> {
         let mut unpinned: Vec<(u64, StreamSlot)> = self
             .slots
             .values()
@@ -753,6 +760,33 @@ impl CellVramLedger {
             .collect();
         unpinned.sort_unstable();
         unpinned.into_iter().map(|(_, slot)| slot).collect()
+    }
+
+    /// Sets the bytes of a tracked texture to what the renderer made, when it
+    /// made the texture smaller than its image (`video_memory::Reduced`).
+    /// The slots that use the texture keep it.
+    pub fn update_asset_bytes(&mut self, id: AssetId<Image>, bytes: usize) {
+        let Some(old) = self.asset_bytes.get_mut(&id) else {
+            return;
+        };
+        let was = std::mem::replace(old, bytes);
+        self.unique_live_texture_bytes = self
+            .unique_live_texture_bytes
+            .saturating_sub(was)
+            .saturating_add(bytes);
+        for slot in self.asset_owners.get(&id).into_iter().flatten() {
+            if let Some(entry) = self.slots.get_mut(slot) {
+                entry.referenced_texture_bytes = entry
+                    .referenced_texture_bytes
+                    .saturating_sub(was)
+                    .saturating_add(bytes);
+            }
+        }
+    }
+
+    /// The bytes the ledger counts for a texture, if it tracks it.
+    pub fn asset_bytes(&self, id: AssetId<Image>) -> Option<usize> {
+        self.asset_bytes.get(&id).copied()
     }
 
     pub fn facts_json(&self, pool: &AssetTexturePool) -> serde_json::Value {
