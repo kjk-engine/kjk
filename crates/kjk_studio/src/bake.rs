@@ -296,10 +296,10 @@ fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path
     use std::io::Write as _;
     let args = serve_args(plan, levels, weigh);
     let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if open.as_ref().is_some_and(|open| open.args != args) {
-        if let Some(old) = open.take() {
-            crate::child::stop_kept(&old.child);
-        }
+    if open.as_ref().is_some_and(|open| open.args != args)
+        && let Some(old) = open.take()
+    {
+        crate::child::stop_kept(&old.child);
     }
     if open.is_none() {
         *open = Some(open_bake(&plan.program, args)?);
@@ -330,7 +330,7 @@ fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path
                 .flatten()
                 .filter_map(Result::ok)
                 .find_map(|area| std::fs::read_to_string(area.path().join("detail-bake.txt")).ok())
-                .unwrap_or_default();
+                .unwrap_or_else(String::new);
             Ok(format!("{text}{report}"))
         }
         Some(answer) => Err(format!(

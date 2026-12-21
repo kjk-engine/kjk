@@ -1128,7 +1128,7 @@ pub(crate) fn redraw(
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
-        match start_bake(&mut state, &shown.0, label) {
+        match start_bake(&state, &shown.0, label) {
             Ok(job) => state.bake_job = Some(job),
             Err(why) => {
                 state.bake_from = None;
