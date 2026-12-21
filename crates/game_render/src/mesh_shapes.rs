@@ -436,6 +436,10 @@ pub fn probes() -> sim::probe::Checks {
             crate::substitute::substitute_probe(),
         ),
         (
+            "a pipeline only background stand-ins draw with is created in the background lane",
+            crate::lanes::lane_probe(),
+        ),
+        (
             "a creature shown after it waited hangs under the scene's root with its transform",
             crate::warmup::show_probe(),
         ),

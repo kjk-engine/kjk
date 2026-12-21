@@ -57,6 +57,7 @@ use bevy::render::view::ViewTarget;
 use bevy::render::view::screenshot::ScreenshotToScreenPipeline;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::lanes::Background;
 use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
@@ -82,6 +83,7 @@ impl Plugin for WarmupPlugin {
         kjk_game::pipelines::watch_render_world(render, compiled.clone());
         render.add_systems(Render, warm_screenshots.in_set(RenderSystems::Queue));
         PipelineWatch::add_to(app);
+        crate::lanes::add_to(app);
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
@@ -1467,27 +1469,83 @@ const GRACE: Duration = Duration::from_millis(150);
 /// a compiling pipeline counts as stuck (`pipelines::STUCK_COMPILING`).
 const SHOWN_AFTER: Duration = Duration::from_secs(30);
 
-/// The stand-ins that draw the pairs of the creatures made in play and of
-/// the materials drawn as substitutes (`show_when_compiled`): each pair
-/// with its stand-ins, the camera pipeline key they are drawn for, and the
-/// render frame in which the latest of them were spawned.
+/// The stand-ins that draw pairs after a scene's warm-up: the pairs of the
+/// creatures made in play and of the materials drawn as substitutes
+/// (`show_when_compiled`). It holds each pair with its stand-ins, the camera
+/// pipeline key they are drawn for, and the render frame in which the
+/// latest of them were spawned.
 #[derive(Resource, Default)]
 pub(crate) struct HeldStandIns {
-    drawn: Vec<(String, Vec<Entity>)>,
+    drawn: Vec<Drawn>,
     camera_key: Option<kjk_game::scene_camera::CameraPipelineKey>,
     frame: u64,
 }
 
+/// A pair drawn by stand-ins (`HeldStandIns`), and whether its pipelines
+/// are created in the background lane (`lanes`). A pair that nothing on
+/// screen waits for yet, such as the fade of a creature that is alive, is.
+struct Drawn {
+    pair: String,
+    stand_ins: Vec<Entity>,
+    background: bool,
+}
+
 impl HeldStandIns {
     fn drawing(&self, pair: &str) -> bool {
-        self.drawn.iter().any(|(drawn, _)| drawn == pair)
+        self.drawn.iter().any(|drawn| drawn.pair == pair)
+    }
+
+    /// Moves each pair that `urgent` names from the background lane into
+    /// the urgent one. A creature on screen waits for it now.
+    fn hurry(&mut self, commands: &mut Commands, urgent: impl Fn(&str) -> bool) {
+        for drawn in &mut self.drawn {
+            if drawn.background && urgent(&drawn.pair) {
+                drawn.background = false;
+                for &entity in &drawn.stand_ins {
+                    commands.entity(entity).try_remove::<Background>();
+                }
+            }
+        }
+    }
+
+    /// Draws `pair` with stand-ins (`spawn`), in the background lane or the
+    /// urgent one, unless it is drawn already.
+    fn draw(
+        &mut self,
+        commands: &mut Commands,
+        (pair, background): (String, bool),
+        watch: &PipelineWatch,
+        spawn: impl FnOnce(&mut Commands, &str) -> Vec<Entity>,
+    ) {
+        if self.drawing(&pair) {
+            return;
+        }
+        info!(
+            target: "pipelines",
+            pair = %pair,
+            background,
+            "a pair made in play is drawn by a stand-in"
+        );
+        let stand_ins = spawn(commands, &pair);
+        if background {
+            for &entity in &stand_ins {
+                commands.entity(entity).try_insert(Background);
+            }
+        }
+        watch.ask(&stand_ins);
+        self.drawn.push(Drawn {
+            pair,
+            stand_ins,
+            background,
+        });
     }
 
     /// Counts each pair as compiled once the main pass pipelines of its
-    /// stand-ins are (`PipelineWatch`), or once the render world has drawn
-    /// all of them and gone quiet, as a warm-up's stand-ins do (`finish`).
-    /// The pair's stand-ins then go. A pair whose pipeline compiles in 19
-    /// seconds does not hold back one that compiles in 1 second.
+    /// stand-ins are (`PipelineWatch`). A pair in the urgent lane also
+    /// counts once the render world has drawn all of them and gone quiet, as
+    /// a warm-up's stand-ins do (`finish`). The pair's stand-ins then go. A
+    /// pair whose pipeline compiles in 19 seconds does not hold back one
+    /// that compiles in 1 second.
     fn settle(
         &mut self,
         commands: &mut Commands,
@@ -1498,9 +1556,11 @@ impl HeldStandIns {
             return;
         }
         let quiet = compiled.frames() >= self.frame + 2 && compiled.quiet_frames() >= 1;
-        let done: Vec<(String, Vec<Entity>)> = self
+        let done: Vec<Drawn> = self
             .drawn
-            .extract_if(.., |(_, stand_ins)| quiet || watch.compiled(stand_ins))
+            .extract_if(.., |drawn| {
+                (quiet && !drawn.background) || watch.compiled(&drawn.stand_ins)
+            })
             .collect();
         if done.is_empty() {
             return;
@@ -1510,10 +1570,10 @@ impl HeldStandIns {
             warmed.camera_key = self.camera_key;
             warmed.scene_warmed = false;
         }
-        for (pair, stand_ins) in done {
-            warmed.lines.insert(pair);
-            watch.forget(&stand_ins);
-            for entity in stand_ins {
+        for drawn in done {
+            warmed.lines.insert(drawn.pair);
+            watch.forget(&drawn.stand_ins);
+            for entity in drawn.stand_ins {
                 commands.entity(entity).try_despawn();
             }
         }
@@ -1730,10 +1790,12 @@ fn show_when_compiled(
     substitutes.put_back(&mut materials.odyssey, warm);
     // A material drawn as a substitute waits for its own pairs. A new
     // camera pipeline key, such as a switch of the lighting, makes them
-    // new, and they are drawn again.
-    let mut draw: Vec<String> = Vec::new();
+    // new, and they are drawn again. The pairs a mesh on screen or a
+    // creature waits for are urgent, and the others go in the background.
+    let mut urgent: Vec<String> = Vec::new();
+    let mut later: Vec<String> = Vec::new();
     add_missing(
-        &mut draw,
+        &mut urgent,
         substitutes
             .waiting()
             .filter(|pair| !warm(pair))
@@ -1775,10 +1837,13 @@ fn show_when_compiled(
         // While a scene's warm-up runs, that warm-up draws the pairs of
         // every mesh spawned meanwhile (`extend`).
         if !scene_warming {
-            add_missing(
-                &mut draw,
-                pairs.into_iter().filter(|pair| !warm(pair)).collect(),
-            );
+            let own_lines: Vec<&String> = own.iter().flat_map(|mesh| &mesh.lines).collect();
+            let (mine, extras): (Vec<String>, Vec<String>) = pairs
+                .into_iter()
+                .filter(|pair| !warm(pair))
+                .partition(|pair| own_lines.contains(&pair));
+            add_missing(&mut urgent, mine);
+            add_missing(&mut later, extras);
         }
         let step = held_step(
             (own.iter().flat_map(|mesh| &mesh.lines), count),
@@ -1802,35 +1867,34 @@ fn show_when_compiled(
         );
         show(&mut commands, staging, parent, models);
     }
-    if draw.is_empty() {
+    if urgent.is_empty() && later.is_empty() {
         return;
     }
     if drawing.camera_key != Some(camera_key) {
-        for (_, stand_ins) in drawing.drawn.drain(..) {
-            watch.forget(&stand_ins);
-            for entity in stand_ins {
+        for drawn in drawing.drawn.drain(..) {
+            watch.forget(&drawn.stand_ins);
+            for entity in drawn.stand_ins {
                 commands.entity(entity).try_despawn();
             }
         }
         drawing.camera_key = Some(camera_key);
     }
-    draw.retain(|pair| !drawing.drawing(pair));
-    for pair in draw {
-        info!(
-            target: "pipelines",
-            pair = %pair,
-            "a pair made in play is drawn by a stand-in"
-        );
-        let stand_ins = spawn_pair_stand_ins(
-            &mut commands,
-            std::slice::from_ref(&pair),
-            false,
-            &mut meshes,
-            &mut bindposes,
-            &mut materials,
-        );
-        watch.ask(&stand_ins);
-        drawing.drawn.push((pair, stand_ins));
+    drawing.hurry(&mut commands, |pair| urgent.iter().any(|line| line == pair));
+    let lanes = urgent
+        .into_iter()
+        .map(|pair| (pair, false))
+        .chain(later.into_iter().map(|pair| (pair, true)));
+    for pair in lanes {
+        drawing.draw(&mut commands, pair, &watch, |commands, pair| {
+            spawn_pair_stand_ins(
+                commands,
+                &[pair.to_string()],
+                false,
+                &mut meshes,
+                &mut bindposes,
+                &mut materials,
+            )
+        });
     }
     drawing.frame = compiled.frames();
 }
@@ -2367,8 +2431,13 @@ pub(crate) fn settle_probe() -> Result<String, String> {
     let watch = PipelineWatch::default();
     watch.ask(&[quick, slow]);
     watch.mark_compiled_for_probe(quick);
+    let drawn = |pair: &str, stand_in: Entity| Drawn {
+        pair: pair.into(),
+        stand_ins: vec![stand_in],
+        background: false,
+    };
     let mut drawing = HeldStandIns {
-        drawn: vec![("body".into(), vec![quick]), ("head".into(), vec![slow])],
+        drawn: vec![drawn("body", quick), drawn("head", slow)],
         camera_key: None,
         frame: 0,
     };

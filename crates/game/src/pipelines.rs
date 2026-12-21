@@ -380,7 +380,10 @@ fn watch(
         if queued_again || matches!(pipeline.state, CachedPipelineState::Ok(_)) {
             stall.release(n, counts);
         }
-        if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) {
+        // A pipeline created in the background (`PipelineCache::set_background`)
+        // holds back no warm-up and no picture, and it is never late.
+        let background = cache.is_background(n);
+        if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) && !background {
             match &pipeline.state {
                 CachedPipelineState::Ok(_) => {}
                 CachedPipelineState::Creating(_)
@@ -414,6 +417,9 @@ fn watch(
             continue;
         }
         ready[n] = true;
+        if background {
+            continue;
+        }
         new += 1;
         if warm {
             counts.late.fetch_add(1, Ordering::Relaxed);
