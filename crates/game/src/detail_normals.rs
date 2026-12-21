@@ -153,6 +153,7 @@ pub fn target(write_mask: ColorWrites) -> Option<ColorTargetState> {
 /// (`shadow_rays::prepass_with_surface_id`).
 pub fn takes_prepass_surface_id(descriptor: &RenderPipelineDescriptor) -> bool {
     crate::render_options::available()
+        && crate::render_options::compute_shadow_rays_enabled()
         && descriptor.multisample.count == 1
         && descriptor.fragment.as_ref().is_some_and(|fragment| {
             matches!(

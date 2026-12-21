@@ -10,11 +10,11 @@
 
 use std::num::NonZero;
 
-use bevy::camera::{MainPassResolutionOverride, Viewport};
+use bevy::camera::{CameraUpdateSystems, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::background_motion_vectors::{
     BackgroundMotionVectorsBindGroup, BackgroundMotionVectorsPipelineId,
 };
-use bevy::core_pipeline::prepass::node::early_prepass;
+use bevy::core_pipeline::prepass::node::{early_prepass, late_prepass};
 use bevy::core_pipeline::prepass::{
     AlphaMask3dPrepass, DeferredPrepass, MotionVectorPrepass, NormalPrepass, Opaque3dPrepass,
     PreviousViewUniformOffset, ViewPrepassTextures,
@@ -22,6 +22,7 @@ use bevy::core_pipeline::prepass::{
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::diagnostic::FrameCount;
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
+use bevy::pbr::{ScreenSpaceAmbientOcclusion, early_prepass_build_indirect_parameters};
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -70,8 +71,24 @@ const PARAMS_BYTES: usize = 64;
 /// Minimum binding size for `ShadowRaysOut` (32 B header + 1 pixel).
 pub(crate) const MIN_OUTPUT_BYTES: u64 = HEADER_BYTES + PIXEL_BYTES;
 
+/// Consecutive inactive frames before releasing the dynamic shadow-ray buffers back to
+/// their minimal dummy size (avoids thrashing across brief area loads / pauses while
+/// freeing 4K VRAM when Ultra shadows or combat end).
+const IDLE_SHRINK_FRAMES: u32 = 120;
+
 fn tiled_pixels(w: u32, h: u32) -> u64 {
     (w.div_ceil(8) as u64) * 8 * (h.div_ceil(8) as u64) * 8
+}
+
+/// Grows tiled pixel capacity geometrically (~1.25x, aligned to 64-pixel tiles) so
+/// drag-resizing a window reallocates at most once or twice instead of every frame.
+/// On initial allocation (`current == 0`), allocates the exact required size.
+fn grow_capacity(current: u64, needed: u64) -> u64 {
+    if current == 0 {
+        needed
+    } else {
+        needed.max(current.saturating_add(current / 4)).div_ceil(64) * 64
+    }
 }
 
 /// Marks the single scene camera that drives the pre-main-pass compute shadow rays.
@@ -83,7 +100,7 @@ struct ShadowRaysEnabled;
 #[derive(Component)]
 struct ViewShadowSurfaceId(CachedTexture);
 
-type ShadowRaysBindKey = ([TextureViewId; 3], [BufferId; 8]);
+type ShadowRaysBindKey = ([TextureViewId; 3], [BufferId; 9]);
 
 /// GPU buffers and compute pipelines for full-res RT shadow rays.
 #[derive(Resource)]
@@ -92,6 +109,7 @@ pub struct ShadowRaysResources {
     output_pixels: u64,
     near_cache: Buffer,
     near_cache_pixels: u64,
+    near_cache_idle_frames: u32,
     params_buf: Buffer,
     was_active: bool,
     layout: BindGroupLayoutDescriptor,
@@ -138,6 +156,7 @@ impl Plugin for ShadowRaysPlugin {
             .add_systems(
                 PostUpdate,
                 sync_output_capacity
+                    .after(CameraUpdateSystems)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
             )
@@ -151,7 +170,7 @@ impl Plugin for ShadowRaysPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        if !kjk_game::render_options::available() {
+        if !kjk_game::render_options::available() || !compute_shadow_rays_enabled() {
             return;
         }
         crate::shaders::SHADOW_RAYS.load(app);
@@ -171,9 +190,16 @@ impl Plugin for ShadowRaysPlugin {
             )
             .add_systems(
                 Core3d,
+                // Place strictly AFTER the (now-empty) `early_prepass` set so every
+                // system ordered `.before(early_prepass)` (`allocate_uniforms`,
+                // `unpack_bins`, `early_gpu_preprocess`,
+                // `early_prepass_build_indirect_parameters`, `cluster_on_gpu`) runs
+                // before us, while still running before `late_prepass` and `pass`.
                 prepass_with_surface_id
                     .in_set(Core3dSystems::Prepass)
-                    .before(early_prepass),
+                    .after(early_prepass)
+                    .after(early_prepass_build_indirect_parameters)
+                    .before(late_prepass),
             )
             .add_systems(
                 Core3d,
@@ -183,6 +209,8 @@ impl Plugin for ShadowRaysPlugin {
         // Replace Bevy's `early_prepass` with `prepass_with_surface_id` (matching
         // `detail_normals`'s pattern for `main_opaque_pass_3d`) so every 1-sample
         // normal+motion prepass view writes `R32Uint` surface IDs with hardware depth.
+        // `RemoveSystemsOnly` keeps `early_prepass` as an empty set whose incoming
+        // `.before(early_prepass)` edges still order GPU preprocessing before us.
         if let Err(error) = render_app.remove_systems_in_set(
             Core3d,
             early_prepass,
@@ -201,6 +229,9 @@ fn mark_prepass_needs(
     queries: Option<Res<RayQueries>>,
     mut needs: ResMut<PrepassNeeds>,
 ) {
+    if cfg!(feature = "disk-shaders") {
+        return;
+    }
     let traced = queries.is_some_and(|q| q.traced);
     let enhanced = lighting.is_some_and(|m| m.enhanced());
     if kjk_game::render_options::available()
@@ -235,34 +266,49 @@ fn sync_output_capacity(
         SceneCamera,
     >,
     mut capacity: ResMut<ShadowRaysCapacity>,
+    mut idle_frames: Local<u32>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
 ) {
-    let traced = queries.is_some_and(|q| q.traced);
-    let enhanced = lighting.is_some_and(|m| m.enhanced());
-    let fitted = kjk_game::light_mode::in_shaders();
-    let shadow_debug = shadow_debug_active();
-    let mut max_needed = 0u64;
-    for (camera, resolution, hdr, msaa) in &cameras {
-        if compute_shadow_rays_active_for(
-            traced,
-            enhanced,
-            fitted,
-            shadow_debug,
-            hdr,
-            *msaa == Msaa::Off,
-        ) {
-            let size = resolution
-                .map(|r| r.0)
-                .or_else(|| camera.physical_viewport_size())
-                .unwrap_or(UVec2::new(1280, 800));
-            max_needed = max_needed.max(tiled_pixels(size.x, size.y));
+    let mut needed = 0u64;
+    if !cfg!(feature = "disk-shaders") {
+        let traced = queries.is_some_and(|q| q.traced);
+        let enhanced = lighting.is_some_and(|m| m.enhanced());
+        let fitted = kjk_game::light_mode::in_shaders();
+        let shadow_debug = shadow_debug_active();
+        // Match `update_state`'s single active scene camera.
+        for (camera, resolution, hdr, msaa) in &cameras {
+            if compute_shadow_rays_active_for(
+                traced,
+                enhanced,
+                fitted,
+                shadow_debug,
+                hdr,
+                *msaa == Msaa::Off,
+            ) {
+                let size = resolution
+                    .map(|r| r.0)
+                    .or_else(|| camera.physical_viewport_size())
+                    .unwrap_or(UVec2::new(1280, 800));
+                needed = tiled_pixels(size.x, size.y);
+                break;
+            }
         }
     }
-    if max_needed > capacity.0 {
-        capacity.0 = max_needed;
-        // Touch materials before `AssetEventSystems` so `OdysseyMaterial::as_bind_group`
-        // rebinds the resized `ShadowRaysResources::output` buffer on this exact frame.
-        for (_, _) in materials.iter_mut() {}
+    if needed > 0 {
+        *idle_frames = 0;
+        if needed > capacity.0 {
+            capacity.0 = grow_capacity(capacity.0, needed);
+            // Touch materials before `AssetEventSystems` so `OdysseyMaterial::as_bind_group`
+            // rebinds the resized `ShadowRaysResources::output` buffer on this exact frame.
+            for (_, _) in materials.iter_mut() {}
+        }
+    } else if capacity.0 > 0 {
+        *idle_frames = idle_frames.saturating_add(1);
+        if *idle_frames >= IDLE_SHRINK_FRAMES {
+            capacity.0 = 0;
+            *idle_frames = 0;
+            for (_, _) in materials.iter_mut() {}
+        }
     }
 }
 
@@ -278,6 +324,7 @@ fn update_state(
             Entity,
             Has<bevy::camera::Hdr>,
             &Msaa,
+            Has<ScreenSpaceAmbientOcclusion>,
             Has<ShadowRaysEnabled>,
         ),
         SceneCamera,
@@ -298,18 +345,26 @@ fn update_state(
     let enhanced = lighting_mode.enhanced();
     let fitted = kjk_game::light_mode::in_shaders();
     let shadow_debug = shadow_debug_active();
+    let disk_shaders = cfg!(feature = "disk-shaders");
 
+    // Only one scene camera drives the shared `output` / `params_buf` per frame.
     let mut any_on = false;
-    for (entity, hdr, msaa, has_comp) in &cameras {
-        let on = compute_shadow_rays_active_for(
-            traced,
-            enhanced,
-            fitted,
-            shadow_debug,
-            hdr,
-            *msaa == Msaa::Off,
-        );
-        any_on |= on;
+    let mut active_ssao = false;
+    for (entity, hdr, msaa, has_ssao, has_comp) in &cameras {
+        let on = !disk_shaders
+            && !any_on
+            && compute_shadow_rays_active_for(
+                traced,
+                enhanced,
+                fitted,
+                shadow_debug,
+                hdr,
+                *msaa == Msaa::Off,
+            );
+        if on {
+            any_on = true;
+            active_ssao = has_ssao;
+        }
         if on && !has_comp {
             commands.entity(entity).try_insert(ShadowRaysEnabled);
         }
@@ -326,7 +381,11 @@ fn update_state(
     state.rt_direct_on =
         any_on && rt_direct_active_for(lighting_mode, baked, traced, visual.rt_direct);
     state.rt_gi_on = any_on && rt_gi_enabled() && visual.rt_gi;
-    state.contact_kept = kjk_game::ambient_occlusion::CONTACT_SHARE;
+    state.contact_kept = if active_ssao {
+        kjk_game::ambient_occlusion::contact_share()
+    } else {
+        1.0
+    };
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>) {
@@ -393,6 +452,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         output_pixels: 0,
         near_cache,
         near_cache_pixels: 0,
+        near_cache_idle_frames: 0,
         params_buf,
         was_active: false,
         layout,
@@ -404,7 +464,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
 
 /// Resizes `ShadowRaysResources::output` before `PrepareAssets` runs
 /// `OdysseyMaterial::as_bind_group`, so any resolution (including 4K+ / ultrawide)
-/// works without a fixed pixel cap and without allocating VRAM while off.
+/// works without a fixed pixel cap and releases VRAM back to 48 B when inactive.
 fn ensure_output_buffer(
     capacity: Res<ShadowRaysCapacity>,
     res: Option<ResMut<ShadowRaysResources>>,
@@ -412,12 +472,19 @@ fn ensure_output_buffer(
     queue: Res<RenderQueue>,
 ) {
     let Some(mut res) = res else { return };
-    if capacity.0 > res.output_pixels {
+    if capacity.0 != res.output_pixels {
         // Clear the old buffer's header so any un-refreshed bind group reads invalid.
         queue.write_buffer(&res.output, 0, &[0u8; HEADER_BYTES as usize]);
-        let bytes = HEADER_BYTES + capacity.0 * PIXEL_BYTES;
+        let (label, bytes) = if capacity.0 == 0 {
+            ("shadow_rays_output_dummy", MIN_OUTPUT_BYTES)
+        } else {
+            (
+                "shadow_rays_output",
+                HEADER_BYTES + capacity.0 * PIXEL_BYTES,
+            )
+        };
         res.output = device.create_buffer(&BufferDescriptor {
-            label: Some("shadow_rays_output"),
+            label: Some(label),
             size: bytes,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -533,6 +600,8 @@ fn prepass_with_surface_id(
 
     let surface_id_attachment = if has_surface_id_target {
         let Some(surface_id) = surface_id else {
+            // Pipelines specialized for this view expect `R32Uint` at slot 2;
+            // returning early avoids a wgpu attachment-count validation panic.
             warn_once!("early prepass missing shadow surface-ID target, skipping");
             return;
         };
@@ -726,6 +795,7 @@ fn pass(
         Some(normal),
         Some(surface_id),
         Some(view_binding),
+        Some(view_buf),
         Some(lights_buf),
         Some(shadows_buf),
         Some(boxes_buf),
@@ -737,6 +807,7 @@ fn pass(
         &prepass.normal,
         surface_id,
         view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer(),
         shader_buffers.get(&AREA_LIGHTS),
         shader_buffers.get(&AREA_SHADOWS),
         shader_buffers.get(&AREA_BOXES),
@@ -759,15 +830,34 @@ fn pass(
         return;
     }
 
-    if active_pixels > res.near_cache_pixels {
-        res.near_cache = device.create_buffer(&BufferDescriptor {
-            label: Some("shadow_rays_near_cache"),
-            size: active_pixels * 8,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        res.near_cache_pixels = active_pixels;
-        res.bind_groups.clear();
+    // Allocate `near_cache` lazily only during combat (saves ~66 MB VRAM at 4K
+    // outside combat) and release it back to 8 B after sustained non-combat frames.
+    if state.has_combat {
+        res.near_cache_idle_frames = 0;
+        if active_pixels > res.near_cache_pixels {
+            let target = grow_capacity(res.near_cache_pixels, active_pixels);
+            res.near_cache = device.create_buffer(&BufferDescriptor {
+                label: Some("shadow_rays_near_cache"),
+                size: target * 8,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            res.near_cache_pixels = target;
+            res.bind_groups.clear();
+        }
+    } else if res.near_cache_pixels > 0 {
+        res.near_cache_idle_frames = res.near_cache_idle_frames.saturating_add(1);
+        if res.near_cache_idle_frames >= IDLE_SHRINK_FRAMES {
+            res.near_cache = device.create_buffer(&BufferDescriptor {
+                label: Some("shadow_rays_near_cache_dummy"),
+                size: 8,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            res.near_cache_pixels = 0;
+            res.near_cache_idle_frames = 0;
+            res.bind_groups.clear();
+        }
     }
 
     let flags = 1u32
@@ -797,6 +887,7 @@ fn pass(
             surface_id.0.default_view.id(),
         ],
         [
+            view_buf.id(),
             structures.numbers().id(),
             lights_buf.buffer.id(),
             shadows_buf.buffer.id(),

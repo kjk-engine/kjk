@@ -65,9 +65,8 @@ import kjk::odyssey_fight_lights::{
     add_fight_light, combat_lights_fused, fight_highlights, fight_highlights_pbr
 };
 import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
-@if(FITTED_LIGHTS || RT_DIRECT_SHADING) import kjk::odyssey_fitted_lights::{fitted_room_scale};
-@if(FITTED_LIGHTS || (!COMPUTE_SHADOW_RAYS && RT_DIRECT_SHADING)) import kjk::odyssey_fitted_lights::{
-    fitted_lights, fitted_visibility
+@if(FITTED_LIGHTS || RT_DIRECT_SHADING) import kjk::odyssey_fitted_lights::{
+    fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
@@ -2125,7 +2124,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var rt_dom = rt_di.dom_packed * room_gain;
             var rt_sun1_vis = rt_di.sun1_vis;
             var rt_sun2_vis = rt_di.sun2_vis;
-@if(!COMPUTE_SHADOW_RAYS || FITTED_LIGHTS) {
             if rt_di.weight < 0.05 {
                 rt_fitted = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
@@ -2134,7 +2132,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
-}
             var rt_sun_irrad = vec3<f32>(0.0);
             let sun_iters = select(2u, 0u, shadows.debug == 0xffffffffu);
             for (var si = 0u; si < sun_iters; si++) {

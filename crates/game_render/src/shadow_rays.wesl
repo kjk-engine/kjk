@@ -29,21 +29,25 @@ const NO_OWNER: u32 = 0xffffffffu;
 //   bit 30: is_room
 //   bit 29: shadowed
 //   bit 28: is_unlit
-//   bit 27: is_room_emissive (unlit room) | static_only (lit non-room)
+//   bit 27: rt_direct excluded (unlit room: emissive/water/on-top/probed) | static_only (lit non-room)
 //   bit 26: has_normal
-//   bits 0..19: room index (0..=128) or owner model index (0xfffff = NO_OWNER)
+//   bit 25: front_facing (back faces negate prepass `seen_normal` back to unturned `world_normal`)
+//   bit 24: opaque_water (excluded from `rt_direct` only when `MODERN_WATER_BIT` is active)
+//   bits 0..19: room index (0..=128) or resolved owner model index (0xfffff = NO_OWNER)
 const SURF_VALID: u32 = 0x80000000u;
 const SURF_ROOM: u32 = 0x40000000u;
 const SURF_SHADOWED: u32 = 0x20000000u;
 const SURF_UNLIT: u32 = 0x10000000u;
 const SURF_FLAG27: u32 = 0x08000000u;
 const SURF_HAS_NORMAL: u32 = 0x04000000u;
+const SURF_FRONT_FACING: u32 = 0x02000000u;
+const SURF_OPAQUE_WATER: u32 = 0x01000000u;
 const SURF_ID_MASK: u32 = 0x000fffffu;
 
+const MODERN_WATER_BIT: u32 = 16u;
 const LIGHT_COMBAT: u32 = 1u;
 const LIGHT_DYNAMIC_TYPE_ALL: u32 = 1u;
 const LIGHT_SOURCE_ROOM_ANIMATED: u32 = 1u;
-const UNTAGGED_REACH: f32 = 0.3;
 
 const BOX_CASTS: u32 = 1u;
 const BOX_ROUND: u32 = 2u;
@@ -365,21 +369,6 @@ fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
         tile_lane(shadows.tile_boxes_lo[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_lo,
         tile_lane(shadows.tile_boxes_hi[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_hi,
     );
-}
-
-fn untagged_owner(origin: vec3<f32>) -> u32 {
-    var owner = NO_OWNER;
-    var best = 1e9;
-    let nc = min(shadows.count, CASTERS);
-    for (var c = 0u; c < nc; c++) {
-        let caster = caster_at(c);
-        let apart = length(origin - caster.sphere.xyz);
-        if apart < caster.sphere.w + UNTAGGED_REACH && apart < best {
-            best = apart;
-            owner = caster.lights.w;
-        }
-    }
-    return owner;
 }
 
 fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32, tile_masks: vec3<u32>) -> Near {
@@ -1458,23 +1447,26 @@ fn main_env(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_unlit = (packed & SURF_UNLIT) != 0u;
     let flag27 = (packed & SURF_FLAG27) != 0u;
     let has_normal = (packed & SURF_HAS_NORMAL) != 0u;
+    let is_front = (packed & SURF_FRONT_FACING) != 0u;
+    let is_opaque_water = (packed & SURF_OPAQUE_WATER) != 0u && (lights.enhanced & MODERN_WATER_BIT) != 0u;
     let id20 = packed & SURF_ID_MASK;
 
     let room = select(VIS_ROOMS, min(id20, VIS_ROOMS), is_room);
-    let is_room_emissive = is_room && is_unlit && flag27;
+    let rt_excluded = is_room && is_unlit && (flag27 || is_opaque_water);
     let static_only = !is_unlit && flag27;
 
     let vp_size = max(sr_params.vp_bounds.zw, vec2<f32>(1.0));
     let tap_uv = (frag_xy - vp_origin) / vp_size;
     let world_pos = world_from_screen(tap_uv, depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), dot(raw_n, raw_n) > 1e-6);
+    var geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), dot(raw_n, raw_n) > 1e-6);
+    if has_normal && !is_front {
+        geom_normal = -geom_normal;
+    }
     let surface_normal = select(vec3<f32>(0.0), geom_normal, has_normal);
 
-    var owner = select(select(id20, NO_OWNER, id20 == SURF_ID_MASK), NO_OWNER, is_room);
-    if !is_room && !is_unlit && owner == NO_OWNER && tile_masks.x != 0u {
-        owner = untagged_owner(world_pos);
-    }
+    // Owner (including untagged meshes resolved from exact mesh origin) is packed in `odyssey_prepass.wesl`.
+    let owner = select(select(id20, NO_OWNER, id20 == SURF_ID_MASK), NO_OWNER, is_room);
 
     let near = near_casters(world_pos, surface_normal, room, owner, tile_masks);
     if cache_near {
@@ -1495,7 +1487,7 @@ fn main_env(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rt_gi_on = (sr_params.dims_flags.z & 4u) != 0u;
 
     if is_unlit {
-        let rt_here = is_room && !is_room_emissive && rt_direct_on;
+        let rt_here = is_room && !rt_excluded && rt_direct_on;
         let skip_rs = rt_here && rt_gi_on && ddgi_full_coverage(world_pos, geom_normal);
         if has_normal && !skip_rs {
             let mult = room_shadow_factor(world_pos, geom_normal, room, near, noise);
@@ -1656,17 +1648,18 @@ fn main_combat(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = sr_tiled_idx(gid.x, gid.y, dims.x);
     let out_cap = max(arrayLength(&out_shadows.pixels), 1u) - 1u;
     let has_normal = (packed & SURF_HAS_NORMAL) != 0u;
+    let is_front = (packed & SURF_FRONT_FACING) != 0u;
     let id20 = packed & SURF_ID_MASK;
 
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), dot(raw_n, raw_n) > 1e-6);
+    var geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), dot(raw_n, raw_n) > 1e-6);
+    if has_normal && !is_front {
+        geom_normal = -geom_normal;
+    }
     let surface_normal = select(vec3<f32>(0.0), geom_normal, has_normal);
     let noise = ray_noise_xy(vec2<f32>(tap));
 
-    var owner = select(select(id20, NO_OWNER, id20 == SURF_ID_MASK), NO_OWNER, is_room);
-    if !is_room && !is_unlit && owner == NO_OWNER {
-        owner = untagged_owner(world_pos);
-    }
+    let owner = select(select(id20, NO_OWNER, id20 == SURF_ID_MASK), NO_OWNER, is_room);
     let near = read_near_cache(idx, owner);
 
     var best_s = s0;

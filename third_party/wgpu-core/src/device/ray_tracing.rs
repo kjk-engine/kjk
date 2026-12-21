@@ -35,10 +35,16 @@ impl Device {
         {
             static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
             if let Some(period) = *OVERRIDE.get_or_init(|| {
-                std::env::var("KJK_BLAS_REFIT_PERIOD")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u32>().ok())
-                    .filter(|&p| p >= 1)
+                let raw = std::env::var("KJK_BLAS_REFIT_PERIOD").ok()?;
+                match raw.trim().parse::<u32>() {
+                    Ok(p) if p >= 1 => Some(p),
+                    _ => {
+                        log::warn!(
+                            "Ignoring invalid KJK_BLAS_REFIT_PERIOD={raw:?} (expected integer >= 1)"
+                        );
+                        None
+                    }
+                }
             }) {
                 return period;
             }

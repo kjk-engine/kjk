@@ -157,6 +157,11 @@ fn chosen(setting: AmbientOcclusion) -> AmbientOcclusion {
 }
 
 /// A share from 0 to 1 read from an environment variable, else `default`.
+/// The share kept of step 2's contact darkening (`KJK_AO_CONTACT`, clamped to `0.0..=1.0`).
+pub fn contact_share() -> f32 {
+    share("KJK_AO_CONTACT", CONTACT_SHARE)
+}
+
 fn share(name: &str, default: f32) -> f32 {
     std::env::var(name)
         .ok()

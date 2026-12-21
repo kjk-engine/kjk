@@ -4015,7 +4015,7 @@ pub(crate) fn apply_render_origin_rebase(
 /// Bundled area-global resources updated ONLY by [`activate_area`] when the
 /// primary cell changes (`B4`).
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct ActivateAreaState<'w> {
+pub(crate) struct ActivateAreaState<'w, 's> {
     culling: Option<ResMut<'w, Culling>>,
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
@@ -4033,6 +4033,12 @@ pub(crate) struct ActivateAreaState<'w> {
     lighting_mode: Option<Res<'w, kjk_game::rolloff::LightingMode>>,
     visual_settings: Option<Res<'w, kjk_game::visual_settings::VisualSettings>>,
     ray_queries: Option<Res<'w, kjk_game::render_options::RayQueries>>,
+    camera_flags: Query<
+        'w,
+        's,
+        (Has<bevy::camera::Hdr>, &'static Msaa),
+        kjk_game::lifecycle_view::SceneCamera,
+    >,
     facts: Option<ResMut<'w, DumpFacts>>,
 }
 
@@ -4218,13 +4224,19 @@ pub(crate) fn activate_area(
                 active_visual.rt_direct,
             );
             kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+            let (cam_hdr, cam_msaa_off) = state
+                .camera_flags
+                .iter()
+                .next()
+                .map(|(hdr, msaa)| (hdr, *msaa == Msaa::Off))
+                .unwrap_or((lighting.enhanced(), true));
             let compute_shadows = kjk_game::render_options::compute_shadow_rays_active_for(
                 traced,
                 lighting.enhanced(),
                 kjk_game::light_mode::in_shaders(),
                 kjk_game::shadows::shadow_debug_active(),
-                lighting.enhanced(),
-                true,
+                cam_hdr,
+                cam_msaa_off,
             );
             kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
         }

@@ -881,6 +881,14 @@ fn hold_back(
             * (bounds[3].saturating_sub(bounds[1]) as u64);
         let mut ents: Vec<MainEntity> = Vec::new();
         for unit in &mut units {
+            // Only `Legacy` and `Half` units rely on `legacy_bounds` for scissoring;
+            // keep `Other` (HDR glows, modern water, depth-writing `OpaqueAlpha`)
+            // conservative (`Full`) so skinned/vertex-swayed meshes whose `Aabb` may
+            // be tighter than their drawn pixels are never reordered out of order.
+            if unit.kind == Kind::Other {
+                unit.rect = RunRect::Full;
+                continue;
+            }
             ents.clear();
             ents.extend(unit.items.iter().map(|(k, _)| k.1));
             let mut r = project_run_rect(clip_from_world, cam_world, bounds, &ents, &legacy_bounds);
