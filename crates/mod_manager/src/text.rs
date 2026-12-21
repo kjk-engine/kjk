@@ -291,6 +291,18 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             let [name, word, other] = line.fixed(1, BEFORE_OR_AFTER)?;
             (keep(name, &word, other)?, &[])
         }
+        verb @ ("ignore" | "unignore") => {
+            let code = line.args.get(1).cloned().ok_or_else(|| {
+                Error::bad(format!("{verb} needs a warning code and one or more mods"))
+            })?;
+            let mods = line.rest(2, "one or more mods")?;
+            let cmd = if verb == "ignore" {
+                ModCommand::Ignore { code, mods }
+            } else {
+                ModCommand::Unignore { code, mods }
+            };
+            (cmd, &[])
+        }
         "option" => {
             let [name, key, value] = line.fixed(1, [MOD, "an option name", "a value"])?;
             (ModCommand::Option { name, key, value }, &[])

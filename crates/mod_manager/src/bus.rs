@@ -120,6 +120,19 @@ pub enum ModCommand {
         first: String,
         then: String,
     },
+    /// Ignores the warning `code` (`M2xx`) for `mods` until any of those
+    /// mods changes. Stored in `[manager]`, so it never changes the profile
+    /// digest.
+    Ignore {
+        code: String,
+        mods: Vec<String>,
+    },
+    /// Stops ignoring the warning `code` for `mods`. Also clears entries
+    /// made by `keep`.
+    Unignore {
+        code: String,
+        mods: Vec<String>,
+    },
     Foundation {
         part: Part,
         on: bool,
@@ -970,6 +983,15 @@ pub fn describe(cmd: &ModCommand) -> String {
         ModCommand::Unpin { name } => format!("Unpinned {name}."),
         ModCommand::Prefer { name, file } => format!("Made {name}'s copy of {file} win."),
         ModCommand::Keep { first, then } => format!("Kept {then} after {first}."),
+        ModCommand::Ignore { code, mods } => {
+            format!("Ignored the warning {code} for {}.", mods.join(", "))
+        }
+        ModCommand::Unignore { code, mods } => {
+            format!(
+                "Stopped ignoring the warning {code} for {}.",
+                mods.join(", ")
+            )
+        }
         ModCommand::Foundation { part, on } => format!(
             "Turned {} {}.",
             if *on { "on" } else { "off" },
@@ -1366,6 +1388,12 @@ impl<'a> Work<'a> {
                 changed(self.edit(|p| prefer(p, &base, name, file))?)
             }
             ModCommand::Keep { first, then } => changed(self.edit(|p| keep_order(p, first, then))?),
+            ModCommand::Ignore { code, mods } => {
+                changed(self.edit(|p| ignore_warning(p, code, mods))?)
+            }
+            ModCommand::Unignore { code, mods } => {
+                changed(self.edit(|p| unignore_warning(p, code, mods))?)
+            }
             ModCommand::Foundation { part, on } => changed(self.edit(|p| {
                 set_foundation(p, *part, *on);
                 Ok(())
@@ -1853,6 +1881,79 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
             None => manager.ignored.push(ignored),
         }
     }
+    Ok(())
+}
+
+/// Checks that `raw_code` names a known warning code (`M2xx`) and returns
+/// its canonical upper-case spelling.
+fn warning_code(raw_code: &str) -> Result<&'static str> {
+    let trimmed = raw_code.trim();
+    match issues::known_code(trimmed) {
+        Some(code) if issues::is_warning_code(code) => Ok(code),
+        Some(code) => Err(Error::bad(format!(
+            "{code} is a problem that pauses a mod, so kjk cannot ignore it"
+        ))),
+        None => Err(Error::bad(format!(
+            "kjk does not know the warning code {}",
+            crate::text::quote(trimmed)
+        ))
+        .hint("use a warning code such as M202")),
+    }
+}
+
+/// Ignores the warning `raw_code` for `mods` until any of those mods
+/// changes.
+fn ignore_warning(profile: &mut Profile, raw_code: &str, mods: &[String]) -> Result<()> {
+    let code = warning_code(raw_code)?;
+    if mods.is_empty() {
+        return Err(Error::bad("ignore needs at least one mod"));
+    }
+    let mut resolved = Vec::with_capacity(mods.len());
+    let mut seen = BTreeSet::new();
+    for name in mods {
+        let index = find_layer(profile, name)?;
+        let layer_name = profile.layers[index].name.clone();
+        if !seen.insert(layer_name.clone()) {
+            return Err(Error::bad(format!(
+                "ignore lists the mod {layer_name} more than once"
+            )));
+        }
+        resolved.push(layer_name);
+    }
+    let stamps = issues::stamps_of(profile, &resolved).expect("every mod is in the profile");
+    let ignored = IgnoredIssue {
+        code: code.to_string(),
+        mods: resolved.clone(),
+        stamps,
+    };
+    let manager = &mut profile.manager;
+    match (manager.ignored.iter_mut()).find(|old| old.code == code && old.mods == resolved) {
+        Some(old) => *old = ignored,
+        None => manager.ignored.push(ignored),
+    }
+    Ok(())
+}
+
+/// Stops ignoring the warning `raw_code` for `mods`. A layer that was
+/// already removed matches by the name given, so stale entries can be
+/// cleared too.
+fn unignore_warning(profile: &mut Profile, raw_code: &str, mods: &[String]) -> Result<()> {
+    let code = warning_code(raw_code)?;
+    if mods.is_empty() {
+        return Err(Error::bad("unignore needs at least one mod"));
+    }
+    let resolved: Vec<String> = mods
+        .iter()
+        .map(|name| {
+            find_layer(profile, name)
+                .map(|index| profile.layers[index].name.clone())
+                .unwrap_or_else(|_| name.clone())
+        })
+        .collect();
+    profile
+        .manager
+        .ignored
+        .retain(|old| !(old.code == code && old.mods == resolved));
     Ok(())
 }
 

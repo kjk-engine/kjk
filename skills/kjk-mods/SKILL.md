@@ -71,6 +71,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `pin <mod>`, `unpin <mod>` | Pins a mod's place, or lets it move again. |
 | `prefer <mod> <file>` | Makes this mod's copy of one file win. |
 | `keep <mod> after\|before <mod>` | Adds an order rule for two mods. |
+| `ignore <code> <mod>...`, `unignore <code> <mod>...` | Hides or shows a warning (`M2xx`) for those mods until any of them changes. Problems (`M1xx`) cannot be ignored. |
 | `group new <name>`, `group rename <name> <new name>`, `group remove <name>` | Makes, renames or removes a group of mods. A removed group's mods stay in the profile. |
 | `group add <name> <mod>...`, `ungroup <mod>...` | Puts mods into a group, or takes them out of their groups. A mod is in at most one group. Groups only sort the launcher's list, and they never change what the game loads. |
 | `foundation ja\|override\|workshop on\|off` | Turns a part of the game on or off for the profile. |

@@ -830,7 +830,7 @@ const fn read(
 }
 
 /// Every tool. Each change applies as one revision, and `undo` takes it back.
-static TOOLS: [Tool; 39] = [
+static TOOLS: [Tool; 41] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -1112,6 +1112,28 @@ static TOOLS: [Tool; 39] = [
                 &needed(args, "place")?,
                 needed(args, "other")?,
             )
+        },
+    ),
+    change(
+        "ignore",
+        "Ignores a warning code (M2xx) for one or more mods until any of those mods changes. Problems (M1xx) cannot be ignored.",
+        &[need("code", "The warning code, such as M202."), MODS],
+        |args| {
+            Ok(ModCommand::Ignore {
+                code: needed(args, "code")?,
+                mods: strings(args, "mods"),
+            })
+        },
+    ),
+    change(
+        "unignore",
+        "Stops ignoring a warning code (M2xx) for one or more mods.",
+        &[need("code", "The warning code, such as M202."), MODS],
+        |args| {
+            Ok(ModCommand::Unignore {
+                code: needed(args, "code")?,
+                mods: strings(args, "mods"),
+            })
         },
     ),
     change(

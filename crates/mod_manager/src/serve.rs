@@ -99,6 +99,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   title and the body never show them.
 /// - `file_search`: the `files` request searches the file names shipped by
 ///   the mods of a profile.
+/// - `ignore_warnings`: the commands `ignore` and `unignore` hide or show
+///   any `M2xx` warning for a set of mods until one of them changes.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -110,6 +112,7 @@ pub const FEATURES: &[&str] = &[
     "pair_warnings",
     "issue_bodies",
     "file_search",
+    "ignore_warnings",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

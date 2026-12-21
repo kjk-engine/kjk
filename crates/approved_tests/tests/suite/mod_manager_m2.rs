@@ -966,7 +966,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (39, 39));
+    assert_eq!((tools.len(), names.len()), (41, 41));
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(
@@ -2038,7 +2038,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(39));
+    assert_eq!(tools.as_array().map(Vec::len), Some(41));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -3107,4 +3107,149 @@ fn files_searches_every_mod_kind_without_case() {
         result["structuredContent"]["matches"][0]["mod"], "packed",
         "{result}"
     );
+}
+
+#[test]
+fn the_player_ignores_and_unignores_a_warning() {
+    let kjk = kjk("ignore-warnings");
+    kjk.add("alpha");
+    kjk.add("beta");
+    let before = kjk.profile().digest();
+
+    // Problems and unknown codes are refused, and duplicate mods are refused.
+    for cmd in [
+        ModCommand::Ignore {
+            code: "M109".into(),
+            mods: vec!["alpha".into()],
+        },
+        ModCommand::Ignore {
+            code: "M999".into(),
+            mods: vec!["alpha".into()],
+        },
+        ModCommand::Ignore {
+            code: "M202".into(),
+            mods: vec!["alpha".into(), "alpha".into()],
+        },
+        ModCommand::Ignore {
+            code: "M202".into(),
+            mods: Vec::new(),
+        },
+    ] {
+        let err = kjk
+            .send(vec![cmd], true, None)
+            .expect_err("refuses bad ignore");
+        assert_eq!(err.code, ErrorCode::BadRequest);
+    }
+
+    // Ignoring a warning stores it in [manager], keeps the digest unchanged,
+    // and drops the matching warning from issues.
+    kjk.run(vec![ModCommand::Ignore {
+        code: "m202".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    let after = kjk.profile();
+    assert_eq!(after.digest(), before);
+    assert_eq!(after.manager.ignored.len(), 1);
+    assert_eq!(after.manager.ignored[0].code, "M202");
+    let mut found = vec![Issue {
+        code: "M202",
+        severity: mod_manager::Severity::Warning,
+        title: String::new(),
+        body: String::new(),
+        mods: vec!["alpha".into(), "beta".into()],
+        paused: None,
+        files: vec!["appearance.2da".into()],
+        path: None,
+        error: None,
+        fixes: Vec::new(),
+    }];
+    issues::drop_ignored(&after, &mut found);
+    assert!(found.is_empty());
+
+    // Single-mod warning ignore works too (e.g. M206).
+    assert!(issues::is_warning_code("m206"));
+    assert!(!issues::is_warning_code("M107"));
+    kjk.run(vec![text::parse("ignore M206 alpha").expect("parse")]);
+    assert_eq!(kjk.profile().manager.ignored.len(), 2);
+
+    // Unignore removes both direct ignore entries and keep entries.
+    kjk.run(vec![text::parse("unignore M206 alpha").expect("parse")]);
+    kjk.run(vec![ModCommand::Unignore {
+        code: "M202".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    assert!(kjk.profile().manager.ignored.is_empty());
+
+    kjk.run(vec![text::parse("keep alpha before beta").expect("parse")]);
+    assert_eq!(kjk.profile().manager.ignored.len(), 2);
+    kjk.run(vec![ModCommand::Unignore {
+        code: "M202".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    assert_eq!(kjk.profile().manager.ignored.len(), 1);
+    assert_eq!(kjk.profile().manager.ignored[0].code, "M208");
+
+    // Stale entry for a removed mod can still be cleared by name.
+    kjk.run(vec![ModCommand::Remove {
+        name: "beta".into(),
+    }]);
+    kjk.run(vec![ModCommand::Unignore {
+        code: "M208".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    assert!(kjk.profile().manager.ignored.is_empty());
+
+    // `serve` and MCP handle ignore and unignore.
+    kjk.add("beta");
+    let replies = serve_with(
+        &kjk.service,
+        &[json!({
+            "id": 1,
+            "op": "run",
+            "game": "tsl",
+            "actor": "You",
+            "line": "ignore M202 alpha beta"
+        })],
+    );
+    assert_eq!(replies[0]["ok"], true, "{replies:?}");
+    let mut mcp = Mcp::new(&kjk, None);
+    let result = mcp.call(
+        "unignore",
+        json!({ "game": "tsl", "code": "M202", "mods": ["alpha", "beta"] }),
+    );
+    assert_eq!(result["structuredContent"]["changed"], true, "{result}");
+    assert!(kjk.profile().manager.ignored.is_empty());
+
+    // Changing a mod brings an ignored warning back.
+    kjk.run(vec![ModCommand::Ignore {
+        code: "M202".into(),
+        mods: vec!["alpha".into(), "beta".into()],
+    }]);
+    let beta_v2 = kjk.download("beta-v2");
+    write_files(&beta_v2, &[("override/appearance.2da", b"b2")]);
+    kjk.run(vec![add(&beta_v2)]);
+    // Replace beta's path with beta-v2 to simulate an in-place update.
+    let mut updated = kjk.profile();
+    let beta_v2_path = updated
+        .layers
+        .iter()
+        .find(|layer| layer.name == "beta-v2")
+        .and_then(|layer| layer.path.clone());
+    if let Some(layer) = updated.layers.iter_mut().find(|layer| layer.name == "beta") {
+        layer.path = beta_v2_path;
+    }
+    let mut back = vec![Issue {
+        code: "M202",
+        severity: mod_manager::Severity::Warning,
+        title: String::new(),
+        body: String::new(),
+        mods: vec!["alpha".into(), "beta".into()],
+        paused: None,
+        files: vec!["appearance.2da".into()],
+        path: None,
+        error: None,
+        fixes: Vec::new(),
+    }];
+    issues::drop_ignored(&updated, &mut back);
+    assert_eq!(back.len(), 1);
 }

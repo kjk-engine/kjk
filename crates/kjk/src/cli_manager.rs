@@ -166,6 +166,23 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Ignore a warning code (M2xx) for one or more mods until any of them
+    /// changes.
+    Ignore {
+        code: String,
+        #[arg(required = true)]
+        mods: Vec<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Stop ignoring a warning code (M2xx) for one or more mods.
+    Unignore {
+        code: String,
+        #[arg(required = true)]
+        mods: Vec<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
     /// Make, rename, remove or fill a group of mods: `group new <name>`,
     /// `group rename <name> <new name>`, `group remove <name>` or `group add
     /// <name> <mod>...`. Groups sort the launcher's list and never change
@@ -804,6 +821,8 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             other,
             flags,
         } => built(&flags, text::keep(name, &place, other)),
+        C::Ignore { code, mods, flags } => one(&flags, ModCommand::Ignore { code, mods }),
+        C::Unignore { code, mods, flags } => one(&flags, ModCommand::Unignore { code, mods }),
         C::Group { verb, words, flags } => {
             let line: Vec<String> = ["group".to_string(), verb]
                 .into_iter()

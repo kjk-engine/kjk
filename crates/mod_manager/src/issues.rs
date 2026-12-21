@@ -139,6 +139,11 @@ pub fn known_code(text: &str) -> Option<&'static str> {
         .find(|code| code.eq_ignore_ascii_case(text))
 }
 
+/// Whether `text` names a warning code (`M2xx`) that the player may ignore.
+pub fn is_warning_code(text: &str) -> bool {
+    known_code(text).is_some_and(|code| code.starts_with("M2"))
+}
+
 impl Issue {
     pub fn new(code: &'static str, title: String, mods: Vec<String>) -> Issue {
         let severity = if code.starts_with("M1") {
