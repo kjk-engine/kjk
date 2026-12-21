@@ -36,7 +36,9 @@ fn m4_0a_script_state_split_join_lossless_roundtrip() {
     state.watch.held = Some([100u32, 101u32].into_iter().collect());
 
     // Cell-local fields
-    state.locals.insert((1, 1, 4), 77);
+    state
+        .locals
+        .insert((sim::LocalOwnerKey::Entity(1), 1, 4), 77);
     state.uncommandable.insert(5);
     state.lock_turn.insert(6);
     state.kept.insert(7);
@@ -53,7 +55,10 @@ fn m4_0a_script_state_split_join_lossless_roundtrip() {
         campaign.talk.tokens.get(&10).map(String::as_str),
         Some("Taris")
     );
-    assert_eq!(cell.locals.get(&(1, 1, 4)), Some(&77));
+    assert_eq!(
+        cell.locals.get(&(sim::LocalOwnerKey::Entity(1), 1, 4)),
+        Some(&77)
+    );
     assert_eq!(cell.bench_up, Some(1234));
 
     let rejoined = sim::script::State::join_campaign_cell(campaign.clone(), cell.clone());
@@ -64,7 +69,10 @@ fn m4_0a_script_state_split_join_lossless_roundtrip() {
     let left = cell.reset_for_module_entry();
     assert_eq!(left, 0);
     assert!(cell.kept.is_empty());
-    assert_eq!(cell.locals.get(&(1, 1, 4)), Some(&77));
+    assert_eq!(
+        cell.locals.get(&(sim::LocalOwnerKey::Entity(1), 1, 4)),
+        Some(&77)
+    );
     assert_eq!(campaign.gold, 1250);
 }
 

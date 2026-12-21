@@ -1114,7 +1114,7 @@ fn character(
         if let Some(career) = script.careers.get(&id) {
             out.classes = career.clone();
         }
-        out.locals = locals_of(script, id);
+        out.locals = locals_of(script, &sim::LocalOwnerKey::Entity(id));
         out.unspent = script.unspent.get(&id).copied().unwrap_or(0);
     }
     out
@@ -1122,11 +1122,11 @@ fn character(
 
 /// The locals `state` keeps under `owner` (an object's id, or a module's or
 /// an area's key from `sim::script::local_owner`).
-fn locals_of(state: &State, owner: u32) -> Locals {
+fn locals_of(state: &State, owner: &sim::LocalOwnerKey) -> Locals {
     state
         .locals
-        .range((owner, 0, i32::MIN)..=(owner, u8::MAX, i32::MAX))
-        .filter_map(|(&(_, kind, index), &value)| Some((kind, u32::try_from(index).ok()?, value)))
+        .range((owner.clone(), 0, i32::MIN)..=(owner.clone(), u8::MAX, i32::MAX))
+        .filter_map(|((_, kind, index), &value)| Some((*kind, u32::try_from(*index).ok()?, value)))
         .collect()
 }
 
@@ -1355,11 +1355,14 @@ fn visited(
     }
     for (module, kept) in &mut out {
         let [of_module, of_area] = module_owners(module);
-        kept.module_locals = locals_of(script, of_module);
-        kept.area_locals = locals_of(script, of_area);
+        kept.module_locals = locals_of(script, &of_module);
+        kept.area_locals = locals_of(script, &of_area);
     }
-    for (&(object, kind, index), &value) in &script.locals {
-        let (Some((module, origin)), Ok(index)) = (named.get(&object), u32::try_from(index)) else {
+    for ((owner, kind, index), &value) in &script.locals {
+        let sim::LocalOwnerKey::Entity(object) = owner else {
+            continue;
+        };
+        let (Some((module, origin)), Ok(index)) = (named.get(object), u32::try_from(*index)) else {
             continue;
         };
         // A destroyed object is gone with its locals: nothing is there to
@@ -1368,7 +1371,7 @@ fn visited(
             .get_mut(module)
             .filter(|kept| !kept.destroyed.contains(origin))
         {
-            kept.locals.push((origin.clone(), kind, index, value));
+            kept.locals.push((origin.clone(), *kind, index, value));
         }
     }
     // The encounters of the module the party is in, then those each module
@@ -1528,7 +1531,7 @@ fn made_objects(
                 kind: kind.name().to_string(),
                 template: made.template.clone(),
                 tag: tag.to_string(),
-                locals: locals_of(script, entity.id.0),
+                locals: locals_of(script, &sim::LocalOwnerKey::Entity(entity.id.0)),
                 ..kept
             },
         ));
@@ -1550,7 +1553,7 @@ fn made_objects(
                 hp: creature.hp,
                 faction: creature.faction,
                 flags: left_flags(creature.id.0, script),
-                locals: locals_of(script, creature.id.0),
+                locals: locals_of(script, &sim::LocalOwnerKey::Entity(creature.id.0)),
                 ..StorySpawned::default()
             },
         ));
@@ -1567,7 +1570,7 @@ fn short_facing(degrees: f32) -> f32 {
 
 /// The keys of `module`'s own locals and of its area's
 /// (`sim::script::local_owner`).
-pub(crate) fn module_owners(module: &str) -> [u32; 2] {
+pub(crate) fn module_owners(module: &str) -> [sim::LocalOwnerKey; 2] {
     [sim::script::MODULE, sim::script::AREA].map(|id| sim::script::local_owner(module, id))
 }
 

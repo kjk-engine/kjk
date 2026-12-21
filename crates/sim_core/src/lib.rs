@@ -16,7 +16,7 @@ pub mod sim_v7;
 pub mod wire;
 
 pub use hash::SnapshotHash;
-pub use id::{CellId, SimId};
+pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use wire::DecodeError;

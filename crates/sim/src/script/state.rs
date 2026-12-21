@@ -45,6 +45,8 @@ pub struct Delayed {
     /// Deferred by a run after it showed the upgrade bench: it waits while
     /// the bench is up (`State::bench_up`), as both games pause under it.
     pub bench: bool,
+    /// The cell whose script library owns this deferred closure (`PR 4.0b` / `M1`).
+    pub origin_cell: crate::CellId,
 }
 
 /// A script to run from its start, for an event: its caller, the object
@@ -80,6 +82,8 @@ pub struct Pending {
     /// read in the run: the parameters a console command gave the script
     /// (`CheatOrder::Script`); none for any other run.
     pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
+    /// The cell whose script library owns this pending script run (`PR 4.0b` / `M1`).
+    pub origin_cell: crate::CellId,
 }
 
 impl Pending {
@@ -95,6 +99,7 @@ impl Pending {
             asker: None,
             script_var: 0,
             params: None,
+            origin_cell: crate::CellId::ROOT,
         }
     }
 }
@@ -143,14 +148,16 @@ pub struct State {
     pub strings: BTreeMap<String, String>,
     /// Location globals by name (`SetGlobalLocation`): a place and facing.
     pub places: BTreeMap<String, ([f32; 3], f32)>,
+    /// Cell qualification for `places` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
+    pub place_cells: BTreeMap<String, crate::CellId>,
     /// The modules whose area the party may not leave for the Ebon Hawk
     /// (`SetAreaUnescapable`).
     pub unescapable: BTreeSet<String>,
     /// What scripts left waiting in each module the party left, by
     /// lowercase name (`Left`).
     pub left: BTreeMap<String, Left>,
-    /// Objects' locals: (object, 0 for booleans or 1 for numbers, index).
-    pub locals: BTreeMap<(u32, u8, i32), i32>,
+    /// Objects' locals: (collision-free owner key, 0 for booleans or 1 for numbers, index).
+    pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
     pub pending: Vec<Pending>,
     pub delayed: Vec<Delayed>,
     /// The next `Delayed::order`.
@@ -163,6 +170,8 @@ pub struct State {
     /// Location values (position in metres, facing in degrees): a
     /// `Value::Location(Handle(n))` is `locations[n - 1]`.
     pub locations: Vec<([f32; 3], f32)>,
+    /// Cell qualification for `locations` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
+    pub location_cells: Vec<crate::CellId>,
     /// Who last opened, used, damaged or killed an object
     /// (`engine::last`), for `GetLast…`.
     pub last: BTreeMap<(u32, u8), u32>,
@@ -395,6 +404,7 @@ pub struct CampaignScriptState {
     pub booleans: BTreeMap<String, bool>,
     pub strings: BTreeMap<String, String>,
     pub places: BTreeMap<String, ([f32; 3], f32)>,
+    pub place_cells: BTreeMap<String, crate::CellId>,
     pub unescapable: BTreeSet<String>,
     pub left: BTreeMap<String, Left>,
     pub next: u64,
@@ -442,12 +452,13 @@ pub struct CampaignScriptState {
 /// here are migrated cleanly by `rehome()` when an entity crosses cells.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CellScriptState {
-    pub locals: BTreeMap<(u32, u8, i32), i32>,
+    pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
     pub pending: Vec<Pending>,
     pub delayed: Vec<Delayed>,
     pub bench_up: Option<u64>,
     pub actions: BTreeMap<u32, Vec<Queued>>,
     pub locations: Vec<([f32; 3], f32)>,
+    pub location_cells: Vec<crate::CellId>,
     pub last: BTreeMap<(u32, u8), u32>,
     pub uncommandable: BTreeSet<u32>,
     pub orient_on_click: BTreeMap<u32, bool>,
@@ -528,6 +539,7 @@ impl State {
             booleans,
             strings,
             places,
+            place_cells,
             unescapable,
             left,
             locals,
@@ -537,6 +549,7 @@ impl State {
             bench_up,
             actions,
             locations,
+            location_cells,
             last,
             uncommandable,
             orient_on_click,
@@ -619,6 +632,7 @@ impl State {
                 booleans,
                 strings,
                 places,
+                place_cells,
                 unescapable,
                 left,
                 next,
@@ -666,6 +680,7 @@ impl State {
                 bench_up,
                 actions,
                 locations,
+                location_cells,
                 last,
                 uncommandable,
                 orient_on_click,
@@ -716,6 +731,7 @@ impl State {
             booleans,
             strings,
             places,
+            place_cells,
             unescapable,
             left,
             next,
@@ -763,6 +779,7 @@ impl State {
             bench_up,
             actions,
             locations,
+            location_cells,
             last,
             uncommandable,
             orient_on_click,
@@ -808,6 +825,7 @@ impl State {
             booleans,
             strings,
             places,
+            place_cells,
             unescapable,
             left,
             locals,
@@ -817,6 +835,7 @@ impl State {
             bench_up,
             actions,
             locations,
+            location_cells,
             last,
             uncommandable,
             orient_on_click,
@@ -1173,17 +1192,25 @@ impl State {
     /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
     /// a number), its index and its value.
     pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+        self.locals_of_owner(crate::LocalOwnerKey::Entity(of))
+    }
+
+    /// The locals of collision-free owner `owner`.
+    pub(crate) fn locals_of_owner(
+        &self,
+        owner: crate::LocalOwnerKey,
+    ) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
         self.locals
-            .range((of, u8::MIN, i32::MIN)..=(of, u8::MAX, i32::MAX))
-            .map(|(&(_, kind, index), &value)| (kind, index, value))
+            .range((owner.clone(), u8::MIN, i32::MIN)..=(owner, u8::MAX, i32::MAX))
+            .map(|((_, kind, index), &value)| (*kind, *index, value))
     }
 
     /// Copies the local booleans and numbers of object `from` to object
     /// `to`. Object `from` keeps its own.
     pub(super) fn copy_locals(&mut self, from: u32, to: u32) {
-        let copied: Vec<((u32, u8, i32), i32)> = self
+        let copied: Vec<((crate::LocalOwnerKey, u8, i32), i32)> = self
             .locals_of(from)
-            .map(|(kind, index, value)| ((to, kind, index), value))
+            .map(|(kind, index, value)| ((crate::LocalOwnerKey::Entity(to), kind, index), value))
             .collect();
         self.locals.extend(copied);
     }
@@ -1216,6 +1243,7 @@ impl State {
             ai,
             code,
             bench: false,
+            origin_cell: crate::CellId::ROOT,
         });
         self.next += 1;
     }
@@ -1481,8 +1509,8 @@ impl State {
             left.encode(out);
         }
         out.u32(self.locals.len() as u32);
-        for ((object, kind, index), value) in &self.locals {
-            out.u32(*object);
+        for ((owner, kind, index), value) in &self.locals {
+            encode_local_owner_key(out, owner);
             out.u8(*kind);
             out.u32(*index as u32);
             out.u32(*value as u32);
@@ -1787,6 +1815,15 @@ impl State {
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
         out.u8(u8::from(self.load_from_save));
+        out.u32(self.place_cells.len() as u32);
+        for (name, cell) in &self.place_cells {
+            out.string(name);
+            out.u32(cell.0);
+        }
+        out.u32(self.location_cells.len() as u32);
+        for cell in &self.location_cells {
+            out.u32(cell.0);
+        }
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1855,8 +1892,20 @@ impl State {
             let module = input.string()?;
             state.left.insert(module, Left::decode(input)?);
         }
+        let has_m4 = input.since(crate::since::save::M4_WORLD_STREAMING);
         for _ in 0..input.u32()? {
-            let key = (input.u32()?, input.u8()?, input.u32()? as i32);
+            let owner = if has_m4 {
+                decode_local_owner_key(input)?
+            } else {
+                let raw = input.u32()?;
+                if (sim_core::id_space::FIRST_ITEM..=sim_core::id_space::ITEM_ID_MAX).contains(&raw)
+                {
+                    crate::LocalOwnerKey::LegacyHash(raw)
+                } else {
+                    crate::LocalOwnerKey::Entity(raw)
+                }
+            };
+            let key = (owner, input.u8()?, input.u32()? as i32);
             state.locals.insert(key, input.u32()? as i32);
         }
         state.pending = decode_pendings(input)?;
@@ -2156,6 +2205,34 @@ impl State {
         if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
             state.load_from_save = input.u8()? != 0;
         }
+        if input.since(crate::since::save::M4_WORLD_STREAMING) {
+            for _ in 0..input.u32()? {
+                let name = input.string()?;
+                state.place_cells.insert(name, crate::CellId(input.u32()?));
+            }
+            for _ in 0..input.u32()? {
+                state.location_cells.push(crate::CellId(input.u32()?));
+            }
+        } else {
+            let promoted: Vec<((crate::LocalOwnerKey, u8, i32), i32)> = state
+                .locals
+                .iter()
+                .filter_map(|((owner, kind, idx), &val)| match owner {
+                    crate::LocalOwnerKey::LegacyHash(raw) if state.items.contains_key(raw) => {
+                        Some(((crate::LocalOwnerKey::Entity(*raw), *kind, *idx), val))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for ((new_owner, kind, idx), val) in promoted {
+                if let crate::LocalOwnerKey::Entity(raw) = new_owner {
+                    state
+                        .locals
+                        .remove(&(crate::LocalOwnerKey::LegacyHash(raw), kind, idx));
+                }
+                state.locals.insert((new_owner, kind, idx), val);
+            }
+        }
         Ok(state)
     }
 }
@@ -2424,12 +2501,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             deferred,
             ai,
             code,
+            origin_cell,
         } => {
             out.u8(0);
             out.string(script);
             encode_deferred(out, deferred);
             out.u8(u8::from(*ai));
             encode_code(out, *code);
+            out.u32(origin_cell.0);
         }
         Action::Wait { ms } => {
             out.u8(1);
@@ -2588,6 +2667,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             deferred: decode_deferred(input)?,
             ai: input.since(crate::since::save::DRIVEN_AI_DEFERRED) && input.u8()? != 0,
             code: decode_code(input)?,
+            origin_cell: if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                crate::CellId(input.u32()?)
+            } else {
+                crate::CellId::ROOT
+            },
         },
         1 => Action::Wait { ms: input.u32()? },
         9 => Action::Animate {
@@ -2766,6 +2850,44 @@ fn encode_pendings(out: &mut Writer, pendings: &[Pending]) {
                 out.string(&fmt_odyssey::code_page(&call.string));
             }
         }
+        out.u32(pending.origin_cell.0);
+    }
+}
+
+fn encode_local_owner_key(out: &mut Writer, owner: &crate::LocalOwnerKey) {
+    match owner {
+        crate::LocalOwnerKey::Entity(id) => {
+            out.u8(0);
+            out.u32(*id);
+        }
+        crate::LocalOwnerKey::Module(name) => {
+            out.u8(1);
+            out.string(name);
+        }
+        crate::LocalOwnerKey::Area(name) => {
+            out.u8(2);
+            out.string(name);
+        }
+        crate::LocalOwnerKey::CellArea(cell) => {
+            out.u8(3);
+            out.u32(cell.0);
+        }
+        crate::LocalOwnerKey::LegacyHash(raw) => {
+            out.u8(4);
+            out.u32(*raw);
+        }
+    }
+}
+
+fn decode_local_owner_key(input: &mut Reader) -> Result<crate::LocalOwnerKey, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(crate::LocalOwnerKey::Entity(input.u32()?)),
+        1 => Ok(crate::LocalOwnerKey::Module(input.string()?)),
+        2 => Ok(crate::LocalOwnerKey::Area(input.string()?)),
+        3 => Ok(crate::LocalOwnerKey::CellArea(crate::CellId(input.u32()?))),
+        4 => Ok(crate::LocalOwnerKey::LegacyHash(input.u32()?)),
+        _ => Err(input.invalid("local owner key", at)),
     }
 }
 
@@ -2790,9 +2912,13 @@ fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
                     0
                 },
                 params: None,
+                origin_cell: crate::CellId::ROOT,
             };
             if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
                 pending.params = decode_params(input, &pending.script)?;
+            }
+            if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                pending.origin_cell = crate::CellId(input.u32()?);
             }
             Ok(pending)
         })
@@ -2839,6 +2965,7 @@ fn encode_delayeds(out: &mut Writer, delayeds: &[Delayed]) {
         out.u8(u8::from(delayed.ai));
         encode_code(out, delayed.code);
         out.u8(u8::from(delayed.bench));
+        out.u32(delayed.origin_cell.0);
     }
 }
 
@@ -2909,6 +3036,11 @@ fn decode_delayeds(input: &mut Reader) -> Result<Vec<Delayed>, DecodeError> {
                 ai: input.since(crate::since::save::DRIVEN_AI_DEFERRED) && input.u8()? != 0,
                 code: decode_code(input)?,
                 bench: input.since(crate::since::save::FIX_JEDI_FROM_THE_START) && input.u8()? != 0,
+                origin_cell: if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                    crate::CellId(input.u32()?)
+                } else {
+                    crate::CellId::ROOT
+                },
             })
         })
         .collect()

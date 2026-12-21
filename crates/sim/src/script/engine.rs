@@ -5210,6 +5210,7 @@ impl Engine<'_> {
                         deferred,
                         ai: self.event.ai == Some(caller),
                         code: self.library.script_digest(self.script),
+                        origin_cell: crate::CellId::ROOT,
                     },
                 ),
                 None => Value::Int(0),
@@ -7754,19 +7755,34 @@ pub fn local_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let (game, module) = place;
-    local_for_owner_with_rules(state, game, local_owner(module, id), boolean, index, book)
+    let owner = local_owner(module, id);
+    let legacy = (id == MODULE || id == AREA).then(|| legacy_local_owner_hash(module, id));
+    local_for_owner_with_rules(state, game, owner, legacy, boolean, index, book)
 }
 
 fn local_for_owner_with_rules(
     state: &State,
     game: &str,
-    owner: u32,
+    owner: crate::LocalOwnerKey,
+    legacy_hash: Option<u32>,
     boolean: bool,
     index: i32,
     book: &rules::RuleBook,
 ) -> i32 {
-    let key = (owner, u8::from(!boolean), index);
-    let kept = state.locals.get(&key).copied().unwrap_or(0);
+    let kind = u8::from(!boolean);
+    let kept = state
+        .locals
+        .get(&(owner, kind, index))
+        .copied()
+        .or_else(|| {
+            legacy_hash.and_then(|hash| {
+                state
+                    .locals
+                    .get(&(crate::LocalOwnerKey::LegacyHash(hash), kind, index))
+                    .copied()
+            })
+        })
+        .unwrap_or(0);
     if boolean {
         local_boolean_read(
             index,
@@ -7777,20 +7793,30 @@ fn local_for_owner_with_rules(
     }
 }
 
-/// Whose locals `id`'s are: an object's own; the module's and the
-/// area's, each module's own (they share the ids `MODULE` and `AREA`
-/// across modules): a key in the range above objects' ids, from the
-/// module's name [a hash: two modules' could meet; verify none do].
-/// A save's story keeps the module's and the area's locals of each
-/// module under the same keys (`saves::Story`).
-pub fn local_owner(module: &str, id: ObjectId) -> u32 {
-    if id != MODULE && id != AREA {
-        return id.0;
-    }
+/// Legacy pre-M4 23-bit FNV hash for `MODULE`/`AREA` locals, kept only for
+/// reading migrated pre-M4 saves (`B6`).
+pub fn legacy_local_owner_hash(module: &str, id: ObjectId) -> u32 {
     let hash = key(module).bytes().fold(0x811c_9dc5u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
     0x7c00_0000 | (hash & 0x00ff_fffe) | u32::from(id == AREA)
+}
+
+/// Collision-free owner key for `id`'s locals (`PR 4.0b` / `B6`):
+/// - `MODULE` -> `LocalOwnerKey::Module(lowercase_module)`
+/// - `AREA` -> `LocalOwnerKey::Area(lowercase_module)`
+/// - per-cell Area IDs in `0x7b00_0000..=0x7bff_ffff` -> `LocalOwnerKey::CellArea(cell)`
+/// - any entity or item (`FIRST_ITEM + n`) -> `LocalOwnerKey::Entity(id.0)` (zero collision!).
+pub fn local_owner(module: &str, id: ObjectId) -> crate::LocalOwnerKey {
+    if id == MODULE {
+        crate::LocalOwnerKey::Module(key(module))
+    } else if id == AREA {
+        crate::LocalOwnerKey::Area(key(module))
+    } else if let Some(cell) = sim_core::id_space::cell_of_area_object_id(id.0) {
+        crate::LocalOwnerKey::CellArea(cell)
+    } else {
+        crate::LocalOwnerKey::Entity(id.0)
+    }
 }
 
 /// The minigame run code `caller` defers or assigns runs for (`Event::run`).

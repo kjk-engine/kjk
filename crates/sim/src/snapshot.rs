@@ -3250,11 +3250,12 @@ impl Snapshot {
         } else {
             Vec::new()
         };
+        let has_seam6_events = input.since(crate::since::snapshot::M4_WORLD_STREAMING);
         let (authority_components, authority_kv, deferred_mod_events) = match authority_override {
             Some((comp_bytes, kv_bytes, ev_bytes)) => (
                 crate::components::decode_sections_blob(comp_bytes)?,
                 crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
-                crate::kv::decode_deferred_events_blob(ev_bytes)?,
+                crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
             ),
             None => {
                 let auth_comp = if has_cells {
@@ -3265,7 +3266,7 @@ impl Snapshot {
                 let (auth_kv, deferred) = if has_phase4_state {
                     (
                         crate::kv::decode_kv_sections(&mut input, true)?,
-                        crate::kv::decode_deferred_events(&mut input)?,
+                        crate::kv::decode_deferred_events(&mut input, has_seam6_events)?,
                     )
                 } else {
                     (Vec::new(), Vec::new())

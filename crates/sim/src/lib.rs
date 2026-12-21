@@ -111,7 +111,7 @@ pub use sim_core::cold_cx::{
     LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
-pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
+pub use sim_core::{CellId, DecodeError, LocalOwnerKey, SimId, SimRng, SnapshotHash, id_space};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
