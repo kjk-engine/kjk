@@ -540,6 +540,12 @@ struct Entry {
     /// KOTOR 2's popups (`popup`): `gui` is then stretched to the window
     /// from it (`stretch`).
     stretched: Option<Stretched>,
+    /// Whether the layout is one of KOTOR 2's popups (`popup_named`), as
+    /// it was read. It is decided before the layout is stretched, because
+    /// `popup` tests the layout against KOTOR 2's 800 × 600 frame. In a wide
+    /// window the stretch makes the frame larger, and a centred popup such
+    /// as the message box can then reach past 800 across.
+    popup: bool,
     /// How much wider and taller `stretch` made the layout than it was
     /// read: (1, 1) when it was not stretched.
     stretch: (f32, f32),
@@ -1367,6 +1373,7 @@ impl Stack {
             loaded: (String::new(), None),
             text_size: 0.0,
             stretched: None,
+            popup: false,
             stretch: (1.0, 1.0),
             dock: None,
             beside: None,
@@ -1915,6 +1922,7 @@ impl Stack {
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
                         let popup = popup_named(&gui, name);
+                        entry.popup = popup;
                         let stretches =
                             name != crate::screens::dialog::LAYOUT && (full_screen(&gui) || popup);
                         let centred = popup && CENTRED.contains(&name);
@@ -2163,9 +2171,12 @@ impl Stack {
             painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
             // A menu's descriptions show their scroll bars at all times. A
-            // popup's message shows its bar only while it does not fit.
-            painter.menu =
-                (entry.gui.as_ref()).is_some_and(|gui| !popup_named(gui, entry.screen.layout()));
+            // popup's message shows its bar only while it does not fit. The
+            // layout is a popup as it was read (`Entry::popup`). Tested on
+            // the stretched layout, the message box failed the test in a
+            // 16:9 window, because its right edge stood past 800. Its
+            // message then showed a scroll bar though all its words fit.
+            painter.menu = entry.gui.is_some() && !entry.popup;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;
