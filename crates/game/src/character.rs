@@ -1220,7 +1220,10 @@ fn effect_icons(
 
 /// What an upgrade bench lists: what the party carries and what its
 /// members wear that takes upgrades (`ItemFacts::upgrades`) or a colour
-/// crystal (a lightsaber), with its slots (`upgrade_slots`).
+/// crystal (a lightsaber), with its slots (`upgrade_slots`). An item that
+/// a member has equipped in a slot, the second weapon set's included,
+/// names that member (`UpgradeItem::worn_by`). An item that a member holds
+/// without a slot names nobody.
 fn upgrades(
     assets: &mut GuiAssets,
     goods: &Goods,
@@ -1243,6 +1246,9 @@ fn upgrades(
             let kind = assets.item_ref(&item.template)?.upgrade?;
             let slots = upgrade_slots(assets, goods, catalog, item)?;
             let look = assets.item(&item.template)?;
+            let worn_by = (item.slot)
+                .and_then(|_| party.iter().find(|member| member.id == item.holder))
+                .map(|member| member.view.name.clone());
             Some(UpgradeItem {
                 id: *id,
                 item: owned(assets, *id, item, bao_dur_met).entry,
@@ -1251,6 +1257,7 @@ fn upgrades(
                 slots,
                 text: bench_text(assets, &look, Some(item), bao_dur_met),
                 headings: headings.clone(),
+                worn_by,
             })
         })
         .collect()
