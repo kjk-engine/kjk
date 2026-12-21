@@ -87,6 +87,16 @@ pub struct Look {
     pub view_far: Option<f32>,
     /// The visual settings it tunes for the area (`VisualSettings::in_area`).
     pub visual: crate::visual_settings::AreaVisual,
+    /// The names, or their beginnings, of the rooms that are the area's sky
+    /// (`sky_rooms`, as the bake's `--sky-rooms`), in lower case. They are
+    /// read whatever other keys the file sets. A file that sets nothing but
+    /// its sky rooms has no air or weather (`area`), and its sky rooms
+    /// were left out with it, so the Dune Sea's sky box was lit as a room
+    /// under its bake (tat_m18aa, 2026-12-21).
+    pub sky_rooms: Vec<String>,
+    /// Whether the sky rooms are drawn unlit under a bake, from their
+    /// texture alone, as under Enhanced lighting (`sky_unlit`).
+    pub sky_unlit: bool,
 }
 
 impl Look {
@@ -114,11 +124,27 @@ impl Look {
         });
         let view_far = number(&table, "view_far").map(|far| far.clamp(100.0, 20_000.0));
         let visual = crate::visual_settings::AreaVisual::of_table(&table);
+        let sky_rooms = table
+            .get("sky_rooms")
+            .and_then(|v| v.as_array())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sky_unlit = table
+            .get("sky_unlit")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Look {
             table,
             area,
             view_far,
             visual,
+            sky_rooms,
+            sky_unlit,
         }
     }
 
@@ -129,7 +155,8 @@ impl Look {
     /// already. The lighting the area loads with decides, as for its bakes.
     pub fn drawn(look: Option<Arc<Look>>, classic: bool) -> Option<Arc<Look>> {
         let look = look?;
-        if !classic || (look.area.is_none() && look.view_far.is_none()) {
+        if !classic || (look.area.is_none() && look.view_far.is_none() && look.sky_rooms.is_empty())
+        {
             return Some(look);
         }
         Some(Arc::new(Look {
@@ -137,6 +164,8 @@ impl Look {
             area: None,
             view_far: None,
             visual: look.visual,
+            sky_rooms: Vec::new(),
+            sky_unlit: false,
         }))
     }
 
@@ -375,7 +404,7 @@ pub struct AreaLook {
     /// (as before) to 1 (`sky_mist`).
     pub sky_mist: f32,
     /// The sky that the area's bake lit it with, drawn on the rooms that
-    /// are its sky (`sky_light`, `sky_horizon`, `sky_rooms`). `sky_light`
+    /// are its sky (`sky_light`, `sky_horizon`, `Look::sky_rooms`). `sky_light`
     /// is the light a level surface under the whole sky takes, as the bake's
     /// `--sun` gives the sky's colour. `sky_horizon` is the sky's brightness
     /// at the horizon over its brightness straight up (the bake's
@@ -385,12 +414,6 @@ pub struct AreaLook {
     /// sky that lit the floors. None keeps the rooms' own light.
     pub sky_light: Option<[f32; 3]>,
     pub sky_horizon: f32,
-    /// The names, or their beginnings, of the rooms that are the area's sky
-    /// (`sky_rooms`, as the bake's `--sky-rooms`).
-    pub sky_rooms: Vec<String>,
-    /// Whether the sky rooms are drawn unlit under a bake, from their
-    /// texture alone, as under Enhanced lighting (`sky_unlit`).
-    pub sky_unlit: bool,
     /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
     /// from 0 (stopped) to 1 (a downpour). 1 when unset. The counts of the
     /// rain, `wet` and `water_amount` are made for it, and the weather
@@ -491,17 +514,6 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         sky_mist: get("sky_mist").unwrap_or(0.0).clamp(0.0, 1.0),
         sky_light: vec3(table, "sky_light"),
         sky_horizon: get("sky_horizon").unwrap_or(1.0).clamp(0.05, 16.0),
-        sky_rooms: table
-            .get("sky_rooms")
-            .and_then(|v| v.as_array())
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
-                    .collect()
-            })
-            .unwrap_or(Vec::new()),
-        sky_unlit: table.get("sky_unlit").and_then(|v| v.as_bool()).unwrap_or(false),
         rain_intensity: rain
             .as_ref()
             .and_then(|(rain, _)| number(rain, "rain_intensity"))

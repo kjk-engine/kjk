@@ -143,8 +143,8 @@ pub fn bake_field(
     let sky_rooms: Vec<String> = inputs
         .area_data
         .look()
-        .and_then(|look| crate::look_file::Look::area(Some(&look)).map(|a| a.sky_rooms.clone()))
-        .unwrap_or_else(Vec::new);
+        .map(|look| look.sky_rooms.clone())
+        .unwrap_or_default();
 
     let mut host_tris: Vec<HostTri> = Vec::new();
     let mut rock_tris: Vec<[Vec3; 3]> = Vec::new();
@@ -1335,8 +1335,8 @@ fn grow_strands(
     let sky_rooms: Vec<String> = inputs
         .area_data
         .look()
-        .and_then(|look| crate::look_file::Look::area(Some(&look)).map(|a| a.sky_rooms.clone()))
-        .unwrap_or_else(Vec::new);
+        .map(|look| look.sky_rooms.clone())
+        .unwrap_or_default();
     let wall_shapes = inputs.wall_shapes.as_deref();
     const ROCK_CELL: f32 = 0.50;
     let mut rock_tris: Vec<([Vec3; 3], Vec3)> = Vec::new();
