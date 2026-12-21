@@ -399,8 +399,12 @@ fn ground_surface_at(
     let wind = ground.hex_look.zw;
     if sand && !covered {
         let width = max(length(across), length(along));
-        sand_air = sand_drift(flat_game, wind, face, eye, width, globals.time)
-            * (1.0 - smoothstep(25.0, 75.0, distance(world, view.world_position)));
+@if(SAND_RELIEF) {
+        let far = smoothstep(25.0, 75.0, distance(world, view.world_position));
+} @else {
+        let far = smoothstep(8.0, 32.0, distance(world, view.world_position));
+}
+        sand_air = sand_drift(flat_game, wind, face, eye, width, globals.time) * (1.0 - far);
     }
 @if(SAND_RELIEF) {
         let axis = normalize(wind);
