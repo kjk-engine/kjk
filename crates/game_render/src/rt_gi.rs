@@ -657,6 +657,10 @@ fn update_pass(
         structures.room_geoms().id(),
         structures.room_tris().id(),
     ];
+    // M9: Drop cached bind groups referencing superseded room_geoms/room_tris
+    // buffers immediately so old GPU buffers do not linger in VRAM after resize.
+    res.bind_groups
+        .retain(|(k, _)| k[2] == key[2] && k[3] == key[3]);
     let bind_group = if let Some(pos) = res.bind_groups.iter().position(|(k, _)| *k == key) {
         let last = res.bind_groups.len() - 1;
         if pos != last {

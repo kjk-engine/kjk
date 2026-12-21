@@ -105,9 +105,103 @@ impl ShadowAtlasConfig {
     }
 }
 
-/// Returns `true` when the primary hardware GPU reports 4.5 GiB or less of
+/// Threshold below which dedicated video memory is treated as low-VRAM
+/// (~4.28 GiB), selecting smaller shadow atlases and disabling speculative GPU
+/// streaming.
+pub const LOW_VRAM_LIMIT_BYTES: u64 = 4_600_000_000;
+
+/// Explicit `KJK_LOW_VRAM=0|1` override, if set.
+pub fn low_vram_env_override() -> Option<bool> {
+    match std::env::var("KJK_LOW_VRAM").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// Best-effort dedicated VRAM query for the active GPU adapter identified by
+/// PCI `(vendor, device)` IDs. Returns `None` on platforms with unified memory
+/// or when dedicated VRAM cannot be determined reliably (so callers default to
+/// conservative settings).
+pub fn detected_dedicated_vram_bytes_for(vendor: u32, device: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+        };
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return None;
+        };
+        let mut fallback_max = 0u64;
+        for index in 0.. {
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                break;
+            };
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let dedicated = desc.DedicatedVideoMemory as u64;
+            if vendor != 0 && device != 0 && desc.VendorId == vendor && desc.DeviceId == device {
+                return (dedicated > 0).then_some(dedicated);
+            }
+            fallback_max = fallback_max.max(dedicated);
+        }
+        (vendor == 0 && device == 0 && fallback_max > 0).then_some(fallback_max)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return None;
+        };
+        let parse_hex = |path: std::path::PathBuf| -> Option<u32> {
+            let raw = std::fs::read_to_string(path).ok()?;
+            let trimmed = raw.trim().strip_prefix("0x").unwrap_or(raw.trim());
+            u32::from_str_radix(trimmed, 16).ok()
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            let dev_dir = entry.path().join("device");
+            let vram_path = dev_dir.join("mem_info_vram_total");
+            let Ok(vram_raw) = std::fs::read_to_string(&vram_path) else {
+                continue;
+            };
+            let Ok(vram) = vram_raw.trim().parse::<u64>() else {
+                continue;
+            };
+            if vram == 0 {
+                continue;
+            }
+            if vendor != 0 && device != 0 {
+                if parse_hex(dev_dir.join("vendor")) == Some(vendor)
+                    && parse_hex(dev_dir.join("device")) == Some(device)
+                {
+                    return Some(vram);
+                }
+            } else {
+                return Some(vram);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (vendor, device);
+        None
+    }
+}
+
+/// Returns `true` when the primary hardware GPU reports 4.28 GiB or less of
 /// dedicated video memory, automatically selecting the smaller shadow atlas.
-fn detected_low_vram() -> bool {
+pub fn detected_low_vram() -> bool {
     static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LOW.get_or_init(|| {
         #[cfg(windows)]
@@ -115,7 +209,6 @@ fn detected_low_vram() -> bool {
             use windows::Win32::Graphics::Dxgi::{
                 CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
             };
-            const LOW_VRAM_LIMIT_BYTES: u64 = 4_600_000_000;
             let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
                 return false;
             };

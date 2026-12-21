@@ -79,6 +79,199 @@ pub struct HardwareBudget {
     pub speculative_exits: bool,
     /// Minimum live `MemAvailable` required before starting speculative work.
     pub low_mem_floor_bytes: u64,
+    /// M2 dormant texture pool cap (strong handles kept after an area is left).
+    /// Always gated to `0` on Potato, low-VRAM, integrated/unified, or unknown
+    /// VRAM GPUs via [`GpuStreamingClass::effective_dormant_pool_bytes`].
+    pub vram_pool_dormant_bytes: usize,
+    /// M2 soft resident VRAM budget tracked by `CellVramLedger` (watermark 85%).
+    pub vram_soft_budget_bytes: usize,
+    /// M2 main-thread upload creation budget per frame when GPU load is idle (us).
+    pub upload_budget_us_normal: u32,
+    /// M2 render-thread upload byte budget per frame when GPU load is idle.
+    pub upload_budget_bytes_normal: usize,
+    /// M2 main-thread upload creation budget per frame under high GPU load or
+    /// missing GPU timestamps (us).
+    pub upload_budget_us_throttled: u32,
+    /// M2 render-thread upload byte budget per frame under high GPU load or
+    /// missing GPU timestamps.
+    pub upload_budget_bytes_throttled: usize,
+    /// M2 maximum new non-primary RT room BLAS chunks built per frame.
+    pub rt_room_chunks_per_frame: usize,
+}
+
+/// Adapter class reported by the active render device (`RenderAdapterInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpuDeviceClass {
+    Discrete,
+    Integrated,
+    Virtual,
+    Cpu,
+    #[default]
+    Unknown,
+}
+
+/// GPU-side streaming capabilities resolved once the render adapter exists
+/// (`ScenePlugin::finish`), cleanly decoupled from early CPU `HardwareBudget`.
+#[derive(bevy::prelude::Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuStreamingClass {
+    pub device_class: GpuDeviceClass,
+    pub dedicated_vram_bytes: Option<u64>,
+    pub low_vram: bool,
+    pub blocks_on_gpu: bool,
+    pub max_texture_side: u32,
+    pub stage_override: Option<bool>,
+    pub sync_upload_forced: bool,
+    pub dormant_pool_override_bytes: Option<usize>,
+    pub soft_budget_override_bytes: Option<usize>,
+}
+
+impl Default for GpuStreamingClass {
+    fn default() -> Self {
+        // Conservative default before `ScenePlugin::finish` inspects the adapter:
+        // unknown GPU / unknown VRAM -> no background staging, 0 dormant pool.
+        Self {
+            device_class: GpuDeviceClass::Unknown,
+            dedicated_vram_bytes: None,
+            low_vram: true,
+            blocks_on_gpu: false,
+            max_texture_side: 8192,
+            stage_override: parse_bool_env("KJK_STREAM_GPU_STAGE"),
+            sync_upload_forced: std::env::var("KJK_STREAM_UPLOAD")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("sync")),
+            dormant_pool_override_bytes: parse_mib_env("KJK_VRAM_POOL_MB"),
+            soft_budget_override_bytes: parse_mib_env("KJK_VRAM_BUDGET_MB"),
+        }
+    }
+}
+
+impl GpuStreamingClass {
+    /// Deterministic constructor for unit/probe verification across every
+    /// hardware profile without needing a real GPU adapter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_adapter(
+        device_class: GpuDeviceClass,
+        dedicated_vram_bytes: Option<u64>,
+        low_vram_override: Option<bool>,
+        blocks_on_gpu: bool,
+        max_texture_side: u32,
+        stage_override: Option<bool>,
+        sync_upload_forced: bool,
+        dormant_pool_override_bytes: Option<usize>,
+        soft_budget_override_bytes: Option<usize>,
+    ) -> Self {
+        let low_vram = low_vram_override.unwrap_or(match device_class {
+            GpuDeviceClass::Discrete => match dedicated_vram_bytes {
+                Some(bytes) => bytes <= crate::shadows::LOW_VRAM_LIMIT_BYTES,
+                None => true,
+            },
+            // Integrated / unified / virtual / CPU / unknown GPUs share RAM or
+            // lack dedicated VRAM: always treat as low-VRAM by default.
+            _ => true,
+        });
+        Self {
+            device_class,
+            dedicated_vram_bytes,
+            low_vram,
+            blocks_on_gpu,
+            max_texture_side: max_texture_side.max(1024),
+            stage_override,
+            sync_upload_forced,
+            dormant_pool_override_bytes,
+            soft_budget_override_bytes,
+        }
+    }
+
+    /// Detects the GPU streaming class from Bevy's `RenderAdapterInfo` and
+    /// environment overrides.
+    pub fn detect(
+        adapter: Option<&bevy::render::renderer::RenderAdapterInfo>,
+        blocks_on_gpu: bool,
+        max_texture_side: u32,
+    ) -> Self {
+        let (device_class, dedicated_vram_bytes) = match adapter {
+            Some(info) => {
+                let class = match info.device_type {
+                    wgpu::DeviceType::DiscreteGpu => GpuDeviceClass::Discrete,
+                    wgpu::DeviceType::IntegratedGpu => GpuDeviceClass::Integrated,
+                    wgpu::DeviceType::VirtualGpu => GpuDeviceClass::Virtual,
+                    wgpu::DeviceType::Cpu => GpuDeviceClass::Cpu,
+                    wgpu::DeviceType::Other => GpuDeviceClass::Unknown,
+                };
+                let vram = if class == GpuDeviceClass::Discrete {
+                    crate::shadows::detected_dedicated_vram_bytes_for(info.vendor, info.device)
+                } else {
+                    None
+                };
+                (class, vram)
+            }
+            None => (GpuDeviceClass::Unknown, None),
+        };
+        Self::from_adapter(
+            device_class,
+            dedicated_vram_bytes,
+            crate::shadows::low_vram_env_override(),
+            blocks_on_gpu,
+            max_texture_side,
+            parse_bool_env("KJK_STREAM_GPU_STAGE"),
+            std::env::var("KJK_STREAM_UPLOAD").is_ok_and(|v| v.trim().eq_ignore_ascii_case("sync")),
+            parse_mib_env("KJK_VRAM_POOL_MB"),
+            parse_mib_env("KJK_VRAM_BUDGET_MB"),
+        )
+    }
+
+    /// Whether early background texture staging (`CellUploadQueue`) is safe
+    /// and enabled on this machine.
+    pub fn allows_background_staging(&self, budget: &HardwareBudget) -> bool {
+        if self.sync_upload_forced || !self.blocks_on_gpu {
+            return false;
+        }
+        if let Some(forced) = self.stage_override {
+            return forced;
+        }
+        // Note: `self.low_vram` already enforces `dedicated_vram_bytes > LOW_VRAM_LIMIT_BYTES`
+        // AND treats unknown VRAM (`None`) as `low_vram = true` unless explicitly overridden
+        // via `KJK_LOW_VRAM=0` (`L3`: consistent with `effective_dormant_pool_bytes`).
+        budget.speculative_render
+            && budget.tier != StreamingTier::Potato
+            && self.device_class == GpuDeviceClass::Discrete
+            && !self.low_vram
+    }
+
+    /// Effective byte cap for dormant (unpinned) strong texture handles in
+    /// `AssetTexturePool`. Always `0` on Potato, low-VRAM, integrated/unified,
+    /// or unknown-VRAM machines unless explicitly overridden for QA.
+    pub fn effective_dormant_pool_bytes(&self, budget: &HardwareBudget) -> usize {
+        if let Some(forced) = self.dormant_pool_override_bytes {
+            return forced;
+        }
+        if budget.tier == StreamingTier::Potato
+            || self.low_vram
+            || self.device_class != GpuDeviceClass::Discrete
+            || !self.blocks_on_gpu
+        {
+            return 0;
+        }
+        budget.vram_pool_dormant_bytes
+    }
+
+    /// Effective soft resident VRAM budget for `CellVramLedger` watermark checks.
+    pub fn effective_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
+        if let Some(forced) = self.soft_budget_override_bytes {
+            return forced;
+        }
+        let base = if self.low_vram || self.device_class != GpuDeviceClass::Discrete {
+            512 * MIB as usize
+        } else {
+            budget.vram_soft_budget_bytes
+        };
+        match self.dedicated_vram_bytes {
+            Some(vram) => {
+                let half_vram = ((vram / 2).max(256 * MIB)) as usize;
+                base.min(half_vram)
+            }
+            None => base,
+        }
+    }
 }
 
 impl HardwareBudget {
@@ -166,6 +359,23 @@ impl HardwareBudget {
             && mem_avail >= 2560 * MIB
             && cores >= 5;
 
+        let (vram_pool_dormant_bytes, vram_soft_budget_bytes, upload_us, upload_bytes) = match tier
+        {
+            StreamingTier::Potato => (0, 512 * MIB as usize, 750, 4 * MIB as usize),
+            StreamingTier::Standard => (
+                192 * MIB as usize,
+                1536 * MIB as usize,
+                1500,
+                8 * MIB as usize,
+            ),
+            StreamingTier::High => (
+                512 * MIB as usize,
+                2560 * MIB as usize,
+                1500,
+                8 * MIB as usize,
+            ),
+        };
+
         HardwareBudget {
             tier,
             mem_total_bytes: mem_total,
@@ -181,6 +391,13 @@ impl HardwareBudget {
             speculative_render,
             speculative_exits,
             low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+            vram_pool_dormant_bytes,
+            vram_soft_budget_bytes,
+            upload_budget_us_normal: upload_us,
+            upload_budget_bytes_normal: upload_bytes,
+            upload_budget_us_throttled: 500,
+            upload_budget_bytes_throttled: 2 * MIB as usize,
+            rt_room_chunks_per_frame: 1,
         }
     }
 
@@ -209,6 +426,13 @@ impl HardwareBudget {
                 speculative_render: false,
                 speculative_exits: preload_override.unwrap_or(false),
                 low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+                vram_pool_dormant_bytes: 0,
+                vram_soft_budget_bytes: 512 * MIB as usize,
+                upload_budget_us_normal: 750,
+                upload_budget_bytes_normal: 4 * MIB as usize,
+                upload_budget_us_throttled: 500,
+                upload_budget_bytes_throttled: 2 * MIB as usize,
+                rt_room_chunks_per_frame: 1,
             },
             StreamingTier::Standard => HardwareBudget {
                 tier,
@@ -225,6 +449,13 @@ impl HardwareBudget {
                 speculative_render: preload_override.unwrap_or(true),
                 speculative_exits: preload_override.unwrap_or(true),
                 low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+                vram_pool_dormant_bytes: 192 * MIB as usize,
+                vram_soft_budget_bytes: 1536 * MIB as usize,
+                upload_budget_us_normal: 1500,
+                upload_budget_bytes_normal: 8 * MIB as usize,
+                upload_budget_us_throttled: 500,
+                upload_budget_bytes_throttled: 2 * MIB as usize,
+                rt_room_chunks_per_frame: 1,
             },
             StreamingTier::High => HardwareBudget {
                 tier,
@@ -241,6 +472,13 @@ impl HardwareBudget {
                 speculative_render: preload_override.unwrap_or(true),
                 speculative_exits: preload_override.unwrap_or(true),
                 low_mem_floor_bytes: DEFAULT_LOW_MEM_FLOOR_BYTES,
+                vram_pool_dormant_bytes: 512 * MIB as usize,
+                vram_soft_budget_bytes: 2560 * MIB as usize,
+                upload_budget_us_normal: 1500,
+                upload_budget_bytes_normal: 8 * MIB as usize,
+                upload_budget_us_throttled: 500,
+                upload_budget_bytes_throttled: 2 * MIB as usize,
+                rt_room_chunks_per_frame: 1,
             },
         }
     }
@@ -327,6 +565,14 @@ fn parse_bool_env(name: &str) -> Option<bool> {
         "0" | "false" | "off" | "no" => Some(false),
         _ => None,
     }
+}
+
+fn parse_mib_env(name: &str) -> Option<usize> {
+    let raw = std::env::var(name).ok()?;
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .map(|mib| (mib.saturating_mul(MIB)) as usize)
 }
 
 fn detect() -> HardwareBudget {

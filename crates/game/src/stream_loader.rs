@@ -222,12 +222,23 @@ pub fn drop_off_thread<T: Send + 'static>(value: T) {
 
 /// Warm pre-built render scene awaiting consumption by a matching `P0` commit.
 pub struct WarmScene {
+    /// Monotonic publication identifier (`H8`) used by `CellUploadQueue` to
+    /// tag early-uploaded GPU texture handles and release them immediately on
+    /// replacement, expiration, cancellation, or consumption.
+    pub id: u64,
     pub key: CellKey,
     pub inputs: SceneInputs,
     pub scene: LoadedScene,
     pub scene_ms: f64,
     pub created: Instant,
     pub(crate) scratch: Arc<Mutex<crate::viewer::SpeculativeScratch>>,
+}
+
+/// Global monotonic counter for [`WarmScene::id`].
+static NEXT_WARM_SCENE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_warm_scene_id() -> u64 {
+    NEXT_WARM_SCENE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Result delivered on a background warm-up ticket (`plan_ahead`).
@@ -373,6 +384,12 @@ impl StreamLoader {
             let budget = HardwareBudget::current();
             Self::new(budget.bg_workers)
         })
+    }
+
+    /// Returns the process-wide `StreamLoader` if it has already been
+    /// initialized, without lazily spawning worker threads.
+    pub fn try_global() -> Option<&'static Arc<StreamLoader>> {
+        GLOBAL_STREAM_LOADER.get()
     }
 
     /// Shuts down the process-wide `StreamLoader` if it was initialized,
@@ -635,6 +652,88 @@ impl StreamLoader {
         {
             drop_off_thread(old);
         }
+    }
+
+    /// Returns metadata `(warm_id, key, created)` of the currently parked
+    /// non-expired `WarmScene` without taking or mutating it (`H8`).
+    /// Drops expired warm scenes off-thread automatically.
+    pub fn warm_scene_info(&self) -> Option<(u64, CellKey, Instant)> {
+        let mut slot = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match slot.as_ref() {
+            Some(entry) if entry.created.elapsed() <= WARM_SCENE_TTL => {
+                Some((entry.id, entry.key.clone(), entry.created))
+            }
+            Some(_) => {
+                if let Some(expired) = slot.take() {
+                    drop_off_thread(expired);
+                }
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Read-only borrow of the parked `WarmScene` if its `id` matches
+    /// `expected_id` and it has not expired (`H8`, `B1`). Never removes the
+    /// scene (preserving M1's P0 warm hit) and never mutates its pixels.
+    pub fn with_warm_scene_ref<R>(
+        &self,
+        expected_id: u64,
+        f: impl FnOnce(&LoadedScene, &SceneInputs) -> R,
+    ) -> Option<R> {
+        let mut slot = self
+            .warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expired = slot
+            .as_ref()
+            .is_some_and(|e| e.created.elapsed() > WARM_SCENE_TTL);
+        if expired {
+            if let Some(old) = slot.take() {
+                drop_off_thread(old);
+            }
+            return None;
+        }
+        let entry = slot.as_ref()?;
+        if entry.id != expected_id {
+            return None;
+        }
+        Some(f(&entry.scene, &entry.inputs))
+    }
+
+    /// Publishes a synthetic or prebuilt `LoadedScene` directly into the
+    /// `warm_scene` slot for M2 probes, returning its monotonic `warm_id`.
+    #[cfg(feature = "probes")]
+    pub fn publish_warm_scene_for_probe(
+        &self,
+        key: CellKey,
+        inputs: SceneInputs,
+        scene: LoadedScene,
+        created: Instant,
+    ) -> u64 {
+        let id = next_warm_scene_id();
+        let replaced = {
+            let mut slot = self
+                .warm_scene
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.replace(WarmScene {
+                id,
+                key,
+                inputs,
+                scene,
+                scene_ms: 0.0,
+                created,
+                scratch: Arc::new(Mutex::new(crate::viewer::SpeculativeScratch::default())),
+            })
+        };
+        if let Some(old) = replaced {
+            drop_off_thread(old);
+        }
+        id
     }
 
     /// Returns whether a valid (non-expired) warm scene is currently staged for
@@ -991,6 +1090,7 @@ fn run_bg_warm(
                         };
                     }
                     slot.replace(WarmScene {
+                        id: next_warm_scene_id(),
                         key: key.clone(),
                         inputs,
                         scene,
