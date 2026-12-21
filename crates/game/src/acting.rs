@@ -332,15 +332,25 @@ impl Once {
         ms: f64,
         clips: impl IntoIterator<Item = u16>,
     ) -> Option<(&'a Animator, f32, f32)> {
+        if !self.pending && self.from.is_none() {
+            return None;
+        }
+        let clip = clips.into_iter().find_map(|wanted| clip_of(bound, wanted));
+        self.shown_clip(clip, ms)
+    }
+
+    /// Evaluates an already-resolved clip at `ms` (sim ms).
+    fn shown_clip<'a>(
+        &mut self,
+        clip: Option<&'a Animator>,
+        ms: f64,
+    ) -> Option<(&'a Animator, f32, f32)> {
         if std::mem::take(&mut self.pending) {
             self.from = Some(ms);
             self.fade_out_from = None;
         }
         let from = self.from?;
-        let found = clips
-            .into_iter()
-            .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted));
-        let Some((_, clip)) = found else {
+        let Some(clip) = clip else {
             self.from = None;
             self.fade_out_from = None;
             return None;
@@ -687,10 +697,16 @@ impl Attack {
         ms: f64,
         (wield, upper): (u8, bool),
     ) -> Option<(&'a Animator, f32, f32)> {
+        if !self.again && !self.once.pending && self.once.from.is_none() {
+            return None;
+        }
         let whole = attack_of(wield, self.count);
         let upper = upper.then(|| whole.map(|clip| clip + UPPER));
-        let wanted = || upper.into_iter().flatten().chain(whole);
-        let clip = wanted().find_map(|wanted| clip_of(bound, wanted));
+        let clip = upper
+            .into_iter()
+            .flatten()
+            .chain(whole)
+            .find_map(|wanted| clip_of(bound, wanted));
         // How far into the clip it plays now (seconds), while it plays.
         let playing = self.once.from.zip(clip).and_then(|(from, clip)| {
             let at = ((ms - from) / 1000.0).max(0.0) as f32;
@@ -710,7 +726,7 @@ impl Attack {
             self.once.from = Some(ms - f64::from(AIMED_FROM) * 1000.0);
             self.firing = false;
         }
-        self.once.shown(bound, ms, wanted())
+        self.once.shown_clip(clip, ms)
     }
 }
 

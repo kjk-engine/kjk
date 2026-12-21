@@ -874,6 +874,16 @@ pub struct Dying {
     pub length_ms: Option<f64>,
 }
 
+/// Reusable scratch buffers for `ease_up`, avoiding per-frame allocations
+/// while living bodies ease out of ragdolls.
+#[derive(Default)]
+struct RiseScratch {
+    fallen: Vec<Option<Frame>>,
+    locals: Vec<Frame>,
+    posed: Vec<Frame>,
+    mixed: Vec<Frame>,
+}
+
 /// Every ragdoll of a world.
 #[derive(Default)]
 pub struct Ragdolls {
@@ -885,6 +895,8 @@ pub struct Ragdolls {
     /// Living bodies getting up from their falls, by character
     /// (`rise_eased`).
     rises: BTreeMap<SimId, Rise>,
+    /// Scratch buffers reused across frames by `ease_up`.
+    rise_scratch: RiseScratch,
     /// A floor put under a level that has no faces (the course's boxes).
     floor: bool,
     stepped_ms: Option<f64>,
@@ -1756,14 +1768,20 @@ impl Ragdolls {
         transforms: &mut Query<&mut Transform>,
     ) {
         for (id, root, nodes) in bodies {
-            if let Some(rise) = self.rises.get(&id) {
-                let share = ((ms - rise.from_ms) / RISE_MS) as f32;
+            if let Some(from_ms) = self.rises.get(&id).map(|rise| rise.from_ms) {
+                let share = ((ms - from_ms) / RISE_MS) as f32;
                 if share >= 1.0 || self.falls.contains_key(&id) {
                     self.rises.remove(&id);
-                } else {
-                    ease_up(rise, share.max(0.0), (root, nodes), transforms);
+                } else if let Some(rise) = self.rises.get(&id) {
+                    ease_up(
+                        rise,
+                        share.max(0.0),
+                        (root, nodes),
+                        &mut self.rise_scratch,
+                        transforms,
+                    );
+                    continue;
                 }
-                continue;
             }
             let Some(fall) = self.falls.get_mut(&id) else {
                 continue;
@@ -1881,6 +1899,7 @@ fn ease_up(
     rise: &Rise,
     share: f32,
     (root, nodes): (Entity, &[Entity]),
+    scratch: &mut RiseScratch,
     transforms: &mut Query<&mut Transform>,
 ) {
     let Doll { template, rest } = &*rise.doll;
@@ -1888,59 +1907,64 @@ fn ease_up(
         return;
     };
     let to_model = Frame::new(root_now.translation, root_now.rotation).inverse();
-    let mut fallen = vec![None; rest.len()];
+    scratch.fallen.clear();
+    scratch.fallen.resize(rest.len(), None);
     for &(part, side, place) in &rise.body {
         if side == Side::Neg
             && let Some(part) = template.parts.get(part)
-            && let Some(slot) = fallen.get_mut(part.node)
+            && let Some(slot) = scratch.fallen.get_mut(part.node)
         {
             *slot = Some(to_model.then(place));
         }
     }
     for (rider, &(_, side, place)) in template.riders.iter().zip(&rise.riders) {
         if side == Side::Neg
-            && let Some(slot) = fallen.get_mut(rider.node)
+            && let Some(slot) = scratch.fallen.get_mut(rider.node)
         {
             *slot = Some(to_model.then(place).then(rider.on_part));
         }
     }
-    let posed_local = |index: usize, rest_local: Frame| {
-        nodes
+    scratch.locals.clear();
+    scratch.posed.clear();
+    scratch.mixed.clear();
+    for (index, &(parent, translation, rotation)) in rest.iter().enumerate() {
+        let rest_local = Frame::new(translation, rotation);
+        let local = nodes
             .get(index)
             .and_then(|&entity| transforms.get(entity).ok())
-            .map_or(rest_local, |t| Frame::new(t.translation, t.rotation))
-    };
-    let posed = model_space(rest, |index, _, rest_local| posed_local(index, rest_local));
+            .map_or(rest_local, |t| Frame::new(t.translation, t.rotation));
+        let above = parent
+            .and_then(|parent| scratch.posed.get(parent).copied())
+            .unwrap_or(Frame::IDENTITY);
+        scratch.locals.push(local);
+        scratch.posed.push(above.then(local));
+    }
     let w = share * share * (3.0 - 2.0 * share);
     // Parents first: each node's place in model space as the rise draws it,
-    // and the local transforms of the nodes the fall placed.
-    let mut mixed: Vec<Frame> = Vec::with_capacity(rest.len());
-    let mut written: Vec<(usize, Frame)> = Vec::new();
-    for (index, &(parent, translation, rotation)) in rest.iter().enumerate() {
+    // writing back local transforms for the nodes the fall placed.
+    for (index, &(parent, _, _)) in rest.iter().enumerate() {
         let above = parent
-            .and_then(|parent| mixed.get(parent).copied())
+            .and_then(|parent| scratch.mixed.get(parent).copied())
             .unwrap_or(Frame::IDENTITY);
-        let here = match fallen.get(index).copied().flatten() {
+        let here = match scratch.fallen.get(index).copied().flatten() {
             Some(from) => {
-                let to = posed[index];
+                let to = scratch.posed[index];
                 let here = Frame::new(
                     from.translation.lerp(to.translation, w),
                     from.rotation.slerp(to.rotation, w).normalize(),
                 );
-                written.push((index, above.inverse().then(here)));
+                let local = above.inverse().then(here);
+                if let Some(&entity) = nodes.get(index)
+                    && let Ok(mut t) = transforms.get_mut(entity)
+                {
+                    t.translation = local.translation;
+                    t.rotation = local.rotation;
+                }
                 here
             }
-            None => above.then(posed_local(index, Frame::new(translation, rotation))),
+            None => above.then(scratch.locals[index]),
         };
-        mixed.push(here);
-    }
-    for (index, local) in written {
-        if let Some(&entity) = nodes.get(index)
-            && let Ok(mut t) = transforms.get_mut(entity)
-        {
-            t.translation = local.translation;
-            t.rotation = local.rotation;
-        }
+        scratch.mixed.push(here);
     }
 }
 

@@ -2024,9 +2024,9 @@ impl<'a> Retargeter<'a> {
                     hold: Some(chest + ease.hold),
                     weight: share,
                     butt: None,
-                    // A pair of pistols seen from outside keeps its elbows'
-                    // way (`Aim::elbow`). Every other gun carried so has
-                    // none.
+                    // Keep the gun arm's elbow preference (`Aim::elbow`) for
+                    // every outside stance that sets one (single pistols,
+                    // pairs, repeaters, heavy repeaters).
                     elbow: aim.elbow,
                     forward: 0.0,
                     kick,

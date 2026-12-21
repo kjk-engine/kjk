@@ -276,6 +276,15 @@ impl GunPose {
             aim: std::array::from_fn(|i| self.aim[i] + by[i]),
         }
     }
+
+    /// This pose with its anchor scaled by `reach`, keeping its barrel
+    /// direction unchanged. For a pistol (`length == 0`) the anchor is the
+    /// muzzle; for a stocked gun it is the stock seat, so scaling the anchor
+    /// fits the gun to the holder's arm length without shrinking or stretching
+    /// the gun's rigid barrel length.
+    pub(crate) fn scaled(self, reach: f32) -> GunPose {
+        self.moved(self.anchor.map(|part| part * (reach - 1.0)))
+    }
 }
 
 /// The poses of one kind of hold: ready, ready at a run, at ease, at ease
@@ -749,86 +758,6 @@ impl Grip {
     }
 }
 
-/// Numbers tried without a rebuild, in builds with the probes. The file
-/// that `KJK_POSES` names holds lines of a name and its numbers, split by
-/// spaces. A line that starts with `#` is a note. The pose sheet draws a
-/// body with them (`fp_pose_probes::pose_sheet`), so a stance can be tried
-/// and looked at before its numbers go into the code. A build without the
-/// probes reads no file and keeps the numbers in the code.
-pub(crate) mod trial {
-    use super::{GunPose, Poses};
-
-    #[cfg(feature = "probes")]
-    fn table() -> &'static std::collections::BTreeMap<String, Vec<f32>> {
-        static TABLE: std::sync::OnceLock<std::collections::BTreeMap<String, Vec<f32>>> =
-            std::sync::OnceLock::new();
-        TABLE.get_or_init(|| {
-            let text = std::env::var("KJK_POSES")
-                .ok()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .unwrap_or_else(String::new);
-            text.lines()
-                .filter(|line| !line.trim_start().starts_with('#'))
-                .filter_map(|line| {
-                    let mut words = line.split_whitespace();
-                    let name = words.next()?.to_string();
-                    let numbers: Vec<f32> = words.filter_map(|word| word.parse().ok()).collect();
-                    Some((name, numbers))
-                })
-                .collect()
-        })
-    }
-
-    /// The numbers the file gives `name`, or `was` without the file, the
-    /// name or the right count of numbers.
-    #[cfg(feature = "probes")]
-    pub(crate) fn numbers<const N: usize>(name: &str, was: [f32; N]) -> [f32; N] {
-        (table().get(name))
-            .and_then(|numbers| <[f32; N]>::try_from(numbers.as_slice()).ok())
-            .unwrap_or(was)
-    }
-
-    #[cfg(not(feature = "probes"))]
-    pub(crate) fn numbers<const N: usize>(_name: &str, was: [f32; N]) -> [f32; N] {
-        was
-    }
-
-    /// A pose by its name: its anchor's three numbers and its aim's three.
-    pub(crate) fn pose(name: &str, was: GunPose) -> GunPose {
-        let [a, b, c, d, e, f] = numbers(
-            name,
-            [
-                was.anchor[0],
-                was.anchor[1],
-                was.anchor[2],
-                was.aim[0],
-                was.aim[1],
-                was.aim[2],
-            ],
-        );
-        GunPose {
-            anchor: [a, b, c],
-            aim: [d, e, f],
-        }
-    }
-
-    /// A hold's poses by its name: `NAME.ready`, `NAME.ready_run`,
-    /// `NAME.relaxed`, `NAME.relaxed_run` and `NAME.braced`.
-    pub(crate) fn poses(name: &str, was: Poses) -> Poses {
-        if cfg!(not(feature = "probes")) {
-            return was;
-        }
-        let one = |part: &str, was: GunPose| pose(&format!("{name}.{part}"), was);
-        Poses {
-            ready: one("ready", was.ready),
-            ready_run: one("ready_run", was.ready_run),
-            relaxed: one("relaxed", was.relaxed),
-            relaxed_run: one("relaxed_run", was.relaxed_run),
-            braced: one("braced", was.braced),
-        }
-    }
-}
-
 /// A single pistol held in both hands on a body seen from outside, as a
 /// trained shooter holds one. The numbers are the muzzle and the point
 /// the barrel runs to, in metres from the middle between the shoulders:
@@ -886,11 +815,10 @@ impl Outside {
     /// shoulders (`carried_outside_looking`).
     pub(crate) fn poses(self) -> Poses {
         match self {
-            Outside::Pair(true) => trial::poses("pair_left", OUTSIDE_PAIR),
-            Outside::Pair(false) => trial::poses("pair_right", OUTSIDE_PAIR),
+            Outside::Pair(_) => OUTSIDE_PAIR,
             Outside::Pistol(both) => {
-                let one = trial::poses("pistol", OUTSIDE_PISTOL);
-                let two = trial::poses("pistol_both", OUTSIDE_PISTOL_BOTH);
+                let one = OUTSIDE_PISTOL;
+                let two = OUTSIDE_PISTOL_BOTH;
                 Poses {
                     ready: one.ready.toward(two.ready, both),
                     ready_run: one.ready_run.toward(two.ready_run, both),
@@ -899,9 +827,9 @@ impl Outside {
                     braced: one.braced.toward(two.braced, both),
                 }
             }
-            Outside::Rifle => trial::poses("rifle", OUTSIDE_RIFLE),
-            Outside::Repeater => trial::poses("repeater", OUTSIDE_REPEATER),
-            Outside::Heavy => trial::poses("heavy", OUTSIDE_HEAVY),
+            Outside::Rifle => OUTSIDE_RIFLE,
+            Outside::Repeater => OUTSIDE_REPEATER,
+            Outside::Heavy => OUTSIDE_HEAVY,
         }
     }
 
@@ -918,19 +846,21 @@ impl Outside {
     /// of that way's length (`asset_ja::rig::Aim::elbow_back`). None for a
     /// rifle, whose elbows the stock at the shoulder and the carry place.
     fn elbows(self) -> Option<[[f32; 2]; 3]> {
-        let (name, was) = match self {
-            Outside::Pair(_) => ("pair.elbows", OUTSIDE_PAIR_ELBOWS),
+        match self {
+            Outside::Pair(_) => Some(OUTSIDE_PAIR_ELBOWS),
             Outside::Pistol(both) => {
-                let one = trial::numbers("pistol.elbows", flat(OUTSIDE_PISTOL_ELBOWS));
-                let two = trial::numbers("pistol_both.elbows", flat(OUTSIDE_PISTOL_BOTH_ELBOWS));
-                let mixed: [f32; 6] = std::array::from_fn(|i| one[i] + (two[i] - one[i]) * both);
-                return Some(unflat(mixed));
+                let one = OUTSIDE_PISTOL_ELBOWS;
+                let two = OUTSIDE_PISTOL_BOTH_ELBOWS;
+                Some(std::array::from_fn(|row| {
+                    std::array::from_fn(|col| {
+                        one[row][col] + (two[row][col] - one[row][col]) * both
+                    })
+                }))
             }
-            Outside::Rifle => return None,
-            Outside::Repeater => ("repeater.elbows", OUTSIDE_REPEATER_ELBOWS),
-            Outside::Heavy => ("heavy.elbows", OUTSIDE_HEAVY_ELBOWS),
-        };
-        Some(unflat(trial::numbers(name, flat(was))))
+            Outside::Rifle => None,
+            Outside::Repeater => Some(OUTSIDE_REPEATER_ELBOWS),
+            Outside::Heavy => Some(OUTSIDE_HEAVY_ELBOWS),
+        }
     }
 
     /// The gun arm's elbow now, as `carry` has the gun: the angle out from
@@ -944,27 +874,16 @@ impl Outside {
     /// How the holder stands now, as `carry` has the gun: how far the
     /// trunk leans forward (radians) and how far the hips sink (metres).
     pub(crate) fn posture(self, carry: &Carry) -> (f32, f32) {
-        let (name, was) = match self {
-            Outside::Pair(_) => ("pair.posture", OUTSIDE_PAIR_POSTURE),
-            Outside::Pistol(_) => ("pistol.posture", OUTSIDE_PISTOL_POSTURE),
-            Outside::Rifle => ("rifle.posture", OUTSIDE_RIFLE_POSTURE),
-            Outside::Repeater => ("repeater.posture", OUTSIDE_REPEATER_POSTURE),
-            Outside::Heavy => ("heavy.posture", OUTSIDE_HEAVY_POSTURE),
+        let [relaxed, ready, braced] = match self {
+            Outside::Pair(_) => OUTSIDE_PAIR_POSTURE,
+            Outside::Pistol(_) => OUTSIDE_PISTOL_POSTURE,
+            Outside::Rifle => OUTSIDE_RIFLE_POSTURE,
+            Outside::Repeater => OUTSIDE_REPEATER_POSTURE,
+            Outside::Heavy => OUTSIDE_HEAVY_POSTURE,
         };
-        let [relaxed, ready, braced] = unflat(trial::numbers(name, flat(was)));
         let part = |i: usize| carry.mix_outside([relaxed[i], ready[i], braced[i]]);
         (part(0).to_radians(), part(1))
     }
-}
-
-fn flat(rows: [[f32; 2]; 3]) -> [f32; 6] {
-    [
-        rows[0][0], rows[0][1], rows[1][0], rows[1][1], rows[2][0], rows[2][1],
-    ]
-}
-
-fn unflat(n: [f32; 6]) -> [[f32; 2]; 3] {
-    [[n[0], n[1]], [n[2], n[3]], [n[4], n[5]]]
 }
 
 /// Which way each elbow of a pair of pistols points at the low ready,
@@ -1376,6 +1295,7 @@ pub(crate) fn gun_up(barrel: Vec3, up: Vec3, roll_deg: f32) -> Vec3 {
 /// frame is level and turned `yaw` degrees to the left, the way the body
 /// looks. It does not follow the look up or down: a body carries its gun
 /// before its chest wherever its head looks.
+#[cfg(feature = "probes")]
 pub(crate) fn carried_outside(pose: GunPose, shape: (f32, f32), yaw: f32) -> (Vec3, Vec3) {
     carried_outside_looking(pose, shape, [0.0, yaw])
 }
@@ -1401,6 +1321,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "a body seen from outside carries its gun before its chest",
             checks::carried_before_chest(),
+        ),
+        (
+            "scaling reach keeps a stocked gun's length and clears the chest",
+            checks::reach_keeps_barrel_length(),
         ),
         (
             "a steep look leaves a gun at ease behind",
@@ -1776,6 +1700,53 @@ mod checks {
                 "the grip is at least {least:.2} m ahead of the shoulders; a rifle's muzzle at \
                  ease stands {level:.2}, and {turned:.2} on a body turned a quarter left"
             ),
+        )
+    }
+
+    /// Scaling an outside pose for a shorter arm (`GunPose::scaled`) scales
+    /// the anchor (the stock seat for a stocked gun, or the muzzle for a
+    /// pistol) without changing the barrel's direction or shrinking its rigid
+    /// length, so a rifle or heavy repeater's stock stays ahead of a female
+    /// body's chest instead of sinking into it.
+    pub(crate) fn reach_keeps_barrel_length() -> Result<String, String> {
+        let reach = 0.87;
+        for (poses, length, ahead_of_shoulders) in [
+            (OUTSIDE_RIFLE, 0.75, true),
+            (OUTSIDE_REPEATER, 0.80, true),
+            (OUTSIDE_HEAVY, 0.90, false),
+        ] {
+            for pose in [poses.ready, poses.relaxed, poses.braced] {
+                let (m0, a0) = carried_outside(pose, (length, 1.0), 0.0);
+                let (m1, a1) = carried_outside(pose.scaled(reach), (length, 1.0), 0.0);
+                let b0 = (a0 - m0).normalize_or_zero();
+                let b1 = (a1 - m1).normalize_or_zero();
+                let seat0 = m0 - b0 * length;
+                let seat1 = m1 - b1 * length;
+                if b0.dot(b1) < 0.9999 {
+                    return Err(format!("barrel direction turned: {b0:.3} vs {b1:.3}"));
+                }
+                if (seat1 - seat0 * reach).length() > 1e-4 {
+                    return Err(format!(
+                        "seat did not scale with reach: {seat1:.3} vs {:.3}",
+                        seat0 * reach
+                    ));
+                }
+                if ((m1 - seat1).length() - length).abs() > 1e-4 {
+                    return Err(format!(
+                        "barrel length changed: {:.3} vs {length:.3}",
+                        (m1 - seat1).length()
+                    ));
+                }
+                if ahead_of_shoulders && seat1.x < 0.0 {
+                    return Err(format!("scaled stock seat behind shoulders: {seat1:.3}"));
+                }
+            }
+        }
+        let (pm0, _) = carried_outside(OUTSIDE_PISTOL.ready, (0.0, 1.0), 0.0);
+        let (pm1, _) = carried_outside(OUTSIDE_PISTOL.ready.scaled(reach), (0.0, 1.0), 0.0);
+        check(
+            (pm1 - pm0 * reach).length() <= 1e-4,
+            format!("pistol muzzle {pm1:.3} vs {:.3}", pm0 * reach),
         )
     }
 

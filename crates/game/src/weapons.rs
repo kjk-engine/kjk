@@ -2705,16 +2705,15 @@ impl Wielded {
         self.hold.pair
     }
 
-    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
     /// A single pistol out, with nothing in the other hand: the gun that the
-    /// Combat option "Pistol grip" is for.
+    /// Combat option "Pistol grip" is for (any one-handed blaster, including
+    /// disruptor, ion, and sonic pistols).
     pub fn single_pistol(&self) -> bool {
         !self.hold.pair
             && !self.hold.hybrid
             && matches!(
                 self.kit.held(0),
-                sim::combat::saber::Held::Blaster(gun)
-                    if gun.blaster == sim::combat::sheet::Blaster::Pistol
+                sim::combat::saber::Held::Blaster(gun) if gun.one_handed
             )
             && matches!(
                 self.kit.held(1),
@@ -2722,6 +2721,7 @@ impl Wielded {
             )
     }
 
+    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
     pub fn hybrid(&self) -> bool {
         self.hold.hybrid
     }

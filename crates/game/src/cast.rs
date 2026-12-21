@@ -1208,9 +1208,10 @@ fn ready_anim(weapon: Weapon) -> &'static str {
     }
 }
 
-/// The least a roll must travel off straight ahead for its dive to turn
-/// the body (degrees, `Figure::dive`).
-const DIVE_LEAST_DEG: f32 = 10.0;
+/// Angles off straight ahead (degrees, `Figure::dive`) over which a forward
+/// roll eases into turning along its travel direction: none below the first,
+/// full above the second, so slight heading noise never pops.
+const DIVE_RAMP_DEG: (f32, f32) = (5.0, 15.0);
 /// How fast a roll must move across the floor before its way is noted
 /// (units a second, `Figure::note_roll`).
 const DIVE_LEAST_SPEED: f32 = 60.0;
@@ -3036,8 +3037,13 @@ impl Figure {
             Anim::BOTH_ROLL_L => (self.roll_way.unwrap_or(90.0).clamp(45.0, 135.0), true),
             Anim::BOTH_ROLL_R => (self.roll_way.unwrap_or(-90.0).clamp(-135.0, -45.0), true),
             Anim::BOTH_ROLL_F => {
-                let turn = self.roll_way.filter(|turn| turn.abs() >= DIVE_LEAST_DEG)?;
-                (turn.clamp(-80.0, 80.0), false)
+                let raw = self.roll_way?.clamp(-80.0, 80.0);
+                let ramp = crate::fp_hands::smoothstep(DIVE_RAMP_DEG.0, DIVE_RAMP_DEG.1, raw.abs());
+                let turn = raw * ramp;
+                if turn.abs() <= 1e-3 {
+                    return None;
+                }
+                (turn, false)
             }
             _ => return None,
         };
@@ -8066,7 +8072,7 @@ fn gun_aim(
         let shouldered = outside.is_some_and(crate::fp_hands::Outside::shouldered);
         let lifted = raised.clamp(0.0, 1.0);
         let ease = match outside {
-            Some(stance) if stow.is_none_or(|stow| stow.share < 1e-3) => {
+            Some(stance) => {
                 let kept = if shouldered { 1.0 - lifted } else { 1.0 };
                 let share = weight.min(1.0) * kept * crate::fp_tune::get().third;
                 (share > 1e-3).then(|| {
@@ -8077,21 +8083,21 @@ fn gun_aim(
                         0.0
                     };
                     let mirrored = if side == Side::Left { -1.0 } else { 1.0 };
-                    let pose = figure.carry.pose_outside(&stance.poses());
+                    // The stances were measured on the player's male body.
+                    // Scaling the pose's anchor (stock seat for stocked guns,
+                    // muzzle for pistols) by `BodyRig::reach` fits the gun to
+                    // the holder's arm length without shrinking or stretching
+                    // a stocked gun's rigid barrel length.
+                    let pose = figure
+                        .carry
+                        .pose_outside(&stance.poses())
+                        .scaled(body_reach);
                     let follows = figure.carry.follows_view();
                     let (muzzle, aim) = crate::fp_hands::carried_outside_looking(
                         pose,
                         (length, mirrored),
                         [at.view[0] * follows, at.view[1]],
                     );
-                    // The stances were measured on the player's male body.
-                    // A body with a shorter or longer arm holds its gun
-                    // that much nearer or further (`BodyRig::reach`), the
-                    // gun pointing the same way.
-                    let fitted = |(muzzle, aim): (Vec3, Vec3)| {
-                        (muzzle * body_reach, muzzle * body_reach + (aim - muzzle))
-                    };
-                    let (muzzle, aim) = fitted((muzzle, aim));
                     let aim = match pair_way {
                         Some(way) => {
                             let own = (aim - muzzle).normalize_or(way);
@@ -8107,7 +8113,7 @@ fn gun_aim(
                     }
                 })
             }
-            _ => None,
+            None => None,
         };
         // A pistol held in both hands has the left hand beside its grip,
         // over the fingers of the right hand (`GunShape::beside_grip`). A
@@ -10303,7 +10309,11 @@ fn place<T: Transforms>(
             };
             figure.note_roll(at, faces);
             // A body that falls as a ragdoll, or eases up out of one, lets
-            // its head go at once (`head_look::Head::go_limp`).
+            // its head go at once (`head_look::Head::go_limp`). Clear stale
+            // deadlines if simulation time rewinds.
+            if figure.limp_until - ms > crate::ragdolls::RISE_MS {
+                figure.limp_until = 0.0;
+            }
             if blasted(at, ms).is_some() {
                 figure.limp_until = ms + crate::ragdolls::RISE_MS;
             }
@@ -10789,12 +10799,15 @@ impl Clips {
             .map_or(0.0, |was| ((ms - was) / KNEEL_MS).max(0.0)) as f32;
         self.kneel_ms = Some(ms);
         let wanted = if crouched && !moving { 1.0 } else { 0.0 };
-        self.kneel = if wanted > self.kneel {
+        self.kneel = if !at.alive {
+            0.0
+        } else if wanted > self.kneel {
             (self.kneel + step).min(wanted)
         } else {
             (self.kneel - step).max(wanted)
         };
-        if self.kneel > 0.0
+        if at.alive
+            && self.kneel > 0.0
             && let Some((_, kneel)) = self.acted.iter().find(|(a, _)| *a == acting::CROUCH)
         {
             let share = self.kneel * self.kneel * (3.0 - 2.0 * self.kneel);
