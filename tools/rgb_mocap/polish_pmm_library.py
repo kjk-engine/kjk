@@ -40,7 +40,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v6"
+OUT_ROOT = LIB_MALE / "pmm_polished_v7"
 ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
@@ -110,6 +110,37 @@ QUIET_IDLE_CLIPS = {
     "animloop01", "animloop01_front", "meditatestand",
 }
 RELAX_ARMS_EMOTES = {"nodyes", "nodno", "rolleyes"}
+
+# v7 Global GVHMR Upright Posture Calibration classes (eliminates monocular thoracic hunch + tech-neck!)
+POSTURE_EXEMPT_SPINE = {
+    "meditate", "kdtlksad", "kdtlkangry", "walkstlh", "pausestlh", "bow",
+    "dead", "dead1", "sleep", "paralyzed", "spasm", "choke", "horror",
+    "pausepsn", "getfromtbl", "usecomp", "usecomplp", "unlockdr", "weld",
+    "animloop01", "animloop01_front", "animloop02", "animloop03",
+}
+POSTURE_LIGHT_SPINE = {
+    "pauseinj", "walkinj", "runinj", "talkinj", "listeninj", "tlksad",
+    "inject", "lhandchop", "run", "run_backward", "strafe_left_run",
+    "strafe_right_run", "forward_jump",
+}
+POSTURE_EXEMPT_NECK = {
+    "meditate", "dead", "dead1", "sleep", "paralyzed", "spasm", "choke",
+    "bow", "kdtlksad",
+}
+POSTURE_LIGHT_NECK = {
+    "pauseinj", "walkinj", "runinj", "talkinj", "listeninj", "tlksad",
+    "inject", "lhandchop", "walkstlh", "pausestlh", "usecomp", "usecomplp",
+    "unlockdr", "getfromtbl", "weld", "horror", "pausepsn",
+}
+# Upright bilateral standing clips where excess forward thigh/knee jut & heel-lean get re-centered over arches
+STANDING_PLUMB_CLIPS = {
+    "pause1", "pause2", "pause3", "pausebrd", "standstill", "listen",
+    "salute", "tlknorm", "tlkplead", "tlkangr", "tlkangry", "tlksad",
+    "persuade", "shrug", "nodyes", "nodno", "rolleyes", "scanning",
+    "touchheart", "point", "pointloop", "pointdown", "uppoint",
+    "meditatestand", "offhood", "onhood", "victory", "taunt",
+    "forcecrush", "forcerage", "b11a3", "cuthand", "lhandchop",
+}
 
 # Strafe travel yaw fixes (lower-body world Z rotation deg; negative rotates back-left -> pure left +X)
 STRAFE_YAW_FIX_DEG = {
@@ -814,29 +845,142 @@ def polish_clip(
                 bone_quats[bn][k] = slerp_safe(bone_quats[bn][k], q_relax, 0.72)
             bone_quats[bn] = ensure_continuity(bone_quats[bn])
 
-    # Per-class head-relative gaze calibration (30% Neck + exact Head solve)
+    # v7 Pass 1A: Standing Plumb-Line & Knee-Alignment Calibration (fixes feet-in-front / protruding knee on standing clips)
+    if clip_name in STANDING_PLUMB_CLIPS:
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_meas_{clip_name}")
+        mw_p = arm.matrix_world
+        leg_stats = {}
+        for side in SIDES:
+            th_a, sh_a = [], []
+            for k in range(0, n_raw, max(1, n_raw // 20)):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                p_th = mw_p @ arm.pose.bones[f"mixamorig:{side}UpLeg"].head
+                p_kn = mw_p @ arm.pose.bones[f"mixamorig:{side}Leg"].head
+                p_ft = mw_p @ arm.pose.bones[f"mixamorig:{side}Foot"].head
+                # Mixamo forward is -Y, down is -Z
+                th_a.append(math.degrees(math.atan2(-(p_kn.y - p_th.y), -(p_kn.z - p_th.z))))
+                sh_a.append(math.degrees(math.atan2(-(p_ft.y - p_kn.y), -(p_ft.z - p_kn.z))))
+            m_th = sum(th_a) / len(th_a)
+            m_sh = sum(sh_a) / len(sh_a)
+            # Only correct forward thigh / bent-knee lean (never distort wide/back stances)
+            rot_th = max(0.0, min(10.5, 0.88 * (m_th - 0.5))) if m_th > 1.8 else 0.0
+            # Target clean shin back-slope (-3.0 deg) matching passive_marker_man rest & keeping ankle under pelvis
+            sh_target = -3.0
+            rot_sh = max(-8.0, min(5.0, m_sh - sh_target)) if (rot_th > 0.5 or (m_th - m_sh) > 7.0) else 0.0
+            # Guard against knee hyperextension: ensure new thigh_fwd - new shin_fwd >= 2.5 deg
+            new_th_est = m_th - rot_th
+            new_sh_est = m_sh - rot_sh
+            if (new_th_est - new_sh_est) < 2.5:
+                rot_sh = m_sh - (new_th_est - 2.5)
+            leg_stats[side] = (rot_th, rot_sh)
+
+        if any(abs(rt) > 0.3 or abs(rs) > 0.3 for rt, rs in leg_stats.values()):
+            new_leg_qs = {}
+            for side in SIDES:
+                for part in ("UpLeg", "Leg", "Foot", "ToeBase"):
+                    new_leg_qs[f"mixamorig:{side}{part}"] = []
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                for side in SIDES:
+                    rot_th, rot_sh = leg_stats[side]
+                    pb_th = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+                    pb_sh = arm.pose.bones[f"mixamorig:{side}Leg"]
+                    pb_ft = arm.pose.bones[f"mixamorig:{side}Foot"]
+                    pb_tb = arm.pose.bones[f"mixamorig:{side}ToeBase"]
+                    R_th_o = (arm.matrix_world @ pb_th.matrix).to_3x3().normalized()
+                    R_sh_o = (arm.matrix_world @ pb_sh.matrix).to_3x3().normalized()
+                    R_ft_o = (arm.matrix_world @ pb_ft.matrix).to_3x3().normalized()
+                    R_tb_o = (arm.matrix_world @ pb_tb.matrix).to_3x3().normalized()
+
+                    # World +X rotation swings downward limbs BACKWARD (+Y in Mixamo), -X swings FORWARD (-Y)
+                    R_th_t = (mathutils.Matrix.Rotation(math.radians(rot_th), 3, "X") @ R_th_o).normalized()
+                    q_th = set_pose_bone_world_rot(arm, pb_th, R_th_t)
+                    bpy.context.view_layer.update()
+
+                    R_sh_t = (mathutils.Matrix.Rotation(math.radians(rot_sh), 3, "X") @ R_sh_o).normalized()
+                    q_sh = set_pose_bone_world_rot(arm, pb_sh, R_sh_t)
+                    bpy.context.view_layer.update()
+
+                    # Preserve dead-flat foot & toe world orientation!
+                    q_ft = set_pose_bone_world_rot(arm, pb_ft, R_ft_o)
+                    bpy.context.view_layer.update()
+                    q_tb = set_pose_bone_world_rot(arm, pb_tb, R_tb_o)
+                    bpy.context.view_layer.update()
+
+                    new_leg_qs[f"mixamorig:{side}UpLeg"].append(q_th)
+                    new_leg_qs[f"mixamorig:{side}Leg"].append(q_sh)
+                    new_leg_qs[f"mixamorig:{side}Foot"].append(q_ft)
+                    new_leg_qs[f"mixamorig:{side}ToeBase"].append(q_tb)
+            for bn, qs_l in new_leg_qs.items():
+                bone_quats[bn] = ensure_continuity(qs_l)
+
+            # Re-ground Hips.z smoothly so soles stay flush at Z = +0.002 m after straightening knees
+            bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_z_{clip_name}")
+            deps_p = bpy.context.evaluated_depsgraph_get()
+            sample_ks = sorted({0, n_raw // 3, (2 * n_raw) // 3, n_raw - 1})
+            z_samples = []
+            for sk in sample_ks:
+                bpy.context.scene.frame_set(sk + 1)
+                bpy.context.view_layer.update()
+                z_samples.append(measure_mesh_min_z(mesh_objs, deps_p))
+            z_shift = min(z_samples) - 0.002
+            if abs(z_shift) > 0.001:
+                hips_locs = [
+                    hips_rest_inv @ (arm_mw_inv @ (arm_mw @ (hips_rest_mat @ hl) - mathutils.Vector((0.0, 0.0, z_shift))))
+                    for hl in hips_locs
+                ]
+
+    # v7 Pass 1B: Global GVHMR Upright Thoracic + Cervical Posture Calibration
+    # Removes systematic monocular forward spine hunch + tech-neck BEFORE gaze calibration
+    w_spine = 0.0 if clip_name in POSTURE_EXEMPT_SPINE else (0.35 if clip_name in POSTURE_LIGHT_SPINE else 1.0)
+    w_neck = 0.0 if clip_name in POSTURE_EXEMPT_NECK else (0.55 if clip_name in POSTURE_LIGHT_NECK else 1.0)
+    if w_spine > 0.0 or w_neck > 0.0:
+        for bn, ext_deg in (
+            ("mixamorig:Spine",  -1.6 * w_spine),
+            ("mixamorig:Spine1", -1.6 * w_spine),
+            ("mixamorig:Spine2", -1.6 * w_spine),
+            ("mixamorig:Neck",   -4.5 * w_neck),
+        ):
+            if abs(ext_deg) > 0.05:
+                R_ext = mathutils.Matrix.Rotation(math.radians(ext_deg), 3, "X")
+                bone_quats[bn] = ensure_continuity([
+                    (q.to_matrix() @ R_ext).to_quaternion().normalized()
+                    for q in bone_quats[bn]
+                ])
+
+    # Per-class head-relative gaze calibration (50% Neck + exact Head solve, re-measured after upright posture pass!)
     gaze_mode = prof.get("gaze_mode", "neutral")
     gaze_target = prof.get("gaze_target_deg", 5.0)
     delta_c_deg = 0.0
 
+    # Re-measure head pitches AFTER v7 upright thoracic/cervical pass so gaze pass levels cleanly (up OR down!)
+    bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_gaze_{clip_name}")
+    cur_pitches = []
+    for k in range(n_raw):
+        bpy.context.scene.frame_set(k + 1)
+        bpy.context.view_layer.update()
+        cur_pitches.append(get_head_downward_pitch_deg(arm, bind_head_mat3))
+
     if gaze_mode in ("neutral", "walk", "attenuated", "gesture_head", "victory_level") and gaze_target is not None:
         if gaze_mode == "attenuated":
-            upright = [p for p in before_pitches if p < 32.0]
-            ref_pitch = sorted(upright)[len(upright) // 2] if upright else sorted(before_pitches)[0]
+            upright = [p for p in cur_pitches if p < 32.0]
+            ref_pitch = sorted(upright)[len(upright) // 2] if upright else sorted(cur_pitches)[0]
         elif gaze_mode in ("gesture_head", "victory_level"):
             edge_n = max(4, n_raw // 5)
-            edge_samples = before_pitches[:edge_n] + before_pitches[-edge_n:]
+            edge_samples = cur_pitches[:edge_n] + cur_pitches[-edge_n:]
             ref_pitch = sorted(edge_samples)[len(edge_samples) // 2]
         else:
-            ref_pitch = sorted(before_pitches)[len(before_pitches) // 2]
-        delta_c_deg = max(0.0, min(34.0, ref_pitch - gaze_target))
+            ref_pitch = sorted(cur_pitches)[len(cur_pitches) // 2]
+        # Allow gentle negative correction too so upright spine/neck extension never tips gaze above horizon!
+        delta_c_deg = max(-14.0, min(34.0, ref_pitch - gaze_target))
 
     need_gaze_pass = (
-        delta_c_deg > 0.25
+        abs(delta_c_deg) > 0.25
         or gaze_mode in ("lock_forward", "victory_level", "look_at_rhand")
     )
     if need_gaze_pass:
-        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_gaze_{clip_name}")
         neck_pb = arm.pose.bones["mixamorig:Neck"]
         head_pb = arm.pose.bones["mixamorig:Head"]
         R_rest_rel_head = (neck_pb.bone.matrix_local.inverted() @ head_pb.bone.matrix_local).to_3x3().normalized()
@@ -848,9 +992,9 @@ def polish_clip(
             bpy.context.scene.frame_set(k + 1)
             bpy.context.view_layer.update()
 
-            p_cur = get_head_downward_pitch_deg(arm, bind_head_mat3)
+            p_cur = cur_pitches[k]
             if gaze_mode == "lock_forward":
-                alpha_deg = max(-8.0, min(34.0, 0.88 * (p_cur - gaze_target)))
+                alpha_deg = max(-14.0, min(34.0, 0.88 * (p_cur - gaze_target)))
             elif gaze_mode == "look_at_rhand":
                 # Look directly at RightHand welding point instead of floor below!
                 p_hd = arm.matrix_world @ head_pb.head
@@ -858,13 +1002,13 @@ def polish_clip(
                 v_hr = p_rh - p_hd
                 horiz_d = max(0.08, math.hypot(v_hr.x, v_hr.y))
                 desired_p = max(24.0, min(40.0, math.degrees(math.atan2(-v_hr.z, horiz_d)) - 4.0))
-                alpha_deg = max(0.0, min(32.0, p_cur - desired_p))
+                alpha_deg = max(-10.0, min(32.0, p_cur - desired_p))
             elif gaze_mode == "victory_level":
                 f_prog = k / max(1.0, float(n_raw - 1))
                 base_a = delta_c_deg
                 if f_prog > 0.55:
                     w_end = iks.cos_step((f_prog - 0.55) / 0.28)
-                    extra = max(0.0, (p_cur - base_a) - gaze_target)
+                    extra = max(-10.0, (p_cur - base_a) - gaze_target)
                     alpha_deg = base_a + w_end * 0.92 * extra
                 else:
                     alpha_deg = base_a
@@ -890,8 +1034,10 @@ def polish_clip(
                     # Gently align head yaw straight forward (75% correction)
                     R_world_head_target = (mathutils.Matrix.Rotation(-0.75 * h_yaw, 3, "Z") @ R_world_head_target).normalized()
 
+            # Only share upward lifts (alpha > 0) into Neck (45%); downward re-leveling stays purely in Head so Neck stays upright!
+            neck_share = 0.45 if alpha_rad > 0.0 else 0.0
             q_neck_orig = bone_quats["mixamorig:Neck"][k]
-            q_neck_new = (q_neck_orig.to_matrix() @ mathutils.Matrix.Rotation(-0.30 * alpha_rad, 3, "X")).to_quaternion().normalized()
+            q_neck_new = (q_neck_orig.to_matrix() @ mathutils.Matrix.Rotation(-neck_share * alpha_rad, 3, "X")).to_quaternion().normalized()
             neck_pb.rotation_quaternion = q_neck_new
             bpy.context.view_layer.update()
 

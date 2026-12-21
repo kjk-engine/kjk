@@ -44,7 +44,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v6")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v7")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
 STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
@@ -142,12 +142,18 @@ ALL_ANIM_KOTOR_BONES = (
     + [t for _, _, t in THUMB_PAIRS]
 )
 
+# Arms/hands align full 3D bone direction (Mixamo T-pose -> KOTOR A-pose slope).
 KOTOR_DIR_CHILD = {
-    "lthigh_g": "lshin_g", "lshin_g": "lfoot_g",
-    "rthigh_g": "rshin_g", "rshin_g": "rfoot_g",
     "lcollar_g": "lbicep_g", "lbicep_g": "lforearm_g", "lforearm_g": "lhand_g",
     "rcollar_g": "rbicep_g", "rbicep_g": "rforearm_g", "rforearm_g": "rhand_g",
     "lhand_g": "lbfngrb_g", "rhand_g": "rbfngrb_g",
+}
+
+# Legs align ONLY in the coronal XZ plane (pure Y-axis roll): cancels p_carthbb's ±6 deg
+# outward A-frame rest splay without introducing ANY sagittal pitch offset (+5 cm boot shift)!
+KOTOR_CORONAL_DIR_CHILD = {
+    "lthigh_g": "lshin_g", "lshin_g": "lfoot_g",
+    "rthigh_g": "rshin_g", "rshin_g": "rfoot_g",
 }
 
 LEFT_ARM_BONES = {"mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand"}
@@ -315,12 +321,23 @@ def build_mixamo_reference_in_kotor(kotor_world_pos, carth_world_pos):
 
         if k_name in KOTOR_DIR_CHILD:
             ch = KOTOR_DIR_CHILD[k_name]
-            # Use p_carthbb's arm & hand geometry for arms so Carth & male humanoids have 0 deg arm pitch bias!
-            ref_pos = carth_world_pos if (m_name in LEFT_ARM_BONES or m_name in RIGHT_ARM_BONES) else kotor_world_pos
+            # Use p_carthbb/s_male02 canonical male geometry for arms so male humanoids have 0 deg arm pitch bias
+            ref_pos = carth_world_pos
             if k_name in ref_pos and ch in ref_pos:
                 k_dir = (ref_pos[ch] - ref_pos[k_name]).normalized()
                 Q_corr = iks.shortest_arc_mat3(dir_base, k_dir)
                 R_base = Q_corr @ R_base
+        elif k_name in KOTOR_CORONAL_DIR_CHILD:
+            ch = KOTOR_CORONAL_DIR_CHILD[k_name]
+            ref_pos = carth_world_pos
+            if k_name in ref_pos and ch in ref_pos:
+                k_dir = (ref_pos[ch] - ref_pos[k_name]).normalized()
+                # Project onto coronal XZ plane (pure roll around KOTOR +Y; ZERO sagittal pitch shift!)
+                d_xz = mathutils.Vector((dir_base.x, 0.0, dir_base.z))
+                k_xz = mathutils.Vector((k_dir.x, 0.0, k_dir.z))
+                if d_xz.length > 1e-6 and k_xz.length > 1e-6:
+                    Q_corr = iks.shortest_arc_mat3(d_xz.normalized(), k_xz.normalized())
+                    R_base = Q_corr @ R_base
 
         mix_ref_world[m_name] = R_base
 
@@ -421,11 +438,10 @@ def retarget_clip(
     is_seated = clip_name in SEATED_FLOOR_CLIPS
     q_ident = mathutils.Quaternion((1.0, 0.0, 0.0, 0.0))
 
-    # Use Carth's exact rest frame for arms/wrists (fixes 18.6 deg wrist twist) AND boots/toes (dead-flat sole rest!)
-    USE_CARTH_REST_BONES = {
-        "rhand_g", "lhand_g", "rbicep_g", "lbicep_g", "rforearm_g", "lforearm_g",
-        "lfoot_g", "rfoot_g", "lfoott_g", "rfoott_g",
-    }
+    # Use p_carthbb (= s_male02 = pmbam = pmbim 0.0 deg canonical male rest!) for ALL body bones!
+    # Eliminates s_female02's baked female rest offsets: neck_g -10.0 deg forward hunch,
+    # lthigh_g +3.3 deg / lshin_g -6.0 deg leg bend, rootdummy -1.2 deg yaw, and 18.6 deg wrist twist!
+    USE_CARTH_REST_BONES = set(BODY_BONE_MAP.keys())
     COLLAR_BONES = {"lcollar_g", "rcollar_g"}
 
     for k_idx, fr in enumerate(eval_frames):
@@ -457,7 +473,7 @@ def retarget_clip(
                 R_local = R_parent_w.transposed() @ R_target_w
                 if k_name in COLLAR_BONES:
                     # Damp ONLY the parent-relative local collar shrug (0.30) — 100% invariant to 90/180-deg body turns!
-                    R_local_rest = nd["rot_local"]
+                    R_local_rest = cb_nodes[k_name]["rot_local"] if k_name in cb_nodes else nd["rot_local"]
                     q_shrug = (R_local_rest.transposed() @ R_local).to_quaternion().normalized()
                     if q_shrug.w < 0.0:
                         q_shrug = -q_shrug
