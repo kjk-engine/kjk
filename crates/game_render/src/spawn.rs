@@ -1097,6 +1097,9 @@ pub(crate) struct Spawner<'t> {
     /// The room spawned now is one of the area's sky rooms
     /// (`look_file::AreaLook::sky_rooms`), drawn with the bake's sky.
     pub sky_room: bool,
+    /// The room spawned now is a sky room that the look file asks to be
+    /// drawn unlit under a bake (`look_file::AreaLook::sky_unlit`).
+    pub sky_unlit: bool,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
     /// body, including multi-hop attachments such as headgear on a head.
@@ -1405,6 +1408,7 @@ impl<'t> Spawner<'t> {
             room: None,
             walled: false,
             sky_room: false,
+            sky_unlit: false,
             owner: None,
             owners: BTreeMap::new(),
             solid: false,
@@ -2268,9 +2272,14 @@ impl<'t> Spawner<'t> {
         // their dim grey glow alone, black against the baked cliff behind
         // them (Neon judge, 2026-12-18). A lamp hung in the air keeps its
         // own look (`takes_light`).
+        // A sky room that the look file asks to be drawn unlit
+        // (`sky_unlit`) is not lit so, and is drawn unlit under a bake
+        // (below).
+        let sky_unlit = self.sky_unlit && self.area.baked;
         let unreached = is_room
             && self.area.baked
             && !self.area.dark_unlit
+            && !sky_unlit
             && lightmap.is_none()
             && light.is_none()
             && !part.referenced
@@ -2281,7 +2290,11 @@ impl<'t> Spawner<'t> {
         let hung = is_room && lit_as_object;
         // A room's own mesh without a lightmap that has a self-illumination
         // is lit as the games light their rooms (`Lighting::room_flat`).
-        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
+        // Under a bake, a sky room that the look file asks to be drawn
+        // unlit is drawn from its texture alone. Lit as a room's flat mesh
+        // under the Dune Sea's bake, each wall of its sky box took a tint
+        // of its own, with hard seams between them (tat_m18aa, 2026-12-20).
+        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none() && !sky_unlit;
         // In a room, `light` is the bake's light that `room_flat_light`
         // found for a mesh without a lightmap. A mesh that has a look of its
         // own keeps it instead (`room_flat_light::takes_light`). A mesh that
@@ -3834,6 +3847,8 @@ pub(crate) fn spawn_scene(
             kjk_game::look_file::Look::area(spawner.look.as_deref())
                 .is_some_and(|look| look.sky_rooms.iter().any(|sky| name.starts_with(sky.as_str())))
         });
+        spawner.sky_unlit = spawner.sky_room
+            && kjk_game::look_file::Look::area(spawner.look.as_deref()).is_some_and(|look| look.sky_unlit);
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
         spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
@@ -3882,6 +3897,7 @@ pub(crate) fn spawn_scene(
     spawner.room = None;
     spawner.walled = false;
     spawner.sky_room = false;
+    spawner.sky_unlit = false;
     spawner.merge_prop = false;
     spawner.room_referenced = false;
     spawner.vertex_light = None;

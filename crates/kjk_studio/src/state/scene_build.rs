@@ -250,7 +250,7 @@ pub(super) fn proving_ground_scene(
         lighting_mode,
         level_data,
         area_data: Default::default(),
-        grass_source: None,
+        area_source: None,
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
         water_sdf: None,
@@ -1212,9 +1212,13 @@ pub(crate) fn redraw(
                 state.draw_failed = None;
                 state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
                 commands.queue(move |world: &mut bevy::prelude::World| {
-                    if let Err((why, scene)) = game_render::bake_swap::swap_baked_light(world, scene) {
-                        bevy::log::info!("the new bake is shown by spawning the scene again: {why}");
-                        world.insert_resource(SceneContent(Box::new(scene)));
+                    if let Err((why, scene)) =
+                        game_render::bake_swap::swap_baked_light(world, scene)
+                    {
+                        bevy::log::info!(
+                            "the new bake is shown by spawning the scene again: {why}"
+                        );
+                        world.insert_resource(SceneContent(scene));
                     }
                 });
             }
