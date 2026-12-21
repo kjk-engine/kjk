@@ -284,9 +284,10 @@ pub fn serve(
                     match Request::parse(&line) {
                         Ok(request) => {
                             let now = print.of(profile_path, &install.level_data().mods);
-                            if now != seen {
+                            if let Some(changed) = first_changed(&seen, &now) {
                                 outln!(
-                                    "detail-bake: the profile or a file of its mods changed, so the module is opened again"
+                                    "detail-bake: {} changed, so the module is opened again",
+                                    changed.display()
                                 );
                                 pending = Some(request);
                                 continue 'open;
@@ -377,28 +378,36 @@ fn open_module(
 /// mods, by their bytes. kjk Studio writes every file of its project when it
 /// saves, so a file's time alone would change at each bake. A file whose
 /// size and time did not change keeps the digest it had, and only the others
-/// are read again. Files and folders whose names start with a dot, such as
-/// kjk Studio's own `.kjk-studio`, are left out.
+/// are read again. An area file is printed without its placed lights, which
+/// come with each request's dump of the lights. Files and folders whose
+/// names start with a dot, such as kjk Studio's own `.kjk-studio`, are left
+/// out.
 #[derive(Default)]
 struct OpenedFrom {
-    known: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, blake3::Hash)>,
+    known: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Option<blake3::Hash>)>,
 }
 
 impl OpenedFrom {
-    /// The print of the profile at `profile` and the mods `mods` now.
-    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> blake3::Hash {
+    /// The digest of each file of the profile at `profile` and of the mods
+    /// `mods` now, by its path. An area file that holds nothing the bake
+    /// reads counts as no file. A mod's `mod.toml` is compared without its
+    /// capabilities (`studio_core::bake_serve::manifest_print`).
+    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> BTreeMap<PathBuf, blake3::Hash> {
         let mut files: Vec<PathBuf> = profile.map(Path::to_path_buf).into_iter().collect();
+        let mut manifests: Vec<PathBuf> = Vec::new();
         for source in mods {
             match source {
-                record::ModSource::Dir(root) => files_under(root, 0, &mut files),
+                record::ModSource::Dir(root) => {
+                    files_under(root, 0, &mut files);
+                    manifests.push(root.join("mod.toml"));
+                }
                 record::ModSource::Archive(archive) => {
                     files.extend(archive.source_path().map(Path::to_path_buf));
                 }
             }
         }
-        files.sort();
         let mut known = HashMap::new();
-        let mut print = blake3::Hasher::new();
+        let mut digests = BTreeMap::new();
         for file in files {
             let meta = std::fs::metadata(&file).ok();
             let (size, time) = (
@@ -406,22 +415,53 @@ impl OpenedFrom {
                 meta.and_then(|meta| meta.modified().ok()),
             );
             let digest = match self.known.get(&file) {
-                Some((was_size, was_time, digest)) if (*was_size, *was_time) == (size, time) => {
-                    *digest
-                }
+                Some((was_size, was_time, digest)) if (*was_size, *was_time) == (size, time) => *digest,
                 _ => match std::fs::read(&file) {
-                    Ok(bytes) => blake3::hash(&bytes),
-                    Err(_) => blake3::hash(b"a file that does not read"),
+                    Ok(bytes) if manifests.contains(&file) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match studio_core::bake_serve::manifest_print(&text) {
+                            Some(print) => Some(blake3::hash(print.as_bytes())),
+                            None => Some(blake3::hash(&bytes)),
+                        }
+                    }
+                    Ok(bytes) if is_area_file(&file) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match studio_core::bake_serve::area_file_print(&text) {
+                            Some(print) if print.is_empty() => None,
+                            Some(print) => Some(blake3::hash(print.as_bytes())),
+                            None => Some(blake3::hash(&bytes)),
+                        }
+                    }
+                    Ok(bytes) => Some(blake3::hash(&bytes)),
+                    Err(_) => Some(blake3::hash(b"a file that does not read")),
                 },
             };
-            print.update(file.as_os_str().as_encoded_bytes());
-            print.update(&[0]);
-            print.update(digest.as_bytes());
+            if let Some(digest) = digest {
+                digests.insert(file.clone(), digest);
+            }
             known.insert(file, (size, time, digest));
         }
         self.known = known;
-        print.finalize()
+        digests
     }
+}
+
+/// The first file whose digest differs between `before` and `now`, or that
+/// only one of them has (`OpenedFrom::of`).
+fn first_changed<'a>(before: &'a BTreeMap<PathBuf, blake3::Hash>, now: &'a BTreeMap<PathBuf, blake3::Hash>) -> Option<&'a Path> {
+    let gone = before.iter().find(|(file, digest)| now.get(*file) != Some(*digest));
+    let new = now.keys().find(|file| !before.contains_key(*file));
+    gone.map(|(file, _)| file.as_path()).or(new.map(PathBuf::as_path))
+}
+
+/// Whether `file` is an area file of a mod (`areas/<module>.toml`), whose
+/// placed lights the print leaves out (`studio_core::bake_serve::area_file_print`).
+fn is_area_file(file: &Path) -> bool {
+    file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        && file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder.eq_ignore_ascii_case("areas"))
 }
 
 /// Every file under the folder `folder`, into `files`, but for those whose
