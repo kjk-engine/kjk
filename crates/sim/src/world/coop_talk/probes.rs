@@ -5453,7 +5453,47 @@ fn computer_terminals() -> Result<Vec<Case>, String> {
         .find(|c| c.id == talk_id)
         .map(|c| c.joined.clone());
 
-    // 2. Guest picks reply 2 (`probe_global`: `SetGlobalNumber`) -> asks host.
+    // 2a. Guest picks reply 2 (`probe_global`: `SetGlobalNumber`) -> asks host,
+    // then immediately picks reply 0 (`probe_spike`) before the host answers ->
+    // new line clears `asking` so no stale request remains.
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    let asking_before_move = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| c.asking.0);
+    run.answers(&[(1, Pick::Reply(AGAIN))]);
+    run.replies_up();
+    let asking_after_move = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| c.asking.0);
+
+    // 2b. Guest asks again, host declines -> `asking` cleared, global unset,
+    // guest keeps the terminal.
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    run.request(talk_id, false);
+    let after_decline = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| (c.party, c.listener.0, c.asking.0));
+    let global_after_decline = run
+        .world
+        .script_state()
+        .numbers
+        .get("probe_global")
+        .copied();
+
+    // 2c. Guest picks reply 2 (`probe_global`: `SetGlobalNumber`) -> asks host,
+    // host accepts -> runs in place without `hand_to_host`.
     run.answers(&[(1, Pick::Reply(JOIN))]);
     let while_asking = run
         .last
@@ -5524,6 +5564,22 @@ fn computer_terminals() -> Result<Vec<Case>, String> {
             check(
                 after_join_try.as_deref() == Some(&[]),
                 format!("joined after host clicked active computer: {after_join_try:?}"),
+            ),
+        ),
+        (
+            "computer_item_reply_clears_pending_request",
+            check(
+                asking_before_move == Some(guest.0)
+                    && asking_after_move == Some(ObjectId::INVALID.0),
+                format!("asking {asking_before_move:?} -> {asking_after_move:?}"),
+            ),
+        ),
+        (
+            "computer_decline_clears_request",
+            check(
+                after_decline == Some((false, guest.0, ObjectId::INVALID.0))
+                    && global_after_decline.is_none(),
+                format!("after_decline {after_decline:?}, global {global_after_decline:?}"),
             ),
         ),
         (

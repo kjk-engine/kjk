@@ -194,7 +194,7 @@ fn show(
             }
         });
     if rejoining {
-        calls.banner = Some("Connection to the host lost. Reconnecting...".into());
+        calls.banner = Some(ui::strings::RECONNECTING_HOST.into());
         calls.only_paused = false;
     }
     let shown_banner = calls.banner.clone();

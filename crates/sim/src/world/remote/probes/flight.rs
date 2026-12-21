@@ -396,35 +396,75 @@ fn low_ceiling() -> Result<String, String> {
     )
 }
 
-/// If the leader's own spot is inside solid geometry (such as a scripted jump
-/// into a wall), the droid breaks out of `start_solid` along player input
-/// instead of snapping back to the same solid point forever.
+/// If both the droid and the leader are inside solid geometry (such as a
+/// scripted jump into a wall), the droid holds its position with zero velocity
+/// instead of snapping into the leader or clipping through walls. As soon as
+/// the leader returns to open space, the droid snaps back clear and flies.
 fn stuck_leader_escapes() -> Result<String, String> {
-    let (mut world, first) = flying()?;
-    let at = leader(&first)?;
+    use collision::{Contents, LevelBuilder, Tag};
+    use std::sync::Arc;
+
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    let wall = Tag::level(Contents::SOLID, 0);
+    // Floor at z = 0, high ceiling at z = 4 m, solid wall block at x in [2, 4].
+    builder.aabb([-6.0, -6.0, -0.5], [6.0, 6.0, 0.0], solid);
+    builder.aabb([-6.0, -6.0, 4.0], [6.0, 6.0, 4.5], wall);
+    builder.aabb([-6.5, -6.5, -0.5], [-6.0, 6.5, 4.5], wall);
+    builder.aabb([6.0, -6.5, -0.5], [6.5, 6.5, 4.5], wall);
+    builder.aabb([-6.5, -6.5, -0.5], [6.5, -6.0, 4.5], wall);
+    builder.aabb([-6.5, 6.0, -0.5], [6.5, 6.5, 4.5], wall);
+    builder.aabb([2.0, -2.0, 0.0], [4.0, 2.0, 4.0], wall);
+    let ground = crate::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+    module.entry.position = [0.0, 0.0, 0.0];
+    module.entry.yaw = 0.0;
+    module.placements.clear();
+    let level = crate::Level::new(
+        "stuck_wall",
+        Arc::new(builder.build()),
+        Arc::new(crate::world::AnimTable::stand_in()),
+    )
+    .with_module(module);
+
+    let mut world = bare_on(2, level)?;
+    let _ = fly(&mut world, keys(0, 0, 0, 0, 0.0));
     let units = 1.0 / collision::UNIT;
-    {
+    let set_leader = |world: &mut crate::SimWorld, pos: [f32; 3]| {
         let mut bodies = world.world.query::<(
             &super::super::super::Avatar,
             &mut super::super::super::Player,
         )>();
         for (avatar, mut player) in bodies.iter_mut(&mut world.world) {
             if avatar.0 == Seat(0) {
-                player.0.origin[2] = (at[2] - 50.0) * units;
+                player.0.origin = [pos[0] * units, pos[1] * units, pos[2] * units];
             }
         }
-    }
+    };
+    // Put both the leader and the droid inside the solid wall at [3, 0, 1].
+    set_leader(&mut world, [3.0, 0.0, 1.0]);
+    let trapped = [2.6, 0.5, 1.2];
     if let Some(remote) = world.world.resource_mut::<Remotes>().0.first_mut() {
-        remote.at = [at[0], at[1], at[2] - 50.0];
+        remote.at = trapped;
     }
-    let start = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
-    let mut end = start;
+    let mut after_hold = trapped;
+    for _ in 0..10 {
+        after_hold = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+    }
+    let held_still = apart(trapped, after_hold) < 0.01;
+    // Move the leader back into open space: the droid should snap clear and fly.
+    set_leader(&mut world, [0.0, 0.0, 0.61]);
+    let recovered = droid(&fly(&mut world, keys(0, 0, 0, 0, 0.0)))?;
+    let clear_after = !flight::inside(world.level(), recovered);
+    let mut flown = recovered;
     for _ in 0..60 {
-        end = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+        flown = droid(&fly(&mut world, keys(-127, 0, 0, 0, 0.0)))?;
     }
-    let moved = apart(start, end);
+    let moved = apart(recovered, flown);
     check(
-        moved >= 0.5,
-        format!("moved {moved:.2} m from {start:?} to {end:?} while leader was inside solid"),
+        held_still && clear_after && moved >= 0.5,
+        format!(
+            "held_still={held_still} (at {after_hold:?}), recovered {recovered:?} clear={clear_after}, moved {moved:.2} m"
+        ),
     )
 }

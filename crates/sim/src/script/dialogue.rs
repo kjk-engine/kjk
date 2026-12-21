@@ -1214,64 +1214,32 @@ pub const STORY_ROUTINES: &[&str] = &[
     "ModifyWillSavingThrowBase",
 ];
 
-/// The routines that move the story on a computer screen: every routine in
-/// [`STORY_ROUTINES`] except item and credit handling, so a guest's
-/// companion can spend computer spikes or repair parts and take strongbox
-/// loot directly while globals, quests, alignment, faction changes, party
-/// changes and area travel still ask the host.
-const COMPUTER_STORY_ROUTINES: &[&str] = &[
-    // Globals.
-    "SetGlobalNumber",
-    "SetGlobalBoolean",
-    "SetGlobalString",
-    "SetGlobalLocation",
-    "IncrementGlobalNumber",
-    "DecrementGlobalNumber",
-    // The journal.
-    "AddJournalQuestEntry",
-    "RemoveJournalQuestEntry",
-    // Alignment and influence.
-    "AdjustAlignment",
-    "ModifyInfluence",
-    // The party.
-    "AddPartyMember",
-    "RemovePartyMember",
-    "AddAvailableNPCByTemplate",
-    "AddAvailableNPCByObject",
-    "RemoveAvailableNPC",
-    "ShowPartySelectionGUI",
-    "SetNPCSelectability",
-    "SwitchPlayerCharacter",
-    "SetPartyLeader",
-    "RemoveNPCFromPartyToBase",
-    "SpawnAvailableNPC",
-    "AddAvailablePUPByObject",
-    "AssignPUP",
-    // Where the party goes.
-    "StartNewModule",
-    "EndGame",
-    "StartCreditSequence",
-    "SetPlanetAvailable",
-    "SetPlanetSelectable",
-    "ShowGalaxyMap",
-    // Who is hostile.
-    "ChangeToStandardFaction",
-    "ChangeFaction",
-    "ChangeFactionByFaction",
-    "AdjustReputation",
-    "SurrenderToEnemies",
-    // The character.
-    "AddMultiClass",
-    "GrantFeat",
-    "GrantSpell",
-    "AddBonusForcePoints",
-    "SetCurrentForm",
-    "AdjustCreatureAttributes",
-    "AdjustCreatureSkills",
-    "ModifyFortitudeSavingThrowBase",
-    "ModifyReflexSavingThrowBase",
-    "ModifyWillSavingThrowBase",
+/// Item and credit routines exempt from host approval on computer screens, so
+/// a guest's companion can spend computer spikes or repair parts and take
+/// strongbox loot directly while globals, quests, alignment, faction changes,
+/// party changes and area travel still ask the host.
+const COMPUTER_EXEMPT_ROUTINES: &[&str] = &[
+    "ActionGiveItem",
+    "ActionTakeItem",
+    "CreateItemOnFloor",
+    "CreateItemOnObject",
+    "GiveGoldToCreature",
+    "GiveItem",
+    "SetItemStackSize",
+    "TakeGoldFromCreature",
 ];
+
+/// The routines that move the story on a computer screen: [`STORY_ROUTINES`]
+/// minus [`COMPUTER_EXEMPT_ROUTINES`], derived once so additions to
+/// [`STORY_ROUTINES`] are never missed.
+static COMPUTER_STORY_ROUTINES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        STORY_ROUTINES
+            .iter()
+            .copied()
+            .filter(|name| !COMPUTER_EXEMPT_ROUTINES.contains(name))
+            .collect()
+    });
 
 /// The routines of a minigame anyone may sit down to: a script that may
 /// call one is not the story's, whatever else it calls (K1's pazaak
@@ -1282,8 +1250,8 @@ const OWN_GAME: &[&str] = &["PlayPazaak"];
 /// story routines for `dlg` (`COMPUTER_STORY_ROUTINES` for a computer
 /// screen, `STORY_ROUTINES` otherwise), and none of `OWN_GAME`.
 fn moves(library: &super::Library, dlg: &Dlg, script: &str) -> bool {
-    let routines = if is_computer(dlg) {
-        COMPUTER_STORY_ROUTINES
+    let routines: &[&str] = if is_computer(dlg) {
+        &COMPUTER_STORY_ROUTINES
     } else {
         STORY_ROUTINES
     };

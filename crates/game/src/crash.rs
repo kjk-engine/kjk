@@ -123,6 +123,19 @@ pub(crate) fn note_play(snapshot: &sim::Snapshot, level: &sim::Level, seat: Opti
     let talk = seat
         .and_then(|seat| snapshot.talk_for(seat))
         .or_else(|| snapshot.talk.conversations.first());
+    if let Ok(crumbs) = CRUMBS.lock()
+        && snapshot.tick != 0
+        && crumbs.tick == snapshot.tick
+        && crumbs.module == module
+        && crumbs.area == area
+        && crumbs
+            .conversation
+            .as_ref()
+            .map(|(dialog, entry)| (dialog.as_str(), *entry))
+            == talk.map(|talk| (talk.dialog.as_str(), talk.entry))
+    {
+        return;
+    }
     let objects = sim::Instances::in_snapshot(level, snapshot);
     let party: Vec<String> = snapshot
         .entities

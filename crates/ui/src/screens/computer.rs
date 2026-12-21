@@ -84,7 +84,7 @@ fn message(computer: &ComputerView) -> ControlState {
     if !text.is_empty() {
         text.extend_from_slice(b"\n\n");
     }
-    text.extend_from_slice(b"Waiting for the host...");
+    text.extend_from_slice(crate::strings::COMPUTER_WAITING_HOST.as_bytes());
     description(&text)
 }
 

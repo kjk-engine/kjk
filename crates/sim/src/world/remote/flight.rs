@@ -205,11 +205,13 @@ pub(in crate::world) fn fly(
             if !still_solid {
                 continue;
             }
-            // Loop breaker: when the leader's own spot is inside solid (such as
-            // a scripted jump into geometry), let the droid fly free along
-            // `horiz` instead of snapping back to the same solid point forever.
+            // When the leader's own spot is also inside solid (such as a
+            // scripted jump into geometry), hold in place with zero velocity
+            // instead of snapping into the leader's solid spot or moving
+            // without collision checks. Once the leader returns to open space,
+            // the next tick's `back` call moves the droid out cleanly.
             remote.at = before;
-            remote.at = [horiz[0], horiz[1], before[2]];
+            remote.velocity = [0.0; 3];
             continue;
         }
         if trace.fraction >= 1.0 {
