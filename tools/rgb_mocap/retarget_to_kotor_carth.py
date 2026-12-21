@@ -44,7 +44,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v8")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v9")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
 STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")

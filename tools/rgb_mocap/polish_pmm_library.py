@@ -40,7 +40,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v8"
+OUT_ROOT = LIB_MALE / "pmm_polished_v9"
 ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
@@ -132,12 +132,17 @@ POSTURE_LIGHT_NECK = {
     "inject", "lhandchop", "walkstlh", "pausestlh", "usecomp", "usecomplp",
     "unlockdr", "getfromtbl", "weld", "horror", "pausepsn",
 }
-# Upright bilateral standing clips where excess forward thigh/knee jut & heel-lean get re-centered over arches
-STANDING_PLUMB_CLIPS = {
+# Relaxed standing idles/talks: staggered contrapposto balance (right foot planted back behind plumb-line,
+# left foot comfortably forward -> matches Stock KOTOR's rock-solid fore-aft triangle of support!).
+STAGGERED_STANDING_CLIPS = {
     "pause1", "pause2", "pause3", "pausebrd", "standstill", "listen",
-    "salute", "tlknorm", "tlkplead", "tlkangr", "tlkangry", "tlksad",
+    "tlknorm", "tlkplead", "tlkangry", "tlksad",
     "persuade", "shrug", "nodyes", "nodno", "rolleyes", "scanning",
-    "touchheart", "point", "pointloop", "pointdown", "uppoint",
+    "touchheart", "flirt", "greeting",
+}
+# Upright bilateral standing clips where excess forward thigh/knee jut & heel-lean get re-centered over arches
+STANDING_PLUMB_CLIPS = STAGGERED_STANDING_CLIPS | {
+    "salute", "point", "pointloop", "pointdown", "uppoint",
     "meditatestand", "offhood", "onhood", "victory", "taunt",
     "forcecrush", "forcerage", "b11a3", "cuthand", "lhandchop",
 }
@@ -851,10 +856,15 @@ def polish_clip(
                 bone_quats[bn][k] = slerp_safe(bone_quats[bn][k], q_relax, 0.72)
             bone_quats[bn] = ensure_continuity(bone_quats[bn])
 
-    # v7 Pass 1A: Standing Plumb-Line & Knee-Alignment Calibration (fixes feet-in-front / protruding knee on standing clips)
+    # v9 Pass 1A: Standing Plumb-Line & Balanced Fore-Aft Foot Grounding Calibration
+    # Plants the base of support squarely beneath the torso's center of gravity (matching Stock KOTOR!):
+    # - Relaxed idles/talks: natural contrapposto stagger (Right anchor foot planted back behind plumb-line
+    #   at thR=-3.5d / shR=-11.5d -> Carth RftY=-0.085m, Left balance foot at thL=+2.0d / shL=-3.5d -> LftY=+0.015m)
+    # - Attention/gesture clips: symmetric grounded heel-back stance (th=-2.5d, sh=-8.0d -> heels behind plumb-line)
     if clip_name in STANDING_PLUMB_CLIPS:
         bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_meas_{clip_name}")
         mw_p = arm.matrix_world
+        is_staggered = clip_name in STAGGERED_STANDING_CLIPS
         leg_stats = {}
         for side in SIDES:
             th_a, sh_a = [], []
@@ -864,21 +874,34 @@ def polish_clip(
                 p_th = mw_p @ arm.pose.bones[f"mixamorig:{side}UpLeg"].head
                 p_kn = mw_p @ arm.pose.bones[f"mixamorig:{side}Leg"].head
                 p_ft = mw_p @ arm.pose.bones[f"mixamorig:{side}Foot"].head
-                # Mixamo forward is -Y, down is -Z
+                # Mixamo forward is -Y, down is -Z (+ angle = limb forward, - angle = limb backward)
                 th_a.append(math.degrees(math.atan2(-(p_kn.y - p_th.y), -(p_kn.z - p_th.z))))
                 sh_a.append(math.degrees(math.atan2(-(p_ft.y - p_kn.y), -(p_ft.z - p_kn.z))))
             m_th = sum(th_a) / len(th_a)
             m_sh = sum(sh_a) / len(sh_a)
-            # Only correct forward thigh / bent-knee lean (never distort wide/back stances)
-            rot_th = max(0.0, min(10.5, 0.88 * (m_th - 0.5))) if m_th > 1.8 else 0.0
-            # Target clean shin back-slope (-3.0 deg) matching passive_marker_man rest & keeping ankle under pelvis
-            sh_target = -3.0
-            rot_sh = max(-8.0, min(5.0, m_sh - sh_target)) if (rot_th > 0.5 or (m_th - m_sh) > 7.0) else 0.0
-            # Guard against knee hyperextension: ensure new thigh_fwd - new shin_fwd >= 2.5 deg
+
+            if is_staggered:
+                if side == "Right":
+                    # Right anchor leg planted cleanly BACK behind torso plumb-line (matches Stock RftY=-0.085m, RshA=-16.7d!)
+                    th_target = -3.8
+                    sh_target = -11.5
+                else:
+                    # Left balance leg comfortably forward (matches Stock LftY=+0.02m, LshA=-7d!)
+                    th_target = +2.2
+                    sh_target = -3.5
+            else:
+                # Symmetric attention/action stance: both heels cleanly grounded beneath torso plumb-line
+                th_target = -1.2
+                sh_target = -5.8
+
+            # Only shift backward (or softly toward staggered target) within natural anatomical limits
+            rot_th = max(-8.0, min(14.0, 0.92 * (m_th - th_target)))
+            rot_sh = max(-10.0, min(14.0, 0.92 * (m_sh - sh_target)))
+            # Guard against knee hyperextension: ensure new thigh_fwd - new shin_fwd >= 3.0 deg
             new_th_est = m_th - rot_th
             new_sh_est = m_sh - rot_sh
-            if (new_th_est - new_sh_est) < 2.5:
-                rot_sh = m_sh - (new_th_est - 2.5)
+            if (new_th_est - new_sh_est) < 3.0:
+                rot_sh = m_sh - (new_th_est - 3.0)
             leg_stats[side] = (rot_th, rot_sh)
 
         if any(abs(rt) > 0.3 or abs(rs) > 0.3 for rt, rs in leg_stats.values()):
@@ -942,8 +965,8 @@ def polish_clip(
     # Removes systematic monocular forward spine hunch + tech-neck BEFORE gaze calibration
     w_spine = 0.0 if clip_name in POSTURE_EXEMPT_SPINE else (0.35 if clip_name in POSTURE_LIGHT_SPINE else 1.0)
     w_neck = 0.0 if clip_name in POSTURE_EXEMPT_NECK else (0.55 if clip_name in POSTURE_LIGHT_NECK else 1.0)
-    # On walk, raw indoor mocap has an extra +4 deg forward pelvic/thoracic lean vs balanced athletic walk
-    extra_walk_spine = -1.3 if clip_name == "walk" else 0.0
+    # On walk, raw indoor mocap has an extra +4 deg forward lean; pause1/pause2 sit ~1 deg forward of Stock shoulders
+    extra_walk_spine = -1.3 if clip_name == "walk" else (-0.45 if clip_name in ("pause1", "pause2") else 0.0)
     if w_spine > 0.0 or w_neck > 0.0:
         for bn, ext_deg in (
             ("mixamorig:Spine",  -1.6 * w_spine + extra_walk_spine),
