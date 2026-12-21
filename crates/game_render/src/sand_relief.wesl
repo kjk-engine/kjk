@@ -339,7 +339,10 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     // Keep the traced sun shadows independent of this material response.
     let slip = smoothstep(0.135, 0.255, -grade) * smoothstep(0.017 * s, 0.024 * s, surface);
     let response = mix(lee * shoulder, slip, ground.sand_spill.w);
-    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response;
+    // Past a few metres a lee face is thinner than a pixel. Its shade eases
+    // off there, or it breaks into dashes.
+    let near_face = 1.0 - 0.75*smoothstep(7.0,16.0,range);
+    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face;
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
     let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);

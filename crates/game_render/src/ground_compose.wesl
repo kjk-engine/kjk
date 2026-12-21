@@ -556,7 +556,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.070,0.215,span))*floor_share;
+    let resolve = (1.0 - smoothstep(0.052,0.165,span))*floor_share;
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -603,9 +603,9 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let whole = smoothstep(0.006,0.038,deposit.x/max(ground.sand_shape.x,0.001));
     let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
     let kept = 1.0 - pressed;
-    let sharp = floor_share*(1.0-smoothstep(0.050,0.155,span));
+    let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
     let slipped = smoothstep(0.05,0.42,-deposit.y)*sharp*kept
-        + 0.95*smoothstep(0.02,0.30,-broad.y)*drift;
+        + 0.40*smoothstep(0.02,0.30,-broad.y)*drift;
     let hollow = smoothstep(0.0,0.010,0.0205-deposit.x)*resolve*kept;
     grain *= (1.0 - vec3<f32>(0.36,0.43,0.51)*slipped)*(1.0 - vec3<f32>(0.09,0.11,0.14)*hollow);
     // A boot turns up the darker, coarser sand under the pale skin.
@@ -614,8 +614,15 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
         + 0.38*sand_noise(p*vec2<f32>(0.23,0.17)+vec2<f32>(6.7,2.2));
+    // Seen from standing height the ripples' shade averages out over their
+    // long lit backs, so the open ground glows.
+    // The pixel's short side grows with distance alone, so a low camera does
+    // not bring the glow forward onto the ripples at its feet.
+    let away = min(length(dx),length(dy));
+    let afar = smoothstep(0.0055,0.019,away);
+    grain *= 1.0 + vec3<f32>(0.13,0.15,0.13)*afar;
     let sorted_field = smoothstep(0.30,0.70,field)-0.5;
-    grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*sorted_field;
+    grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(sorted_field+0.28*afar);
 
     let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve;
     let sorted = vec3<f32>(0.023,0.065,0.112)*peak - vec3<f32>(0.063,0.125,0.175)*lag;
@@ -633,6 +640,20 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // Slow tongues of paler drift along the wind.
     let tongue = sand_noise(p*vec2<f32>(0.075,0.31)+0.4*bend);
     let reach = smoothstep(0.004,0.023,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
+    // Low swells, seven metres from crest to crest, roll the open ground
+    // toward the dunes. They are the slope of one smooth height, so the suns
+    // light their backs and shade their far sides. They lie down on steep
+    // ground and behind the wrecks.
+    let sweep = sand_noise(p*vec2<f32>(0.044,0.094));
+    let feed = smoothstep(0.18,0.80,0.57*sweep+0.43*tongue);
+    let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
+    let run = p.x + 2.76*sweep + 0.65*sin(0.52*p.y+0.19*p.x);
+    let roll = 0.84*run + 1.45*tongue;
+    let rolled = roll + 0.54*sin(roll);
+    let swell_share = basin*smoothstep(0.004,0.013,away)*(0.56+0.72*feed)*(1.0-smoothstep(0.68,2.1,span));
+    let swell_grade = swell_share*0.31*0.84*cos(rolled)*(1.0+0.54*cos(roll));
+    let bar = 0.115*swell_share*sin(rolled) + 0.43*swell_grade;
+    grain *= 1.0 + vec3<f32>(0.65,1.0,1.26)*bar;
     let drift_tone = 0.19*wake.x+0.082*reach*(tongue-0.5);
     grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
     let strata = sand_deposit((p + 0.45*vec2<f32>(bend,streaks)) * 0.105);
@@ -679,7 +700,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let dune = vec2<f32>(dot(sx,vec2<f32>(0.76,0.084)),dot(sy,vec2<f32>(0.76,0.084)));
     let grade = dune * mix(0.24,1.13,hill) + 0.21*wind_cut*strata.yz
         + 0.55*drift*broad.yz + deposit.yz*(1.0-traced)*resolve*0.69;
-    let slope = wind * grade.x + side * (grade.y+wake.y) + uphill_grade;
+    let slope = wind * (grade.x+swell_grade) + side * (grade.y+wake.y) + uphill_grade;
     let facet = nr.rg * 2.0 - 1.0;
     let n = normalize(vec3<f32>(facet * ground.sand_grain.y - slope, 1.0));
     let tint = vec3<f32>(1.0,0.985,0.96);
