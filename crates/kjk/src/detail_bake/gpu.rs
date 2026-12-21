@@ -982,9 +982,10 @@ fn one_of_each(
     kept
 }
 
-/// A corner's coordinates as bits, the key of `one_of_each`.
+/// A corner's coordinates as bits, with -0.0 taken as 0.0, so two triangles
+/// whose corners are equal have equal keys (`one_of_each`).
 fn corner_bits(corner: Vec3) -> [u32; 3] {
-    corner.to_array().map(f32::to_bits)
+    corner.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
 /// `values` (`Tri` in `gpu.wgsl`, five values to a triangle) with each
@@ -1612,15 +1613,17 @@ pub(super) fn bake_lights(
         .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
         .collect();
     // Triangles that lie on each other in one group leave one of them in
-    // the structure (`one_of_each`).
+    // the structure (`one_of_each`). Triangles of two groups are left as
+    // they are, because each group's mask leaves it out of some rays.
     let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
     let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
-    let before = blocking.len() + held.iter().map(Vec::len).sum::<usize>();
+    let before = blocking.len() + glass.len() + held.iter().map(Vec::len).sum::<usize>();
     let blocking = one_of_each(&blocking, (surfaces, facts), &mut twins, &mut sides);
+    let glass = one_of_each(&glass, (surfaces, facts), &mut twins, &mut sides);
     let held: Vec<Vec<u32>> = (held.iter())
         .map(|tris| one_of_each(tris, (surfaces, facts), &mut twins, &mut sides))
         .collect();
-    let left_out = before - blocking.len() - held.iter().map(Vec::len).sum::<usize>();
+    let left_out = before - blocking.len() - glass.len() - held.iter().map(Vec::len).sum::<usize>();
     if left_out > 0 {
         outln!(
             "  {left_out} triangles lie exactly on another and are left out of the acceleration structure. {} of them face the other way and are twins",
