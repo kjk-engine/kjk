@@ -18,7 +18,7 @@ const NONE: u32 = u32::MAX;
 const FILL_ROUNDS: usize = super::super::FILL_RINGS;
 // The rounds take turns writing the second pair of fields and the first, so
 // an even number of rounds ends in the fields the bounce pass reads.
-const _: () = assert!(FILL_ROUNDS % 2 == 0);
+const _: () = assert!(FILL_ROUNDS.is_multiple_of(2));
 /// The room each pass's `Ops` takes in their buffer: the most any card asks
 /// a dynamic offset to be aligned to.
 const OPS_STRIDE: u64 = 256;
@@ -45,7 +45,7 @@ pub(super) struct FieldPasses {
     /// round.
     group: wgpu::BindGroup,
     swapped: wgpu::BindGroup,
-    ops: wgpu::Buffer,
+    _ops: wgpu::Buffer,
     base: wgpu::Buffer,
     acc_a: wgpu::Buffer,
     acc_b: wgpu::Buffer,
@@ -273,7 +273,7 @@ impl FieldPasses {
             smooth: pipeline("smooth_bounce"),
             group,
             swapped,
-            ops,
+            _ops: ops,
             base,
             acc_a,
             acc_b,
