@@ -463,6 +463,45 @@ pub struct BodyRig {
     /// (`(node_index, rotation, is_thumb)`), avoiding per-frame allocations
     /// and string lowercasing in `hold_guns` and grenade finger curling.
     fingers: StanceFingers,
+    /// How long its right arm is, from the shoulder to the wrist, as a
+    /// share of the arm that the third-person gun stances were measured on
+    /// (`arm_reach`).
+    pub(crate) reach: f32,
+}
+
+/// The length of the arm the third-person gun stances were measured on
+/// (`fp_hands::Outside`), from the shoulder (`rbicep_g`) to the elbow
+/// (`rforearm_g`) and on to the wrist (`rhand_g`), in metres: the
+/// player's male body's, K1's `pmbam` on `S_Male02`.
+const STANCE_ARM_M: f32 = 0.548;
+
+/// How long `ir`'s right arm is as a share of the arm that the gun stances
+/// were measured on (`STANCE_ARM_M`), kept within 0.75 to 1.25; 1 for a
+/// body without the arm's nodes.
+///
+/// KOTOR 1's female bodies have arms 0.47 to 0.50 m long (`pfbas` to
+/// `pfbal`), 86% to 91% of the male body's. With the guns held where the
+/// male body holds them, a woman's arms could not reach a pair of pistols
+/// held ready. Her arms would stand straight, her shoulders would shrug in
+/// toward the guns (`asset_ja::rig::hold_collars`), and the two guns would
+/// come together before her chest, one over the other.
+pub(crate) fn arm_reach(ir: &ModelIr) -> f32 {
+    let at = |name: &str| {
+        let node = ir.node_index(name)?;
+        Some(
+            Mat4::from_cols_array_2d(&ir.nodes[node].world)
+                .transpose()
+                .w_axis
+                .truncate(),
+        )
+    };
+    let length = (|| {
+        let (shoulder, elbow, wrist) = (at("rbicep_g")?, at("rforearm_g")?, at("rhand_g")?);
+        Some(shoulder.distance(elbow) + elbow.distance(wrist))
+    })();
+    length
+        .filter(|length| *length > 0.1)
+        .map_or(1.0, |length| (length / STANCE_ARM_M).clamp(0.75, 1.25))
 }
 
 impl BodyRig {
@@ -528,6 +567,7 @@ impl BodyRig {
             breath_nodes,
             weapon_hook,
             fingers: BTreeMap::new(),
+            reach: arm_reach(ir),
         }
     }
 
@@ -1168,6 +1208,28 @@ fn ready_anim(weapon: Weapon) -> &'static str {
     }
 }
 
+/// Angles off straight ahead (degrees, `Figure::dive`) over which a forward
+/// roll eases into turning along its travel direction: none below the first,
+/// full above the second, so slight heading noise never pops.
+const DIVE_RAMP_DEG: (f32, f32) = (5.0, 15.0);
+/// How fast a roll must move across the floor before its way is noted
+/// (units a second, `Figure::note_roll`).
+const DIVE_LEAST_SPEED: f32 = 60.0;
+/// The share of the roll over which the body turns into the dive, and the
+/// shares between which it turns back as it stands up.
+const DIVE_TURN_IN: f32 = 0.14;
+const DIVE_TURN_BACK: (f32, f32) = (0.55, 0.92);
+/// The shares of the roll over which the dive's pose comes in at its start
+/// and goes out at its end, so that it joins the poses the sim blends from
+/// and to.
+const DIVE_BLEND: (f32, f32) = (0.10, 0.12);
+
+/// How much of the dive's pose shows `through` a roll (0 to 1).
+fn dive_weight(through: f32) -> f32 {
+    let ease = crate::fp_hands::smoothstep;
+    ease(0.0, DIVE_BLEND.0, through) * (1.0 - ease(1.0 - DIVE_BLEND.1, 1.0, through))
+}
+
 /// How long a get-up blends in from the pose the body lay in (ms).
 const RISE_BLEND_MS: f32 = 400.0;
 /// The share of a get-up through which it keeps the turn that lays it
@@ -1419,8 +1481,22 @@ pub struct Figure {
     /// It holds a gun that shoots up before the eyes it is looked through,
     /// as last posed (`gun_aim`).
     gunned: bool,
+    /// How it stands with its gun out, seen from outside, as last aimed
+    /// (`gun_aim`): none with no gun out.
+    posture: Option<asset_ja::rig::Posture>,
     /// The camera looks through its eyes, as last posed.
     looked: bool,
+    /// Which way its dodge roll travels, from the way it faces (game
+    /// degrees, to the left above 0), while it rolls (`note_roll`).
+    roll_way: Option<f32>,
+    /// Until when (sim ms) its head hangs limp: while its body falls as a
+    /// ragdoll, and for `ragdolls::RISE_MS` after, while the body eases up
+    /// out of the fall (`head_look::Head::go_limp`).
+    limp_until: f64,
+    /// The frames of JA's forward roll (`BOTH_ROLL_F`): its first frame and
+    /// how many it has. A dodge roll to a side is drawn with them on a
+    /// body seen from outside (`Figure::dive`).
+    dive_frames: Option<(i32, i32)>,
     /// The camera looks through its eyes and it holds a blade, as of the
     /// last snapshot followed. Its standing, walking and running then
     /// blend into each other over `FP_GAIT_BLEND_MS` (`Figure::adopt`).
@@ -1832,6 +1908,11 @@ impl Figure {
             grenade_prime: 0.0,
             grenade_from: None,
             looked: false,
+            roll_way: None,
+            limp_until: 0.0,
+            dive_frames: (rig.sequences.get(Anim::BOTH_ROLL_F.name()))
+                .map(|sequence| (sequence.first_frame, sequence.frame_count))
+                .filter(|&(_, count)| count > 1),
             smooth_gaits: false,
             gait_changed: None,
             push_way: None,
@@ -1844,6 +1925,7 @@ impl Figure {
             eye_view: EYE_VIEW,
             eye_turn: [0.0; 2],
             gunned: false,
+            posture: None,
             blade: false,
             readied: false,
             embattled: false,
@@ -2877,6 +2959,24 @@ impl Figure {
         // first frame, unblended, would take the turn below as well.
         let from = self.rising.and_then(|rising| rising.legs_from_ms);
         let mut pose = g2.pose(from.map_or(ms as f32, |from| from.max(ms as f32)));
+        // A dodge roll to a side is drawn as a dive (`dive`): JA's forward
+        // roll, with the whole body turned toward the side below. A roll
+        // along a diagonal is the sim's forward roll already, and only
+        // turns.
+        if let (Some((through, _, true)), Some((first, count))) = (self.dive(ms), self.dive_frames)
+        {
+            let weight = dive_weight(through);
+            if weight > 0.0 {
+                let last = (first + count - 1) as f32;
+                let at = (first as f32 + through * (count - 1) as f32).min(last);
+                let low = at.floor();
+                let (a, b) = (g2.frame_pose(low), g2.frame_pose((low + 1.0).min(last)));
+                for (bone, local) in pose.iter_mut().enumerate() {
+                    let dived = g2.mix(bone, a[bone], b[bone], at - low);
+                    *local = g2.mix(bone, *local, dived, weight);
+                }
+            }
+        }
         let spine = self.aim_pose(&mut pose, ms);
         if let Some(turned) = &self.turned {
             for (index, &(name, angles)) in turned.bones.iter().enumerate() {
@@ -2897,11 +2997,101 @@ impl Figure {
         {
             // A get-up turned to start where the death left the body,
             // once its legs have taken it up (`adopt`).
-            let turn = self.rising_turn(ms);
+            let turn = self.body_turn(ms);
             let yaw = Quat::from_rotation_z((turned.legs_yaw + turn).to_radians());
             pose[root] = (yaw * pose[root].0, yaw * pose[root].1);
         }
         pose
+    }
+
+    /// The dive that a dodge roll is drawn as at `ms` on a body seen from
+    /// outside: how far through the roll the body is (0 to 1), how far the
+    /// dive turns the body (game degrees, to the left above 0), and whether
+    /// the roll's own pose gives way to JA's forward roll. None while its
+    /// legs play no such roll, for the body looked through, and for a roll
+    /// straight ahead, which needs no turn.
+    ///
+    /// JA's rolls to the side (`BOTH_ROLL_L`, `BOTH_ROLL_R`) tip the body
+    /// over sideways with its chest toward the camera. They are drawn as a
+    /// dive instead. The body turns toward the way it rolls, dives head
+    /// first and rolls over its shoulder, and turns back to where it looked
+    /// as it stands up. The dive is JA's forward roll (`BOTH_ROLL_F`),
+    /// played over the same time as the roll (`dive_frames`).
+    ///
+    /// The body turns toward the way the roll really travels (`roll_way`),
+    /// so a roll along a diagonal is a dive along that diagonal. The sim
+    /// plays its forward roll for any roll with some forward in it. Without
+    /// the turn, a diagonal roll would be drawn facing straight ahead while
+    /// the body slid off to the side.
+    ///
+    /// The sim still plays its own roll, so the roll goes as far and takes
+    /// as long as before, and every machine in a game agrees on it. A roll
+    /// backward is drawn as before. The body looked through its own eyes
+    /// keeps the sim's roll, because its camera rides its head.
+    fn dive(&self, ms: f64) -> Option<(f32, f32, bool)> {
+        if self.looked {
+            return None;
+        }
+        let legs = self.adopted[0]?;
+        let (turn, swapped) = match legs.anim {
+            Anim::BOTH_ROLL_L => (self.roll_way.unwrap_or(90.0).clamp(45.0, 135.0), true),
+            Anim::BOTH_ROLL_R => (self.roll_way.unwrap_or(-90.0).clamp(-135.0, -45.0), true),
+            Anim::BOTH_ROLL_F => {
+                let raw = self.roll_way?.clamp(-80.0, 80.0);
+                let ramp = crate::fp_hands::smoothstep(DIVE_RAMP_DEG.0, DIVE_RAMP_DEG.1, raw.abs());
+                let turn = raw * ramp;
+                if turn.abs() <= 1e-3 {
+                    return None;
+                }
+                (turn, false)
+            }
+            _ => return None,
+        };
+        let playback = legs.playback;
+        let length = (playback.end_frame - playback.start_frame) as f32;
+        if length <= 0.0 {
+            return None;
+        }
+        let through = (playback.frame_at(ms as i64) - playback.start_frame as f32) / length;
+        (through.is_finite()).then(|| (through.clamp(0.0, 1.0), turn, swapped))
+    }
+
+    /// How far a dive turns the body at `ms` (game degrees, added to
+    /// `legs_yaw`): toward the way it rolls as the dive begins, and back as
+    /// the body stands up (`DIVE_TURN_IN`, `DIVE_TURN_BACK`).
+    fn dive_turn(&self, ms: f64) -> f32 {
+        self.dive(ms).map_or(0.0, |(through, turn, _)| {
+            let ease = crate::fp_hands::smoothstep;
+            let turned = ease(0.0, DIVE_TURN_IN, through)
+                * (1.0 - ease(DIVE_TURN_BACK.0, DIVE_TURN_BACK.1, through));
+            turn * turned
+        })
+    }
+
+    /// Notes which way a dodge roll travels, for its dive (`dive`): the
+    /// angle from the way the body faces (`faces`, game degrees) to the way
+    /// it moves across the floor, to the left above 0. It is taken while
+    /// the roll moves fast enough to tell (`DIVE_LEAST_SPEED`) and kept as
+    /// the roll slows down, until the roll ends.
+    fn note_roll(&mut self, at: &Blended, faces: f32) {
+        let rolls = matches!(
+            at.state.legs.anim,
+            Anim::BOTH_ROLL_F | Anim::BOTH_ROLL_L | Anim::BOTH_ROLL_R
+        );
+        if !rolls {
+            self.roll_way = None;
+            return;
+        }
+        let [x, y, _] = at.state.velocity;
+        if x.hypot(y) >= DIVE_LEAST_SPEED {
+            let heading = y.atan2(x).to_degrees();
+            self.roll_way = Some((heading - faces + 180.0).rem_euclid(360.0) - 180.0);
+        }
+    }
+
+    /// The turn (game degrees) added to `legs_yaw`: a get-up's and a dive's.
+    fn body_turn(&self, ms: f64) -> f32 {
+        self.rising_turn(ms) + self.dive_turn(ms)
     }
 
     /// Get-up turn (game degrees) added to `legs_yaw` while rising from a fall.
@@ -3095,6 +3285,10 @@ struct Clips {
     /// The nodes left as the last clip put them (`held_nodes`).
     held: Vec<bool>,
     lean: Option<Lean>,
+    /// How far down into its crouch it is (0 to 1), and when (sim ms) that
+    /// was last eased (`acting::CROUCH`).
+    kneel: f32,
+    kneel_ms: Option<f64>,
 }
 
 const PAUSE: usize = 0;
@@ -3109,6 +3303,12 @@ const READY_AT: usize = 6;
 /// Past the ready stances, its walk with a rifle held up at `RIFLE_AT` and
 /// its run at the next (`acting::RIFLE_GAIT` among its scripted clips).
 const RIFLE_AT: usize = READY_AT + 100;
+/// Past those, its crouch at `CROUCH_AT` and its crouched walk at the next
+/// (`acting::CROUCH` among its scripted clips).
+const CROUCH_AT: usize = RIFLE_AT + 100;
+/// How long a body on its own clips takes to go down into its crouch, or
+/// to stand up out of it (ms).
+const KNEEL_MS: f64 = 250.0;
 
 /// How a body is posed.
 enum Look {
@@ -4774,6 +4974,8 @@ impl Cast {
                 rest: rest_of(&placed.ir),
                 held: held_nodes(&placed.ir, pause.as_deref()),
                 lean: Lean::new(view.ground_tilt),
+                kneel: 0.0,
+                kneel_ms: None,
             }))
         };
         let gait = crate::gait::GaitClips {
@@ -5679,7 +5881,7 @@ impl Cast {
             };
             let blasted = blasted(&at, ms);
             if at.alive && blasted.is_none() {
-                self.ragdolls.rise(id);
+                self.ragdolls.rise_eased(id, ms);
             }
             let still = self.ragdolls.still(id);
             let shared_ms = ms;
@@ -6833,7 +7035,8 @@ const BLASTED_MS: f64 = 150.0;
 /// from then, the throw's velocity carried, not knocked down by JA's clip,
 /// and a death meanwhile (the scene's that follows its blast: TSL's Sith
 /// troopers on the Ravager, pushed from `wp_explosion` and killed 0.9 s on)
-/// lets it lie as it fell; alive past the knockdown, it rises.
+/// lets it lie as it fell; alive past the knockdown, it rises, easing up
+/// out of its fall (`ragdolls::Ragdolls::rise_eased`).
 fn blasted(at: &Blended, ms: f64) -> Option<u64> {
     let blasted = at.fighter.as_ref()?.blasted_ms;
     let since = (ms as u64).checked_sub(blasted)?;
@@ -7383,6 +7586,7 @@ fn gun_aim(
     (wielded, armed, drawn, under): (Option<&Wielded>, bool, Option<DrawPose>, f32),
     ms: f64,
     (to_model, soles, eye, sighted, own): (Quat, Vec3, Option<Vec3>, Option<Vec3>, bool),
+    body_reach: f32,
 ) -> Vec<Aim> {
     // What shoots nothing (a stun baton) is held up only before the eye.
     let guns = wielded.map_or([None, None], Wielded::held_ups);
@@ -7451,7 +7655,16 @@ fn gun_aim(
     // (`fp_hands::Carry`). A single pistol looked through the own eyes is
     // held in both hands or in one, as the "Pistol grip" option says
     // (`fp_hands::pistol_grip`), at the hip and at the sights alike.
-    let both = crate::fp_hands::pistol_grip();
+    // Seen from outside, the player's own single pistol is held in the grip
+    // that the same option says, and every other character holds a single
+    // pistol in both hands.
+    let lone_pistol = wielded.is_some_and(Wielded::single_pistol);
+    let one_hand = own && !crate::fp_hands::pistol_grip();
+    let both = if eye.is_some() {
+        crate::fp_hands::pistol_grip()
+    } else {
+        lone_pistol && !one_hand
+    };
     // A gun that shoots, alone in the hand, looked through the own eyes. A
     // gun held in both hands as a rifle is takes its own hold before this
     // counts (`first`).
@@ -7464,7 +7677,7 @@ fn gun_aim(
         match (gun.map(|gun| gun.blaster), two_handed) {
             (Some(sim::combat::sheet::Blaster::Repeater), true) => crate::fp_hands::Hold::Heavy,
             (_, true) => crate::fp_hands::Hold::Rifle,
-            _ if both && single_pistol(gun) => crate::fp_hands::Hold::BothHands,
+            _ if both && (single_pistol(gun) || eye.is_none()) => crate::fp_hands::Hold::BothHands,
             _ => crate::fp_hands::Hold::Pistol,
         }
     });
@@ -7478,12 +7691,25 @@ fn gun_aim(
             Some(crate::fp_hands::Hold::Pistol | crate::fp_hands::Hold::BothHands)
         )
         && guns[0].is_some_and(|(gun, _)| single_pistol(gun));
-    if pistol_grip {
+    // A single pistol seen from outside eases between the grips too, as its
+    // holder's commands change the grip.
+    if pistol_grip || (eye.is_none() && lone_pistol) {
         figure.grip.step(both, frame_ms / 1000.0);
     } else {
         figure.grip.snap(both);
     }
     let grip = figure.grip.both(both);
+    // How the first gun is held on a body seen from outside, and how its
+    // holder stands with it (`fp_hands::Outside`).
+    let stance = |left: bool| match (eye, first) {
+        (None, Some(kind)) => Some(crate::fp_hands::Outside::of(
+            kind,
+            (pair, left),
+            grip,
+            wielded.is_some_and(Wielded::heavy_repeater),
+        )),
+        _ => None,
+    };
     if first.is_some() {
         let now = ms.max(0.0) as u64;
         let fighter = at.fighter.as_ref();
@@ -7570,6 +7796,12 @@ fn gun_aim(
             ms,
         );
     }
+    // How a man stands with the gun out, seen from outside
+    // (`asset_ja::rig::Posture`): none with the gun away.
+    figure.posture = stance(false).filter(|_| up).map(|stance| {
+        let (lean, sink) = stance.posture(&figure.carry);
+        asset_ja::rig::Posture { lean, sink }
+    });
     let mut aims = Vec::new();
     for (hand, gun) in guns.into_iter().enumerate() {
         let aim = &mut figure.aim[hand];
@@ -7802,12 +8034,11 @@ fn gun_aim(
             _ => (target * UNIT, None, Vec3::Z, None),
         };
         let hold = hold.map(|hold| to_model * (hold - soles));
-        // Seen from outside, a gun that is not raised is carried as its
-        // holder's state says (`fp_hands::Carry::carried`): low and ready
-        // at ease, and at a run. A gun ready in a fight keeps JA's own
-        // ready pose. The holds are a body's own (`fp_hands::Hold::outside`),
-        // measured from the middle between its shoulders as they are drawn
-        // (`asset_ja::rig::Ease`).
+        // Seen from outside, a gun is carried as its holder's state says
+        // (`fp_hands::Carry::pose_outside`): at the low ready, ready,
+        // aiming, and at a run. The holds are a body's own
+        // (`fp_hands::Outside`), measured from the middle between its
+        // shoulders as they are drawn (`asset_ja::rig::Ease`).
         //
         // The frame they are measured in is level and turns only with the
         // way the body looks. It does not tip with the look. A player seen
@@ -7816,26 +8047,55 @@ fn gun_aim(
         // the belly, with the hands at the hips and the elbows out. It does
         // not lean with the body either, so a body that leans into a run
         // does not leave the hold behind.
-        let ease = match (eye, first) {
-            // A pair of pistols is always held so, ready and raised too,
-            // each gun before its own shoulder (`fp_hands::OUTSIDE_PAIR`).
-            // Its frame follows the look up and down as far as the guns
-            // are ready. A player's pair seen from behind points toward
-            // the point under the crosshair, both guns along the line from
-            // the middle between their muzzles, so they stay side by side.
-            // The guns keep their shots' kick, and the hold fades with the
-            // aim, so a pair put away eases back to the body's own pose.
-            (None, Some(_)) if pair && stow.is_none_or(|stow| stow.share < 1e-3) => {
-                let share = weight.min(1.0) * crate::fp_tune::get().third;
+        //
+        // Every gun seen from outside is held in its own stance
+        // (`fp_hands::Outside`): at the low ready, ready and aiming. Its
+        // frame follows the look up and down as far as the gun is ready.
+        //
+        // - A shot fired without [Aim] held leaves the gun where the ready
+        //   stance holds it. The ready stance points every gun level, so
+        //   the shot leaves from it, and the gun does not go up and down
+        //   with every shot.
+        // - A rifle raised to aim is placed by its stock at the shoulder
+        //   (`Aim::butt`), so its stance lets go of it as far as it is
+        //   raised (`lifted`).
+        // - A player's pair seen from behind points toward the point under
+        //   the crosshair, both guns along the line from the middle between
+        //   their muzzles, so they stay side by side.
+        //
+        // The guns keep their shots' kick, and the stance fades with the
+        // aim, so a gun put away eases back to the body's own pose. Before,
+        // only a pair was held so. Any other gun that was ready and not at
+        // a run kept JA's own ready pose, and a single pistol was always
+        // held in one hand.
+        let outside = stance(side == Side::Left);
+        let shouldered = outside.is_some_and(crate::fp_hands::Outside::shouldered);
+        let lifted = raised.clamp(0.0, 1.0);
+        let ease = match outside {
+            Some(stance) => {
+                let kept = if shouldered { 1.0 - lifted } else { 1.0 };
+                let share = weight.min(1.0) * kept * crate::fp_tune::get().third;
                 (share > 1e-3).then(|| {
+                    let stocked = handling.support.is_some() && !hand_alone;
+                    let length = if stocked {
+                        (shape.muzzle - shape.seat).dot(shape.barrel).max(0.2)
+                    } else {
+                        0.0
+                    };
                     let mirrored = if side == Side::Left { -1.0 } else { 1.0 };
+                    // The stances were measured on the player's male body.
+                    // Scaling the pose's anchor (stock seat for stocked guns,
+                    // muzzle for pistols) by `BodyRig::reach` fits the gun to
+                    // the holder's arm length without shrinking or stretching
+                    // a stocked gun's rigid barrel length.
                     let pose = figure
                         .carry
-                        .pose_outside(&crate::fp_hands::Hold::outside_pair());
+                        .pose_outside(&stance.poses())
+                        .scaled(body_reach);
                     let follows = figure.carry.follows_view();
                     let (muzzle, aim) = crate::fp_hands::carried_outside_looking(
                         pose,
-                        (0.0, mirrored),
+                        (length, mirrored),
                         [at.view[0] * follows, at.view[1]],
                     );
                     let aim = match pair_way {
@@ -7853,30 +8113,7 @@ fn gun_aim(
                     }
                 })
             }
-            (None, Some(kind)) if stow.is_none_or(|stow| stow.share < 1e-3) => {
-                let share = figure.carry.carried()
-                    * (1.0 - raised.clamp(0.0, 1.0))
-                    * crate::fp_tune::get().third;
-                (share > 1e-3).then(|| {
-                    let stocked = handling.support.is_some() && !hand_alone;
-                    let length = if stocked {
-                        (shape.muzzle - shape.seat).dot(shape.barrel).max(0.2)
-                    } else {
-                        0.0
-                    };
-                    let mirrored = if side == Side::Left { -1.0 } else { 1.0 };
-                    let pose = figure.carry.pose_outside(&kind.outside());
-                    let (muzzle, aim) =
-                        crate::fp_hands::carried_outside(pose, (length, mirrored), at.view[1]);
-                    asset_ja::rig::Ease {
-                        hold: to_model * muzzle,
-                        target: to_model * aim,
-                        share: share.min(1.0),
-                        kicks: false,
-                    }
-                })
-            }
-            _ => None,
+            None => None,
         };
         // A pistol held in both hands has the left hand beside its grip,
         // over the fingers of the right hand (`GunShape::beside_grip`). A
@@ -7890,7 +8127,7 @@ fn gun_aim(
                 Some(crate::fp_hands::Hold::Pistol | crate::fp_hands::Hold::BothHands)
             )
             && grip > 0.0
-            && single_pistol(gun);
+            && (single_pistol(gun) || (eye.is_none() && lone_pistol));
         let on_gun = if both_hands { grip } else { 1.0 };
         // A baton held before the eyes is turned by the hand's own ways: the
         // weapon node's origin is the grip, its +Y the way the hand points
@@ -7922,19 +8159,27 @@ fn gun_aim(
             // Looked through its own eyes, the body takes its left hand
             // off the gun to hold it out for a Force power (`casts`), and
             // off a single pistol held in one hand.
+            // Seen from outside, the left hand is on a single pistol as far
+            // as its grip is in both hands.
             support_free: if eye.is_some() {
                 figure.casting.max(1.0 - on_gun)
             } else {
-                0.0
+                1.0 - on_gun
             },
-            // Both hands on a gun seen from outside: its stock at the
-            // shoulder.
-            butt: (handling.support.is_some() && !hand_alone && eye.is_none())
-                .then_some((shape.seat, raised)),
+            // Both hands on a rifle seen from outside: its stock at the
+            // shoulder, as far as it is raised or a shot brings it up. A
+            // repeating blaster stays at the hip (`Outside::shouldered`).
+            butt: (handling.support.is_some() && !hand_alone && shouldered)
+                .then_some((shape.seat, lifted)),
             // Looked through its own eyes, a single pistol at the hip has its
             // right elbow pointed the way its grip says (`pistol_elbow_deg`),
             // so the wrist stays natural. Raised to the eye, the elbow goes
-            // back to where the pose has it.
+            // back to where the pose has it. Seen from outside, each stance
+            // says which way its gun arm's elbow points
+            // (`fp_hands::Outside::elbow`): back while the arm hangs at the
+            // low ready, and down and a little out while it is held up.
+            // Without that, the elbows of a pair would stay where the body's
+            // own animation has them, out to the sides.
             elbow: match (eye, first) {
                 (
                     Some(_),
@@ -7943,8 +8188,14 @@ fn gun_aim(
                     crate::fp_hands::pistol_elbow_deg(grip).to_radians(),
                     1.0 - figure.carry.sighted(),
                 )),
+                (None, Some(_)) => outside
+                    .and_then(|stance| stance.elbow(&figure.carry))
+                    .map(|(out, _)| (out, 1.0)),
                 _ => None,
             },
+            elbow_back: outside
+                .and_then(|stance| stance.elbow(&figure.carry))
+                .map_or(0.0, |(_, back)| back),
             forward: handling.forward,
             kick: (push.up_deg.to_radians(), push.back_m),
             kick_pivot: push.pivot,
@@ -8139,8 +8390,14 @@ fn reaim(
 }
 
 /// Puts the support hand of `aim`'s gun back on it (`Retargeter::regrip`)
-/// on the body whose rig is `rig`, its nodes posed as they stand.
-fn regrip<T: Transforms>(rig: &BodyRig, aim: &Aim, nodes: &[Entity], transforms: &mut T) {
+/// on the body whose rig is `rig`, its nodes posed as they stand. The hand
+/// takes the gun at the place the body's last pose found (`eased`).
+fn regrip<T: Transforms>(
+    (rig, eased): (&BodyRig, &asset_ja::rig::Eased),
+    aim: &Aim,
+    nodes: &[Entity],
+    transforms: &mut T,
+) {
     if aim.support.is_none() || aim.stow.is_some_and(|stow| stow.share > 0.0) {
         return;
     }
@@ -8152,7 +8409,7 @@ fn regrip<T: Transforms>(rig: &BodyRig, aim: &Aim, nodes: &[Entity], transforms:
     let Some(globals) = globals else {
         return;
     };
-    for (node, global) in rig.retargeter.regrip(&globals, aim) {
+    for (node, global) in rig.retargeter.regrip(&globals, aim, eased) {
         let parent = (rest.get(node).and_then(|r| r.0))
             .and_then(|parent| placed(transforms, parent))
             .map_or(Quat::IDENTITY, |t| t.rotation);
@@ -8822,6 +9079,7 @@ fn grenade_aim(
         support_free: 0.0,
         butt: None,
         elbow: None,
+        elbow_back: 0.0,
         view: None,
         forward: 0.0,
         kick: (0.0, 0.0),
@@ -9192,6 +9450,15 @@ fn unlit_hilt_held(at: &Blended, wielded: Option<&Wielded>, eye: Option<Vec3>) -
             let blade = wielded.and_then(|wielded| wielded.blade(fighter.hand));
             weapons::unlit_hilt(fighter, blade, wielded.is_some_and(Wielded::hybrid))
         })
+}
+
+/// Whether the body is down. A body is down while a blast has it falling
+/// as a ragdoll (`blasted`), while it lies knocked down, and while it gets
+/// up. Its head then goes with its chest
+/// (`head_look::Hold::down`).
+fn knocked_down(at: &Blended, ms: f64) -> bool {
+    let legs = at.state.legs.anim.name();
+    blasted(at, ms).is_some() || legs.contains("KNOCKDOWN") || legs.contains("GETUP")
 }
 
 /// Whether `at` has a grenade readied and is looked through (`eye`): the
@@ -9702,7 +9969,7 @@ fn place<T: Transforms>(
             let turn_root =
                 !shown.is_empty() || punched.iter().any(Option::is_some) || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
-            let facing_deg = faces + figure.rising_turn(ms);
+            let facing_deg = faces + figure.body_turn(ms);
             body.facing = Some(facing_deg);
             let yaw = if turn_root {
                 facing_deg.to_radians()
@@ -9996,6 +10263,7 @@ fn place<T: Transforms>(
                 (gun, armed, drawn, under),
                 ms,
                 (to_model, soles, eye, sighted, own),
+                rig.reach,
             );
             // A readied grenade up before the own eyes takes the right hand,
             // as Jedi Academy's thermal detonator does. The weapons in hand
@@ -10035,18 +10303,34 @@ fn place<T: Transforms>(
                 heading: None,
                 share: head_under,
                 alive: at.alive,
+                down: knocked_down(at, ms),
                 crouched: crouches(&at.state),
                 armed,
             };
+            figure.note_roll(at, faces);
+            // A body that falls as a ragdoll, or eases up out of one, lets
+            // its head go at once (`head_look::Head::go_limp`). Clear stale
+            // deadlines if simulation time rewinds.
+            if figure.limp_until - ms > crate::ragdolls::RISE_MS {
+                figure.limp_until = 0.0;
+            }
+            if blasted(at, ms).is_some() {
+                figure.limp_until = ms + crate::ragdolls::RISE_MS;
+            }
+            let limp = ms < figure.limp_until;
             let head = |figure: &mut Figure, transforms: &mut T, level: Hold| {
                 if let Some(bone) = &body.head {
+                    if limp {
+                        figure.head.go_limp(bone, ms, transforms);
+                        return;
+                    }
                     // Not the body looked through, whose eye hangs on its
                     // head and turns with the camera.
                     let root = transforms.read(body.root).map_or(soles, |t| t.translation);
                     let gaze = look
                         .filter(|_| eye.is_none())
                         .map(|look| look.in_model(to_model, root));
-                    let ahead = to_model * head_look::ahead(faces + figure.rising_turn(ms));
+                    let ahead = to_model * head_look::ahead(faces + figure.body_turn(ms));
                     // Aiming, it leans its head toward the gun side about
                     // the way its legs face. Not the body looked through,
                     // whose eye hangs on its head.
@@ -10154,6 +10438,24 @@ fn place<T: Transforms>(
                     }),
                 });
             }
+            // A man standing still in JA's plain stance or its idle stands
+            // square (`asset_ja::rig::Man`). JA's stance puts the weight on
+            // one leg, as K1's women stand. With a gun out he also leans
+            // into it and bends his knees, as its stance says
+            // (`fp_hands::Outside::posture`). This holds with no gun out,
+            // and with a single pistol, a blaster rifle or a repeating
+            // blaster held ready or aimed. The body looked through keeps
+            // JA's pose, since its eye hangs on its head.
+            let still = eye.is_none()
+                && at.alive
+                && (x * x + y * y).sqrt() < STILL_SPEED
+                && matches!(
+                    at.state.legs.anim,
+                    Anim::BOTH_STAND1 | Anim::BOTH_STAND1IDLE1
+                );
+            figure
+                .eased
+                .stand(still.then(|| figure.posture.unwrap_or(asset_ja::rig::Posture::UPRIGHT)));
             let posed = rig.retargeter.pose(
                 &ja,
                 Vec3::ZERO,
@@ -10317,7 +10619,7 @@ fn place<T: Transforms>(
             if under >= WHOLE
                 && let ([aim], None) = (aims.as_slice(), eye)
             {
-                regrip(rig, aim, &body.nodes, transforms);
+                regrip((rig, &figure.eased), aim, &body.nodes, transforms);
             }
             // The bolts' flinches, over the breathing and the pain clip. Not
             // on the body looked through: a hit would turn its arms and chest
@@ -10488,9 +10790,32 @@ impl Clips {
         let wield = figure.breath.wield;
         let [x, y, _] = at.state.velocity;
         let moving = (x * x + y * y).sqrt() >= STILL_SPEED;
+        // Crouched and standing still, its legs kneel (`acting::CROUCH`),
+        // eased down and up over `KNEEL_MS`. Crouched and moving, its
+        // crouched walk is its own clip (`at`).
+        let crouched = at.alive && crouches(&at.state);
+        let step = self
+            .kneel_ms
+            .map_or(0.0, |was| ((ms - was) / KNEEL_MS).max(0.0)) as f32;
+        self.kneel_ms = Some(ms);
+        let wanted = if crouched && !moving { 1.0 } else { 0.0 };
+        self.kneel = if !at.alive {
+            0.0
+        } else if wanted > self.kneel {
+            (self.kneel + step).min(wanted)
+        } else {
+            (self.kneel - step).max(wanted)
+        };
+        if at.alive
+            && self.kneel > 0.0
+            && let Some((_, kneel)) = self.acted.iter().find(|(a, _)| *a == acting::CROUCH)
+        {
+            let share = self.kneel * self.kneel * (3.0 - 2.0 * self.kneel);
+            kneel.pose_over(0.0, share, transforms);
+        }
         let attack = self
             .attack
-            .shown(&self.acted, ms, (wield, moving))
+            .shown(&self.acted, ms, (wield, moving || crouched))
             .filter(|_| at.alive);
         let flinch = self
             .flinch
@@ -10587,6 +10912,9 @@ impl Clips {
             let (_, clip) = self.acted.iter().find(|(a, _)| *a == wanted)?;
             Some(clip)
         };
+        if let Some(crouch) = index.checked_sub(CROUCH_AT) {
+            return acted(acting::CROUCH + u16::try_from(crouch).ok()?);
+        }
         if let Some(gait) = index.checked_sub(RIFLE_AT) {
             return acted(acting::RIFLE_GAIT + u16::try_from(gait).ok()?);
         }
@@ -10709,13 +11037,22 @@ impl Clips {
             && at.fighter.is_some()
             && !self.creature
             && figure.breath.wield == acting::RIFLE_WIELD;
+        // Crouched and moving, a body with a crouched walk of its own walks
+        // with it (`acting::CROUCH`), in a fight or not.
+        let crouched = crouches(&at.state);
         let clip = clip.map(|clip| {
             match clip {
+                WALK | RUN if crouched => {
+                    Some(CROUCH_AT + 1).filter(|&low| self.clip(low).is_some())
+                }
+                _ => None,
+            }
+            .or(match clip {
                 WALK | RUN if rifle => {
                     Some(RIFLE_AT + clip - WALK).filter(|&held_up| self.clip(held_up).is_some())
                 }
                 _ => None,
-            }
+            })
             .unwrap_or(clip)
         });
         let clip = clip.or(either(PAUSE, PAUSE))?;

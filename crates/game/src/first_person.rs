@@ -364,8 +364,9 @@ pub(crate) struct Planning {
     pub stepped: f32,
     /// The seconds since the last frame.
     pub dt: f32,
-    /// The body rolls, flips or cartwheels (`sim::motion::tumbles`): the
-    /// eye rides its head all the way.
+    /// The body rolls, flips or cartwheels (`sim::motion::tumbles`), spins
+    /// low with a spin attack, or kneels at a mine
+    /// (`play_view::rides_head`): the eye rides its head all the way.
     pub tumbling: bool,
     /// How far the own gun is raised to the eye (0 to 1,
     /// `cast::Figure::sighted`). The eye follows the less of the head's
