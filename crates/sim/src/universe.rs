@@ -705,9 +705,12 @@ impl Universe {
         let Some(frame) = self.frames.get_mut(&cell_id) else {
             return false;
         };
-        for axis in 0..3 {
-            frame.origin_units_256[axis] =
-                frame.origin_units_256[axis].saturating_add(delta_units_256[axis]);
+        for (dst, &d) in frame
+            .origin_units_256
+            .iter_mut()
+            .zip(delta_units_256.iter())
+        {
+            *dst = dst.saturating_add(d);
         }
         frame.rebase_count = frame.rebase_count.wrapping_add(1);
         true
@@ -988,8 +991,10 @@ impl Universe {
             let mut pv_for_cell = party_view.clone();
             pv_for_cell.local_cell = cid;
             *world.resource_mut::<UniversePartyView>() = pv_for_cell;
-            *world.resource_mut::<PortalNeighborView>() =
-                neighbor_views.get(&cid).cloned().unwrap_or_default();
+            *world.resource_mut::<PortalNeighborView>() = neighbor_views
+                .get(&cid)
+                .cloned()
+                .unwrap_or_else(PortalNeighborView::default);
         }
 
         // =====================================================================
@@ -1000,7 +1005,7 @@ impl Universe {
             step2_ids.reverse();
         }
         for &cid in &step2_ids {
-            let ci = cell_inputs.remove(&cid).unwrap_or_default();
+            let ci = cell_inputs.remove(&cid).unwrap_or_else(TickInput::default);
             let cell = self.cells.get_mut(&cid).expect("cell exists");
             if universe_paused {
                 // B4 (Opus review): if this cell received pause-safe actions (e.g. Classic
@@ -1085,7 +1090,7 @@ impl Universe {
                 let mut dq = world.query::<&Object>();
                 static_lvl
                     .states(dq.iter(world).map(|o| (o.index, &o.state)))
-                    .unwrap_or_default()
+                    .unwrap_or_else(Vec::new)
             };
             let mut entities = Vec::new();
             let mut q = world.query::<(
@@ -1444,7 +1449,8 @@ impl Universe {
                 CampaignIntent::RequestStartNewModule { module, entry } => {
                     // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
                     if self.pending_module_transition.is_none() {
-                        self.pending_module_transition = Some((module, entry.unwrap_or_default()));
+                        self.pending_module_transition =
+                            Some((module, entry.unwrap_or_else(String::new)));
                     }
                 }
                 CampaignIntent::AdjustReputation { .. } => {}
@@ -1988,7 +1994,7 @@ impl Universe {
                 .facts
                 .as_ref()
                 .map(|f| f.template.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(String::new);
             let yaw = state
                 .player
                 .map(|p| p.view[1])

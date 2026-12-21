@@ -476,11 +476,7 @@ fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
     assert_ne!(c0_ord_before, c1_ord_before);
 
     // Cell 0 directly gains +50 gold while Cell 1 writes a global + tests M13 -128..=127 clamp!
-    u.cell_mut(CellId(0))
-        .unwrap()
-        .sim_mut()
-        .script_state_mut()
-        .gold += 50;
+    assert!(u.with_cell_script_state_mut(CellId(0), |s| s.gold += 50));
     assert!(u.queue_cell_intent(
         CellId(1),
         CampaignIntent::SetGlobalNumber {

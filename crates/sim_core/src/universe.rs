@@ -138,9 +138,8 @@ impl CellFrame {
     /// to nearest `1/256` sim unit, where `unit_m = collision::UNIT = 0.0254`).
     pub fn at_metres(id: CellId, origin_m: [f64; 3], unit_m: f64) -> Self {
         let mut out = Self::root(id);
-        for axis in 0..3 {
-            out.origin_units_256[axis] =
-                (origin_m[axis] / unit_m * FRAME_UNIT_SCALE).round() as i64;
+        for (dst, &m) in out.origin_units_256.iter_mut().zip(origin_m.iter()) {
+            *dst = (m / unit_m * FRAME_UNIT_SCALE).round() as i64;
         }
         out
     }
@@ -228,8 +227,8 @@ pub fn world_origin_units_256(
     for _ in 0..16 {
         let id = cur?;
         let frame = frames.get(&id)?;
-        for axis in 0..3 {
-            acc[axis] = acc[axis].checked_add(frame.origin_units_256[axis])?;
+        for (a, &o) in acc.iter_mut().zip(frame.origin_units_256.iter()) {
+            *a = a.checked_add(o)?;
         }
         match frame.parent {
             Some(parent) => cur = Some(parent),
@@ -328,7 +327,7 @@ impl PortalSpec {
         } else {
             return false;
         };
-        let pad = self.band_half_depth_units.max(0.0);
+        let pad = crate::math::fmax(self.band_half_depth_units, 0.0);
         (0..3).all(|i| pos_units[i] >= min[i] - pad && pos_units[i] <= max[i] + pad)
     }
 }
