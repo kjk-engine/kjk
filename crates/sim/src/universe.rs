@@ -1104,9 +1104,9 @@ impl Universe {
                 // M10 (Opus review): carry real hp / max_hp / life so cross-seam AI
                 // never sees synthetic 100/100 values!
                 let life = match fighting.0.life {
-                    sim_world::combat::fighter::Life::Standing => 0,
-                    sim_world::combat::fighter::Life::Down { .. } => 1,
-                    sim_world::combat::fighter::Life::Dead => 2,
+                    sim_world::combat::Life::Alive => 0,
+                    sim_world::combat::Life::Downed => 1,
+                    sim_world::combat::Life::Dead => 2,
                 };
                 let max_hp = sheet.map_or(fighting.0.hp.max(100), |s| i32::from(s.0.max_hp) * 100);
                 entities.push((
