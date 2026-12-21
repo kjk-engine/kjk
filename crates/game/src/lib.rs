@@ -228,6 +228,7 @@ pub mod surroundings;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
+pub mod universe_worker;
 pub mod view_mods;
 pub mod vram_pool;
 pub mod water_sdf;

@@ -214,6 +214,42 @@ pub fn module_resolver_probes() -> sim::probe::Checks {
     ]
 }
 
+/// Campaign-independent static cell data prepared off-thread (`PR 4.2` / `B4`).
+///
+/// Reads zero `CampaignState`, allocates zero `SimId`s, and executes zero spawn
+/// scripts, so it can be constructed in parallel on background loader workers and
+/// handed straight to `UniverseSlot` for deterministic in-band activation.
+pub struct PreparedCellData {
+    pub plan: Plan,
+    pub open_ms: f64,
+    pub plan_ms: f64,
+    /// Deterministic BLAKE3 digest of this prepared cell's static level identity.
+    pub digest: [u8; 32],
+}
+
+impl PreparedCellData {
+    pub fn from_plan(plan: Plan, open_ms: f64, plan_ms: f64) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kjk-prepared-cell-v1\0");
+        h.update(plan.level.name().as_bytes());
+        h.update(plan.level.resources().as_bytes());
+        let digest = *h.finalize().as_bytes();
+        Self {
+            plan,
+            open_ms,
+            plan_ms,
+            digest,
+        }
+    }
+}
+
+/// Presentation-side prepared assets decoupled from [`PreparedCellData`] (`PR 4.2` / `B4`).
+pub struct PreparedRender {
+    pub scene: Option<LoadedScene>,
+    pub resolver: Option<Arc<Resolver>>,
+    pub scene_ms: f64,
+}
+
 /// A module planned, with its scene when the host draws one.
 pub struct Prepared {
     pub plan: Plan,
@@ -229,6 +265,29 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Splits a combined [`Prepared`] bundle into campaign-independent sim data
+    /// ([`PreparedCellData`]) and presentation assets ([`PreparedRender`]).
+    pub fn split(self) -> (PreparedCellData, PreparedRender) {
+        let cell = PreparedCellData::from_plan(self.plan, self.open_ms, self.plan_ms);
+        let render = PreparedRender {
+            scene: self.scene,
+            resolver: self.resolver,
+            scene_ms: self.scene_ms,
+        };
+        (cell, render)
+    }
+
+    /// Recombines [`PreparedCellData`] and [`PreparedRender`] into [`Prepared`].
+    pub fn from_parts(cell: PreparedCellData, render: PreparedRender) -> Self {
+        Self {
+            plan: cell.plan,
+            scene: render.scene,
+            resolver: render.resolver,
+            open_ms: cell.open_ms,
+            plan_ms: cell.plan_ms,
+            scene_ms: render.scene_ms,
+        }
+    }
     /// Its parts as launch phases under `under` (`launch_times`).
     pub fn record(&self, under: &str) {
         let facts = &self.plan.facts;
