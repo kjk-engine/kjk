@@ -1047,9 +1047,13 @@ struct Solid {
 }
 
 impl Solid {
+    /// The solid pixels of texture `name`. A texture the game adds on, or
+    /// draws as a decal or as water, is solid nowhere: its alpha is not
+    /// how much it covers (`effective_coverage`).
     fn read(resolver: &Resolver, name: &str) -> Option<Solid> {
-        let (_, width, height, rgba) = texture_level(resolver, name, MASK_TEXTURE)?;
-        let kept = rgba.as_chunks::<4>().0.iter().take(width * height).map(|[.., a]| *a >= 128).collect();
+        let (texture, width, height, rgba) = texture_level(resolver, name, MASK_TEXTURE)?;
+        let covers = effective_coverage(&texture.facts, 1.0) > 0.0;
+        let kept = (rgba.as_chunks::<4>().0.iter().take(width * height)).map(|[.., a]| covers && *a >= 128).collect();
         Some(Solid { width, height, kept })
     }
 

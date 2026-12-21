@@ -1635,6 +1635,15 @@ pub(super) fn bake_lights(
             twins.iter().flatten().count()
         );
     }
+    let see_through: std::collections::BTreeSet<&str> =
+        (facts.iter()).filter(|fact| fact.solid.is_some()).map(|fact| names[fact.mesh as usize].as_str()).collect();
+    if !see_through.is_empty() {
+        outln!(
+            "  {} triangles block rays only where their texture is solid, in the meshes {}",
+            facts.iter().filter(|fact| fact.solid.is_some()).count(),
+            see_through.into_iter().collect::<Vec<_>>().join(", ")
+        );
+    }
     // Each triangle's facts as the shader reads them (`Tri`). A triangle
     // with a twin holds the twin's number plus one, and the twin's texture
     // coordinates are in the order of its own corners. The twin, the sides
