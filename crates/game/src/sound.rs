@@ -474,7 +474,8 @@ fn install_menu(app: &mut World) {
 
 /// A mixer on `output`, or `None` with a warning when it cannot open. The
 /// sound device it opened is logged, so a player's report says which one
-/// it was and how it was fed.
+/// it was and how it was fed. A mixer that found no device still opens and
+/// logs why, and plays once a device appears.
 fn open_mixer(output: Output) -> Option<Mixer> {
     Mixer::new(output)
         .inspect(|mixer| {
@@ -854,6 +855,11 @@ fn mix(
         heard_now.0.clear();
         return;
     };
+    // The mix moves to a new default device by itself. Each move is logged,
+    // so a player's report says which device the sound went to and when.
+    if let Some(device) = mixer.device_changed() {
+        info!(target: "sound", "{device}");
+    }
     mixing.bank.clips.extend(added.0.drain(..));
     let muted = muted();
     for (bus, volume) in &volumes.0 {
