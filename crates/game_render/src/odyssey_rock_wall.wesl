@@ -84,7 +84,20 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
     let across = dpdx(flat_game) * sharp;
     let along = dpdy(flat_game) * sharp;
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
-    let slope = pow(abs(face), vec3<f32>(wall.params.wall.y));
+    var slope = pow(abs(face), vec3<f32>(wall.params.wall.y));
+@if(!BARK && !OWN_SURFACE) {
+    // Smooth normals on sandstone shelves can point up on a sheer face.
+    // Suppress projections that collapse along the triangle's steep axis.
+    let wind = ground.hex_look.zw;
+    if dot(wind, wind) > 0.0001 {
+        let area = abs(cross(dx, dy));
+        let axis = area / max(length(area), 1.0e-12);
+        let reliable = smoothstep(vec3<f32>(0.06), vec3<f32>(0.45), axis);
+        let filtered = slope * reliable;
+        let fallback = 1.0 - smoothstep(0.01, 0.14, dot(filtered, vec3<f32>(1.0)));
+        slope = mix(filtered, axis * axis, fallback);
+    }
+}
 @if(BARK) {
     let rock = bark_layer(world, face, eye, sharp);
 }
