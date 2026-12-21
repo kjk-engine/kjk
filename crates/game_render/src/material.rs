@@ -36,9 +36,9 @@ use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
-    OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
+    FragmentState, OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    ShaderType, SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
     UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
@@ -777,6 +777,10 @@ pub struct OdysseyMaterial {
     /// A floor face of a texture the area's ground takes over
     /// (`ground`, `GroundBound`), drawn under Enhanced lighting only.
     pub ground: bool,
+    /// With `ground`: a floor of sand whose ripples have height
+    /// (`kjk_game::sand_relief`), traced in the prepass and the main pass
+    /// (`SAND_RELIEF`).
+    pub sand_relief: bool,
     /// With `ground`: a rock wall face (`surface_walls`), drawn by the
     /// ground's path with the rock's params and pictures.
     pub wall: bool,
@@ -1032,6 +1036,9 @@ pub struct GroundBound {
     stamp_pictures: Handle<Image>,
     #[texture(76, dimension = "2d_array")]
     stamp_data: Handle<Image>,
+    /// The sand's ripples' field (`sand_relief::SAND_RIPPLES`).
+    #[texture(77, sample_type = "u_int")]
+    sand_ripples: Handle<Image>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1231,7 +1238,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, and the stamps' three (74 to 76), in a layout
 /// of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 14] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 15] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1321,6 +1328,16 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 14] {
         },
         array(75),
         array(76),
+        BindGroupLayoutEntry {
+            binding: 77,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Uint,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 
@@ -1539,6 +1556,7 @@ impl OdysseyMaterial {
             stamps: kjk_game::ground_stamps::GROUND_STAMPS,
             stamp_pictures: kjk_game::ground_stamps::GROUND_STAMP_PICTURES,
             stamp_data: kjk_game::ground_stamps::GROUND_STAMP_DATA,
+            sand_ripples: kjk_game::sand_relief::SAND_RIPPLES,
         })
     }
 
@@ -1984,6 +2002,13 @@ impl OdysseyMaterial {
         self
     }
 
+    /// With `ground`, draws its sand with the ripples' height
+    /// (`sand_relief`), or as before.
+    pub fn sand_relief(mut self, relief: bool) -> OdysseyMaterial {
+        self.sand_relief = relief;
+        self
+    }
+
     /// Draws it as layer `layer` of a fall's sheet (`water_falls`), or as
     /// before.
     pub fn fall_layer(mut self, layer: Option<usize>) -> OdysseyMaterial {
@@ -2189,6 +2214,7 @@ impl OdysseyMaterial {
             maps: None,
             weather: None,
             ground: false,
+            sand_relief: false,
             wall: false,
             own_surface: false,
             bark: false,
@@ -3883,6 +3909,10 @@ pub struct OdysseyKey {
     /// Binds `GroundBound` (`OdysseyMaterial::ground`) and draws the
     /// ground's layers (`GROUND_LAYERS`), under Enhanced lighting alone.
     ground: bool,
+    /// Its ground is sand with the ripples' height
+    /// (`OdysseyMaterial::sand_relief`, `SAND_RELIEF`): both passes trace
+    /// it and write its depth.
+    sand_relief: bool,
     /// Its ground is a rock wall (`OdysseyMaterial::wall`), and its variant
     /// holds the rock wall's code and not the floor's (`ROCK_WALL`).
     rock_wall: bool,
@@ -4015,6 +4045,11 @@ impl OdysseyKey {
                 && material.maps.as_ref().is_some_and(|m| m.coat),
             weather: material.weather.is_some(),
             ground: enhanced && !particles && material.ground,
+            sand_relief: enhanced
+                && !particles
+                && material.ground
+                && !material.wall
+                && material.sand_relief,
             rock_wall: enhanced && !particles && material.ground && material.wall,
             own_surface: enhanced
                 && !particles
@@ -4419,8 +4454,21 @@ impl Material for OdysseyMaterial {
             } else {
                 swayed(descriptor, layout)?;
             }
+            // Traced sand writes the depth of the point it traced, so even a
+            // prepass of depth alone runs its fragment stage.
+            if key.sand_relief && descriptor.fragment.is_none() {
+                descriptor.fragment = Some(FragmentState {
+                    shader: PREPASS_SHADER,
+                    shader_defs: descriptor.vertex.shader_defs.clone(),
+                    ..default()
+                });
+            }
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 prune_fragment_defs(&mut fragment.shader_defs, true);
+                if key.sand_relief {
+                    fragment.shader_defs.push("GROUND_LAYERS".into());
+                    fragment.shader_defs.push("SAND_RELIEF".into());
+                }
                 if key.motion_only {
                     fragment.shader_defs.push("MOTION_PROXY".into());
                     fragment.shader_defs.push(ShaderDefVal::UInt(
@@ -4588,6 +4636,9 @@ impl Material for OdysseyMaterial {
             }
             if key.ground {
                 fragment.shader_defs.push("GROUND_LAYERS".into());
+            }
+            if key.sand_relief {
+                fragment.shader_defs.push("SAND_RELIEF".into());
             }
             if key.rock_wall {
                 fragment.shader_defs.push("ROCK_WALL".into());

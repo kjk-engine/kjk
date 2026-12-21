@@ -353,6 +353,7 @@ pub(crate) fn update(
     time: Res<Time>,
     mut list: Local<List>,
     mut frame: ResMut<GroundCanvasFrame>,
+    mut sand: ResMut<crate::sand_relief::SandPrints>,
 ) {
     let canvas = frame.levels.checked_sub(1).map(|level| {
         let texel = GroundCanvasFrame::texel(level);
@@ -370,6 +371,7 @@ pub(crate) fn update(
         };
         changes.clear =
             ground.is_some_and(|g| g.stamps.as_ref().is_some_and(|s| s.boots.is_some()));
+        sand.0 = None;
     }
     let Some(g) = ground.filter(|g| g.stamps.as_ref().is_some_and(|s| s.boots.is_some())) else {
         return;
@@ -414,5 +416,17 @@ pub(crate) fn update(
             p.words[7] |= 1 << 31;
             changes.settled.push((i * 8 + 7, p.words[7]));
         }
+    }
+    // The ripples' sand is cut by the same records the stamps' buffer
+    // holds (`sand_relief::SandFloor::height`).
+    if g.ground.sand.is_some()
+        && (sand.0.is_none() || !changes.writes.is_empty() || !changes.settled.is_empty())
+    {
+        sand.0 = Some(std::sync::Arc::new(crate::sand_relief::BootPrints {
+            records: (list.prints.iter())
+                .map(|p| p.as_ref().map_or([0; 8], |p| p.words))
+                .collect(),
+            rows: list.rows.clone(),
+        }));
     }
 }

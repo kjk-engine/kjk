@@ -257,6 +257,7 @@ struct FileToml {
     sand_wind: [f32; 2],
     #[serde(default)]
     specular_aa: f32,
+    sand: Option<crate::sand_relief::SandToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -464,6 +465,9 @@ pub struct Ground {
     /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
     /// all, the default) to 1.
     pub specular_aa: f32,
+    /// The sand's ripples with real height and its look
+    /// (`sand_relief`), from the file's `[sand]` table, or none.
+    pub sand: Option<crate::sand_relief::Sand>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -701,6 +705,10 @@ impl Ground {
         if !parsed.sand_wind.iter().all(|v| v.is_finite()) {
             return Err("`sand_wind` needs two finite speeds".into());
         }
+        let sand = parsed
+            .sand
+            .map(|table| crate::sand_relief::Sand::read(table, folder, parsed.sand_wind))
+            .transpose()?;
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -734,6 +742,7 @@ impl Ground {
             variation_large_m: parsed.variation_large_m,
             sand_wind: parsed.sand_wind,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
+            sand,
             shape: parsed.shape,
             prints,
         })
@@ -1628,6 +1637,18 @@ impl AreaGround {
             self.ground.variation_large_m,
             self.ground.variation_large,
         );
+        if let Some(sand) = &self.ground.sand {
+            [
+                params.sand_field,
+                params.sand_reach,
+                params.sand_shape,
+                params.sand_light,
+                params.sand_grain,
+                params.sand_colour,
+                params.sand_print,
+                params.sand_spill,
+            ] = sand.params();
+        }
         params
     }
 }
@@ -1723,6 +1744,17 @@ pub struct GroundParams {
     /// grains (`Layer::height_m`): its picture's height is multiplied by
     /// one minus it. 0 by default, so the picture uses the whole range.
     pub relief_room: Vec4,
+    /// The sand's ripples and look (`sand_relief::Sand::params`): its
+    /// field's place, its fades, its shape, its light, its grain, its
+    /// colour and its prints. All 0 without a `[sand]` table.
+    pub sand_field: Vec4,
+    pub sand_reach: Vec4,
+    pub sand_shape: Vec4,
+    pub sand_light: Vec4,
+    pub sand_grain: Vec4,
+    pub sand_colour: Vec4,
+    pub sand_print: Vec4,
+    pub sand_spill: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
@@ -2048,6 +2080,11 @@ fn update_ground(
             &crate::ground_stamps::GROUND_STAMP_DATA,
             stamps.map_or_else(empty_surfaces, |s| s.data.image()),
         );
+        let ripples = ground.and_then(|g| g.ground.sand.as_ref());
+        let _ = images.insert(
+            &crate::sand_relief::SAND_RIPPLES,
+            ripples.map_or_else(crate::sand_relief::no_ripples, |s| s.field.image()),
+        );
         if let Some(mut buffer) = buffers.get_mut(&crate::ground_stamps::GROUND_STAMPS) {
             let bytes = stamps.map_or_else(crate::ground_stamps::no_stamps, |s| s.buffer());
             let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
@@ -2094,6 +2131,10 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_WATER, empty_water());
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::sand_relief::SAND_RIPPLES,
+            crate::sand_relief::no_ripples(),
+        );
         for handle in [
             &GROUND_COVER,
             &GROUND_COVER_DATA,
@@ -2135,6 +2176,7 @@ impl Plugin for GroundPlugin {
             .insert(&GROUND_CANVAS, canvas_image(0, 0));
         app.init_resource::<GroundView>()
             .init_resource::<GroundCanvasFrame>()
+            .init_resource::<crate::sand_relief::SandPrints>()
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 GroundCanvasFrame,
             >::default())

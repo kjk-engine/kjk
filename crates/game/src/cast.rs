@@ -3804,6 +3804,13 @@ pub struct Cast {
     /// scene (`seed`; the scene's name and room count): what feet stand on
     /// (`foot_plant`).
     drawn_floor: ((String, usize), Arc<crate::drawn_floor::DrawnFloor>),
+    /// The scene's ground when its sand's ripples have height
+    /// (`sand_relief`), found with the drawn floors: the feet stand in the
+    /// ripples as they are drawn.
+    sand: Option<Arc<crate::ground::AreaGround>>,
+    /// The boots' prints in the sand, and Bevy's clock (seconds, wrapped
+    /// each hour), as the frame draws them (`sand_relief::SandFloor`).
+    pub sand_prints: (Option<Arc<crate::sand_relief::BootPrints>>, f32),
     /// Where the camera stood when the characters to pose were picked
     /// (`nearest`; game space, metres): far from it, feet are not planted
     /// (`foot_plant::near_share`).
@@ -3959,6 +3966,8 @@ impl Cast {
             eye_turn: [0.0; 2],
             camera: None,
             drawn_floor: Default::default(),
+            sand: None,
+            sand_prints: (None, 0.0),
             bolt_hits: Vec::new(),
             sight: None,
             wields,
@@ -4080,6 +4089,9 @@ impl Cast {
             );
             self.drawn_floor = (rooms, Arc::new(floor));
         }
+        self.sand = (scene.ground.as_ref())
+            .filter(|g| g.ground.sand.is_some())
+            .cloned();
         self.holdings.seed(scene.arms.iter().map(|(&owner, arms)| {
             let armed = arms
                 .each_ref()
@@ -5936,6 +5948,20 @@ impl Cast {
                 posed: None,
             });
         }
+        // The ripples are drawn under Enhanced lighting alone, as the
+        // ground's layers are.
+        let sand = (self.sand.as_ref())
+            .filter(|_| crate::rolloff::enhanced_in_shaders())
+            .zip(self.camera)
+            .and_then(|(ground, camera)| {
+                Some(crate::sand_relief::SandFloor {
+                    sand: ground.ground.sand.as_ref()?,
+                    wind: Vec2::from_array(ground.ground.sand_wind).normalize(),
+                    camera: camera.truncate(),
+                    now: self.sand_prints.1,
+                    prints: self.sand_prints.0.as_deref(),
+                })
+            });
         let stage = Stage {
             level,
             states: states.as_deref(),
@@ -5947,6 +5973,7 @@ impl Cast {
             eye_turn: self.eye_turn,
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
+            sand: sand.as_ref(),
             holdings: &self.holdings,
             odyssey_native,
         };
@@ -6456,6 +6483,7 @@ struct Stage<'a> {
     eye_turn: [f32; 2],
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
+    sand: Option<&'a crate::sand_relief::SandFloor<'a>>,
     holdings: &'a Holdings,
     odyssey_native: bool,
 }
@@ -6524,6 +6552,8 @@ impl Placing<'_> {
         } else {
             ground_lean::on_slope(floor, soles)
         };
+        // A body on rippled sand stands in the sand as it is drawn.
+        let stands = stands + Vec3::Z * stage.sand.map_or(0.0, |s| s.height(stands.truncate()));
         // A body whose feet are planted (`foot_plant`) is lowered before
         // it is posed, by as much as its planting last wanted.
         // Not in a staged cutscene, whose stunt clips put the bodies on
@@ -6545,6 +6575,7 @@ impl Placing<'_> {
                 level: stage.level,
                 states: stage.states,
                 drawn: stage.drawn_floor,
+                sand: stage.sand,
                 ground: stands.z,
                 near,
                 drop,
@@ -9325,6 +9356,7 @@ struct Grounding<'a> {
     level: &'a sim::Level,
     states: Option<&'a [u8]>,
     drawn: &'a crate::drawn_floor::DrawnFloor,
+    sand: Option<&'a crate::sand_relief::SandFloor<'a>>,
     ground: f32,
     near: f32,
     drop: f32,
@@ -9386,13 +9418,19 @@ fn plant<T: Transforms>(
         let drawn = foot_plant::on_drawn_floors()
             .then(|| grounding.drawn.below(from, bottom))
             .flatten();
-        foot_plant::standing_floor(collision, drawn)
+        let found = foot_plant::standing_floor(collision, drawn);
+        // On rippled sand a foot stands in the ripples and the prints as
+        // they are drawn (`sand_relief`).
+        found.map(|mut f| {
+            f.z += grounding.sand.map_or(0.0, |s| s.height(from.truncate()));
+            f
+        })
     };
     feet.plant(
         legs,
         nodes,
         (drawn, grounding.ground),
-        (share, most, slope),
+        (share, most, slope, grounding.sand.is_some()),
         &mut floor,
         ms,
         transforms,

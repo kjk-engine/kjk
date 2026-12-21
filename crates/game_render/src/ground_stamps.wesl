@@ -170,6 +170,10 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     let row = boot_row(vec2<i32>(floor(game * 2.0)));
     for (var k = first; k < last + 16u; k++) {
         let moving = k >= last;
+@if(SAND_RELIEF) {
+        // The sand's height cuts the boots' prints (`sand_relief`).
+        if moving { break; }
+}
         var s = 0u;
         if moving {
             if boots == 0u { break; }

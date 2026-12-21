@@ -45,6 +45,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_sparkle, sand_air, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_trace};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
@@ -2975,6 +2976,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
+@if(SAND_RELIEF) {
+            rt_sun1_vis *= sand_sun(in.world_position.xz, probe_list.sun_way.xyz, sand_base);
+            rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base);
+}
             var rt_sun_irrad = vec3<f32>(0.0);
             if probe_list.sun_way.w > 0.5 && raw_has_normal {
                 let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
@@ -3049,6 +3054,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else {
                 gi_lin = base_indirect;
             }
+@if(SAND_RELIEF) {
+            gi_lin *= mix(1.0, sand_sky(in.world_position.xz, geom_normal, sand_base), ground.sand_light.z);
+}
             let base_lin = decode_22(base.rgb) * diffuse_scale;
             if rt_dbg == 2u {
                 return vec4<f32>(sanitize_hdr(base_lin * (rt_irrad * rt_dir_mod * contact_vis)), 1.0);
@@ -3082,6 +3090,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis);
                 }
                 if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
+@if(SAND_RELIEF) {
+                    // The second sun lights the grains' facets too.
+                    rt_spec += probe_list.sun2_colour.rgb * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * rt_sun2_vis * rt_vis);
+}
                     rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis);
                 }
             }
@@ -3103,6 +3115,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var rt_lit = (rt_irrad * rt_dir_mod * rt_vis + gi_lin) * height_occ;
 } @else {
             var rt_lit = rt_irrad * rt_dir_mod * rt_vis + gi_lin;
+}
+@if(SAND_RELIEF) {
+            let sand_lit = sand_light(in.world_position.xz, in.world_normal);
+            rt_lit *= sand_lit.x;
+            rt_spec *= sand_lit.y;
 }
             if dark_room_light() > 0.001 {
                 let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
@@ -3721,15 +3738,55 @@ fn encode_detail_normal() -> vec2<f32> {
     return (vec2<f32>(1.0) - abs(p.yx)) * side;
 }
 
+@if(!SAND_RELIEF) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
     let value = with_ground_map(in, shade(in, is_front));
     return FragmentOut(value, encode_detail_normal());
 }
+}
+}
+@if(SAND_RELIEF) {
+// The sand is drawn where the trace through the face meets it
+// (`sand_relief.wesl`), at that point's depth, as the prepass wrote it.
+fn sand_seen(in: VertexOutput) -> VertexOutput {
+    let bed = sand_bed(in.world_position.xyz);
+    sand_base = bed;
+    let point = sand_trace(in.world_position.xyz, bed);
+    var hit = in;
+    hit.world_position = vec4<f32>(point, 1.0);
+    hit.world_normal = sand_normal(point.xz, bed);
+    hit.position.z = sand_depth(point);
+    return hit;
+}
+@if(DETAIL_NORMAL) {
+struct SandOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
+    let hit = sand_seen(in);
+    return SandOut(with_ground_map(hit, shade(hit, is_front)), encode_detail_normal(), hit.position.z);
+}
 } @else {
+struct SandOut {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
+    let hit = sand_seen(in);
+    return SandOut(with_ground_map(hit, shade(hit, is_front)), hit.position.z);
+}
+}
+} @else {
+@if(!DETAIL_NORMAL) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     return with_ground_map(in, shade(in, is_front));
+}
 }
 }
 }

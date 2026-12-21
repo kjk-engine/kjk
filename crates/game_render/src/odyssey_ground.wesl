@@ -14,6 +14,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
+@if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
@@ -46,6 +47,12 @@ var<private> canvas_t: f32;
 // drawn there. With the pixel's layer weights, footprint and face, for
 // the relief's shadows (`ground_shadow`).
 var<private> sand_air: f32;
+@if(SAND_RELIEF) {
+// The grain's normal and roughness, and its height, at the traced point
+// (`sand_grain`), for its glints.
+var<private> grain_facet: vec4<f32>;
+var<private> grain_crown: f32;
+}
 var<private> ground_hit: vec4<f32>;
 var<private> ground_hit_w: vec4<f32>;
 var<private> ground_hit_across: vec2<f32>;
@@ -93,7 +100,12 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     let flat_game = vec2<f32>(world.x, -world.z);
     // The footprint of the pixel, taken here where every pixel runs, and
     // widened by the view's mip bias.
-    let sharp = exp2(bias);
+    var sharp = exp2(bias);
+@if(SAND_RELIEF) {
+    // The traced sand reads its grain a little blurrier than the face, so
+    // the grain shimmers less as the trace moves the point it reads.
+    sharp = max(sharp, 1.05);
+}
     let across = dpdx(flat_game) * sharp;
     let along = dpdy(flat_game) * sharp;
     return ground_surface_at(world, lit, flat_game, across, along, face, eye, 1.0, 0.0);
@@ -128,7 +140,14 @@ fn ground_surface_at(
         ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
     }
     canvas_pick(flat_game, across, along);
+@if(SAND_RELIEF) {
+    // The trace (`sand_relief.wesl`) already found the point the camera
+    // sees: no parallax over it.
+    let game = ground_parallax(flat_game, face, eye, 0.0);
+    let lifted = 1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(world.xz, view.world_position.xz));
+} @else {
     let game = ground_parallax(flat_game, face, eye, fade);
+}
     let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
     var pbr: array<vec4<f32>, 4>;
@@ -138,7 +157,13 @@ fn ground_surface_at(
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
+@if(SAND_RELIEF) {
+            let both = sand_grain(flat_game, across, along, i, lifted);
+            grain_facet = both.pbr;
+            grain_crown = both.colour.a;
+} @else {
             let both = ground_layer_texel(game * t, i, across * t, along * t, true);
+}
             let texel = both.colour;
             pbr[i] = both.pbr;
             colour[i] = texel.rgb;
@@ -375,6 +400,17 @@ fn ground_surface_at(
 // the rest of the specular light, including the relief and cast shadows.
 fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let width = max(length(ground_hit_across), length(ground_hit_along));
+@if(SAND_RELIEF) {
+    // Mipmaps average the polished faces away. The glints that remain
+    // widen with the footprint and fade before they flicker.
+    let fade = 1.0 - smoothstep(0.00055, 0.0024, width);
+    let polish = 1.0 - smoothstep(0.54, 0.82, grain_facet.b);
+    let facet = ground_shading_normal(ground_hit_face, clamp((grain_facet.rg - 0.5) * 3.2, vec2<f32>(-0.65), vec2<f32>(0.65)));
+    let half_way = safe_normalize(eye + sun, normal);
+    let focus = mix(52.0, 175.0, fade);
+    return ground.sand_grain.z * fade * polish * smoothstep(0.46, 0.81, grain_crown)
+        * pow(max(0.0, dot(half_way, facet)), focus) * max(0.0, dot(sun, facet));
+} @else {
     if width > 0.065 { return 0.0; }
     let half_way = safe_normalize(eye + sun, normal);
     let exposed = smoothstep(0.64, 0.96, dot(normal, sun)) * (1.0 - ground_boot);
@@ -384,6 +420,7 @@ fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let middle = sand_facet(ground_hit.xy * 0.37, half_way, normal, dx * 0.37, dy * 0.37);
     let distant = sand_facet(ground_hit.xy * 0.12, half_way, normal, dx * 0.12, dy * 0.12);
     return exposed * (2.7 * fine + 1.65 * middle + 0.85 * distant);
+}
 }
 
 // The floor shape bake's water depth at `uv` on its map, in metres, by a
