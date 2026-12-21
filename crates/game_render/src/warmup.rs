@@ -69,6 +69,7 @@ use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
     WarmingUp, WarmupModule,
 };
+use kjk_game::scene::DormantCell;
 use kjk_game::surface::Surface;
 use kjk_game::ui_material::{UiMaterial, UiParams};
 
@@ -96,7 +97,8 @@ impl Plugin for WarmupPlugin {
                 // After the made creatures are spawned (`made::track`), and
                 // before visibility is worked out, so that a creature whose
                 // pipelines are compiled shows in the frame it is spawned.
-                show_when_compiled
+                (show_when_compiled, warm_dormant)
+                    .chain()
                     .after(kjk_game::play_view::Drawn)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             )
@@ -1521,8 +1523,9 @@ const GRACE: Duration = Duration::from_millis(150);
 const SHOWN_AFTER: Duration = Duration::from_secs(30);
 
 /// The stand-ins that draw pairs after a scene's warm-up: the pairs of the
-/// creatures made in play and of the materials drawn as substitutes
-/// (`show_when_compiled`). It holds each pair with its stand-ins, the camera
+/// creatures made in play, of the materials drawn as substitutes and of the
+/// foreseen creatures (`show_when_compiled`), and the pairs of a hidden
+/// neighbouring cell (`warm_dormant`). It holds each pair with its stand-ins, the camera
 /// pipeline key they are drawn for, and the render frame in which the
 /// latest of them were spawned.
 #[derive(Resource, Default)]
@@ -1544,6 +1547,27 @@ struct Drawn {
 impl HeldStandIns {
     fn drawing(&self, pair: &str) -> bool {
         self.drawn.iter().any(|drawn| drawn.pair == pair)
+    }
+
+    /// Makes the stand-ins draw for camera pipeline key `key`. Stand-ins
+    /// drawn for another key, such as before a switch of the lighting, are
+    /// despawned, because their pipelines are not the ones the cameras use.
+    fn for_camera(
+        &mut self,
+        commands: &mut Commands,
+        watch: &PipelineWatch,
+        key: kjk_game::scene_camera::CameraPipelineKey,
+    ) {
+        if self.camera_key == Some(key) {
+            return;
+        }
+        for drawn in self.drawn.drain(..) {
+            watch.forget(&drawn.stand_ins);
+            for entity in drawn.stand_ins {
+                commands.entity(entity).try_despawn();
+            }
+        }
+        self.camera_key = Some(key);
     }
 
     /// Moves each pair that `urgent` names from the background lane into
@@ -1575,7 +1599,7 @@ impl HeldStandIns {
             target: "pipelines",
             pair = %pair,
             background,
-            "a pair made in play is drawn by a stand-in"
+            "a pair is drawn by a stand-in after the warm-up"
         );
         let stand_ins = spawn(commands, &pair);
         if background {
@@ -1955,15 +1979,7 @@ fn show_when_compiled(
     if urgent.is_empty() && later.is_empty() {
         return;
     }
-    if drawing.camera_key != Some(camera_key) {
-        for drawn in drawing.drawn.drain(..) {
-            watch.forget(&drawn.stand_ins);
-            for entity in drawn.stand_ins {
-                commands.entity(entity).try_despawn();
-            }
-        }
-        drawing.camera_key = Some(camera_key);
-    }
+    drawing.for_camera(&mut commands, &watch, camera_key);
     drawing.hurry(&mut commands, |pair| urgent.iter().any(|line| line == pair));
     let lanes = urgent
         .into_iter()
@@ -1982,6 +1998,72 @@ fn show_when_compiled(
         });
     }
     drawing.frame = compiled.frames();
+}
+
+/// Draws in the background lane the pairs of the meshes that World
+/// Streaming spawns into a hidden neighbouring cell (`DormantCell`). Nothing
+/// draws those meshes while their cell is hidden, so nothing else compiles
+/// their pipelines before the cell becomes the area on screen. With this,
+/// the area's warm-up then finds them compiled. The background lane leaves
+/// the urgent pipelines at least half of the compile threads. While a
+/// scene's warm-up runs, that warm-up draws these meshes too (`extend`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn warm_dormant(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    (shapes, warmup, watch, warmed, mut drawing): (
+        Option<Res<Shapes>>,
+        Option<Res<Warmup>>,
+        Res<PipelineWatch>,
+        Res<WarmedSet>,
+        ResMut<HeldStandIns>,
+    ),
+    features: kjk_game::scene_camera::SceneCameraFeatures,
+    (odyssey, marked): (
+        OdysseyEntity<(With<DormantCell>, Without<StandIn>, Added<Mesh3d>)>,
+        Query<MarkedData, (With<DormantCell>, Without<StandIn>, Added<Mesh3d>)>,
+    ),
+    over: Option<Res<OverCharactersList>>,
+) {
+    let Some(shapes) = shapes else {
+        return;
+    };
+    if (odyssey.is_empty() && marked.is_empty())
+        || warmup.as_deref().is_some_and(|warmup| warmup.scene)
+    {
+        return;
+    }
+    let pairs = collect_pairs(
+        (&*meshes, &*shapes),
+        &materials.odyssey,
+        over.as_deref().map_or(&[][..], |over| &over.0),
+        odyssey.iter(),
+        marked.iter(),
+    );
+    let camera_key = features.pipeline_key();
+    let warm_camera = warmed.camera_key == Some(camera_key);
+    let missing: Vec<String> = pairs
+        .into_iter()
+        .filter(|pair| !(warm_camera && warmed.lines.contains(pair)))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    drawing.for_camera(&mut commands, &watch, camera_key);
+    for pair in missing {
+        drawing.draw(&mut commands, (pair, true), &watch, |commands, pair| {
+            spawn_pair_stand_ins(
+                commands,
+                &[pair.to_string()],
+                false,
+                &mut meshes,
+                &mut bindposes,
+                &mut materials,
+            )
+        });
+    }
 }
 
 /// Three vertices' values of zero in `format`, for a stand-in's triangle.
