@@ -125,9 +125,10 @@ fn shoot(
     mut shots: ResMut<Shots>,
     (visuals, mut cues, mut blasters, kotor): Asks,
     (guns, places): (Res<cast::Guns>, Query<&GlobalTransform>),
-    (seat, cameras): (
+    (seat, cameras, origin): (
         Option<Res<crate::sim_host::OwnSeat>>,
         Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -180,7 +181,7 @@ fn shoot(
     }
     let aim = shots
         .own_wall
-        .and_then(|(wall, camera)| Some(off_middle(&camera?, wall)));
+        .and_then(|(wall, camera)| Some(off_middle(&camera?, wall, origin.as_deref())));
     facts.0.insert(
         "shots".into(),
         serde_json::json!({
@@ -197,9 +198,13 @@ fn shoot(
 /// How far the own last wall impact `wall` (game metres) is off the
 /// screen's middle as `camera` looked when its shot was fired: how far
 /// ahead, and up and right of the middle's line (centimetres).
-fn off_middle(camera: &GlobalTransform, wall: Vec3) -> serde_json::Value {
+fn off_middle(
+    camera: &GlobalTransform,
+    wall: Vec3,
+    origin: Option<&crate::scene::RenderOrigin>,
+) -> serde_json::Value {
     let to_game = crate::scene::game_to_bevy().inverse();
-    let at = to_game * camera.translation();
+    let at = crate::scene::to_game_world(camera.translation(), origin);
     let (forward, up, right) = (
         to_game * camera.forward().as_vec3(),
         to_game * camera.up().as_vec3(),

@@ -1759,18 +1759,18 @@ pub struct Snapshot {
     /// (`ActiveSimModes::pending`, Phase C). Left out of `first_party_hash()`.
     pub pending_mode_switch: Option<crate::PendingModeSwitch>,
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
-    pub mod_components: Vec<crate::components::ComponentSection>,
+    pub mod_components: sim_world::SharedSections<crate::components::ComponentSection>,
     /// The active cell's `authority_only` mod component sections (Phase 2B.3).
     /// Saved and replayed on the host; never sent to clients and omitted from
     /// `Snapshot::hash`.
-    pub authority_components: Vec<crate::components::ComponentSection>,
+    pub authority_components: sim_world::SharedSections<crate::components::ComponentSection>,
     /// World-scoped `all_peers` mod KV sections (PR 4.3, `<= 1 KiB/mod`,
     /// `<= 4 KiB/profile`). Covered by `Snapshot::hash()` and synced to peers.
-    pub mod_kv: Vec<crate::kv::KvSection>,
+    pub mod_kv: sim_world::SharedSections<crate::kv::KvSection>,
     /// World-scoped `authority_only` mod KV sections + per-mod RNG counters
     /// (PR 4.3). Saved and replayed on the host; never sent to clients and
     /// omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
-    pub authority_kv: Vec<crate::kv::KvSection>,
+    pub authority_kv: sim_world::SharedSections<crate::kv::KvSection>,
     /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
     /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
     pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
@@ -1790,8 +1790,45 @@ pub struct Kept {
 impl Snapshot {
     /// BLAKE3 of the encoding up to the stash's bytes (their digest is in
     /// the tail), so it costs the live state, however many modules are left.
+    ///
+    /// Streams directly into BLAKE3 using a single reused scratch buffer,
+    /// interned cold sheets, and cached `SharedSections` wire blobs (`Seam 7+`)
+    /// so unchanged mod sections avoid re-encoding and giant state allocations.
     pub fn hash(&self) -> SnapshotHash {
-        SnapshotHash(*blake3::hash(&self.encode_state()).as_bytes())
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = Writer::default();
+        self.encode_head(&mut buf);
+        hasher.update(&buf.0);
+        hasher.update(
+            &u32::try_from(self.entities.len())
+                .expect("fewer than 2^32 entities")
+                .to_le_bytes(),
+        );
+        for entity in &self.entities {
+            buf.0.clear();
+            encode_entity_hot(entity, &mut buf);
+            hasher.update(&buf.0);
+            match &entity.sheet {
+                None => {
+                    hasher.update(&[0u8]);
+                }
+                Some(sheet) => {
+                    hasher.update(&intern_sheet_bytes(sheet));
+                }
+            }
+        }
+        buf.0.clear();
+        self.encode_tail(&mut buf);
+        hasher.update(&buf.0);
+        let mod_comp = self
+            .mod_components
+            .encoded_or_init(crate::components::encode_sections_arc);
+        hasher.update(&mod_comp);
+        let mod_kv = self
+            .mod_kv
+            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
+        hasher.update(&mod_kv);
+        SnapshotHash(*hasher.finalize().as_bytes())
     }
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
@@ -1802,11 +1839,17 @@ impl Snapshot {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-authority-hash-v1\0");
         hasher.update(&self.hash().0);
-        let mut auth = Writer::default();
-        crate::components::encode_sections(&self.authority_components, &mut auth);
-        crate::kv::encode_kv_sections(&self.authority_kv, true, &mut auth);
-        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut auth);
-        hasher.update(&auth.0);
+        let auth_comp = self
+            .authority_components
+            .encoded_or_init(crate::components::encode_sections_arc);
+        let auth_kv = self
+            .authority_kv
+            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true));
+        hasher.update(&auth_comp);
+        hasher.update(&auth_kv);
+        let mut ev = Writer::default();
+        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut ev);
+        hasher.update(&ev.0);
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -2547,11 +2590,17 @@ impl Snapshot {
     /// sections and deferred mod events, and the stash's bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = self.encode_state();
-        let mut authority = Writer::default();
-        crate::components::encode_sections(&self.authority_components, &mut authority);
-        crate::kv::encode_kv_sections(&self.authority_kv, true, &mut authority);
-        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut authority);
-        out.extend_from_slice(&authority.0);
+        let auth_comp = self
+            .authority_components
+            .encoded_or_init(crate::components::encode_sections_arc);
+        let auth_kv = self
+            .authority_kv
+            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true));
+        let mut ev = Writer::default();
+        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut ev);
+        out.extend_from_slice(&auth_comp);
+        out.extend_from_slice(&auth_kv);
+        out.extend_from_slice(&ev.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -2562,8 +2611,14 @@ impl Snapshot {
         self.encode_head(&mut out);
         encode_entities(&self.entities, &mut out);
         self.encode_tail(&mut out);
-        crate::components::encode_sections(&self.mod_components, &mut out);
-        crate::kv::encode_kv_sections(&self.mod_kv, false, &mut out);
+        let mod_comp = self
+            .mod_components
+            .encoded_or_init(crate::components::encode_sections_arc);
+        let mod_kv = self
+            .mod_kv
+            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
+        out.bytes(&mod_comp);
+        out.bytes(&mod_kv);
         out.0
     }
 
@@ -2591,8 +2646,19 @@ impl Snapshot {
             )
         } else {
             let entity_ids: Vec<SimId> = self.entities.iter().map(|e| e.id).collect();
+            let digests = self.mod_components.digests_or_init(|sections| {
+                sections
+                    .iter()
+                    .map(|s| crate::components::section_digest(s.size, &s.rows))
+                    .collect::<Vec<_>>()
+                    .into()
+            });
             let (headers, per_entity_mods) =
-                crate::components::split_sections_for_parts(&self.mod_components, &entity_ids);
+                crate::components::split_sections_for_parts_with_digests(
+                    &self.mod_components,
+                    Some(&digests),
+                    &entity_ids,
+                );
             let entities = self
                 .entities
                 .iter()
@@ -2611,11 +2677,15 @@ impl Snapshot {
             tail: tail.0,
             tail_cold: self.encode_tail_cold_parts(),
             mod_components,
-            mod_kv: crate::kv::encode_kv_sections_arc(&self.mod_kv, false),
-            authority_components: crate::components::encode_sections_arc(
-                &self.authority_components,
-            ),
-            authority_kv: crate::kv::encode_kv_sections_arc(&self.authority_kv, true),
+            mod_kv: self
+                .mod_kv
+                .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false)),
+            authority_components: self
+                .authority_components
+                .encoded_or_init(crate::components::encode_sections_arc),
+            authority_kv: self
+                .authority_kv
+                .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true)),
             deferred_mod_events: crate::kv::encode_deferred_events_arc(&self.deferred_mod_events),
             stash: self.stash.clone(),
         }
@@ -3283,10 +3353,10 @@ impl Snapshot {
             active_sim_modes,
             mode_epoch,
             pending_mode_switch,
-            mod_components,
-            authority_components,
-            mod_kv,
-            authority_kv,
+            mod_components: sim_world::SharedSections::from_vec(mod_components),
+            authority_components: sim_world::SharedSections::from_vec(authority_components),
+            mod_kv: sim_world::SharedSections::from_vec(mod_kv),
+            authority_kv: sim_world::SharedSections::from_vec(authority_kv),
             deferred_mod_events,
             seats_held,
         })

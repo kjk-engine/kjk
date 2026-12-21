@@ -19,6 +19,8 @@ use sim_core::hooks::{
 
 use sim_core::wire::Writer;
 
+use crate::shared_sections::SharedSections;
+
 /// One component's rows in a snapshot or stashed module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentSection {
@@ -115,16 +117,30 @@ pub fn encode_rows(size: ComponentSize, rows: &[(SimId, Vec<u8>)]) -> Vec<u8> {
 }
 
 type CachedSectionSlot = Option<(u64, Arc<EncodedSection>)>;
+type CachedSharedSlot = Option<(u64, SharedSections<ComponentSection>)>;
 
-/// Interior-mutable cache of per-table `Arc<EncodedSection>` entries keyed by
-/// each table's monotonic generation counter (`ModComponentTables::generations`).
 #[derive(Default, Debug)]
-struct SectionCache(Mutex<Vec<CachedSectionSlot>>);
+struct SectionCacheInner {
+    per_table: Vec<CachedSectionSlot>,
+    all_peers: CachedSharedSlot,
+    authority: CachedSharedSlot,
+}
+
+/// Interior-mutable cache of per-table `Arc<EncodedSection>` entries and
+/// combined `SharedSections<ComponentSection>` snapshots keyed by monotonic
+/// generation counters (`ModComponentTables::generations`, `all_peers_gen`,
+/// `authority_gen`).
+#[derive(Default, Debug)]
+struct SectionCache(Mutex<SectionCacheInner>);
 
 impl Clone for SectionCache {
     fn clone(&self) -> Self {
         let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        Self(Mutex::new(guard.clone()))
+        Self(Mutex::new(SectionCacheInner {
+            per_table: guard.per_table.clone(),
+            all_peers: guard.all_peers.clone(),
+            authority: guard.authority.clone(),
+        }))
     }
 }
 
@@ -138,7 +154,11 @@ pub struct ModComponentTables {
     tables: Vec<Vec<(SimId, Vec<u8>)>>,
     /// Per-table generation counter incremented only when row bytes actually change.
     generations: Vec<u64>,
-    /// Lazily populated `Arc<EncodedSection>` cache indexed by table.
+    /// Monotonic generation bumped whenever any `AllPeers` table changes.
+    all_peers_gen: u64,
+    /// Monotonic generation bumped whenever any `AuthorityOnly` table changes.
+    authority_gen: u64,
+    /// Lazily populated per-table `EncodedSection` and combined `SharedSections` cache.
     cache: SectionCache,
 }
 
@@ -150,7 +170,13 @@ impl ModComponentTables {
             lifetimes: vec![ComponentLifetime::Entity; len],
             tables: vec![Vec::new(); len],
             generations: vec![0; len],
-            cache: SectionCache(Mutex::new(vec![None; len])),
+            all_peers_gen: 0,
+            authority_gen: 0,
+            cache: SectionCache(Mutex::new(SectionCacheInner {
+                per_table: vec![None; len],
+                all_peers: None,
+                authority: None,
+            })),
         }
     }
 
@@ -204,10 +230,70 @@ impl ModComponentTables {
         self.generations.get(table_idx).copied().unwrap_or(0)
     }
 
+    /// Monotonic generation counter for all `AllPeers` tables combined.
+    #[inline]
+    pub fn all_peers_generation(&self) -> u64 {
+        self.all_peers_gen
+    }
+
+    /// Monotonic generation counter for all `AuthorityOnly` tables combined.
+    #[inline]
+    pub fn authority_generation(&self) -> u64 {
+        self.authority_gen
+    }
+
+    /// Test helper for verifying `u64` generation wrap-around cache invalidation (`M5`).
+    #[doc(hidden)]
+    pub fn set_generations_for_test(&mut self, table_idx: usize, table_gen: u64, sync_gen: u64) {
+        if let Some(g) = self.generations.get_mut(table_idx) {
+            *g = table_gen;
+        }
+        if let Some(desc) = self.descriptors.get(table_idx) {
+            match desc.sync {
+                ComponentSync::AllPeers => self.all_peers_gen = sync_gen,
+                ComponentSync::AuthorityOnly => self.authority_gen = sync_gen,
+            }
+        }
+        let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = cache.per_table.get_mut(table_idx) {
+            *slot = None;
+        }
+        cache.all_peers = None;
+        cache.authority = None;
+    }
+
     #[inline]
     fn bump_gen(&mut self, table_idx: usize) {
+        let mut clear_table = false;
         if let Some(g) = self.generations.get_mut(table_idx) {
             *g = g.wrapping_add(1);
+            clear_table = *g == 0;
+        }
+        let sync = self.descriptors.get(table_idx).map(|d| d.sync);
+        let mut clear_all = false;
+        let mut clear_auth = false;
+        match sync {
+            Some(ComponentSync::AllPeers) => {
+                self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
+                clear_all = self.all_peers_gen == 0;
+            }
+            Some(ComponentSync::AuthorityOnly) => {
+                self.authority_gen = self.authority_gen.wrapping_add(1);
+                clear_auth = self.authority_gen == 0;
+            }
+            None => {}
+        }
+        if clear_table || clear_all || clear_auth {
+            let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if clear_table && let Some(slot) = cache.per_table.get_mut(table_idx) {
+                *slot = None;
+            }
+            if clear_all {
+                cache.all_peers = None;
+            }
+            if clear_auth {
+                cache.authority = None;
+            }
         }
     }
 
@@ -222,10 +308,10 @@ impl ModComponentTables {
         }
         let generation = self.generations[table_idx];
         let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.len() < self.tables.len() {
-            cache.resize(self.tables.len(), None);
+        if cache.per_table.len() < self.tables.len() {
+            cache.per_table.resize(self.tables.len(), None);
         }
-        if let Some((cached_gen, ref sec)) = cache[table_idx]
+        if let Some((cached_gen, ref sec)) = cache.per_table[table_idx]
             && cached_gen == generation
         {
             return Some(Arc::clone(sec));
@@ -236,7 +322,7 @@ impl ModComponentTables {
             desc.size,
             rows,
         ));
-        cache[table_idx] = Some((generation, Arc::clone(&encoded)));
+        cache.per_table[table_idx] = Some((generation, Arc::clone(&encoded)));
         Some(encoded)
     }
 
@@ -267,7 +353,12 @@ impl ModComponentTables {
         self.lifetimes = vec![ComponentLifetime::Entity; len];
         self.tables = new_tables;
         self.generations = new_gens;
-        *self.cache.0.lock().unwrap_or_else(PoisonError::into_inner) = vec![None; len];
+        self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
+        self.authority_gen = self.authority_gen.wrapping_add(1);
+        let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.per_table = vec![None; len];
+        cache.all_peers = None;
+        cache.authority = None;
     }
 
     #[inline]
@@ -479,6 +570,11 @@ impl ModComponentTables {
         }
         self.insert_sections(mod_components, ComponentSync::AllPeers);
         self.insert_sections(authority_components, ComponentSync::AuthorityOnly);
+        self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
+        self.authority_gen = self.authority_gen.wrapping_add(1);
+        let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.all_peers = None;
+        cache.authority = None;
     }
 
     /// Serializes all non-empty tables into `(all_peers, authority_only)` sections.
@@ -500,6 +596,111 @@ impl ModComponentTables {
                 ComponentSync::AuthorityOnly => authority.push(section),
             }
         }
+        (all_peers, authority)
+    }
+
+    /// Returns Arc-shared `(all_peers, authority_only)` sections (`Seam 7+`).
+    ///
+    /// - Clean ticks return cached `SharedSections` in O(1) (`Arc::clone`),
+    ///   with zero deep-cloning or re-encoding.
+    /// - Dirty `AllPeers` ticks assemble canonical wire bytes and per-section
+    ///   digests using per-table [`Self::cached_section`], re-encoding only
+    ///   tables whose generation advanced.
+    /// - Dirty `AuthorityOnly` ticks leave canonical encoding lazy so normal
+    ///   ticks that never call `encode()`/`authority_hash()`/`split()` pay zero
+    ///   encoding or BLAKE3 cost.
+    pub fn to_shared_sections(
+        &self,
+    ) -> (
+        SharedSections<ComponentSection>,
+        SharedSections<ComponentSection>,
+    ) {
+        let cached_all = {
+            let cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+            cache
+                .all_peers
+                .as_ref()
+                .filter(|(g, _)| *g == self.all_peers_gen)
+                .map(|(_, s)| s.clone())
+        };
+        let all_peers = match cached_all {
+            Some(s) => s,
+            None => {
+                let mut sections = Vec::new();
+                let mut encoded_parts: Vec<Arc<EncodedSection>> = Vec::new();
+                for (idx, (desc, table)) in self.descriptors.iter().zip(&self.tables).enumerate() {
+                    if desc.sync != ComponentSync::AllPeers || table.is_empty() {
+                        continue;
+                    }
+                    sections.push(ComponentSection {
+                        mod_id: desc.mod_id.clone(),
+                        component_id: desc.component_id.clone(),
+                        size: desc.size,
+                        rows: table.clone(),
+                    });
+                    if let Some(enc) = self.cached_section(idx) {
+                        encoded_parts.push(enc);
+                    }
+                }
+                let shared = if sections.is_empty() {
+                    SharedSections::new()
+                } else {
+                    let mut wire = Writer::default();
+                    wire.u16(
+                        u16::try_from(encoded_parts.len())
+                            .expect("fewer than 2^16 component sections"),
+                    );
+                    let mut digests = Vec::with_capacity(encoded_parts.len());
+                    for enc in &encoded_parts {
+                        wire.bytes(&enc.bytes);
+                        digests.push(enc.digest);
+                    }
+                    SharedSections::from_parts(
+                        sections,
+                        Some(Arc::from(wire.0)),
+                        Some(Arc::from(digests)),
+                    )
+                };
+                let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.all_peers = Some((self.all_peers_gen, shared.clone()));
+                shared
+            }
+        };
+
+        let cached_auth = {
+            let cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+            cache
+                .authority
+                .as_ref()
+                .filter(|(g, _)| *g == self.authority_gen)
+                .map(|(_, s)| s.clone())
+        };
+        let authority = match cached_auth {
+            Some(s) => s,
+            None => {
+                let mut sections = Vec::new();
+                for (desc, table) in self.descriptors.iter().zip(&self.tables) {
+                    if desc.sync != ComponentSync::AuthorityOnly || table.is_empty() {
+                        continue;
+                    }
+                    sections.push(ComponentSection {
+                        mod_id: desc.mod_id.clone(),
+                        component_id: desc.component_id.clone(),
+                        size: desc.size,
+                        rows: table.clone(),
+                    });
+                }
+                let shared = if sections.is_empty() {
+                    SharedSections::new()
+                } else {
+                    SharedSections::from_vec(sections)
+                };
+                let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.authority = Some((self.authority_gen, shared.clone()));
+                shared
+            }
+        };
+
         (all_peers, authority)
     }
 

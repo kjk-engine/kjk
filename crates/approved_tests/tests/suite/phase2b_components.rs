@@ -538,8 +538,8 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         entities: Vec::new(),
         spawned: Vec::new(),
         roster: None,
-        mod_components: host_snap.mod_components.clone(),
-        authority_components: host_snap.authority_components.clone(),
+        mod_components: host_snap.mod_components.to_vec(),
+        authority_components: host_snap.authority_components.to_vec(),
         awaited: Vec::new(),
     }]);
     let save = Save {

@@ -428,6 +428,7 @@ fn build_static_library(
     source: &dyn Source,
     tsl: bool,
     bakes: Option<(&Bakes, &str)>,
+    bounds: Option<crate::sim_bounds::SimBoundsCtx<'_>>,
     parallel: bool,
 ) -> Option<StaticLibrary> {
     let catalog_part = || {
@@ -520,7 +521,7 @@ fn build_static_library(
         };
         let rounds = rounds_from_tables(animations.as_ref(), combat.as_ref());
         let played = played_rows(&rows);
-        let body_clips = stored_body_clips(source, &rows, bakes);
+        let body_clips = stored_body_clips(source, &rows, bakes, bounds);
         (played, rounds, body_clips)
     };
     let (bg_workers, _bg_permits) = if parallel && rules::task_budget::is_background() {
@@ -612,6 +613,7 @@ fn static_library(
     source: &dyn Source,
     tsl: bool,
     bakes: Option<(&Bakes, &Request)>,
+    bounds: Option<crate::sim_bounds::SimBoundsCtx<'_>>,
 ) -> Option<Arc<StaticLibrary>> {
     let opt = crate::load_pace_opt_enabled();
     let cacheable = opt
@@ -624,7 +626,7 @@ fn static_library(
     });
     STATIC_LIBRARIES.get_or_build(key, || {
         let bakes = bakes.map(|(bakes, request)| (bakes, request.game.as_str()));
-        build_static_library(source, tsl, bakes, opt)
+        build_static_library(source, tsl, bakes, bounds, opt)
     })
 }
 
@@ -733,9 +735,10 @@ pub(crate) fn script_library(
     (spoken, carried): (&BTreeMap<String, String>, &[String]),
     voiced: Option<&BTreeMap<String, u32>>,
     bakes: Option<(&Bakes, &Request)>,
+    bounds: Option<crate::sim_bounds::SimBoundsCtx<'_>>,
 ) -> Option<Library> {
     let tsl = sim::combat::passive::Game::named(&data.game) == sim::combat::passive::Game::Tsl;
-    let static_lib = static_library(source, tsl, bakes)?;
+    let static_lib = static_library(source, tsl, bakes, bounds)?;
     let scripts = static_lib
         .talents
         .impacts
@@ -881,7 +884,7 @@ pub(crate) fn script_library(
             voices.insert(name, ms);
         }
     }
-    let clips = camera_clips(source, &gathered.dialogues);
+    let clips = camera_clips(source, &gathered.dialogues, bounds);
     // The lent scripts speak canonical row numbers, the rest install rows
     // (`rules::rows`).
     let lent_scripts = if static_lib.row_maps.is_identity() && static_lib.lent_icons.is_empty() {
@@ -939,6 +942,7 @@ pub(crate) fn script_library(
 fn camera_clips(
     source: &dyn Source,
     dialogues: &BTreeMap<String, Dlg>,
+    bounds: Option<crate::sim_bounds::SimBoundsCtx<'_>>,
 ) -> BTreeMap<(String, String), u32> {
     let models: Vec<String> = dialogues
         .values()
@@ -948,19 +952,29 @@ fn camera_clips(
         .into_iter()
         .collect();
     let per_model = load_map(&models, |model| {
-        let Some(mdl) = source.read(model, ResType::MDL) else {
-            return Vec::new();
+        let compute = || {
+            let Some(mdl) = source.read(model, ResType::MDL) else {
+                return Vec::new();
+            };
+            let Ok((_, timings)) = fmt_odyssey::mdl::Model::timings(&mdl) else {
+                return Vec::new();
+            };
+            timings
+                .into_iter()
+                .map(|timing| {
+                    let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
+                    (timing.name.to_ascii_lowercase(), ms)
+                })
+                .collect()
         };
-        let Ok((_, timings)) = fmt_odyssey::mdl::Model::timings(&mdl) else {
-            return Vec::new();
+        let entries = match bounds {
+            Some(ctx) => ctx.camera_clips(model, compute),
+            None => compute(),
         };
-        timings
+        entries
             .into_iter()
-            .map(|timing| {
-                let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
-                (model.clone(), timing.name.to_ascii_lowercase(), ms)
-            })
-            .collect()
+            .map(|(name, ms)| (model.clone(), name, ms))
+            .collect::<Vec<_>>()
     });
     let mut clips = BTreeMap::new();
     for entries in per_model {
@@ -1162,6 +1176,7 @@ fn stored_body_clips(
     source: &dyn Source,
     rows: &[(String, bool)],
     bakes: Option<(&Bakes, &str)>,
+    bounds: Option<crate::sim_bounds::SimBoundsCtx<'_>>,
 ) -> BTreeMap<(u16, u16), u32> {
     let table: Vec<u8> = played_clips(rows)
         .into_iter()
@@ -1169,39 +1184,45 @@ fn stored_body_clips(
             [&animation.to_le_bytes()[..], name.as_bytes(), &[0]].concat()
         })
         .collect();
-    let place = bakes.map(|(bakes, game)| {
-        let key = store::Key::of(&format!("clips/{GATHERER}"), &[&bakes.world, &table]);
-        (bakes, format!("bake/{game}/clips-v1"), key)
-    });
-    // Each entry 8 bytes: the row, the constant, the length.
-    let decode = |bytes: &[u8]| -> Option<BTreeMap<(u16, u16), u32>> {
-        let (entries, rest) = bytes.as_chunks::<8>();
-        let entry = |&[r0, r1, a0, a1, m0, m1, m2, m3]: &[u8; 8]| {
-            let (row, animation) = (u16::from_le_bytes([r0, r1]), u16::from_le_bytes([a0, a1]));
-            ((row, animation), u32::from_le_bytes([m0, m1, m2, m3]))
+    let build_or_disk = || {
+        let place = bakes.map(|(bakes, game)| {
+            let key = store::Key::of(&format!("clips/{GATHERER}"), &[&bakes.world, &table]);
+            (bakes, format!("bake/{game}/clips-v1"), key)
+        });
+        // Each entry 8 bytes: the row, the constant, the length.
+        let decode = |bytes: &[u8]| -> Option<BTreeMap<(u16, u16), u32>> {
+            let (entries, rest) = bytes.as_chunks::<8>();
+            let entry = |&[r0, r1, a0, a1, m0, m1, m2, m3]: &[u8; 8]| {
+                let (row, animation) = (u16::from_le_bytes([r0, r1]), u16::from_le_bytes([a0, a1]));
+                ((row, animation), u32::from_le_bytes([m0, m1, m2, m3]))
+            };
+            rest.is_empty().then(|| entries.iter().map(entry).collect())
         };
-        rest.is_empty().then(|| entries.iter().map(entry).collect())
+        if let Some(clips) = place
+            .as_ref()
+            .and_then(|(bakes, kind, key)| decode(&bakes.store.get(kind, key)?))
+        {
+            return clips;
+        }
+        let clips = body_clips(source, rows);
+        if let Some((bakes, kind, key)) = &place {
+            let bytes: Vec<u8> = clips
+                .iter()
+                .flat_map(|(&(row, animation), ms)| {
+                    [row.to_le_bytes(), animation.to_le_bytes()]
+                        .concat()
+                        .into_iter()
+                        .chain(ms.to_le_bytes())
+                })
+                .collect();
+            let _ = bakes.store.put(kind, key, &bytes);
+        }
+        clips
     };
-    if let Some(clips) = place
-        .as_ref()
-        .and_then(|(bakes, kind, key)| decode(&bakes.store.get(kind, key)?))
-    {
-        return clips;
+    match bounds {
+        Some(ctx) => ctx.body_clips(&table, build_or_disk),
+        None => build_or_disk(),
     }
-    let clips = body_clips(source, rows);
-    if let Some((bakes, kind, key)) = &place {
-        let bytes: Vec<u8> = clips
-            .iter()
-            .flat_map(|(&(row, animation), ms)| {
-                [row.to_le_bytes(), animation.to_le_bytes()]
-                    .concat()
-                    .into_iter()
-                    .chain(ms.to_le_bytes())
-            })
-            .collect();
-        let _ = bakes.store.put(kind, key, &bytes);
-    }
-    clips
 }
 
 /// How long the clip each animation of `played_clips` names plays once on
@@ -1842,8 +1863,16 @@ pub fn voice_resolution_probes() -> Vec<(&'static str, Result<String, String>)> 
     let empty = BTreeMap::new();
 
     let build = |voiced: Option<&BTreeMap<String, u32>>| {
-        script_library(&source, &data, Vec::new(), (&spoken, &[]), voiced, None)
-            .map(|built| built.library)
+        script_library(
+            &source,
+            &data,
+            Vec::new(),
+            (&spoken, &[]),
+            voiced,
+            None,
+            None,
+        )
+        .map(|built| built.library)
     };
 
     let unimported = build(None);

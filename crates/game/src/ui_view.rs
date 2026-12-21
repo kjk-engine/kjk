@@ -2945,6 +2945,7 @@ fn shift_scene(
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
     taking: Option<Res<crate::save_shot::Taking>>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2970,7 +2971,9 @@ fn shift_scene(
     let aim = shot
         .as_ref()
         .filter(|shot| shot.shot.is_some())
-        .map(|shot| crate::scene::game_to_bevy() * (shot.soles + Vec3::Z * SHIFT_AIM_UP));
+        .map(|shot| {
+            crate::scene::to_bevy_world(shot.soles + Vec3::Z * SHIFT_AIM_UP, origin.as_deref())
+        });
     for (entity, mut camera, placed, projection, shifted) in &mut cameras {
         if camera.sub_camera_view.is_some() && !shifted {
             continue;

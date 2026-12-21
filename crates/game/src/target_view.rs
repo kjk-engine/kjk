@@ -210,6 +210,7 @@ pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<Vec2> {
     use collision::trig::atan2_deg;
     use sim::combat::mind::turn;
@@ -226,7 +227,7 @@ pub fn camera_turn(
     };
     let target = Vec3::from_array(middle);
     let (pitch, yaw) = angles(to_game * *place.forward());
-    let camera = to_game * place.translation();
+    let camera = crate::scene::to_game_world(place.translation(), origin);
     let pivot = pivot.unwrap_or(camera);
     // The camera's offset from the pivot in the view's own frame, which
     // the turn carries round.
@@ -976,10 +977,11 @@ pub(crate) fn project(
         ResMut<GlowTarget>,
     ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (primary, made, roots): (
+    (primary, made, roots, origin): (
         PrimaryScene,
         Option<Res<crate::made::Made>>,
         Option<Res<crate::cast::BodyRoots>>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
     (models, children, globals): (
         Query<(Entity, &SceneModel), Without<DormantCell>>,
@@ -1051,7 +1053,7 @@ pub(crate) fn project(
         // With no target, the reticle before still fades out where it last
         // stood.
         ui.vm.reticle_fading = fade.step(None, (None, None), false, dt_ms, |body| {
-            reticle_on_screen(body, &cameras)
+            reticle_on_screen(body, &cameras, origin.as_deref())
         });
         if glow.0.is_some() {
             glow.0 = None;
@@ -1071,7 +1073,8 @@ pub(crate) fn project(
             )
         });
     // Back in the game's space, for the dumps.
-    let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
+    let origin_ref = origin.as_deref();
+    let game = |at: Vec3| crate::scene::to_game_world(at, origin_ref).to_array();
     // The reticle marks what may be used or talked to, while
     // "Interaction reticle on non-enemies" is on (it is unless set off).
     // A foe has one only while "Reticle on enemies" is on. Suppressed while
@@ -1127,8 +1130,8 @@ pub(crate) fn project(
         && let Some((middle, _)) = body
     {
         targeted.look_due = false;
-        look_turn.0 = (!moving && !target.hostile && !seen_on_screen(middle, &cameras))
-            .then(|| camera_turn(middle, pivot, &cameras))
+        look_turn.0 = (!moving && !target.hostile && !seen_on_screen(middle, &cameras, origin_ref))
+            .then(|| camera_turn(middle, pivot, &cameras, origin_ref))
             .flatten()
             .map(Turning::new);
     }
@@ -1164,7 +1167,7 @@ pub(crate) fn project(
         .object
         .and(reticle_body)
         .filter(|_| shown && vanilla)
-        .and_then(|body| reticle_on_screen(body, &cameras))
+        .and_then(|body| reticle_on_screen(body, &cameras, origin_ref))
         .map(|reticle| ui::vm::TargetReticle {
             style,
             pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
@@ -1180,7 +1183,7 @@ pub(crate) fn project(
         (target.reticle.as_mut(), targeted.object.and(reticle_body)),
         fades,
         dt_ms,
-        |body| reticle_on_screen(body, &cameras),
+        |body| reticle_on_screen(body, &cameras, origin_ref),
     );
     // The off-screen arrow, while the target has a reticle or a glow: for a
     // non-enemy while "Interaction reticle on non-enemies" is on, for an
@@ -1193,8 +1196,8 @@ pub(crate) fn project(
             ..ArrowState::default()
         };
     }
-    target.arrow =
-        arrow_body.and_then(|(middle, _)| offscreen_arrow(middle, &cameras, &mut arrow_state));
+    target.arrow = arrow_body
+        .and_then(|(middle, _)| offscreen_arrow(middle, &cameras, &mut arrow_state, origin_ref));
     if arrow_body.is_none() {
         arrow_state.shown = false;
     }
@@ -1254,7 +1257,7 @@ pub(crate) fn project(
             }),
         );
     }
-    let projected = on_screen(&targeted, drawn, &cameras);
+    let projected = on_screen(&targeted, drawn, &cameras, origin_ref);
     if projected.is_some() {
         *last = projected;
     }
@@ -1377,11 +1380,12 @@ fn body_middle(
 fn seen_on_screen(
     middle: [f32; 3],
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> bool {
     let Ok((place, camera)) = cameras.single() else {
         return true;
     };
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     if place.affine().inverse().transform_point3(at).z > 0.0 {
         return false;
     }
@@ -1514,9 +1518,10 @@ fn offscreen_arrow(
     middle: [f32; 3],
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
     state: &mut ArrowState,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetArrow> {
     let (place, camera) = cameras.single().ok()?;
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     // In the camera's own frame, which looks down -z.
     let local = place.affine().inverse().transform_point3(at);
     let depth = -local.z;
@@ -1567,9 +1572,10 @@ fn offscreen_arrow(
 fn reticle_on_screen(
     (middle, width): ([f32; 3], f32),
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetReticle> {
     let (place, camera) = cameras.single().ok()?;
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     if place.affine().inverse().transform_point3(at).z > 0.0 {
         return None;
     }
@@ -1591,10 +1597,11 @@ fn on_screen(
     targeted: &Targeted,
     drawn: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetPoint> {
     let menu = targeted.menu?;
     let (place, camera) = cameras.single().ok()?;
-    let at = drawn.unwrap_or(crate::scene::game_to_bevy() * Vec3::from_array(menu));
+    let at = drawn.unwrap_or_else(|| crate::scene::to_bevy_world(Vec3::from_array(menu), origin));
     let ndc = camera.world_to_ndc(place, at)?;
     let seen = place.affine().inverse().transform_point3(at);
     Some(ui::vm::TargetPoint {
@@ -1643,6 +1650,7 @@ fn float_check(
         Query<&GlobalTransform>,
     ),
     (ui, drawn): (Res<Ui>, Res<crate::ui_view::Drawn>),
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut facts: ResMut<DumpFacts>,
     mut check: Local<FloatCheck>,
 ) {
@@ -1659,7 +1667,7 @@ fn float_check(
                 (&models, &children, &globals),
             )
         });
-    let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras));
+    let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras, origin.as_deref()));
     let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     if let (Some(placed), Some(seen)) = (placed, seen) {
         check.frames += 1;

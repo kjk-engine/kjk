@@ -230,10 +230,10 @@ impl SimWorld {
             active_sim_modes: Vec::new(),
             mode_epoch: 0,
             pending_mode_switch: None,
-            mod_components: Vec::new(),
-            authority_components: Vec::new(),
-            mod_kv: Vec::new(),
-            authority_kv: Vec::new(),
+            mod_components: sim_world::SharedSections::new(),
+            authority_components: sim_world::SharedSections::new(),
+            mod_kv: sim_world::SharedSections::new(),
+            authority_kv: sim_world::SharedSections::new(),
             deferred_mod_events: Vec::new(),
             seats_held: config.seats,
         };
@@ -1004,17 +1004,23 @@ impl SimWorld {
                 .world
                 .resource::<crate::components::ModComponentTables>();
             if !tables.is_empty() {
-                tables.to_sections()
+                tables.to_shared_sections()
             } else {
-                (Vec::new(), Vec::new())
+                (
+                    sim_world::SharedSections::new(),
+                    sim_world::SharedSections::new(),
+                )
             }
         };
         let (mod_kv, authority_kv) = {
             let kv = self.world.resource::<crate::kv::ModKvStore>();
             if !kv.is_empty() {
-                kv.to_sections()
+                kv.to_shared_sections()
             } else {
-                (Vec::new(), Vec::new())
+                (
+                    sim_world::SharedSections::new(),
+                    sim_world::SharedSections::new(),
+                )
             }
         };
         let deferred_mod_events = {

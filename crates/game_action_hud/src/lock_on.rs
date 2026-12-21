@@ -48,8 +48,9 @@ use sim::target::Candidate;
 use kjk_game::hud_api::{
     ActionLockState, ActionPickState, ActionWheelState, Actions, Aim, CameraSteered, Hands,
     KeyAction as Action, LookTurn, MovieShowing as Showing, Orbit, OwnSeat, PadSampled, PhotoMode,
-    Picked, PresentedDoors, PresentedSnapshot, ReplyInput, SceneCamera, SceneSwap, Turning, Ui,
-    game_to_bevy, input_busy, lock_torso as torso, turn_ms, wheel_turned,
+    Picked, PresentedDoors, PresentedSnapshot, RenderOrigin, ReplyInput, SceneCamera, SceneSwap,
+    Turning, Ui, game_to_bevy, input_busy, lock_torso as torso, to_bevy_world, to_game_world,
+    turn_ms, wheel_turned,
 };
 
 /// The farthest an enemy can be locked onto, in metres.
@@ -393,6 +394,7 @@ struct Eye<'a> {
     forward: Vec3,
     place: &'a GlobalTransform,
     camera: &'a Camera,
+    origin: Option<&'a RenderOrigin>,
 }
 
 impl Eye<'_> {
@@ -401,7 +403,7 @@ impl Eye<'_> {
     /// scaled to match, so that directions on the screen keep their
     /// angles). None behind the camera.
     fn on_screen(&self, at: [f32; 3]) -> Option<Vec2> {
-        let bevy = game_to_bevy() * Vec3::from_array(at);
+        let bevy = to_bevy_world(Vec3::from_array(at), self.origin);
         if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
             return None;
         }
@@ -418,7 +420,7 @@ impl Eye<'_> {
     /// left or right edge (of a 16:9 screen at most, `WIDEST_HOLD_ASPECT`),
     /// and `SWAP_HOLD_UP` of the way to the top or bottom.
     fn well_inside(&self, at: [f32; 3]) -> bool {
-        let bevy = game_to_bevy() * Vec3::from_array(at);
+        let bevy = to_bevy_world(Vec3::from_array(at), self.origin);
         if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
             return false;
         }
@@ -611,6 +613,7 @@ pub(crate) struct LockWorld<'w, 's> {
     own: Option<Res<'w, OwnSeat>>,
     swap: Option<Res<'w, SceneSwap>>,
     doors: Option<Res<'w, PresentedDoors>>,
+    origin: Option<Res<'w, RenderOrigin>>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
 }
 
@@ -719,10 +722,11 @@ fn steer_inner(
     };
     let to_game = game_to_bevy().inverse();
     let eye = Eye {
-        from: to_game * place.translation(),
+        from: to_game_world(place.translation(), world.origin.as_deref()),
         forward: (to_game * *place.forward()).normalize_or_zero(),
         place,
         camera,
+        origin: world.origin.as_deref(),
     };
     let feet = sim::math::scale(
         [

@@ -27,6 +27,7 @@ pub mod notice;
 pub mod object;
 pub mod party;
 pub mod saber;
+pub mod shared_sections;
 pub mod skeleton;
 pub mod stages;
 pub mod stances;
@@ -76,6 +77,7 @@ pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use party::{PartyState, ReadyCheck};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
+pub use shared_sections::SharedSections;
 #[cfg(feature = "probes")]
 pub use stages::LockOpening;
 pub use stages::{

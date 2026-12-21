@@ -1084,13 +1084,13 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     }
     let mut gone = Vec::new();
     crate::components::fit_sections(
-        &mut snapshot.mod_components,
+        snapshot.mod_components.as_mut_vec(),
         crate::hooks::ComponentSync::AllPeers,
         &descriptors,
         &mut gone,
     );
     crate::components::fit_sections(
-        &mut snapshot.authority_components,
+        snapshot.authority_components.as_mut_vec(),
         crate::hooks::ComponentSync::AuthorityOnly,
         &descriptors,
         &mut gone,
@@ -1469,7 +1469,7 @@ impl Save {
                         }
                     }
                 }
-                let (mod_kv, authority_kv) = kv.to_sections();
+                let (mod_kv, authority_kv) = kv.to_shared_sections();
                 snapshot.mod_kv = mod_kv;
                 snapshot.authority_kv = authority_kv;
                 let (mod_comp, auth_comp) = components.to_sections();

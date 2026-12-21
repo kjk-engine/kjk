@@ -34,8 +34,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 pub use crate::active_scenes::{
-    ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
-    CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
+    ActiveFrameResolver, ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle,
+    CellRemoved, CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
     DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
     FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
     PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
@@ -2122,7 +2122,7 @@ pub fn find_controlled(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn cull_rooms(
     scene: PrimaryScene,
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
@@ -2148,9 +2148,11 @@ pub fn cull_rooms(
     }
     let default_origin = RenderOrigin::default();
     let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let default_frames = ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     let root_xf = scene
         .entry()
-        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref))
         .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
     // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
@@ -2305,7 +2307,7 @@ pub fn add_cut_culling(app: &mut App) {
 /// frame later.
 fn cull_rooms_at_cut(
     scene: PrimaryScene,
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
     cameras: Query<&Transform, With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     mut culling: ResMut<Culling>,
@@ -2322,9 +2324,11 @@ fn cull_rooms_at_cut(
     }
     let default_origin = RenderOrigin::default();
     let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let default_frames = ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     let root_xf = scene
         .entry()
-        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref))
         .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
     // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
