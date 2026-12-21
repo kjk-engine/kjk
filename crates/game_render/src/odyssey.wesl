@@ -2504,8 +2504,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let sand_wind = ground.hex_look.zw;
     if ground_on && !baked_trial && (params.flags & HAS_LIGHTMAP) == 0u
         && dot(sand_wind, sand_wind) > 0.0001 {
-        let ground_bounce = vec3<f32>(0.32, 0.19, 0.11);
-        let exposure = clamp(0.65 - 0.35 * shade_normal.y, 0.25, 1.0);
+        let ground_bounce = vec3<f32>(0.42, 0.27, 0.145);
+        let exposure = clamp(0.74 - 0.26 * shade_normal.y, 0.48, 1.0);
         let reflected = ground_bounce * exposure * surface_open.y * (1.0 - wall_foot_share);
         lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + reflected));
     }
