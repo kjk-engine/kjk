@@ -2067,7 +2067,7 @@ pub(super) fn move_actors(
             let at_goal = fighting.0.mind.walker.is_some_and(|w| w.arrived_beside)
                 || scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
                     let target = walk::on_floor_with_rules(&level.0, goal.point, rulebook);
-                    let reach = goal.range.max(rulebook.scripts.moves.arrival_floor / UNIT);
+                    let reach = goal.range.fmax(rulebook.scripts.moves.arrival_floor / UNIT);
                     math::flat_distance(player.0.origin, target) <= reach
                 });
             if at_door {
@@ -2088,7 +2088,7 @@ pub(super) fn move_actors(
                 &player.0,
                 super::bulk_of(placed_object.and_then(|o| o.facts.as_deref())),
             );
-            let radius = space.min(rulebook.movement.body.half_width * UNIT);
+            let radius = space.fmin(rulebook.movement.body.half_width * UNIT);
             let chest_box = Extents {
                 mins: [-radius, -radius, -0.1],
                 maxs: [radius, radius, 0.1],
@@ -2325,7 +2325,10 @@ impl Inside<'_> {
             .map(|(centre, entity)| {
                 let rel = [before[0] - centre[0], before[1] - centre[1]];
                 let near = rel[0] * rel[0] + rel[1] * rel[1];
-                let near = spaces.map_or(near, |spaces| near.min(spaces(*entity).powi(2)));
+                let near = spaces.map_or(near, |spaces| {
+                    let s = spaces(*entity);
+                    near.fmin(s * s)
+                });
                 (rel, near)
             })
             .collect();

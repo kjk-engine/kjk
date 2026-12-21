@@ -7472,6 +7472,7 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_api",
+ "fmt_ja",
  "fmt_odyssey",
  "level_data",
  "lz4_flex",

@@ -483,6 +483,7 @@ pub fn credentials_with_rules_and_client_mods(
         name: name.to_string(),
         reconnect: None,
         client_mods: ClientModsSummary::from_ids(client_mods),
+        target: net::wire::PeerTarget::current(),
     }
 }
 

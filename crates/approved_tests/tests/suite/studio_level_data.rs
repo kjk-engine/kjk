@@ -1234,6 +1234,7 @@ assets = true
                 name: tag.into(),
                 reconnect: None,
                 client_mods: ClientModsSummary::default(),
+                target: Default::default(),
             }
         };
 
@@ -1331,6 +1332,7 @@ assets = true
                     name: peer.into(),
                     reconnect: None,
                     client_mods: ClientModsSummary::default(),
+                    target: Default::default(),
                 }
             };
             let peer_a = open_peer("a", &ja_a);

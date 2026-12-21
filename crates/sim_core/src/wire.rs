@@ -98,9 +98,16 @@ impl Writer {
         }
     }
 
+    /// Writes `value` as IEEE-754 bits, canonicalizing any NaN to the quiet
+    /// positive NaN (`0x7fc0_0000`) so x86_64 and aarch64 hash NaN alike.
     #[inline]
     pub fn f32(&mut self, value: f32) {
-        self.u32(value.to_bits());
+        let bits = if value.is_nan() {
+            0x7fc0_0000
+        } else {
+            value.to_bits()
+        };
+        self.u32(bits);
     }
 
     #[inline]

@@ -15,7 +15,7 @@ use asset_odyssey::texture::TextureIr;
 use fmt_ja::animation_cfg::AnimationConfig;
 use fmt_ja::ghoul2::Gla;
 use sim::combat::sheet::factions;
-use sim::motion::{AnimInfo, AnimTable};
+use sim::motion::AnimTable;
 use sim::{Announcement, SimWorld, WorldConfig};
 use vfs::Discovery;
 
@@ -124,14 +124,13 @@ impl Stage {
         seats: u8,
     ) -> Result<Stage, String> {
         let parts = crate::viewer_ja::level_parts(discovery, name)?;
-        let (spawn, facing) = parts
-            .start
+        let (spawn, yaw) = asset_ja::level::start_pose(&parts.bsp)
             .ok_or(format!("{}: the level has no player start", parts.path))?;
         let built = asset_ja::level_collision::collision(&parts.bsp);
         let nav = built.nav(sim::walk::CLEARANCE * collision::UNIT);
         let name = format!("ja:{name}");
         let movers = asset_ja::movers::movers(&parts.bsp);
-        let module = ja_module(&name, &movers, (spawn, facing), seats);
+        let module = ja_module(&name, &movers, (spawn, yaw), seats);
         // The level and its sky are drawn as the viewer draws them: the
         // stage's scene, as a module's is.
         let scene = crate::viewer_ja::level_scene(
@@ -149,7 +148,7 @@ impl Stage {
                 .with_module(module),
             name,
             spawn,
-            yaw: facing[1].atan2(facing[0]).to_degrees(),
+            yaw,
             model: None,
             scene: Some(Box::new(scene)),
             plan: None,
@@ -775,7 +774,7 @@ impl Stage {
 pub fn ja_module(
     name: &str,
     movers: &[asset_ja::movers::Mover],
-    (start, facing): ([f32; 3], [f32; 2]),
+    (start, yaw): ([f32; 3], f32),
     players: u8,
 ) -> sim::module::ModuleData {
     use sim::module::{ModuleData, ObjectData, ObjectKind, Opens, Placement, Spot};
@@ -807,7 +806,7 @@ pub fn ja_module(
         area_tag: String::new(),
         entry: Spot {
             position: start,
-            yaw: facing[1].atan2(facing[0]).to_degrees(),
+            yaw,
         },
         placements,
         templates: Default::default(),
@@ -986,67 +985,14 @@ pub fn anim_table(files: &Files, gla: &Gla, cfg: &AnimationConfig) -> Result<Ani
 
 /// `anim_table` from a loaded skeleton and its `animation.cfg`.
 pub fn table_of(gla: &Gla, cfg: &AnimationConfig) -> AnimTable {
-    let feet = [
-        gla.bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case("ltalus")),
-        gla.bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case("rtalus")),
-    ];
-    let root = gla
-        .bones
-        .iter()
-        .position(|b| b.name.eq_ignore_ascii_case("model_root"));
-    AnimTable::from_lookup(|name| {
-        let sequence = cfg
-            .sequences
-            .iter()
-            .find(|s| s.name.eq_ignore_ascii_case(name))?;
-        let timed = sim_sequence(sequence);
-        let feet = match (feet, root) {
-            ([Some(left), Some(right)], Some(root)) => {
-                let mut player = asset_ja::g2::Player::new(gla);
-                player.set(root, sequence, 0.0, 0.0, 1.0);
-                let pose = player.pose(0.0);
-                let sole = |bone| {
-                    let p = player.bone_point(&pose, bone) / asset_ja::UNIT;
-                    // JA's model space faces −Y with its left at +X.
-                    [-p.y, p.x]
-                };
-                Some([sole(left), sole(right)])
-            }
-            _ => None,
-        };
-        Some(AnimInfo {
-            first_frame: timed.first_frame,
-            frames: timed.frames,
-            frame_lerp: timed.frame_lerp,
-            feet,
-            looping: timed.looping,
-        })
-    })
+    session::ja_anims::table_of(gla, cfg)
 }
 
 /// An `animation.cfg` sequence as a part is handed it: its frames, its
 /// milliseconds a frame (`ceil(1000 / fps)`, `floor` backward; a rate of
 /// 0 read as 1), and whether it loops (a loop frame other than -1).
 pub fn sim_sequence(sequence: &fmt_ja::animation_cfg::Sequence) -> sim::skeleton::Sequence {
-    let fps = match sequence.frames_per_second {
-        0 => 1.0,
-        fps => fps as f32,
-    };
-    let frame_lerp = if fps < 0.0 {
-        (1000.0 / fps).floor()
-    } else {
-        (1000.0 / fps).ceil()
-    } as i32;
-    sim::skeleton::Sequence {
-        first_frame: sequence.first_frame,
-        frames: sequence.frame_count,
-        frame_lerp,
-        looping: sequence.loop_frame != -1,
-    }
+    session::ja_anims::sim_sequence(sequence)
 }
 
 /// JA's player skeleton and its `animation.cfg`, from the install.

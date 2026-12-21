@@ -2,6 +2,7 @@
 //! melee weapon in hand.
 
 use collision::Contents;
+use sim_core::math::DetFloat as _;
 
 use crate::sabers::{duel_rules, meter, power, throw};
 use sim_world::combat::fighter::keep_out;
@@ -1467,7 +1468,7 @@ impl Step<'_, '_> {
         let (forward, right, up) = self.flat_view();
         let d = math::sub(enemy, self.ps.origin);
         let distance = math::length(d);
-        let n = math::scale(d, 1.0 / distance.max(f32::EPSILON));
+        let n = math::scale(d, 1.0 / distance.fmax(f32::EPSILON));
         let facing = math::dot(n, forward);
         let low = self.ps.ducked() || self.cmd.up < 0;
         let creatures = &self.rules.saber_moves.creatures;

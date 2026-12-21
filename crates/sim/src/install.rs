@@ -32,6 +32,7 @@
 //! - wanderers stay behind (they belong to the placeholder world), the
 //!   transition asked for is done, tick, time and random streams go on.
 
+use crate::math::DetFloat as _;
 use std::fmt;
 use std::sync::Arc;
 
@@ -729,7 +730,7 @@ pub(crate) fn assemble(
     // seat stands, which is on the floor even when the arrival point itself
     // is above it or inside a door.
     let arrival = origins.first().copied().unwrap_or_else(|| origin_at(soles));
-    let states_by_index: std::collections::HashMap<u32, ObjectState> = objects(&entities)
+    let states_by_index: std::collections::BTreeMap<u32, ObjectState> = objects(&entities)
         .map(|(index, state)| (index, *state))
         .collect();
     let object_state = |index: u32| {
@@ -1766,7 +1767,7 @@ pub(crate) fn jump_place_reachable(
                 RING_FIT,
             )
     };
-    let step = space.max(0.1);
+    let step = space.fmax(0.1);
     let mut half = JUMP_FIRST_RING_M;
     let mut fit_fallback: Option<[f32; 3]> = None;
     let mut column_fallback: Option<[f32; 3]> = None;
@@ -1810,6 +1811,11 @@ const VERSION: u32 = 6 + crate::pending::INSTALL;
 /// The install version that added `component_digests` (`5 + 1`; verify against
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;
+/// The install version that added split animation digests (`anim_parts`) and
+/// host-authoritative voice lengths (`voice_durations`).
+const VOICE_AND_ANIM_PARTS_SINCE: u32 = 7;
+/// Maximum number of voice entries accepted in an announcement's voice table.
+const MAX_ANNOUNCEMENT_VOICES: usize = 65_536;
 
 /// The host's word that it installed a module: everything a client needs
 /// to install the same one from its own install and reach the same state,
@@ -1835,6 +1841,54 @@ pub struct Announcement {
     /// Per-section 8-byte BLAKE3 digests of `after.mod_components`, used by
     /// `check_after` to attribute an install desync to a mod component.
     pub component_digests: Vec<(String, String, [u8; 8])>,
+    /// Split animation sub-digests (`lengths`, `soles`, `skeleton`, `stand_in`)
+    /// so animation mismatches identify the exact part that differed. Boxed so
+    /// `Announcement` stays small.
+    pub anim_parts: Option<Box<crate::motion::AnimDigests>>,
+    /// Host-authoritative voice durations aligned to `Library::referenced_voice_names()`,
+    /// adopted by guests whose scripts match so benign cross-store voice differences
+    /// never break lockstep conversation timing.
+    pub voice_durations: Option<Vec<Option<u32>>>,
+}
+
+/// Which part of `AnimTable` differed between the host and this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimMismatch {
+    /// One machine uses Jedi Academy animations and the other uses stand-in animations.
+    StandIn { host_stand_in: bool },
+    /// The animation frame counts or frame rates differ.
+    Lengths,
+    /// The computed sole positions differ while the frame lengths match.
+    Soles,
+    /// The skeleton or lightsaber blade tag geometry differs.
+    Skeleton,
+    /// Older announcement without split animation sub-digests.
+    Unknown,
+}
+
+impl fmt::Display for AnimMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnimMismatch::StandIn {
+                host_stand_in: true,
+            } => f.write_str(
+                "the host is running in KOTOR-only mode without Jedi Academy animations, while this machine loaded Jedi Academy animations",
+            ),
+            AnimMismatch::StandIn {
+                host_stand_in: false,
+            } => f.write_str(
+                "the host loaded Jedi Academy animations, while this machine is running in KOTOR-only mode without them",
+            ),
+            AnimMismatch::Lengths => f.write_str("the animation frame counts or rates differ"),
+            AnimMismatch::Soles => f.write_str(
+                "the computed sole positions differ even though the animation lengths match",
+            ),
+            AnimMismatch::Skeleton => {
+                f.write_str("the Jedi Academy skeleton or lightsaber blade data differs")
+            }
+            AnimMismatch::Unknown => f.write_str("the animation tables differ"),
+        }
+    }
 }
 
 /// What differs between an announcement and a client's own level or
@@ -1856,7 +1910,7 @@ pub enum Mismatch {
         host: String,
         here: String,
     },
-    Animations,
+    Animations(AnimMismatch),
     /// The navigation meshes differ (or one side has none).
     Nav,
     /// `module`'s conversations have voiced lines of other lengths: the
@@ -1903,7 +1957,7 @@ impl fmt::Display for Mismatch {
                     short(here)
                 )
             }
-            Mismatch::Animations => f.write_str("the animation lengths differ"),
+            Mismatch::Animations(kind) => fmt::Display::fmt(kind, f),
             Mismatch::Nav => f.write_str("the navigation meshes differ"),
             Mismatch::Voices { module } => write!(
                 f,
@@ -1968,18 +2022,74 @@ impl fmt::Display for Mismatch {
 /// `dialog.tlk` are the two a join does not compare. Other voice lengths
 /// are said first. A library that differs only in its game text is said
 /// as `dialog.tlk`. Anything else is said as the scripts.
+#[cfg(feature = "probes")]
 pub(crate) fn same_scripts(
     module: &str,
     host: Option<LibraryDigests>,
     here: Option<LibraryDigests>,
 ) -> Result<(), Mismatch> {
+    let list = script_mismatches(module, host, here);
+    match list.into_iter().next() {
+        Some(mismatch) => Err(mismatch),
+        None => Ok(()),
+    }
+}
+
+fn script_mismatches(
+    module: &str,
+    host: Option<LibraryDigests>,
+    here: Option<LibraryDigests>,
+) -> Vec<Mismatch> {
     let module = module.to_string();
     match (host, here) {
-        (host, here) if host == here => Ok(()),
-        (Some(host), Some(here)) if host.voices != here.voices => Err(Mismatch::Voices { module }),
-        (Some(host), Some(here)) if host.code == here.code => Err(Mismatch::Text { module }),
-        _ => Err(Mismatch::Scripts { module }),
+        (host, here) if host == here => Vec::new(),
+        (Some(host), Some(here)) if host.code == here.code => {
+            let mut out = Vec::new();
+            if host.voices != here.voices {
+                out.push(Mismatch::Voices {
+                    module: module.clone(),
+                });
+            }
+            if host.text != here.text {
+                out.push(Mismatch::Text { module });
+            }
+            out
+        }
+        _ => vec![Mismatch::Scripts { module }],
     }
+}
+
+/// Joins one or more level mismatches into a readable sentence list.
+pub fn format_mismatches(mismatches: &[Mismatch]) -> String {
+    mismatches
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn classify_anim_mismatch(
+    host: Option<crate::motion::AnimDigests>,
+    here: crate::motion::AnimDigests,
+) -> AnimMismatch {
+    let Some(host) = host else {
+        return AnimMismatch::Unknown;
+    };
+    if host.stand_in != here.stand_in {
+        return AnimMismatch::StandIn {
+            host_stand_in: host.stand_in,
+        };
+    }
+    if host.lengths != here.lengths {
+        return AnimMismatch::Lengths;
+    }
+    if host.soles != here.soles {
+        return AnimMismatch::Soles;
+    }
+    if host.skeleton != here.skeleton {
+        return AnimMismatch::Skeleton;
+    }
+    AnimMismatch::Unknown
 }
 
 impl Announcement {
@@ -1998,6 +2108,9 @@ impl Announcement {
                 )
             })
             .collect();
+        let voice_durations = level
+            .scripts()
+            .map(|scripts| scripts.voice_durations_table());
         Some(Announcement {
             game: module.game.clone(),
             module: module.name.clone(),
@@ -2008,6 +2121,8 @@ impl Announcement {
             digests: level.digests().clone(),
             after: after.hash(),
             component_digests,
+            anim_parts: Some(Box::new(level.anims().digests())),
+            voice_durations,
         })
     }
 
@@ -2016,42 +2131,97 @@ impl Announcement {
         (!self.arrival.is_empty()).then_some(self.arrival.as_str())
     }
 
+    /// Adopts the host's authoritative voice-duration table into `level` when
+    /// the script code digests match and the voice digests differ.
+    ///
+    /// Leaves `level` unchanged if the announcement carries no voice table, if
+    /// the script code differs, or if the adopted table fails validation or
+    /// does not reproduce the host's voice digest.
+    pub fn adopt_voices(&self, level: Level) -> Level {
+        let Some(durations) = self.voice_durations.as_deref() else {
+            return level;
+        };
+        let (Some(host_scripts), Some(here_scripts)) = (
+            self.digests.scripts.as_deref(),
+            level.digests().scripts.as_deref(),
+        ) else {
+            return level;
+        };
+        if host_scripts.code != here_scripts.code || host_scripts.voices == here_scripts.voices {
+            return level;
+        }
+        let Some(adopted) = level.with_adopted_voices(durations) else {
+            return level;
+        };
+        if adopted
+            .digests()
+            .scripts
+            .as_deref()
+            .is_some_and(|scripts| scripts.voices == host_scripts.voices)
+        {
+            adopted
+        } else {
+            level
+        }
+    }
+
     /// Whether `level` (built here from this announcement) is the host's.
     pub fn check(&self, level: &Level) -> Result<(), Mismatch> {
-        let module = level.module().ok_or(Mismatch::NoModule)?;
+        match self.check_all(level).into_iter().next() {
+            Some(mismatch) => Err(mismatch),
+            None => Ok(()),
+        }
+    }
+
+    /// Collects every difference between `level` and this announcement so a
+    /// secondary difference (such as voices or text) is not hidden behind an
+    /// earlier check.
+    pub fn check_all(&self, level: &Level) -> Vec<Mismatch> {
+        let Some(module) = level.module() else {
+            return vec![Mismatch::NoModule];
+        };
+        let mut mismatches = Vec::new();
         if module.game != self.game {
-            return Err(Mismatch::Game {
+            mismatches.push(Mismatch::Game {
                 host: self.game.clone(),
                 here: module.game.clone(),
             });
         }
         if module.name != self.module {
-            return Err(Mismatch::Module {
+            mismatches.push(Mismatch::Module {
                 host: self.module.clone(),
                 here: module.name.clone(),
             });
         }
+        if !mismatches.is_empty() {
+            return mismatches;
+        }
         let here = level.digests();
         if here.module != self.digests.module {
-            return Err(Mismatch::ModuleData);
+            mismatches.push(Mismatch::ModuleData);
         }
         if here.collision != self.digests.collision {
-            return Err(Mismatch::Collision {
+            mismatches.push(Mismatch::Collision {
                 host: self.digests.collision.clone(),
                 here: here.collision.clone(),
             });
         }
         if here.anims != self.digests.anims {
-            return Err(Mismatch::Animations);
+            let kind = classify_anim_mismatch(
+                self.anim_parts.as_deref().copied(),
+                level.anims().digests(),
+            );
+            mismatches.push(Mismatch::Animations(kind));
         }
         if here.nav != self.digests.nav {
-            return Err(Mismatch::Nav);
+            mismatches.push(Mismatch::Nav);
         }
-        same_scripts(
+        mismatches.extend(script_mismatches(
             &self.module,
             self.digests.scripts.as_deref().copied(),
             here.scripts.as_deref().copied(),
-        )
+        ));
+        mismatches
     }
 
     /// Whether the state reached here after installing is the host's.
@@ -2149,6 +2319,31 @@ impl Announcement {
             out.string(component_id);
             out.bytes(digest);
         }
+        match &self.anim_parts {
+            Some(parts) => {
+                out.u8(1);
+                out.bytes(&parts.lengths);
+                out.bytes(&parts.soles);
+                write_fixed(out, parts.skeleton.as_ref(), &[0; 32], |skel, out| {
+                    out.bytes(skel)
+                });
+                out.u8(u8::from(parts.stand_in));
+            }
+            None => out.u8(0),
+        }
+        match &self.voice_durations {
+            Some(durations) => {
+                out.u8(1);
+                out.varint(durations.len() as u64);
+                for &entry in durations {
+                    match entry {
+                        Some(ms) => out.varint(u64::from(ms) + 1),
+                        None => out.varint(0),
+                    }
+                }
+            }
+            None => out.u8(0),
+        }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Announcement, DecodeError> {
@@ -2227,6 +2422,62 @@ impl Announcement {
                 component_digests.push((mod_id, component_id, digest));
             }
         }
+        let (anim_parts, voice_durations) = if version >= VOICE_AND_ANIM_PARTS_SINCE {
+            let at = input.at();
+            let anim_parts = match input.u8()? {
+                0 => None,
+                1 => {
+                    let lengths = input.array()?;
+                    let soles = input.array()?;
+                    let skeleton =
+                        read_fixed(input, &[0; 32], |input| input.array(), "anim skeleton flag")?;
+                    let stand_in_at = input.at();
+                    let stand_in = match input.u8()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(input.invalid("anim stand_in flag", stand_in_at)),
+                    };
+                    Some(Box::new(crate::motion::AnimDigests {
+                        whole: digests.anims,
+                        lengths,
+                        soles,
+                        skeleton,
+                        stand_in,
+                    }))
+                }
+                _ => return Err(input.invalid("anim parts flag", at)),
+            };
+            let at = input.at();
+            let voice_durations = match input.u8()? {
+                0 => None,
+                1 => {
+                    let count = usize::try_from(input.varint()?)
+                        .map_err(|_| input.invalid("voice duration count", at))?;
+                    if count > MAX_ANNOUNCEMENT_VOICES {
+                        return Err(input.invalid("voice duration count", at));
+                    }
+                    let mut durations = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let raw = input.varint()?;
+                        if raw == 0 {
+                            durations.push(None);
+                        } else {
+                            let ms = u32::try_from(raw - 1)
+                                .map_err(|_| input.invalid("voice duration ms", at))?;
+                            if ms > crate::script::Library::MAX_ADOPTED_VOICE_MS {
+                                return Err(input.invalid("voice duration ms", at));
+                            }
+                            durations.push(Some(ms));
+                        }
+                    }
+                    Some(durations)
+                }
+                _ => return Err(input.invalid("voice durations flag", at)),
+            };
+            (anim_parts, voice_durations)
+        } else {
+            (None, None)
+        };
         Ok(Announcement {
             game,
             module,
@@ -2237,6 +2488,8 @@ impl Announcement {
             digests,
             after,
             component_digests,
+            anim_parts,
+            voice_durations,
         })
     }
 }

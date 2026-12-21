@@ -79,7 +79,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `Refusal::CombatModes` (code 18).
 /// 22: optional Jedi Academy session policy (`Welcome::ja_assets`,
 /// `Lobby::ja_assets`, and per-slot `Slot::has_ja`).
-pub const PROTOCOL_VERSION: u16 = 22;
+/// 23: peer platform target (`PeerTarget`) in `Credentials::target` and
+/// `Welcome::host_target` for cross-platform refusal diagnostics.
+pub const PROTOCOL_VERSION: u16 = 23;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -737,6 +739,85 @@ impl ClientModsSummary {
 }
 
 /// What a client says about itself in `Connect`.
+/// Operating system and processor architecture of a peer, carried in the
+/// handshake and welcome so cross-platform level refusals can tell whether
+/// the two machines run different processors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PeerTarget {
+    /// Operating system code (`0` unknown, `1` Windows, `2` macOS, `3` Linux).
+    pub os: u8,
+    /// Processor architecture code (`0` unknown, `1` x86_64, `2` aarch64, `3` wasm32).
+    pub arch: u8,
+}
+
+impl PeerTarget {
+    pub const OS_UNKNOWN: u8 = 0;
+    pub const OS_WINDOWS: u8 = 1;
+    pub const OS_MACOS: u8 = 2;
+    pub const OS_LINUX: u8 = 3;
+
+    pub const ARCH_UNKNOWN: u8 = 0;
+    pub const ARCH_X86_64: u8 = 1;
+    pub const ARCH_AARCH64: u8 = 2;
+    pub const ARCH_WASM32: u8 = 3;
+
+    /// The operating system and processor architecture this binary was built for.
+    pub const fn current() -> PeerTarget {
+        let os = if cfg!(target_os = "windows") {
+            Self::OS_WINDOWS
+        } else if cfg!(target_os = "macos") {
+            Self::OS_MACOS
+        } else if cfg!(target_os = "linux") {
+            Self::OS_LINUX
+        } else {
+            Self::OS_UNKNOWN
+        };
+        let arch = if cfg!(target_arch = "x86_64") {
+            Self::ARCH_X86_64
+        } else if cfg!(target_arch = "aarch64") {
+            Self::ARCH_AARCH64
+        } else if cfg!(target_arch = "wasm32") {
+            Self::ARCH_WASM32
+        } else {
+            Self::ARCH_UNKNOWN
+        };
+        PeerTarget { os, arch }
+    }
+
+    /// Plain name of the operating system code.
+    pub const fn os_name(self) -> &'static str {
+        match self.os {
+            Self::OS_WINDOWS => "windows",
+            Self::OS_MACOS => "macos",
+            Self::OS_LINUX => "linux",
+            _ => "unknown",
+        }
+    }
+
+    /// Plain name of the processor architecture code.
+    pub const fn arch_name(self) -> &'static str {
+        match self.arch {
+            Self::ARCH_X86_64 => "x86_64",
+            Self::ARCH_AARCH64 => "aarch64",
+            Self::ARCH_WASM32 => "wasm32",
+            _ => "unknown",
+        }
+    }
+
+    /// Whether both peers reported a known processor architecture and they differ.
+    pub const fn differs_arch(self, other: PeerTarget) -> bool {
+        self.arch != Self::ARCH_UNKNOWN
+            && other.arch != Self::ARCH_UNKNOWN
+            && self.arch != other.arch
+    }
+}
+
+impl fmt::Display for PeerTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.os_name(), self.arch_name())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
     /// The build (`KJK_GIT_SHA` — kept pure in protocol v19; rulebook overlay
@@ -761,6 +842,8 @@ pub struct Credentials {
     /// Fixed-size count and digest of active client-only mods, checked by the
     /// host when `allow_client_mods` is false.
     pub client_mods: ClientModsSummary,
+    /// Operating system and processor architecture of this peer.
+    pub target: PeerTarget,
 }
 
 impl Credentials {
@@ -832,6 +915,8 @@ impl Credentials {
         }
         put_u16(out, self.client_mods.count);
         out.extend_from_slice(&self.client_mods.digest);
+        out.push(self.target.os);
+        out.push(self.target.arch);
         Ok(())
     }
 
@@ -908,6 +993,8 @@ impl Credentials {
                 what: "client_mods digest",
             });
         }
+        let target_os = input.u8("target os")?;
+        let target_arch = input.u8("target arch")?;
         Ok(Credentials {
             build,
             rules_edition,
@@ -919,6 +1006,10 @@ impl Credentials {
             client_mods: ClientModsSummary {
                 count: client_mod_count,
                 digest: client_mod_digest,
+            },
+            target: PeerTarget {
+                os: target_os,
+                arch: target_arch,
             },
         })
     }

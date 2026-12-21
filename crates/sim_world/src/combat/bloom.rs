@@ -5,6 +5,7 @@ use crate::combat::sheet::Blaster;
 use crate::combat::specials::Shooting;
 use crate::combat::weapons;
 use crate::math;
+use crate::math::DetFloat as _;
 use crate::motion::MotionState;
 
 /// How one blaster blooms and kicks (degrees, degrees a second, ms).
@@ -135,7 +136,7 @@ fn fallen(per_second: f32, wait_ms: u64, since_ms: u64) -> f32 {
 pub fn settled(shooting: &Shooting, tune: &Tune, now: u64) -> f32 {
     let since = now.saturating_sub(shooting.fired_at);
     let fall = fallen(tune.decay, u64::from(tune.rest_ms), since);
-    (degrees(f32::from(shooting.bloom_mdeg)) - fall).max(0.0)
+    (degrees(f32::from(shooting.bloom_mdeg)) - fall).fmax(0.0)
 }
 
 /// Shot spread cone in degrees from `base`, `bloom`, and `stance`.
@@ -177,7 +178,7 @@ pub fn kick_at_with_rules(shooting: &Shooting, now: u64, book: &rules::RuleBook)
     let fall = fallen(recover, after as u64, since);
     shooting.kick_mdeg.map(|axis| {
         let axis = degrees(f32::from(axis));
-        axis.signum() * (axis.abs() - fall).max(0.0)
+        axis.signum() * (axis.abs() - fall).fmax(0.0)
     })
 }
 

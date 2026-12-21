@@ -96,6 +96,66 @@ pub fn short_to_degrees(short: i16) -> f32 {
     f32::from(short) * (360.0 / 65_536.0)
 }
 
+/// Deterministic maximum of two `f32` values using plain comparisons.
+///
+/// Unlike `f32::max`, which lowers to LLVM `maxnum` and returns `-0.0` on x86
+/// versus `+0.0` (`fmaxnm`) on ARM for `(-0.0, +0.0)`, this always returns
+/// `+0.0` when one operand is `-0.0` and the other is `+0.0`.
+#[inline]
+pub fn fmax(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a > b {
+        a
+    } else if b > a || !a.is_sign_positive() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic minimum of two `f32` values using plain comparisons.
+///
+/// Always returns `-0.0` when one operand is `-0.0` and the other is `+0.0`,
+/// matching across x86_64 and aarch64.
+#[inline]
+pub fn fmin(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a < b {
+        a
+    } else if b < a || !a.is_sign_negative() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic clamp of `x` to `[lo, hi]` built from `fmax` and `fmin`.
+#[inline]
+pub fn fclamp(x: f32, lo: f32, hi: f32) -> f32 {
+    fmin(fmax(x, lo), hi)
+}
+
+/// Extension methods providing deterministic `fmax`/`fmin` on `f32` without
+/// x86 `maxnum` vs ARM `fmaxnm` `-0.0`/`+0.0` divergence.
+pub trait DetFloat: Copy {
+    fn fmax(self, other: Self) -> Self;
+    fn fmin(self, other: Self) -> Self;
+}
+
+impl DetFloat for f32 {
+    #[inline]
+    fn fmax(self, other: f32) -> f32 {
+        fmax(self, other)
+    }
+
+    #[inline]
+    fn fmin(self, other: f32) -> f32 {
+        fmin(self, other)
+    }
+}
+
 /// Degrees to a JA short angle, truncated and wrapped (`ANGLE2SHORT`).
 #[inline]
 pub fn degrees_to_short(degrees: f32) -> i16 {

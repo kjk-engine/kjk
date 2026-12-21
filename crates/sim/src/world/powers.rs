@@ -17,6 +17,7 @@
 //! Not yet: pushing bolts back and pull's disarm (with I24's bolt
 //! deflection), rage and sight (KOTOR has no rows for them).
 
+use crate::math::DetFloat as _;
 use collision::{Bodies, Extents, UNIT};
 
 use super::scene::HeldExt as _;
@@ -296,10 +297,10 @@ impl Scene<'_> {
                 continue;
             }
             let (a, b) = ((min[axis] - origin) / dir, (max[axis] - origin) / dir);
-            enter = enter.max(a.min(b));
-            leave = leave.min(a.max(b));
+            enter = enter.fmax(a.fmin(b));
+            leave = leave.fmin(a.fmax(b));
         }
-        (enter <= leave).then(|| math::mad(from, enter.max(0.0), forward))
+        (enter <= leave).then(|| math::mad(from, enter.fmax(0.0), forward))
     }
 
     /// Nearest hostile placeable aimed at by `caster` from `from` within `range`
@@ -596,7 +597,7 @@ fn regenerate(
     if !fighter.alive() || fighter.hp <= 0 || fighter.hp >= max {
         return;
     }
-    let every = (table.time_per_hp.max(0.0001) * 1000.0) as u64;
+    let every = (table.time_per_hp.fmax(0.0001) * 1000.0) as u64;
     if every == 0 || now / every == now.saturating_sub(u64::from(msec)) / every {
         return;
     }
@@ -1972,10 +1973,10 @@ impl Cast<'_, '_> {
         if pull {
             direction = scale(direction, -1.0);
         }
-        let speed = (strength - push.falloff * distance).max(push.least_shove);
+        let speed = (strength - push.falloff * distance).fmax(push.least_shove);
         let up = direction[2] * speed;
         let rise = if body.velocity[2] == 0.0 {
-            up.max(push.least_lift)
+            up.fmax(push.least_lift)
         } else {
             up
         };

@@ -6,6 +6,7 @@
 //! `ModStyles`/`StyleUnlocks`, and precomputed impact-script spell rows so
 //! combat stages below `sim` never depend on `Level` or `script::Library`.
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -139,7 +140,7 @@ impl CombatLevel {
             .as_ref()
             .and_then(|nav| nav.height(middle, 1.0, 1.0))
         {
-            middle[2] = middle[2].max(floor);
+            middle[2] = middle[2].fmax(floor);
         }
         let top = [middle[0], middle[1], middle[2] + 1.0].map(|m| m / UNIT);
         let bottom = [middle[0], middle[1], middle[2] - 1.0].map(|m| m / UNIT);
@@ -147,7 +148,7 @@ impl CombatLevel {
             world.trace(top, bottom, &Extents::POINT, Contents::SOLID)
         });
         if solid.fraction < 1.0 && !solid.start_solid {
-            middle[2] = middle[2].max(solid.end[2] * UNIT);
+            middle[2] = middle[2].fmax(solid.end[2] * UNIT);
         }
         middle
     }

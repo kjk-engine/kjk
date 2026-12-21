@@ -48,6 +48,10 @@ const ON_PLANE: f64 = 1e-4;
 /// degrees of one plane (`Solid::shallow`).
 pub const SHALLOW: f32 = 25.0;
 
+/// Exact cosine of `SHALLOW` (25 degrees) as an `f64` constant so face
+/// classification does not depend on platform `libm`.
+const SHALLOW_COS: f64 = 0.906_307_787_036_649_9;
+
 /// The most points a shape takes. Finding a shape's faces tries every
 /// three of its points, each raised and lowered too.
 pub const MOST_POINTS: usize = 32;
@@ -166,7 +170,7 @@ impl Shape {
             .collect();
         let mut edges = Vec::new();
         let mut shallow = Vec::new();
-        let flat = f64::from(SHALLOW).to_radians().cos();
+        let flat = SHALLOW_COS;
         for a in 0..corners.len() {
             for b in a + 1..corners.len() {
                 let shared: Vec<usize> = (corners[a].1.iter())

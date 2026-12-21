@@ -25,7 +25,54 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  verify-arm64:
+    name: verify arm64 digests (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Bump files
+        id: pending
+        run: |
+          if compgen -G "bumps/*.toml" > /dev/null; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no bump files on main"
+          fi
+
+      - name: Toolchain
+        if: steps.pending.outputs.any
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pending.outputs.any
+        with:
+          shared-key: tests-macos
+          save-if: false
+
+      - name: Run arm64 determinism checks
+        if: steps.pending.outputs.any
+        shell: bash
+        env:
+          KJK_SIM_INPUTS_DIGESTS: ${{ runner.temp }}/digests/sim-inputs.txt
+          KJK_SIM_DETERMINISM_DIGEST: ${{ runner.temp }}/digests/sim-determinism.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/digests"
+          cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
+          cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+
+      - uses: actions/upload-artifact@v4
+        if: steps.pending.outputs.any
+        with:
+          name: pin-digests-arm64
+          path: ${{ runner.temp }}/digests
+
   pin:
+    needs: verify-arm64
     runs-on: ubuntu-latest
     concurrency:
       group: pin
@@ -57,6 +104,29 @@ jobs:
         with:
           shared-key: tests
           save-if: false
+
+      - name: Linux packages
+        if: steps.pending.outputs.any
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libasound2-dev
+
+      - uses: actions/download-artifact@v4
+        if: steps.pending.outputs.any
+        with:
+          name: pin-digests-arm64
+          path: ${{ runner.temp }}/arm64-digests
+
+      - name: Verify x86_64 matches arm64 digests
+        if: steps.pending.outputs.any
+        shell: bash
+        env:
+          KJK_SIM_INPUTS_DIGESTS: ${{ runner.temp }}/x86_64-digests/sim-inputs.txt
+          KJK_SIM_DETERMINISM_DIGEST: ${{ runner.temp }}/x86_64-digests/sim-determinism.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/x86_64-digests"
+          cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
+          cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+          diff -ru "${{ runner.temp }}/x86_64-digests" "${{ runner.temp }}/arm64-digests"
 
       - name: Pin bumps
         if: steps.pending.outputs.any

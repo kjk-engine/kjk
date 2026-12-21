@@ -148,7 +148,9 @@ pub fn walls(
         meet.min(back) + THICKNESS * 0.5
     };
     let top = |from: [f32; 2], to: [f32; 2], edge: f32| {
-        let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+        let dx = to[0] - from[0];
+        let dy = to[1] - from[1];
+        let length = (dx * dx + dy * dy).sqrt();
         let samples = (length / PIECE).ceil().max(1.0) as usize;
         (0..=samples)
             .map(|k| {
@@ -173,7 +175,9 @@ pub fn walls(
     // footprint and boxed a walker into the pocket between two (Manaan's
     // broken droid).
     let mut wall = |from: [f32; 2], to: [f32; 2], edge: f32| {
-        let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+        let dx = to[0] - from[0];
+        let dy = to[1] - from[1];
+        let length = (dx * dx + dy * dy).sqrt();
         let samples = (length / SAMPLE).ceil().max(1.0) as usize;
         let at = |k: usize| -> [f32; 2] {
             let t = k as f32 / samples as f32;

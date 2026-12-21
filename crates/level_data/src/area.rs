@@ -400,6 +400,9 @@ impl Panel {
 
 impl Effect {
     /// The way this effect points, of length 1 (game space).
+    ///
+    /// Visual emitter direction only; never enters simulation state or digests.
+    #[allow(clippy::disallowed_methods)]
     pub fn forward(&self) -> [f32; 3] {
         let (yaw_sin, yaw_cos) = self.yaw.to_radians().sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.to_radians().sin_cos();

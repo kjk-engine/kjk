@@ -139,6 +139,7 @@ mod p0_1_tests {
             name: name.into(),
             reconnect: None,
             client_mods: net::handshake::ClientModsSummary::default(),
+            target: Default::default(),
         }
     }
 
@@ -1192,6 +1193,7 @@ fn mod_notices_deliver_over_reliable_stream_under_sustained_load() {
         name: name.into(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
 
     let host_peer = Peer::Local(0);

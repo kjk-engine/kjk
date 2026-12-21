@@ -629,6 +629,7 @@ pub(crate) struct Joined {
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
+    folder: std::path::PathBuf,
     ended: Option<String>,
     left: bool,
     frames: u64,
@@ -722,6 +723,7 @@ pub fn install(
         generation: 0,
         provide: true,
         rebuilt,
+        folder,
         ended: None,
         left: false,
         frames: 0,
@@ -1073,7 +1075,9 @@ pub(crate) fn advance(
             ClientEvent::NeedLevel(request) => {
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 let same = match &request {
-                    LevelRequest::Module(announcement) => announcement.check(&joined.level).is_ok(),
+                    LevelRequest::Module(announcement) => announcement
+                        .check(&announcement.adopt_voices(joined.level.clone()))
+                        .is_ok(),
                     LevelRequest::Stage(id) => id.check(&joined.level).is_ok(),
                 };
                 let mut client = joined.joining.client();
@@ -1092,6 +1096,23 @@ pub(crate) fn advance(
                     _ => {
                         client.provide_level(now, Err("the host's level is not this run's".into()))
                     }
+                }
+            }
+            ClientEvent::LevelMismatch { module, report } => {
+                error!(target: "net", "level mismatch details for {module}:\n{report}");
+                let safe: String = module
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let path = joined.folder.join(format!("coop-mismatch-{safe}.txt"));
+                if let Err(err) = std::fs::write(&path, &report) {
+                    warn!(target: "net", "failed to write {}: {err}", path.display());
                 }
             }
             ClientEvent::Ended(why) => {

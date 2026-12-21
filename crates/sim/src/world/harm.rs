@@ -555,7 +555,7 @@ pub(super) fn hurt(
                                 let dz = dest_origin[2] - player.0.origin[2];
                                 let min_lift = force_jump.min_lift_mps / collision::UNIT;
                                 let vz = (dz / t + 0.5 * rulebook.movement.air.gravity * t)
-                                    .max(min_lift);
+                                    .fmax(min_lift);
                                 player.0.velocity =
                                     [delta[0] * (span / t), delta[1] * (span / t), vz];
                                 player.0.ground = None;

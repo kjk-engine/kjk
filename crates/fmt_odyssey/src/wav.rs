@@ -301,7 +301,70 @@ fn frame(bytes: &[u8]) -> Option<(usize, u32, u32)> {
     Some((len, samples, rate))
 }
 
-/// An MP3 stream's length, from its frames (after any ID3v2 tag).
+/// Returns true when the MPEG Layer III frame at `frame_bytes` is a VBR
+/// metadata header (`Xing`, `Info`, or `VBRI`) rather than audible audio.
+fn is_vbr_header_frame(frame_bytes: &[u8]) -> bool {
+    if frame_bytes.len() < 40 {
+        return false;
+    }
+    let version = (frame_bytes[1] >> 3) & 3;
+    let mode = (frame_bytes[3] >> 6) & 3;
+    let mono = mode == 3;
+    let side_info = match (version == 3, mono) {
+        (true, false) => 32,
+        (true, true) => 17,
+        (false, false) => 17,
+        (false, true) => 9,
+    };
+    let xing_at = 4 + side_info;
+    if xing_at + 4 <= frame_bytes.len() {
+        let tag = &frame_bytes[xing_at..xing_at + 4];
+        if tag == b"Xing" || tag == b"Info" {
+            return true;
+        }
+    }
+    &frame_bytes[36..40] == b"VBRI"
+}
+
+/// Strips trailing ID3v1 (`TAG`) and APEv2 (`APETAGEX`) footers from `bytes`
+/// starting at `start`, returning the trimmed end offset.
+fn mp3_audio_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = bytes.len();
+    loop {
+        let prev = end;
+        if end >= start + 128 && &bytes[end - 128..end - 125] == b"TAG" {
+            end -= 128;
+        }
+        if end >= start + 32 && &bytes[end - 32..end - 24] == b"APETAGEX" {
+            let size = u32::from_le_bytes([
+                bytes[end - 20],
+                bytes[end - 19],
+                bytes[end - 18],
+                bytes[end - 17],
+            ]) as usize;
+            let flags = u32::from_le_bytes([
+                bytes[end - 12],
+                bytes[end - 11],
+                bytes[end - 10],
+                bytes[end - 9],
+            ]);
+            let header = if flags & (1 << 31) != 0 { 32 } else { 0 };
+            let total = size.saturating_add(header);
+            if total >= 32 && end >= start + total {
+                end -= total;
+            }
+        }
+        if end == prev {
+            break;
+        }
+    }
+    end
+}
+
+/// An MP3 stream's length, from its frames (after any ID3v2 tag and before any
+/// trailing ID3v1 or APEv2 tags). Requires two consecutive valid frames to
+/// lock sync (or one frame spanning the entire stream) and ignores `Xing`,
+/// `Info`, and `VBRI` header frames.
 fn mp3_duration_ms(bytes: &[u8]) -> Option<u32> {
     let mut at = 0;
     if bytes.starts_with(b"ID3") && bytes.len() >= 10 {
@@ -310,16 +373,37 @@ fn mp3_duration_ms(bytes: &[u8]) -> Option<u32> {
             .fold(0usize, |size, &byte| (size << 7) | usize::from(byte & 0x7f));
         at = 10 + size;
     }
+    let end = mp3_audio_end(bytes, at);
     let mut micros = 0u64;
-    let mut frames = 0;
-    while at + 4 <= bytes.len() {
-        match frame(&bytes[at..]) {
-            Some((len, samples, rate)) if len > 4 => {
+    let mut frames = 0u32;
+    let mut synced = false;
+    let mut checked_vbr = false;
+    while at + 4 <= end {
+        match frame(&bytes[at..end]) {
+            Some((len, samples, rate)) if len > 4 && at + len <= end => {
+                if !synced {
+                    let next_ok = at + len == end || frame(&bytes[at + len..end]).is_some();
+                    if !next_ok {
+                        at += 1;
+                        continue;
+                    }
+                    synced = true;
+                }
+                if !checked_vbr {
+                    checked_vbr = true;
+                    if is_vbr_header_frame(&bytes[at..at + len]) {
+                        at += len;
+                        continue;
+                    }
+                }
                 micros += u64::from(samples) * 1_000_000 / u64::from(rate);
                 frames += 1;
                 at += len;
             }
-            _ => at += 1,
+            _ => {
+                synced = false;
+                at += 1;
+            }
         }
     }
     (frames > 0).then_some((micros / 1000) as u32)

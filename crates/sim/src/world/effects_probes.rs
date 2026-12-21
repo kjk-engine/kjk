@@ -34,6 +34,7 @@ use crate::combat::Sheet;
 use crate::combat::effects::{self, Lasting, Modifies, state};
 use crate::combat::force::crowd::immunity;
 use crate::input::{Seat, TickInput};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectKind, Placement, Repute};
 use crate::probe::{Checks, check};
 use crate::script::actions::{Action, Target};
@@ -1560,7 +1561,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     let unit = collision::UNIT;
     let dx = target_units[0] - pc_units[0];
     let dy = target_units[1] - pc_units[1];
-    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let len = (dx * dx + dy * dy).sqrt().fmax(1.0);
     let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
     let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
     for step_offset in 0..2u16 {
@@ -1607,9 +1608,9 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     });
 
     // Apply Knockdown alongside ForceJump: target must still leap toward caster.
-    let dist_before = ((target_origin[0] - pc_origin[0]).powi(2)
-        + (target_origin[1] - pc_origin[1]).powi(2))
-    .sqrt();
+    let dx = target_origin[0] - pc_origin[0];
+    let dy = target_origin[1] - pc_origin[1];
+    let dist_before = (dx * dx + dy * dy).sqrt();
     put(&mut world, target, Effect::Knockdown, 3000, 999);
     script(&mut world, |state| {
         state
@@ -1629,7 +1630,9 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         .iter()
         .find(|e| e.id == target)
         .map_or(f32::MAX, |e| {
-            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2)).sqrt()
+            let dx = e.position[0] - pc_origin[0];
+            let dy = e.position[1] - pc_origin[1];
+            (dx * dx + dy * dy).sqrt()
         });
     let _ = at_launch;
     let gaps = world.script_report().gaps.clone();

@@ -227,7 +227,9 @@ pub fn walls(
     // reaches either side of the side's line, so a floor that ends near the
     // line still stops the wall under it.
     let floor_over = |from: [f32; 2], to: [f32; 2], low: f32, high: f32| {
-        let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+        let dx = to[0] - from[0];
+        let dy = to[1] - from[1];
+        let length = (dx * dx + dy * dy).sqrt();
         let across = [-(to[1] - from[1]) / length, (to[0] - from[0]) / length];
         let mut lowest = high;
         for t in [0.0, 0.5, 1.0] {

@@ -1716,7 +1716,10 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
     }
     let (low, high) = bounds(meshes.iter().flat_map(|mesh| &mesh.positions));
     let radius = (0..3)
-        .map(|axis| (high[axis] - low[axis]).powi(2))
+        .map(|axis| {
+            let d = high[axis] - low[axis];
+            d * d
+        })
         .sum::<f32>()
         .sqrt()
         / 2.0;

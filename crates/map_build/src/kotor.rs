@@ -88,7 +88,7 @@ pub fn visibility(map: &MapFile) -> Visibility {
 pub fn ifo(map: &MapFile) -> Gff {
     let module = &map.module;
     let area = &map.module;
-    let radians = map.entry_facing.to_radians();
+    let (dir_sin, dir_cos) = collision::trig::sin_cos_deg(map.entry_facing);
     let float = |value: f32| GffValue::Float(value.to_bits());
     let resref = |value: &str| GffValue::ResRef(value.as_bytes().to_vec());
     let mut root = GffStruct {
@@ -108,8 +108,8 @@ pub fn ifo(map: &MapFile) -> Gff {
             field("Mod_Entry_X", float(map.entry[0])),
             field("Mod_Entry_Y", float(map.entry[1])),
             field("Mod_Entry_Z", float(map.entry[2])),
-            field("Mod_Entry_Dir_X", float(radians.cos())),
-            field("Mod_Entry_Dir_Y", float(radians.sin())),
+            field("Mod_Entry_Dir_X", float(dir_cos)),
+            field("Mod_Entry_Dir_Y", float(dir_sin)),
             field("Mod_Expan_List", GffValue::List(Vec::new())),
             field("Mod_DawnHour", GffValue::Byte(6)),
             field("Mod_DuskHour", GffValue::Byte(18)),
@@ -282,7 +282,10 @@ fn outline(walkmesh: &Walkmesh) -> Vec<([f32; 3], [f32; 3])> {
 /// (`docs/NAV.md`, room seams).
 pub fn seam_offset(moving: &Walkmesh, others: &[Walkmesh], reach: f32) -> Option<[f32; 3]> {
     let length = |(a, b): ([f32; 3], [f32; 3])| {
-        ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
     };
     let middle = |(a, b): ([f32; 3], [f32; 3])| -> [f32; 3] {
         std::array::from_fn(|axis| (a[axis] + b[axis]) * 0.5)

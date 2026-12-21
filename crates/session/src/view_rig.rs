@@ -1389,10 +1389,9 @@ pub fn nearest_head<K: Copy>(
     let mut near: Vec<(f32, K)> = heads
         .into_iter()
         .map(|(key, at)| {
-            (
-                (at[0] - cursor[0]).powi(2) + (at[1] - cursor[1]).powi(2),
-                key,
-            )
+            let dx = at[0] - cursor[0];
+            let dy = at[1] - cursor[1];
+            (dx * dx + dy * dy, key)
         })
         .filter(|(apart, _)| *apart <= reach)
         .collect();

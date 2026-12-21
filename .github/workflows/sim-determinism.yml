@@ -1,0 +1,142 @@
+name: sim-determinism
+
+# Cross-architecture determinism check between x86_64 (Linux) and arm64
+# (Apple Silicon macOS). Runs the synthetic sim-input golden tests and the
+# pinned simulation determinism suite on both architectures and diffs every
+# digest line by line so float, SIMD, or libm drift across architectures fails
+# before merge.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/sim/**"
+      - "crates/sim_core/**"
+      - "crates/sim_world/**"
+      - "crates/collision/**"
+      - "crates/collision_odyssey/**"
+      - "crates/combat_*/**"
+      - "crates/session/src/ja_anims.rs"
+      - "crates/session/src/imported.rs"
+      - "crates/asset_ja/src/level*.rs"
+      - "crates/asset_ja/src/movers.rs"
+      - "crates/asset_odyssey/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/map_build/**"
+      - "crates/level_data/**"
+      - "crates/game/src/stage.rs"
+      - "crates/game/src/skeleton.rs"
+      - "crates/game/src/stance_sets.rs"
+      - "crates/approved_tests/tests/approved.rs"
+      - "crates/approved_tests/tests/suite/sim_inputs_*"
+      - "data/sim-inputs.json"
+      - "bumps/**"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
+      - ".github/workflows/sim-determinism.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - "crates/sim/**"
+      - "crates/sim_core/**"
+      - "crates/sim_world/**"
+      - "crates/collision/**"
+      - "crates/collision_odyssey/**"
+      - "crates/combat_*/**"
+      - "crates/session/src/ja_anims.rs"
+      - "crates/session/src/imported.rs"
+      - "crates/asset_ja/src/level*.rs"
+      - "crates/asset_ja/src/movers.rs"
+      - "crates/asset_odyssey/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/map_build/**"
+      - "crates/level_data/**"
+      - "crates/game/src/stage.rs"
+      - "crates/game/src/skeleton.rs"
+      - "crates/game/src/stance_sets.rs"
+      - "crates/approved_tests/tests/approved.rs"
+      - "crates/approved_tests/tests/suite/sim_inputs_*"
+      - "data/sim-inputs.json"
+      - "bumps/**"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
+      - ".github/workflows/sim-determinism.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: sim-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+
+jobs:
+  run:
+    name: sim digests (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Restore cache
+        id: cache
+        uses: ./.github/actions/rust-target-restore
+        with:
+          key: tests
+          restore-target: ${{ runner.os == 'Linux' && 'true' || 'false' }}
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
+
+      - name: Run sim-input and determinism tests
+        shell: bash
+        env:
+          KJK_SIM_INPUTS_DIGESTS: ${{ runner.temp }}/digests/sim-inputs.txt
+          KJK_SIM_DETERMINISM_DIGEST: ${{ runner.temp }}/digests/sim-determinism.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/digests"
+          cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
+          cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim-digests-${{ matrix.os }}
+          path: ${{ runner.temp }}/digests
+
+  compare:
+    name: equal digests across x86_64 and arm64
+    needs: run
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+
+      - name: Compare x86_64 Linux with arm64 macOS
+        run: |
+          echo "=== ubuntu-latest (x86_64) ==="
+          cat digests/sim-digests-ubuntu-latest/*.txt
+          echo "=== macos-15 (arm64) ==="
+          cat digests/sim-digests-macos-15/*.txt
+          diff -ru digests/sim-digests-ubuntu-latest digests/sim-digests-macos-15
