@@ -463,6 +463,45 @@ pub struct BodyRig {
     /// (`(node_index, rotation, is_thumb)`), avoiding per-frame allocations
     /// and string lowercasing in `hold_guns` and grenade finger curling.
     fingers: StanceFingers,
+    /// How long its right arm is, from the shoulder to the wrist, as a
+    /// share of the arm that the third-person gun stances were measured on
+    /// (`arm_reach`).
+    pub(crate) reach: f32,
+}
+
+/// The length of the arm the third-person gun stances were measured on
+/// (`fp_hands::Outside`), from the shoulder (`rbicep_g`) to the elbow
+/// (`rforearm_g`) and on to the wrist (`rhand_g`), in metres: the
+/// player's male body's, K1's `pmbam` on `S_Male02`.
+const STANCE_ARM_M: f32 = 0.548;
+
+/// How long `ir`'s right arm is as a share of the arm that the gun stances
+/// were measured on (`STANCE_ARM_M`), kept within 0.75 to 1.25; 1 for a
+/// body without the arm's nodes.
+///
+/// KOTOR 1's female bodies have arms 0.47 to 0.50 m long (`pfbas` to
+/// `pfbal`), 86% to 91% of the male body's. With the guns held where the
+/// male body holds them, a woman's arms could not reach a pair of pistols
+/// held ready. Her arms would stand straight, her shoulders would shrug in
+/// toward the guns (`asset_ja::rig::hold_collars`), and the two guns would
+/// come together before her chest, one over the other.
+pub(crate) fn arm_reach(ir: &ModelIr) -> f32 {
+    let at = |name: &str| {
+        let node = ir.node_index(name)?;
+        Some(
+            Mat4::from_cols_array_2d(&ir.nodes[node].world)
+                .transpose()
+                .w_axis
+                .truncate(),
+        )
+    };
+    let length = (|| {
+        let (shoulder, elbow, wrist) = (at("rbicep_g")?, at("rforearm_g")?, at("rhand_g")?);
+        Some(shoulder.distance(elbow) + elbow.distance(wrist))
+    })();
+    length
+        .filter(|length| *length > 0.1)
+        .map_or(1.0, |length| (length / STANCE_ARM_M).clamp(0.75, 1.25))
 }
 
 impl BodyRig {
@@ -528,6 +567,7 @@ impl BodyRig {
             breath_nodes,
             weapon_hook,
             fingers: BTreeMap::new(),
+            reach: arm_reach(ir),
         }
     }
 
@@ -7540,6 +7580,7 @@ fn gun_aim(
     (wielded, armed, drawn, under): (Option<&Wielded>, bool, Option<DrawPose>, f32),
     ms: f64,
     (to_model, soles, eye, sighted, own): (Quat, Vec3, Option<Vec3>, Option<Vec3>, bool),
+    body_reach: f32,
 ) -> Vec<Aim> {
     // What shoots nothing (a stun baton) is held up only before the eye.
     let guns = wielded.map_or([None, None], Wielded::held_ups);
@@ -8043,6 +8084,14 @@ fn gun_aim(
                         (length, mirrored),
                         [at.view[0] * follows, at.view[1]],
                     );
+                    // The stances were measured on the player's male body.
+                    // A body with a shorter or longer arm holds its gun
+                    // that much nearer or further (`BodyRig::reach`), the
+                    // gun pointing the same way.
+                    let fitted = |(muzzle, aim): (Vec3, Vec3)| {
+                        (muzzle * body_reach, muzzle * body_reach + (aim - muzzle))
+                    };
+                    let (muzzle, aim) = fitted((muzzle, aim));
                     let aim = match pair_way {
                         Some(way) => {
                             let own = (aim - muzzle).normalize_or(way);
@@ -10208,6 +10257,7 @@ fn place<T: Transforms>(
                 (gun, armed, drawn, under),
                 ms,
                 (to_model, soles, eye, sighted, own),
+                rig.reach,
             );
             // A readied grenade up before the own eyes takes the right hand,
             // as Jedi Academy's thermal detonator does. The weapons in hand
