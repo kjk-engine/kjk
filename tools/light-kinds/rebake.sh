@@ -32,11 +32,7 @@ weigh=
 KJK_FITTED_DUMP=$HERE/lights-$label.txt "$BIN/bake-play.sh" "$1" "$module" on "" "wait world; wait 200f; quit" > "dump-$label.log" 2>&1
 [ -f "lights-$label.txt" ] || { echo "the game wrote no lights; see $HERE/dump-$label.log"; tail -5 "dump-$label.log"; exit 1; }
 echo "fitted lights: $(grep -c '^fitted' "lights-$label.txt")"
-# The flags are split at line breaks alone, so an argument keeps its spaces.
-set -f
-IFS='
-'
-"$KJK" ${KJK_PROFILE:+"--profile=$KJK_PROFILE"} detail-bake "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} $KJK_BAKE_ROOMS --out "bake/$label-first" > "first-$label.log" 2>&1 || { tail -5 "first-$label.log"; exit 1; }
+detail_bake "$KJK_BAKE_ROOMS" "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} --out "bake/$label-first" > "first-$label.log" 2>&1 || { tail -5 "first-$label.log"; exit 1; }
 python -I - "$module" "$5" "first-$label.log" "levels-$label.txt" "$6" "${7:-original}" <<'PY' || exit 1
 import re, sys
 module, share, log, out, of = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[6]
@@ -55,7 +51,7 @@ if len(lines) == 1:
 open(out, 'w').write('\n'.join(lines) + '\n')
 print('rooms:', len(lines) - 1)
 PY
-"$KJK" ${KJK_PROFILE:+"--profile=$KJK_PROFILE"} detail-bake "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} $KJK_BAKE_EVEN $weigh --levels "levels-$label.txt" --placeables --placeable-light --out "bake/$label" > "bake-$label.log" 2>&1 || { tail -5 "bake-$label.log"; exit 1; }
+detail_bake "$KJK_BAKE_EVEN" "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} $weigh --levels "levels-$label.txt" --placeables --placeable-light --out "bake/$label" > "bake-$label.log" 2>&1 || { tail -5 "bake-$label.log"; exit 1; }
 echo "rooms on even light: $(grep -c 'even light' "bake-$label.log")"
 grep "mean stored level" "bake-$label.log"
 echo "show it with KJK_FITTED_LIGHTS=baked KJK_DETAIL_BAKE=bake/$label/$(ls "bake/$label")/b"

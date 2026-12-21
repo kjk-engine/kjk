@@ -23,3 +23,17 @@ export APPDATA=$HERE/appdata
 # leaves them (enhanced.json beside this file), copied on the first run.
 mkdir -p "$KJK_SAVES" "$(dirname "$KJK_SETTINGS")" || exit 1
 [ -f "$KJK_SETTINGS" ] || cp "$BIN/enhanced.json" "$KJK_SETTINGS" || exit 1
+# Runs kjk detail-bake with the other arguments given, then with the flags of
+# $1, which hold one argument a line, so that an argument keeps its spaces.
+# KJK_PROFILE, where it is set, names the profile whose mods are baked.
+detail_bake() {
+  flags=$1
+  shift
+  set -f
+  IFS='
+'
+  set -- "$@" $flags
+  unset IFS
+  set +f
+  "$KJK" ${KJK_PROFILE:+"--profile=$KJK_PROFILE"} detail-bake "$@"
+}
