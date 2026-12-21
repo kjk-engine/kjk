@@ -49,6 +49,7 @@ const GROUPS: &[Group] = &[
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
     ("video memory", kjk_game::video_memory::probes),
+    ("video memory authority", video_memory_authority_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),
@@ -561,6 +562,14 @@ fn baton_probes() -> sim::probe::Checks {
     let mut checks = sim::strikes::baton_probes();
     let at = checks.len().min(3);
     checks.insert(at, combat_action::strikes::baton_cadence_probe());
+    checks
+}
+
+/// The video memory authority's probes, from the game crate and the
+/// renderer.
+fn video_memory_authority_probes() -> sim::probe::Checks {
+    let mut checks = kjk_game::video_memory::authority_probes();
+    checks.extend(game_render::vram_pressure::probes());
     checks
 }
 

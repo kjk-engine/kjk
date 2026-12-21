@@ -351,6 +351,11 @@ pub fn record_refusal() {
     }
 }
 
+/// The main world's frame of the last refusal, or 0 when there was none.
+pub fn last_refusal_frame() -> u64 {
+    REFUSED_AT.load(Ordering::Relaxed)
+}
+
 /// The main world's frame, as `track` counts it.
 pub fn frame() -> u64 {
     FRAME.load(Ordering::Relaxed)
@@ -814,6 +819,242 @@ pub fn probes() -> sim::probe::Checks {
     ]
 }
 
+/// The probes of the one video memory authority (`kjk sim probes --only
+/// "video memory authority"`). The reserve follows the budget, the pressure
+/// rises and falls with the room left, staging and the dormant pool stop
+/// under pressure, a refused buffer is caught, and the render error handler
+/// forgives a short run of out-of-memory errors. The renderer's part of the
+/// group is `game_render::vram_pressure::probes`.
+#[cfg(feature = "probes")]
+pub fn authority_probes() -> sim::probe::Checks {
+    vec![
+        ("the reserve follows the budget", reserve_probe()),
+        (
+            "the pressure rises and falls with the room",
+            pressure_probe(),
+        ),
+        (
+            "pressure stops staging and the dormant pool",
+            allowance_probe(),
+        ),
+        ("a refused buffer is caught", refused_buffer_probe()),
+        ("a short run of refusals is forgiven", forgive_probe()),
+    ]
+}
+
+/// The reserve is 10% of the budget, at least 256 MiB (384 MiB with ray
+/// tracing) and at most 768 MiB. A budget under three floors keeps 35% of
+/// itself, and at least 64 MiB.
+#[cfg(feature = "probes")]
+fn reserve_probe() -> Result<String, String> {
+    let cases = [
+        (8192, false, 768),
+        (4096, false, 409),
+        (2048, false, 256),
+        (2048, true, 384),
+        (512, false, 179),
+        (128, false, 64),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|&(budget, rays, wanted)| {
+            let got = reserve(budget * MIB, rays) / MIB;
+            (got != wanted)
+                .then(|| format!("{budget} MiB (rays {rays}) kept {got} MiB, wanted {wanted}"))
+        })
+        .collect();
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{} budgets checked, wrong ones {wrong:?}", cases.len()),
+    )
+}
+
+/// Under a usable limit of 4 GiB, 100 MiB of room is tight, room under
+/// 256 MiB stays tight, 300 MiB is normal again, no room is critical, and a
+/// refusal is an emergency for 16 frames whatever the room.
+#[cfg(feature = "probes")]
+fn pressure_probe() -> Result<String, String> {
+    use Pressure::*;
+    let usable = 4096 * MIB;
+    let steps = [
+        (Normal, 1024, false, Normal),
+        (Normal, 100, false, Tight),
+        (Tight, 200, false, Tight),
+        (Tight, 300, false, Normal),
+        (Tight, 0, false, Critical),
+        (Normal, 2048, true, Emergency),
+    ];
+    let wrong: Vec<String> = steps
+        .iter()
+        .filter_map(|&(before, room, refused, wanted)| {
+            let got = next_pressure(before, room * MIB, usable, refused);
+            (got != wanted).then(|| {
+                format!(
+                    "{} with {room} MiB (refused {refused}) went {}, wanted {}",
+                    before.name(),
+                    got.name(),
+                    wanted.name()
+                )
+            })
+        })
+        .collect();
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{} steps checked, wrong ones {wrong:?}", steps.len()),
+    )
+}
+
+/// Under a test budget of 2 GiB (a usable limit of 1792 MiB), 1000 MiB in
+/// use leaves room to stage a 64 MiB texture and lets the dormant pool keep
+/// half the room. 1700 MiB in use stops both. A refusal makes the pressure
+/// an emergency.
+#[cfg(feature = "probes")]
+fn allowance_probe() -> Result<String, String> {
+    let _budget = install_test_budget(2048 * MIB, false);
+    let mut seen = Vec::new();
+    for used in [1000, 1700] {
+        set_test_used(used * MIB);
+        track(None, None);
+        seen.push((
+            used,
+            pressure(),
+            can_stage_texture(64 * MIB),
+            dormant_allowance(usize::MAX) as u64 / MIB,
+        ));
+    }
+    record_refusal();
+    track(None, None);
+    let refused = pressure();
+    let wanted = [
+        (1000, Pressure::Normal, true, 396),
+        (1700, Pressure::Tight, false, 0),
+    ];
+    sim::probe::check(
+        seen == wanted && refused == Pressure::Emergency && usable_limit() == Some(1792 * MIB),
+        format!(
+            "in use, pressure, may stage, dormant MiB: {seen:?} (wanted {wanted:?}), after a \
+             refusal {}, usable {:?} MiB",
+            refused.name(),
+            usable_limit().map(|usable| usable / MIB)
+        ),
+    )
+}
+
+/// A device that refuses allocations past a percent of the card's budget,
+/// as `refused_probe` makes it, and the room left under that percent. A
+/// note is returned instead when this machine cannot make one.
+#[cfg(feature = "probes")]
+fn tight_device() -> Result<Result<(ProbeDevice, u64, u8, u64), String>, String> {
+    let first = match ProbeDevice::open(None) {
+        Ok(first) => first,
+        Err(why) => return Ok(Err(format!("{why}, so there is nothing to see"))),
+    };
+    let Some((budget, used)) = probe_budget(&first) else {
+        return Ok(Err(format!(
+            "{} reports no Vulkan memory budget, so wgpu refuses nothing and there is nothing to see",
+            first.name
+        )));
+    };
+    drop(first);
+    let percent = ((used + HEADROOM) * 100).div_ceil(budget.max(1));
+    let Some(percent) = u8::try_from(percent).ok().filter(|percent| *percent <= 100) else {
+        return Ok(Err(format!(
+            "{} MiB of a {} MiB budget is in use, so no percent of the budget leaves {} MiB",
+            used / MIB,
+            budget / MIB,
+            HEADROOM / MIB
+        )));
+    };
+    let probe = ProbeDevice::open(Some(percent))?;
+    let (budget, used) = probe_budget(&probe).ok_or("the budget no longer reads")?;
+    let room = (budget / 100 * u64::from(percent)).saturating_sub(used);
+    Ok(Ok((probe, room, percent, budget)))
+}
+
+/// On a device that refuses allocations past the room left, a storage
+/// buffer of the room plus 64 MiB is refused and returns nothing, a buffer
+/// with data of that size too, and a buffer of 1 MiB is made. No error
+/// reaches the program, and every refusal is counted.
+#[cfg(feature = "probes")]
+fn refused_buffer_probe() -> Result<String, String> {
+    use bevy::render::render_resource::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
+    let (probe, room, percent, budget) = match tight_device()? {
+        Ok(device) => device,
+        Err(note) => return Ok(note),
+    };
+    let device = RenderDevice::new(probe.device.clone());
+    let large = room + 64 * MIB;
+    if large > probe.device.limits().max_buffer_size {
+        return Ok(format!(
+            "{}: a buffer of {} MiB is over the largest buffer the card makes, so there is nothing to see",
+            probe.name,
+            large / MIB
+        ));
+    }
+    let before = REFUSALS.load(Ordering::Relaxed);
+    bevy::render::renderer::set_allocation_refused(Some(record_refusal));
+    let descriptor = |size| BufferDescriptor {
+        label: Some("refused buffer probe"),
+        size,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    };
+    let refused = device.try_create_buffer(&descriptor(large)).is_none();
+    let data = vec![0u8; usize::try_from(large).unwrap_or(usize::MAX)];
+    let refused_with_data = device
+        .try_create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("refused buffer probe"),
+            contents: &data,
+            usage: BufferUsages::STORAGE,
+        })
+        .is_none();
+    drop(data);
+    let small = device.try_create_buffer(&descriptor(MIB)).is_some();
+    bevy::render::renderer::set_allocation_refused(None);
+    let counted = REFUSALS.load(Ordering::Relaxed) - before;
+    let errors = probe
+        .errors
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    sim::probe::check(
+        refused && refused_with_data && small && counted >= 2 && errors.is_empty(),
+        format!(
+            "{}: {} MiB of room under {percent}% of a {} MiB budget, a {} MiB buffer refused \
+             {refused}, with data refused {refused_with_data}, 1 MiB made {small}, refusals \
+             counted {counted}, errors that reached the program {errors:?}",
+            probe.name,
+            room / MIB,
+            budget / MIB,
+            large / MIB
+        ),
+    )
+}
+
+/// The render error handler forgives out-of-memory errors in up to 8 frames
+/// in a row, counts errors of one frame once, and starts again after a
+/// frame without one.
+#[cfg(feature = "probes")]
+fn forgive_probe() -> Result<String, String> {
+    use crate::crash::{OUT_OF_MEMORY_FRAMES, forgive_out_of_memory};
+    let start = u64::MAX / 2;
+    let run: Vec<bool> = (0..=u64::from(OUT_OF_MEMORY_FRAMES))
+        .map(|frame| forgive_out_of_memory(start + frame))
+        .collect();
+    let same_frame = forgive_out_of_memory(start + 100) && forgive_out_of_memory(start + 100);
+    let after_gap = forgive_out_of_memory(start + 102);
+    let forgiven = run.iter().filter(|forgiven| **forgiven).count();
+    sim::probe::check(
+        forgiven == OUT_OF_MEMORY_FRAMES as usize && !run[run.len() - 1] && same_frame && after_gap,
+        format!(
+            "{forgiven} of {} frames in a row forgiven, the last one {}, two errors in one frame \
+             {same_frame}, after a gap {after_gap}",
+            run.len(),
+            run[run.len() - 1]
+        ),
+    )
+}
+
 /// A graphics device for the probes, with the errors it did not catch.
 #[cfg(feature = "probes")]
 struct ProbeDevice {
@@ -1019,29 +1260,10 @@ fn probe_budget(_probe: &ProbeDevice) -> Option<(u64, u64)> {
 /// renderer then makes it smaller, and no error reaches the program.
 #[cfg(feature = "probes")]
 fn refused_probe() -> Result<String, String> {
-    let first = match ProbeDevice::open(None) {
-        Ok(first) => first,
-        Err(why) => return Ok(format!("{why}, so there is nothing to see")),
+    let (probe, room, percent, budget) = match tight_device()? {
+        Ok(device) => device,
+        Err(note) => return Ok(note),
     };
-    let Some((budget, used)) = probe_budget(&first) else {
-        return Ok(format!(
-            "{} reports no Vulkan memory budget, so wgpu refuses nothing and there is nothing to see",
-            first.name
-        ));
-    };
-    drop(first);
-    let percent = ((used + HEADROOM) * 100).div_ceil(budget.max(1));
-    let Some(percent) = u8::try_from(percent).ok().filter(|percent| *percent <= 100) else {
-        return Ok(format!(
-            "{} MiB of a {} MiB budget is in use, so no percent of the budget leaves {} MiB",
-            used / MIB,
-            budget / MIB,
-            HEADROOM / MIB
-        ));
-    };
-    let probe = ProbeDevice::open(Some(percent))?;
-    let (budget, used) = probe_budget(&probe).ok_or("the budget no longer reads")?;
-    let room = (budget / 100 * u64::from(percent)).saturating_sub(used);
     let largest = probe.device.limits().max_texture_dimension_2d;
     let Some(side) = (8..=largest.ilog2())
         .map(|power| 1u32 << power)

@@ -411,6 +411,11 @@ impl AssetTexturePool {
         self.misses += 1;
     }
 
+    /// The key of the image `id`, when the pool knows it.
+    pub fn key_of(&self, id: AssetId<Image>) -> Option<&TexturePoolKey> {
+        self.by_asset.get(&id)
+    }
+
     /// Removes any pool entry referencing `id` (called on `AssetEvent::Modified`
     /// or `SharedImages::replace*` so Studio edits never poison the pool).
     pub fn invalidate_asset(&mut self, id: AssetId<Image>) -> bool {

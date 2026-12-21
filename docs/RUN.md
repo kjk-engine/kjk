@@ -93,15 +93,41 @@ KJK_VIDEO_MEMORY_MIB=4096 kjk play --stage 201tel --headless   # the game as on 
 ```
 
 `KJK_VIDEO_MEMORY_MIB` caps the video memory budget at that many MiB, on
-any graphics card. Without it, the budget is the one the card's driver
-reports on a discrete card, and there is none on an integrated card or on
-Apple's GPUs. Textures leave an eighth of the budget, and at least 256 MiB,
-free for meshes, render targets and ray tracing. A texture that would go
-past that is made without its largest mip levels until it fits, and the
-render facts `vram_budget_mib` and `textures_reduced` show the budget and
-the number of smaller textures. On a capped run on an integrated card or on
-lavapipe, the memory in use is what wgpu has allocated, because lavapipe
-counts all of the system's memory as in use.
+any graphics card. It is the one setting for a smaller card. The cap also
+sets the card's size for World Streaming's tier, for the dormant texture
+pool and for the shadow atlas, so a capped run streams and draws shadows as
+a card of that size does. The other streaming and shadow variables only
+override one part for tests. Without the cap, the budget is the one the
+card's driver reports on a discrete card, and there is none on an
+integrated card or on Apple's GPUs. On Linux the card's size is read from
+Vulkan's largest device-local heap.
+
+The game keeps a reserve free for meshes, render targets and ray tracing.
+The reserve is 10% of the budget, at least 256 MiB (384 MiB when ray
+tracing is on) and at most 768 MiB. A budget smaller than three times that
+floor keeps 35% of itself, and at least 64 MiB. The budget less the reserve
+is the usable limit.
+
+The pressure says how close the game is to the usable limit. It is tight
+when less than 128 MiB is left, and normal again when 256 MiB is left. It
+is critical when nothing is left, and an emergency for 16 frames after the
+driver refuses an allocation. Under any pressure the game stops staging the
+next area, drops textures kept for a return to an area, tears departing
+areas down at once and drops hidden areas, in that order. Under critical
+pressure it then makes the largest texture of the current area one mip
+level smaller, one texture every 8 frames. A texture that would go past the
+limit is made without its largest mip levels until it fits. When the
+pressure is normal again, the reduced textures are made whole again,
+smallest first, two in a frame at most, when they leave 128 MiB free. A
+mesh or a ray tracing structure that the driver refuses waits and is tried
+again, and up to 8 frames in a row with an out-of-memory error are logged
+instead of ending the game.
+
+The render facts `vram_budget_mib` and `textures_reduced` and the dump
+facts under `video_memory` show the budget, the reserve, the pressure and
+the counts. On a capped run on an integrated card or on lavapipe, the
+memory in use is what wgpu has allocated, because lavapipe counts all of
+the system's memory as in use.
 
 `KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full graphics card.
 wgpu then refuses any allocation that would take the game past that

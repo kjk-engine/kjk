@@ -22,8 +22,12 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use kjk_game::scene::{ActiveScenes, CellRenderState, RenderCell, TeardownPolicy};
+use kjk_game::sim_host::SceneSwap;
 use kjk_game::video_memory::{self, Pressure};
-use kjk_game::vram_pool::{AssetTexturePool, CellVramLedger};
+use kjk_game::vram_pool::{
+    AssetTexturePool, CellVramLedger, ImageBuilder, StreamSlot, TexturePoolKey, TextureProvenance,
+    image_vram_bytes,
+};
 
 use crate::cell_streamer::CellUploadQueue;
 
@@ -119,19 +123,30 @@ pub struct ReducedTexture {
     pub dropped: u32,
     /// The bytes the ledger counted before the texture was reduced.
     pub full_bytes: usize,
+    /// The main world's frame when it was reduced last.
+    pub at_frame: u64,
 }
 
-/// The textures the renderer made smaller, by image, as the main world
-/// learned of them (`video_memory::take_reduced`). A texture leaves the
-/// list when its image is removed or made again at full size.
+/// The textures that were made smaller, by image. The renderer reduces a
+/// texture that does not fit (`video_memory::take_reduced`), and
+/// `demote_largest` reduces one under critical pressure. A texture leaves
+/// the list when its image is removed or made whole again.
 #[derive(Resource, Default)]
 pub struct ReducedTextures(pub HashMap<AssetId<Image>, ReducedTexture>);
+
+/// The pool keys of the images that were reduced. The pool forgets a
+/// reduced image, and `promote_reduced` needs its key to find its pixels
+/// again. A key stays after its texture is whole again, so that the
+/// texture can be reduced and made whole once more.
+#[derive(Resource, Default)]
+pub struct ReducedKeys(pub HashMap<AssetId<Image>, TexturePoolKey>);
 
 /// Takes the textures the renderer reduced: corrects their bytes in the
 /// ledger, keeps them out of the texture pool, and lists them.
 pub fn note_reduced(
     reduced: impl IntoIterator<Item = video_memory::Reduced>,
     list: &mut ReducedTextures,
+    keys: &mut ReducedKeys,
     pool: &mut AssetTexturePool,
     ledger: &mut CellVramLedger,
 ) {
@@ -140,14 +155,19 @@ pub fn note_reduced(
             .asset_bytes(texture.id)
             .unwrap_or(texture.bytes as usize);
         ledger.update_asset_bytes(texture.id, texture.bytes as usize);
+        if let Some(key) = pool.key_of(texture.id) {
+            keys.0.insert(texture.id, key.clone());
+        }
         pool.invalidate_asset(texture.id);
         let entry = list.0.entry(texture.id).or_insert(ReducedTexture {
             size: texture.size,
             dropped: 0,
             full_bytes,
+            at_frame: 0,
         });
         entry.size = texture.size;
         entry.dropped = texture.dropped;
+        entry.at_frame = video_memory::frame();
     }
 }
 
@@ -163,12 +183,14 @@ pub(crate) fn enforce_vram_pressure(
     mut pool: ResMut<AssetTexturePool>,
     mut ledger: ResMut<CellVramLedger>,
     mut active: ResMut<ActiveScenes>,
-    mut reduced: ResMut<ReducedTextures>,
-    images: Res<Assets<Image>>,
+    (mut reduced, mut keys): (ResMut<ReducedTextures>, ResMut<ReducedKeys>),
+    mut images: ResMut<Assets<Image>>,
+    swap: Option<Res<SceneSwap>>,
 ) {
     note_reduced(
         video_memory::take_reduced(),
         &mut reduced,
+        &mut keys,
         &mut pool,
         &mut ledger,
     );
@@ -181,6 +203,9 @@ pub(crate) fn enforce_vram_pressure(
     }
     if !reduced.0.is_empty() {
         reduced.0.retain(|id, _| images.contains(*id));
+    }
+    if keys.0.len() > reduced.0.len() {
+        keys.0.retain(|id, _| images.contains(*id));
     }
     let asked = video_memory::take_trim_request();
     let pressure = video_memory::pressure();
@@ -203,6 +228,214 @@ pub(crate) fn enforce_vram_pressure(
     for step in &freed {
         video_memory::note_eviction();
         info!(target: "video_memory", "under {} pressure, freed {step:?}", pressure.name());
+    }
+    // A texture made smaller frees its memory only when the renderer has
+    // replaced it, so the next one waits `TIGHT_ROUND_EVERY` frames.
+    let last_reduced = reduced.0.values().map(|entry| entry.at_frame).max();
+    let settled =
+        last_reduced.is_none_or(|at| video_memory::frame() >= at + u64::from(TIGHT_ROUND_EVERY));
+    if freed.is_empty()
+        && settled
+        && pressure >= Pressure::Critical
+        && let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.as_deref())
+    {
+        let primary = active.primary_cell().map(|cell| cell.0);
+        let mut textures = Textures {
+            images: &mut images,
+            reduced: &mut reduced,
+            keys: &mut keys,
+            ledger: &mut ledger,
+            resolver,
+        };
+        if let Some(step) = textures.demote_largest(primary, &mut pool) {
+            video_memory::note_eviction();
+            info!(target: "video_memory", "under {} pressure, {step}", pressure.name());
+        }
+    }
+}
+
+/// The frames that must pass after the last refusal or reduction before a
+/// reduced texture is made whole again.
+const PROMOTE_COOLDOWN_FRAMES: u64 = 30;
+/// The free memory that a texture made whole again must leave, above its own
+/// size, so that it is not reduced again soon after.
+const PROMOTE_MARGIN: u64 = 128 << 20;
+/// The most textures made whole again in one frame.
+const PROMOTE_PER_FRAME: usize = 2;
+/// The smallest side of a texture that `demote_largest` makes smaller.
+const DEMOTE_MIN_SIDE: u32 = 128;
+
+/// What `demote_largest` and `promote_reduced` work on.
+struct Textures<'a> {
+    images: &'a mut Assets<Image>,
+    reduced: &'a mut ReducedTextures,
+    keys: &'a mut ReducedKeys,
+    ledger: &'a mut CellVramLedger,
+    resolver: &'a vfs::resolver::Resolver,
+}
+
+impl Textures<'_> {
+    /// The whole image of the stock texture `key`, made from the decoded
+    /// texture cache. `None` when the cache no longer has it, when it came
+    /// from another file, or when the texture is not a plain stock texture
+    /// at the current settings.
+    fn whole_image(&self, key: &TexturePoolKey) -> Option<Image> {
+        let stock = key.variant == 0
+            && key.frame == 0
+            && key.builder == ImageBuilder::Material
+            && key.fitted_side == kjk_game::scene::texture_side()
+            && key.aniso == kjk_game::scene::current_anisotropy();
+        if !stock {
+            return None;
+        }
+        let (texture, (tex, txi)) = kjk_game::viewer::cached_texture(self.resolver, &key.name)?;
+        if key.provenance != (TextureProvenance::Vfs { tex, txi }) {
+            return None;
+        }
+        Some(kjk_game::scene::material_image(&texture))
+    }
+
+    /// Replaces the image `id` with `image`, and counts its new bytes.
+    fn replace(&mut self, id: AssetId<Image>, image: Image) -> usize {
+        let bytes = image_vram_bytes(&image);
+        let _ = self.images.insert(id, image);
+        self.ledger.update_asset_bytes(id, bytes);
+        video_memory::note_pending(id, bytes);
+        bytes
+    }
+
+    /// Makes the largest texture of the primary cell one mip level smaller,
+    /// when nothing unseen is left to free. The renderer already makes new
+    /// textures smaller when they do not fit, so this only frees memory that
+    /// textures already on the card take. Returns what it did, for the log.
+    fn demote_largest(
+        &mut self,
+        primary: Option<StreamSlot>,
+        pool: &mut AssetTexturePool,
+    ) -> Option<String> {
+        let slot = self.ledger.slot(primary?)?;
+        let mut candidates: Vec<(usize, AssetId<Image>)> = slot
+            .texture_assets
+            .iter()
+            .filter_map(|&id| {
+                let image = self.images.get(id)?;
+                let size = image.texture_descriptor.size;
+                let fits = size.depth_or_array_layers == 1
+                    && size.width.min(size.height) >= DEMOTE_MIN_SIDE
+                    && image.texture_descriptor.mip_level_count > 1;
+                fits.then(|| (self.ledger.asset_bytes(id).unwrap_or(0), id))
+            })
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        for (bytes, id) in candidates {
+            let Some(key) = self.keys.0.get(&id).or_else(|| pool.key_of(id)).cloned() else {
+                continue;
+            };
+            let dropped = self.reduced.0.get(&id).map_or(0, |entry| entry.dropped) + 1;
+            let Some(image) = self
+                .whole_image(&key)
+                .and_then(|whole| bevy::render::texture::without_top_levels(&whole, dropped))
+            else {
+                continue;
+            };
+            let size = UVec2::new(
+                image.texture_descriptor.size.width,
+                image.texture_descriptor.size.height,
+            );
+            let full_bytes = self
+                .reduced
+                .0
+                .get(&id)
+                .map_or(bytes, |entry| entry.full_bytes);
+            self.keys.0.insert(id, key.clone());
+            pool.invalidate_asset(id);
+            let now = self.replace(id, image);
+            self.reduced.0.insert(
+                id,
+                ReducedTexture {
+                    size,
+                    dropped,
+                    full_bytes,
+                    at_frame: video_memory::frame(),
+                },
+            );
+            return Some(format!(
+                "made {} {dropped} mip levels smaller, from {} to {} KiB",
+                key.name,
+                bytes >> 10,
+                now >> 10
+            ));
+        }
+        None
+    }
+}
+
+/// Makes reduced textures whole again when memory is free. It waits for
+/// normal pressure, for `PROMOTE_COOLDOWN_FRAMES` frames after the last
+/// refusal or reduction, and for room for the whole texture plus
+/// `PROMOTE_MARGIN`, because the renderer makes the whole texture before it
+/// drops the reduced one. The smallest textures come back first, at most
+/// `PROMOTE_PER_FRAME` in a frame. A texture whose pixels are no longer in
+/// the decoded texture cache stays reduced until its area loads again.
+pub(crate) fn promote_reduced(
+    mut reduced: ResMut<ReducedTextures>,
+    mut keys: ResMut<ReducedKeys>,
+    mut images: ResMut<Assets<Image>>,
+    mut ledger: ResMut<CellVramLedger>,
+    swap: Option<Res<SceneSwap>>,
+) {
+    if reduced.0.is_empty() || video_memory::pressure() != Pressure::Normal {
+        return;
+    }
+    let now = video_memory::frame();
+    let last = reduced
+        .0
+        .values()
+        .map(|entry| entry.at_frame)
+        .max()
+        .unwrap_or(0)
+        .max(video_memory::last_refusal_frame());
+    if now < last + PROMOTE_COOLDOWN_FRAMES {
+        return;
+    }
+    let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.as_deref()) else {
+        return;
+    };
+    let margin = video_memory::usable_limit()
+        .map_or(PROMOTE_MARGIN, |usable| PROMOTE_MARGIN.min(usable / 4));
+    let mut order: Vec<(usize, AssetId<Image>)> = reduced
+        .0
+        .iter()
+        .map(|(&id, entry)| (entry.full_bytes, id))
+        .collect();
+    order.sort_unstable();
+    let mut textures = Textures {
+        images: &mut images,
+        reduced: &mut reduced,
+        keys: &mut keys,
+        ledger: &mut ledger,
+        resolver,
+    };
+    let mut room = video_memory::headroom();
+    let mut promoted = 0;
+    for (full_bytes, id) in order {
+        if promoted == PROMOTE_PER_FRAME || room < full_bytes as u64 + margin {
+            break;
+        }
+        let Some(image) = textures
+            .keys
+            .0
+            .get(&id)
+            .and_then(|key| textures.whole_image(key))
+        else {
+            continue;
+        };
+        let bytes = textures.replace(id, image);
+        textures.reduced.0.remove(&id);
+        room = room.saturating_sub(bytes as u64);
+        promoted += 1;
+        video_memory::note_promoted();
+        debug!(target: "video_memory", "made a reduced texture whole again, {} KiB", bytes >> 10);
     }
 }
 
@@ -230,4 +463,125 @@ pub fn reextract_late_meshes(
             .filter(|(_, instance)| late.contains(&instance.mesh_asset_id()))
             .map(|(&entity, _)| entity),
     );
+}
+
+/// The renderer's probes of the video memory authority, in the group
+/// "video memory authority" with `kjk_game::video_memory::authority_probes`.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    vec![
+        (
+            "pressure frees the unseen textures first",
+            free_order_probe(),
+        ),
+        ("a reduced texture leaves the pool", reduced_probe()),
+    ]
+}
+
+#[cfg(feature = "probes")]
+const MIB: usize = 1024 * 1024;
+
+/// A dormant pool of three 100 MiB textures, under a test budget of 2 GiB
+/// (a usable limit of 1792 MiB). With 1000 MiB in use nothing is freed. With
+/// 1700 MiB in use the pressure is tight, and the pool drops two textures,
+/// enough to leave the 256 MiB that ends the pressure. With the whole limit
+/// in use the pressure is critical, and the pool drops everything. Cells are
+/// torn down at once under any pressure.
+#[cfg(feature = "probes")]
+fn free_order_probe() -> Result<String, String> {
+    let _budget = video_memory::install_test_budget(2048 * MIB as u64, false);
+    let mut images = Assets::<Image>::default();
+    let mut pool = AssetTexturePool::default();
+    let offered = (0..3)
+        .map(|n| (probe_key(n), images.add(Image::default()), 100 * MIB))
+        .collect();
+    pool.offer_departing_static(offered, 1024 * MIB, true);
+    let mut queue = CellUploadQueue::default();
+    let mut ledger = CellVramLedger::default();
+    let mut active = ActiveScenes::default();
+    let mut seen = Vec::new();
+    for used in [1000, 1700, 1792] {
+        video_memory::set_test_used(used * MIB as u64);
+        video_memory::track(None, None);
+        let pressure = video_memory::pressure();
+        free_unseen(pressure, &mut queue, &mut pool, &mut ledger, &mut active);
+        seen.push((used, pressure, pool.dormant_bytes() / MIB));
+    }
+    let wanted = [
+        (1000, Pressure::Normal, 300),
+        (1700, Pressure::Tight, 100),
+        (1792, Pressure::Critical, 0),
+    ];
+    let policies = [Pressure::Normal, Pressure::Tight].map(|pressure| {
+        let sliced = TeardownPolicy::Sliced {
+            max_entities_per_frame: 64,
+            max_us_per_frame: 500,
+        };
+        teardown_policy(sliced, pressure) == TeardownPolicy::Immediate
+    });
+    sim::probe::check(
+        seen == wanted && policies == [false, true],
+        format!(
+            "in use, pressure, dormant MiB: {seen:?} (wanted {wanted:?}), teardown at once \
+             under normal and tight pressure {policies:?}"
+        ),
+    )
+}
+
+/// A texture the renderer made smaller is counted at its new size in the
+/// ledger, leaves the texture pool so that no other cell reuses it, and
+/// keeps its pool key, so that it can be made whole again.
+#[cfg(feature = "probes")]
+fn reduced_probe() -> Result<String, String> {
+    let mut images = Assets::<Image>::default();
+    let mut pool = AssetTexturePool::default();
+    let mut ledger = CellVramLedger::default();
+    let handle = images.add(Image::default());
+    let id = handle.id();
+    pool.register_live(probe_key(7), id, 64 * MIB);
+    ledger.record_slot_texture(StreamSlot(1), id, 64 * MIB);
+    let mut list = ReducedTextures::default();
+    let mut keys = ReducedKeys::default();
+    note_reduced(
+        [video_memory::Reduced {
+            id,
+            size: UVec2::splat(2048),
+            bytes: 16 * MIB as u64,
+            dropped: 1,
+        }],
+        &mut list,
+        &mut keys,
+        &mut pool,
+        &mut ledger,
+    );
+    let counted = ledger.asset_bytes(id).map(|bytes| bytes / MIB);
+    let entry = list.0.get(&id).copied();
+    let in_pool = pool.key_of(id).is_some();
+    let kept_key = keys.0.get(&id) == Some(&probe_key(7));
+    sim::probe::check(
+        counted == Some(16)
+            && entry.is_some_and(|entry| entry.full_bytes == 64 * MIB && entry.dropped == 1)
+            && !in_pool
+            && kept_key,
+        format!(
+            "ledger MiB {counted:?} (wanted 16), listed {entry:?}, still in the pool {in_pool}, \
+             key kept {kept_key}"
+        ),
+    )
+}
+
+/// A pool key for the probes' synthetic texture `n`.
+#[cfg(feature = "probes")]
+fn probe_key(n: u64) -> TexturePoolKey {
+    TexturePoolKey {
+        name: format!("vram_probe_{n}"),
+        provenance: TextureProvenance::Synthetic(n),
+        variant: 0,
+        frame: 0,
+        builder: ImageBuilder::Material,
+        blocks_on_gpu: true,
+        fitted_side: 8192,
+        clamp: false,
+        aniso: 16,
+    }
 }

@@ -173,6 +173,7 @@ impl Plugin for ScenePlugin {
                     apply_render_origin_rebase,
                     (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
+                    crate::vram_pressure::promote_reduced,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
                         .run_if(primary_scene_changed),
@@ -188,6 +189,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
             .init_resource::<crate::vram_pressure::ReducedTextures>()
+            .init_resource::<crate::vram_pressure::ReducedKeys>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
             .init_resource::<ControlledRoom>()

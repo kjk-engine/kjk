@@ -1567,6 +1567,18 @@ fn texture_with_key(resolver: &Resolver, name: &str) -> Option<(TextureIr, Optio
     Some(((*arc).clone(), key))
 }
 
+/// The texture `name` when it is still in the decoded texture cache, with the
+/// cache key it was found under. It never reads the disk, so the main thread
+/// can call it in the middle of play.
+pub fn cached_texture(
+    resolver: &Resolver,
+    name: &str,
+) -> Option<(Arc<TextureIr>, (LocationKey, Option<LocationKey>))> {
+    let key = resolver.texture_cache_key(name)?;
+    let hit = TEXTURES.lock().ok()?.peek(&key).cloned()?;
+    Some((hit, key))
+}
+
 /// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     texture_arc_with_key(resolver, name).map(|(arc, _)| arc)
