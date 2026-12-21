@@ -1662,7 +1662,7 @@ pub(super) fn bake_lights(
         let fill_most = 4.0f32;
         let mut even_of_room: HashMap<String, (f32, f32)> = HashMap::new();
         for room in &rooms.rooms {
-            if !options.fill_stored || options.no_even || room.scale < b_most || room.after >= room.target {
+            if !options.fill_stored || options.no_even || !room.unreachable || room.after >= room.target {
                 continue;
             }
             let (mut low, mut high) = (0.0f32, 1.0f32);
@@ -3251,6 +3251,50 @@ struct RoomLevel {
     before: f32,
     after: f32,
     scale: f32,
+    /// True when even `most` could not reach `target`, so the solver settled
+    /// at the `UNREACHABLE_KNEE` knee instead of clamping to `most`.
+    unreachable: bool,
+}
+
+/// Share of the cap-achievable mean (`mean(most)`) targeted when a room's
+/// calibrated target is unreachable. Stops the scale at the saturation knee
+/// instead of returning `B_MOST = 6.0` and blowing out raw linear HDR.
+pub(crate) const UNREACHABLE_KNEE: f32 = 0.95;
+
+/// Solves for the room direct-light scale in `[least, most]` whose weighted
+/// eased mean matches `target`. When `mean(most) <= target`, binary-searches
+/// for the smallest scale reaching `UNREACHABLE_KNEE * mean(most)` and marks
+/// the room as unreachable instead of returning `most`.
+pub(crate) fn solve_room_scale(
+    least: f32,
+    most: f32,
+    target: f32,
+    steps: u32,
+    mean: impl Fn(f32) -> f32,
+) -> (f32, bool) {
+    if mean(least) >= target {
+        return (least, false);
+    }
+    let top = mean(most);
+    let (goal, unreachable) = if top <= target {
+        let knee = UNREACHABLE_KNEE * top;
+        if mean(least) >= knee {
+            return (least, true);
+        }
+        (knee, true)
+    } else {
+        (target, false)
+    };
+    let (mut low, mut high) = (least, most);
+    for _ in 0..steps {
+        let middle = 0.5 * (low + high);
+        if mean(middle) < goal {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (0.5 * (low + high), unreachable)
 }
 
 /// The room a lightmap belongs to: its name before `_lm`. A prop's
@@ -3313,25 +3357,10 @@ fn room_levels(
                 / weight
         };
         let live_mean = target(&texels);
-        let scale = if let Some((least, most)) = range {
-            let (mut low, mut high) = (least, most);
-            if mean(high) <= live_mean {
-                high
-            } else if mean(low) >= live_mean {
-                low
-            } else {
-                for _ in 0..30 {
-                    let middle = 0.5 * (low + high);
-                    if mean(middle) < live_mean {
-                        low = middle;
-                    } else {
-                        high = middle;
-                    }
-                }
-                0.5 * (low + high)
-            }
+        let (scale, unreachable) = if let Some((least, most)) = range {
+            solve_room_scale(least, most, live_mean, 30, mean)
         } else {
-            1.0
+            (1.0, false)
         };
         rooms.push(RoomLevel {
             name: name.clone(),
@@ -3340,6 +3369,7 @@ fn room_levels(
             before: mean(1.0),
             after: mean(scale),
             scale,
+            unreachable,
         });
         scale_of_room.insert(name, scale);
     }

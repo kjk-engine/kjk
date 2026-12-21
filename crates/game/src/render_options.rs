@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// - `RT_DIRECT_BIT`: Phase 6 live ReSTIR DI fitted lights + twin suns on HW RT.
 /// - `RT_GI_BIT`: Phase 6 live DDGI diffuse global illumination on HW RT.
 /// - `RT_REFLECTIONS_BIT`: Phase 6 1-spp HW RT reflection fallback on SSR misses.
+/// - `TEMPORAL_AA_BIT`: Temporal anti-aliasing or upscaling active (TAA, DLAA, DLSS, FSR).
 pub const ENHANCED_BIT: u32 = 1;
 
 pub const LINEAR_MAIN_BIT: u32 = 2;
@@ -38,6 +39,8 @@ pub const RT_DIRECT_BIT: u32 = 128;
 pub const RT_GI_BIT: u32 = 256;
 
 pub const RT_REFLECTIONS_BIT: u32 = 512;
+
+pub const TEMPORAL_AA_BIT: u32 = 1024;
 
 /// Whether Phase 4 PBR material response, normal mapping, and directional GI
 /// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).

@@ -9,8 +9,8 @@
 use bevy::prelude::*;
 
 use super::{
-    AreaProbes, Fallback, Pixels, Probe, ProbeSample, RoomProbes, Surface, bake_rooms,
-    without_lamps,
+    AreaProbes, Fallback, MAX_CHAR_DIRECT_SCALE, Pixels, Probe, ProbeSample, RoomProbes, Surface,
+    bake_rooms, clamp_char_direct_scale, without_lamps,
 };
 use crate::lights::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
@@ -31,7 +31,27 @@ pub fn probes() -> Checks {
         ("outside_keeps_flat_ambient", outside_keeps_flat_ambient()),
         ("room_light_direction", room_light_direction()),
         ("fallback_room_brightness", fallback_room_brightness()),
+        ("char_direct_scale_cap", char_direct_scale_cap()),
     ]
+}
+
+/// Character runtime `direct_scale` stays untouched for normal rooms up to
+/// `MAX_CHAR_DIRECT_SCALE` (2.5) and clamps saturated older bakes (6.0) down
+/// to the cap.
+fn char_direct_scale_cap() -> Result<String, String> {
+    let normal = clamp_char_direct_scale(1.4);
+    let at_cap = clamp_char_direct_scale(MAX_CHAR_DIRECT_SCALE);
+    let blown = clamp_char_direct_scale(6.0);
+    let neg = clamp_char_direct_scale(-0.5);
+    let nan = clamp_char_direct_scale(f32::NAN);
+    check(
+        (normal - 1.4).abs() < 1e-6
+            && (at_cap - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
+            && (blown - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
+            && neg == 0.0
+            && (nan - 1.0).abs() < 1e-6,
+        format!("normal={normal}, at_cap={at_cap}, blown={blown}, neg={neg}, nan={nan}"),
+    )
 }
 
 /// A fallback room in a hybrid baked area keeps its stored half-level probes

@@ -60,7 +60,8 @@ use kjk_game::material_maps::{MapParams, MaterialMaps};
 #[cfg(feature = "probes")]
 use kjk_game::render_options::{
     CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
-    RT_GI_BIT, RT_REFLECTIONS_BIT, RtDirectMode, SOFT_PARTICLES_BIT, SSR_BIT, rt_direct_mode_from,
+    RT_GI_BIT, RT_REFLECTIONS_BIT, RtDirectMode, SOFT_PARTICLES_BIT, SSR_BIT, TEMPORAL_AA_BIT,
+    rt_direct_mode_from,
 };
 use kjk_game::render_options::{
     a2c_enabled, blend_discard_enabled, modern_water_enabled, overdraw_debug, overdraw_scale,
@@ -2951,6 +2952,7 @@ pub fn phase6_probes() -> sim::probe::Checks {
         RT_DIRECT_BIT,
         RT_GI_BIT,
         RT_REFLECTIONS_BIT,
+        TEMPORAL_AA_BIT,
     ];
     let mut combined = 0u32;
     let mut distinct = true;

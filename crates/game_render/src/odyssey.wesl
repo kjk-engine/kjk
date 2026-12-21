@@ -21,8 +21,9 @@ import kjk::odyssey_bindings::{
     CONTACT_SHADOWS_BIT, DARK_UNLIT, DISCARD_ZERO_ALPHA, ENHANCED_BIT, ENVMAP, EVEN_LIGHT,
     FIGHT_GAIN, FIGHT_GAIN_ENHANCED, FOG, GLOW_BY_ROOM, HAS_BUMPMAP, HAS_DIR_LIGHTMAP, HAS_LIGHTMAP,
     HAS_NORMAL_MAP, HAS_PBR_RM, LAMP_TEXELS, LIGHT_COMBAT, LIGHT_DYNAMIC_TYPE_ALL, LINEAR_LIGHTMAP,
-    LINEAR_MAIN_BIT, LUMA, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA, OPAQUE_SURFACE, OPAQUE_TEXTURE,
-    OPAQUE_WATER, PBR_BIT, PROBED, PROBE_FLOOR, PROBE_SLOTS, PUNCH_THROUGH, PUNCH_THROUGH_CUT,
+    LINEAR_MAIN_BIT, LUMA, MAX_CHAR_DIRECT_SCALE, MODERN_WATER_BIT, ON_TOP, OPAQUE_ALPHA,
+    OPAQUE_SURFACE, OPAQUE_TEXTURE, OPAQUE_WATER, PBR_BIT, PROBED, PROBE_FLOOR, PROBE_SLOTS,
+    PUNCH_THROUGH, PUNCH_THROUGH_CUT,
     RECOLOUR, ROOM, ROOM_GLOW, ROOM_LIGHTMAP, RT_DIRECT_BIT, RT_GI_BIT, SHADOWED, SHORE_WATER,
     SOFT_PARTICLES_BIT, SPHERE_ENVMAP, SSR_BIT, STATIC, TERM_ABOVE, TERM_FITTED, TERM_FLOOR,
     TERM_GLOW, TERM_LAMPS, TERM_MASK, TERM_PROBES, TERM_SIDES, TERM_WHOLE, UNLIT, VERTEX_ALPHA,
@@ -1463,7 +1464,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     min(u32(probe_hybrid_meta(owner).w + 0.5), VIS_ROOMS),
                     (params.flags & PROBED) != 0u,
                 );
-                char_gain = fitted_room_scale(char_room);
+                char_gain = min(fitted_room_scale(char_room), MAX_CHAR_DIRECT_SCALE);
             }
             let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
             fight = fight + fitted_res.lit * (params.diffuse.rgb * char_gain);
@@ -1476,7 +1477,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Phase 3 Hybrid Character Lighting: linear indirect 3D probes +
             // live direct fitted lights & twin suns with zero wraparound.
             let hybrid_meta = probe_hybrid_meta(owner);
-            let direct_scale = hybrid_meta.x;
+            let direct_scale = min(hybrid_meta.x, MAX_CHAR_DIRECT_SCALE);
             let sun1_vis = hybrid_meta.y;
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
@@ -1964,7 +1965,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 }
             }
             let eff_weight = cs_weight * tex_glow_keep;
-            if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.05 {
+            if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.15 {
                 let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
                 contact_vis = mix(1.0, raw_cs, eff_weight);
             }
@@ -2002,7 +2003,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
 }
         }
-        if cs_weight > 0.01 {
+        if cs_weight > 0.01 && dot(geom_normal, cs_dir) > 0.15 {
             let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
             let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);

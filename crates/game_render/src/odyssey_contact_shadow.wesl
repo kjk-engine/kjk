@@ -3,11 +3,13 @@
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
-import kjk::odyssey_bindings::{shadows};
+import kjk::odyssey_bindings::{lights, shadows, TEMPORAL_AA_BIT};
 import kjk::odyssey_helpers::{ign_noise, view_distance};
 
-// Fast 6-step temporally jittered screen-space contact shadow raymarch using
-// linear clip-space stepping (single matmul outside the loop).
+// Fast 6-step screen-space contact shadow raymarch using linear clip-space
+// stepping (single matmul outside the loop). Temporal IGN phase jitter is
+// gated on `TEMPORAL_AA_BIT` so TAA/DLSS/FSR integrate it smoothly without
+// causing frame-to-frame stipple shimmer under non-temporal MSAA.
 fn screen_contact_shadow(
     world_pos: vec3<f32>,
     surf_normal: vec3<f32>,
@@ -17,28 +19,39 @@ fn screen_contact_shadow(
 @if(DEPTH_PREPASS) {
     let cam_vec = view.world_position - world_pos;
     let cam_dist_sq = dot(cam_vec, cam_vec);
-    if cam_dist_sq > 484.0 || dot(surf_normal, light_dir) <= 0.05 {
+    let ndotl = dot(surf_normal, light_dir);
+    if cam_dist_sq > 484.0 || ndotl <= 0.15 {
         return 1.0;
     }
     let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
-    let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
+    let grazing_fade = smoothstep(0.15, 0.25, ndotl);
+    // Scale both the normal offset and minimum thickness at grazing light
+    // angles so faceted low-poly surfaces (such as character cheeks) do not
+    // self-intersect into periodic IGN halftone dots.
+    let slope_scale = 1.0 / max(ndotl, 0.2);
+    let origin = world_pos + surf_normal * ((0.015 + cam_dist * 0.0012) * slope_scale);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
+    let temporal_phase = select(
+        0.0,
+        f32(globals.frame_count & 63u),
+        (lights.enhanced & TEMPORAL_AA_BIT) != 0u,
+    );
 @if(SS_OPT) {
     // The march takes 6 steps up to about 12 metres, 4 up to about 16 and 3
     // beyond. The shadow fades out from 12 metres, so the fewer steps fall
     // where it is already fading. Each switch is spread over 4 metres by a
     // second noise, so no band shows where the count changes.
-    let step_lod = cam_dist + (ign_noise(pixel_xy, 3.0) - 0.5) * 4.0;
+    let step_lod = cam_dist + (ign_noise(pixel_xy, temporal_phase + 3.0) - 0.5) * 4.0;
     let base_steps: u32 = select(select(6u, 4u, step_lod > 12.0), 3u, step_lod > 16.0);
     let cs_steps: u32 = select(base_steps, 3u, shadows.low != 0u);
 } @else {
     let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
 }
     let step_len = max_len / f32(cs_steps);
-    let jitter = ign_noise(pixel_xy, 0.0);
-    let min_thick = 0.012 + cam_dist * 0.0015;
-    let max_thick = 0.14 + cam_dist * 0.012;
+    let jitter = ign_noise(pixel_xy, temporal_phase);
+    let min_thick = (0.012 + cam_dist * 0.0015) * slope_scale;
+    let max_thick = max(0.14 + cam_dist * 0.012, min_thick + 0.04);
     let vp_origin = view.main_pass_viewport.xy;
     let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
     let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
@@ -112,7 +125,7 @@ fn screen_contact_shadow(
         }
     }
 }
-    return 1.0 - occluded * 0.36 * dist_fade;
+    return 1.0 - occluded * 0.36 * dist_fade * grazing_fade;
 } @else {
     return 1.0;
 }
