@@ -2333,6 +2333,9 @@ impl Cloth {
     ) {
         let anchor_from = blend(before.anchor, anchor, from);
         let anchor_to = blend(before.anchor, anchor, to);
+        // Narrow active air puffs to those reaching this body's bounding sphere
+        // (conservatively 2.5 m around the anchor) before the per-particle loop.
+        self.air.filter_near(anchor_to.translation, 2.5);
         let floor = floor_plane(floor, anchor_to);
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);
@@ -2434,10 +2437,16 @@ impl Cloth {
                 if let Some((wake_amp, flow, side, up_perp, clock)) = wake {
                     let s = start.dot(flow);
                     let u = start.dot(side);
-                    let wave_v = 0.65 * (5.2 * s - 11.5 * clock + 1.6 * u).sin()
-                        + 0.35 * (9.0 * s - 19.5 * clock - 3.2 * u + 1.3).sin();
-                    let wave_s = 0.60 * (4.5 * s - 9.5 * clock - 2.4 * u + 2.1).sin()
-                        + 0.40 * (8.2 * s - 17.0 * clock + 3.8 * u + 0.5).sin();
+                    let waves = wide::f32x4::new([
+                        5.2 * s - 11.5 * clock + 1.6 * u,
+                        9.0 * s - 19.5 * clock - 3.2 * u + 1.3,
+                        4.5 * s - 9.5 * clock - 2.4 * u + 2.1,
+                        8.2 * s - 17.0 * clock + 3.8 * u + 0.5,
+                    ])
+                    .sin()
+                    .to_array();
+                    let wave_v = 0.65 * waves[0] + 0.35 * waves[1];
+                    let wave_s = 0.60 * waves[2] + 0.40 * waves[3];
                     air += up_perp * (wave_v * wake_amp) + side * (wave_s * wake_amp * 0.75);
                 }
                 let lift = self.pattern.lifts[index];
@@ -4966,7 +4975,7 @@ impl Default for FlatGrid {
 
 /// How far a particle moves in `Cloth::separate_edges` before its grid is
 /// filled again.
-const EDGE_SLACK: f32 = 0.020;
+const EDGE_SLACK: f32 = 0.032;
 
 #[inline]
 fn spread_bits_10(mut v: u32) -> u32 {

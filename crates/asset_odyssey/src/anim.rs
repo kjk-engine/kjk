@@ -147,18 +147,75 @@ impl AnimationIr {
     /// `p_kreiastunt` names its clips' root `p_kreiastunt01`, and Kreia
     /// gets up from the morgue's slab on them (`101kreia`).
     pub fn bind(&self, model: &ModelIr) -> Vec<Option<usize>> {
-        let mut bound = vec![None; model.nodes.len()];
+        let n_nodes = model.nodes.len();
+        let mut bound = vec![None; n_nodes];
+        if self.tracks.is_empty() || n_nodes == 0 {
+            return bound;
+        }
+        let ascii_hash = |s: &str| -> u32 {
+            let mut h = 0x811c_9dc5u32;
+            for b in s.bytes() {
+                h ^= u32::from(b.to_ascii_lowercase());
+                h = h.wrapping_mul(0x0100_0193);
+            }
+            h
+        };
         let root = self
             .root
             .as_deref()
-            .filter(|root| model.node_index(root).is_some());
-        for (track, keys) in self.tracks.iter().enumerate() {
-            let Some(node) = model.node_index(&keys.node) else {
-                continue;
-            };
-            let under_root = root.is_none_or(|root| model.under(node, root));
-            if model.nodes[node].animated && under_root {
-                bound[node] = Some(track);
+            .filter(|r| model.node_index(r).is_some());
+        if self.tracks.len().saturating_mul(n_nodes) > 128 && n_nodes <= (u16::MAX as usize) {
+            let cap = (n_nodes * 2).next_power_of_two().max(16);
+            let mask = cap - 1;
+            let mut table = vec![u16::MAX; cap];
+            for (idx, node) in model.nodes.iter().enumerate() {
+                let mut slot = (ascii_hash(&node.name) as usize) & mask;
+                loop {
+                    let cur = table[slot];
+                    if cur == u16::MAX {
+                        table[slot] = idx as u16;
+                        break;
+                    }
+                    // Keep the first node with a given case-insensitive name, matching `position`.
+                    if model.nodes[cur as usize]
+                        .name
+                        .eq_ignore_ascii_case(&node.name)
+                    {
+                        break;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+            }
+            for (track, keys) in self.tracks.iter().enumerate() {
+                let mut slot = (ascii_hash(&keys.node) as usize) & mask;
+                let mut found = None;
+                loop {
+                    let cur = table[slot];
+                    if cur == u16::MAX {
+                        break;
+                    }
+                    let idx = cur as usize;
+                    if model.nodes[idx].name.eq_ignore_ascii_case(&keys.node) {
+                        found = Some(idx);
+                        break;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+                let Some(node) = found else {
+                    continue;
+                };
+                if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
+                    bound[node] = Some(track);
+                }
+            }
+        } else {
+            for (track, keys) in self.tracks.iter().enumerate() {
+                let Some(node) = model.node_index(&keys.node) else {
+                    continue;
+                };
+                if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
+                    bound[node] = Some(track);
+                }
             }
         }
         bound
