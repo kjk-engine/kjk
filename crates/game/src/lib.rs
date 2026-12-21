@@ -205,6 +205,7 @@ pub mod play_view;
 mod power_fx;
 pub mod preload;
 pub mod prepasses;
+pub mod presented_universe;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
 pub mod profile;

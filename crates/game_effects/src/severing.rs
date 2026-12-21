@@ -2566,6 +2566,7 @@ fn uncut_rehung_probe() -> Result<String, String> {
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,
@@ -2774,6 +2775,7 @@ fn uncut_dead_hook_probe() -> Result<String, String> {
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,
