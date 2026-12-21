@@ -35,7 +35,7 @@ nl='
 '
 tab=$(printf '\t')
 kind= amount= of= scale= ceiling= dark= source=
-KJK_BAKE_SUN= KJK_BAKE_SKYLIGHTS= KJK_BAKE_EVEN= KJK_BAKE_ROOMS=
+KJK_BAKE_SUN= KJK_BAKE_SKYLIGHTS= KJK_BAKE_FLAGS= KJK_BAKE_ROOM_FLAGS=
 while IFS=$tab read -r name value; do
   case $name in
     source) source=$value ;;
@@ -46,14 +46,14 @@ while IFS=$tab read -r name value; do
     dark_unlit) dark=$value ;;
     sun) KJK_BAKE_SUN=$value ;;
     skylights) KJK_BAKE_SKYLIGHTS=$value ;;
-    flag) KJK_BAKE_EVEN=$KJK_BAKE_EVEN$value$nl ;;
-    room_flag) KJK_BAKE_ROOMS=$KJK_BAKE_ROOMS$value$nl ;;
+    flag) KJK_BAKE_FLAGS=$KJK_BAKE_FLAGS$value$nl ;;
+    room_flag) KJK_BAKE_ROOM_FLAGS=$KJK_BAKE_ROOM_FLAGS$value$nl ;;
   esac
 done <<SETTINGS
 $settings
 SETTINGS
-# KJK_BAKE_EVEN and KJK_BAKE_ROOMS hold one argument a line.
-export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_EVEN KJK_BAKE_ROOMS
+# KJK_BAKE_FLAGS and KJK_BAKE_ROOM_FLAGS hold one argument a line.
+export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_FLAGS KJK_BAKE_ROOM_FLAGS
 [ "$source" = "the light file" ] && echo "$module takes its bake settings from its light file"
 [ -n "$KJK_BAKE_SUN" ] && echo "$module has a sun: $KJK_BAKE_SUN"
 case "$kind" in
