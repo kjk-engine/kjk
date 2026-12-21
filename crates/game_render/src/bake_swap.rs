@@ -11,7 +11,10 @@
 //!
 //! The swap is refused, and the scene is spawned again, when the new scene
 //! differs from the shown one in more than its light: another area, other
-//! lightmaps, or other placeables or room meshes lit by the bake.
+//! models or textures, other lightmaps, another treatment of the surfaces
+//! with no lightmap (`dark_unlit`), other placeables or room meshes lit by
+//! the bake, or a changed lightmap that is not one of the area's stored
+//! lightmaps, such as a baked prop's or panel's.
 
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
@@ -162,6 +165,36 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     }
     if !shown.baked || !new.baked {
         return Err("the shown scene or the new one shows no bake".into());
+    }
+    if shown.dark_unlit != new.dark_unlit {
+        return Err(
+            "the new bake treats the surfaces with no lightmap otherwise (unlit.txt)".into(),
+        );
+    }
+    let model =
+        |placed: &kjk_game::viewer::Placed| (placed.ir.name.clone(), placed.ir.meshes.len());
+    if !(shown.models.iter().map(model)).eq(new.models.iter().map(model)) {
+        return Err("the new scene has other models".into());
+    }
+    if !shown.textures.keys().eq(new.textures.keys()) {
+        return Err("the new scene has other textures".into());
+    }
+    // A lightmap of a model that is not one of the area's stored lightmaps,
+    // such as a baked prop's or panel's (`project_props`), keeps its shown
+    // image. It must not have changed.
+    let others: std::collections::BTreeSet<&str> = (new.models.iter())
+        .flat_map(|placed| placed.ir.meshes.iter())
+        .filter_map(|mesh| mesh.lightmap.as_deref())
+        .filter(|name| !is_lightmap(new, name))
+        .collect();
+    let others_changed = (others.into_iter())
+        .flat_map(|name| [name.to_string(), format!("{name}{DIR_LIGHTMAP_SUFFIX}")])
+        .any(|name| {
+            let (before, after) = (shown.textures.get(&name), new.textures.get(&name));
+            before.map(|texture| &texture.mips) != after.map(|texture| &texture.mips)
+        });
+    if others_changed {
+        return Err("a lightmap that is not one of the area's stored lightmaps changed, such as a baked prop's".into());
     }
     let names = |scene: &LoadedScene| -> Vec<String> {
         (scene.textures.keys())
