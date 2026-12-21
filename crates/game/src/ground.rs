@@ -254,6 +254,8 @@ struct FileToml {
     #[serde(default = "default_variation_large_m")]
     variation_large_m: f32,
     #[serde(default)]
+    sand_wind: [f32; 2],
+    #[serde(default)]
     specular_aa: f32,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
@@ -456,6 +458,8 @@ pub struct Ground {
     /// the default), and the metres of those patches (60 by default).
     pub variation_large: f32,
     pub variation_large_m: f32,
+    /// Wind carrying loose grains in game XY metres per second. Zero disables drifting sand.
+    pub sand_wind: [f32; 2],
     /// How much the ground's glints widen into a sheen where its relief
     /// changes faster than a pixel (specular anti-aliasing), from 0 (not at
     /// all, the default) to 1.
@@ -694,6 +698,9 @@ impl Ground {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if !parsed.sand_wind.iter().all(|v| v.is_finite()) {
+            return Err("`sand_wind` needs two finite speeds".into());
+        }
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -725,6 +732,7 @@ impl Ground {
             far_fade_m: parsed.far_fade_m,
             variation_large: parsed.variation_large.clamp(0.0, 0.5),
             variation_large_m: parsed.variation_large_m,
+            sand_wind: parsed.sand_wind,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             shape: parsed.shape,
             prints,
@@ -1597,7 +1605,12 @@ impl AreaGround {
                 }
             }
         }
-        params.hex_look = Vec4::new(self.ground.hex_turn, self.ground.hex_contrast, 0.0, 0.0);
+        params.hex_look = Vec4::new(
+            self.ground.hex_turn,
+            self.ground.hex_contrast,
+            self.ground.sand_wind[0],
+            self.ground.sand_wind[1],
+        );
         params.wander = Vec4::new(
             self.ground.variation_m,
             self.ground.variation_rough,
@@ -1674,7 +1687,7 @@ pub struct GroundParams {
     pub hex: Vec4,
     /// x the file's share of a full turn each hexagon may turn
     /// (`Ground::hex_turn`; the shader reads `hex_turns`), y how sharply the higher picture wins where
-    /// hexagons meet (`Ground::hex_contrast`).
+    /// hexagons meet (`Ground::hex_contrast`). The last two components hold `Ground::sand_wind`.
     pub hex_look: Vec4,
     /// x the metres of the patches over which the colour and the roughness
     /// wander (`Ground::variation_m`), y how far the roughness wanders

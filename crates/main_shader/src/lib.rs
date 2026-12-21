@@ -48,6 +48,7 @@ pub const MODULES: &[&str] = &[
     "odyssey_remaster_helpers.wesl",
     "odyssey_rock_wall.wesl",
     "odyssey_room_shadow.wesl",
+    "odyssey_sand.wesl",
     "odyssey_shadows.wesl",
     "odyssey_water.wesl",
     "odyssey_water_fall.wesl",

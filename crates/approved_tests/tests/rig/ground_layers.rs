@@ -99,11 +99,22 @@ fn a_file_of_2026_12_20_keeps_that_days_values() {
     assert_eq!(ground.far_fade, 1.0);
     assert_eq!(ground.far_fade_m, [6.0, 15.0]);
     assert_eq!(ground.variation_large, 0.0);
+    assert_eq!(ground.sand_wind, [0.0; 2]);
     assert_eq!(ground.hex_turn, 0.8);
     // A layer with no turn of its own takes the file's.
     assert_eq!(ground.layers[0].hex_turn, 0.8);
     assert_eq!(ground.layers[0].hex, Some(0.5));
     assert_eq!(ground.layers[1].kind, Kind::Cover);
+}
+
+#[test]
+fn sand_wind_needs_two_finite_speeds() {
+    let parse = |wind: &str| {
+        Ground::parse(&format!("sand_wind = {wind}\n{FILE}"), Path::new("x.toml"))
+    };
+    assert_eq!(parse("[-3.0, 1.0]").unwrap().sand_wind, [-3.0, 1.0]);
+    assert!(parse("[0.0]").is_err());
+    assert!(parse("[0.0, nan]").is_err());
 }
 
 #[test]
