@@ -320,8 +320,16 @@ impl Textures<'_> {
             .filter_map(|&id| {
                 let image = self.images.get(id)?;
                 let size = image.texture_descriptor.size;
+                // A texture the renderer already made smaller keeps its whole
+                // size in the main world, so its size on the card is the one
+                // that counts.
+                let drawn = self
+                    .reduced
+                    .0
+                    .get(&id)
+                    .map_or(UVec2::new(size.width, size.height), |entry| entry.size);
                 let fits = size.depth_or_array_layers == 1
-                    && size.width.min(size.height) >= DEMOTE_MIN_SIDE
+                    && drawn.min_element() >= DEMOTE_MIN_SIDE
                     && image.texture_descriptor.mip_level_count > 1;
                 fits.then(|| (self.ledger.asset_bytes(id).unwrap_or(0), id))
             })
