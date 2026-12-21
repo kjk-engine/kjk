@@ -28,7 +28,7 @@ pub struct GlbMesh {
     pub uv2: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// Each corner's height in metres over the ground under it, which a
-    /// tree generator writes on its trunks (`_KJK_RISE_M`, `surface_bark`).
+    /// tree generator writes on its trunks (`_KJK_RISE_M`).
     /// Empty when the file has none.
     pub rise_m: Vec<f32>,
 }
@@ -160,7 +160,7 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
         "children": (1..nodes.len()).collect::<Vec<_>>()
     });
     let doc = json!({
-        "asset": {"version": "2.0", "generator": "kjk remaster_glb", "extras": asset_extras},
+        "asset": {"version": "2.0", "generator": "kjk", "extras": asset_extras},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": nodes,
@@ -191,21 +191,29 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| "glb: truncated".to_string())
+        .ok_or_else(|| "the file ends before the data it says it holds".to_string())
 }
 
 /// Reads accessor `index` as rows of `width` numbers (floats or integers).
 fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<Vec<f64>, String> {
     let acc = &doc["accessors"][index];
-    let count = acc["count"].as_u64().ok_or("glb: accessor without count")? as usize;
+    let count = acc["count"]
+        .as_u64()
+        .ok_or("the file has an accessor without a count of its values")? as usize;
     let ctype = acc["componentType"].as_u64().unwrap_or(5126);
-    let view =
-        &doc["bufferViews"][acc["bufferView"].as_u64().ok_or("glb: sparse accessor")? as usize];
+    let view = &doc["bufferViews"][acc["bufferView"]
+        .as_u64()
+        .ok_or("the file has a sparse accessor, which kjk does not read")?
+        as usize];
     let size = match ctype {
         5126 | 5125 => 4,
         5123 | 5122 => 2,
         5121 | 5120 => 1,
-        other => return Err(format!("glb: component type {other}")),
+        other => {
+            return Err(format!(
+                "the file has values of the component type {other}, which kjk does not read"
+            ));
+        }
     };
     let base = view["byteOffset"].as_u64().unwrap_or(0) as usize
         + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
@@ -218,7 +226,7 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
             let at = base + row * stride + k * size;
             let b = bin
                 .get(at..at + size)
-                .ok_or("glb: accessor out of buffer")?;
+                .ok_or("the file has an accessor that reaches past the end of its buffer")?;
             out.push(match ctype {
                 5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
@@ -245,20 +253,23 @@ pub fn asset_extras(bytes: &[u8]) -> Option<Value> {
 /// Reads every mesh primitive of a `.glb` (node transforms ignored).
 pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     if u32_at(bytes, 0)? != GLB_MAGIC {
-        return Err("glb: bad magic".into());
+        return Err("the file is not a binary glTF file (.glb)".into());
     }
     let json_len = u32_at(bytes, 12)? as usize;
     if u32_at(bytes, 16)? != CHUNK_JSON {
-        return Err("glb: first chunk is not JSON".into());
+        return Err("the first chunk of the file is not its JSON description".into());
     }
-    let text = bytes.get(20..20 + json_len).ok_or("glb: truncated JSON")?;
-    let doc: Value = serde_json::from_slice(text).map_err(|e| format!("glb: {e}"))?;
+    let text = bytes
+        .get(20..20 + json_len)
+        .ok_or("the file ends inside its JSON description")?;
+    let doc: Value = serde_json::from_slice(text)
+        .map_err(|e| format!("the JSON description of the file does not read: {e}"))?;
     let bin_at = 20 + json_len;
     let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
         let len = u32_at(bytes, bin_at)? as usize;
         bytes
             .get(bin_at + 8..bin_at + 8 + len)
-            .ok_or("glb: truncated BIN")?
+            .ok_or("the file ends inside its binary chunk")?
     } else {
         &[]
     };
@@ -288,10 +299,13 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             .unwrap_or_else(String::new);
         for prim in mesh["primitives"].as_array().into_iter().flatten() {
             if prim["mode"].as_u64().unwrap_or(4) != 4 {
-                return Err(format!("glb: {name}: not a triangle list"));
+                return Err(format!("the mesh {name} is not a list of triangles"));
             }
             let attrs = &prim["attributes"];
-            let pos_i = attrs["POSITION"].as_u64().ok_or("glb: no POSITION")? as usize;
+            let pos_i = attrs["POSITION"]
+                .as_u64()
+                .ok_or("a mesh of the file has no corner positions (POSITION)")?
+                as usize;
             let pos = read_accessor(&doc, bin, pos_i, 3)?;
             let n = pos.len() / 3;
             let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
@@ -366,13 +380,17 @@ pub fn material_name(texture: Option<&str>, lightmap: Option<&str>) -> String {
     format!("{}|{}", texture.unwrap_or(""), lightmap.unwrap_or(""))
 }
 
-/// Builds the export `.glb` and its manifest for one room: every drawable
-/// mesh in model space, plus a `WALKMESH` mesh from the room's walkable
-/// faces (given in world space, moved into model space by `offset`).
+/// Builds the export `.glb` and its manifest for one room, or for a model
+/// when `is_room` is false: every drawable mesh in model space, plus a
+/// `WALKMESH` mesh from the room's walkable faces (given in world space,
+/// moved into model space by `offset`). The manifest's `tri_cap` is the
+/// most triangles a replacement of it may hold
+/// (`replacement::triangle_cap`).
 pub fn export_room(
     ir: &ModelIr,
     walk_world: &[[[f32; 3]; 3]],
     offset: [f32; 3],
+    is_room: bool,
 ) -> (Vec<u8>, Value) {
     let mut meshes = Vec::new();
     let mut manifest = Vec::new();
@@ -461,7 +479,7 @@ pub fn export_room(
     }
     let walk_tris = walk.indices.len() / 3;
     meshes.push(walk);
-    let cap = (total_tris * 4).min(60_000);
+    let cap = crate::replacement::triangle_cap(ir, is_room);
     let asset = json!({"room": ir.name, "room_offset": offset, "tris": total_tris, "tri_cap": cap, "walk_tris": walk_tris});
     let manifest = json!({
         "room": ir.name,

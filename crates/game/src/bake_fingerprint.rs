@@ -888,6 +888,48 @@ pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
     computed
 }
 
+/// Area `area` in the files that `resolver` reads, as `current` gives it,
+/// with each room drawn as the mods of `area_data` replace it
+/// (`replacement::draw_meshes`). The exact lines then judge the replaced
+/// triangles and their lightmap coordinates, and `rooms` also holds a
+/// digest of each replaced room's meshes. An area with no replaced room
+/// has the same fingerprint as `current` gives.
+pub fn current_drawn(
+    resolver: &Resolver,
+    area: &AreaIr,
+    area_data: &crate::area_data::AreaData,
+) -> Current {
+    let mut current = current(resolver, area);
+    if !area_data.has_replacements() {
+        return current;
+    }
+    let mut models = room_models(resolver, area);
+    let mut replaced: Vec<(String, String)> = Vec::new();
+    for (name, ir) in &mut models {
+        let Some(ir) = ir else { continue };
+        if let Some(drawn) = crate::replacement::draw_meshes(area_data, ir, true) {
+            ir.meshes = drawn.to_vec();
+            replaced.push((name.clone(), model_digest(ir)));
+        }
+    }
+    if replaced.is_empty() {
+        return current;
+    }
+    let (lightmaps, rooms_of) = lightmap_digests(&area.rooms, &models);
+    current.lightmaps = lightmaps;
+    current.lightmaps_approx = lightmap_approx_digests(&area.rooms, &models);
+    current.rooms_of = rooms_of;
+    current.named = named_lightmaps(&models);
+    let mut digest = Digest::new("replaced rooms");
+    digest.text(&current.print.rooms);
+    for (name, meshes) in &replaced {
+        digest.text(name);
+        digest.text(meshes);
+    }
+    current.print.rooms = digest.finish();
+    current
+}
+
 fn compute_current(resolver: &Resolver, area: &AreaIr) -> Current {
     let models = room_models(resolver, area);
     let (lit, lit_models) = lit_placeables(resolver, area);

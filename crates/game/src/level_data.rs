@@ -221,24 +221,42 @@ impl ModFileRef {
             .read_file(&self.path, MAX_ENTRY_UNCOMPRESSED as u64)
     }
 
-    /// When the file last changed, for a file on disk.
-    pub fn modified(&self) -> Option<std::time::SystemTime> {
+    /// A value that changes when the file changes. For a file on disk it is
+    /// its size and the time it last changed. For a file in a packed mod it
+    /// is the digest of the whole packed mod.
+    pub fn revision(&self) -> FileRevision {
         match &self.source {
-            ModSource::Dir(root) => std::fs::metadata(root.join(&self.path))
-                .ok()?
-                .modified()
-                .ok(),
-            ModSource::Archive(_) => None,
+            ModSource::Dir(root) => {
+                let meta = std::fs::metadata(root.join(&self.path)).ok();
+                FileRevision::OnDisk(
+                    meta.as_ref().map(std::fs::Metadata::len),
+                    meta.and_then(|meta| meta.modified().ok()),
+                )
+            }
+            ModSource::Archive(archive) => FileRevision::Packed(archive.mod_digest()),
         }
     }
 
-    /// Where the file is, for the log.
+    /// Where the file is, for the log. A file in a packed mod names the
+    /// packed mod's file, so two packed mods never give the same label.
     pub fn label(&self) -> String {
         match &self.source {
             ModSource::Dir(root) => root.join(&self.path).display().to_string(),
-            ModSource::Archive(_) => format!("a packed mod: {}", self.path),
+            ModSource::Archive(archive) => match archive.source_path() {
+                Some(packed) => format!("{} in the packed mod {}", self.path, packed.display()),
+                None => format!("{} in a packed mod", self.path),
+            },
         }
     }
+}
+
+/// What `ModFileRef::revision` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileRevision {
+    /// A file on disk: its size and the time it last changed.
+    OnDisk(Option<u64>, Option<std::time::SystemTime>),
+    /// A file in a packed mod: the digest of the packed mod.
+    Packed([u8; 32]),
 }
 
 /// Merged Studio level data for one opened install.

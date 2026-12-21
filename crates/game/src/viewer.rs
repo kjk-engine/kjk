@@ -2024,7 +2024,7 @@ fn judge(
 /// returns the accepted `Used` entries in list order.
 fn resolve_used_bakes(
     resolver: &Resolver,
-    area: &asset_odyssey::module::AreaIr,
+    (area, area_data): (&asset_odyssey::module::AreaIr, &crate::area_data::AreaData),
     candidates: Vec<Arc<BakeFolder>>,
 ) -> Vec<Used> {
     use crate::bake_fingerprint::Verdict;
@@ -2046,7 +2046,7 @@ fn resolve_used_bakes(
         BTreeMap::new();
     if !stamped.is_empty() {
         let started = std::time::Instant::now();
-        let current = crate::bake_fingerprint::current(resolver, area);
+        let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
         let name = current.print.area.as_str();
         bevy::log::info!(
             "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
@@ -4333,11 +4333,46 @@ fn new_room_lightmaps(
     out
 }
 
-/// The stored picture of a new lightmap (`new_room_lightmaps`): the light
-/// its mesh showed before, which a bake replaces.
-fn new_lightmap_picture(new: &crate::replacement::NewLightmap) -> TextureIr {
+/// The textures that the replacements of `models` draw with and the models'
+/// own meshes do not name (`replacement::draw_meshes`), such as the texture
+/// of a mesh a replacement adds. `rooms` say which models are rooms.
+fn replacement_textures(
+    area_data: &crate::area_data::AreaData,
+    rooms: &[RoomView],
+    models: &[Placed],
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if !area_data.has_replacements() {
+        return out;
+    }
+    let room_models: BTreeSet<usize> = rooms.iter().filter_map(|room| room.model).collect();
+    for (index, placed) in models.iter().enumerate() {
+        let is_room = room_models.contains(&index);
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, is_room) else {
+            continue;
+        };
+        let own: BTreeSet<&str> = (placed.ir.meshes.iter())
+            .filter_map(|mesh| mesh.texture.as_deref())
+            .collect();
+        out.extend(
+            (drawn.iter())
+                .filter_map(|mesh| mesh.texture.as_deref())
+                .filter(|name| !own.contains(name))
+                .map(str::to_string),
+        );
+    }
+    out
+}
+
+/// The stored picture of a new lightmap (`new_room_lightmaps`), in its
+/// fallback colour (`NewLightmap::fallback`), which a bake replaces.
+/// `stood_for` is the lightmap it stands for, when that is loaded.
+fn new_lightmap_picture(
+    new: &crate::replacement::NewLightmap,
+    stood_for: Option<&TextureIr>,
+) -> TextureIr {
     const SIDE: u32 = 4;
-    let [r, g, b] = new.shown.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let [r, g, b] = new.fallback(stood_for).map(|v| (v * 255.0).round() as u8);
     TextureIr {
         width: SIDE,
         height: SIDE,
@@ -4396,7 +4431,7 @@ pub fn module_scene_with(
         lightmaps,
         classic,
     );
-    let used = resolve_used_bakes(resolver, area, candidates);
+    let used = resolve_used_bakes(resolver, (area, &area_data), candidates);
     let has_accepted_bake = takes_bake(&used, &area.resref);
     let (lighting_mode, area_baked) = crate::light_mode::resolve_mode(
         crate::light_mode::chosen(),
@@ -5029,11 +5064,26 @@ pub fn module_scene_with(
             textures.insert(name.clone(), texture);
         }
     }
+    for name in replacement_textures(&area_data, &rooms, &models) {
+        if !textures.contains_key(&name)
+            && let Some(texture) = texture(resolver, &name)
+        {
+            textures.insert(name, texture);
+        }
+    }
     let mut lm_names = room_lightmaps(&rooms, &models);
     for new in new_room_lightmaps(&area_data, &rooms, &models) {
-        textures
-            .entry(new.name.clone())
-            .or_insert_with(|| new_lightmap_picture(&new));
+        if !textures.contains_key(&new.name) {
+            let stood_for = (new.stands_for.as_deref())
+                .and_then(|name| {
+                    textures
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                })
+                .map(|(_, texture)| texture);
+            let picture = new_lightmap_picture(&new, stood_for);
+            textures.insert(new.name.clone(), picture);
+        }
         lm_names.insert(new.name);
     }
     let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
