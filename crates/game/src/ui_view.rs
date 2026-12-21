@@ -1514,7 +1514,12 @@ fn step(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Camera, With<UiCamera>>,
     time: Res<Time>,
-    (mut held, mut last, mut sized): (Local<Held>, Local<Option<Vec2>>, Local<Option<(Vec2, f32)>>),
+    (mut held, mut last, mut sized, reading): (
+        Local<Held>,
+        Local<Option<Vec2>>,
+        Local<Option<(Vec2, f32)>>,
+        Option<Res<crate::input_devices::Reading>>,
+    ),
     (mut intents, mut open, mut states, mut kotor_hud, mut switch): (
         ResMut<UiIntents>,
         ResMut<UiOpen>,
@@ -1609,6 +1614,7 @@ fn step(
         time.delta_secs(),
         &mut held,
         &mut last,
+        (reading.as_deref().copied()).unwrap_or(crate::input_devices::Reading::ALL),
     );
     // The held main menu takes no typed key either (Enter on Solo).
     if blind && !movie {
@@ -3931,6 +3937,7 @@ pub fn in_game_screens_probes() -> sim::probe::Checks {
                         0.0,
                         &mut held,
                         &mut None,
+                        crate::input_devices::Reading::ALL,
                     );
                     let actions = crate::pad::Actions::default();
                     play_keys(&mut ui, &mut input, Some(&actions), Some(&no_menu))

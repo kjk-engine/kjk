@@ -646,6 +646,7 @@ fn step(
         time.delta_secs(),
         &mut cat.sticks,
         &mut cat.last_pointer,
+        crate::input_devices::Reading::ALL,
     );
     console_input(
         &std::mem::take(&mut cat.scripted),
@@ -658,7 +659,7 @@ fn step(
     // whole (`Pad:LB+North`).
     let lb_held = pads
         .iter()
-        .any(|(pad, _)| pad.digital().pressed(GamepadButton::LeftTrigger));
+        .any(|(_, pad, _)| pad.digital().pressed(GamepadButton::LeftTrigger));
     let mut chord = false;
     for (action, key, pad) in KEYS {
         let button = pad
@@ -717,7 +718,7 @@ fn step(
         keys.as_deref()
             .is_some_and(|keys| keys.get_just_pressed().next().is_some()),
         input.click || input.wheel != 0.0 || input.moved,
-        pads.iter().any(|(pad, sticks)| {
+        pads.iter().any(|(_, pad, sticks)| {
             pad.digital()
                 .get_just_pressed()
                 .any(|button| crate::pad::is_known(*button))

@@ -485,6 +485,28 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// One press that reaches the game from two devices counts once, and the
+/// Input Device setting (`kjk_game::input_devices::probes`, also `kjk sim
+/// probes --only "input devices"`). Steam Input can send a keyboard key as
+/// well as a gamepad button for one press, and Windows can show one
+/// controller as two pads. Enter with A in one frame activates a menu
+/// once, the Down arrow with the D-pad's Down moves it once, and Space with
+/// A jumps once. The second device's press a frame later counts once too,
+/// and two pads pressing A in one frame activate once. A double tap on one
+/// device still counts twice, and another device's press 11 frames later
+/// counts. "Controller only" ignores the keyboard while a pad is connected,
+/// shows the pad's prompts and still takes typed text, and reads the
+/// keyboard with no pad connected. "Keyboard and mouse only" ignores every
+/// pad. Needs `--features rig`; no installs (proposed 2026-12-20 for
+/// issue 1309, approved 2026-12-21).
+#[test]
+fn input_devices() {
+    #[cfg(not(feature = "rig"))]
+    println!("input_devices skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("input devices", &kjk_game::input_devices::probes(), 7);
+}
+
 /// The movement keys with Always Face Forward off
 /// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
 /// around the standing character, then picks an object and the character
