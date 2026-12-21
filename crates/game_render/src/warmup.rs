@@ -2117,14 +2117,17 @@ pub(crate) fn show_probe() -> Result<String, String> {
         .id();
     let placed = Transform::from_xyz(3.0, 0.0, -2.0);
     let body = world.spawn((placed, ChildOf(staging))).id();
-    let shown = world.register_system(
-        |mut commands: Commands,
-         held: Query<(Entity, Option<&ChildOf>, Option<&Children>), With<ShowWhenCompiled>>| {
-            for (staging, parent, models) in &held {
-                show(&mut commands, staging, parent, models);
-            }
-        },
-    );
+    type Staged<'w, 's> = Query<
+        'w,
+        's,
+        (Entity, Option<&'static ChildOf>, Option<&'static Children>),
+        With<ShowWhenCompiled>,
+    >;
+    let shown = world.register_system(|mut commands: Commands, held: Staged| {
+        for (staging, parent, models) in &held {
+            show(&mut commands, staging, parent, models);
+        }
+    });
     world
         .run_system(shown)
         .map_err(|error| format!("show did not run: {error}"))?;
