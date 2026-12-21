@@ -217,8 +217,13 @@ pub struct ModFileRef {
 impl ModFileRef {
     /// The file's bytes, read with a packed mod's limit for one entry.
     pub fn read(&self) -> Result<Vec<u8>, String> {
-        self.source
-            .read_file(&self.path, MAX_ENTRY_UNCOMPRESSED as u64)
+        self.read_up_to(MAX_ENTRY_UNCOMPRESSED as u64)
+    }
+
+    /// The file's bytes, when it holds at most `limit`. A packed mod keeps
+    /// its own limit for one entry.
+    pub fn read_up_to(&self, limit: u64) -> Result<Vec<u8>, String> {
+        self.source.read_file(&self.path, limit)
     }
 
     /// When the file last changed, for a file on disk.

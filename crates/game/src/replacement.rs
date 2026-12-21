@@ -28,7 +28,8 @@
 //! Every file, of a room, a part or a model, may hold at most
 //! `MOST_TRIANGLES` triangles, whatever the original's count is. The
 //! ceiling only stops a file that is clearly a mistake, such as a raw
-//! sculpt.
+//! sculpt. A packed mod also keeps the limit of 32 MiB for each of its
+//! files (`vfs::kjkm`), so a bigger file works only in a mod folder.
 //!
 //! An added mesh may name a lightmap that no mesh of the room's own model
 //! names (`new_lightmaps`), such as a ground that had none. The game files
@@ -46,6 +47,10 @@ use crate::area_data::AreaData;
 
 /// The most triangles one replacement file may hold.
 pub const MOST_TRIANGLES: usize = 2_000_000;
+
+/// The most bytes read of one replacement file: room for `MOST_TRIANGLES`
+/// triangles that share no corners, at 144 bytes each, and the file's JSON.
+const MOST_BYTES: u64 = MOST_TRIANGLES as u64 * 160;
 
 /// A built replacement, by when each of the files it was built from last
 /// changed.
@@ -229,7 +234,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     let mut fit = Fit::new(ir);
     let mut fitted = Vec::new();
     for (file, label) in files.iter().zip(&labels) {
-        match file.read().and_then(|bytes| fit.apply(&bytes, label)) {
+        match file.read_up_to(MOST_BYTES).and_then(|bytes| fit.apply(&bytes, label)) {
             Ok(()) => fitted.push(label.as_str()),
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }

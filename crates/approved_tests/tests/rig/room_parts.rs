@@ -225,9 +225,9 @@ fn a_part_that_does_not_fit_is_left_out() {
 }
 
 /// A mesh of `triangles` triangles on the same three corners, so that a
-/// very big mesh is made and read quickly.
+/// very big mesh is made and read quickly. Its 300,000 corners are 12 MB.
 fn heap(extras: Value, triangles: usize) -> GlbMesh {
-    let mut glb = strip("heap", "dxn_clif3|", extras, 1, 0.0);
+    let mut glb = strip("heap", "dxn_clif3|", extras, 100_000, 0.0);
     glb.indices = [0, 1, 2].repeat(triangles);
     glb
 }
@@ -240,7 +240,9 @@ fn every_file_has_one_ceiling() {
     // multiple of that, and more than the sandcrawler's whole mesh holds.
     let big = Folder::new("big");
     big.put("rooms/room_f.glb", &added(700_000));
-    big.put("rooms/room_f/trunks.glb", &added(MOST_TRIANGLES));
+    let most = added(MOST_TRIANGLES);
+    assert!(most.len() > 32 << 20, "the file is over the limit of a packed mod");
+    big.put("rooms/room_f/trunks.glb", &most);
     let drawn = draw_meshes(&big.area_data(), &ir, true).expect("both files are under the ceiling");
     assert_eq!(drawn[2].indices.len(), 700_000 * 3, "the room's file is drawn whole");
     assert_eq!(drawn[3].indices.len(), MOST_TRIANGLES * 3, "each file is counted by itself");
