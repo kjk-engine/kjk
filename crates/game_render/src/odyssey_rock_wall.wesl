@@ -70,6 +70,11 @@ var<private> wall_own: WallLayer;
 var<private> wall_foot_share: f32;
 // Drained share of the wet bank, zero on the floor and on bare rock.
 var<private> wall_porous: f32;
+// Whether `wall_layer` projects along thirteen directions (`wall_layer_many`),
+// and the smooth and triangle normals it weighs them by.
+var<private> wall_many: bool = false;
+var<private> wall_face: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
+var<private> wall_tri: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 // The floor's soil fallback when an area has no ground file.
 const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 
@@ -89,19 +94,27 @@ fn wall_surface(world: vec3<f32>, mesh_uv: vec2<f32>, lit: f32, bias: f32, face:
     // Smooth normals on sandstone shelves can point up on a sheer face.
     // Suppress projections that collapse along the triangle's steep axis.
     let wind = ground.hex_look.zw;
+    wall_many = false;
     if dot(wind, wind) > 0.0001 {
-        let area = abs(cross(dx, dy));
-        let axis = area / max(length(area), 1.0e-12);
-        // A small share of the smooth normal keeps adjacent projections
-        // continuous when the mesh turns across a large triangle.
-        let reliable = smoothstep(vec3<f32>(0.01), vec3<f32>(0.25), axis);
-        let filtered = slope * mix(vec3<f32>(0.24), vec3<f32>(1.0), reliable);
-        let fallback = 1.0 - smoothstep(0.0, 0.35, dot(filtered, vec3<f32>(1.0)));
-        slope = mix(filtered, axis * axis, 0.28 * fallback);
-        // Keep steep faces from sampling a projection that is almost edge-on.
+        let area = cross(dx, dy);
         if wall.params.look.x > 0.5 {
-            let stable = smoothstep(vec3<f32>(0.12), vec3<f32>(0.55), axis);
-            slope = (0.72 * slope + 0.28 * axis * axis) * stable;
+            // A face tilted toward all three axes stretches every axis
+            // projection by 1.5 to 1.7 times, and the stretches cross
+            // into streaks. Sandstone with a baked atlas samples its
+            // tiled pictures along thirteen directions instead
+            // (`wall_layer_many`), weighted by the smooth normal so the
+            // weights do not jump where two triangles meet.
+            wall_many = true;
+            wall_face = face;
+            wall_tri = area / max(length(area), 1.0e-12);
+        } else {
+            let axis = abs(area) / max(length(area), 1.0e-12);
+            // A small share of the smooth normal keeps adjacent projections
+            // continuous when the mesh turns across a large triangle.
+            let reliable = smoothstep(vec3<f32>(0.01), vec3<f32>(0.25), axis);
+            let filtered = slope * mix(vec3<f32>(0.24), vec3<f32>(1.0), reliable);
+            let fallback = 1.0 - smoothstep(0.0, 0.35, dot(filtered, vec3<f32>(1.0)));
+            slope = mix(filtered, axis * axis, 0.28 * fallback);
         }
     }
 }
@@ -507,6 +520,9 @@ fn wall_atlas(uv: vec2<f32>, ux: vec2<f32>, uy: vec2<f32>, dx: vec3<f32>, dy: ve
 // projection's UVs are turned so its normal map points the way the face
 // does.
 fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, slope: vec3<f32>, layer: i32, tile: f32, hex: f32, turn: f32, contrast: f32) -> WallLayer {
+    if wall_many {
+        return wall_layer_many(world, wdx, wdy, layer, tile, hex, turn, contrast);
+    }
     let p = world * tile;
     let dx = wdx * tile;
     let dy = wdy * tile;
@@ -527,6 +543,79 @@ fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, sl
     let bent_y = vec3<f32>(ny.x, 0.0, -s.y * ny.y);
     let bent_z = vec3<f32>(s.z * nz.x, nz.y, 0.0);
     out.bent = bent_x * w.x + bent_y * w.y + bent_z * w.z;
+    return out;
+}
+// `wall_layer` projected along thirteen directions: the three axes, the six
+// diagonals of a cube's edges and the four of its corners. Every face then
+// has a direction within 28 degrees of its normal, so the nearest picture is
+// stretched by at most 1.13 times where three axes stretched it up to 1.73
+// times. Each direction weighs the smooth normal's alignment to the
+// sixteenth power, and a direction under 4% of the weight is not sampled,
+// so one to four directions are read, two or three on most faces. The
+// triangle's own normal only removes a direction that meets the triangle
+// almost edge on.
+fn wall_layer_many(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, layer: i32, tile: f32, hex: f32, turn: f32, contrast: f32) -> WallLayer {
+    let dirs = array<vec3<f32>, 13>(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.70710678, 0.70710678, 0.0),
+        vec3<f32>(0.70710678, -0.70710678, 0.0),
+        vec3<f32>(0.70710678, 0.0, 0.70710678),
+        vec3<f32>(0.70710678, 0.0, -0.70710678),
+        vec3<f32>(0.0, 0.70710678, 0.70710678),
+        vec3<f32>(0.0, 0.70710678, -0.70710678),
+        vec3<f32>(0.57735027, 0.57735027, 0.57735027),
+        vec3<f32>(0.57735027, 0.57735027, -0.57735027),
+        vec3<f32>(0.57735027, -0.57735027, 0.57735027),
+        vec3<f32>(-0.57735027, 0.57735027, 0.57735027),
+    );
+    let p = world * tile;
+    let dx = wdx * tile;
+    let dy = wdy * tile;
+    var w: array<f32, 13>;
+    var sum = 0.0;
+    for (var i = 0; i < 13; i++) {
+        let edge_on = abs(dot(wall_tri, dirs[i]));
+        w[i] = pow(abs(dot(wall_face, dirs[i])), 16.0) * smoothstep(0.15, 0.4, edge_on)
+            + 1.0e-4 * pow(edge_on, 16.0);
+        sum += w[i];
+    }
+    var out = WallLayer(vec3<f32>(0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0));
+    var total = 0.0;
+    for (var i = 0; i < 13; i++) {
+        let share = w[i] / max(sum, 1.0e-12) - 0.04;
+        if share <= 0.0 {
+            continue;
+        }
+        // The picture's frame: U level where it can be, V down the face.
+        let d = dirs[i];
+        let level = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(d.y) > 0.9);
+        let t = normalize(cross(level, d));
+        var b = cross(d, t);
+        b = select(b, -b, b.y > 0.0);
+        let shift = fract(vec2<f32>(f32(i) * 0.7548777, f32(i) * 0.5698403)) * 9.0;
+        let tex = wall_hex(
+            vec2<f32>(dot(p, t), dot(p, b)) + shift,
+            vec2<f32>(dot(dx, t), dot(dx, b)),
+            vec2<f32>(dot(dy, t), dot(dy, b)),
+            layer, hex, turn, contrast);
+        let h = share * exp2(wall.params.wall.z * tex.colour.a);
+        let n = wall_tangent_normal(tex.pbr);
+        out.colour += tex.colour.rgb * h;
+        out.roughness += tex.pbr.b * h;
+        out.occlusion += tex.pbr.a * h;
+        out.height += tex.colour.a * h;
+        // The normal map's Y points up the picture, against V.
+        out.bent += (t * n.x - b * n.y) * h;
+        total += h;
+    }
+    let k = 1.0 / max(total, 1.0e-6);
+    out.colour *= k;
+    out.roughness *= k;
+    out.occlusion *= k;
+    out.height *= k;
+    out.bent *= k;
     return out;
 }
 // A rock picture's colour and pbr texels at one place.
