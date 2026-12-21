@@ -493,8 +493,8 @@ fn photo_camera() {
 /// counts. "Controller only" ignores the keyboard while a pad is connected,
 /// shows the pad's prompts and still takes typed text, and reads the
 /// keyboard with no pad connected. "Keyboard and mouse only" ignores every
-/// pad. Needs `--features rig`; no installs (proposed 2026-12-20, awaiting
-/// approval, issue 1309).
+/// pad. Needs `--features rig`; no installs (proposed 2026-12-20 for
+/// issue 1309, approved 2026-12-21).
 #[test]
 fn input_devices() {
     #[cfg(not(feature = "rig"))]
