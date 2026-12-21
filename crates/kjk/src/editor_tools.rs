@@ -242,6 +242,11 @@ pub(crate) struct DetailBakeArgs {
     /// a whole bake's
     #[arg(long)]
     pub(crate) b_only: bool,
+    /// Leave the suns' direct light out of the lightmaps and keep the rest:
+    /// the sky, the bounces and the lamps. The set holds `indirect.txt`, and
+    /// the game draws the suns over it live
+    #[arg(long)]
+    pub(crate) indirect_sun: bool,
     /// Bake nothing. Print the bake settings of the module's light file
     /// (its [bake] table, in a mod of the profile) as data/lights/bake.toml
     /// lays them out, under [modules.<module>], or nothing where the light
@@ -302,6 +307,7 @@ pub(crate) fn detail_bake(
         levels_out,
         gpu_fields,
         b_only,
+        indirect_sun,
         serve,
         bake_settings,
         out,
@@ -412,6 +418,7 @@ pub(crate) fn detail_bake(
         levels_of,
         gpu_fields,
         b_only,
+        indirect_sun,
     };
     if serve {
         return detail_bake::serve(&discover(), &module, game.as_deref(), profile, &options);

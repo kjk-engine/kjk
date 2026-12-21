@@ -264,7 +264,17 @@ pub(crate) struct GpuOptions {
     /// `probes-hybrid.bin`), and the fastest compression for the files.
     /// Set `b` holds the same texels as a whole bake's.
     pub b_only: bool,
+    /// The lightmaps leave out the suns' direct light and keep the rest:
+    /// the sky, the suns' and the sky's bounces, and the lamps. The game
+    /// then draws the suns live (`INDIRECT_FILE`).
+    pub indirect_sun: bool,
 }
+
+/// The file in set `b` of a bake whose lightmaps leave out the suns' direct
+/// light (`GpuOptions::indirect_sun`). The game draws the suns over such a
+/// bake itself: with ray-traced direct light where it runs, else from each
+/// texel's sunlit share in the lightmap's alpha.
+pub const INDIRECT_FILE: &str = "indirect.txt";
 
 /// How a bake holds its rooms to their own levels (`GpuOptions::levels_of`).
 /// A share module used to bake twice: a first bake reported each room's
@@ -911,6 +921,8 @@ struct SunPart {
     glass: Vec<bool>,
     sky_light: Vec<Vec3>,
     sun_light: Vec<Vec3>,
+    /// The suns' direct light on each texel, which `sun_light` holds.
+    sun_direct: Vec<Vec3>,
     sun_bounce_dir: Vec<Vec3>,
     sunlit: Option<Vec<f32>>,
     sky_dir_weighted: Vec<Vec3>,
@@ -1847,8 +1859,12 @@ pub(super) fn bake_lights(
         sunlit = part.sunlit.clone();
         sky_dir_weighted = part.sky_dir_weighted.clone();
     }
+    let mut sun_direct = vec![Vec3::ZERO; count];
     let sky_light: Vec<Vec3> = match (&options.sun, &sun_kept) {
-        (_, Some(part)) => part.sky_light.clone(),
+        (_, Some(part)) => {
+            sun_direct = part.sun_direct.clone();
+            part.sky_light.clone()
+        }
         (Some(sun), None) => {
             let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
             let (seen, sky_dirs) = sun_and_sky(sun.toward, sun_rays, SKY_RAYS, width)?;
@@ -1959,7 +1975,7 @@ pub(super) fn bake_lights(
                 }
                 sun_of_probes = Some((sun.toward, of_sun));
             }
-            let light = (0..count)
+            let (light, direct): (Vec<Vec3>, Vec<Vec3>) = (0..count)
                 .map(|i| {
                     let point = &points[i];
                     let on_pane = pane_maps.contains(&point.map)
@@ -1968,16 +1984,16 @@ pub(super) fn bake_lights(
                                 && super::closest(surfaces[t].corners, point.at).distance(point.at) < 4.0 * LIFT
                         });
                     if on_pane {
-                        on_skylight
+                        (on_skylight, Vec3::ZERO)
                     } else {
                         let in_a_courtyard = of_sky * sky[i].x;
                         let under_a_roof = on_skylight * (ROOF_GAIN * sky[i].x).min(1.0);
-                        of_sun * seen[i][0]
-                            + of_second[i]
-                            + in_a_courtyard.lerp(under_a_roof, roofed[point.map])
+                        let direct = of_sun * seen[i][0] + of_second[i];
+                        (direct + in_a_courtyard.lerp(under_a_roof, roofed[point.map]), direct)
                     }
                 })
-                .collect();
+                .unzip();
+            sun_direct = direct;
             lap("the sun and the sky".into(), &mut times);
             light
         }
@@ -2203,6 +2219,7 @@ pub(super) fn bake_lights(
             glass: lamps.glass.clone(),
             sky_light,
             sun_light: sun_light.clone(),
+            sun_direct: sun_direct.clone(),
             sun_bounce_dir: sun_bounce_dir.clone(),
             sunlit: sunlit.clone(),
             sky_dir_weighted: sky_dir_weighted.clone(),
@@ -2214,6 +2231,13 @@ pub(super) fn bake_lights(
             sunlit_field: std::cell::OnceCell::new(),
         }));
     }
+    // An indirect bake keeps the suns' bounces, which started from their
+    // direct light above, and leaves the direct light itself to the game.
+    let sun_light: Vec<Vec3> = if options.indirect_sun {
+        (sun_light.iter().zip(&sun_direct)).map(|(light, direct)| (*light - *direct).max(Vec3::ZERO)).collect()
+    } else {
+        sun_light
+    };
 
     // Each texel's stored lightmap, read between texels as the GPU reads it.
     let stored_at = |point: &Point| {
@@ -2853,8 +2877,14 @@ pub(super) fn bake_lights(
         PROBES_HYBRID,
         PROBES_HYBRID_BIN,
         kjk_game::placeable_light::FILE,
+        INDIRECT_FILE,
     ] {
         let _ = std::fs::remove_file(folder.join("b").join(name));
+    }
+    if options.indirect_sun {
+        let path = folder.join("b").join(INDIRECT_FILE);
+        let text = "# This set's lightmaps leave out the suns' direct light. The game draws the suns over them itself.\n";
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     if !fills_b.is_empty() {
         let mut text = String::from(
