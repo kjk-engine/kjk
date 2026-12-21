@@ -56,12 +56,12 @@ pub const HOVER_DWELL_SECS: f32 = 0.064;
 
 /// Cosine of the look-cone half-angle (`cos(45°) ≈ 0.7071`) used to tie-break
 /// equidistant doors in dense multi-exit hubs (`PR 1.3 Guardrail`).
-pub const LOOK_CONE_COS: f32 = 0.7071;
+pub const LOOK_CONE_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// Maximum camera pitch magnitude (`60° ≈ 1.0472 rad`) for look-cone scoring.
 /// Above this pitch (top-down camera), look-cone scoring is skipped so a
 /// near-zero horizontal projection never introduces NaN or jitter (`H9`).
-pub const LOOK_PITCH_MAX_RAD: f32 = 1.0472;
+pub const LOOK_PITCH_MAX_RAD: f32 = std::f32::consts::FRAC_PI_3;
 
 /// Score stickiness margin (metres) given to the currently dwelling candidate
 /// so small walk/camera jitters never restart dwell unless a rival exit beats

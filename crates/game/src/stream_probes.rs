@@ -1378,10 +1378,9 @@ pub fn probes() -> Checks {
         for ent in &snap.entities {
             if let (Some(obj), Some(facts)) = (ent.object, objects.of_entity(ent))
                 && let Some(target_mod) = is_preloadable_exit("tar_m02aa", facts, &obj)
+                && !exit_doors.iter().any(|(_, m, _)| m == &target_mod)
             {
-                if !exit_doors.iter().any(|(_, m, _)| m == &target_mod) {
-                    exit_doors.push((ent.id, target_mod, ent.position));
-                }
+                exit_doors.push((ent.id, target_mod, ent.position));
             }
         }
         let (s2_ok, s2_detail) = if let Some(&(door_a_id, ref door_a_mod, door_a_pos)) =

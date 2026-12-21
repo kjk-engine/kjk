@@ -395,9 +395,7 @@ impl ActiveScenes {
         max_resident: usize,
         draining_cells: usize,
     ) -> bool {
-        let cap = max_resident
-            .max(1)
-            .min(1 + crate::preload::MAX_STANDBY_CELLS);
+        let cap = max_resident.clamp(1, 1 + crate::preload::MAX_STANDBY_CELLS);
         self.resident_count().saturating_add(draining_cells) < cap
     }
 

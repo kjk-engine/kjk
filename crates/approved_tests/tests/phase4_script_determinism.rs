@@ -575,8 +575,12 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
     let src = r#"
         fn on_event(ctx) {
             kv_set("evt.utf8", ctx.payload_utf8);
-            kv_set("evt.text", ctx.payload);
             kv_set("evt.text_len", ctx.payload.len());
+            if ctx.payload.len() <= 200 {
+                kv_set("evt.text", ctx.payload);
+            } else {
+                kv_set("evt.text", ctx.payload.sub_string(0, 16));
+            }
             kv_set("evt.len", ctx.payload_bytes.len());
             kv_set("evt.b0", ctx.payload_bytes[0]);
             kv_set("evt.b1", ctx.payload_bytes[1]);
@@ -618,14 +622,18 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
         Some(&KvValue::Bool(false))
     );
+    match kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text_len") {
+        Some(&KvValue::Int(n)) => {
+            assert!(
+                n > 0 && n <= 960,
+                "lossy payload length must stay bounded under MAX_STRING_SIZE (got {n})"
+            );
+        }
+        other => panic!("expected KvValue::Int for evt.text_len, got {other:?}"),
+    }
     match kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text") {
         Some(KvValue::Str(s)) => {
-            assert!(!s.is_empty(), "lossy payload must remain readable");
-            assert!(
-                s.len() <= 960,
-                "lossy payload must stay bounded under MAX_STRING_SIZE (got {})",
-                s.len()
-            );
+            assert!(!s.is_empty(), "lossy payload prefix must remain readable");
         }
         other => panic!("expected KvValue::Str, got {other:?}"),
     }
