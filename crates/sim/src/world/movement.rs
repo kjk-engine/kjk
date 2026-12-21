@@ -1221,7 +1221,17 @@ pub(super) fn move_actors(
             && command.right == 0
             && command.up == 0;
         let actor_sheet = sheet_of(sheet, object);
-        let kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        let mut kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        // Match `combat_action::sabers` throw cost & armor-restriction resolution
+        // only when a throw button is actually pressed.
+        if let Some(throw) = kit.throw
+            && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
+            && let Some(module) = level.0.module()
+        {
+            let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
+            let cost = module.force_costs.get(usize::from(throw.row)).copied();
+            kit.resolve_throw(barred, cost);
+        }
         let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
             use crate::hooks::motion_cc_flags;
             let mut cc_flags = 0u16;

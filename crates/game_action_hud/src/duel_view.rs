@@ -518,12 +518,47 @@ pub(crate) fn uninstall(world: &mut World) {
     }
 }
 
+/// Filters `candidates` (`duel.warn` fighters) to those that can actually
+/// threaten the local viewer: fighters hostile to the viewer's body `mine`
+/// (or friendly party members only when `friendly_fire == FriendlyFire::Full`),
+/// and when the viewer has no body (`mine == None`, e.g. dead or controlling
+/// the remote droid), only fighters hostile to at least one living party body.
+fn filter_warned(
+    candidates: &[SimId],
+    bodies: &BTreeMap<u32, Body>,
+    mine: Option<&Body>,
+    party_ids: &[SimId],
+    full_friendly_fire: bool,
+    hostile: &impl Fn(&Body, &Body) -> bool,
+) -> Vec<SimId> {
+    let mut out = Vec::new();
+    for &id in candidates {
+        let Some(attacker) = bodies.get(&id.0) else {
+            continue;
+        };
+        let threatens = match mine {
+            Some(mine) => {
+                hostile(attacker, mine) || (full_friendly_fire && party_ids.contains(&id))
+            }
+            None => party_ids
+                .iter()
+                .filter_map(|p| bodies.get(&p.0))
+                .any(|member| member.alive && hostile(attacker, member)),
+        };
+        if threatens {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Each frame: the warning's shells over those newly swinging an
 /// unblockable attack, none over those done, with the option on in a duel
 /// mode.
 #[allow(clippy::too_many_arguments)]
 fn warning(
     presented: Res<PresentedSnapshot>,
+    swap: Option<Res<SceneSwap>>,
     options: Res<DuelOptions>,
     combat_modes: Option<Res<ActiveModeCapabilities>>,
     seat: Option<Res<OwnSeat>>,
@@ -549,7 +584,9 @@ fn warning(
         .and_then(|me| snapshot.get(me))
         .and_then(|entity| entity.fighter.as_ref())
         .is_some_and(|fighter| fighter.effects.sees_invisible(snapshot.time_ms));
-    let swinging: Vec<SimId> = snapshot
+    // Fast path: collect fighters with `duel.warn` first (almost always empty),
+    // and only build `Instances` and standings when at least one is swinging.
+    let candidates: Vec<SimId> = snapshot
         .entities
         .iter()
         .filter(|entity| shown && Some(entity.id) != me)
@@ -563,6 +600,26 @@ fn warning(
         })
         .map(|entity| entity.id)
         .collect();
+    let swinging: Vec<SimId> = if candidates.is_empty() {
+        Vec::new()
+    } else if let Some(swap) = swap.as_deref() {
+        let objects = Instances::in_snapshot(&swap.level, snapshot);
+        let standing = swap.level.module().map(|module| snapshot.standings(module));
+        let hostile = hostility(standing);
+        let (bodies_vec, _) = bodies_and_blows(snapshot, &objects);
+        let bodies: BTreeMap<u32, Body> = bodies_vec.into_iter().map(|b| (b.id, b)).collect();
+        let mine = me.and_then(|id| bodies.get(&id.0));
+        let party_ids: Vec<SimId> = snapshot
+            .entities
+            .iter()
+            .filter(|entity| snapshot.in_party(entity))
+            .map(|entity| entity.id)
+            .collect();
+        let full_ff = swap.level.friendly_fire() == sim::combat::FriendlyFire::Full;
+        filter_warned(&candidates, &bodies, mine, &party_ids, full_ff, &hostile)
+    } else {
+        Vec::new()
+    };
     let material = warned
         .material
         .get_or_insert_with(|| {
@@ -912,6 +969,42 @@ pub fn probes() -> sim::probe::Checks {
                 ),
             ),
         ),
+        ("warning_respects_hostility_and_friendly_fire", {
+            let body_map: BTreeMap<u32, Body> =
+                bodies.iter().map(|body| (body.id, *body)).collect();
+            let party_ids = vec![SimId(1), SimId(2)];
+            let candidates = vec![SimId(2), SimId(3), SimId(5)];
+            let sym_hostile = |a: &Body, b: &Body| {
+                (a.faction == Some(2) && b.faction == Some(1))
+                    || (a.faction == Some(1) && b.faction == Some(2))
+            };
+            let mine = body_map.get(&1);
+            let ff_off = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                false,
+                &sym_hostile,
+            );
+            let ff_full =
+                filter_warned(&candidates, &body_map, mine, &party_ids, true, &sym_hostile);
+            let no_body = filter_warned(
+                &candidates,
+                &body_map,
+                None,
+                &party_ids,
+                false,
+                &sym_hostile,
+            );
+            let ok = ff_off == vec![SimId(3)]
+                && ff_full == vec![SimId(2), SimId(3)]
+                && no_body == vec![SimId(3)];
+            check(
+                ok,
+                format!("ff_off={ff_off:?}, ff_full={ff_full:?}, no_body={no_body:?}"),
+            )
+        }),
         ("enemy_stamina_bar_only_when_used", {
             use sim::combat::sheet::{Blaster, SaberShape};
             let cases = [

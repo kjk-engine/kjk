@@ -1064,6 +1064,7 @@ pub(crate) fn furniture_top(
         let reach = HALF_WIDTH * UNIT;
         let past = [p[0] + behind[0] * reach, p[1] + behind[1] * reach];
         let on = rooms.trace(at(p, top), at(past, top), &column, Contents::SOLID);
+        let mut thin = false;
         if on.fraction >= 1.0 {
             let under = rooms.trace(
                 at(past, top),
@@ -1074,6 +1075,9 @@ pub(crate) fn furniture_top(
             if under.fraction >= 1.0 {
                 return None;
             }
+            // A rail or thin barrier drops more than a step right behind its
+            // top (e.g. over a catwalk lip or shallow channel).
+            thin = top - under.end[2] > step;
         }
         // Closed behind: a wall from the top to the roof, or walkable
         // floor again, straight back and to either side of it; or floor
@@ -1129,8 +1133,15 @@ pub(crate) fn furniture_top(
             }
         };
         let [back, one, two] = BEHIND.each_ref().map(behind_it);
-        let closed = (one == Behind::Floor && two == Behind::Floor)
-            || ![back, one, two].contains(&Behind::Open);
+        let closed = if thin {
+            // A thin top (half-wall, counter, bench) only opens a jumpable
+            // slot when walkable floor lies straight behind it, not when a
+            // wall or shallow shelf lies behind a railing.
+            back == Behind::Floor
+        } else {
+            (one == Behind::Floor && two == Behind::Floor)
+                || ![back, one, two].contains(&Behind::Open)
+        };
         closed.then_some(top - UNDER_TOP)
     })
 }

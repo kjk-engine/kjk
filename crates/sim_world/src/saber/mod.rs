@@ -565,6 +565,20 @@ impl Kit {
         Self::of_with_rules(sheet, book).with_style_unlocks(sheet, unlocks)
     }
 
+    /// Applies module armor restrictions and `spells.2da` Force-point cost to
+    /// `self.throw`, clearing it when barred by worn items.
+    pub fn resolve_throw(&mut self, barred: bool, force_cost: Option<u16>) {
+        if barred {
+            self.throw = None;
+            return;
+        }
+        if let Some(throw) = self.throw.as_mut()
+            && let Some(cost) = force_cost
+        {
+            throw.cost = i32::from(cost) * 100;
+        }
+    }
+
     #[inline]
     pub fn held(&self, hand: u8) -> Held {
         self.hands

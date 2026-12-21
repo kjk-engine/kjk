@@ -248,11 +248,13 @@ fn holster(
         .map_or(0, |presented| presented.0.current().time_ms);
     if let Some(actions) = actions.as_deref() {
         use crate::settings::Action as Key;
-        // Aiming, an attack, a block, a feat attack, or an action-bar attack
-        // ends the low ready.
+        // Aiming, an attack, a block, a feat attack, an action-bar attack, or
+        // Throw Lightsaber ends the low ready.
         let bar_attacks = bar_use.as_deref().is_some_and(|bar| {
             bar.buttons & (sim::buttons::ATTACK | sim::buttons::ALT_ATTACK) != 0
                 || bar.holds & (sim::holds::AIM | sim::holds::BLOCK | sim::holds::FEAT) != 0
+                || (bar.buttons & sim::buttons::FORCE_POWER != 0
+                    && bar.force.is_some_and(sim::combat::saber::throw::is_throw))
         });
         let ends = bar_attacks
             || [

@@ -94,6 +94,10 @@ pub fn duel_probes() -> Checks {
         ("npc_kick_rolls", npc_kick_rolls()),
         ("npc_kick_guards", npc_kick_guards()),
         ("critical_doubles_the_cost", critical_doubles_the_cost()),
+        (
+            "saber_throw_from_low_ready_and_unlit",
+            saber_throw_from_low_ready_and_unlit(),
+        ),
     ]
 }
 
@@ -779,5 +783,135 @@ fn parry_directions() -> Result<String, String> {
             ),
             false => wrong.join("; "),
         },
+    )
+}
+
+/// Pressing or holding Throw Lightsaber from an unlit double-bladed saber in
+/// low ready (`holds::LOWERED`) or `Sheath::Fight` ignites and launches the
+/// throw immediately without entering a `DRAW`/`PUTAWAY` oscillation loop,
+/// while insufficient Force points or an armor-barred throw never ignites or
+/// spins the hilt.
+fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
+    use sim_world::combat::fighter::Sheath;
+    use sim_world::combat::spells::FORCE_POWER_LIGHT_SABER_THROW;
+    use sim_world::hooks::MoveSite;
+    use sim_world::input::{Command, buttons, holds};
+    use sim_world::motion::{ActionMotion, Arms, MotionStepCtx, events};
+    use sim_world::saber::{Kit, SaberRules, Style};
+
+    let empty_world = collision::LevelBuilder::new().build();
+    let anims = AnimTable::stand_in();
+    let driver = crate::motion::ActionMotionDriver;
+    let mut sheet = Sheet::dev_jedi();
+    sheet.weapons[0] = Some(Weapon {
+        delivery: Delivery::Saber(SaberShape::Staff),
+        ..Weapon::UNARMED
+    });
+    sheet.powers.insert(FORCE_POWER_LIGHT_SABER_THROW);
+
+    let run = |sheath: Sheath,
+               lowered: bool,
+               fp: i32,
+               barred: bool,
+               cost: Option<u16>,
+               ticks: usize|
+     -> (Fighter, MotionState, bool) {
+        let mut kit = Kit::of(&sheet);
+        kit.resolve_throw(barred, cost);
+        let mut fighter = Fighter::fresh(10_000, 100);
+        fighter.sheath = sheath;
+        fighter.saber.on = false;
+        fighter.saber.style = Some(Style::Staff);
+        fighter.fp = fp;
+        let mut ps = MotionState::standing([0.0; 3], 0.0);
+        let mut rng = SimRng::new(1, 0);
+        let hostile = |_: u32| false;
+        let mut saw_draw_or_putaway = false;
+        for step in 0..ticks {
+            let mut cmd = Command {
+                buttons: buttons::FORCE_POWER,
+                holds: if lowered { holds::LOWERED } else { 0 },
+                force: FORCE_POWER_LIGHT_SABER_THROW,
+                ..Command::default()
+            };
+            let raw = cmd;
+            let mut ctx = MotionStepCtx {
+                ps: &mut ps,
+                cmd: &mut cmd,
+                raw,
+                angles_before: [0; 3],
+                animator: Animator {
+                    table: &anims,
+                    sent_legs: Anim::BOTH_STAND1,
+                    sent_torso: Anim::BOTH_STAND1,
+                },
+                collision: &empty_world,
+                rules: &::rules::DEFAULTS,
+                time_ms: 1_000 + step as u64 * 16,
+                ms: 16,
+                seconds: 0.016,
+                mins: [-15.0, -15.0, -24.0],
+                maxs: [15.0, 15.0, 40.0],
+            };
+            let mut arms = Arms {
+                fighter: &mut fighter,
+                kit: &kit,
+                player: true,
+                keyed: true,
+                others: &[],
+                is_hostile: &hostile,
+                rng: &mut rng,
+                enemy: None,
+                at_rest: false,
+                drew: false,
+                rules: SaberRules::DuelAdvanced,
+                targeted: true,
+                id: SimId(1),
+                moves: MoveSite::none(),
+                motion_out: None,
+                action: Some(&driver),
+            };
+            driver.weapon_step(&mut ctx, &mut arms, false);
+            if matches!(arms.fighter.saber.current_move, Move::DRAW | Move::PUTAWAY) {
+                saw_draw_or_putaway = true;
+            }
+        }
+        (fighter, ps, saw_draw_or_putaway)
+    };
+
+    // 1. Held across 20 ticks in low-ready with 27 FP (report 111028): ignites
+    //    and launches throw without ever entering DRAW/PUTAWAY oscillation.
+    let (held_f, held_ps, held_spun) = run(Sheath::Drawn, true, 2700, false, Some(20), 20);
+    let held_ok = held_f.saber.on
+        && held_f.saber.thrown.is_some()
+        && held_ps.events & events::SABER_ON != 0
+        && !held_spun;
+
+    // 2. Single-tick tap from unlit Sheath::Fight with module cost 10 FP and 15 FP available.
+    let (tap_f, tap_ps, tap_spun) = run(Sheath::Fight, false, 1500, false, Some(10), 1);
+    let tap_ok = tap_f.saber.on
+        && tap_f.saber.thrown.is_some()
+        && tap_f.fp == 500
+        && tap_ps.events & events::SABER_ON != 0
+        && !tap_spun;
+
+    // 3. Insufficient FP in low-ready: never ignites or spins the hilt.
+    let (low_fp_f, _, low_fp_spun) = run(Sheath::Drawn, true, 500, false, Some(20), 5);
+    let low_fp_ok = !low_fp_f.saber.on && low_fp_f.saber.thrown.is_none() && !low_fp_spun;
+
+    // 4. Armor-barred throw: never ignites or spins the hilt.
+    let (barred_f, _, barred_spun) = run(Sheath::Drawn, true, 5000, true, Some(10), 5);
+    let barred_ok = !barred_f.saber.on && barred_f.saber.thrown.is_none() && !barred_spun;
+
+    check(
+        held_ok && tap_ok && low_fp_ok && barred_ok,
+        format!(
+            "held={held_ok} (on={} thrown={} spun={held_spun}), tap={tap_ok} (on={} thrown={} fp={} spun={tap_spun}), low_fp={low_fp_ok}, barred={barred_ok}",
+            held_f.saber.on,
+            held_f.saber.thrown.is_some(),
+            tap_f.saber.on,
+            tap_f.saber.thrown.is_some(),
+            tap_f.fp,
+        ),
     )
 }
