@@ -48,6 +48,7 @@ const GROUPS: &[Group] = &[
     ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
+    ("video memory", kjk_game::video_memory::probes),
     ("klm lightmap", klm_lightmap_probes),
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),

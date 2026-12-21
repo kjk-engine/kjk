@@ -89,7 +89,26 @@ cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the s
 cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
+KJK_VIDEO_MEMORY_MIB=4096 kjk play --stage 201tel --headless   # the game as on a graphics card with 4 GB of video memory: textures that do not fit are made smaller (`video_memory`)
 ```
+
+`KJK_VIDEO_MEMORY_MIB` caps the video memory budget at that many MiB, on
+any graphics card. Without it, the budget is the one the card's driver
+reports on a discrete card, and there is none on an integrated card or on
+Apple's GPUs. Textures leave an eighth of the budget, and at least 256 MiB,
+free for meshes, render targets and ray tracing. A texture that would go
+past that is made without its largest mip levels until it fits, and the
+render facts `vram_budget_mib` and `textures_reduced` show the budget and
+the number of smaller textures. On a capped run on an integrated card or on
+lavapipe, the memory in use is what wgpu has allocated, because lavapipe
+counts all of the system's memory as in use.
+
+`KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full graphics card.
+wgpu then refuses any allocation that would take the game past that
+percent of the card's budget, as the driver of a full card does. It works
+on Vulkan with the memory budget extension. lavapipe has the extension, but
+its budget is all of the VM's memory and its use counts every program on
+the VM, so there the percent is a share of the whole VM.
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is

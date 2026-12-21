@@ -165,6 +165,34 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    layers. An array with mipmaps then had its second layer filled with the
    first layer's mipmaps. The in-place texture changes of look work
    replace images this way.
+
+   A texture that the graphics card has no memory for no longer ends the
+   program (issue 1310). Upstream made a new texture with
+   `create_texture_with_data`, and a refused allocation went to the
+   uncaptured error handler, where kjk quits on any out-of-memory error.
+   The copy now makes the texture inside an out-of-memory error scope
+   (`made`, `made_with_data`), and writes its data the same way
+   `create_texture_with_data` does.
+   - An image whose texture did not fit waits for up to 4 frames
+     (`WAIT_FRAMES`) as `RetryNextUpdate`. Each try lets the graphics card
+     finish the frames it was given (`not_fitted`, at most once every
+     8 ms), so that the textures of an area the party left are freed.
+   - After the wait, the image is made without its largest mip level, then
+     without its two largest, and so on, until it fits
+     (`fitted_texture`, `without_top_levels`). The `GpuImage` keeps the
+     smaller descriptor. The first 16 smaller textures are logged under the
+     target `video_memory`. A texture that was made but whose data the
+     driver had no memory for is destroyed at once, so that the next,
+     smaller try can use its memory.
+   - An image without data, such as a render target, waits until it fits.
+   - A program can set a check that every texture made from data passes
+     first (`set_texture_room`). kjk's `video_memory` module sets it from
+     the card's memory budget, so that a texture is made smaller before the
+     driver refuses it. Without a check, only the driver decides, and a
+     texture that fits is made exactly as before.
+   - `textures_reduced` and `textures_not_fitted` count the smaller
+     textures and the tries that did not fit. `RenderAsset::unload_asset`
+     forgets the wait of an image that is removed.
 7. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
    `pipeline_cache.rs`: one log line, under the target `shader_reload`,
    for every shader that is replaced while pipelines use it. The line
@@ -290,7 +318,8 @@ only where DX12 can run.
 The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
 init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
-level and layer of a replaced image. The reload report, the
+level and layer of a replaced image, and lets a program recover from a
+texture that the graphics card has no memory for. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two

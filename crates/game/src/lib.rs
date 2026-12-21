@@ -322,6 +322,7 @@ pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod video_memory;
 pub mod view_cache;
 pub mod view_clock;
 pub mod view_material;
