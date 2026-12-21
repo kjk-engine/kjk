@@ -5335,7 +5335,9 @@ impl Engine<'_> {
                 if let Some(best) = best {
                     let best = self.state.one_of(best);
                     let back = items::holder(view, &self.state.party, caller);
-                    self.state.equip(self.out, best, caller.0, slot, back);
+                    let catalog = self.library.items();
+                    self.state
+                        .equip(catalog, self.out, best, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (best.0, slot));
                 }
                 Value::Int(0)
@@ -5348,8 +5350,9 @@ impl Engine<'_> {
                 if let Some(best) = self.most_effective_armour(caller) {
                     let best = self.state.one_of(best);
                     let back = items::holder(view, &self.state.party, caller);
+                    let catalog = self.library.items();
                     self.state
-                        .equip(self.out, best, caller.0, slots::BODY, back);
+                        .equip(catalog, self.out, best, caller.0, slots::BODY, back);
                     super::forfeit_equip(
                         self.library,
                         view,
@@ -6454,7 +6457,8 @@ impl Engine<'_> {
                 if let Some(slot) = slot {
                     let item = self.state.one_of(item);
                     let back = items::holder(view, &self.state.party, caller);
-                    self.state.equip(self.out, item, caller.0, slot, back);
+                    self.state
+                        .equip(catalog, self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
                     // A weapon a script puts in the hand of a party member
                     // taking part in a conversation is out for the rest of
@@ -6493,7 +6497,7 @@ impl Engine<'_> {
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
                     let to = items::holder(view, &self.state.party, caller);
-                    self.state.carry(self.out, item, to);
+                    self.state.stow(catalog, self.out, item, to);
                 }
                 Value::Int(0)
             }
