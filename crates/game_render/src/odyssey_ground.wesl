@@ -424,7 +424,9 @@ fn ground_surface_at(
         let lift = mix(a,b,smoothstep(0.0,0.5,abs(u)));
         let gust = ground_value_noise((q-vec2<f32>(t*1.72,0.0))*0.37);
         let scour = smoothstep(0.4,0.83,0.48*lift+0.52*gust);
-        sand_air = 0.30*sand_air + (0.32*(divide.y+0.38*divide.x)
+        // Keep the veil thin: any more of it smears the ripples of the
+        // middle distance into streaks.
+        sand_air = 0.08*sand_air + 0.13*(0.32*(divide.y+0.38*divide.x)
             + 0.074+0.077*sand_summit)*scour*(1.0-smoothstep(0.15,0.66,eye.y));
 
 }
