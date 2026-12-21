@@ -1126,7 +1126,7 @@ fn character(
 /// Falls back to `LocalOwnerKey::LegacyHash` for `Module`/`Area` owners so
 /// pre-M4 saves export all module and area locals cleanly (`H5`).
 fn locals_of(state: &State, owner: &sim::LocalOwnerKey) -> Locals {
-    let mut out: Locals = BTreeMap::new();
+    let mut out: BTreeMap<(u8, u32), i32> = BTreeMap::new();
     let legacy = match owner {
         sim::LocalOwnerKey::Module(name) => Some(sim::LocalOwnerKey::LegacyHash(
             sim::script::legacy_local_owner_hash(name, sim::script::MODULE),
@@ -1154,7 +1154,7 @@ fn locals_of(state: &State, owner: &sim::LocalOwnerKey) -> Locals {
             out.insert((*kind, idx), value);
         }
     }
-    out
+    out.into_iter().map(|((k, i), v)| (k, i, v)).collect()
 }
 
 /// The players' characters (by seat) and the party table's companions, of
