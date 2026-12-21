@@ -65,9 +65,9 @@ pub fn sights_on() -> bool {
 /// Whether a single pistol is held in both hands in the first-person view
 /// (the Combat option "Pistol grip"), at the hip, in the low ready and at
 /// the sights alike. The options set it as they are applied (`settings`),
-/// and the saber style key switches it (`grip_view`). It is on until the
-/// options say otherwise.
-static BOTH_HANDS: AtomicBool = AtomicBool::new(true);
+/// and the saber style key switches it (`grip_view`). It is off, one hand,
+/// until the options say otherwise.
+static BOTH_HANDS: AtomicBool = AtomicBool::new(false);
 
 /// Says whether a single pistol is held in both hands.
 pub fn set_pistol_grip(both: bool) {

@@ -1483,7 +1483,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     (DISMEMBER_HITSTOP, "true"),
     (CAMERA_SHAKE, "true"),
     (AIM_SIGHTS, "true"),
-    (PISTOL_GRIP, "two"),
+    (PISTOL_GRIP, "one"),
     (LOW_READY_AUTO, "4"),
     (ui::screens::options::JOIN_TALKS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
@@ -1564,7 +1564,7 @@ impl DismemberMode {
 /// (`fp_hands::sights_on`): `true` or `false`, true while unset.
 const AIM_SIGHTS: &str = ui::screens::options::AIM_SIGHTS;
 /// How a single pistol is held in the first-person view, at the hip and at
-/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, two while
+/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, one while
 /// unset.
 const PISTOL_GRIP: &str = ui::screens::options::PISTOL_GRIP;
 /// How many seconds a player's own gun waits, out of a fight, before it
@@ -2728,12 +2728,13 @@ impl Settings {
     }
 
     /// Whether a single pistol is held in both hands in the first-person
-    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Anything
-    /// but `one` counts as two hands.
+    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Only `two`
+    /// counts as two hands, so a single pistol is held in one hand until the
+    /// player switches the grip.
     pub fn pistol_grip(&self) -> bool {
         self.values
             .get(PISTOL_GRIP)
-            .is_none_or(|value| value != "one")
+            .is_some_and(|value| value == "two")
     }
 
     /// How long (ms) a player's own gun waits, out of a fight, before it

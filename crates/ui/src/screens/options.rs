@@ -2132,7 +2132,7 @@ pub const SHOW_REPLIES: &str = "game.show_replies";
 pub const AIM_SIGHTS: &str = "game.aim_sights";
 
 /// The persisted setting key for first-person single-pistol grip
-/// (`game::fp_hands::pistol_grip`): `two` or `one`, two while unset.
+/// (`game::fp_hands::pistol_grip`): `two` or `one`, one while unset.
 /// Toggled in play via the Saber style / pistol grip key (`game::grip_view`).
 pub const PISTOL_GRIP: &str = "game.pistol_hip_hands";
 
