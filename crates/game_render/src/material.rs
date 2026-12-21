@@ -3691,11 +3691,7 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
 /// Whether `KJK_SHADOW_DEBUG` is set in the environment, enabling diagnostic
 /// shadow views (`ray_debug`, tile atlas view, weight breakdown) in shaders.
 fn shadow_debug_in_shaders() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("KJK_SHADOW_DEBUG")
-            .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("off"))
-    })
+    kjk_game::shadows::shadow_debug_active()
 }
 
 fn shader_def_name(def: &ShaderDefVal) -> &str {

@@ -410,6 +410,9 @@ pub struct Pattern {
     thigh_side_particles: Vec<u32>,
     /// Free particles with `hang < 1.0` and their precomputed `reach` (for `limit`).
     hang_limited: Vec<(u32, f32)>,
+    /// Conservative bounding radius around the anchor at rest, used to filter
+    /// active air puffs before the per-particle aerodynamic loop.
+    rest_radius: f32,
     /// Each sheet's mesh name, for the print.
     sheet_names: Vec<String>,
 }
@@ -1286,6 +1289,12 @@ impl Pattern {
             .collect();
         let edge_fours = fours::Edges::new(&edges, &weights);
         let fold_fours = fours::Folds::new(&bends, &weights);
+        let rest_radius = rest_at
+            .iter()
+            .map(|&p| p.distance(axis))
+            .fold(0.0_f32, f32::max)
+            .max(1.0)
+            + 1.5;
         Ok(Pattern {
             anchor: skeleton.anchor,
             parents: skeleton.parents.clone(),
@@ -1339,6 +1348,7 @@ impl Pattern {
             arm_edge_contacts,
             thigh_side_particles,
             hang_limited,
+            rest_radius,
             sheet_names: sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         })
     }
@@ -2333,9 +2343,10 @@ impl Cloth {
     ) {
         let anchor_from = blend(before.anchor, anchor, from);
         let anchor_to = blend(before.anchor, anchor, to);
-        // Narrow active air puffs to those reaching this body's bounding sphere
-        // (conservatively 2.5 m around the anchor) before the per-particle loop.
-        self.air.filter_near(anchor_to.translation, 2.5);
+        // Narrow active air puffs to those reaching this pattern's bounding
+        // sphere around the anchor before the per-particle aerodynamic loop.
+        self.air
+            .filter_near(anchor_to.translation, self.pattern.rest_radius);
         let floor = floor_plane(floor, anchor_to);
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);

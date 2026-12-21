@@ -223,6 +223,8 @@ fn tile_lane(word: vec4<u32>, lane: u32) -> u32 {
 // Screen-space 32x18 tile bitmasks of casters (`x`), boxes 0..32 (`y`), and
 // boxes 32..64 (`z`) whose reach spheres overlap `frag_xy`. Falls back to full
 // masks on auxiliary views whose viewport does not match the main camera.
+// Matches `light_tile_mask` in assuming no auxiliary shadowed camera shares the
+// exact physical viewport size of the main scene camera.
 fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
     let nc = min(shadows.count, CASTERS);
     let full_c = select((1u << nc) - 1u, 0xffffffffu, nc >= 32u);

@@ -70,9 +70,11 @@ struct DdgiVolume {
 }
 
 fn ddgi_pack_rgb(rgb: vec3<f32>, aux: f32) -> vec2<u32> {
+    let c = clamp(rgb, vec3<f32>(0.0), vec3<f32>(65000.0));
+    let a = clamp(aux, -65000.0, 65000.0);
     return vec2<u32>(
-        pack2x16float(vec2<f32>(rgb.x, rgb.y)),
-        pack2x16float(vec2<f32>(rgb.z, aux)),
+        pack2x16float(vec2<f32>(c.x, c.y)),
+        pack2x16float(vec2<f32>(c.z, a)),
     );
 }
 

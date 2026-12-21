@@ -1050,6 +1050,13 @@ impl Default for ShadowDebug {
     }
 }
 
+/// Whether `KJK_SHADOW_DEBUG` is enabled in the environment, using the same
+/// parsing rules as [`ShadowDebug`].
+pub fn shadow_debug_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| ShadowDebug::default().0.is_some())
+}
+
 /// Whether each light saw each character when last tested. The key is the
 /// character's root and the light's place rounded to `SIGHT_MOVE`, so a
 /// light carried about is traced again only every half metre. The value is
@@ -1992,7 +1999,8 @@ fn upload(
         sticky.clear();
     }
     sticky.begin_frame();
-    let settings = settings.drawn(rays.is_some_and(|rays| rays.traced));
+    let rays_traced = rays.is_some_and(|rays| rays.traced);
+    let settings = settings.drawn(rays_traced);
     // A door opened or closed: every line is traced again.
     let now_doors = casters.sight.as_ref().and_then(|sight| sight.doors.clone());
     if *doors != now_doors {
@@ -2034,7 +2042,9 @@ fn upload(
                 .trial()
         }),
         low: u32::from(settings.low()),
-        rays: u32::from(settings == ShadowSettings::Ultra),
+        // Drive `shadows.rays` directly from `RayQueries::traced` so it stays
+        // in lockstep with `RAY_QUERIES` shader compilation (including `KJK_RAYS=on`).
+        rays: u32::from(rays_traced),
         ..default()
     });
     // The lights about the casters nearest the camera, for the dump.
@@ -2412,64 +2422,35 @@ fn upload(
         && (list.count > 0 || list.box_count > 0)
     {
         list.tile_viewport = viewport;
-        let cols = crate::lights::TILE_COLS;
         for c in 0..(list.count as usize) {
             let caster = list.casters[c];
             let floor_y = f32::from_bits(caster.tiles.z);
             let reach = caster.sphere.w + SHADOW_REACH + airborne_reach(caster.sphere, floor_y);
-            let Some((x0, x1, y0, y1)) = crate::lights::project_sphere_tiles(
+            crate::lights::stamp_sphere_tiles(
+                &mut list.tile_casters,
+                1u32 << c,
                 caster.sphere.truncate(),
                 reach,
                 view_from_world,
                 proj,
-            ) else {
-                continue;
-            };
-            let bit = 1u32 << c;
-            for ty in y0..=y1 {
-                let row = ty * cols;
-                for tx in x0..=x1 {
-                    let idx = row + tx;
-                    let word = &mut list.tile_casters[idx >> 2];
-                    match idx & 3 {
-                        0 => word.x |= bit,
-                        1 => word.y |= bit,
-                        2 => word.z |= bit,
-                        _ => word.w |= bit,
-                    }
-                }
-            }
+            );
         }
         for k in 0..(list.box_count as usize) {
             let centre = boxes.shown[list.near_boxes[k].x as usize].2.centre;
             let reach = centre.w + BOX_REACH;
-            let Some((x0, x1, y0, y1)) = crate::lights::project_sphere_tiles(
-                centre.truncate(),
-                reach,
-                view_from_world,
-                proj,
-            ) else {
-                continue;
-            };
             let target = if k < 32 {
                 &mut list.tile_boxes_lo
             } else {
                 &mut list.tile_boxes_hi
             };
-            let bit = 1u32 << (k & 31);
-            for ty in y0..=y1 {
-                let row = ty * cols;
-                for tx in x0..=x1 {
-                    let idx = row + tx;
-                    let word = &mut target[idx >> 2];
-                    match idx & 3 {
-                        0 => word.x |= bit,
-                        1 => word.y |= bit,
-                        2 => word.z |= bit,
-                        _ => word.w |= bit,
-                    }
-                }
-            }
+            crate::lights::stamp_sphere_tiles(
+                target,
+                1u32 << (k & 31),
+                centre.truncate(),
+                reach,
+                view_from_world,
+                proj,
+            );
         }
     }
     // A test not asked for again this frame is of a character or a light

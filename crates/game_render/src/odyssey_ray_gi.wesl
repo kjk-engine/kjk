@@ -215,7 +215,7 @@ struct RtDirectSample {
     weight: f32,
 }
 
-fn rt_direct_sample_full(pixel_xy: vec2<f32>) -> RtDirectSample {
+fn rt_direct_sample_full(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
     let flags = rt_direct.header.dims_flags.z;
     let dims = max(rt_direct.header.dims_flags.xy, vec2<u32>(1u));
     let vp_origin = rt_direct.header.vp_bounds.xy;
@@ -238,7 +238,17 @@ fn rt_direct_sample_full(pixel_xy: vec2<f32>) -> RtDirectSample {
     let dom_vec = unpack4x8snorm(texel.z).xyz * (dom_s * dom_s * 16.0);
     let sun1 = f32((texel.w >> 16u) & 0xffu) * (1.0 / 255.0);
     let sun2 = f32(texel.w >> 24u) * (1.0 / 255.0);
-    let w = select(1.0, bw.y, (flags & 32u) != 0u);
+    // Reject full-res prepass texels whose linear depth does not match this
+    // fragment (e.g. `Surface::OpaqueAlpha` foliage that writes depth in the
+    // main pass without running in the depth prepass), triggering the caller's
+    // `weight < 0.05` fitted-lights fallback.
+    var w = 1.0;
+    if (flags & 32u) != 0u {
+        let stored_dist = unpack2x16float(texel.w & 0xffffu).x;
+        let inv_d_scale = 1.0 / max(view_dist * 0.07, 0.10);
+        let depth_w = select(0.0, exp(-abs(stored_dist - view_dist) * inv_d_scale), stored_dist > 1e-4);
+        w = bw.y * depth_w;
+    }
     return RtDirectSample(vec3<f32>(rg.x, rg.y, bw.x), dom_vec, sun1, sun2, w);
 }
 
@@ -258,7 +268,7 @@ fn rt_di_oct8_decode(packed: u32) -> vec3<f32> {
 
 fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32, geom_n: vec3<f32>, has_n: bool) -> RtDirectSample {
     if (rt_direct.header.dims_flags.z & 32u) != 0u {
-        return rt_direct_sample_full(pixel_xy);
+        return rt_direct_sample_full(pixel_xy, view_dist);
     }
     let dims = max(min(rt_direct.header.dims_flags.xy, vec2<u32>(RT_DI_W, RT_DI_H)), vec2<u32>(1u));
     let vp_origin = rt_direct.header.vp_bounds.xy;

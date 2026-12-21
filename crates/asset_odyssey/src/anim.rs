@@ -164,58 +164,54 @@ impl AnimationIr {
             .root
             .as_deref()
             .filter(|r| model.node_index(r).is_some());
-        if self.tracks.len().saturating_mul(n_nodes) > 128 && n_nodes <= (u16::MAX as usize) {
-            let cap = (n_nodes * 2).next_power_of_two().max(16);
-            let mask = cap - 1;
-            let mut table = vec![u16::MAX; cap];
-            for (idx, node) in model.nodes.iter().enumerate() {
-                let mut slot = (ascii_hash(&node.name) as usize) & mask;
-                loop {
-                    let cur = table[slot];
-                    if cur == u16::MAX {
-                        table[slot] = idx as u16;
-                        break;
+        let table = (self.tracks.len().saturating_mul(n_nodes) > 128
+            && n_nodes <= (u16::MAX as usize))
+            .then(|| {
+                let cap = (n_nodes * 2).next_power_of_two().max(16);
+                let mask = cap - 1;
+                let mut table = vec![u16::MAX; cap];
+                for (idx, node) in model.nodes.iter().enumerate() {
+                    let mut slot = (ascii_hash(&node.name) as usize) & mask;
+                    loop {
+                        let cur = table[slot];
+                        if cur == u16::MAX {
+                            table[slot] = idx as u16;
+                            break;
+                        }
+                        // Keep the first node with a given case-insensitive name, matching `position`.
+                        if model.nodes[cur as usize]
+                            .name
+                            .eq_ignore_ascii_case(&node.name)
+                        {
+                            break;
+                        }
+                        slot = (slot + 1) & mask;
                     }
-                    // Keep the first node with a given case-insensitive name, matching `position`.
-                    if model.nodes[cur as usize]
-                        .name
-                        .eq_ignore_ascii_case(&node.name)
-                    {
-                        break;
-                    }
-                    slot = (slot + 1) & mask;
                 }
-            }
-            for (track, keys) in self.tracks.iter().enumerate() {
+                (table, mask)
+            });
+        for (track, keys) in self.tracks.iter().enumerate() {
+            let found = if let Some((ref table, mask)) = table {
                 let mut slot = (ascii_hash(&keys.node) as usize) & mask;
-                let mut found = None;
                 loop {
                     let cur = table[slot];
                     if cur == u16::MAX {
-                        break;
+                        break None;
                     }
                     let idx = cur as usize;
                     if model.nodes[idx].name.eq_ignore_ascii_case(&keys.node) {
-                        found = Some(idx);
-                        break;
+                        break Some(idx);
                     }
                     slot = (slot + 1) & mask;
                 }
-                let Some(node) = found else {
-                    continue;
-                };
-                if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
-                    bound[node] = Some(track);
-                }
-            }
-        } else {
-            for (track, keys) in self.tracks.iter().enumerate() {
-                let Some(node) = model.node_index(&keys.node) else {
-                    continue;
-                };
-                if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
-                    bound[node] = Some(track);
-                }
+            } else {
+                model.node_index(&keys.node)
+            };
+            let Some(node) = found else {
+                continue;
+            };
+            if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
+                bound[node] = Some(track);
             }
         }
         bound

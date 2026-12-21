@@ -96,7 +96,6 @@ const RAY_WALLS: u32 = 3u;
 const RAY_PROPS: u32 = 4u;
 const RAY_ROOM_DOORS: u32 = 10u;
 const RAY_CHARS: u32 = 0xf0u;
-const RAY_WALLS_CHARS: u32 = 0xfau;
 
 struct ConeEval {
     hits: u32,
@@ -152,6 +151,10 @@ fn near_cone_eval(
                     full_chars = full_chars | bit;
                 }
                 let dist_c = sqrt(dist2);
+                // Invariant: under Ultra, `shadows.rs` expands `caster.sphere`
+                // with `HeldReach` + `HEM`; the extra 0.35 m slack absorbs any
+                // skinned/cloth vertex swing outside the capsule sphere so
+                // `[t_min, t_max]` stays conservative for non-fight shadow rays.
                 let r_bound = caster.sphere.w + 0.35;
                 t_min = min(t_min, max(dist_c - r_bound, RAY_START));
                 t_max = max(t_max, dist_c + r_bound);
@@ -175,6 +178,8 @@ fn near_cone_eval(
         if dot(perp, perp) <= r_cone * r_cone {
             hits = hits | 2u;
             let dist_b = length(centre);
+            // Same 0.35 m bounding slack for placeable meshes overhanging their
+            // simplified bounding sphere `b.w`.
             let r_bound = b.w + 0.35;
             t_min = min(t_min, max(dist_b - r_bound, RAY_START));
             t_max = max(t_max, dist_b + r_bound);

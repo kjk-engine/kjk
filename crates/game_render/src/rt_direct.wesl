@@ -41,9 +41,10 @@ struct RtDirectHeader {
 }
 
 // Packed 16-byte ReSTIR DI texel stored in 8x8 tile order:
-// x = f16(rad.x, rad.y), y = f16(rad.z, lin_depth),
-// z = snorm8(dom_dir.xyz) | unorm8(sqrt(dom_len / 16)) << 24,
-// w = oct8(surf_n) | unorm8(sun1_vis) << 16 | unorm8(sun2_vis) << 24.
+// Half-res: x = f16(rad.x, rad.y), y = f16(rad.z, lin_depth),
+//   z = snorm8(dom_dir.xyz) | unorm8(sqrt(dom_len / 16)) << 24,
+//   w = oct8(surf_n) | unorm8(sun1_vis) << 16 | unorm8(sun2_vis) << 24.
+// Full-res (flag bit 32): y.hi = f16(upsample_weight), w.lo = f16(prepass_view_dist).
 struct RtDirectGrid {
     header: RtDirectHeader,
     texels: array<vec4<u32>, 3686400>,
@@ -144,8 +145,10 @@ fn oct8_encode(n: vec3<f32>) -> u32 {
 }
 
 fn pack_rt_di_texel(rad: vec3<f32>, lin_depth: f32, dom: vec3<f32>, surf_n: vec3<f32>, sun1: f32, sun2: f32) -> vec4<u32> {
-    let w0 = pack2x16float(vec2<f32>(rad.x, rad.y));
-    let w1 = pack2x16float(vec2<f32>(rad.z, lin_depth));
+    let r = clamp(rad, vec3<f32>(0.0), vec3<f32>(65000.0));
+    let d = clamp(lin_depth, 0.0, 65000.0);
+    let w0 = pack2x16float(vec2<f32>(r.x, r.y));
+    let w1 = pack2x16float(vec2<f32>(r.z, d));
     let dom_len = length(dom);
     let dom_dir = select(vec3<f32>(0.0), dom / dom_len, dom_len > 1e-6);
     let dom_mag = u32(round(clamp(sqrt(dom_len * 0.0625), 0.0, 1.0) * 255.0));
@@ -720,21 +723,24 @@ fn rt_di_oct8_decode(packed: u32) -> vec3<f32> {
 fn pack_rt_di_full(
     irrad: vec3<f32>,
     weight: f32,
+    view_dist: f32,
     dom_vec: vec3<f32>,
     sun1_vis: f32,
     sun2_vis: f32,
 ) -> vec4<u32> {
+    let r = clamp(irrad, vec3<f32>(0.0), vec3<f32>(65000.0));
     let dom_len = length(dom_vec);
     let dom_dir = select(vec3<f32>(0.0), dom_vec / max(dom_len, 1e-6), dom_len > 1e-6);
     let dom_s = u32(round(sqrt(clamp(dom_len, 0.0, 16.0) / 16.0) * 255.0));
     let dom_xyz = pack4x8snorm(vec4<f32>(dom_dir, 0.0)) & 0x00ffffffu;
+    let depth_f16 = pack2x16float(vec2<f32>(sanitize_scalar(view_dist, 65000.0), 0.0)) & 0xffffu;
     let s1 = u32(round(clamp(sun1_vis, 0.0, 1.0) * 255.0));
     let s2 = u32(round(clamp(sun2_vis, 0.0, 1.0) * 255.0));
     return vec4<u32>(
-        pack2x16float(vec2<f32>(irrad.x, irrad.y)),
-        pack2x16float(vec2<f32>(irrad.z, sanitize_scalar(weight, 60000.0))),
+        pack2x16float(vec2<f32>(r.x, r.y)),
+        pack2x16float(vec2<f32>(r.z, sanitize_scalar(weight, 65000.0))),
         dom_xyz | (dom_s << 24u),
-        (s1 << 16u) | (s2 << 24u),
+        depth_f16 | (s1 << 16u) | (s2 << 24u),
     );
 }
 
@@ -869,6 +875,7 @@ fn upsample_full(
     out_grid.texels[min(full_idx, RT_DI_FULL_PIXELS - 1u)] = pack_rt_di_full(
         out_irr,
         acc_w,
+        view_dist,
         out_dom,
         out_s1,
         out_s2,

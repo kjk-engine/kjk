@@ -374,15 +374,15 @@ pub struct PrimaryRaySlot(pub StreamSlot);
 pub struct DoorModel;
 
 /// One casting mesh of a placeable or a door: its owning slot, mesh, where it
-/// is placed, its instance's number, and whether it is opaque. A mesh cut by a
-/// texture is not opaque.
+/// is placed, and its instance's number. All prop/door geometries are built
+/// non-opaque (`AccelerationStructureGeometryFlags::empty()`) so shadow rays
+/// can filter candidates in `ray_blocks` without `RAY_FLAG_FORCE_NO_OPAQUE`.
 #[derive(Clone, Copy, Debug)]
 struct PropDraw {
     slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: Mat4,
     number: u32,
-    opaque: bool,
 }
 
 /// The placeables' and doors' meshes the main world lists each frame. The
@@ -794,15 +794,14 @@ struct Part {
 }
 
 /// A placeable's mesh as it stands this frame: its owning slot, mesh, where it
-/// is placed, its number, and whether it is opaque. A mesh with the same key on
-/// two frames stood still between them.
+/// is placed, and its number. A mesh with the same key on two frames stood
+/// still between them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PropKey {
     slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: [u32; 16],
     number: u32,
-    opaque: bool,
 }
 
 impl PropKey {
@@ -812,7 +811,6 @@ impl PropKey {
             mesh: prop.mesh,
             placed: prop.placed.to_cols_array().map(f32::to_bits),
             number: prop.number,
-            opaque: prop.opaque,
         }
     }
 }
@@ -1086,18 +1084,18 @@ fn gather_props(
                 continue;
             }
             // A mesh casts as it does into a kept tile.
-            let Some(cut) = materials
+            if materials
                 .get(&material.0)
                 .and_then(crate::shadow_tiles::casts)
-            else {
+                .is_none()
+            {
                 continue;
-            };
+            }
             props.0.push(PropDraw {
                 slot,
                 mesh: mesh.id(),
                 placed: to_local * placed.to_matrix(),
                 number,
-                opaque: cut.is_none(),
             });
         }
     }
@@ -2262,13 +2260,7 @@ pub(crate) fn build(
                 let Some(&placed) = matrices.get(matrix as usize) else {
                     continue;
                 };
-                if still_structure(
-                    (&mut structures.still, frame),
-                    piece.mesh,
-                    buffers,
-                    false,
-                    &device,
-                ) {
+                if still_structure((&mut structures.still, frame), piece.mesh, buffers, &device) {
                     push_cand(
                         primary_slot,
                         TlasKind::Character,
@@ -2286,7 +2278,17 @@ pub(crate) fn build(
     posed_owners.sort_unstable_by_key(|(owner, _)| *owner);
     for (owner, (number, mut entries)) in posed_owners {
         entries.sort_unstable_by_key(|(key, ..)| *key);
-        entries.truncate(per);
+        if entries.len() > per {
+            let dropped = entries.len() - per;
+            unfit += dropped as u64;
+            warn_once!(
+                owner,
+                dropped,
+                per,
+                "ray_structures: character owner exceeded device max_blas_geometry_count"
+            );
+            entries.truncate(per);
+        }
         if entries.is_empty() {
             continue;
         }
@@ -2345,8 +2347,8 @@ pub(crate) fn build(
             for g in &held.geoms {
                 character_triangles += u64::from(g.size.index_count.unwrap_or(0) / 3);
             }
+            active_posed += held.geoms.len() as u64;
         }
-        active_posed += 1;
         push_cand(
             primary_slot,
             TlasKind::Character,
@@ -2389,13 +2391,7 @@ pub(crate) fn build(
         {
             continue;
         }
-        if still_structure(
-            (&mut structures.still, frame),
-            prop.mesh,
-            buffers,
-            false,
-            &device,
-        ) {
+        if still_structure((&mut structures.still, frame), prop.mesh, buffers, &device) {
             let origin = structures.slot_origin(prop.slot);
             let world_mat = if origin.is_identity() {
                 prop.placed
@@ -2824,15 +2820,16 @@ fn forget(structures: &mut RayStructures, ctx: &mut RenderContext) {
 }
 
 /// Makes the structure of the mesh `id` with no skin in `held` if there is
-/// none yet, to be built this frame. False when the mesh cannot have one.
+/// none yet, to be built this frame. Always built non-opaque so candidate
+/// filtering in `ray_blocks` runs without `RAY_FLAG_FORCE_NO_OPAQUE` (rooms
+/// use `settle_rooms` with `OPAQUE`). False when the mesh cannot have one.
 fn still_structure(
     (held, frame): (&mut HashMap<AssetId<Mesh>, Still>, u32),
     id: AssetId<Mesh>,
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
-    opaque: bool,
     device: &RenderDevice,
 ) -> bool {
-    let Some(source) = source_of(id, buffers, None, opaque) else {
+    let Some(source) = source_of(id, buffers, None, false) else {
         return false;
     };
     // A mesh written anew with another size gets a new structure.

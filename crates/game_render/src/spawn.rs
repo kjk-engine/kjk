@@ -4029,6 +4029,9 @@ pub(crate) struct ActivateAreaState<'w> {
     teardown_queue: Option<Res<'w, crate::cell_streamer::CellTeardownQueue>>,
     warmup_module: Option<ResMut<'w, kjk_game::pipelines::WarmupModule>>,
     material_animated: Option<ResMut<'w, crate::material::Animated>>,
+    lighting_mode: Option<Res<'w, kjk_game::rolloff::LightingMode>>,
+    visual_settings: Option<Res<'w, kjk_game::visual_settings::VisualSettings>>,
+    ray_queries: Option<Res<'w, kjk_game::render_options::RayQueries>>,
     facts: Option<ResMut<'w, DumpFacts>>,
 }
 
@@ -4198,10 +4201,25 @@ pub(crate) fn activate_area(
         // Camera far plane
         kjk_game::scene_camera::apply_area_far_plane(loaded, &mut cameras);
 
-        // Lighting mode & fitted lights grid
+        // Lighting mode, fitted lights grid & RT direct shader key (updated before
+        // `WarmupStart` so `CameraPipelineKey` and stand-ins warm the exact variants).
         let fitted_before = kjk_game::light_mode::in_shaders();
+        let rt_direct_before = kjk_game::render_options::rt_direct_in_shaders();
         kjk_game::light_mode::note_scene_mode(loaded.lighting_mode);
-        if kjk_game::light_mode::in_shaders() != fitted_before {
+        if let Some(lighting) = state.lighting_mode.as_deref() {
+            let traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
+            let active_visual = kjk_game::visual_settings::active(state.visual_settings.as_deref());
+            let rt_direct = kjk_game::rolloff::rt_direct_active_for(
+                *lighting,
+                loaded.baked,
+                traced,
+                active_visual.rt_direct,
+            );
+            kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+        }
+        if kjk_game::light_mode::in_shaders() != fitted_before
+            || kjk_game::render_options::rt_direct_in_shaders() != rt_direct_before
+        {
             for _ in materials.iter_mut() {}
         }
         if kjk_game::light_mode::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {

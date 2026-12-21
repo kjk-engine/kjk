@@ -352,6 +352,34 @@ pub(crate) fn project_sphere_tiles(
     Some((x0, x1, y0, y1))
 }
 
+/// Projects a world-space sphere `(center, radius)` into conservative inclusive
+/// screen-space tiles and sets `bit` in `masks` for every overlapped tile.
+pub(crate) fn stamp_sphere_tiles(
+    masks: &mut [UVec4; TILE_MASK_WORDS],
+    bit: u32,
+    center: Vec3,
+    radius: f32,
+    view_from_world: Mat4,
+    proj: Mat4,
+) {
+    let Some((x0, x1, y0, y1)) = project_sphere_tiles(center, radius, view_from_world, proj) else {
+        return;
+    };
+    for ty in y0..=y1 {
+        let row = ty * TILE_COLS;
+        for tx in x0..=x1 {
+            let tile_idx = row + tx;
+            let word = &mut masks[tile_idx >> 2];
+            match tile_idx & 3 {
+                0 => word.x |= bit,
+                1 => word.y |= bit,
+                2 => word.z |= bit,
+                _ => word.w |= bit,
+            }
+        }
+    }
+}
+
 impl LightList {
     /// Projects all active `LIGHT_COMBAT` bounding spheres into the main camera's
     /// `32x18` screen-space tile grid (`tile_masks`).
@@ -369,28 +397,14 @@ impl LightList {
             remaining &= remaining - 1;
             let light = self.lights[idx];
             let radius = (light.position_radius.w + light.way.w.max(0.0)).max(0.0);
-            let Some((x0, x1, y0, y1)) = project_sphere_tiles(
+            stamp_sphere_tiles(
+                &mut self.tile_masks,
+                1u32 << idx,
                 light.position_radius.truncate(),
                 radius,
                 view_from_world,
                 proj,
-            ) else {
-                continue;
-            };
-            let bit = 1u32 << idx;
-            for ty in y0..=y1 {
-                let row = ty * TILE_COLS;
-                for tx in x0..=x1 {
-                    let tile_idx = row + tx;
-                    let word = &mut self.tile_masks[tile_idx >> 2];
-                    match tile_idx & 3 {
-                        0 => word.x |= bit,
-                        1 => word.y |= bit,
-                        2 => word.z |= bit,
-                        _ => word.w |= bit,
-                    }
-                }
-            }
+            );
         }
     }
 }
