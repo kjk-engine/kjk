@@ -469,8 +469,34 @@ pub fn install(app: &mut App, state: EditorState, headless: bool) {
         .add_plugins(EguiPlugin::default())
         .init_resource::<UiState>()
         .add_systems(Startup, egui_writes_gamma)
-        .add_systems(Update, attach_egui);
+        .add_systems(Update, (attach_egui, follow_lighting));
     register_systems(app);
+}
+
+/// The view's lighting follows the Lighting option between the two the
+/// editor can draw with (`install`): Enhanced Lightmaps when it is chosen,
+/// and Enhanced for any other. Under Enhanced Lightmaps, "Ray-traced direct
+/// light" at "auto" draws the suns of a bake that leaves them out, as in
+/// the game (`rolloff::rt_direct_active_for`). The option is read again
+/// only when `lighting` changes it (`rolloff::forced`).
+fn follow_lighting(
+    mut lighting: ResMut<kjk_game::rolloff::LightingMode>,
+    mut read: Local<Option<(Option<&'static str>, kjk_game::rolloff::LightingMode)>>,
+) {
+    use kjk_game::rolloff::LightingMode;
+    let forced = kjk_game::rolloff::forced();
+    let wanted = match *read {
+        Some((was, wanted)) if was == forced => wanted,
+        _ => {
+            let wanted = match kjk_game::light_mode::option() {
+                LightingMode::Baked => LightingMode::Baked,
+                LightingMode::Classic | LightingMode::Enhanced => LightingMode::Enhanced,
+            };
+            *read = Some((forced, wanted));
+            wanted
+        }
+    };
+    lighting.set_if_neq(wanted);
 }
 
 /// egui draws on the scene's camera. The scene's cameras keep stored,
