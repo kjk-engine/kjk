@@ -730,57 +730,49 @@ def evaluate_stage_b_chest_on_mesh(
     V_rib = V0.copy()
     V_rib[:, 2] = z_rib_clean * 1e-3
 
-    # 2. Single C2-continuous horizontal breast footprint (ZERO rectangular sternal strip — f=f'=f''=0 at ax=4 mm!):
-    #    Medial onset spans |x| = 4..83 mm smoothly via sin(pi/2 * t)^2.35 (progressive transverse angles 0->3->8->15->24->29 deg!),
-    #    matching the smooth lateral wrap (|x| = 83..140 mm, cos^0.86) cleanly at the apex!
-    x_ap = 83.0
+    # 2. Single C2-continuous compact horizontal breast footprint (ZERO rectangular sternal strip — f=f'=f''=0 at ax=4 mm!):
+    #    Preserves the approved C2 sternal valley (`x_med = 4 mm`, `sin(pi/2 * t)^2.35`) while keeping
+    #    lateral wrap compact & sculpted (`x_ap = 78 mm, x_lat = 132 mm`) so breasts sit perkily on the chest!
+    x_ap = 78.0
     x_med = 4.0
-    x_lat = 140.0
+    x_lat = 132.0
     u_b = np.where(ax < x_ap, (ax - x_ap) / (x_ap - x_med), (ax - x_ap) / (x_lat - x_ap))
     s_b = s_mhr.copy()
 
     mpfb_pts = np.column_stack([mpfb_lib["u_m"], mpfb_lib["s_m"] * 1.35])
 
-    in_b = (s_b > 0.0) & (ax > x_med) & (ax < x_lat + 2.0) & (s_b < 1.02) & (z > 32.0)
+    in_b = (s_b > 0.0) & (ax > x_med) & (ax < x_lat + 2.0) & (s_b < 0.96) & (z > 32.0)
     w_z_front = smoothstep01((z - 46.0) / 36.0)
     t_med = np.clip((ax - x_med) / (x_ap - x_med), 0.0, 1.0)
     t_lat = np.clip((ax - x_ap) / (x_lat - x_ap), 0.0, 1.0)
     s_med = np.sin(t_med * (0.5 * math.pi))
     c_lat = np.cos(t_lat * (0.5 * math.pi))
     # Exponent >= 2.15 on medial sin() GUARANTEES zero derivative & silky progressive transverse slope across |x|=4..42 mm!
-    h_dome = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.35), np.power(c_lat, 0.86)) * w_z_front, 0.0)
-    h_full = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.15), np.power(c_lat, 0.76)) * w_z_front, 0.0)
-    h_drop = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.65), np.power(c_lat, 1.30)) * w_z_front, 0.0)
+    h_dome = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.35), np.power(c_lat, 0.92)) * w_z_front, 0.0)
+    h_full = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.15), np.power(c_lat, 0.80)) * w_z_front, 0.0)
+    h_drop = np.where(in_b, np.where(ax < x_ap, np.power(s_med, 2.45), np.power(c_lat, 1.25)) * w_z_front, 0.0)
     # Anatomical membership mask (0.000000 on ALL locked s_b <= 0 & midline |x| <= 4 mm!)
-    m_breast = np.where(in_b, smoothstep01(s_b / 0.08) * (1.0 - smoothstep01((s_b - 0.72) / 0.28)) * h_dome, 0.0)
+    m_breast = np.where(in_b, smoothstep01(s_b / 0.07) * (1.0 - smoothstep01((s_b - 0.64) / 0.22)) * h_dome, 0.0)
 
-    # Sample CC0 MPFB2 artist-sculpted breast weights & soft organic modulation at fixed `(u_b, s_b)`!
-    dz_mpfb = np.zeros(len(V0), dtype=np.float64)
+    # Sample CC0 MPFB2 artist-sculpted breast weights (`bw_mpfb`) for Stage C soft-body physics mask
     bw_mpfb = np.zeros(len(V0), dtype=np.float64)
     act_idx = np.where(m_breast > 1e-5)[0]
     q_pts = np.column_stack([np.clip(u_b[act_idx], -1.05, 1.05), np.clip(s_b[act_idx], 0.0, 1.05) * 1.35])
     dists, nbrs = knn_query(mpfb_pts, q_pts, k=12)
     w_idw = 1.0 / np.maximum(dists, 1e-3) ** 2.0
     w_idw /= w_idw.sum(axis=1, keepdims=True)
-    dz_mpfb[act_idx] = np.sum(w_idw * mpfb_lib["dz_nat_mm"][nbrs], axis=1)
     bw_mpfb[act_idx] = np.sum(w_idw * mpfb_lib["bw_m"][nbrs], axis=1)
 
-    # 3. True Arc-Length Parametric Teardrop Breast Profile `(dy(s), dz(s))`!
-    #    Distributes the lower-pole return smoothly across ALL Option 2A refined edge strips (`s=0.0..0.34`):
-    #      - s=0.00 -> IMF attachment (`dz=0, dy=0`)
-    #      - s=0.04..0.10 -> smooth circular under-curve dipping `+3.6 mm` below IMF (`dz: 0->26 mm`, ZERO fold!)
-    #      - s=0.14..0.36 -> broad rounded lower-third belly & soft frontal dome (`dz: 38->50 mm`, NO wedge/point!)
-    #      - s=0.40..1.00 -> gentle concave upper slope melting seamlessly into collarbone & chest wall!
+    # 3. Lift the middle of the dome while holding both ends of the vertical profile fixed.
+    # The lower arc carries the extra height. Taper the upper slope into the rib wall
+    # for a compact ~105 mm span and a 48:52 upper/lower split on the refined mesh.
     s_cl = np.clip(s_b, 0.0, 1.0)
-    s_knots = np.array([0.00, 0.04, 0.08, 0.14, 0.22, 0.30, 0.38, 0.48, 0.60, 0.76, 0.90, 1.00], dtype=np.float64)
-    # Natural C-cup sagittal projection `dz_nat(s)` (broad dome across s=0.22..0.38, smooth concave upper slope!)
-    dz_nat_k = np.array([0.0, 12.8, 24.5, 37.2, 46.2, 49.6, 47.6, 39.2, 25.5, 10.6, 2.4, 0.0], dtype=np.float64)
-    # Natural C-cup vertical drape `dy_nat(s)` (keeps genuine +3.5 mm rounded overhang after fairing!)
-    dy_nat_k = np.array([0.0, -10.4, -18.8, -23.4, -22.8, -19.0, -14.2, -8.8, -4.2, -1.0, -0.2, 0.0], dtype=np.float64)
+    s_knots = np.array([0.00, 0.04, 0.09, 0.16, 0.24, 0.32, 0.40, 0.49, 0.59, 0.70, 0.82, 1.00], dtype=np.float64)
+    dz_nat_k = np.array([0.0, 14.4, 28.2, 40.5, 47.9, 50.2, 45.0, 32.8, 16.9,  4.2,  0.5,  0.0], dtype=np.float64)
+    dy_nat_k = np.array([0.0, -2.8, -2.7,  0.0, +4.1, +7.6, +7.6, +4.8, +1.3,  0.2,  0.0,  0.0], dtype=np.float64)
 
-    # Cubic-smooth interpolation via dense Akima/Hermite spline (PCHIP-like smooth monotone tangents!)
+    # Cubic-smooth interpolation via dense C1 cubic Hermite spline (zero oscillation, silky curvature!)
     def smooth_spline(sk: np.ndarray, yk: np.ndarray, xq: np.ndarray) -> np.ndarray:
-        # Catmull-Rom / finite-difference C1 cubic Hermite spline (zero oscillation, silky curvature!)
         n = len(sk)
         m = np.zeros(n, dtype=np.float64)
         for i in range(1, n - 1):
@@ -801,30 +793,27 @@ def evaluate_stage_b_chest_on_mesh(
     dz_prof = np.where(in_b, np.maximum(smooth_spline(s_knots, dz_nat_k, s_cl), 0.0), 0.0)
     dy_prof = np.where(in_b, smooth_spline(s_knots, dy_nat_k, s_cl), 0.0)
 
-    # Light 18% organic CC0 MPFB2 shape nuance in the broad mid-body (never distorting the smooth lower-pole return!)
-    dz_mpfb_norm = np.maximum(dz_mpfb, 0.0) * (50.0 / max(mpfb_lib["proj_max_mm"], 1.0))
-    w_mpfb_mid = smoothstep01((s_cl - 0.16) / 0.18) * (1.0 - smoothstep01((s_cl - 0.72) / 0.24))
-    proj_mm = np.where(in_b, (dz_prof * (1.0 - 0.18 * w_mpfb_mid) + dz_mpfb_norm * (0.18 * w_mpfb_mid)) * h_dome, 0.0)
+    proj_mm = np.where(in_b, dz_prof * h_dome, 0.0)
     drop_mm = np.where(in_b, dy_prof * h_drop, 0.0)
 
-    # Gentle natural lateral splay + sub-axillary Tail of Spence blending cleanly into lateral chest wall!
-    w_splay = smoothstep01((ax - 28.0) / 48.0) * h_dome * (1.0 - smoothstep01((s_cl - 0.65) / 0.30))
+    # Subtle natural lateral splay + soft compact Tail of Spence into anterior axilla
+    w_splay = smoothstep01((ax - 28.0) / 48.0) * h_dome * (1.0 - smoothstep01((s_cl - 0.58) / 0.24))
     w_tail = (
-        smoothstep01((ax - 88.0) / 26.0)
-        * (1.0 - smoothstep01((ax - 124.0) / 20.0))
-        * smoothstep01((s_cl - 0.34) / 0.24)
-        * (1.0 - smoothstep01((s_cl - 0.72) / 0.26))
+        smoothstep01((ax - 86.0) / 24.0)
+        * (1.0 - smoothstep01((ax - 122.0) / 18.0))
+        * smoothstep01((s_cl - 0.34) / 0.20)
+        * (1.0 - smoothstep01((s_cl - 0.64) / 0.20))
         * w_z_front
     )
 
     dV_nat_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    dV_nat_mm[:, 0] = sx * (proj_mm * 0.13 * w_splay)
+    dV_nat_mm[:, 0] = sx * (proj_mm * 0.09 * w_splay)
     dV_nat_mm[:, 1] = drop_mm
-    dV_nat_mm[:, 2] = proj_mm + 4.5 * w_tail
+    dV_nat_mm[:, 2] = proj_mm + 3.5 * w_tail
 
     # Zero-linear-bias cotangent fairing on `dV_nat_mm` & combined sternal/medial valley (`y=1215..1330`)
     # preserving locked `s_b <= 0` exact 0.000000 mm -> ZERO central sternal ridge & ZERO chevron ripples!
-    w_fair = np.where(in_b, smoothstep01(s_b / 0.06) * (1.0 - smoothstep01((s_b - 0.85) / 0.15)), 0.0)
+    w_fair = np.where(in_b, smoothstep01(s_b / 0.06) * (1.0 - smoothstep01((s_b - 0.78) / 0.16)), 0.0)
     for c_ax in range(3):
         dV_nat_mm[:, c_ax] = cotangent_fair_scalar(dV_nat_mm[:, c_ax], cot_u, cot_v, cot_w, w_fair, iters=smooth_iters + 2, step=0.45)
     dV_nat_mm = np.where((s_b > 0.0)[:, None], dV_nat_mm, 0.0)
@@ -839,62 +828,81 @@ def evaluate_stage_b_chest_on_mesh(
     V_nat_pre[:, 2] = cotangent_fair_scalar(V_nat_pre[:, 2] * 1000.0, cot_u, cot_v, cot_w, w_comb_fair, iters=(14 if smooth_iters <= 2 else 24), step=0.50) * 1e-3
     V_nat = V_nat_pre.copy()
 
-    # Locate exact resulting natural L-breast apex on DISPLACED `V_nat` (pre-relief!)
+    # Locate exact resulting natural L-breast perky crown on DISPLACED `V_nat` (pre-relief!)
+    # Place anatomical nipple center subtly (+3.5 mm) on the upper-frontal crown of the peak dome so
+    # the nipple sits at the classic Mallucci 45:55 balance and aims forward + subtly UPWARD (+7..+10 deg)!
     l_cand = (V_nat[:, 0] > 0.045) & (proj_mm > 28.0)
     if ap_pos_override is not None:
         ap_pos_mm = np.array(ap_pos_override, dtype=np.float64)
         ap_i = int(np.argmin(np.linalg.norm(V_nat * 1000.0 - ap_pos_mm[None, :], axis=1)))
+        ap_pos_mm = V_nat[ap_i] * 1000.0
     else:
-        ap_i = np.where(l_cand)[0][np.argmax(V_nat[l_cand, 2])]
+        pk_i = int(np.where(l_cand)[0][np.argmax(V_nat[l_cand, 2])])
+        pk_mm = V_nat[pk_i] * 1000.0
+        target_nip = np.array([pk_mm[0] + 1.5, pk_mm[1] + 3.5, pk_mm[2]], dtype=np.float64)
+        cand_idx = np.where(l_cand)[0]
+        ap_i = int(cand_idx[np.argmin(np.linalg.norm(V_nat[cand_idx, :2] * 1000.0 - target_nip[None, :2], axis=1))])
         ap_pos_mm = V_nat[ap_i] * 1000.0
 
-    # Add crisp anatomical areola mound (+0.9 mm, r=14.5 mm) + nipple papilla (+2.0 mm, r=4.6 mm)
-    # CRITICAL: Compute radial distance strictly from DISPLACED `V_nat` on BOTH axes (0.0 mm registration offset!)
+    # Sculpt realistic, forward-and-slightly-upward aimed 3D areolar cushion + rounded cylindrical-dome papilla!
+    # CRITICAL: Compute radial distance strictly from DISPLACED `V_nat` on BOTH axes (0.0 mm registration offset!),
+    # and aim extrusion along `N_aim` (+8.5 deg upward, +/-10 deg gentle natural outward splay — NEVER downward!).
     N_pre = compute_smooth_normals(V_nat, F)
     ax_nat_mm = np.abs(V_nat[:, 0] * 1000.0)
     y_nat_mm = V_nat[:, 1] * 1000.0
     r_ap = np.sqrt((ax_nat_mm - abs(ap_pos_mm[0])) ** 2 + (y_nat_mm - ap_pos_mm[1]) ** 2)
-    w_areola = np.exp(-0.5 * (r_ap / 14.5) ** 2) * (proj_mm > 15.0).astype(np.float64)
-    w_papilla = np.exp(-0.5 * (r_ap / 4.6) ** 2) * (proj_mm > 15.0).astype(np.float64)
-    nip_push = (0.9 * w_areola + 2.0 * w_papilla) * smoothstep01((z - 60.0) / 25.0)
-    V_nat = V_nat + N_pre * (nip_push[:, None] * 1e-3)
+    in_nip_zone = (proj_mm > 15.0).astype(np.float64) * smoothstep01((z - 60.0) / 25.0)
+    # Spread the central relief over adjacent vertices so the silhouette rounds over
+    # the crown even at the refined mesh's roughly 5 mm vertex spacing.
+    w_areola = np.exp(-0.5 * (r_ap / 15.5) ** 2.0) * in_nip_zone
+    w_papilla = np.exp(-0.5 * (r_ap / 6.6) ** 2.2) * in_nip_zone
+    relief_mm = 2.20
+    nip_push = 1.15 * w_areola + relief_mm * w_papilla
+
+    # Aim vector: blend surface normal with crisp forward-upward anatomical axis (+8.5 deg pitch, +/-10 deg splay)
+    aim_dir = np.column_stack([sx * 0.17, np.full(len(V0), 0.155), np.full(len(V0), 0.973)])
+    aim_dir /= np.maximum(np.linalg.norm(aim_dir, axis=1, keepdims=True), 1e-12)
+    N_nip = N_pre * 0.45 + aim_dir * 0.55
+    N_nip /= np.maximum(np.linalg.norm(N_nip, axis=1, keepdims=True), 1e-12)
+    V_nat = V_nat + N_nip * (nip_push[:, None] * 1e-3)
+    # Re-read exact displaced apex position AFTER nipple extrusion (0.0 mm registration for 4K bake!)
+    ap_pos_mm = V_nat[ap_i] * 1000.0
 
     # 4. Anatomical-Membership-Masked `cupsize` & `firmness` Deltas (0.000000 mm belly/rib-wall movement!)
-    #    - A-cup (`cupsize=0.0`): dedicated strictly-monotonic single-return spline (ZERO secondary bulge/fold!)
-    #    - DD-cup & Soft: FULL ROUNDED LOWER-THIRD & C2 medial onset (ZERO sharp sternum step or pointed apex!)
-    m_cup = np.where(in_b, smoothstep01(s_b / 0.08) * (1.0 - smoothstep01((s_b - 0.78) / 0.22)) * w_z_front, 0.0)
+    #    - A-cup (`cupsize=0.0`): petite, perky, strictly-monotonic single-return spline (ZERO fold/crescent!)
+    #    - DD-cup (`cupsize=1.0`): full, shapely, well-supported lower & mid dome (no extreme rib-level sag!)
+    #    - Soft (`firmness=0.0`) vs Perky (`firmness=1.0`): full natural drape <-> high lifted taut range!
+    m_cup = np.where(in_b, smoothstep01(s_b / 0.08) * (1.0 - smoothstep01((s_b - 0.72) / 0.22)) * w_z_front, 0.0)
     m_bw = np.clip(bw_mpfb / 0.55, 0.0, 1.0)
 
-    # Dedicated strictly-monotonic petite A-cup spline (`s=0..1`) + COMBINED cotangent curvature fairing
-    # directly on `V_aa[:, 2]` across the ENTIRE breast & lower-pole IMF transition (ZERO 18->54->28 deg crease!)
-    dz_aa_k = np.array([0.0, 4.0, 8.2, 13.4, 18.4, 21.4, 20.6, 17.0, 11.2, 4.6, 1.0, 0.0], dtype=np.float64)
-    dy_aa_k = np.array([0.0, -0.3, -0.8, -1.5, -2.0, -1.8, -1.4, -0.8, -0.4, -0.1, 0.0, 0.0], dtype=np.float64)
+    # Dedicated strictly-monotonic petite perky A-cup spline (`s=0..1`) + COMBINED cotangent curvature fairing
+    dz_aa_k = np.array([0.0, 4.5, 9.6, 15.2, 19.6, 20.8, 18.2, 13.0, 7.0, 2.2, 0.3, 0.0], dtype=np.float64)
+    dy_aa_k = np.array([0.0, 0.0, 0.2, 0.6, 1.0, 1.2, 1.0, 0.6, 0.2, 0.0, 0.0, 0.0], dtype=np.float64)
     dz_aa = np.where(in_b, np.maximum(smooth_spline(s_knots, dz_aa_k, s_cl), 0.0) * h_dome, 0.0)
     dy_aa = np.where(in_b, smooth_spline(s_knots, dy_aa_k, s_cl) * h_drop, 0.0)
     dV_aa_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    dV_aa_mm[:, 0] = sx * (dz_aa * 0.11 * w_splay)
+    dV_aa_mm[:, 0] = sx * (dz_aa * 0.08 * w_splay)
     dV_aa_mm[:, 1] = dy_aa
-    dV_aa_mm[:, 2] = dz_aa + 2.0 * w_tail
+    dV_aa_mm[:, 2] = dz_aa + 1.6 * w_tail
     V_aa_pre = V_rib + np.where((s_b > 0.0)[:, None], dV_aa_mm, 0.0) * 1e-3
-    # Cotangent-fair the COMBINED A-cup surface `V_aa_pre[:, 2]` across the ENTIRE chest (`s_b > 0.0`,
-    # fading cleanly to 0 at `s_b <= 0` so locked rib wall stays 0.000000 mm -> 100% silky underside return!)
+    # Cotangent-fair the COMBINED A-cup surface `V_aa_pre[:, 2]` across the ENTIRE chest (`s_b > 0.0`)
     w_aa_fair = np.where(
-        (s_b > 0.0) & (y >= 1198.0) & (ax < 134.0) & (z > 42.0),
-        smoothstep01(s_b / 0.03) * (1.0 - smoothstep01((s_b - 0.85) / 0.15)) * (1.0 - smoothstep01((ax - 115.0) / 20.0)),
+        (s_b > 0.0) & (y >= 1198.0) & (ax < 130.0) & (z > 42.0),
+        smoothstep01(s_b / 0.03) * (1.0 - smoothstep01((s_b - 0.80) / 0.16)) * (1.0 - smoothstep01((ax - 110.0) / 20.0)),
         0.0,
     )
     V_aa_pre[:, 2] = cotangent_fair_scalar(V_aa_pre[:, 2] * 1000.0, cot_u, cot_v, cot_w, w_aa_fair, iters=(18 if smooth_iters <= 2 else 30), step=0.50) * 1e-3
-    V_aa = V_aa_pre + N_pre * (0.55 * nip_push[:, None] * 1e-3)
+    V_aa = V_aa_pre + N_nip * (0.68 * nip_push[:, None] * 1e-3)
     d_cup_min_mm = np.where((s_b > 0.0)[:, None], (V_aa - V_nat) * 1000.0, 0.0)
 
-    # DD-cup profile: broad lower-third fullness (peaks softly across s=0.14..0.38) + C2 medial onset!
-    dz_dd_k = np.array([0.0, 10.0, 19.0, 25.5, 27.5, 25.5, 21.5, 15.5, 9.0, 3.5, 0.5, 0.0], dtype=np.float64)
-    dy_dd_k = np.array([0.0, -7.2, -12.4, -14.8, -13.8, -11.4, -8.4, -5.0, -2.2, -0.5, 0.0, 0.0], dtype=np.float64)
-    # Upper-pole fullness vs broadly-rounded soft lower-pole belly (NO sharp point on Soft!)
-    dz_up_k = np.array([0.0, -3.5, -5.5, -4.5, +1.0, +6.0, +9.0, +8.5, +5.5, +2.0, 0.3, 0.0], dtype=np.float64)
-    dy_up_k = np.array([0.0, +6.5, +11.2, +13.5, +13.0, +10.8, +7.8, +4.5, +2.0, +0.4, 0.0, 0.0], dtype=np.float64)
-    dz_sf_k = np.array([0.0, +4.0, +6.8, +7.6, +6.2, +2.5, -2.5, -5.2, -4.2, -1.8, -0.3, 0.0], dtype=np.float64)
-    dy_sf_k = np.array([0.0, -5.5, -9.5, -11.5, -11.0, -9.0, -6.5, -3.8, -1.5, -0.3, 0.0, 0.0], dtype=np.float64)
+    # DD-cup profile: lush rounded fullness around s=0.14..0.40 with natural moderate weight (NOT saggy!)
+    dz_dd_k = np.array([0.0, 9.5, 18.0, 24.0, 26.5, 25.5, 21.5, 14.5, 7.5, 2.2, 0.3, 0.0], dtype=np.float64)
+    dy_dd_k = np.array([0.0, -2.9, -5.3, -7.2, -7.6, -6.8, -4.8, -2.4, -0.8, -0.1, 0.0, 0.0], dtype=np.float64)
+    # Perky (`firmness=1.0`): extra upper-pole lift & tautness; Soft (`firmness=0.0`): gentle natural gravity drop
+    dz_up_k = np.array([0.0, -0.9, -0.8, +0.4, +2.9, +5.2, +6.6, +5.6, +3.2, +1.0, 0.2, 0.0], dtype=np.float64)
+    dy_up_k = np.array([0.0, +1.2, +2.6, +4.3, +5.8, +6.6, +5.7, +3.5, +1.5, +0.3, 0.0, 0.0], dtype=np.float64)
+    dz_sf_k = np.array([0.0, +3.1, +5.8, +6.8, +5.8, +1.5, -3.3, -5.8, -4.1, -1.7, -0.3, 0.0], dtype=np.float64)
+    dy_sf_k = np.array([0.0, -4.7, -8.7, -12.2, -13.6, -12.8, -10.0, -6.0, -2.6, -0.5, 0.0, 0.0], dtype=np.float64)
 
     dz_dd = np.where(in_b, smooth_spline(s_knots, dz_dd_k, s_cl) * h_full, 0.0)
     dy_dd = np.where(in_b, smooth_spline(s_knots, dy_dd_k, s_cl) * h_drop, 0.0)
@@ -907,17 +915,17 @@ def evaluate_stage_b_chest_on_mesh(
     retract_mm = (V_rib - V_nat) * 1000.0
 
     d_cup_max_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    d_cup_max_mm[:, 0] = sx * (9.5 * (dz_dd / 27.5) * w_splay)
+    d_cup_max_mm[:, 0] = sx * (8.5 * (dz_dd / 26.5) * w_splay)
     d_cup_max_mm[:, 1] = dy_dd
     d_cup_max_mm[:, 2] = dz_dd
 
     d_firm_max_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    d_firm_max_mm[:, 0] = -sx * (3.2 * g_vol_dd * w_splay)
+    d_firm_max_mm[:, 0] = -sx * (2.8 * g_vol_dd * w_splay)
     d_firm_max_mm[:, 1] = dy_up
     d_firm_max_mm[:, 2] = dz_up
 
     d_firm_min_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    d_firm_min_mm[:, 0] = sx * (3.0 * g_vol_dd * w_splay)
+    d_firm_min_mm[:, 0] = sx * (3.2 * g_vol_dd * w_splay)
     d_firm_min_mm[:, 1] = dy_sf
     d_firm_min_mm[:, 2] = dz_sf
 
@@ -927,18 +935,18 @@ def evaluate_stage_b_chest_on_mesh(
             arr_d[:, c_ax] = cotangent_fair_scalar(arr_d[:, c_ax], cot_u, cot_v, cot_w, w_fair, iters=smooth_iters + 2, step=0.45)
         arr_d[:] = np.where((s_b > 0.0)[:, None], arr_d, 0.0)
 
-    # 5. Clean `Supported` (Sports Bra athletic lift) & `Compressed` (Plate Armor binder) from NEW Natural base!
+    # 5. Clean `Supported` (Sports Bra athletic lift & gentle containment) & `Compressed` (Plate Armor binder)
     d_sup_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    d_sup_mm[:, 0] = -sx * (6.5 * g_vol_dd * w_splay)
-    d_sup_mm[:, 1] = dy_up * 1.15
-    d_sup_mm[:, 2] = dz_up * 0.95 - 3.0 * g_vol_dd
-    d_sup_mm[:, 2] -= 1.8 * w_papilla * smoothstep01((z - 60.0) / 25.0)
+    d_sup_mm[:, 0] = -sx * (5.0 * g_vol_dd * w_splay)
+    d_sup_mm[:, 1] = dy_up * 0.70
+    d_sup_mm[:, 2] = dz_up * 0.65 - 4.0 * g_vol_dd
+    d_sup_mm[:, 2] -= (relief_mm - 0.5) * w_papilla * smoothstep01((z - 60.0) / 25.0)
     V_sup = V_nat + d_sup_mm * 1e-3
 
     d_cmp_mm = np.zeros((len(V0), 3), dtype=np.float64)
-    d_cmp_mm[:, 0] = -sx * (4.5 * g_vol_dd * w_splay)
-    d_cmp_mm[:, 1] = dy_up * 1.10
-    d_cmp_mm[:, 2] = retract_mm[:, 2] * 0.44 * m_cup + np.maximum(dz_up, 0.0) * 0.65 - 2.0 * w_papilla * smoothstep01((z - 60.0) / 25.0)
+    d_cmp_mm[:, 0] = -sx * (4.0 * g_vol_dd * w_splay)
+    d_cmp_mm[:, 1] = dy_up * 0.65
+    d_cmp_mm[:, 2] = retract_mm[:, 2] * 0.44 * m_cup + np.maximum(dz_up, 0.0) * 0.50 - (relief_mm - 0.3) * w_papilla * smoothstep01((z - 60.0) / 25.0)
     V_cmp = V_nat + d_cmp_mm * 1e-3
 
     # 6. Soft-Body Physics Weight Masks (for Stage C — seeded from CC0 MPFB2 `weights.game_engine_with_breast.json`!)
@@ -1350,12 +1358,76 @@ V1, F1 = d_ref["V_nat"].astype(np.float64), d_ref["F_ref"].astype(np.int32)
 tc1, tcf1 = d_ref["tc_ref"].astype(np.float32), d_ref["tcf_ref"].astype(np.int32)
 s_mhr = d_ref["s_mhr"].astype(np.float64)
 
-# Build silky Catmull-Clark Subsurf Level-2 HP directly from Refined LOD1+ (0.00 mm registration error!)
+# Build silky Catmull-Clark Subsurf Level-3 HP directly from Refined LOD1+ (0.00 mm registration error!)
+# AND sculpt crisp high-resolution anatomical nipple/areola micro-relief directly onto the Subsurf-3 vertices
+# (rounded papilla crown + subtle peri-papilla collar sulcus + organic asymmetric Montgomery tubercles +
+# fine radial areolar micro-creasing) so the 4K Cycles normal & micro-AO maps read realistically!
 ob_tgt = make_mesh("TGT_REF_B", V1, F1, tc=tc1, tcf=tcf1)
 ob_hp = make_mesh("HP_SUBSURF_B", V1, F1)
 sub = ob_hp.modifiers.new("Subsurf", "SUBSURF")
-sub.levels = 2
-sub.render_levels = 2
+sub.levels = 3
+sub.render_levels = 3
+bpy.context.view_layer.update()
+deps = bpy.context.evaluated_depsgraph_get()
+ob_eval = ob_hp.evaluated_get(deps)
+me_hp = bpy.data.meshes.new_from_object(ob_eval)
+me_hp.polygons.foreach_set("use_smooth", [True] * len(me_hp.polygons))
+bpy.data.objects.remove(ob_hp, do_unlink=True)
+ob_hp = bpy.data.objects.new("HP_SUBSURF_B", me_hp)
+bpy.context.collection.objects.link(ob_hp)
+
+# Locate exact L & R nipple 3D centers in Blender coords (X=MHR_X, Y=-MHR_Z, Z=MHR_Y)
+V_hp_bl = np.empty((len(me_hp.vertices), 3), dtype=np.float64)
+me_hp.vertices.foreach_get("co", V_hp_bl.reshape(-1))
+ap_idx_ref = int(d_ref["apex_vert_idx"][0]) if "apex_vert_idx" in d_ref else int(np.where((V1[:, 0] > 0.045) & (V1[:, 1] > 1.22) & (V1[:, 1] < 1.30) & (V1[:, 2] > 0.12))[0][np.argmax(V1[(V1[:, 0] > 0.045) & (V1[:, 1] > 1.22) & (V1[:, 1] < 1.30) & (V1[:, 2] > 0.12), 2])])
+ap_L_mhr = V1[ap_idx_ref].astype(np.float64)
+ap_R_mhr = ap_L_mhr.copy(); ap_R_mhr[0] = -ap_R_mhr[0]
+# Micro-sculpt on Subsurf-3 vertices around both nipple centers along exact upward-forward anatomical axis!
+for side_idx, ap_mhr in enumerate((ap_L_mhr, ap_R_mhr)):
+    sx_s = 1.0 if ap_mhr[0] >= 0.0 else -1.0
+    ap_bl = np.array([ap_mhr[0], -ap_mhr[2], ap_mhr[1]], dtype=np.float64)
+    # Forward-slightly-upward axis in Blender coords: X=sx*0.17, Y=-0.973 (fwd), Z=+0.155 (up +8.5 deg!)
+    ax_fwd = np.array([sx_s * 0.17, -0.973, 0.155], dtype=np.float64)
+    ax_fwd /= np.linalg.norm(ax_fwd)
+    # Local orthonormal tangent frame (u_tan, v_tan) perpendicular to ax_fwd
+    up_ref = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    u_tan = np.cross(up_ref, ax_fwd); u_tan /= np.linalg.norm(u_tan)
+    v_tan = np.cross(ax_fwd, u_tan); v_tan /= np.linalg.norm(v_tan)
+    dv = V_hp_bl - ap_bl[None, :]
+    d_n = dv @ ax_fwd
+    du = dv @ u_tan
+    dw = dv @ v_tan
+    r_mm = np.sqrt(du * du + dw * dw) * 1000.0
+    near = (r_mm < 22.0) & (np.abs(d_n) < 0.025)
+    idx_n = np.where(near)[0]
+    if len(idx_n) > 0:
+        rn = r_mm[idx_n]
+        ang = np.arctan2(dw[idx_n], du[idx_n])
+        # 1. Crisp rounded papilla micro-crown (+0.95 mm flat-rounded cylinder-dome) + faint central lobulation
+        pap_crown = 0.95 * np.exp(-0.5 * (rn / 4.4) ** 3.2)
+        pap_lob = 0.14 * np.exp(-0.5 * (rn / 3.2) ** 2.0) * (np.sin(3.0 * ang + 0.4 * side_idx) * 0.6 + np.cos(5.0 * ang - 0.7) * 0.4)
+        # 2. Clean soft peri-papilla collar sulcus (-0.30 mm around r=5.0..6.8 mm)
+        collar = -0.30 * np.exp(-0.5 * ((rn - 5.6) / 1.05) ** 2.0)
+        # 3. 9 organic asymmetric Montgomery gland tubercles around r=9..15.5 mm
+        mont = np.zeros_like(rn)
+        rng_m = np.random.default_rng(701 + side_idx * 97)
+        for ti in range(9):
+            th_t = (ti + rng_m.uniform(-0.28, 0.28)) * (2.0 * np.pi / 9.0) + 0.35 * side_idx
+            rr_t = rng_m.uniform(9.2, 15.2)
+            rad_t = rng_m.uniform(1.25, 1.85)
+            h_t = rng_m.uniform(0.24, 0.38)
+            tx_t = rr_t * np.cos(th_t)
+            ty_t = rr_t * np.sin(th_t)
+            d_t = np.sqrt((du[idx_n] * 1000.0 - tx_t) ** 2 + (dw[idx_n] * 1000.0 - ty_t) ** 2)
+            mont += h_t * np.exp(-0.5 * (d_t / rad_t) ** 2.2)
+        # 4. Subtle radial areolar skin micro-pebbling (r=6..16 mm)
+        ar_band = np.exp(-0.5 * ((rn - 10.8) / 3.6) ** 2.0)
+        rad_tex = 0.09 * ar_band * (np.sin(14.0 * ang + 0.5 * rn) * 0.55 + np.cos(21.0 * ang - 0.8 * rn) * 0.45)
+        disp_mm = pap_crown + pap_lob + collar + mont + rad_tex
+        V_hp_bl[idx_n] += ax_fwd[None, :] * (disp_mm[:, None] * 1e-3)
+
+me_hp.vertices.foreach_set("co", V_hp_bl.astype(np.float32).reshape(-1))
+me_hp.update()
 bpy.context.view_layer.update()
 
 # Non-crossing tight cage inside IMF (2.5 mm) and 6.0 mm elsewhere
@@ -1516,46 +1588,84 @@ print("[BLENDER STAGE B BAKE DONE]", flush=True)
     nrm_out_u8 = np.where((m > 1e-4)[..., None], np.clip(nrm_out + 0.5, 0, 255).astype(np.uint8), nrm_orig.astype(np.uint8))
     Image.fromarray(nrm_out_u8, mode="RGBA").save(OUT_SKIN / "female_normal_dx_rgba_4k.png")
 
-    # 2. Subtle non-ghosting static IMF contact AO into RM.b (clamped floor >= 0.72 so lifted sports bra / A-cup
-    #    NEVER shows a dark ghost crease! Preserves R=roughness, G=mask_D, A verbatim outside chest!)
+    # 2. Subtle non-ghosting static IMF contact AO into RM.b (clamped floor >= 0.72) AND realistic
+    #    areola/papilla PBR roughness contrast into RM.r (satiny sheen on papilla tip, softly textured matte areola!)
     ao_subtle = np.clip(0.72 + 0.28 * np.clip((hp_ao - 0.18) / 0.72, 0.0, 1.0), 0.72, 1.0)
     rm_out = rm_orig.copy()
     orig_ao = rm_orig[..., 2].astype(np.float32) / 255.0
-    # Replace old chest AO cleanly (avoiding stale Meshy under-bust AO bands!)
     new_ao = orig_ao * (1.0 - m) + ao_subtle * m
     rm_out[..., 2] = np.where(m > 1e-4, np.clip(new_ao * 255.0 + 0.5, 0, 255).astype(np.uint8), rm_orig[..., 2])
-    # Clear stale old-position mask_D inside breast mound while preserving sternal valley & costal arches below!
-    Image.fromarray(rm_out, mode="RGBA").save(OUT_SKIN / "female_rm_rgba_4k.png")
 
-    # 3. Albedo: cleanly heal out old x=±60 painted areolae and paint subtle natural anatomically-aligned
-    #    areola & nipple right onto the NEW Natural breast apex UV coordinates!
+    # 3. Albedo & Roughness: cleanly heal ALL old painted areolae, then apply pore-preserving
+    #    multi-frequency feathered pigmentation + Montgomery tubercle highlights + papilla sheen!
     H, W = alb_orig.shape[:2]
     alb_out = alb_orig.copy()
-    # Clean chest skin donor swatch (same warm tone & fine micro-variation, zero old nipple blotch!)
+    rgh_out = rm_orig[..., 0].astype(np.float32)
+    # Clean chest skin donor swatch (same warm tone & fine dermal micro-variation, zero old nipple blotch!)
     skin_patch = alb_orig[2180:2436, 900:1156]
     skin_tile = np.tile(skin_patch, (H // skin_patch.shape[0] + 1, W // skin_patch.shape[1] + 1, 1))[:H, :W]
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
 
-    # Erase old painted areolae at UV (0.2826, 0.6202) and (0.2193, 0.6203)
-    for ou, ov in ((0.2826, 0.6202), (0.2193, 0.6203)):
+    # Erase ALL legacy areolae (Meshy orig + previous Stage B v5 positions) cleanly before painting new apex!
+    for ou, ov in ((0.2826, 0.6202), (0.2193, 0.6203), (0.2929, 0.6306), (0.2091, 0.6306)):
         r_old = np.sqrt((xx - ou * W) ** 2 + (yy - ov * H) ** 2)
-        w_heal = 1.0 - smoothstep01((r_old - 42.0) / 28.0)
+        w_heal = 1.0 - smoothstep01((r_old - 46.0) / 30.0)
         alb_out = alb_out * (1.0 - w_heal[..., None]) + skin_tile * w_heal[..., None]
 
-    # Paint subtle natural feathered areola (r~36 px = ~17 mm) + slightly warmer nipple papilla (r~11 px = ~5 mm)
-    # right on the NEW anatomical apex UV!
-    areola_rgb = np.array([170.0, 114.0, 96.0], dtype=np.float32)
-    papilla_rgb = np.array([156.0, 100.0, 84.0], dtype=np.float32)
-    for nu, nv in (ap_uv_L, ap_uv_R):
+    # Photorealistic pore-preserving areola & nipple pigmentation + roughness contrast on NEW perky apex UV!
+    # Preserves 100% of underlying fine dermal grain by multiplying skin albedo + subtle organic mottling!
+    ar_mul = np.array([0.84, 0.67, 0.62], dtype=np.float32)
+    pap_mul = np.array([0.78, 0.59, 0.54], dtype=np.float32)
+    ar_tint = np.array([168.0, 108.0, 92.0], dtype=np.float32)
+    pap_tint = np.array([152.0, 94.0, 80.0], dtype=np.float32)
+    for side_idx, (nu, nv) in enumerate((ap_uv_L, ap_uv_R)):
         cx, cy = nu * W, nv * H
-        # Slight organic edge feathering (avoid hard stamped circle!)
-        ang = np.arctan2(yy - cy, xx - cx)
-        r_mod = 1.0 + 0.04 * np.sin(3.0 * ang) + 0.025 * np.cos(5.0 * ang + 0.7)
-        r_px = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / r_mod
-        w_ar = (1.0 - smoothstep01((r_px - 24.0) / 16.0)) * 0.88
-        w_np = (1.0 - smoothstep01((r_px - 6.0) / 7.5)) * 0.60
-        alb_out = alb_out * (1.0 - w_ar[..., None]) + areola_rgb * w_ar[..., None]
-        alb_out = alb_out * (1.0 - w_np[..., None]) + papilla_rgb * w_np[..., None]
+        dxp, dyp = xx - cx, yy - cy
+        ang = np.arctan2(dyp, dxp)
+        # Multi-frequency organic irregular feathered contour (ZERO stamped circle!)
+        r_mod = (
+            1.0
+            + 0.048 * np.sin(3.0 * ang + 0.5 * side_idx)
+            + 0.032 * np.cos(5.0 * ang + 0.9)
+            + 0.018 * np.sin(7.0 * ang - 0.4)
+        )
+        r_px = np.sqrt(dxp * dxp + dyp * dyp) / r_mod
+        # Fine dermal transition stipple noise for organic outer feathering
+        rng_n = np.random.default_rng(409 + side_idx * 37)
+        stip = (
+            np.sin(0.28 * dxp + 0.19 * dyp + 1.1 * side_idx) * np.cos(0.23 * dyp - 0.17 * dxp)
+            + 0.5 * np.sin(0.61 * dxp - 0.53 * dyp)
+        )
+        r_org = r_px + 2.2 * stip
+        # Soft outer feathered halo (r=22..40 px ~ 11..19 mm) + fuller mid-areola + crisp papilla (r=0..11 px)
+        w_ar = (1.0 - smoothstep01((r_org - 20.0) / 18.0)) * (0.76 + 0.06 * stip)
+        w_ar = np.clip(w_ar, 0.0, 0.85)
+        w_np = (1.0 - smoothstep01((r_px - 7.5) / 6.5)) * 0.72
+        # Subtle warm-lighter highlights on the 9 Montgomery gland positions matching the 3D micro-sculpt!
+        w_mont = np.zeros_like(r_px)
+        rng_m = np.random.default_rng(701 + side_idx * 97)
+        for ti in range(9):
+            th_t = (ti + rng_m.uniform(-0.28, 0.28)) * (2.0 * np.pi / 9.0) + 0.35 * side_idx
+            rr_t = rng_m.uniform(19.0, 31.0)  # px (~9.2..15.2 mm)
+            rad_t = rng_m.uniform(2.6, 3.8)
+            tx_t = rr_t * np.cos(th_t)
+            ty_t = rr_t * np.sin(th_t)
+            w_mont += 0.22 * np.exp(-0.5 * ((dxp - tx_t) ** 2 + (dyp - ty_t) ** 2) / (rad_t * rad_t))
+        w_mont = np.clip(w_mont, 0.0, 0.28) * (w_ar > 0.12)
+
+        # Blend multiplicative pore-preserving tone (70%) + subtle warm melanin target (30%)!
+        ar_target = 0.70 * (alb_out * ar_mul[None, None, :]) + 0.30 * ar_tint[None, None, :]
+        pap_target = 0.65 * (alb_out * pap_mul[None, None, :]) + 0.35 * pap_tint[None, None, :]
+        alb_out = alb_out * (1.0 - w_ar[..., None]) + ar_target * w_ar[..., None]
+        alb_out = alb_out * (1.0 - w_np[..., None]) + pap_target * w_np[..., None]
+        # Subtle warmer-lighter highlight on Montgomery tubercles
+        alb_out = alb_out + w_mont[..., None] * np.array([14.0, 10.0, 8.0], dtype=np.float32)[None, None, :]
+        # PBR roughness contrast: slightly smoother satiny papilla tip, subtly matte pebbled areola ring
+        rgh_mod = 1.0 + 0.07 * (w_ar * (1.0 - w_np)) - 0.16 * w_np
+        rgh_out = np.clip(rgh_out * rgh_mod, 45.0, 245.0)
+
+    rm_out[..., 0] = np.where(m > 1e-4, np.clip(rgh_out + 0.5, 0, 255).astype(np.uint8), rm_orig[..., 0])
+    Image.fromarray(rm_out, mode="RGBA").save(OUT_SKIN / "female_rm_rgba_4k.png")
 
     alb_u8 = np.where((m > 1e-4)[..., None], np.clip(alb_out + 0.5, 0, 255).astype(np.uint8), alb_orig.astype(np.uint8))
     Image.fromarray(alb_u8, mode="RGB").save(OUT_SKIN / "female_albedo_4k.png")
@@ -1654,7 +1764,7 @@ def main():
         assert a["locked_posterior_max_mm"] == 0.0
         assert a["locked_neck_max_mm"] == 0.0
 
-    # Save Refined LOD1+ & LOD0 Stage B assets
+    # Save Refined LOD1+ & LOD0 Stage B assets (include exact apex_vert_idx for 0.0 mm Subsurf-3 micro-sculpt!)
     np.savez(
         OUT_REF,
         V_ref_base=V_ref_base.astype(np.float32),
@@ -1680,6 +1790,7 @@ def main():
         phys_breast_r=res_ref["phys_breast_r"],
         phys_glute_l=res_ref["phys_glute_l"],
         phys_glute_r=res_ref["phys_glute_r"],
+        apex_vert_idx=np.array([res_ref["audit"]["apex_vert_idx"]], dtype=np.int32),
         skull_shift_z_m=bs["skull_shift_z_m"] if "skull_shift_z_m" in bs else np.array([-0.024], dtype=np.float32),
     )
     np.savez(
