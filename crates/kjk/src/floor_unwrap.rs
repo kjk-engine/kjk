@@ -468,6 +468,76 @@ pub(crate) fn write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A mesh of one triangle with `texture`, for the checks.
+#[cfg(any(test, feature = "probes"))]
+fn mesh(texture: &str) -> MeshIr {
+    MeshIr {
+        node: 0,
+        positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 1.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        uv2: Vec::new(),
+        indices: vec![0, 1, 2],
+        texture: Some(texture.into()),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        dangly: None,
+        referenced: false,
+        skin: None,
+    }
+}
+
+/// The checks of the side layout (`kjk::probes::side_charts`), on a box of
+/// 2 by 1 by 1 m made here, 8 corners shared by its 12 triangles: it is
+/// laid out as 6 charts, one for each face, with each face's 4 corners
+/// copied (24 corners, 36 indices), and no two faces' rectangles overlap
+/// or leave the block.
+#[cfg(feature = "probes")]
+pub(crate) fn side_chart_probes() -> sim::probe::Checks {
+    let positions: Vec<[f32; 3]> = (0..8)
+        .map(|c| [2.0 * (c & 1) as f32, ((c >> 1) & 1) as f32, ((c >> 2) & 1) as f32])
+        .collect();
+    let faces: [[u32; 4]; 6] = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let mut cube = mesh("crate");
+    cube.positions = positions.clone();
+    cube.normals = vec![[0.0, 0.0, 1.0]; 8];
+    cube.uv1 = vec![[0.0; 2]; 8];
+    cube.indices = indices;
+    let charted = side_charts(&cube, &positions, &cube.normals);
+    let counts = (charted.charts, charted.positions.len(), charted.uv1.len(), charted.indices.len());
+    let counted = if counts == (6, 24, 24, 36) {
+        Ok("6 charts, 24 corners, 36 indices".to_string())
+    } else {
+        Err(format!("charts, corners, uv1 and indices are {counts:?}, not (6, 24, 24, 36)"))
+    };
+    let mut rects: Vec<[f32; 4]> = Vec::new();
+    let mut apart = Ok(format!("6 faces apart on a block of {:.2} m", charted.side));
+    for face in charted.indices.chunks(6) {
+        let uv: Vec<[f32; 2]> = face.iter().map(|&k| charted.uv[k as usize]).collect();
+        let least = uv.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+        let most = uv.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+        if most[0] > charted.side + 1e-4 || most[1] > charted.side + 1e-4 {
+            apart = Err(format!("{least:?}..{most:?} leaves the block of {}", charted.side));
+        }
+        for r in &rects {
+            let clear = most[0] <= r[0] + 1e-4 || r[2] <= least[0] + 1e-4 || most[1] <= r[1] + 1e-4 || r[3] <= least[1] + 1e-4;
+            if !clear {
+                apart = Err(format!("{least:?}..{most:?} overlaps {r:?}"));
+            }
+        }
+        rects.push([least[0], least[1], most[0], most[1]]);
+    }
+    vec![("a box has a chart for each face", counted), ("the faces' charts do not overlap", apart)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,30 +555,6 @@ mod tests {
                     || b[1] + sb[1] + 1.0 <= a[1] + 1e-4;
                 assert!(apart, "{a:?} {sa:?} and {b:?} {sb:?} are closer than the gap");
             }
-        }
-    }
-
-    fn mesh(texture: &str) -> MeshIr {
-        MeshIr {
-            node: 0,
-            positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 1.0]],
-            normals: vec![[0.0, 0.0, 1.0]; 3],
-            uv1: vec![[0.0; 2]; 3],
-            uv2: Vec::new(),
-            indices: vec![0, 1, 2],
-            texture: Some(texture.into()),
-            lightmap: None,
-            transparency_hint: 0,
-            skinned: false,
-            shadow: false,
-            self_illum: [0.0; 3],
-            alpha: 1.0,
-            ambient: [1.0; 3],
-            diffuse: [1.0; 3],
-            uv_scroll: None,
-            dangly: None,
-            referenced: false,
-            skin: None,
         }
     }
 
@@ -541,39 +587,5 @@ mod tests {
         assert_eq!(done.steep, 0);
         let extras = model_glb::asset_extras(&done.glb).unwrap();
         assert_eq!(extras["generator"], GENERATOR);
-    }
-
-    #[test]
-    fn a_box_laid_out_from_the_sides_has_a_chart_for_each_face() {
-        // A box of 2 by 1 by 1 m, 8 corners shared by its 12 triangles.
-        let positions: Vec<[f32; 3]> = (0..8)
-            .map(|c| [2.0 * (c & 1) as f32, ((c >> 1) & 1) as f32, ((c >> 2) & 1) as f32])
-            .collect();
-        let faces: [[u32; 4]; 6] = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
-        let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
-        let mut cube = mesh("crate");
-        cube.positions = positions.clone();
-        cube.normals = vec![[0.0, 0.0, 1.0]; 8];
-        cube.uv1 = vec![[0.0; 2]; 8];
-        cube.indices = indices;
-        let charted = side_charts(&cube, &positions, &cube.normals);
-        assert_eq!(charted.charts, 6);
-        assert_eq!(charted.positions.len(), 24);
-        assert_eq!(charted.uv1.len(), 24);
-        assert_eq!(charted.indices.len(), 36);
-        // No two triangles of different faces share a texel: each face's
-        // corners fill a rectangle of its own on the block.
-        let mut rects: Vec<[f32; 4]> = Vec::new();
-        for face in charted.indices.chunks(6) {
-            let uv: Vec<[f32; 2]> = face.iter().map(|&k| charted.uv[k as usize]).collect();
-            let least = uv.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
-            let most = uv.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
-            assert!(most[0] <= charted.side + 1e-4 && most[1] <= charted.side + 1e-4);
-            for r in &rects {
-                let apart = most[0] <= r[0] + 1e-4 || r[2] <= least[0] + 1e-4 || most[1] <= r[1] + 1e-4 || r[3] <= least[1] + 1e-4;
-                assert!(apart, "{least:?}..{most:?} overlaps {r:?}");
-            }
-            rects.push([least[0], least[1], most[0], most[1]]);
-        }
     }
 }
