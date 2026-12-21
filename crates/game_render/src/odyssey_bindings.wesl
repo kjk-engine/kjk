@@ -488,7 +488,8 @@ struct WeatherParams {
 // structures, as the mesh's own instance would carry it
 // (`ray_structures.rs`'s `numbers`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(18) var<storage, read> ray_numbers: array<u32>;
-
+}
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
 struct DdgiHeader {
     near_origin_flags: vec4<i32>,
     near_spacing_frame: vec4<f32>,
@@ -541,6 +542,15 @@ struct RtDirectGrid {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(30) var<storage, read> ddgi: DdgiVolume;
 @group(constants::MATERIAL_BIND_GROUP) @binding(31) var<storage, read> rt_direct: RtDirectGrid;
+}
+@if(COMPUTE_SHADOW_RAYS) {
+struct ShadowRaysOut {
+    vp_bounds: vec4<f32>,
+    dims_flags: vec4<u32>,
+    pixels: array<vec4<u32>>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(43) var<storage, read> shadow_rays_out: ShadowRaysOut;
 }
 const MAX_LIGHTS: u32 = 32u;
 const TILE_MASK_WORDS: u32 = 144u;

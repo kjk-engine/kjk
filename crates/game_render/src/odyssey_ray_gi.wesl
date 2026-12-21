@@ -7,10 +7,10 @@ import kjk::odyssey_bindings::{
     DDGI_NEAR_DIM_X, DDGI_NEAR_DIM_Y, DDGI_NEAR_DIM_Z, DDGI_TOTAL_COUNT, RT_DI_FULL_PIXELS,
     RT_DI_H, RT_DI_PIXELS, RT_DI_W
 };
-@if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_bindings::{ddgi, rt_direct};
 import kjk::odyssey_helpers::{safe_normalize};
 
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
 
 fn ddgi_near_slot_of(cell: vec3<i32>) -> u32 {
     let sx = u32(cell.x) & 15u;

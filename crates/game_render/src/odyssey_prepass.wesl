@@ -10,7 +10,7 @@
 // normal.
 
 import bevy_pbr::prepass::io::VertexOutput;
-@if(PREPASS_FRAGMENT) import bevy_pbr::prepass::io::FragmentOutput;
+@if(PREPASS_FRAGMENT && !(COMPUTE_SHADOW_RAYS && NORMAL_PREPASS && MOTION_VECTOR_PREPASS)) import bevy_pbr::prepass::io::FragmentOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
@@ -44,6 +44,84 @@ const OPAQUE_TEXTURE: u32 = 256u;
 // As `odyssey.wesl` has them (`material::PUNCH_THROUGH_CUT`).
 const PUNCH_THROUGH: u32 = 2097152u;
 const PUNCH_THROUGH_CUT: f32 = 0.35;
+
+@if(COMPUTE_SHADOW_RAYS && PREPASS_FRAGMENT && NORMAL_PREPASS && MOTION_VECTOR_PREPASS) {
+const SR_HAS_LIGHTMAP: u32 = 8u;
+const SR_STATIC: u32 = 16u;
+const SR_UNLIT: u32 = 32u;
+const SR_SHADOWED: u32 = 1024u;
+const SR_ROOM: u32 = 2048u;
+const SR_LAMP_TEXELS: u32 = 65536u;
+const SR_DARK_UNLIT: u32 = 131072u;
+const SR_WATER_OR_TOP: u32 = 0xc0c00000u; // WATER | ON_TOP | OPAQUE_WATER | SHORE_WATER
+const SR_VIS_ROOMS: u32 = 128u;
+const SR_OWNER_TAG: u32 = 0x80000000u;
+
+// Bit layout matching `shadow_rays.wesl::SURF_*`:
+const SURF_VALID: u32 = 0x80000000u;
+const SURF_ROOM: u32 = 0x40000000u;
+const SURF_SHADOWED: u32 = 0x20000000u;
+const SURF_UNLIT: u32 = 0x10000000u;
+const SURF_FLAG27: u32 = 0x08000000u;
+const SURF_HAS_NORMAL: u32 = 0x04000000u;
+const SURF_ID_MASK: u32 = 0x000fffffu;
+
+struct SurfaceIdFragmentOutput {
+    @location(0) normal: vec4<f32>,
+    @location(1) motion_vector: vec2<f32>,
+    @location(2) surface_id: u32,
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @builtin(frag_depth) frag_depth: f32,
+}
+
+fn pack_shadow_surface_id(in: VertexOutput) -> u32 {
+    let is_room = (params.flags & SR_ROOM) != 0u;
+    let shadowed = (params.flags & SR_SHADOWED) != 0u;
+    let is_unlit = (params.flags & SR_UNLIT) != 0u;
+    var flag27 = false;
+    if is_room && is_unlit {
+        var raw_self = params.self_illum.rgb;
+        if params.slot != 0u {
+            let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
+            raw_self = select(raw_self, moving.illum_alpha.rgb, moving.uv.z > 0.5);
+        }
+        let self_bright = max(raw_self.r, max(raw_self.g, raw_self.b)) > 0.05;
+        flag27 = ((params.flags & (SR_LAMP_TEXELS | SR_WATER_OR_TOP)) != 0u) || self_bright;
+    } else if !is_unlit {
+        let enhanced_foliage = is_room
+            && (params.flags & PUNCH_THROUGH) != 0u
+            && (params.flags & SR_HAS_LIGHTMAP) == 0u
+            && (params.flags & SR_DARK_UNLIT) == 0u;
+        flag27 = (params.flags & SR_STATIC) != 0u && !enhanced_foliage;
+    }
+@if(VERTEX_NORMALS) {
+    let has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
+} @else {
+    let has_normal = false;
+}
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    let raw_tag = get_tag(in.instance_index);
+} @else {
+    let raw_tag = 0u;
+}
+    var id20 = SURF_ID_MASK;
+    if is_room {
+        let clean = raw_tag & ~NEAR_CUT_TAG;
+        let room = select(SR_VIS_ROOMS, clean - 1u, clean != 0u && (clean & SR_OWNER_TAG) == 0u);
+        id20 = min(room, SR_VIS_ROOMS);
+    } else if (raw_tag & SR_OWNER_TAG) != 0u {
+        let owner = raw_tag & ~(SR_OWNER_TAG | NEAR_CUT_TAG);
+        id20 = select(owner, SURF_ID_MASK, owner >= SURF_ID_MASK);
+    }
+    return SURF_VALID
+        | select(0u, SURF_ROOM, is_room)
+        | select(0u, SURF_SHADOWED, shadowed)
+        | select(0u, SURF_UNLIT, is_unlit)
+        | select(0u, SURF_FLAG27, flag27)
+        | select(0u, SURF_HAS_NORMAL, has_normal)
+        | id20;
+}
+}
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: OdysseyParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_texture: texture_2d<f32>;
@@ -179,6 +257,24 @@ fn seen_normal(in: VertexOutput, front: bool) -> vec3<f32> {
 }
 }
 
+@if(COMPUTE_SHADOW_RAYS && PREPASS_FRAGMENT && NORMAL_PREPASS && MOTION_VECTOR_PREPASS) {
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceIdFragmentOutput {
+    // Before the cut, so the slopes are taken where every fragment runs.
+    let normal = seen_normal(in, front);
+    cut(in, front);
+    var out: SurfaceIdFragmentOutput;
+    out.normal = vec4<f32>(normal * 0.5 + vec3<f32>(0.5), 1.0);
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+    out.frag_depth = in.unclipped_depth;
+}
+    let now = view.unjittered_clip_from_world * in.world_position;
+    let then = previous_view_uniforms.unjittered_clip_from_world * in.previous_world_position;
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+    out.surface_id = pack_shadow_surface_id(in);
+    return out;
+}
+} @else {
 @if(PREPASS_FRAGMENT) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -208,5 +304,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) {
     cut(in, front);
+}
 }
 }
