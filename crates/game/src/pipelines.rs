@@ -266,9 +266,12 @@ pub struct WarmupStart;
 /// mesh out. A creature whose meshes need a pipeline nobody compiled yet
 /// would show without those meshes. While this entity is hidden, the
 /// warm-up (`warmup::show_when_compiled`) compiles the pipelines of the
-/// creature's meshes through stand-ins. Once they are compiled, it moves the
+/// creature's meshes through stand-ins. Once they are compiled, or at the
+/// latest 150 milliseconds after the creature was spawned, it moves the
 /// creature's models under this entity's parent, the scene's root, and
-/// despawns this entity. The creature then shows whole.
+/// despawns this entity. A mesh whose own pipelines are still compiling
+/// then is drawn with a substitute material whose pipelines are compiled
+/// (`substitute`), until its own are.
 #[derive(Component)]
 pub struct ShowWhenCompiled {
     /// When the creature was spawned.

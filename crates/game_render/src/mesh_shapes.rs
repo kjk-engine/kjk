@@ -424,8 +424,16 @@ pub fn probes() -> sim::probe::Checks {
             crate::prepass_wait::wait_probe(),
         ),
         (
-            "a creature made in play stays out of sight until its meshes' pipelines are compiled",
+            "a creature made in play waits out of sight for its meshes' pipelines for 150 ms at most",
             crate::warmup::held_probe(),
+        ),
+        (
+            "a pair drawn by a stand-in counts as compiled once the stand-in's main pass pipeline is",
+            crate::warmup::settle_probe(),
+        ),
+        (
+            "a mesh made in play is drawn as the nearest substitute whose pipelines are compiled",
+            crate::substitute::substitute_probe(),
         ),
         (
             "a creature shown after it waited hangs under the scene's root with its transform",

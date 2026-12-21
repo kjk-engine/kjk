@@ -843,9 +843,10 @@ pub fn track<H: RenderHub>(
     );
 }
 
-/// Whether a creature made in play waits out of sight until the pipelines
-/// of its meshes are compiled (`pipelines::ShowWhenCompiled`). It does when
-/// the game draws with a renderer, whose warm-up shows it again.
+/// Whether a creature made in play waits out of sight, for 150 milliseconds
+/// at most, while the pipelines of its meshes compile
+/// (`pipelines::ShowWhenCompiled`). It does when the game draws with a
+/// renderer, whose warm-up shows it again.
 #[derive(Clone, Copy)]
 struct Hold(bool);
 

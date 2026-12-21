@@ -68,6 +68,7 @@ mod sky_box;
 pub mod sky_haze;
 pub mod spawn;
 pub mod ssr;
+mod substitute;
 mod view_materials;
 pub mod volumetrics;
 pub mod warmup;

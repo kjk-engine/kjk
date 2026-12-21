@@ -30,11 +30,15 @@
 //! next module is planned (`prewarm_install`).
 //!
 //! A creature made in play (a conversation's, a script's, an encounter's)
-//! comes after its area's warm-up. It waits out of sight until the
-//! pipelines of all its meshes are compiled (`show_when_compiled`), so it
-//! never shows with a part missing. Its pairs are remembered for every area
-//! (`made_pairs_key`), and every later warm-up and pre-warm draws them, so
-//! the next creature made with them shows at once.
+//! comes after its area's warm-up. Each scene's warm-up also draws the pairs
+//! such a creature most likely needs with the area's lighting
+//! (`creature_basis`). A creature whose pairs are still not compiled waits
+//! out of sight for 150 milliseconds at most (`show_when_compiled`). A mesh
+//! of it whose pipelines take longer is then drawn with a substitute
+//! material whose pipelines are compiled (`substitute`), until its own are.
+//! Its pairs are remembered for every area (`made_pairs_key`), and every
+//! later warm-up and pre-warm draws them, so the next creature made with
+//! them shows at once with its own materials.
 
 use std::time::{Duration, Instant};
 
@@ -57,6 +61,7 @@ use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
+use crate::substitute::{PipelineWatch, Substitutes};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
@@ -76,11 +81,13 @@ impl Plugin for WarmupPlugin {
         let compiled = Compiled::default();
         kjk_game::pipelines::watch_render_world(render, compiled.clone());
         render.add_systems(Render, warm_screenshots.in_set(RenderSystems::Queue));
+        PipelineWatch::add_to(app);
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
             .init_resource::<PrewarmInstallSeen>()
             .init_resource::<HeldStandIns>()
+            .init_resource::<Substitutes>()
             .add_systems(
                 PostUpdate,
                 // After the made creatures are spawned (`made::track`), and
@@ -367,7 +374,7 @@ fn parse_bool_flag(word: &str) -> Option<bool> {
 /// (`format_odyssey_pair`). `None` for a line of another kind, or one that
 /// does not read. A legacy line with 21 flags reads with the 7 flags it
 /// lacks off.
-fn parse_odyssey_pair(line: &str) -> Option<(WarmupSpec, [&str; 3])> {
+pub(crate) fn parse_odyssey_pair(line: &str) -> Option<(WarmupSpec, [&str; 3])> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let ["odyssey", surface, rest @ ..] = words.as_slice() else {
         return None;
@@ -778,6 +785,19 @@ fn creature_basis(CreatureLight(plain): CreatureLight) -> impl Iterator<Item = S
         .map(|spec| format_odyssey_pair(spec, SKINNED_SHAPE))
 }
 
+/// The pairs a mesh of `shape` draws with `material`: the material's own,
+/// and its motion proxy's when it has one (`motion_proxy`).
+pub(crate) fn own_lines(material: &OdysseyMaterial, shape: &str) -> Vec<String> {
+    let spec = material.warmup_spec();
+    let proxy = material
+        .wants_proxy()
+        .then(|| spec.motion_proxy(material.has_discard_zero_alpha()));
+    std::iter::once(spec)
+        .chain(proxy)
+        .map(|spec| format_odyssey_pair(spec, shape))
+        .collect()
+}
+
 fn collect_pairs<'a>(
     read: (&Assets<Mesh>, &Shapes),
     odyssey_assets: &Assets<OdysseyMaterial>,
@@ -812,7 +832,9 @@ fn collect_pairs<'a>(
             continue;
         };
         let spec = mat.warmup_spec();
-        push(format_odyssey_pair(spec, &shape));
+        for line in own_lines(mat, &shape) {
+            push(line);
+        }
         if spec.culled
             && !spec.motion_only
             && !spec.wound_cap
@@ -827,12 +849,6 @@ fn collect_pairs<'a>(
                     culled: false,
                     ..spec
                 },
-                &shape,
-            ));
-        }
-        if mat.wants_proxy() {
-            push(format_odyssey_pair(
-                spec.motion_proxy(mat.has_discard_zero_alpha()),
                 &shape,
             ));
         }
@@ -1437,78 +1453,102 @@ fn learn(
     }
 }
 
-/// How long a creature made in play waits out of sight for the pipelines of
-/// its meshes (`ShowWhenCompiled`) before it is shown anyway. The prepass
-/// then still leaves out each mesh whose main pass cannot draw yet
-/// (`prepass_wait`), so a part that is not drawn never hides what is behind
-/// it.
-///
-/// On a cold driver cache, the main pass of a skinned blended head with ray
-/// traced shadows took 14 s on a player's NVIDIA card (issue 1287) and 19 s
-/// on an NVIDIA L4. A shorter wait would show such a creature without its
-/// head, so the wait is as long as the time after which a compiling pipeline
-/// counts as stuck (`pipelines::STUCK_COMPILING`, 30 s).
-const SHOWN_AFTER: Duration = Duration::from_secs(SHOWN_AFTER_SECONDS);
+/// How long a creature made in play waits out of sight at most for the
+/// pipelines of its meshes (`ShowWhenCompiled`). A pipeline that the
+/// driver has cached compiles in a few milliseconds, so a creature whose
+/// pairs this run has not drawn yet still shows with its own materials. A
+/// mesh whose pipelines take longer is then drawn with a substitute
+/// (`substitute`) until they are compiled.
+const GRACE: Duration = Duration::from_millis(150);
 
-/// `SHOWN_AFTER` in seconds.
-const SHOWN_AFTER_SECONDS: u64 = 30;
+/// How long a creature spawned while its scene's warm-up runs waits at most
+/// for that warm-up, which draws the pairs of its meshes too (`extend`).
+/// The loading screen hides the scene meanwhile. It is the time after which
+/// a compiling pipeline counts as stuck (`pipelines::STUCK_COMPILING`).
+const SHOWN_AFTER: Duration = Duration::from_secs(30);
 
-/// The stand-ins that draw the pairs of the creatures waiting out of sight
-/// (`show_when_compiled`): the pairs, the camera pipeline key they are drawn
-/// for, and the render frame in which the latest of them were spawned.
+/// The stand-ins that draw the pairs of the creatures made in play and of
+/// the materials drawn as substitutes (`show_when_compiled`): each pair
+/// with its stand-ins, the camera pipeline key they are drawn for, and the
+/// render frame in which the latest of them were spawned.
 #[derive(Resource, Default)]
 pub(crate) struct HeldStandIns {
-    stand_ins: Vec<Entity>,
-    lines: Vec<String>,
+    drawn: Vec<(String, Vec<Entity>)>,
     camera_key: Option<kjk_game::scene_camera::CameraPipelineKey>,
     frame: u64,
 }
 
-/// What a creature waiting out of sight does in a frame (`held_step`).
+impl HeldStandIns {
+    fn drawing(&self, pair: &str) -> bool {
+        self.drawn.iter().any(|(drawn, _)| drawn == pair)
+    }
+
+    /// Counts each pair as compiled once the main pass pipelines of its
+    /// stand-ins are (`PipelineWatch`), or once the render world has drawn
+    /// all of them and gone quiet, as a warm-up's stand-ins do (`finish`).
+    /// The pair's stand-ins then go. A pair whose pipeline compiles in 19
+    /// seconds does not hold back one that compiles in 1 second.
+    fn settle(
+        &mut self,
+        commands: &mut Commands,
+        (compiled, watch): (&Compiled, &PipelineWatch),
+        warmed: &mut WarmedSet,
+    ) {
+        if self.drawn.is_empty() {
+            return;
+        }
+        let quiet = compiled.frames() >= self.frame + 2 && compiled.quiet_frames() >= 1;
+        let done: Vec<(String, Vec<Entity>)> = self
+            .drawn
+            .extract_if(.., |(_, stand_ins)| quiet || watch.compiled(stand_ins))
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+        if warmed.camera_key != self.camera_key {
+            warmed.lines.clear();
+            warmed.camera_key = self.camera_key;
+            warmed.scene_warmed = false;
+        }
+        for (pair, stand_ins) in done {
+            warmed.lines.insert(pair);
+            watch.forget(&stand_ins);
+            for entity in stand_ins {
+                commands.entity(entity).try_despawn();
+            }
+        }
+    }
+}
+
+/// What a creature made in play does in a frame (`held_step`).
 #[derive(Debug, PartialEq)]
 enum Held {
     /// It stays out of sight.
     Wait,
-    /// Stand-ins start to draw these pairs, and it stays out of sight.
-    Draw(Vec<String>),
-    /// It is shown.
+    /// It is shown. Each of its meshes whose own pairs are not compiled yet
+    /// is drawn with a substitute (`substitute`).
     Show,
 }
 
-/// What a creature waiting out of sight does in its `frames`-th frame,
-/// `waited` after it was spawned. `pairs` are the pairs of its meshes, and
-/// `meshes` is how many of its meshes the pairs could be read from. `warm`
-/// says whether a pair's pipelines are compiled for the scene's cameras, and
-/// `drawing` whether stand-ins draw it now. While a scene's warm-up runs,
-/// that warm-up draws the pairs of every mesh spawned meanwhile (`extend`),
-/// and the creature waits for it.
-fn held_step(
-    (pairs, meshes): (&[String], usize),
+/// What a creature made in play does in its `frames`-th frame, `waited`
+/// after it was spawned. `own` are the pairs its meshes and their motion
+/// proxies draw with (`OwnMesh`), and `meshes` is how many of its meshes
+/// they could be read from. `warm` says whether a pair's pipelines are
+/// compiled for the scene's cameras. The creature shows once all of `own`
+/// are compiled, or after `GRACE`. While its scene's warm-up runs, it waits
+/// for that warm-up instead, up to `SHOWN_AFTER`.
+fn held_step<'a>(
+    (own, meshes): (impl IntoIterator<Item = &'a String>, usize),
     (frames, waited): (u32, Duration),
     scene_warming: bool,
     warm: impl Fn(&str) -> bool,
-    drawing: impl Fn(&str) -> bool,
 ) -> Held {
-    if waited >= SHOWN_AFTER {
-        return Held::Show;
-    }
-    if scene_warming || (meshes == 0 && frames < 2) {
-        return Held::Wait;
-    }
-    let missing: Vec<&String> = pairs.iter().filter(|pair| !warm(pair.as_str())).collect();
-    if missing.is_empty() {
-        return Held::Show;
-    }
-    let new: Vec<String> = missing
-        .into_iter()
-        .filter(|pair| !drawing(pair.as_str()))
-        .cloned()
-        .collect();
-    if new.is_empty() {
-        Held::Wait
+    let shown = if scene_warming {
+        waited >= SHOWN_AFTER
     } else {
-        Held::Draw(new)
-    }
+        waited >= GRACE || ((meshes > 0 || frames >= 2) && own.into_iter().all(|pair| warm(pair)))
+    };
+    if shown { Held::Show } else { Held::Wait }
 }
 
 /// Shows a creature that waited out of sight under `staging`: the models
@@ -1533,27 +1573,140 @@ fn show(
     commands.entity(staging).try_despawn();
 }
 
-/// Keeps each creature made in play out of sight (`ShowWhenCompiled`) until
-/// the pipelines of its meshes are compiled. The pairs of its meshes are
+/// One mesh of a creature made in play: the material it is drawn with,
+/// when it is the scene's own kind of material, its shape, and the pairs
+/// it draws with (`own_lines`, or the kinds of a marked mesh, `WarmupMesh`).
+struct OwnMesh {
+    material: Option<AssetId<OdysseyMaterial>>,
+    shape: String,
+    lines: Vec<String>,
+}
+
+/// The meshes of a creature made in play that the scene's cameras draw.
+fn own_meshes<'a>(
+    read: (&Assets<Mesh>, &Shapes),
+    odyssey_assets: &Assets<OdysseyMaterial>,
+    odyssey: impl Iterator<
+        Item = (
+            &'a Mesh3d,
+            &'a MeshMaterial3d<OdysseyMaterial>,
+            Option<&'a RenderLayers>,
+        ),
+    >,
+    marked: impl Iterator<Item = (&'a Mesh3d, &'a WarmupMesh, Option<&'a RenderLayers>)>,
+) -> Vec<OwnMesh> {
+    let scene = RenderLayers::default();
+    let in_scene = |layers: Option<&RenderLayers>| layers.is_none_or(|l| l.intersects(&scene));
+    let drawn = odyssey
+        .filter(|(_, _, layers)| in_scene(*layers))
+        .filter_map(|(mesh, material, _)| {
+            let (shape, _) = shape_line(read, &mesh.0)?;
+            let lines = own_lines(odyssey_assets.get(&material.0)?, &shape);
+            Some(OwnMesh {
+                material: Some(material.0.id()),
+                shape,
+                lines,
+            })
+        });
+    let marked = marked
+        .filter(|(_, _, layers)| in_scene(*layers))
+        .filter_map(|(mesh, kinds, _)| {
+            let (shape, _) = shape_line(read, &mesh.0)?;
+            let lines = kinds
+                .0
+                .iter()
+                .map(|kind| format!("{kind} {shape}"))
+                .collect();
+            Some(OwnMesh {
+                material: None,
+                shape,
+                lines,
+            })
+        });
+    drawn.chain(marked).collect()
+}
+
+/// Draws each material of `own` with a pair not compiled yet (`warm`) as a
+/// substitute (`Substitutes::draw`), for every shape the creature draws it
+/// with. Returns how many materials it drew as one, and how many had no
+/// substitute whose pairs are compiled. Those are drawn once their own
+/// pipelines are compiled, and the prepass leaves them out until then
+/// (`prepass_wait`).
+fn draw_substitutes(
+    own: &[OwnMesh],
+    substitutes: &mut Substitutes,
+    materials: &mut Assets<OdysseyMaterial>,
+    warm: &impl Fn(&str) -> bool,
+) -> (usize, usize) {
+    let mut by_material: HashMap<AssetId<OdysseyMaterial>, (Vec<String>, Vec<String>)> =
+        HashMap::new();
+    for mesh in own {
+        let Some(id) = mesh.material else {
+            continue;
+        };
+        let (shapes, lines) = by_material.entry(id).or_default();
+        if !shapes.contains(&mesh.shape) {
+            shapes.push(mesh.shape.clone());
+        }
+        add_missing(lines, mesh.lines.clone());
+    }
+    let (mut drawn, mut none) = (0, 0);
+    for (id, (shapes, lines)) in by_material {
+        if lines.iter().all(|pair| warm(pair)) {
+            continue;
+        }
+        let missing: Vec<String> = lines.iter().filter(|pair| !warm(pair)).cloned().collect();
+        match substitutes.draw(materials, id, (&shapes, lines), warm) {
+            Some(substitute) => {
+                drawn += 1;
+                info!(
+                    target: "pipelines",
+                    ?substitute,
+                    missing = ?missing,
+                    "a mesh made in play is drawn with a substitute while its own pipelines compile"
+                );
+            }
+            None => {
+                none += 1;
+                info!(
+                    target: "pipelines",
+                    missing = ?missing,
+                    "a mesh made in play has no compiled substitute and waits for its own pipelines"
+                );
+            }
+        }
+    }
+    (drawn, none)
+}
+
+/// Shows each creature made in play (`ShowWhenCompiled`) once the
+/// pipelines of its meshes are compiled, or after `GRACE`. Its pairs are
 /// remembered for every area (`made_pairs_key`). Stand-ins draw the pairs
 /// whose pipelines this run has not compiled for the scene's cameras yet
-/// (`WarmedSet`), as the warm-up behind the loading screen draws them. Once
-/// those are compiled, or after `SHOWN_AFTER`, the creature is shown whole.
-/// A creature whose pairs are all compiled already is shown in the frame it
-/// is spawned, as before.
+/// (`WarmedSet`), as the warm-up behind the loading screen draws them.
+/// When the creature is shown, each material of its meshes with a pair not
+/// compiled yet is drawn as a substitute whose pairs are compiled
+/// (`Substitutes::draw`). The material gets its own look back once its own
+/// pairs are compiled (`Substitutes::put_back`). A creature whose pairs are
+/// all compiled already is shown in the frame it is spawned, as before.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_when_compiled(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut materials: WarmMaterials,
-    (shapes, compiled, warmup): (
+    (shapes, compiled, warmup, watch): (
         Option<Res<Shapes>>,
         Option<Res<Compiled>>,
         Option<Res<Warmup>>,
+        Res<PipelineWatch>,
     ),
     features: kjk_game::scene_camera::SceneCameraFeatures,
-    (mut warmed, mut drawing): (ResMut<WarmedSet>, ResMut<HeldStandIns>),
+    (mut warmed, mut drawing, mut substitutes): (
+        ResMut<WarmedSet>,
+        ResMut<HeldStandIns>,
+        ResMut<Substitutes>,
+    ),
     mut held: Query<(
         Entity,
         &mut ShowWhenCompiled,
@@ -1570,30 +1723,25 @@ fn show_when_compiled(
     let (Some(shapes), Some(compiled)) = (shapes, compiled) else {
         return;
     };
-    // The stand-ins go once the render world has drawn them and gone
-    // quiet, as a warm-up's do (`finish`).
-    if !drawing.stand_ins.is_empty()
-        && compiled.frames() >= drawing.frame + 2
-        && compiled.quiet_frames() >= 1
-    {
-        if warmed.camera_key != drawing.camera_key {
-            warmed.lines.clear();
-            warmed.camera_key = drawing.camera_key;
-            warmed.scene_warmed = false;
-        }
-        let lines = std::mem::take(&mut drawing.lines);
-        warmed.lines.extend(lines);
-        for entity in drawing.stand_ins.drain(..) {
-            commands.entity(entity).try_despawn();
-        }
-    }
-    if held.is_empty() {
-        return;
-    }
+    drawing.settle(&mut commands, (&compiled, &watch), &mut warmed);
     let camera_key = features.pipeline_key();
+    let warm_camera = warmed.camera_key == Some(camera_key);
+    let warm = |pair: &str| warm_camera && warmed.lines.contains(pair);
+    substitutes.put_back(&mut materials.odyssey, warm);
+    // A material drawn as a substitute waits for its own pairs. A new
+    // camera pipeline key, such as a switch of the lighting, makes them
+    // new, and they are drawn again.
+    let mut draw: Vec<String> = Vec::new();
+    add_missing(
+        &mut draw,
+        substitutes
+            .waiting()
+            .filter(|pair| !warm(pair))
+            .cloned()
+            .collect(),
+    );
     let scene_warming = warmup.as_deref().is_some_and(|warmup| warmup.scene);
     let over = over.as_deref().map_or(&[][..], |over| &over.0);
-    let mut draw: Vec<String> = Vec::new();
     for (staging, mut hold, parent, models) in &mut held {
         hold.frames = hold.frames.saturating_add(1);
         let members: Vec<Entity> = children.iter_descendants(staging).collect();
@@ -1604,84 +1752,86 @@ fn show_when_compiled(
             }
             continue;
         }
+        let read = (&*meshes, &*shapes);
         let pairs = collect_pairs(
-            (&*meshes, &*shapes),
+            read,
             &materials.odyssey,
             over,
             odyssey.iter_many(members.iter().copied()).flatten(),
             marked.iter_many(members.iter().copied()).flatten(),
         );
-        let read = odyssey.iter_many(members.iter().copied()).flatten().count()
+        let own = own_meshes(
+            read,
+            &materials.odyssey,
+            odyssey.iter_many(members.iter().copied()).flatten(),
+            marked.iter_many(members.iter().copied()).flatten(),
+        );
+        let count = odyssey.iter_many(members.iter().copied()).flatten().count()
             + marked.iter_many(members.iter().copied()).flatten().count();
-        if read > 0 && !hold.remembered {
+        if count > 0 && !hold.remembered {
             remember(&made_pairs_key(), &pairs);
             hold.remembered = true;
         }
-        let warm_camera = warmed.camera_key == Some(camera_key);
-        let drawn_camera = drawing.camera_key == Some(camera_key);
+        // While a scene's warm-up runs, that warm-up draws the pairs of
+        // every mesh spawned meanwhile (`extend`).
+        if !scene_warming {
+            add_missing(
+                &mut draw,
+                pairs.into_iter().filter(|pair| !warm(pair)).collect(),
+            );
+        }
         let step = held_step(
-            (&pairs, read),
+            (own.iter().flat_map(|mesh| &mesh.lines), count),
             (hold.frames, hold.since.elapsed()),
             scene_warming,
-            |pair| warm_camera && warmed.lines.contains(pair),
-            |pair| {
-                (drawn_camera && drawing.lines.iter().any(|line| line == pair))
-                    || draw.iter().any(|line| line == pair)
-            },
+            warm,
         );
-        match step {
-            Held::Wait => {}
-            Held::Draw(new) => {
-                for pair in &new {
-                    info!(
-                        target: "pipelines",
-                        pair = %pair,
-                        "a creature made in play waits for a new pair"
-                    );
-                }
-                draw.extend(new);
-            }
-            Held::Show => {
-                let waited = hold.since.elapsed();
-                if waited >= SHOWN_AFTER {
-                    warn!(
-                        target: "pipelines",
-                        "a creature made in play is shown after {} ms, before its pipelines were compiled",
-                        waited.as_millis()
-                    );
-                } else {
-                    info!(
-                        target: "pipelines",
-                        "a creature made in play is shown after {} ms and {} frames ({} pairs)",
-                        waited.as_millis(),
-                        hold.frames,
-                        pairs.len()
-                    );
-                }
-                show(&mut commands, staging, parent, models);
-            }
+        if step == Held::Wait {
+            continue;
         }
+        let (substituted, none) =
+            draw_substitutes(&own, &mut substitutes, &mut materials.odyssey, &warm);
+        info!(
+            target: "pipelines",
+            "a creature made in play is shown after {} ms and {} frames ({} meshes, {} drawn with a substitute, {} with none)",
+            hold.since.elapsed().as_millis(),
+            hold.frames,
+            own.len(),
+            substituted,
+            none
+        );
+        show(&mut commands, staging, parent, models);
     }
     if draw.is_empty() {
         return;
     }
     if drawing.camera_key != Some(camera_key) {
-        for entity in drawing.stand_ins.drain(..) {
-            commands.entity(entity).try_despawn();
+        for (_, stand_ins) in drawing.drawn.drain(..) {
+            watch.forget(&stand_ins);
+            for entity in stand_ins {
+                commands.entity(entity).try_despawn();
+            }
         }
-        drawing.lines.clear();
         drawing.camera_key = Some(camera_key);
     }
-    let spawned = spawn_pair_stand_ins(
-        &mut commands,
-        &draw,
-        false,
-        &mut meshes,
-        &mut bindposes,
-        &mut materials,
-    );
-    drawing.stand_ins.extend(spawned);
-    drawing.lines.extend(draw);
+    draw.retain(|pair| !drawing.drawing(pair));
+    for pair in draw {
+        info!(
+            target: "pipelines",
+            pair = %pair,
+            "a pair made in play is drawn by a stand-in"
+        );
+        let stand_ins = spawn_pair_stand_ins(
+            &mut commands,
+            std::slice::from_ref(&pair),
+            false,
+            &mut meshes,
+            &mut bindposes,
+            &mut materials,
+        );
+        watch.ask(&stand_ins);
+        drawing.drawn.push((pair, stand_ins));
+    }
     drawing.frame = compiled.frames();
 }
 
@@ -2141,65 +2291,59 @@ pub(crate) fn stand_in_skin_probe() -> Result<String, String> {
     Ok(seen.join("; "))
 }
 
-/// A creature made in play (issue 1287's Mira) stays out of sight while a
-/// pair of its meshes has no compiled pipelines, and stand-ins draw that
-/// pair. It shows once the pair is compiled. A creature whose pairs are all
-/// compiled shows in the frame it is spawned, as before.
+/// A creature made in play (issue 1287's Mira) waits out of sight while a
+/// pair of its meshes has no compiled pipelines, but for 150 milliseconds
+/// at most (`GRACE`). Her head's pipeline took 19 seconds on an NVIDIA L4,
+/// and she was hidden all that time. A creature whose pairs are all
+/// compiled shows in the frame it is spawned. One spawned while its scene's
+/// warm-up runs waits for that warm-up, behind the loading screen.
 #[cfg(feature = "probes")]
 pub(crate) fn held_probe() -> Result<String, String> {
     let pairs = ["body".to_string(), "head".to_string()];
     let body_only = |pair: &str| pair == "body";
     let both = |_: &str| true;
-    let none = |_: &str| false;
-    let head_drawn = |pair: &str| pair == "head";
-    let soon = (1, Duration::ZERO);
-    let cases: [(&str, Held, Held); 7] = [
+    let first = (1, Duration::ZERO);
+    let later = |millis: u64| (9, Duration::from_millis(millis));
+    let cases: [(&str, Held, Held); 8] = [
         (
             "every pair compiled",
-            held_step((&pairs, 2), soon, false, both, none),
+            held_step((&pairs, 2), first, false, both),
             Held::Show,
         ),
         (
             "the head's pair new",
-            held_step((&pairs, 2), soon, false, body_only, none),
-            Held::Draw(vec!["head".into()]),
-        ),
-        (
-            "the head's pair drawn by stand-ins",
-            held_step(
-                (&pairs, 2),
-                (5, Duration::from_secs(3)),
-                false,
-                body_only,
-                head_drawn,
-            ),
+            held_step((&pairs, 2), first, false, body_only),
             Held::Wait,
         ),
         (
-            "the head's pair compiled since",
-            held_step((&pairs, 2), (9, Duration::from_secs(14)), false, both, none),
+            "the head's pair still compiling after 100 ms",
+            held_step((&pairs, 2), later(100), false, body_only),
+            Held::Wait,
+        ),
+        (
+            "the head's pair compiled after 40 ms",
+            held_step((&pairs, 2), later(40), false, both),
             Held::Show,
         ),
         (
-            "a scene's warm-up under way",
-            held_step((&pairs, 2), soon, true, body_only, none),
+            "the head's pair still compiling after 150 ms",
+            held_step((&pairs, 2), later(150), false, body_only),
+            Held::Show,
+        ),
+        (
+            "a scene's warm-up under way after 3 s",
+            held_step((&pairs, 2), later(3_000), true, body_only),
             Held::Wait,
+        ),
+        (
+            "a scene's warm-up still under way after 30 s",
+            held_step((&pairs, 2), later(30_000), true, body_only),
+            Held::Show,
         ),
         (
             "no mesh read in its first frame",
-            held_step((&pairs, 0), soon, false, body_only, none),
+            held_step((&pairs, 0), first, false, body_only),
             Held::Wait,
-        ),
-        (
-            "the head's pair still compiling at the end of the wait",
-            held_step(
-                (&pairs, 2),
-                (900, SHOWN_AFTER),
-                false,
-                body_only,
-                head_drawn,
-            ),
-            Held::Show,
         ),
     ];
     let mut seen = Vec::new();
@@ -2210,6 +2354,44 @@ pub(crate) fn held_probe() -> Result<String, String> {
         seen.push(format!("{what}: {got:?}"));
     }
     Ok(seen.join("; "))
+}
+
+/// A stand-in's pair counts as compiled once the main pass pipeline of the
+/// stand-in is (`HeldStandIns::settle`), while another stand-in's pipeline
+/// still compiles. Only the stand-ins of the compiled pair go.
+#[cfg(feature = "probes")]
+pub(crate) fn settle_probe() -> Result<String, String> {
+    let mut world = World::new();
+    let quick = world.spawn_empty().id();
+    let slow = world.spawn_empty().id();
+    let watch = PipelineWatch::default();
+    watch.ask(&[quick, slow]);
+    watch.mark_compiled_for_probe(quick);
+    let mut drawing = HeldStandIns {
+        drawn: vec![("body".into(), vec![quick]), ("head".into(), vec![slow])],
+        camera_key: None,
+        frame: 0,
+    };
+    let mut warmed = WarmedSet::default();
+    {
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        drawing.settle(&mut commands, (&Compiled::default(), &watch), &mut warmed);
+        queue.apply(&mut world);
+    }
+    let warm: Vec<&String> = warmed.lines.iter().collect();
+    if warm != [&"body".to_string()] {
+        return Err(format!(
+            "the pairs counted as compiled are {warm:?}, not the body's"
+        ));
+    }
+    if world.get_entity(quick).is_ok() || world.get_entity(slow).is_err() {
+        return Err("the stand-ins that went are not the compiled pair's".into());
+    }
+    if !drawing.drawing("head") || drawing.drawing("body") {
+        return Err("the head's pair is no longer drawn, or the body's still is".into());
+    }
+    Ok("the body's pair is compiled and its stand-in gone, the head's is still drawn".into())
 }
 
 /// A creature shown after it waited (`show`) hangs under the scene's root,

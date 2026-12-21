@@ -2131,6 +2131,94 @@ impl OdysseyMaterial {
             && ((self.params.flags & SHORE_WATER) == 0 || !modern_water)
     }
 
+    /// The substitutes a mesh drawn with this material may be drawn with
+    /// while this material's own pipelines compile, the nearest first
+    /// (`substitute::show`). Only the opaque pass's surfaces have them,
+    /// because their pipelines trace rays and take seconds to compile on a
+    /// cold driver cache. A blended opaque surface first stands in for
+    /// itself without its texture maps, then as a cut-out surface, which
+    /// still cuts its texture's alpha at half, and last as a plain opaque
+    /// one. A cut-out surface tries a blended opaque one second. Each is
+    /// tried with the material's own culling first, and then with the
+    /// other.
+    pub(crate) fn substitutes(&self) -> Vec<Substitute> {
+        let surfaces: &[Surface] = match self.surface {
+            Surface::OpaqueAlpha => &[Surface::OpaqueAlpha, Surface::Cutout, Surface::Opaque],
+            Surface::Cutout => &[Surface::Cutout, Surface::OpaqueAlpha, Surface::Opaque],
+            Surface::Opaque => &[Surface::Opaque],
+            Surface::OpaqueEnvMasked => &[Surface::OpaqueEnvMasked, Surface::Opaque],
+            _ => &[],
+        };
+        let own = Substitute {
+            surface: self.surface,
+            culled: self.culled,
+            plain: false,
+            dry: false,
+        };
+        let mut out = Vec::new();
+        for &surface in surfaces {
+            for (plain, dry) in [(false, false), (true, false), (true, true)] {
+                for culled in [self.culled, !self.culled] {
+                    let substitute = Substitute {
+                        surface,
+                        culled,
+                        plain,
+                        dry,
+                    };
+                    if substitute != own
+                        && !out.contains(&substitute)
+                        && self.substituted(substitute).warmup_spec() != self.warmup_spec()
+                    {
+                        out.push(substitute);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The same material drawn as `substitute` says.
+    pub(crate) fn substituted(&self, substitute: Substitute) -> OdysseyMaterial {
+        let mut material = self.clone().as_surface(substitute.surface);
+        material.culled = substitute.culled;
+        if substitute.plain {
+            material.maps = None;
+            material.pbr_rm = None;
+            material.params.flags &= !HAS_PBR_RM;
+        }
+        if substitute.dry {
+            material.weather = None;
+        }
+        material
+    }
+
+    /// Draws this material as `substitute` says, and returns what that
+    /// replaced, for `put_back`.
+    pub(crate) fn substitute(&mut self, substitute: Substitute) -> Replaced {
+        let replaced = Replaced {
+            surface: self.surface,
+            flags: self.params.flags & SUBSTITUTE_FLAGS,
+            culled: self.culled,
+            pbr_rm: self.pbr_rm.clone(),
+            maps: self.maps.clone(),
+            weather: self.weather.clone(),
+        };
+        *self = self.substituted(substitute);
+        replaced
+    }
+
+    /// Puts back what a substitute replaced (`substitute`). Everything else
+    /// keeps the value it has now, so a change made meanwhile by another
+    /// system, such as a fade of the tint's alpha, stays.
+    pub(crate) fn put_back(&mut self, replaced: Replaced) {
+        self.surface = replaced.surface;
+        self.params.flags = (self.params.flags & !SUBSTITUTE_FLAGS) | replaced.flags;
+        self.culled = replaced.culled;
+        self.pbr_rm = replaced.pbr_rm;
+        self.maps = replaced.maps;
+        self.weather = replaced.weather;
+    }
+
     /// What of it a motion proxy's material copies (`motion_only`): when
     /// this changes, the proxy's material is made anew.
     pub fn motion_facts(&self) -> MotionFacts {
@@ -3343,6 +3431,36 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+}
+
+/// The flags a substitute may change (`OdysseyMaterial::substituted`): the
+/// surface's own flags and the roughness and metalness map's.
+const SUBSTITUTE_FLAGS: u32 =
+    DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA | OPAQUE_SURFACE | HAS_PBR_RM;
+
+/// How a substitute differs from the material it stands in for while that
+/// material's pipelines compile (`OdysseyMaterial::substitutes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Substitute {
+    pub surface: Surface,
+    pub culled: bool,
+    /// It is drawn without its roughness and metalness map and without its
+    /// glow, height and paint maps.
+    pub plain: bool,
+    /// It is drawn without its area's weather.
+    pub dry: bool,
+}
+
+/// What a substitute replaced in a material, to put back once the
+/// material's own pipelines are compiled (`OdysseyMaterial::put_back`).
+#[derive(Clone)]
+pub(crate) struct Replaced {
+    surface: Surface,
+    flags: u32,
+    culled: bool,
+    pbr_rm: Option<Handle<Image>>,
+    maps: Option<Box<MaterialMaps>>,
+    weather: Option<Box<WeatherParams>>,
 }
 
 impl WarmupSpec {
