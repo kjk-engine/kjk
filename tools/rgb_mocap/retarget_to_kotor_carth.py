@@ -44,12 +44,12 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 KJK_EXE = Path(r"C:\Users\O2K\kjk\target\release\kjk.exe")
-POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v10")
+POLISHED_ROOT = Path(r"C:\RGBMoCap\library\male\pmm_polished_v11")
 SFEMALE02_KIT = Path(r"C:\RGBMoCap\kotor_carth_test\sfemale02_kit")
 STOCK_SUPERMODELS = Path(r"C:\RGBMoCap\kotor_carth_test\stock_supermodels")
 CARTH_TOML = Path(r"C:\RGBMoCap\kotor_carth_test\carth_jacket_kit\p_carthbb.kjkmdl.toml")
-WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap_v10")
-MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth_v10")
+WORK_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\build_smocap_v11")
+MOD_OUT = Path(r"C:\RGBMoCap\kotor_carth_test\mod_mocap_carth_v11")
 
 # G2: Map internal library names -> canonical K1/TSL animations.2da names
 KOTOR_NAME_REMAP = {
@@ -142,6 +142,21 @@ ALL_ANIM_KOTOR_BONES = (
     + [t for _, _, t in THUMB_PAIRS]
 )
 
+# Structural carrier bones keyed by Stock s_male02 pause1 and/or posed by KJK's JA retargeter.
+# KJK's `held_nodes(ir, pause1)` marks any node NOT keyed by `pause1` as `held=true`, so
+# `at_rest()` never resets it after JA BOTH_STAND1 or another clip rotates it. Keying `pelvis_g`
+# and its structural carrier siblings at canonical `p_carthbb` rest ensures JA's tilted/twisted
+# sideways BOTH_STAND1 pelvis never stays frozen onto our mocap legs & planted boots.
+CANONICAL_REST_CARRIER_BONES = (
+    "cutscenedummy",
+    "pelvis_g",
+    "hturn_g",
+    "lcollar_dum",
+    "rcollar_dum",
+    "lbicepl_g",
+    "rbicepl_g",
+)
+
 # Arms/hands align full 3D bone direction (Mixamo T-pose -> KOTOR A-pose slope).
 KOTOR_DIR_CHILD = {
     "lcollar_g": "lbicep_g", "lbicep_g": "lforearm_g", "lforearm_g": "lhand_g",
@@ -156,10 +171,13 @@ KOTOR_CORONAL_DIR_CHILD = {
     "rthigh_g": "rshin_g", "rshin_g": "rfoot_g",
 }
 
-# Feet align ONLY in the horizontal XY plane (pure Z-axis yaw): cancels p_carthbb's baked ±7.5 deg
-# outward duck-foot rest splay without distorting ankle pitch or roll!
+# Feet & toes align ONLY in the horizontal XY plane (pure Z-axis yaw): cancels p_carthbb's baked ±7.5 deg
+# outward duck-foot rest splay identically across BOTH foot AND toe-box so toe-box NEVER banana-twists!
 KOTOR_YAW_DIR_CHILD = {
-    "lfoot_g": "lfoott_g", "rfoot_g": "rfoott_g",
+    "lfoot_g": ("lfoot_g", "lfoott_g"),
+    "lfoott_g": ("lfoot_g", "lfoott_g"),
+    "rfoot_g": ("rfoot_g", "rfoott_g"),
+    "rfoott_g": ("rfoot_g", "rfoott_g"),
 }
 
 LEFT_ARM_BONES = {"mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand"}
@@ -186,8 +204,8 @@ ARM_IK_CLIPS = {
 
 SEATED_FLOOR_CLIPS = {"meditate", "animloop01", "animloop01_front", "animloop02", "animloop03", "kdtlkangry", "kdtlksad"}
 
-# v10 Calibrated anatomical segment-frame 1-DOF knee hinge clips (leaves run, seated, injured, stealth on exact v9 branch)
-CALIBRATED_HINGE_CLIPS = {
+# v11 Standing clips where BOTH feet are planted flat on Z=0 (exact 0 deg roll/pitch, equalized L/R sole Z!)
+STAND_PLANT_CLIPS = {
     "pause1", "pause2", "pause3", "pausebrd", "standstill", "listen",
     "tlknorm", "tlkplead", "tlkangry", "tlksad",
     "persuade", "shrug", "nodyes", "nodno", "rolleyes", "scanning",
@@ -195,8 +213,9 @@ CALIBRATED_HINGE_CLIPS = {
     "salute", "point", "pointloop", "pointdown", "uppoint",
     "meditatestand", "offhood", "onhood", "victory", "taunt",
     "forcecrush", "forcerage", "b11a3", "cuthand", "lhandchop",
-    "walk",
 }
+# v10 Calibrated anatomical segment-frame 1-DOF knee hinge clips (leaves run, seated, injured, stealth on exact v9 branch)
+CALIBRATED_HINGE_CLIPS = STAND_PLANT_CLIPS | {"walk"}
 
 def _knee_segment_frame_xz(v: mathutils.Vector) -> mathutils.Matrix:
     """Pure Y-axis coronal alignment so downward -Z follows child offset v in XZ plane."""
@@ -361,12 +380,19 @@ def build_mixamo_reference_in_kotor(kotor_world_pos, carth_world_pos):
                     Q_corr = iks.shortest_arc_mat3(d_xz.normalized(), k_xz.normalized())
                     R_base = Q_corr @ R_base
         elif k_name in KOTOR_YAW_DIR_CHILD:
-            ch = KOTOR_YAW_DIR_CHILD[k_name]
+            k_par, k_ch = KOTOR_YAW_DIR_CHILD[k_name]
             ref_pos = carth_world_pos
-            if k_name in ref_pos and ch in ref_pos:
-                k_dir = (ref_pos[ch] - ref_pos[k_name]).normalized()
+            if k_par in ref_pos and k_ch in ref_pos:
+                k_dir = (ref_pos[k_ch] - ref_pos[k_par]).normalized()
+                # For leaf toe-box, use its parent foot's Mixamo direction so both share the exact same ±7.5 deg XY alignment!
+                if k_name in ("lfoott_g", "rfoott_g"):
+                    p_m = BODY_BONE_MAP[k_par]
+                    pb_p = arm.pose.bones[p_m]
+                    d_ref = (R_B2K @ ((mw @ pb_p.tail) - (mw @ pb_p.head))).normalized()
+                else:
+                    d_ref = dir_base
                 # Project onto horizontal XY plane (pure yaw around KOTOR +Z; ZERO pitch/roll distortion!)
-                d_xy = mathutils.Vector((dir_base.x, dir_base.y, 0.0))
+                d_xy = mathutils.Vector((d_ref.x, d_ref.y, 0.0))
                 k_xy = mathutils.Vector((k_dir.x, k_dir.y, 0.0))
                 if d_xy.length > 1e-6 and k_xy.length > 1e-6:
                     Q_corr = iks.shortest_arc_mat3(d_xy.normalized(), k_xy.normalized())
@@ -479,10 +505,21 @@ def retarget_clip(
     USE_CARTH_REST_BONES = set(BODY_BONE_MAP.keys())
     COLLAR_BONES = {"lcollar_g", "rcollar_g"}
     use_calibrated_hinge = clip_name in CALIBRATED_HINGE_CLIPS
+    is_stand_plant = clip_name in STAND_PLANT_CLIPS
+    is_run_untouched = (clip_name == "run")
     knee_frames = {
         "lshin_g": (_knee_segment_frame_xz(cb_nodes["lshin_g"]["pos"]), _knee_segment_frame_xz(cb_nodes["lfoot_g"]["pos"]), "lfoot_g"),
         "rshin_g": (_knee_segment_frame_xz(cb_nodes["rshin_g"]["pos"]), _knee_segment_frame_xz(cb_nodes["rfoot_g"]["pos"]), "rfoot_g"),
     }
+    # Precompute exact local horizontal forward axes for lfoot_g/rfoot_g from flat p_carthbb rest pose
+    foot_fwd_local = {}
+    for _fn, _tn in (("lfoot_g", "lfoott_g"), ("rfoot_g", "rfoott_g")):
+        _fw = cb_world_pos[_tn] - cb_world_pos[_fn]
+        _fw.z = 0.0
+        _fw.normalize()
+        foot_fwd_local[_fn] = (cb_world_rot[_fn].transposed() @ _fw).normalized()
+    # Exact p_carthbb rest ankle-to-sole vertical thickness (lfoot_g.z=143.30mm, min_z=-2.06mm -> 145.36mm; rfoot_g -> 145.87mm)
+    SOLE_OFFSET_Z = {"lfoot_g": 0.14536, "rfoot_g": 0.14587}
 
     for k_idx, fr in enumerate(eval_frames):
         bpy.context.scene.frame_set(fr)
@@ -523,10 +560,15 @@ def retarget_clip(
                 if k_name in ("lshin_g", "rshin_g"):
                     e_kn = R_local.to_euler("XYZ")
                     flex = e_kn.x
-                    if use_calibrated_hinge:
-                        # v10: Anatomical 1-DOF sagittal hinge in actual thigh/shin segment frames (eliminates ~3.8 deg
-                        # artificial inward shin collapse from unequal p_carthbb thigh/shin child offsets) + 2-iter Newton
-                        # sagittal preservation (< 0.1 mm fore-aft drift vs v9)!
+                    if is_stand_plant:
+                        # v11: On standing poses, preserve p_carthbb's exact rest knee local Y (-1.5d L / +1.5d R,
+                        # matching Stock s_male02 pause1 rshin_g=+1.54d!) so the skinned torso/legs knee-pad and boot-shaft
+                        # meshes have ZERO sideways knock-knee step and drop straight into the flat planted boots!
+                        rest_kn_y = cb_nodes[k_name]["q_local"].to_euler("XYZ").y
+                        R_local = mathutils.Euler((flex, rest_kn_y, 0.0), "XYZ").to_matrix()
+                        R_target_w = (R_parent_w @ R_local).normalized()
+                    elif use_calibrated_hinge:
+                        # v10: On walk, anatomical 1-DOF sagittal hinge in thigh/shin segment frames + 2-iter Newton
                         A_th, A_sh, foot_name = knee_frames[k_name]
                         f_pos = cb_nodes[foot_name]["pos"]
                         R_old_hinge = mathutils.Euler((flex, 0.0, 0.0), "XYZ").to_matrix()
@@ -548,6 +590,16 @@ def retarget_clip(
                         kz = max(math.radians(-6.0), min(math.radians(6.0), e_kn.z)) if is_seated else 0.0
                         R_local = mathutils.Euler((flex, 0.0, kz), "XYZ").to_matrix()
                         R_target_w = (R_parent_w @ R_local).normalized()
+                if k_name in ("lfoott_g", "rfoott_g") and not is_run_untouched:
+                    if is_stand_plant:
+                        # Planted standing clips: exact coplanar flat toe-box (0 deg roll/pitch/twist)
+                        R_local = cb_nodes[k_name]["rot_local"]
+                    else:
+                        # Locomotion/action clips: 1-DOF sagittal toe hinge only (eliminates ±9 deg banana-shoe twist!)
+                        e_toe = R_local.to_euler("XYZ")
+                        tx = max(math.radians(-25.0), min(math.radians(35.0), e_toe.x))
+                        R_local = mathutils.Euler((tx, 0.0, 0.0), "XYZ").to_matrix()
+                    R_target_w = (R_parent_w @ R_local).normalized()
                 q_local = R_local.to_quaternion().normalized()
                 cur_world_rot[k_name] = R_target_w
                 frame_local_q[k_name] = q_local
@@ -629,12 +681,106 @@ def retarget_clip(
             frame_local_q[tb_name] = q_tb
             frame_local_q[tt_name] = q_tt
 
-        # 3. Evaluate exact p_carthbb FK + Boot-Sole Z >= 0 Floor Clearance Clamp!
+        # 3. Evaluate exact p_carthbb FK + v11 Standing Flat-Boot Planting & Equalized Grounding!
         cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
 
-        # Carth boot & pelvis ground clearance:
-        # On meditate, flex-up legs let buttocks sit low while keeping boots strictly >= Z=0 (ZERO underground dip!)
-        if clip_name == "meditate":
+        if is_stand_plant:
+            def _lock_standing_feet_flat(wp_cur, wr_cur):
+                for _sh, _fn, _tn in (("lshin_g", "lfoot_g", "lfoott_g"), ("rshin_g", "rfoot_g", "rfoott_g")):
+                    _fc = wr_cur[_fn] @ foot_fwd_local[_fn]
+                    _fc.z = 0.0
+                    _fr = cb_world_rot[_fn] @ foot_fwd_local[_fn]
+                    _fr.z = 0.0
+                    if _fc.length > 1e-6 and _fr.length > 1e-6:
+                        _fc.normalize()
+                        _fr.normalize()
+                        _dyaw = math.atan2(_fr.x * _fc.y - _fr.y * _fc.x, _fr.x * _fc.x + _fr.y * _fc.y)
+                    else:
+                        _dyaw = 0.0
+                    _R_flat_w = (mathutils.Matrix.Rotation(_dyaw, 3, "Z") @ cb_world_rot[_fn]).normalized()
+                    frame_local_q[_fn] = (wr_cur[_sh].transposed() @ _R_flat_w).to_quaternion().normalized()
+                    frame_local_q[_tn] = cb_nodes[_tn]["q_local"].copy()
+
+            # 3A. Lock BOTH boots dead-flat (0.00 deg world roll, 0.00 deg world pitch, exact calibrated yaw)
+            _lock_standing_feet_flat(cb_wp, cb_wr)
+            cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+
+            # 3B. Equalize planted L/R sole Z to < 0.2 mm by subtly flexing the lower leg while holding ankle Y fixed!
+            sole_l = cb_wp["lfoot_g"].z - SOLE_OFFSET_Z["lfoot_g"]
+            sole_r = cb_wp["rfoot_g"].z - SOLE_OFFSET_Z["rfoot_g"]
+            dz_lr = sole_l - sole_r
+            if abs(dz_lr) > 0.0003:
+                # Flex the LOWER leg slightly to bring its sole UP to match the higher leg (never risks hyperextension!)
+                if dz_lr < 0.0:
+                    adj_th, adj_sh, adj_ft = "lthigh_g", "lshin_g", "lfoot_g"
+                    dz_need = -dz_lr
+                else:
+                    adj_th, adj_sh, adj_ft = "rthigh_g", "rshin_g", "rfoot_g"
+                    dz_need = +dz_lr
+
+                R_pel_w = cb_wr["pelvis_g"]
+                R_th0_l = frame_local_q[adj_th].to_matrix()
+                R_sh0_l = frame_local_q[adj_sh].to_matrix()
+                rest_kn_y_a = cb_nodes[adj_sh]["q_local"].to_euler("XYZ").y
+                theta0 = R_sh0_l.to_euler("XYZ").x
+                p_hip = cb_wp[adj_th]
+                v_sh_loc = cb_nodes[adj_sh]["pos"]
+                v_ft_loc = cb_nodes[adj_ft]["pos"]
+                tgt_y = cb_wp[adj_ft].y
+                tgt_z = cb_wp[adj_ft].z + min(0.025, dz_need)
+
+                def _eval_leg_yz(d_th, d_sh):
+                    R_th_w = (mathutils.Matrix.Rotation(d_th, 3, "X") @ (R_pel_w @ R_th0_l)).normalized()
+                    R_sh_l = mathutils.Euler((theta0 + d_sh, rest_kn_y_a, 0.0), "XYZ").to_matrix()
+                    R_sh_w = (R_th_w @ R_sh_l).normalized()
+                    p_ft = p_hip + (R_th_w @ v_sh_loc) + (R_sh_w @ v_ft_loc)
+                    return p_ft.y, p_ft.z, R_th_w, R_sh_l
+
+                d_th, d_sh = 0.0, 0.0
+                eps_j = 1e-4
+                for _ in range(5):
+                    cy, cz, _, _ = _eval_leg_yz(d_th, d_sh)
+                    ey, ez = tgt_y - cy, tgt_z - cz
+                    if abs(ey) < 5e-5 and abs(ez) < 5e-5:
+                        break
+                    y_t, z_t, _, _ = _eval_leg_yz(d_th + eps_j, d_sh)
+                    y_s, z_s, _, _ = _eval_leg_yz(d_th, d_sh + eps_j)
+                    j11, j12 = (y_t - cy) / eps_j, (y_s - cy) / eps_j
+                    j21, j22 = (z_t - cz) / eps_j, (z_s - cz) / eps_j
+                    # Damped 2x2 solve (Levenberg-Marquardt) for rock-solid convergence even near straight knees!
+                    lam = 1e-4
+                    a11 = j11 * j11 + j21 * j21 + lam
+                    a12 = j11 * j12 + j21 * j22
+                    a22 = j12 * j12 + j22 * j22 + lam
+                    b1 = j11 * ey + j21 * ez
+                    b2 = j12 * ey + j22 * ez
+                    det = a11 * a22 - a12 * a12
+                    if abs(det) < 1e-12:
+                        break
+                    step_t = (a22 * b1 - a12 * b2) / det
+                    step_s = (-a12 * b1 + a11 * b2) / det
+                    d_th = max(math.radians(-6.0), min(math.radians(8.0), d_th + step_t))
+                    d_sh = max(math.radians(-14.0), min(math.radians(2.0), d_sh + step_s))
+                    # Never hyperextend knee beyond -2.0 deg
+                    if (theta0 + d_sh) > math.radians(-2.0):
+                        d_sh = math.radians(-2.0) - theta0
+
+                _, _, R_th_w_new, R_sh_l_new = _eval_leg_yz(d_th, d_sh)
+                frame_local_q[adj_th] = (R_pel_w.transposed() @ R_th_w_new).to_quaternion().normalized()
+                frame_local_q[adj_sh] = R_sh_l_new.to_quaternion().normalized()
+                cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+                _lock_standing_feet_flat(cb_wp, cb_wr)
+                cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+
+            # 3C. Seat BOTH equalized flat boot soles flush onto Z = -2.0 mm (matches p_carthbb rest -2.06 mm & Stock!)
+            min_sole_exact = min(
+                cb_wp["lfoot_g"].z - SOLE_OFFSET_Z["lfoot_g"],
+                cb_wp["rfoot_g"].z - SOLE_OFFSET_Z["rfoot_g"],
+            )
+            z_delta_exact = (-0.0020 - min_sole_exact) / max(0.5, cb_anim_scale)
+            root_local_k = mathutils.Vector((root_local_k.x, root_local_k.y, root_local_k.z + z_delta_exact))
+            cb_wp, cb_wr = eval_carth_fk(cb_nodes, cb_topo, frame_local_q, root_local_k, s_root_rest, cb_anim_scale)
+        elif clip_name == "meditate":
             boot_min_z = min(
                 cb_wp["lfoott_g"].z - 0.042,
                 cb_wp["rfoott_g"].z - 0.042,
@@ -846,6 +992,17 @@ def retarget_clip(
                 q_loc = -q_loc
             prev_k_q[k_name] = q_loc.copy()
             bone_quats_gltf[k_name].append(kotor_wxyz_to_gltf_xyzw(q_loc))
+
+    # Emit canonical p_carthbb rest tracks for structural carrier bones (especially `pelvis_g`)
+    # so KJK's `held_nodes(ir, pause1)` never freezes JA BOTH_STAND1's pelvis/carrier pose over us!
+    n_out = len(times)
+    for c_name in CANONICAL_REST_CARRIER_BONES:
+        if c_name in cb_nodes and c_name not in bone_quats_gltf:
+            q_rest = cb_nodes[c_name]["rot_local"].to_quaternion().normalized()
+            if q_rest.w < 0.0:
+                q_rest = -q_rest
+            q_gltf = kotor_wxyz_to_gltf_xyzw(q_rest)
+            bone_quats_gltf[c_name] = [q_gltf] * n_out
 
     out_name = KOTOR_NAME_REMAP.get(clip_name, clip_name)
 

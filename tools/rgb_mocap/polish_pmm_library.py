@@ -40,7 +40,7 @@ if _THIS_DIR not in sys.path:
 import arm_ik_solver as iks
 
 LIB_MALE = Path(r"C:\RGBMoCap\library\male")
-OUT_ROOT = LIB_MALE / "pmm_polished_v10"
+OUT_ROOT = LIB_MALE / "pmm_polished_v11"
 ANALYSIS_PATH = LIB_MALE / "pmm_polished_v1" / "analysis_87.json"
 
 ORDINARY_FINGERS = ("Index", "Middle", "Ring", "Pinky")
@@ -974,13 +974,13 @@ def polish_clip(
             med_sh = sh_cs[len(sh_cs) // 2]
             if is_staggered:
                 if side == "Left":
-                    tgt_th, tgt_sh = 3.20, 2.40
+                    tgt_th, tgt_sh = 4.60, 2.20
                 else:
-                    tgt_th, tgt_sh = 2.00, 1.80
+                    tgt_th, tgt_sh = 5.20, 1.50
             elif clip_name == "salute":
-                tgt_th, tgt_sh = 0.55, 0.45
+                tgt_th, tgt_sh = 3.20, 1.20
             else:
-                tgt_th, tgt_sh = 1.35, 1.05
+                tgt_th, tgt_sh = 3.60, 1.40
             d_th = max(-7.0, min(7.0, med_th - s_sign * tgt_th))
             d_sh = max(-7.0, min(7.0, med_sh - s_sign * tgt_sh))
             cor_deltas[side] = (d_th, d_sh)
@@ -1036,8 +1036,8 @@ def polish_clip(
             hts.append(max(0.4, 0.5 * (p_lh.z + p_rh.z) - 0.5 * (p_lf.z + p_rf.z)))
         mean_mid = sum(mids) / len(mids)
         mean_ht = sum(hts) / len(hts)
-        if abs(mean_mid) > 0.005:
-            common_roll = max(-1.0, min(1.0, math.degrees(math.atan2(mean_mid, mean_ht))))
+        if abs(mean_mid) > 0.015:
+            common_roll = max(-0.8, min(0.8, math.degrees(math.atan2(mean_mid, mean_ht))))
             R_mid = mathutils.Matrix.Rotation(math.radians(common_roll), 3, "Y")
             new_mid_qs = {
                 f"mixamorig:{side}{part}": []
@@ -1071,7 +1071,106 @@ def polish_clip(
             for bn, qs_m in new_mid_qs.items():
                 bone_quats[bn] = ensure_continuity(qs_m)
 
-        # Re-ground Hips.z across ALL frames so soles stay flush at Z = +0.002 m after sagittal + coronal balance
+        # v11 Pass 1A-KneeYaw: Align standing knee/shin heading cleanly over each planted foot's outward yaw!
+        # Prevents twisted ankles (e.g. knee pointing 0 deg straight while planted boot points 14 deg outward).
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_knee_yaw_{clip_name}")
+        mw_ky = arm.matrix_world
+        mw3_ky = mw_ky.to_3x3().normalized()
+        ky_deltas = {}
+        for side in SIDES:
+            s_sign = 1.0 if side == "Left" else -1.0
+            pb_th = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+            R_b_th = (mw3_ky @ pb_th.bone.matrix_local.to_3x3()).normalized()
+            v_lat_loc = R_b_th.transposed() @ mathutils.Vector((1.0, 0.0, 0.0))
+            yaws = []
+            for k in range(n_cyc_stand):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                Rw = (mw_ky @ pb_th.matrix).to_3x3().normalized()
+                vl = Rw @ v_lat_loc
+                fh = vl.cross(mathutils.Vector((0.0, 0.0, 1.0)))
+                fh.z = 0.0
+                if fh.length > 1e-5:
+                    fh.normalize()
+                    yaws.append(math.degrees(math.atan2(fh.x, -fh.y)))
+            if yaws:
+                yaws.sort()
+                med_y = yaws[len(yaws) // 2]
+                tgt_ky = s_sign * (6.0 if side == "Left" else 8.5) if is_staggered else s_sign * 5.0
+                ky_deltas[side] = max(-12.0, min(12.0, 0.80 * (tgt_ky - med_y)))
+            else:
+                ky_deltas[side] = 0.0
+        if any(abs(dy) > 0.3 for dy in ky_deltas.values()):
+            upd_ky = {f"mixamorig:{side}{part}": [] for side in SIDES for part in ("UpLeg", "Leg")}
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                for side in SIDES:
+                    Rz_ky = mathutils.Matrix.Rotation(math.radians(ky_deltas[side]), 3, "Z")
+                    pb_th = arm.pose.bones[f"mixamorig:{side}UpLeg"]
+                    pb_sh = arm.pose.bones[f"mixamorig:{side}Leg"]
+                    R_th_o = (arm.matrix_world @ pb_th.matrix).to_3x3().normalized()
+                    R_sh_o = (arm.matrix_world @ pb_sh.matrix).to_3x3().normalized()
+                    q_th = set_pose_bone_world_rot(arm, pb_th, (Rz_ky @ R_th_o).normalized())
+                    bpy.context.view_layer.update()
+                    q_sh = set_pose_bone_world_rot(arm, pb_sh, (Rz_ky @ R_sh_o).normalized())
+                    bpy.context.view_layer.update()
+                    upd_ky[f"mixamorig:{side}UpLeg"].append(q_th)
+                    upd_ky[f"mixamorig:{side}Leg"].append(q_sh)
+            for bn, qsk in upd_ky.items():
+                bone_quats[bn] = ensure_continuity(qsk)
+
+        # v11 Pass 1A-Feet: Plant standing feet dead-flat (0 deg roll, 0 deg pitch) with balanced natural outward yaw!
+        # Removes raw GVHMR ankle roll/eversion, upturned toes, and asymmetric left-skewed foot yaw on ALL standing clips.
+        bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_feet_flat_{clip_name}")
+        mw_f = arm.matrix_world
+        mw3_f = mw_f.to_3x3().normalized()
+        foot_flat_info = {}
+        for side in SIDES:
+            s_sign = 1.0 if side == "Left" else -1.0  # +X = Left, -Y = Fwd -> +Z rot turns toes Left (+X)
+            pb_ft = arm.pose.bones[f"mixamorig:{side}Foot"]
+            pb_tb = arm.pose.bones[f"mixamorig:{side}ToeBase"]
+            R_bind_ft = (mw3_f @ pb_ft.bone.matrix_local.to_3x3()).normalized()
+            R_bind_tb = (mw3_f @ pb_tb.bone.matrix_local.to_3x3()).normalized()
+            raw_out_yaws = []
+            for k in range(n_raw):
+                bpy.context.scene.frame_set(k + 1)
+                bpy.context.view_layer.update()
+                v_toe = (mw_f @ pb_tb.tail) - (mw_f @ pb_tb.head)
+                yaw_deg = math.degrees(math.atan2(v_toe.x, -v_toe.y))
+                raw_out_yaws.append(s_sign * yaw_deg)
+            cyc_yaws = sorted(raw_out_yaws[:n_cyc_stand])
+            med_out_yaw = cyc_yaws[len(cyc_yaws) // 2]
+            if is_staggered:
+                tgt_out_yaw = 8.5 if side == "Left" else 13.0
+            else:
+                tgt_out_yaw = 7.5
+            foot_flat_info[side] = (s_sign, R_bind_ft, R_bind_tb, raw_out_yaws, med_out_yaw, tgt_out_yaw)
+
+        new_ft_qs = {
+            f"mixamorig:{side}{part}": []
+            for side in SIDES
+            for part in ("Foot", "ToeBase")
+        }
+        for k in range(n_raw):
+            bpy.context.scene.frame_set(k + 1)
+            bpy.context.view_layer.update()
+            for side in SIDES:
+                s_sign, R_bind_ft, R_bind_tb, raw_out_yaws, med_out_yaw, tgt_out_yaw = foot_flat_info[side]
+                out_yaw_k = tgt_out_yaw + max(-2.5, min(2.5, 0.15 * (raw_out_yaws[k] - med_out_yaw)))
+                Rz_ft = mathutils.Matrix.Rotation(math.radians(s_sign * out_yaw_k), 3, "Z")
+                pb_ft = arm.pose.bones[f"mixamorig:{side}Foot"]
+                pb_tb = arm.pose.bones[f"mixamorig:{side}ToeBase"]
+                q_ft = set_pose_bone_world_rot(arm, pb_ft, (Rz_ft @ R_bind_ft).normalized())
+                bpy.context.view_layer.update()
+                q_tb = set_pose_bone_world_rot(arm, pb_tb, (Rz_ft @ R_bind_tb).normalized())
+                bpy.context.view_layer.update()
+                new_ft_qs[f"mixamorig:{side}Foot"].append(q_ft)
+                new_ft_qs[f"mixamorig:{side}ToeBase"].append(q_tb)
+        for bn, qs_ft in new_ft_qs.items():
+            bone_quats[bn] = ensure_continuity(qs_ft)
+
+        # Re-ground Hips.z across ALL frames so soles stay flush at Z = +0.002 m after sagittal + coronal + flat-foot balance
         bake_keyframes(arm, bone_quats, hips_locs, n_raw, f"_tmp_plumb_z_{clip_name}")
         deps_p = bpy.context.evaluated_depsgraph_get()
         z_samples = []
