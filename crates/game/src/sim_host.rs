@@ -3944,7 +3944,7 @@ fn advance(
                 }
                 commands.insert_resource(crate::made::Forecast::new(
                     authority.world.level().name(),
-                    std::mem::take(&mut prepared.plan.facts.made),
+                    prepared.plan.facts.made,
                 ));
                 *swap = SceneSwap {
                     generation: authority.generation,
