@@ -322,10 +322,8 @@ const RT_DIRECT_BIT: u32 = 128u;
 const RT_GI_BIT: u32 = 256u;
 const RT_REFLECTIONS_BIT: u32 = 512u;
 const TEMPORAL_AA_BIT: u32 = 1024u;
-// Maximum calibrated direct-light multiplier applied to probed non-room models
-// (characters and placeables; `light_probes::MAX_CHAR_DIRECT_SCALE`). Prevents
-// saturated/unreachable room scales (up to 6.0 in older bakes) from blowing out
-// models to bloom white.
+// The most a room's lamps are scaled by on the characters and placeables in it.
+// `light_probes::MAX_CHAR_DIRECT_SCALE` is the same number and says why.
 const MAX_CHAR_DIRECT_SCALE: f32 = 2.5;
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;

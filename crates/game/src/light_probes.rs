@@ -1659,14 +1659,16 @@ pub fn without_lamps(
     light
 }
 
-/// Maximum calibrated direct-light multiplier applied to probed non-room
-/// models (characters and placeables) at runtime. Matches
-/// `MAX_CHAR_DIRECT_SCALE` in `odyssey_bindings.wesl` so rooms whose older
-/// baked probes hit the `6.0` cap do not blow out models to bloom white.
+/// The most a room's lamps are scaled by on the characters and placeables
+/// in it. A room whose target its lamps could not reach was baked at 6, and
+/// they stood white in it. The room's own surfaces keep its scale, so a
+/// character is lit less than the floor in any room baked at more than 2.5,
+/// a reachable one too. The shader has the same number
+/// (`odyssey_bindings.wesl`), and a probe holds the two equal.
 pub const MAX_CHAR_DIRECT_SCALE: f32 = 2.5;
 
-/// Clamps a probe's room direct-light scale for character shading while
-/// leaving normal in-range room scales untouched.
+/// A room's lamp scale as the characters and placeables in it take it:
+/// `MAX_CHAR_DIRECT_SCALE` at most.
 pub(crate) fn clamp_char_direct_scale(scale: f32) -> f32 {
     if scale.is_finite() {
         scale.clamp(0.0, MAX_CHAR_DIRECT_SCALE)

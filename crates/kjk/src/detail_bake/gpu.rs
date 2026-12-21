@@ -1577,7 +1577,7 @@ pub(super) fn bake_lights(
         (&counted, &even_weights),
         (&base, &added),
         &live_target,
-        Some((ROOM_LEAST, ROOM_MOST)),
+        (Some((ROOM_LEAST, ROOM_MOST)), false),
         &stored_level,
     );
     let shown_a: Vec<Vec3> = (0..count)
@@ -1631,7 +1631,10 @@ pub(super) fn bake_lights(
             (&counted, &lit_weights),
             (&sun_light, &lamps_alone),
             &b_target,
-            Some((options.least.unwrap_or(B_LEAST), b_most)),
+            (
+                Some((options.least.unwrap_or(B_LEAST).min(b_most), b_most)),
+                options.most.is_some(),
+            ),
             &stored_level,
         );
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
@@ -3250,7 +3253,7 @@ struct RoomLevel {
 }
 
 /// Shared saturation-knee solver from `game_render::fitted_lights`.
-pub(crate) use game_render::fitted_lights::{UNREACHABLE_KNEE, solve_room_scale};
+pub(crate) use game_render::fitted_lights::solve_room_scale;
 
 /// Solves lamp scale and stored-light fill for an unreachable `--fill-stored`
 /// room. Caps the lamp scale search at `knee_scale` (so saturated lamps do not
@@ -3322,13 +3325,18 @@ fn read_levels(path: Option<&Path>) -> Result<HashMap<String, f32>, String> {
 /// mean stored level is its `target`, within the `range`. A room is the
 /// lightmaps that share its name before `_lm`. With no range, every scale
 /// is 1 and only the levels are reported.
+///
+/// A room whose target even `most` does not reach stops at the knee
+/// (`solve_room_scale`), unless the module states its own `most`
+/// (`data/lights/bake.toml`, `stated`). Such a limit was set by eye, so the
+/// room's lamps go all the way to it.
 fn room_levels(
     maps: &[Stored],
     points: &[Point],
     (counted, weights): (&[usize], &[f32]),
     (base, added): (&[Vec3], &[Vec3]),
     target: &dyn Fn(&[usize]) -> f32,
-    range: Option<(f32, f32)>,
+    (range, stated): (Option<(f32, f32)>, bool),
     level: &dyn Fn(Vec3) -> Vec3,
 ) -> RoomLevels {
     let mut by_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
@@ -3352,7 +3360,7 @@ fn room_levels(
         let live_mean = target(&texels);
         let (scale, unreachable, cap_mean) = if let Some((least, most)) = range {
             let (s, u) = solve_room_scale(least, most, live_mean, 30, mean);
-            (s, u, mean(most))
+            (if u && stated { most } else { s }, u, mean(most))
         } else {
             (1.0, false, mean(1.0))
         };

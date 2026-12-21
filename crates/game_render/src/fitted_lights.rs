@@ -167,14 +167,15 @@ const SKY_M2: f32 = 2000.0;
 /// at `0.0314` with `lts_light01`), whereas genuine dim light fittings in K1
 /// start at `0.0588` (`lts_lotrim01`).
 const SELF_ILLUM_MIN: f32 = 0.05;
-/// A `faint` fitting mesh whose total surface area exceeds this (square metres)
-/// is architectural geometry (such as a tunnel or wall), not a panel or screen.
-const FAINT_AREA_MOST: f32 = 80.0;
-/// A single piece of a `faint` fitting wider than this (sqrt of area, metres)
-/// is an architectural surface and sheds no fitted light.
+/// A piece of a `faint` fitting wider than this (the square root of its
+/// area, metres) is a wall or a tunnel, not a panel or a screen, and sheds
+/// no light. Only the piece counts: one mesh often holds all of a room's
+/// lamps, such as `lsf_lit02`'s in the Mining Tunnels (`sta_m45ab`), and
+/// its whole area says nothing about any of them.
 const FAINT_WIDEST: f32 = UNNAMED_WIDEST;
-/// Share of `mean(B_MOST)` targeted when a room's calibrated scale target is
-/// unreachable, shared with `detail_bake/gpu.rs`.
+/// The share of what the lamps can add to a room's level that it is scaled
+/// to when even the strongest scale does not reach its target
+/// (`solve_room_scale`).
 pub const UNREACHABLE_KNEE: f32 = 0.95;
 
 /// Whether a mesh's self-illumination is strong enough to promote a `faint` or
@@ -195,12 +196,11 @@ fn self_illum_promotes(self_illum: [f32; 3], form: &str) -> bool {
     }
 }
 
-/// Whether a `faint` fitting mesh's total area and piece width (sqrt of piece
-/// area) are small enough to represent a screen or panel rather than a tunnel
-/// or wall.
-#[cfg(feature = "probes")]
-fn faint_fits(mesh_area: f32, piece_width: f32) -> bool {
-    mesh_area <= FAINT_AREA_MOST && piece_width <= FAINT_WIDEST
+/// Whether a piece `width` across (`FAINT_WIDEST`) of a kind of form `form`
+/// can be a lamp. The lamps of a `bright` kind are the bright spots found on
+/// its texture, not whole pieces, so their size is not held to it.
+fn piece_fits(form: &str, bright: bool, width: f32) -> bool {
+    bright || form != "faint" || width <= FAINT_WIDEST
 }
 /// A texel brighter than this counts as bright, and a texture with at
 /// least `BRIGHT_SHARE` of its texels bright looks like a light
@@ -916,7 +916,7 @@ fn explain(
         let floorless = room.is_some_and(|room| {
             loaded.rooms[room].floor.is_empty() && loaded.rooms[room].floor_error.is_none()
         });
-        if floorless || area > SKY_M2 || (kind.form == "faint" && area > FAINT_AREA_MOST) {
+        if floorless || area > SKY_M2 {
             return None;
         }
         let read = lamp_textures.get(&texture).and_then(Option::as_ref);
@@ -967,9 +967,7 @@ fn explain(
         if let Some(longest) = kind.longest {
             fittings.retain(|fitting| 2.0 * fitting[10] <= longest);
         }
-        if kind.form == "faint" {
-            fittings.retain(|fitting| fitting[6] <= FAINT_WIDEST);
-        }
+        fittings.retain(|fitting| piece_fits(&kind.form, kind.bright, fitting[6]));
         if !named {
             // A small piece with no bright texel, a beacon or a crystal,
             // has its texture's own colour. So has a door's force field,
@@ -2529,13 +2527,16 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v5";
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v6";
 
-/// Solves for the room direct-light scale in `[least, most]` whose weighted
-/// eased mean matches `target`. When `mean_at(most) <= target`, binary-searches
-/// for the smallest scale reaching `UNREACHABLE_KNEE * mean_at(most)` and
-/// reports `unreachable = true` instead of returning `most`. Shared with
-/// `detail_bake/gpu.rs::room_levels`.
+/// The scale of a room's lamps, from `least` to `most`, that brings its mean
+/// level (`mean_at` a scale) to `target`. Where even `most` does not reach
+/// it, the lamps are already past what the eye tells apart, so the scale is
+/// the smallest that gives `UNREACHABLE_KNEE` of what `most` would add, and
+/// the second value is true. What a room has with its lamps off (sunlight, or
+/// a stored base) is left out of that share. Otherwise a bright base alone
+/// would meet it, and the lamps would sink to `least`. The bake
+/// (`detail_bake/gpu.rs`, `room_levels`) uses it too.
 pub fn solve_room_scale(
     least: f32,
     most: f32,
@@ -2548,7 +2549,8 @@ pub fn solve_room_scale(
     }
     let top = mean_at(most);
     let (goal, unreachable) = if top <= target {
-        let knee = UNREACHABLE_KNEE * top;
+        let off = mean_at(0.0);
+        let knee = off + UNREACHABLE_KNEE * (top - off);
         if mean_at(least) >= knee {
             return (least, true);
         }
@@ -3228,9 +3230,12 @@ pub fn probes() -> sim::probe::Checks {
         && self_illum_promotes([0.03, 0.03, 0.03], "strip")
         && !self_illum_promotes([0.0, 0.0, 0.0], "strip");
 
-    // 2. Faint fitting size guards reject large architectural tunnels/walls
-    //    while allowing normal panels and consoles.
-    let faint_ok = faint_fits(6.0, 2.4) && !faint_fits(120.0, 2.4) && !faint_fits(70.0, 8.5);
+    // 2. A piece of a faint kind as wide as a wall sheds no light. A panel
+    //    does, and so does a lamp found on a texture, however wide.
+    let faint_ok = piece_fits("faint", false, 2.4)
+        && !piece_fits("faint", false, 8.5)
+        && piece_fits("faint", true, 8.5)
+        && piece_fits("strip", false, 8.5);
 
     // 3. Unreachable-target runtime scale solver stops at the saturation knee
     //    instead of returning B_MOST = 6.0, while leaving reachable rooms exact.
@@ -3257,13 +3262,27 @@ pub fn probes() -> sim::probe::Checks {
         && dark_unreach
         && (dark_scale - 0.5).abs() < 1e-6;
 
+    // 4. The same lamps in a room that daylight already lights: the lamps
+    //    keep their scale, instead of sinking to the least one because the
+    //    daylight alone is 95% of the brightest the room gets.
+    let lit_mean = |k: f32| 0.4 + 0.05 * eased(1.2 * k);
+    let (lit_scale, lit_unreach) = solve_room_scale(0.5, 6.0, 0.484, 20, lit_mean);
+    let lit_ok = lit_unreach && (lit_scale - sat_scale).abs() < 1e-3;
+
     vec![
+        (
+            "daylight does not turn down the lamps of a room whose target is unreachable",
+            check(
+                lit_ok,
+                format!("with daylight {lit_scale:.3}, without {sat_scale:.3}"),
+            ),
+        ),
         (
             "incidental self_illum below 0.05 does not promote fitted lights",
             check(illum_ok, format!("illum_ok={illum_ok}")),
         ),
         (
-            "faint fitting area and width guards reject architectural meshes",
+            "a wall of a faint kind sheds no light and its lamps do",
             check(faint_ok, format!("faint_ok={faint_ok}")),
         ),
         (

@@ -44,13 +44,21 @@ fn char_direct_scale_cap() -> Result<String, String> {
     let blown = clamp_char_direct_scale(6.0);
     let neg = clamp_char_direct_scale(-0.5);
     let nan = clamp_char_direct_scale(f32::NAN);
+    // The shader's own copy of the number.
+    let shader = include_str!("../../../game_render/src/odyssey_bindings.wesl")
+        .lines()
+        .find_map(|line| line.strip_prefix("const MAX_CHAR_DIRECT_SCALE: f32 = "))
+        .and_then(|value| value.trim_end().trim_end_matches(';').parse::<f32>().ok());
     check(
         (normal - 1.4).abs() < 1e-6
             && (at_cap - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
             && (blown - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
             && neg == 0.0
-            && (nan - 1.0).abs() < 1e-6,
-        format!("normal={normal}, at_cap={at_cap}, blown={blown}, neg={neg}, nan={nan}"),
+            && (nan - 1.0).abs() < 1e-6
+            && shader == Some(MAX_CHAR_DIRECT_SCALE),
+        format!(
+            "normal={normal}, at_cap={at_cap}, blown={blown}, neg={neg}, nan={nan}, in the shader {shader:?}"
+        ),
     )
 }
 

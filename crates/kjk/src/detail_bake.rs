@@ -2150,7 +2150,7 @@ pub fn probes() -> sim::probe::Checks {
                 let ok = sat_unreach
                     && sat_scale > 0.5
                     && sat_scale < 3.0
-                    && (sat_got - gpu::UNREACHABLE_KNEE * sat_top).abs() < 1e-3
+                    && (sat_got - game_render::fitted_lights::UNREACHABLE_KNEE * sat_top).abs() < 1e-3
                     && !norm_unreach
                     && (normal_mean(norm_scale) - 0.55).abs() < 1e-4
                     && dark_unreach
