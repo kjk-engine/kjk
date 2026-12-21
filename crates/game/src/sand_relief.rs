@@ -397,12 +397,12 @@ impl SandFloor<'_> {
         let unit = s.unit_m * s.height;
         let mut height = 0.0;
         let mut grade = 0.0;
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, (wx, dw)) in wx.into_iter().zip(dw).enumerate() {
+            for (j, wy) in wy.into_iter().enumerate() {
                 let at = c.as_ivec2() + IVec2::new(i as i32 - 1, j as i32 - 1);
-                let row = wy[j] * f32::from(s.field.at(at)) * unit;
-                height += wx[i] * row;
-                grade += s.per_m * dw[i] * row;
+                let row = wy * f32::from(s.field.at(at)) * unit;
+                height += wx * row;
+                grade += s.per_m * dw * row;
             }
         }
         let k = s.height;
