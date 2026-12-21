@@ -910,6 +910,19 @@ fn grass_in_scenes() {
     probed("grass in scenes", &game_grass::probes(), 3);
 }
 
+/// The floor unwrap's side layout (`kjk::probes::side_charts`), on a box
+/// of 2 by 1 by 1 m made here: `kjk unwrap-floors --sides` lays it out as
+/// 6 charts, one for each face, with each face's corners copied, and no
+/// two faces' rectangles overlap or leave the lightmap's block. Needs
+/// `--features rig`. (proposed 2026-12-21, awaiting approval)
+#[test]
+fn floor_side_charts() {
+    #[cfg(not(feature = "rig"))]
+    println!("floor_side_charts skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("floor side charts", &kjk::probes::side_charts(), 2);
+}
+
 /// A danglymesh's spring and the area's wind (`kjk::probes::dangly`), as
 /// the executables run them: a still area has no wind, a windy one's noise
 /// cells stay within 0 to 0.963 and its gusts turn it within its limits; a

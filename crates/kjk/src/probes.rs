@@ -24,6 +24,7 @@ pub use crate::creation_probes::classic_start_probes as classic_start;
 pub use crate::dangly::probes as dangly;
 pub use crate::detail_bake::probes as detail_bake;
 pub use crate::fight_rooms::probes::probes as fight_rooms;
+pub use crate::floor_unwrap::side_chart_probes as side_charts;
 pub use crate::kotor1_level_50_probes::probes as kotor1_level_50;
 pub use crate::kotor2_feats_probes::probes as kotor2_feats;
 pub use crate::kotor2_powers_probes::probes as kotor2_powers;
