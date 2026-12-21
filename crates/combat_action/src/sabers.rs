@@ -292,14 +292,9 @@ pub(crate) fn sabers(
                 avatar.map(|avatar| avatar.0)
             };
             let sheet = sheet_of(*sheet, *object);
-            let mut kit = Kit::of_with_styles(&sheet, book, &level.style_unlocks);
-            // A throw the items worn bar is not thrown (both executables'
-            // cast action, `CombatLevel::power_barred`).
-            if let Some(throw) = kit.throw {
-                let barred = level.power_barred(throw.row, sheet.gear.force_items);
-                let cost = level.force_cost(throw.row);
-                kit.resolve_throw(barred, cost);
-            }
+            // Whether the throw is barred and what it costs are worked out
+            // where it starts, in the character's movement.
+            let kit = Kit::of_with_styles(&sheet, book, &level.style_unlocks);
             Man {
                 id: id.0,
                 avatar: seat.is_some(),

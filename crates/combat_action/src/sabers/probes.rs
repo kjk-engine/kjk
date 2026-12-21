@@ -813,7 +813,8 @@ fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
                lowered: bool,
                fp: i32,
                barred: bool,
-               cost: Option<u16>,
+               cost: Option<i32>,
+               fight: bool,
                ticks: usize|
      -> (Fighter, MotionState, bool) {
         let mut kit = Kit::of(&sheet);
@@ -823,6 +824,10 @@ fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
         fighter.saber.on = false;
         fighter.saber.style = Some(Style::Staff);
         fighter.fp = fp;
+        if fight {
+            fighter.target = Some(SimId(2));
+            fighter.combat_until = 60_000;
+        }
         let mut ps = MotionState::standing([0.0; 3], 0.0);
         let mut rng = SimRng::new(1, 0);
         let hostile = |_: u32| false;
@@ -881,26 +886,31 @@ fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
 
     // 1. Held across 20 ticks in low-ready with 27 FP (report 111028): ignites
     //    and launches throw without ever entering DRAW/PUTAWAY oscillation.
-    let (held_f, held_ps, held_spun) = run(Sheath::Drawn, true, 2700, false, Some(20), 20);
+    let (held_f, held_ps, held_spun) = run(Sheath::Drawn, true, 2700, false, Some(20), false, 20);
     let held_ok = held_f.saber.on
         && held_f.saber.thrown.is_some()
         && held_ps.events & events::SABER_ON != 0
         && !held_spun;
 
     // 2. Single-tick tap from unlit Sheath::Fight with module cost 10 FP and 15 FP available.
-    let (tap_f, tap_ps, tap_spun) = run(Sheath::Fight, false, 1500, false, Some(10), 1);
+    let (tap_f, tap_ps, tap_spun) = run(Sheath::Fight, false, 1500, false, Some(10), false, 1);
     let tap_ok = tap_f.saber.on
         && tap_f.saber.thrown.is_some()
         && tap_f.fp == 500
         && tap_ps.events & events::SABER_ON != 0
         && !tap_spun;
 
+    // 2b. The same tap in a fight, where the blade would otherwise light with
+    //     its draw flourish and the tap would be over before it ended.
+    let (fight_f, _, fight_spun) = run(Sheath::Fight, false, 1500, false, Some(10), true, 1);
+    let fight_ok = fight_f.saber.on && fight_f.saber.thrown.is_some() && !fight_spun;
+
     // 3. Insufficient FP in low-ready: never ignites or spins the hilt.
-    let (low_fp_f, _, low_fp_spun) = run(Sheath::Drawn, true, 500, false, Some(20), 5);
+    let (low_fp_f, _, low_fp_spun) = run(Sheath::Drawn, true, 500, false, Some(20), false, 5);
     let low_fp_ok = !low_fp_f.saber.on && low_fp_f.saber.thrown.is_none() && !low_fp_spun;
 
     // 4. Armor-barred throw: never ignites or spins the hilt.
-    let (barred_f, _, barred_spun) = run(Sheath::Drawn, true, 5000, true, Some(10), 5);
+    let (barred_f, _, barred_spun) = run(Sheath::Drawn, true, 5000, true, Some(10), false, 5);
     let barred_ok = !barred_f.saber.on && barred_f.saber.thrown.is_none() && !barred_spun;
 
     // 5. Mid-PUTAWAY flourish in low-ready: cuts PUTAWAY cleanly (no stale
@@ -1031,14 +1041,16 @@ fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
     };
 
     check(
-        held_ok && tap_ok && low_fp_ok && barred_ok && putaway_ok && wait_ok,
+        held_ok && tap_ok && fight_ok && low_fp_ok && barred_ok && putaway_ok && wait_ok,
         format!(
-            "held={held_ok} (on={} thrown={} spun={held_spun}), tap={tap_ok} (on={} thrown={} fp={} spun={tap_spun}), low_fp={low_fp_ok}, barred={barred_ok}, putaway={putaway_ok}, wait={wait_ok}",
+            "held={held_ok} (on={} thrown={} spun={held_spun}), tap={tap_ok} (on={} thrown={} fp={} spun={tap_spun}), tap in a fight={fight_ok} (on={} thrown={} spun={fight_spun}), low_fp={low_fp_ok}, barred={barred_ok}, putaway={putaway_ok}, wait={wait_ok}",
             held_f.saber.on,
             held_f.saber.thrown.is_some(),
             tap_f.saber.on,
             tap_f.saber.thrown.is_some(),
             tap_f.fp,
+            fight_f.saber.on,
+            fight_f.saber.thrown.is_some(),
         ),
     )
 }

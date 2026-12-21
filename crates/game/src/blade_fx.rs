@@ -721,13 +721,22 @@ fn changes(
         let other_saber = other.and_then(|other| held_saber(other, objects));
         let has_saber = has_saber_in_block(saber, other_saber, kotor.is_some());
         let striker = other.and_then(row);
-        // For non-saber blocks where the striker has no weapon-sound row (e.g.
-        // unarmed/creature), fall back to the defender's own weapon-sound row
-        // so the parry is not silent.
-        let non_saber_row = striker.or_else(|| (!has_saber).then(|| row(entity)).flatten());
-        let parry = non_saber_row.map(|(kotor, row)| kotor.parry(row, &mut rng));
+        // Where no lightsaber takes part, a sound the striker's weapon does
+        // not name is the blocker's own (a beast's or a bare-handed blow has
+        // no row, and some rows leave the parry or the clash empty), so the
+        // block is not silent.
+        let own = (!has_saber).then(|| row(entity)).flatten();
+        let parry = (striker.or(own)).map(|(kotor, row)| {
+            (kotor.parry(row, &mut rng))
+                .or_else(|| own.and_then(|(kotor, row)| kotor.parry(row, &mut rng)))
+        });
         let clash = (perfect && !has_saber)
-            .then(|| non_saber_row.and_then(|(kotor, row)| kotor.clash(row, &mut rng)))
+            .then(|| {
+                [striker, own]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(kotor, row)| kotor.clash(row, &mut rng))
+            })
             .flatten();
         cues.extend(block_cues(
             perfect,

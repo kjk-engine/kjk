@@ -518,32 +518,44 @@ pub(crate) fn uninstall(world: &mut World) {
     }
 }
 
-/// Filters `candidates` (`duel.warn` fighters) to those that can actually
-/// threaten the local viewer: fighters hostile to the viewer's body `mine`
-/// (or friendly party members whenever `friendly_fire` does not spare
-/// `Relation::Party`, matching `sim`'s `foes()`), and when the viewer has no
-/// body (`mine == None`, e.g. dead or controlling the remote droid), only
-/// fighters hostile to at least one living party body.
+/// Which of `candidates`, each a fighter whose swing cannot be blocked with
+/// the one it aims at, can hurt the player who looks on, whose body is
+/// `mine`:
+///
+/// - one hostile to that body;
+/// - one outside the party that aims at that body, whatever its faction: its
+///   attack does full damage to whom it aims at
+///   (`sim_world::combat::damage::strike_relation`), as a script sets a
+///   neutral character on the player;
+/// - one of the party, with friendly fire on for every attack. With it on for
+///   area attacks only, an ally's swing does no damage
+///   (`sim_world::combat::damage`), so it is no threat.
+///
+/// A player with no body (dead, or driving the remote droid) is shown those
+/// that can hurt a living member of the party in the first two ways.
 fn filter_warned(
-    candidates: &[SimId],
+    candidates: &[(SimId, Option<SimId>)],
     bodies: &BTreeMap<u32, Body>,
     mine: Option<&Body>,
     party_ids: &[SimId],
     friendly_fire: sim::combat::FriendlyFire,
     hostile: &impl Fn(&Body, &Body) -> bool,
 ) -> Vec<SimId> {
-    let party_hurts = !friendly_fire.spares(sim::combat::Relation::Party);
+    let party_hurts = friendly_fire == sim::combat::FriendlyFire::Full;
     let mut out = Vec::new();
-    for &id in candidates {
+    for &(id, target) in candidates {
         let Some(attacker) = bodies.get(&id.0) else {
             continue;
         };
+        let ally = party_ids.contains(&id);
+        let hurts =
+            |body: &Body| hostile(attacker, body) || (!ally && target == Some(SimId(body.id)));
         let threatens = match mine {
-            Some(mine) => hostile(attacker, mine) || (party_hurts && party_ids.contains(&id)),
+            Some(mine) => hurts(mine) || (party_hurts && ally),
             None => party_ids
                 .iter()
                 .filter_map(|p| bodies.get(&p.0))
-                .any(|member| member.alive && hostile(attacker, member)),
+                .any(|member| member.alive && hurts(member)),
         };
         if threatens {
             out.push(id);
@@ -586,19 +598,18 @@ fn warning(
         .is_some_and(|fighter| fighter.effects.sees_invisible(snapshot.time_ms));
     // Fast path: collect fighters with `duel.warn` first (almost always empty),
     // and only build `Instances` and standings when at least one is swinging.
-    let candidates: Vec<SimId> = snapshot
+    let candidates: Vec<(SimId, Option<SimId>)> = snapshot
         .entities
         .iter()
         .filter(|entity| shown && Some(entity.id) != me)
-        .filter(|entity| {
-            entity.fighter.is_some_and(|fighter| {
-                fighter.saber.duel.warn
-                    && !fighter.hidden
-                    && !fighter.covert.stealth
-                    && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
-            })
+        .filter_map(|entity| Some((entity.id, entity.fighter.as_ref()?)))
+        .filter(|(_, fighter)| {
+            fighter.saber.duel.warn
+                && !fighter.hidden
+                && !fighter.covert.stealth
+                && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
         })
-        .map(|entity| entity.id)
+        .map(|(id, fighter)| (id, fighter.target))
         .collect();
     let swinging: Vec<SimId> = if candidates.is_empty() {
         Vec::new()
@@ -980,7 +991,10 @@ pub fn probes() -> sim::probe::Checks {
             let body_map: BTreeMap<u32, Body> =
                 bodies.iter().map(|body| (body.id, *body)).collect();
             let party_ids = vec![SimId(1), SimId(2)];
-            let candidates = vec![SimId(2), SimId(3), SimId(5)];
+            // Body 5 is of neither side. It aims at no one, then at the
+            // player, then at a companion.
+            let candidates = vec![(SimId(2), None), (SimId(3), None), (SimId(5), None)];
+            let aims = |at: u32| vec![(SimId(5), Some(SimId(at)))];
             let sym_hostile = |a: &Body, b: &Body| {
                 (a.faction == Some(2) && b.faction == Some(1))
                     || (a.faction == Some(1) && b.faction == Some(2))
@@ -1018,14 +1032,20 @@ pub fn probes() -> sim::probe::Checks {
                 sim::combat::FriendlyFire::Off,
                 &sym_hostile,
             );
+            let neutral = |mine: Option<&Body>, at: u32| {
+                let off = sim::combat::FriendlyFire::Off;
+                filter_warned(&aims(at), &body_map, mine, &party_ids, off, &sym_hostile)
+            };
+            let aimed = [neutral(mine, 1), neutral(mine, 2), neutral(None, 2)];
             let ok = ff_off == vec![SimId(3)]
-                && ff_area == vec![SimId(2), SimId(3)]
+                && ff_area == vec![SimId(3)]
                 && ff_full == vec![SimId(2), SimId(3)]
-                && no_body == vec![SimId(3)];
+                && no_body == vec![SimId(3)]
+                && aimed == [vec![SimId(5)], vec![], vec![SimId(5)]];
             check(
                 ok,
                 format!(
-                    "ff_off={ff_off:?}, ff_area={ff_area:?}, ff_full={ff_full:?}, no_body={no_body:?}"
+                    "ff_off={ff_off:?}, ff_area={ff_area:?}, ff_full={ff_full:?}, no_body={no_body:?}, a neutral aiming at the player, at a companion, and at a companion of a player with no body: {aimed:?}"
                 ),
             )
         }),

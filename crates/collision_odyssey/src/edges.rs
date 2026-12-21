@@ -990,7 +990,12 @@ fn approach(
 ///   had taken for solid under the way;
 /// - has no drop behind it: a body going on a half width from the top
 ///   meets more solid, or has some under it no lower than a metre under
-///   the edge (a parapet over a pit keeps its wall).
+///   the edge (a parapet over a pit keeps its wall);
+/// - is not thin, unless walkable floor lies straight behind it. A top is
+///   thin where what is under a body a half width behind it lies more than
+///   a step lower. A counter with floor behind it can be jumped. A rail over
+///   a shallow channel, as along the catwalks of the Taris sewers, keeps its
+///   wall, or a jump would come to rest on it.
 pub(crate) fn furniture_top(
     rooms: &Level,
     floor: &dyn Fn([f32; 2], f32, f32) -> bool,

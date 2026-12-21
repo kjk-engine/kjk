@@ -6,7 +6,9 @@ use crate::sabers::meter;
 use sim_world::combat::fighter::Sheath;
 use sim_world::input::{buttons, holds};
 use sim_world::math;
-use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_spin, play_flags};
+use sim_world::motion::anim::{
+    self, Parts, is_kata, is_kick, is_leap, is_spin, play_flags, roll_playing,
+};
 use sim_world::motion::{Anim, Arms, Ground, MotionStepCtx, gun_ready};
 use sim_world::saber::duel::{self, Turn};
 use sim_world::saber::{Block, Change, Held, Move as SaberMove, Style};
@@ -404,15 +406,18 @@ impl Step<'_, '_> {
         }
         if self.0.blade_draws(arms, blade.saber, power_throw_ready) {
             // The attack that ends Stealth Mode swings at once. So does an
-            // attack, a block, or a ready saber throw that ends a player's low
-            // ready, so that the swing, block, or throw is not late. A
-            // lightsaber its player takes out of the low ready with the key
-            // plays its draw flourish as it lights (`light`).
+            // attack or a block that ends a player's low ready, so that the
+            // swing or the block is not late. A lightsaber its player takes
+            // out of the low ready with the key plays its draw flourish as it
+            // lights (`light`). A throw that can start now lights the blade
+            // at once from the belt too: a tap lasts a step, and is over
+            // before the flourish is.
             let pressed = self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
                 || self.cmd.holds & holds::BLOCK != 0
                 || power_throw_ready;
             let drawn = arms.fighter.sheath == Sheath::Drawn;
-            if drawn && (!blade.saber || arms.fighter.covert.stealth || (arms.keyed && pressed)) {
+            let at_once = !blade.saber || arms.fighter.covert.stealth || (arms.keyed && pressed);
+            if power_throw_ready || (drawn && at_once) {
                 // A put-away flourish still playing is cut short, as an
                 // attack cuts it on an unlit blade (`unlit_step`).
                 if pressed {
@@ -741,13 +746,19 @@ impl Step<'_, '_> {
         hit.fraction >= 1.0 && !hit.all_solid
     }
 
-    /// Whether the command asks to throw the lightsaber in hand via the
-    /// Force power button (`throw::is_throw`) AND all launch preconditions
-    /// (known/unbarred throw, FP, not gripped/stunned/thrown, no active
-    /// non-put-away weapon wait, and clear ahead) are met.
+    /// Whether the command asks to throw the lightsaber in hand with the
+    /// Force power button and the throw would leave on this step: the
+    /// character knows it, can pay for it, wears nothing that bars it, is
+    /// not held or stunned, has the blade in hand and room ahead of it, waits
+    /// on no other weapon move but a put-away, and is not down, rolling or in
+    /// a leap, where `saber_step` starts nothing new.
     pub(super) fn can_power_throw_now(&self, arms: &Arms) -> bool {
         let ready = arms.fighter.weapon_wait_ms < 1 || arms.fighter.saber.current_move == PUTAWAY;
+        let legs = self.ps.legs.anim;
         ready
+            && !is_leap(legs)
+            && !roll_playing(self.ps, legs)
+            && !self.floor_anim_held()
             && arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
             && self.0.can_power_throw(arms)
             && self.has_throw_room()

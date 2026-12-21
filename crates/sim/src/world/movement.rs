@@ -1222,14 +1222,29 @@ pub(super) fn move_actors(
             && command.up == 0;
         let actor_sheet = sheet_of(sheet, object);
         let mut kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
-        // Match `combat_action::sabers` throw cost & armor-restriction resolution
-        // only when a throw button is actually pressed.
+        // The throw costs what the bar shows for it and any other power would
+        // (`ModuleData::power_cost`: TSL's Forms and rooms change it), and
+        // the items worn may bar it. Asked only while a button that throws is
+        // held.
         if let Some(throw) = kit.throw
             && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
             && let Some(module) = level.0.module()
         {
             let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
-            let cost = module.force_costs.get(usize::from(throw.row)).copied();
+            let caster = crate::combat::effects::sheet_now_with_rules(
+                actor_sheet,
+                &fighting.0,
+                clock.time_ms,
+                rulebook,
+            );
+            let cost = module.power_cost_with_rules(
+                throw.row,
+                &caster,
+                super::in_party(avatar, &fighting.0),
+                scale(player.0.origin, UNIT),
+                crate::combat::force::Shapes::of(level.0.scripts().map(|library| &**library)),
+                rulebook,
+            );
             kit.resolve_throw(barred, cost);
         }
         let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
