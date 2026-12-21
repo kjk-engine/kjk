@@ -76,7 +76,7 @@ const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 // `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
 // twice the height of the soil bank at the wall's foot, which ends at 0.5
 // (`wall_shape::tangents`), 1 on a wall that does not carry it.
-fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
+fn wall_surface(world: vec3<f32>, mesh_uv: vec2<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
     let sharp = exp2(bias);
     let dx = dpdx(world) * sharp;
     let dy = dpdy(world) * sharp;
@@ -132,8 +132,15 @@ fn wall_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec
 } @else {
     let big_joints = wall.params.wall_macro.x > 0.5;
 }
+    let uv_dx = dpdx(mesh_uv) * sharp;
+    let uv_dy = dpdy(mesh_uv) * sharp;
     if big_joints {
-        let big = wall_layer(world, dx, dy, s, slope, 1, wall.params.tiles.y, 1.0, 0.1 * wall.params.wall.w, 2.0);
+        var big: WallLayer;
+        if wall.params.look.x > 0.5 {
+            big = wall_atlas(mesh_uv, uv_dx, uv_dy, dx, dy, face);
+        } else {
+            big = wall_layer(world, dx, dy, s, slope, 1, wall.params.tiles.y, 1.0, 0.1 * wall.params.wall.w, 2.0);
+        }
         out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, wall.params.wall_macro.y);
         out.occlusion *= mix(1.0, big.occlusion, wall.params.wall_macro.y);
         bent += big.bent * wall.params.wall_macro.z;
@@ -449,6 +456,22 @@ struct WallLayer {
     height: f32,
     bent: vec3<f32>,
 }
+// A baked macro layer uses the mesh's first UV set. Reconstruct the
+// tangent frame from derivatives because wall tangents hold ground contact.
+// V increases down the picture and the normal map's green points up.
+fn wall_atlas(uv: vec2<f32>, ux: vec2<f32>, uy: vec2<f32>, dx: vec3<f32>, dy: vec3<f32>, face: vec3<f32>) -> WallLayer {
+    let tex = wall_hex(uv, ux, uy, 1, 1.0, -1.0, 0.0);
+    let direction = sign(ux.x * uy.y - ux.y * uy.x);
+    let u = (dx * uy.y - dy * ux.y) * direction;
+    let v = (dy * ux.x - dx * uy.x) * direction;
+    let projected = u - face * dot(face, u);
+    let tangent = projected * inverseSqrt(max(dot(projected, projected), 1.0e-24));
+    let across = cross(face, tangent);
+    let up = -across * sign(dot(across, v));
+    let n = wall_tangent_normal(tex.pbr);
+    return WallLayer(tex.colour.rgb, tex.pbr.b, tex.pbr.a, tex.colour.a, tangent * n.x + up * n.y);
+}
+
 // Picture `layer` at `tile` repeats a metre, projected along the world's
 // three axes with weights `slope`, each projection hex tiled with hexagons
 // `hex` repeats across that turn up to `turn` of a full turn. Each

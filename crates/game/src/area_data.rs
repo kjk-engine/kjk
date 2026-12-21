@@ -804,6 +804,11 @@ impl Part for WallsPart {
             let ModSource::Dir(root) = source else {
                 return None;
             };
+            // An authored rock atlas can be local to one area's replacement meshes.
+            let local = root.join("surface").join(format!("{area}.materials.toml"));
+            if local.is_file() {
+                return Some(local);
+            }
             crate::surface_walls::file_of(root)
         });
         let bake = mods

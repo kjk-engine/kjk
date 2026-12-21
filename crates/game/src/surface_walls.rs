@@ -57,6 +57,9 @@
 //! macro_picture = "rock/cliff_macro.png"
 //! macro_pbr = "rock/cliff_macro_pbr.png"
 //! macro_tile_m = 10.0
+//! # Use the first mesh UVs for a baked macro atlas. This ignores macro_tile_m.
+//! # A surface/<area>.materials.toml file overrides materials.toml in that mod.
+//! macro_uv = false
 //! # How dark the stains are where rain has run down the steep faces for
 //! # years, from 0 to 1 (default 0.6). The rock is wetted by the area's
 //! # weather and its look file's `damp`, not by this file.
@@ -169,6 +172,8 @@ struct RockToml {
     macro_tile_m: f32,
     #[serde(default = "default_macro_colour")]
     macro_colour: f32,
+    #[serde(default)]
+    macro_uv: bool,
     #[serde(default = "default_macro_relief")]
     macro_relief: f32,
     #[serde(default = "default_turn")]
@@ -309,6 +314,8 @@ pub struct Rock {
     pub macro_pbr: Option<PathBuf>,
     pub macro_tile_m: f32,
     pub macro_colour: f32,
+    /// Sample the large picture on the mesh UVs instead of projecting it.
+    pub macro_uv: bool,
     pub macro_relief: f32,
     /// How dark the stains are where rain has run down, and how much
     /// lichen crusts the drier rock, from 0 to 1.
@@ -428,6 +435,7 @@ impl Materials {
                     macro_picture: r.macro_picture.as_deref().map(|p| folder.join(p)),
                     macro_pbr: r.macro_pbr.as_deref().map(|p| folder.join(p)),
                     macro_tile_m: r.macro_tile_m.clamp(1.0, 200.0),
+                    macro_uv: r.macro_uv,
                     macro_colour: r.macro_colour.clamp(0.0, 1.0),
                     macro_relief: r.macro_relief.clamp(0.0, 4.0),
                     streaks: r.streaks.clamp(0.0, 1.0),
@@ -683,6 +691,7 @@ impl AreaWalls {
             ),
             ..GroundParams::default()
         };
+        params.look.x = if self.rock.macro_uv { 1.0 } else { 0.0 };
         params.tiles[0] = 1.0 / self.rock.tile_m;
         params.tiles[1] = 1.0 / self.rock.macro_tile_m;
         params.tiles[2] = 1.0 / self.rock.moss_tile_m;

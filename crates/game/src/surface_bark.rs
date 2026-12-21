@@ -253,6 +253,7 @@ impl BarkToml {
             macro_picture: join(&b.macro_picture),
             macro_pbr: join(&b.macro_pbr),
             macro_tile_m: b.macro_tile_m.clamp(1.0, 200.0),
+            macro_uv: false,
             macro_colour: b.macro_colour.clamp(0.0, 1.0),
             macro_relief: b.macro_relief.clamp(0.0, 4.0),
             streaks: b.streaks.clamp(0.0, 1.0),

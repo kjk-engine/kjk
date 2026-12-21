@@ -740,7 +740,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         wall_own = WallLayer(texel.rgb, clamp(own_rm.r, 0.05, 1.0), clamp(own_rm.b, 0.1, 1.0), 0.5, own_normal - face);
 }
-        ground_px = wall_surface(in.world_position.xyz, lit, view.mip_bias, face, eye, contact);
+        ground_px = wall_surface(in.world_position.xyz, uv, lit, view.mip_bias, face, eye, contact);
 @if(OWN_SURFACE) {
         // Grade the moss and exposed stone together. The wall material
         // adds both soil and moss after reading the stone's own scan.
