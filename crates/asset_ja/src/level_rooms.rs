@@ -216,8 +216,8 @@ impl Shape {
                         .all(|(normal, dist)| dot(*normal, corner) - dist <= ON_PLANE)
                     {
                         for axis in 0..3 {
-                            min[axis] = min[axis].min(corner[axis]);
-                            max[axis] = max[axis].max(corner[axis]);
+                            min[axis] = collision::vector::fmin_f64(min[axis], corner[axis]);
+                            max[axis] = collision::vector::fmax_f64(max[axis], corner[axis]);
                         }
                     }
                 }
@@ -226,8 +226,8 @@ impl Shape {
         // Never smaller than the box round the points with the margin.
         for point in &points {
             for axis in 0..3 {
-                min[axis] = min[axis].min(point[axis] - margin);
-                max[axis] = max[axis].max(point[axis] + margin);
+                min[axis] = collision::vector::fmin_f64(min[axis], point[axis] - margin);
+                max[axis] = collision::vector::fmax_f64(max[axis], point[axis] + margin);
             }
         }
         Some(Solid {
@@ -367,10 +367,10 @@ impl Cutter {
             corners
                 .iter()
                 .map(|c| c[axis])
-                .fold(f32::INFINITY, f32::min)
+                .fold(f32::INFINITY, collision::vector::fmin)
         });
         let max: [f32; 3] = std::array::from_fn(|axis| {
-            (corners.iter().map(|c| c[axis])).fold(f32::NEG_INFINITY, f32::max)
+            (corners.iter().map(|c| c[axis])).fold(f32::NEG_INFINITY, collision::vector::fmax)
         });
         if !self.solids.iter().any(|(_, solid)| solid.near(min, max)) {
             return whole(0);

@@ -410,10 +410,16 @@ impl Level {
     /// recompute cleanly. Returns `None` if this level has no scripts or the
     /// table fails validation.
     pub fn with_adopted_voices(&self, durations: &[Option<u32>]) -> Option<Level> {
-        let adopted = self.scripts.as_ref()?.with_adopted_voices(durations)?;
+        let adopted = Arc::new(self.scripts.as_ref()?.with_adopted_voices(durations)?);
+        let digests = Arc::new(OnceLock::new());
+        if let Some(existing) = self.digests.get() {
+            let mut updated = existing.clone();
+            updated.scripts = Some(Box::new(adopted.digests()));
+            let _ = digests.set(updated);
+        }
         Some(Level {
-            scripts: Some(Arc::new(adopted)),
-            digests: Arc::new(OnceLock::new()),
+            scripts: Some(adopted),
+            digests,
             ..self.clone()
         })
     }

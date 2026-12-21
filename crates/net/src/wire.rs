@@ -738,7 +738,6 @@ impl ClientModsSummary {
     }
 }
 
-/// What a client says about itself in `Connect`.
 /// Operating system and processor architecture of a peer, carried in the
 /// handshake and welcome so cross-platform level refusals can tell whether
 /// the two machines run different processors.
@@ -810,6 +809,23 @@ impl PeerTarget {
             && other.arch != Self::ARCH_UNKNOWN
             && self.arch != other.arch
     }
+
+    /// Plain-language description of the operating system and processor for
+    /// player-facing messages.
+    pub const fn plain_name(self) -> &'static str {
+        match (self.os, self.arch) {
+            (Self::OS_WINDOWS, Self::ARCH_X86_64) => "Windows on an x86-64 processor",
+            (Self::OS_WINDOWS, Self::ARCH_AARCH64) => "Windows on an ARM processor",
+            (Self::OS_MACOS, Self::ARCH_AARCH64) => "macOS on an Apple processor",
+            (Self::OS_MACOS, Self::ARCH_X86_64) => "macOS on an Intel processor",
+            (Self::OS_LINUX, Self::ARCH_X86_64) => "Linux on an x86-64 processor",
+            (Self::OS_LINUX, Self::ARCH_AARCH64) => "Linux on an ARM processor",
+            (_, Self::ARCH_X86_64) => "an x86-64 processor",
+            (_, Self::ARCH_AARCH64) => "an ARM processor",
+            (_, Self::ARCH_WASM32) => "WebAssembly",
+            _ => "an unknown platform",
+        }
+    }
 }
 
 impl fmt::Display for PeerTarget {
@@ -818,6 +834,7 @@ impl fmt::Display for PeerTarget {
     }
 }
 
+/// What a client says about itself in `Connect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
     /// The build (`KJK_GIT_SHA` — kept pure in protocol v19; rulebook overlay

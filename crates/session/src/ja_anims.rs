@@ -189,6 +189,9 @@ fn sample_frame(gla: &Gla, bone: usize, frame: i32) -> ([f32; 4], [f32; 3]) {
 fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
     let [x, y, z, w] = q;
     let dot = (x * x + z * z) + (y * y + w * w);
+    if !dot.is_finite() || dot <= 0.0 {
+        return IDENTITY_QUAT;
+    }
     let len = dot.sqrt();
     [x / len, y / len, z / len, w / len]
 }

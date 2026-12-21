@@ -308,6 +308,7 @@ fn is_vbr_header_frame(frame_bytes: &[u8]) -> bool {
         return false;
     }
     let version = (frame_bytes[1] >> 3) & 3;
+    let crc_bytes = if frame_bytes[1] & 1 == 0 { 2 } else { 0 };
     let mode = (frame_bytes[3] >> 6) & 3;
     let mono = mode == 3;
     let side_info = match (version == 3, mono) {
@@ -316,14 +317,15 @@ fn is_vbr_header_frame(frame_bytes: &[u8]) -> bool {
         (false, false) => 17,
         (false, true) => 9,
     };
-    let xing_at = 4 + side_info;
+    let xing_at = 4 + crc_bytes + side_info;
     if xing_at + 4 <= frame_bytes.len() {
         let tag = &frame_bytes[xing_at..xing_at + 4];
         if tag == b"Xing" || tag == b"Info" {
             return true;
         }
     }
-    &frame_bytes[36..40] == b"VBRI"
+    let vbri_at = 4 + crc_bytes + 32;
+    vbri_at + 4 <= frame_bytes.len() && &frame_bytes[vbri_at..vbri_at + 4] == b"VBRI"
 }
 
 /// Strips trailing ID3v1 (`TAG`) and APEv2 (`APETAGEX`) footers from `bytes`

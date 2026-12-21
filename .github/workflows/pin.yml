@@ -24,15 +24,26 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+concurrency:
+  group: pin
+  cancel-in-progress: false
+
 jobs:
   verify-arm64:
     name: verify arm64 digests (macos-15)
     runs-on: macos-15
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      any: ${{ steps.pending.outputs.any }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Record checked-out commit
+        id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Bump files
         id: pending
@@ -74,15 +85,21 @@ jobs:
   pin:
     needs: verify-arm64
     runs-on: ubuntu-latest
-    concurrency:
-      group: pin
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           # The order the bump files were added in.
           fetch-depth: 0
+
+      - name: Verify main did not move during arm64 check
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          arm64_sha="${{ needs.verify-arm64.outputs.sha }}"
+          if [ "$head_sha" != "$arm64_sha" ]; then
+            echo "::error::main moved from $arm64_sha to $head_sha while verify-arm64 ran; re-run the pin workflow"
+            exit 1
+          fi
 
       - name: Bump files
         id: pending

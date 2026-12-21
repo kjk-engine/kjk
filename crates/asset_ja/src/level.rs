@@ -296,7 +296,7 @@ impl Blocks {
                     .sum::<f32>()
                     .sqrt()
             })
-            .fold(0.0f32, f32::max)
+            .fold(0.0f32, collision::vector::fmax)
             * collision::UNIT;
         let mut side =
             ((longest / BLOCK_METRES).ceil() as usize + 1).clamp(BLOCK_LEAST, BLOCK_MOST);
@@ -501,9 +501,14 @@ pub fn start_pose(bsp: &Bsp) -> Option<([f32; 3], f32)> {
     let of = |class: &str| bsp.entities.iter().find(|entity| entity.class() == class);
     let entity = of("info_player_start").or_else(|| of("info_player_deathmatch"))?;
     let origin = entity.vector("origin")?;
-    let yaw_deg = (entity.get("angle"))
+    let raw_deg = (entity.get("angle"))
         .and_then(|angle| angle.trim().parse::<f32>().ok())
         .unwrap_or(0.0);
+    // Normalize into (-180, 180] to match the previous `atan2().to_degrees()` range.
+    let mut yaw_deg = raw_deg.rem_euclid(360.0);
+    if yaw_deg > 180.0 {
+        yaw_deg -= 360.0;
+    }
     let feet = [origin[0], origin[1], origin[2] + collision::player::SOLE_Z];
     Some((feet.map(|v| v * collision::UNIT), yaw_deg))
 }

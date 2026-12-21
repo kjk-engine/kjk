@@ -15,8 +15,11 @@ on:
       - "crates/collision/**"
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
+      - "crates/rules/**"
+      - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
+      - "crates/session/src/library.rs"
       - "crates/asset_ja/src/level*.rs"
       - "crates/asset_ja/src/movers.rs"
       - "crates/asset_odyssey/**"
@@ -28,7 +31,9 @@ on:
       - "crates/game/src/stage.rs"
       - "crates/game/src/skeleton.rs"
       - "crates/game/src/stance_sets.rs"
+      - "crates/game/src/import_verbs.rs"
       - "crates/approved_tests/tests/approved.rs"
+      - "crates/approved_tests/tests/suite/main.rs"
       - "crates/approved_tests/tests/suite/sim_inputs_*"
       - "data/sim-inputs.json"
       - "bumps/**"
@@ -44,8 +49,11 @@ on:
       - "crates/collision/**"
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
+      - "crates/rules/**"
+      - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
+      - "crates/session/src/library.rs"
       - "crates/asset_ja/src/level*.rs"
       - "crates/asset_ja/src/movers.rs"
       - "crates/asset_odyssey/**"
@@ -57,7 +65,9 @@ on:
       - "crates/game/src/stage.rs"
       - "crates/game/src/skeleton.rs"
       - "crates/game/src/stance_sets.rs"
+      - "crates/game/src/import_verbs.rs"
       - "crates/approved_tests/tests/approved.rs"
+      - "crates/approved_tests/tests/suite/main.rs"
       - "crates/approved_tests/tests/suite/sim_inputs_*"
       - "data/sim-inputs.json"
       - "bumps/**"
@@ -68,7 +78,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   group: sim-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}
@@ -96,12 +105,19 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      - name: Restore cache
-        id: cache
+      - name: Restore Linux cache
+        if: runner.os == 'Linux'
         uses: ./.github/actions/rust-target-restore
         with:
           key: tests
-          restore-target: ${{ runner.os == 'Linux' && 'true' || 'false' }}
+          restore-target: "true"
+
+      - name: Cache macOS build
+        if: runner.os == 'macOS'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests-macos
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -119,14 +135,16 @@ jobs:
           cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: sim-digests-${{ matrix.os }}
           path: ${{ runner.temp }}/digests
+          if-no-files-found: ignore
 
   compare:
     name: equal digests across x86_64 and arm64
     needs: run
-    if: github.event.action != 'closed'
+    if: always() && github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -135,6 +153,10 @@ jobs:
 
       - name: Compare x86_64 Linux with arm64 macOS
         run: |
+          if [ ! -d digests/sim-digests-ubuntu-latest ] || [ ! -d digests/sim-digests-macos-15 ]; then
+            echo "::error::one or both digest artifacts are missing because an earlier job failed before writing digests"
+            exit 1
+          fi
           echo "=== ubuntu-latest (x86_64) ==="
           cat digests/sim-digests-ubuntu-latest/*.txt
           echo "=== macos-15 (arm64) ==="

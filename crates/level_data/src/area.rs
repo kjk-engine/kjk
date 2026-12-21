@@ -334,7 +334,7 @@ impl Prop {
         if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
             return None;
         }
-        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let size = sides.map(|side| crate::fmax(side, SMALLEST_SIDE));
         let local = [0, 1, 2].map(|axis| (low[axis] + high[axis]) * 0.5 * self.scale);
         let (sin, cos) = sin_cos_deg(self.yaw);
         let centre = [
@@ -382,7 +382,7 @@ impl Panel {
         if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
             return None;
         }
-        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let size = sides.map(|side| crate::fmax(side, SMALLEST_SIDE));
         let centre = [
             self.position[0],
             self.position[1],

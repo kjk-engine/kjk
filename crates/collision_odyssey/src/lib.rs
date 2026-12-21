@@ -36,6 +36,7 @@
 //! [`build_module`] does it for a module's entry area with the module's
 //! built-in clip file ([`built_in_clip`]); [`set_doors`] opens its doors.
 
+use collision::vector::{DetFloat as _, fmax};
 use std::collections::BTreeMap;
 
 use asset_odyssey::model::ModelIr;
@@ -910,7 +911,7 @@ pub fn build_area(
                 .solid
                 .iter()
                 .flat_map(|(corners, _, _)| corners.iter().map(|c| c[2]))
-                .fold(instance.position[2], f32::max)
+                .fold(instance.position[2], fmax)
         });
         let mut footprint_walls = 0;
         let mut post = false;
@@ -1061,8 +1062,8 @@ fn footprint_of(
             .vertices
             .map(|v| pose.apply(walkmesh.vertices[v as usize]));
         for corner in &corners {
-            low = low.min(corner[2]);
-            high = high.max(corner[2]);
+            low = low.fmin(corner[2]);
+            high = high.fmax(corner[2]);
         }
         let up =
             normal(&corners).is_some_and(|n| n[2].abs() >= collision::player::WALKABLE_NORMAL_Z);
@@ -1070,7 +1071,7 @@ fn footprint_of(
             footprint.push(corners);
         }
     }
-    ((high - low).max(0.0), footprint)
+    ((high - low).fmax(0.0), footprint)
 }
 
 /// Whether an open door's walkmesh is a placeholder: no thicker than a
@@ -1087,8 +1088,8 @@ pub fn placeholder(walkmesh: &Walkmesh) -> bool {
     let mut max = [f32::NEG_INFINITY; 2];
     for v in &walkmesh.vertices {
         for i in 0..2 {
-            min[i] = min[i].min(v[i]);
-            max[i] = max[i].max(v[i]);
+            min[i] = min[i].fmin(v[i]);
+            max[i] = max[i].fmax(v[i]);
         }
     }
     let flat = walkmesh.faces.iter().any(|face| {
@@ -1341,11 +1342,11 @@ fn floor_clutter(walkmesh: &Level, surfaces: &Surfaces, corners: &[[f32; 3]; 3])
             return false;
         }
         if hit.fraction >= 1.0 {
-            over_hole = over_hole.max(p[2]);
+            over_hole = over_hole.fmax(p[2]);
         } else if hit.plane.normal[2] >= collision::player::WALKABLE_NORMAL_Z
             && surfaces.walkable(u32::from(hit.surface.material))
         {
-            floor = floor.max(hit.end[2]);
+            floor = floor.fmax(hit.end[2]);
         }
     }
     let flat_on_floor = normal(corners).is_some_and(|n| n[2] >= FLAT)
@@ -1365,8 +1366,8 @@ pub fn drop_footprintless_base(footprint_empty: bool, shape: &mut Shape) {
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for (corners, _, _) in &shape.solid {
         for c in corners {
-            low = low.min(c[2]);
-            high = high.max(c[2]);
+            low = low.fmin(c[2]);
+            high = high.fmax(c[2]);
         }
     }
     if shape.solid.iter().all(|(_, _, base)| *base) || high - low <= step {
@@ -1416,12 +1417,8 @@ pub fn placeable_shape(
             .min_by(|a, b| a[2].total_cmp(&b[2]))
             .expect("three corners")
     };
-    let highest = |corners: &[[f32; 3]; 3]| {
-        corners
-            .iter()
-            .map(|c| c[2])
-            .fold(f32::NEG_INFINITY, f32::max)
-    };
+    let highest =
+        |corners: &[[f32; 3]; 3]| corners.iter().map(|c| c[2]).fold(f32::NEG_INFINITY, fmax);
     let low: Vec<bool> = drawn
         .iter()
         .map(|(corners, _)| {
@@ -1453,7 +1450,7 @@ pub fn placeable_shape(
         if corner[2] < low_corner[2] {
             *low_corner = corner;
         }
-        *high = high.max(highest(corners));
+        *high = high.fmax(highest(corners));
     }
     let base = |index: usize| {
         low[index]
@@ -1507,13 +1504,13 @@ impl Span {
                 .enumerate()
             {
                 let range = &mut self.range[axis];
-                *range = [range[0].min(at), range[1].max(at)];
+                *range = [range[0].fmin(at), range[1].fmax(at)];
             }
         }
     }
 
     fn size(&self) -> [f32; 2] {
-        self.range.map(|[low, high]| (high - low).max(0.0))
+        self.range.map(|[low, high]| (high - low).fmax(0.0))
     }
 }
 
@@ -1605,11 +1602,11 @@ fn above(
         } => (z[1] > bottom).then_some(ClipShape::Wall {
             from,
             to,
-            z: [z[0].max(bottom), z[1]],
+            z: [z[0].fmax(bottom), z[1]],
             thickness,
         }),
         ClipShape::Box { min, max } => (max[2] > bottom).then_some(ClipShape::Box {
-            min: [min[0], min[1], min[2].max(bottom)],
+            min: [min[0], min[1], min[2].fmax(bottom)],
             max,
         }),
     }
@@ -1630,12 +1627,12 @@ fn below(
         } => (z[0] < top).then_some(ClipShape::Wall {
             from,
             to,
-            z: [z[0], z[1].min(top)],
+            z: [z[0], z[1].fmin(top)],
             thickness,
         }),
         ClipShape::Box { min, max } => (min[2] < top).then_some(ClipShape::Box {
             min,
-            max: [max[0], max[1], max[2].min(top)],
+            max: [max[0], max[1], max[2].fmin(top)],
         }),
     }
 }

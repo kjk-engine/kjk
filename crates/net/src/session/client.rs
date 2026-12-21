@@ -1626,7 +1626,10 @@ impl Client {
         let host_target = session.host_target;
         let (level, checked, mismatch_report) = match &request {
             LevelRequest::Stage(id) => {
-                let result = id.check(&level).map_err(|error| error.to_string());
+                let result = id.check(&level).map_err(|error| {
+                    let msg = error.to_string();
+                    (msg.clone(), msg)
+                });
                 (level, result, None)
             }
             LevelRequest::Module(announcement) => {
@@ -1635,18 +1638,22 @@ impl Client {
                 if mismatches.is_empty() {
                     (level, Ok(()), None)
                 } else {
-                    let (why, report) =
+                    let (wire_why, local_why, report) =
                         level_mismatch_diagnostics(announcement, &level, &mismatches, host_target);
-                    (level, Err(why), Some((announcement.module.clone(), report)))
+                    (
+                        level,
+                        Err((wire_why, local_why)),
+                        Some((announcement.module.clone(), report)),
+                    )
                 }
             }
         };
-        if let Err(why) = checked {
+        if let Err((wire_why, local_why)) = checked {
             if let Some((module, report)) = mismatch_report {
                 self.events
                     .push_back(ClientEvent::LevelMismatch { module, report });
             }
-            self.leave(now, Refusal::Level(why));
+            self.leave_with_local(now, Refusal::Level(wire_why), Refusal::Level(local_why));
             return;
         }
         session.level = Some(level);
@@ -1656,11 +1663,18 @@ impl Client {
     /// Ends the session from this side, telling the host why (in
     /// `DISCONNECTS` packets `poll_transmit` gives next).
     pub fn leave(&mut self, now: NetTime, why: Refusal) {
+        self.leave_with_local(now, why.clone(), why);
+    }
+
+    /// Sends a compact refusal over the wire to the host while surfacing a
+    /// fuller local explanation (such as a cross-processor bug hint) to this
+    /// player.
+    fn leave_with_local(&mut self, now: NetTime, wire_why: Refusal, local_why: Refusal) {
         if let State::Connected(session) = &mut self.state {
             self.goodbye
-                .extend(super::goodbye(&mut session.link, now, &why));
+                .extend(super::goodbye(&mut session.link, now, &wire_why));
         }
-        self.end(why);
+        self.end(local_why);
     }
 
     /// The rule book this client's worlds play by (`ClientConfig::rules`).
@@ -1733,13 +1747,13 @@ impl Client {
         );
         let mismatches = announcement.check_all(&level);
         if !mismatches.is_empty() {
-            let (why, report) =
+            let (wire_why, local_why, report) =
                 level_mismatch_diagnostics(&announcement, &level, &mismatches, host_target);
             self.events.push_back(ClientEvent::LevelMismatch {
                 module: announcement.module.clone(),
                 report,
             });
-            self.leave(now, Refusal::Level(why));
+            self.leave_with_local(now, Refusal::Level(wire_why), Refusal::Level(local_why));
             return;
         }
         let tick = announcement.tick;
@@ -2163,31 +2177,36 @@ pub fn other_world(error: &sim::InstallError) -> String {
     }
 }
 
-/// Builds both the player-facing refusal text and a structured per-component
-/// diagnostic dump for a module mismatch.
+/// Builds a compact refusal for the host wire packet, a fuller player-facing
+/// explanation for the local screen, and a structured per-component dump for a
+/// module mismatch.
 fn level_mismatch_diagnostics(
     announcement: &sim::Announcement,
     level: &Level,
     mismatches: &[sim::Mismatch],
     host_target: wire::PeerTarget,
-) -> (String, String) {
+) -> (String, String, String) {
     use std::fmt::Write as _;
 
     let local_target = wire::PeerTarget::current();
     let computed_mismatch = mismatches.iter().any(|mismatch| {
         matches!(
             mismatch,
-            sim::Mismatch::Animations(sim::AnimMismatch::Soles | sim::AnimMismatch::Unknown)
-                | sim::Mismatch::Collision { .. }
+            sim::Mismatch::Animations(
+                sim::AnimMismatch::Soles | sim::AnimMismatch::Skeleton | sim::AnimMismatch::Unknown
+            ) | sim::Mismatch::Collision { .. }
                 | sim::Mismatch::Nav
                 | sim::Mismatch::ModuleData
         )
     });
-    let mut reason = sim::format_mismatches(mismatches);
+    let wire_reason = sim::format_mismatches(mismatches);
+    let mut local_reason = wire_reason.clone();
     if host_target.differs_arch(local_target) && computed_mismatch {
         let _ = write!(
-            reason,
-            ". Both machines matched game files when joining, while the host runs {host_target} and this machine runs {local_target}. This is a fault in kjk rather than your game files. Please send a report with F12 from both machines"
+            local_reason,
+            ". Both machines matched game files when joining, while the host runs {} and this machine runs {}. This is a fault in kjk rather than your game files. Please send a report with F12 from both machines",
+            host_target.plain_name(),
+            local_target.plain_name(),
         );
     }
 
@@ -2327,7 +2346,7 @@ fn level_mismatch_diagnostics(
             }
         }
     }
-    (reason, report)
+    (wire_reason, local_reason, report)
 }
 
 /// Counts a frame that was rebuilt and kept. The snapshot is also kept

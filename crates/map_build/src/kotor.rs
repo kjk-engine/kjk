@@ -294,7 +294,7 @@ pub fn seam_offset(moving: &Walkmesh, others: &[Walkmesh], reach: f32) -> Option
         let one: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
         let two: [f32; 3] = std::array::from_fn(|axis| d[axis] - c[axis]);
         let dot: f32 = (0..3).map(|axis| one[axis] * two[axis]).sum();
-        dot.abs() / (length((a, b)) * length((c, d))).max(1e-6)
+        dot.abs() / collision::vector::fmax(length((a, b)) * length((c, d)), 1e-6)
     };
     let theirs: Vec<_> = others.iter().flat_map(outline).collect();
     let mut best: Option<(f32, [f32; 3])> = None;

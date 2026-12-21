@@ -21,6 +21,7 @@
 //! They rise from a little under the footprint to past any jump, or up to
 //! a walkable floor overhead, as the edge walls do.
 
+use collision::vector::{DetFloat as _, fmin};
 use std::collections::{BTreeMap, HashMap};
 
 use collision::Level;
@@ -64,7 +65,7 @@ pub fn walls(
     let Some(bottom) = faces
         .iter()
         .flat_map(|corners| corners.iter().map(|p| p[2]))
-        .reduce(f32::min)
+        .reduce(fmin)
     else {
         return Vec::new();
     };
@@ -145,13 +146,13 @@ pub fn walls(
             return 0.0;
         }
         let meet = back * (1.0 - (in_n[0] * next.in_n[0] + in_n[1] * next.in_n[1])) / across;
-        meet.min(back) + THICKNESS * 0.5
+        meet.fmin(back) + THICKNESS * 0.5
     };
     let top = |from: [f32; 2], to: [f32; 2], edge: f32| {
         let dx = to[0] - from[0];
         let dy = to[1] - from[1];
         let length = (dx * dx + dy * dy).sqrt();
-        let samples = (length / PIECE).ceil().max(1.0) as usize;
+        let samples = (length / PIECE).ceil().fmax(1.0) as usize;
         (0..=samples)
             .map(|k| {
                 let t = k as f32 / samples as f32;
@@ -164,7 +165,7 @@ pub fn walls(
                     edge + options.height,
                 )
             })
-            .fold(f32::INFINITY, f32::min)
+            .fold(f32::INFINITY, fmin)
     };
     let mut out = Vec::new();
     // Over the footprint, seen from above.
@@ -178,7 +179,7 @@ pub fn walls(
         let dx = to[0] - from[0];
         let dy = to[1] - from[1];
         let length = (dx * dx + dy * dy).sqrt();
-        let samples = (length / SAMPLE).ceil().max(1.0) as usize;
+        let samples = (length / SAMPLE).ceil().fmax(1.0) as usize;
         let at = |k: usize| -> [f32; 2] {
             let t = k as f32 / samples as f32;
             std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)
@@ -220,7 +221,7 @@ pub fn walls(
             b[0] + dir[0] * after + in_n[0] * back,
             b[1] + dir[1] * after + in_n[1] * back,
         ];
-        wall(from, to, a[2].max(b[2]));
+        wall(from, to, a[2].fmax(b[2]));
     }
     // A wall down the middle of each corner sharper than a right angle.
     for (point, spokes) in outline.values() {
@@ -241,8 +242,8 @@ pub fn walls(
         let middle = [middle[0] / length, middle[1] / length];
         let half_sin = ((1.0 - cos) * 0.5).sqrt();
         // No farther in than the nearer end of its edges, seen along it.
-        let reach = one.length.min(two.length) * ((1.0 + cos) * 0.5).sqrt();
-        let meet = (back / half_sin.max(1e-3)).min(reach);
+        let reach = one.length.fmin(two.length) * ((1.0 + cos) * 0.5).sqrt();
+        let meet = (back / half_sin.fmax(1e-3)).fmin(reach);
         if meet <= SET_BACK {
             continue;
         }
@@ -308,8 +309,8 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
             ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
             |(lo, hi), p| {
                 (
-                    std::array::from_fn(|i| lo[i].min(p[i])),
-                    std::array::from_fn(|i| hi[i].max(p[i])),
+                    std::array::from_fn(|i| lo[i].fmin(p[i])),
+                    std::array::from_fn(|i| hi[i].fmax(p[i])),
                 )
             },
         )
@@ -379,8 +380,8 @@ fn split(piece: Polygon, triangle: &[[f32; 2]; 3]) -> (Vec<Polygon>, Option<Poly
             ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
             |(lo, hi), p| {
                 (
-                    [lo[0].min(p[0]), lo[1].min(p[1])],
-                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                    [lo[0].fmin(p[0]), lo[1].fmin(p[1])],
+                    [hi[0].fmax(p[0]), hi[1].fmax(p[1])],
                 )
             },
         )

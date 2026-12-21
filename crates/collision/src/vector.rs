@@ -48,8 +48,38 @@ pub fn fmin(a: f32, b: f32) -> f32 {
     }
 }
 
-/// Extension methods providing deterministic `fmax`/`fmin` on `f32` without
-/// x86 `maxnum` vs ARM `fmaxnm` `-0.0`/`+0.0` divergence.
+/// Deterministic maximum of two `f64` values using plain comparisons so
+/// `(-0.0, +0.0)` yields `+0.0` identically on x86_64 and aarch64.
+#[inline]
+pub fn fmax_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a > b {
+        a
+    } else if b > a || !a.is_sign_positive() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic minimum of two `f64` values using plain comparisons so
+/// `(-0.0, +0.0)` yields `-0.0` identically on x86_64 and aarch64.
+#[inline]
+pub fn fmin_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a < b {
+        a
+    } else if b < a || !a.is_sign_negative() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Extension methods providing deterministic `fmax`/`fmin` on `f32` and `f64`
+/// without x86 `maxnum` vs ARM `fmaxnm` `-0.0`/`+0.0` divergence.
 pub trait DetFloat: Copy {
     fn fmax(self, other: Self) -> Self;
     fn fmin(self, other: Self) -> Self;
@@ -64,6 +94,18 @@ impl DetFloat for f32 {
     #[inline]
     fn fmin(self, other: f32) -> f32 {
         fmin(self, other)
+    }
+}
+
+impl DetFloat for f64 {
+    #[inline]
+    fn fmax(self, other: f64) -> f64 {
+        fmax_f64(self, other)
+    }
+
+    #[inline]
+    fn fmin(self, other: f64) -> f64 {
+        fmin_f64(self, other)
     }
 }
 

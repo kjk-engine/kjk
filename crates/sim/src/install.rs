@@ -1812,8 +1812,10 @@ const VERSION: u32 = 6 + crate::pending::INSTALL;
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;
 /// The install version that added split animation digests (`anim_parts`) and
-/// host-authoritative voice lengths (`voice_durations`).
+/// host-authoritative voice lengths (`voice_durations`) (`6 + 1`; verify against
+/// `VERSION` if another install bump merges before this branch).
 const VOICE_AND_ANIM_PARTS_SINCE: u32 = 7;
+const _: () = assert!(VOICE_AND_ANIM_PARTS_SINCE <= VERSION);
 /// Maximum number of voice entries accepted in an announcement's voice table.
 const MAX_ANNOUNCEMENT_VOICES: usize = 65_536;
 
@@ -1881,7 +1883,7 @@ impl fmt::Display for AnimMismatch {
             ),
             AnimMismatch::Lengths => f.write_str("the animation frame counts or rates differ"),
             AnimMismatch::Soles => f.write_str(
-                "the computed sole positions differ even though the animation lengths match",
+                "the computed foot positions differ even though the animation lengths match",
             ),
             AnimMismatch::Skeleton => {
                 f.write_str("the Jedi Academy skeleton or lightsaber blade data differs")
@@ -1961,11 +1963,11 @@ impl fmt::Display for Mismatch {
             Mismatch::Nav => f.write_str("the navigation meshes differ"),
             Mismatch::Voices { module } => write!(
                 f,
-                "the voice files of {module}'s conversations are not the same here as on the \
-                 host. The game keeps them in its streamwaves folder (streamvoice in KOTOR \
-                 2). Both players need the same voice files for conversation timing. A voice \
-                 or audio mod that replaces spoken lines must be installed on both machines \
-                 or on neither, and uninstalling the game can leave a mod's files in that folder"
+                "the voice lengths of {module}'s conversations do not match the host, and \
+                 this machine could not adopt the host's voice table. The game keeps voice \
+                 files in its streamwaves folder (streamvoice in KOTOR 2). Both players need \
+                 matching voice lengths for conversation timing, and an older host or a voice \
+                 mod with unusually long lines can prevent automatic matching"
             ),
             Mismatch::Text { module } => write!(
                 f,
@@ -2017,11 +2019,10 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// Whether `module`'s script library here is the host's. A library that
-/// differs is said by the files it differs in. The voice files and
-/// `dialog.tlk` are the two a join does not compare. Other voice lengths
-/// are said first. A library that differs only in its game text is said
-/// as `dialog.tlk`. Anything else is said as the scripts.
+/// Whether `module`'s script library here matches the host's. When script code
+/// differs, it is reported as `Mismatch::Scripts`. When script code matches,
+/// `Mismatch::Voices` and `Mismatch::Text` identify voice length and
+/// `dialog.tlk` differences.
 #[cfg(feature = "probes")]
 pub(crate) fn same_scripts(
     module: &str,
@@ -2110,7 +2111,14 @@ impl Announcement {
             .collect();
         let voice_durations = level
             .scripts()
-            .map(|scripts| scripts.voice_durations_table());
+            .map(|scripts| scripts.voice_durations_table())
+            .filter(|table| {
+                table.len() <= MAX_ANNOUNCEMENT_VOICES
+                    && table
+                        .iter()
+                        .flatten()
+                        .all(|&ms| ms <= crate::script::Library::MAX_ADOPTED_VOICE_MS)
+            });
         Some(Announcement {
             game: module.game.clone(),
             module: module.name.clone(),
@@ -2456,7 +2464,7 @@ impl Announcement {
                     if count > MAX_ANNOUNCEMENT_VOICES {
                         return Err(input.invalid("voice duration count", at));
                     }
-                    let mut durations = Vec::with_capacity(count);
+                    let mut durations = Vec::with_capacity(count.min(input.remaining()));
                     for _ in 0..count {
                         let raw = input.varint()?;
                         if raw == 0 {

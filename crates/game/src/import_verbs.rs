@@ -148,11 +148,18 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
         .ok()?;
         let voices = match voices {
             Some(voices_key) => {
-                let (_, bytes) = product(&store, game, "voices", &voices_key, false, || {
+                match product(&store, game, "voices", &voices_key, false, || {
                     voices_of(base)
-                })
-                .ok()?;
-                Some(imported::decode_voices(&bytes)?)
+                }) {
+                    Ok((_, bytes)) => imported::decode_voices(&bytes),
+                    Err(err) => {
+                        bevy::log::warn!(
+                            target: "import",
+                            "failed to load imported voices cache; falling back to live reads: {err}"
+                        );
+                        None
+                    }
+                }
             }
             None => None,
         };
@@ -200,9 +207,12 @@ fn templates_of(base: &Resolver) -> Vec<u8> {
 
 /// Every voiced line's length (ms), by lowercase name, encoded.
 ///
-/// Propagates file read errors so a transient I/O failure is never stored in
-/// the shared cache as an absent voice file.
+/// Propagates transient I/O errors so a temporary read failure is never stored
+/// in the shared cache as an absent voice file. Permanent per-file errors such
+/// as missing or corrupt entries are treated as absent voices.
 fn voices_of(base: &Resolver) -> Result<Vec<u8>, String> {
+    use std::io::ErrorKind;
+
     // A voiced line is a WAV, or a mod's MP3 (`Resolver::stream`).
     let sounds = [fmt_odyssey::ResType::WAV, fmt_odyssey::ResType::BMU];
     let mut voices = BTreeMap::new();
@@ -215,9 +225,18 @@ fn voices_of(base: &Resolver) -> Result<Vec<u8>, String> {
             if !sounds.contains(restype) {
                 continue;
             }
-            let file = location
-                .read()
-                .map_err(|err| format!("{}: {err}", location.path.display()))?;
+            let file = match location.read() {
+                Ok(file) => file,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(format!("{}: {err}", location.path.display())),
+            };
             if let Some(ms) = imported::voice_ms(&file) {
                 voices.entry(name.to_ascii_lowercase()).or_insert(ms);
             }

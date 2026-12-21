@@ -1001,6 +1001,12 @@ enum CoopVerb {
         /// k1 or tsl
         #[arg(long, default_value = "k1")]
         game: String,
+        /// Optional arrival door or waypoint tag
+        #[arg(long)]
+        arrival: Option<String>,
+        /// Number of co-op players the module is planned for
+        #[arg(long, default_value_t = 1)]
+        players: u8,
         /// Build without Jedi Academy animations (KOTOR-only stand-in mode)
         #[arg(long)]
         no_ja: bool,
@@ -2019,9 +2025,19 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             CoopVerb::Digests {
                 module,
                 game,
+                arrival,
+                players,
                 no_ja,
                 json,
-            } => coop_digests::run(&discover(), &game, &module, no_ja, json),
+            } => coop_digests::run(
+                &discover(),
+                &game,
+                &module,
+                arrival.as_deref(),
+                players,
+                no_ja,
+                json,
+            ),
         },
         Some(Command::Report { verb }) => match verb {
             ReportVerb::Show { zip } => report_verbs::show(&zip),

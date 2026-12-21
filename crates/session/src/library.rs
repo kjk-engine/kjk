@@ -951,7 +951,7 @@ fn camera_clips(
         timings
             .into_iter()
             .map(|timing| {
-                let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
+                let ms = (sim::math::fmax(timing.length, 0.0) * 1000.0).round() as u32;
                 (model.clone(), timing.name.to_ascii_lowercase(), ms)
             })
             .collect()
@@ -1265,7 +1265,10 @@ fn body_clips(source: &dyn Source, animation_rows: &[(String, bool)]) -> BTreeMa
                         .then(|| length(&format!("c{name}")))
                         .flatten()
                         .or_else(|| length(name))?;
-                    Some((animation, (seconds.max(0.0) * 1000.0).round() as u32))
+                    Some((
+                        animation,
+                        (sim::math::fmax(seconds, 0.0) * 1000.0).round() as u32,
+                    ))
                 })
                 .collect()
         });

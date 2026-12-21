@@ -23,6 +23,8 @@ pub(crate) fn run(
     discovery: &Discovery,
     game_key: &str,
     module: &str,
+    arrival: Option<&str>,
+    players: u8,
     no_ja: bool,
     as_json: bool,
 ) -> ExitCode {
@@ -48,7 +50,10 @@ pub(crate) fn run(
             return ExitCode::FAILURE;
         }
     };
-    let request = installer.request(module, None, 1);
+    let players = players.max(1);
+    let request = installer
+        .request(module, arrival, players)
+        .with_players(players);
     let prepared = match installer.prepare(&request, false) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -87,6 +92,8 @@ pub(crate) fn run(
             },
             "game": game.key(),
             "module": module,
+            "players": players,
+            "arrival": arrival,
             "module_data": module_data,
             "collision": digests.collision,
             "nav": nav,
@@ -109,6 +116,10 @@ pub(crate) fn run(
     outln!("target: {target}");
     outln!("game: {}", game.key());
     outln!("module: {module}");
+    outln!("players: {players}");
+    if let Some(arrival) = arrival {
+        outln!("arrival: {arrival}");
+    }
     outln!("module_data: {module_data}");
     outln!("collision: {}", digests.collision);
     outln!("nav: {}", nav.as_deref().unwrap_or("none"));

@@ -259,19 +259,25 @@ fn synthetic_pcm_wav(sample_rate: u32, duration_ms: u32) -> Vec<u8> {
 }
 
 /// Builds one valid MPEG-1 Layer III 128 kbps 44100 Hz stereo frame (417 bytes).
-fn synthetic_mp3_frame(xing_tag: Option<&[u8; 4]>) -> Vec<u8> {
-    // Header: 0xFF 0xFB (MPEG1 Layer III, no CRC), 0x90 (128 kbps, 44100 Hz, no pad), 0x00 (stereo).
+fn synthetic_mp3_frame_opts(xing_tag: Option<&[u8; 4]>, crc: bool) -> Vec<u8> {
+    // Header: 0xFF 0xFB (MPEG1 Layer III, no CRC) or 0xFF 0xFA (with 2-byte CRC),
+    // 0x90 (128 kbps, 44100 Hz, no pad), 0x00 (stereo).
     // Frame length = floor(144 * 128000 / 44100) = 417 bytes, 1152 samples (~26.122 ms).
     let mut frame = vec![0u8; 417];
     frame[0] = 0xff;
-    frame[1] = 0xfb;
+    frame[1] = if crc { 0xfa } else { 0xfb };
     frame[2] = 0x90;
     frame[3] = 0x00;
     if let Some(tag) = xing_tag {
-        // Side info for MPEG-1 stereo is 32 bytes, so Xing/Info starts at offset 4 + 32 = 36.
-        frame[36..40].copy_from_slice(tag);
+        // Side info for MPEG-1 stereo is 32 bytes, plus 2 bytes when CRC-protected.
+        let offset = 4 + if crc { 2 } else { 0 } + 32;
+        frame[offset..offset + 4].copy_from_slice(tag);
     }
     frame
+}
+
+fn synthetic_mp3_frame(xing_tag: Option<&[u8; 4]>) -> Vec<u8> {
+    synthetic_mp3_frame_opts(xing_tag, false)
 }
 
 /// Wraps raw MP3 bytes in the 58-byte fake-RIFF Odyssey voice prefix (`0xFF 0xF3 0x60 0xC4`
@@ -432,20 +438,37 @@ fn sim_inputs_golden() {
         "Xing metadata frame must not inflate duration"
     );
 
+    // CRC-protected Xing frame (header[1] = 0xFA -> 2-byte CRC before side info).
+    let crc_xing = synthetic_mp3_frame_opts(Some(b"Xing"), true);
+    let mut crc_xing_mp3 = Vec::new();
+    crc_xing_mp3.extend_from_slice(&crc_xing);
+    crc_xing_mp3.extend_from_slice(&frame);
+    crc_xing_mp3.extend_from_slice(&frame);
+    let crc_xing_ms = Wav::parse(&synthetic_kotor_mp3_wav(&crc_xing_mp3))
+        .expect("CRC Xing MP3 parses")
+        .duration_ms()
+        .expect("CRC Xing MP3 duration");
+    assert_eq!(
+        crc_xing_ms, plain_ms,
+        "CRC-protected Xing frame must not inflate duration"
+    );
+
     let mut tagged_mp3 = Vec::new();
     // Leading false sync noise before the real 2-frame stream.
     tagged_mp3.extend_from_slice(&[0x00, 0xff, 0xfb, 0x90, 0x00, 0x11, 0x22]);
     tagged_mp3.extend_from_slice(&info);
     tagged_mp3.extend_from_slice(&frame);
     tagged_mp3.extend_from_slice(&frame);
-    // Append an APETAGEX footer + ID3v1 TAG block containing fake 0xFF 0xFB sync bytes.
+    // Append an APEv2 tag with header + footer (bit 31 set in footer flags) containing
+    // fake 0xFF 0xFB sync bytes inside the header, followed by an ID3v1 TAG block.
     let mut ape = vec![0u8; 64];
     ape[0..8].copy_from_slice(b"APETAGEX");
-    ape[12..16].copy_from_slice(&32u32.to_le_bytes()); // tag size (excluding 32-byte header)
+    ape[12..16].copy_from_slice(&32u32.to_le_bytes()); // tag size (items + footer)
     ape[16..20].copy_from_slice(&0u32.to_le_bytes());
+    ape[20..24].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
     ape[32..40].copy_from_slice(b"APETAGEX");
     ape[44..48].copy_from_slice(&32u32.to_le_bytes());
-    ape[20..24].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+    ape[52..56].copy_from_slice(&(1u32 << 31).to_le_bytes()); // header present flag
     tagged_mp3.extend_from_slice(&ape);
     let mut id3v1 = vec![0u8; 128];
     id3v1[0..3].copy_from_slice(b"TAG");
@@ -632,7 +655,34 @@ fn voice_adoption_and_split_mismatch_diagnostics() {
     );
     assert_eq!(adopted.digests().scripts, host_level.digests().scripts);
 
-    // Reject invalid voice tables (oversized duration or wrong count).
+    // Reject invalid voice tables (oversized duration or wrong count), and
+    // verify Announcement::new omits over-limit tables instead of producing an
+    // undecodable announcement.
+    let long_lib = Library::new(Catalog::default(), BTreeMap::new(), Talents::default())
+        .with_dialogues(
+            synthetic_dialogue(),
+            BTreeMap::from([
+                ("vo_alpha".to_string(), 600_001),
+                ("vo_beta".to_string(), 5678),
+            ]),
+        );
+    let long_level = Level::arena()
+        .with_module(module.clone())
+        .with_scripts(Arc::new(long_lib));
+    let mut long_world =
+        SimWorld::new(WorldConfig::one_seat(), long_level.clone()).expect("long world builds");
+    let long_snap = long_world.snapshot();
+    let long_ann =
+        Announcement::new(&long_level, None, &long_snap).expect("over-limit announcement builds");
+    assert_eq!(
+        long_ann.voice_durations, None,
+        "host must omit voice table when an entry exceeds MAX_ADOPTED_VOICE_MS"
+    );
+    assert_eq!(
+        Announcement::decode(&long_ann.encode()).expect("over-limit announcement round-trips"),
+        long_ann
+    );
+
     let mut bad_duration = decoded.clone();
     bad_duration.voice_durations = Some(vec![Some(600_001), Some(5678)]);
     let rejected = bad_duration.adopt_voices(client_level.clone());
@@ -717,4 +767,98 @@ fn deterministic_float_min_max_and_nan_canonicalization() {
         let bits = u32::from_le_bytes(bytes.try_into().expect("4 wire bytes for f32"));
         assert_eq!(bits, 0x7fc0_0000);
     }
+}
+
+#[test]
+fn ja_anims_edge_cases_and_zero_quaternion_guard() {
+    let (mut gla, mut cfg) = synthetic_gla_and_cfg();
+    // Pool entry with four 32766 rotation components unpacks to (0, 0, 0, 0);
+    // must normalize safely to identity without producing architecture-dependent NaNs.
+    for entry in &mut gla.pool[..gla.bones.len()] {
+        entry[0] = 32766;
+        entry[1] = 32766;
+        entry[2] = 32766;
+        entry[3] = 32766;
+    }
+    cfg.sequences.push(CfgSequence {
+        name: "BOTH_STAND2".to_string(),
+        first_frame: 999,
+        frame_count: 4,
+        loop_frame: -1,
+        frames_per_second: 20,
+    });
+    cfg.sequences.push(CfgSequence {
+        name: "BOTH_RUN2".to_string(),
+        first_frame: 2,
+        frame_count: 0,
+        loop_frame: -1,
+        frames_per_second: 20,
+    });
+    cfg.sequences.push(CfgSequence {
+        name: "BOTH_WALK2".to_string(),
+        first_frame: -1,
+        frame_count: 4,
+        loop_frame: -1,
+        frames_per_second: 20,
+    });
+    let table = session::ja_anims::table_of(&gla, &cfg);
+    for anim in sim::motion::Anim::ALL {
+        if let Some(feet) = table.get(*anim).feet {
+            for coord in feet.iter().flatten() {
+                assert!(
+                    coord.is_finite(),
+                    "{anim:?} produced non-finite sole coordinate {coord}"
+                );
+            }
+        }
+    }
+}
+
+/// On x86_64, verifies that `session::ja_anims::table_of` matches the legacy
+/// `asset_ja::g2::Player` SSE2 sole computation bit-for-bit on the synthetic GLA.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn ja_anims_matches_g2_player_on_x86_64() {
+    let (gla, cfg) = synthetic_gla_and_cfg();
+    let scalar = session::ja_anims::table_of(&gla, &cfg);
+    let feet = [
+        gla.bones
+            .iter()
+            .position(|b| b.name.eq_ignore_ascii_case("ltalus")),
+        gla.bones
+            .iter()
+            .position(|b| b.name.eq_ignore_ascii_case("rtalus")),
+    ];
+    let root = gla
+        .bones
+        .iter()
+        .position(|b| b.name.eq_ignore_ascii_case("model_root"));
+    let legacy = AnimTable::from_lookup(|name| {
+        let sequence = cfg
+            .sequences
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))?;
+        let timed = session::ja_anims::sim_sequence(sequence);
+        let feet = match (feet, root) {
+            ([Some(left), Some(right)], Some(root)) => {
+                let mut player = asset_ja::g2::Player::new(&gla);
+                player.set(root, sequence, 0.0, 0.0, 1.0);
+                let pose = player.pose(0.0);
+                let sole = |bone| {
+                    let p = player.bone_point(&pose, bone) / asset_ja::UNIT;
+                    [-p.y, p.x]
+                };
+                Some([sole(left), sole(right)])
+            }
+            _ => None,
+        };
+        Some(sim::motion::AnimInfo {
+            first_frame: timed.first_frame,
+            frames: timed.frames,
+            frame_lerp: timed.frame_lerp,
+            feet,
+            looping: timed.looping,
+        })
+    });
+    assert_eq!(scalar.digest(), legacy.digest());
 }

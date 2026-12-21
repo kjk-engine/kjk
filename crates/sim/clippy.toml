@@ -54,6 +54,8 @@ disallowed-methods = [
   { path = "f64::mul_add", reason = "hardware FMA differs from unfused mul+add; write a * b + c" },
   { path = "f32::max", reason = "x86 maxnum and ARM fmaxnm differ on -0.0 and +0.0; use fmax" },
   { path = "f32::min", reason = "x86 minnum and ARM fminnm differ on -0.0 and +0.0; use fmin" },
+  { path = "f64::max", reason = "x86 maxnum and ARM fmaxnm differ on -0.0 and +0.0; use fmax_f64" },
+  { path = "f64::min", reason = "x86 minnum and ARM fminnm differ on -0.0 and +0.0; use fmin_f64" },
 ]
 
 disallowed-types = [

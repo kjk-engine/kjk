@@ -8,7 +8,7 @@
 //! Ghoul2 visual evaluator, or platform-dependent transcendental call appears.
 
 use syn::visit::{self, Visit};
-use syn::{ExprMethodCall, ExprPath, ItemUse, Path, UseTree};
+use syn::{ExprMethodCall, ExprPath, ItemUse, Path, Type, UseTree};
 
 const MANIFEST: &str = "data/sim-inputs.json";
 
@@ -17,6 +17,16 @@ const BANNED_METHODS: &[&str] = &[
     "asinh", "acosh", "atanh", "exp", "exp2", "exp_m1", "ln", "ln_1p", "log", "log2", "log10",
     "powf", "powi", "cbrt", "hypot", "mul_add",
 ];
+
+const BANNED_FLOAT_ASSOC: &[&str] = &["max", "min"];
+
+fn is_banned_float_fn(name: &str) -> bool {
+    BANNED_METHODS.contains(&name) || BANNED_FLOAT_ASSOC.contains(&name)
+}
+
+fn is_float_type_ident(ident: &str) -> bool {
+    ident == "f32" || ident == "f64"
+}
 
 fn manifest_files(text: &str) -> Vec<String> {
     let value: serde_json::Value =
@@ -105,7 +115,14 @@ impl Scanner {
                     ));
                 }
             }
-            UseTree::Glob(_) => {}
+            UseTree::Glob(_) => {
+                if prefix.last().is_some_and(|seg| seg == "g2") {
+                    self.violations.push(format!(
+                        "{}: banned `use ...::g2::*` (imports g2::Player which uses glam SIMD; use session::ja_anims)",
+                        self.file
+                    ));
+                }
+            }
             UseTree::Group(group) => {
                 for item in &group.items {
                     self.check_use_tree(prefix, item);
@@ -124,6 +141,39 @@ impl<'ast> Visit<'ast> for Scanner {
 
     fn visit_expr_path(&mut self, node: &'ast ExprPath) {
         self.check_path(&node.path);
+        let segments: Vec<String> = node
+            .path
+            .segments
+            .iter()
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        if segments.len() >= 2 {
+            let ty = &segments[segments.len() - 2];
+            let method = &segments[segments.len() - 1];
+            if is_float_type_ident(ty) && is_banned_float_fn(method) {
+                self.violations.push(format!(
+                    "{}: banned float call `{ty}::{method}` (platform libm or varying rounding/signed-zero; use collision::trig or sim_core::math)",
+                    self.file
+                ));
+            }
+        }
+        if let Some(qself) = &node.qself
+            && let Type::Path(tp) = qself.ty.as_ref()
+            && tp.qself.is_none()
+            && tp.path.segments.len() == 1
+            && let Some(first_seg) = tp.path.segments.first()
+        {
+            let ty = first_seg.ident.to_string();
+            if is_float_type_ident(&ty)
+                && let Some(method) = segments.last()
+                && is_banned_float_fn(method)
+            {
+                self.violations.push(format!(
+                    "{}: banned float call `<{ty}>::{method}` (platform libm or varying rounding/signed-zero; use collision::trig or sim_core::math)",
+                    self.file
+                ));
+            }
+        }
         visit::visit_expr_path(self, node);
     }
 
@@ -196,6 +246,19 @@ fn sim_inputs_boundary_catches_banned_patterns() {
         (
             "fn f(a: f32, b: f32, c: f32) -> f32 { a.mul_add(b, c) }",
             ".mul_add(",
+        ),
+        ("use asset_ja::g2::*;", "g2::*"),
+        ("fn f(x: f32) -> f32 { f32::sin(x) }", "f32::sin"),
+        (
+            "fn f(y: f32, x: f32) -> f32 { f32::atan2(y, x) }",
+            "f32::atan2",
+        ),
+        ("fn f(x: f32, y: f32) -> f32 { f32::max(x, y) }", "f32::max"),
+        ("fn f(x: f64, y: f64) -> f64 { f64::min(x, y) }", "f64::min"),
+        ("fn f(x: f32) -> f32 { <f32>::powi(x, 2) }", "<f32>::powi"),
+        (
+            "fn f(x: f64, y: f64) -> f64 { <f64>::max(x, y) }",
+            "<f64>::max",
         ),
     ];
     for (snippet, expected) in cases {
