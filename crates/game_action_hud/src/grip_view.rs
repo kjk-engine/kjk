@@ -16,6 +16,9 @@
 //!   press is read.
 //! - The first-person view then eases the hold and the left hand from one
 //!   grip to the other (`fp_hands::Grip`).
+//! - The key works in first person and in third person. A character seen
+//!   from outside holds its single pistol in the grip the option says
+//!   (`cast::gun_aim`).
 //! - A pair of pistols is always held one in each hand, and the key leaves
 //!   it alone. So does a weapon put away, a rifle, and a blade, whose styles
 //!   the same key cycles in the sim.
@@ -26,9 +29,8 @@ use ui::intent::Intent;
 use ui::screens::options::PISTOL_GRIP;
 
 use kjk_game::hud_api::{
-    Actions, Busy, Eyes, HudEventsDispatched, KeyAction as Key, OwnSeat, PresentedSnapshot,
-    SceneSwap, SettingsApplied, UiIntents, body_sheet, leader_busy as busy, pistol_grip,
-    set_pistol_grip,
+    Actions, Busy, HudEventsDispatched, KeyAction as Key, OwnSeat, PresentedSnapshot, SceneSwap,
+    SettingsApplied, UiIntents, body_sheet, leader_busy as busy, pistol_grip, set_pistol_grip,
 };
 
 use crate::pick_view::{LabelOn, Picking};
@@ -52,13 +54,13 @@ pub(crate) fn switched(both: bool) -> (&'static str, &'static str) {
     (PISTOL_GRIP, if both { "one" } else { "two" })
 }
 
-/// A press of the key with a single pistol out in first person (and an empty
-/// off hand) switches its grip and announces the new grip on the HUD.
+/// A press of the key with a single pistol out (and an empty off hand)
+/// switches its grip and announces the new grip on the HUD, in first person
+/// and in third person alike.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn switch_grip(
     actions: Option<Res<Actions>>,
     taken: Busy,
-    eyes: Option<Res<Eyes>>,
     (presented, own, swap): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
@@ -72,7 +74,7 @@ fn switch_grip(
     let Some(actions) = actions else {
         return;
     };
-    if busy || !actions.pressed(Key::SaberStyle) || !eyes.is_some_and(|eyes| eyes.0.is_some()) {
+    if busy || !actions.pressed(Key::SaberStyle) {
         return;
     }
     let (Some(presented), Some(own), Some(swap), Some(mut intents)) =
