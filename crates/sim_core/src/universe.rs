@@ -461,6 +461,10 @@ impl CampaignIdAllocator {
             start,
             end_exclusive,
         };
+        // L2 (Opus review): keep only the latest active lease block per `(cell, kind)`
+        // so `lease_log` stays O(active_cells * 4) bounded rather than growing unboundedly.
+        self.lease_log
+            .retain(|b| !(b.cell == cell && b.kind == kind));
         self.lease_log.push(block);
         Ok(block)
     }

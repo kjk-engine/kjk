@@ -187,10 +187,19 @@ impl CampaignState {
             .replace_game_sections(&self.game_components_all, &self.game_components_authority);
         {
             let mut scripts = world.resource_mut::<Scripts>();
+            // B1 (Opus review): preserve each cell's leased script ID counters
+            // (`next_item`, `next_effect`, `next`) just like `NextId` so syncing
+            // campaign globals never rewinds a cell's disjoint ID lease!
+            let saved_next_item = scripts.state.next_item;
+            let saved_next_effect = scripts.state.next_effect;
+            let saved_next = scripts.state.next;
             let (_old_campaign, cell_scripts) =
                 std::mem::take(&mut scripts.state).split_campaign_cell();
             scripts.state =
                 crate::script::State::join_campaign_cell(self.scripts.clone(), cell_scripts);
+            scripts.state.next_item = saved_next_item;
+            scripts.state.next_effect = saved_next_effect;
+            scripts.state.next = saved_next;
         }
     }
 }

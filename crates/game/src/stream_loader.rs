@@ -698,17 +698,18 @@ impl StreamLoader {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.fg_epoch.fetch_add(1, Ordering::AcqRel);
+            // M1 (Opus review): drain EVERY non-matching warm scene immediately
+            // during a foreground module load so Standard/High never holds unused
+            // decoded scenes in RAM through the peak-memory loading window.
             let mut matched = None;
-            let mut i = 0;
-            while i < slots.len() {
-                if slots[i].created.elapsed() > WARM_SCENE_TTL {
-                    if let Some(expired) = slots.remove(i) {
-                        drop_off_thread(expired);
-                    }
-                } else if slots[i].key == key && matched.is_none() {
-                    matched = slots.remove(i);
+            while let Some(entry) = slots.pop_front() {
+                if entry.created.elapsed() <= WARM_SCENE_TTL
+                    && entry.key == key
+                    && matched.is_none()
+                {
+                    matched = Some(entry);
                 } else {
-                    i += 1;
+                    drop_off_thread(entry);
                 }
             }
             matched

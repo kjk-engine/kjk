@@ -400,7 +400,10 @@ fn s4_ja_single_authority_portal_band_and_h9_cross_seam_ranged_effect() {
 
 #[test]
 fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tiebreak() {
-    // S5 / H3: Verify `combat_rtwp`'s `COMP_PARTY` is promoted to `ComponentLifetime::Game`!
+    // S5 / H3 (Opus review): `combat_rtwp`'s `COMP_PARTY` stays at `ComponentLifetime::Area`
+    // so live single-cell hard module transitions (`StartNewModule` / `drop_area_rows`) reset
+    // `enemy_seen` and `door_until_ms` cleanly, while multi-cell `Universe` Step 3 syncs
+    // `COMP_PARTY` across active cells on seamless portal crossings!
     let desc = combat_rtwp::description();
     let party_comp = desc
         .components
@@ -409,8 +412,8 @@ fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tieb
         .expect("COMP_PARTY descriptor registered");
     assert_eq!(
         party_comp.lifetime,
-        sim::hooks::ComponentLifetime::Game,
-        "S5/H3: COMP_PARTY must be ComponentLifetime::Game so enemy_seen & door_until_ms survive cell crossings"
+        sim::hooks::ComponentLifetime::Area,
+        "H3: COMP_PARTY must remain ComponentLifetime::Area so hard module transitions reset sighted memory"
     );
 
     // M4-5: Verify Seam 6 `EventCtx` exact 48-byte layout & `EVENT_CTX_HAS_CELL_ACTORS` flag!
@@ -451,5 +454,83 @@ fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tieb
         u.pending_module_transition(),
         Some(("tar_m02aa", "wp_a")),
         "M4-14: canonical (CellId, seq) tie-break must pick Cell 0's StartNewModule deterministically"
+    );
+}
+
+#[test]
+fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
+    let mut u = two_cell_universe(1);
+    let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
+
+    // B1: record each cell's leased script ID counters before an intent tick.
+    let (c0_item_before, c0_eff_before, c0_ord_before) = {
+        let s = u.cell(CellId(0)).unwrap().sim().script_state();
+        (s.next_item, s.next_effect, s.next)
+    };
+    let (c1_item_before, c1_eff_before, c1_ord_before) = {
+        let s = u.cell(CellId(1)).unwrap().sim().script_state();
+        (s.next_item, s.next_effect, s.next)
+    };
+    assert_ne!(c0_item_before, c1_item_before);
+    assert_ne!(c0_eff_before, c1_eff_before);
+    assert_ne!(c0_ord_before, c1_ord_before);
+
+    // Cell 0 directly gains +50 gold while Cell 1 writes a global + tests M13 -128..=127 clamp!
+    u.cell_mut(CellId(0))
+        .unwrap()
+        .sim_mut()
+        .script_state_mut()
+        .gold += 50;
+    assert!(u.queue_cell_intent(
+        CellId(1),
+        CampaignIntent::SetGlobalNumber {
+            name: "K_CLAMP_TEST".into(),
+            value: 120,
+        },
+    ));
+    assert!(u.queue_cell_intent(
+        CellId(1),
+        CampaignIntent::AddGlobalNumber {
+            name: "K_CLAMP_TEST".into(),
+            delta: 25,
+        },
+    ));
+    let _ = u.step(2, &TickInput::default(), 8, StepReason::Authority);
+
+    assert_eq!(
+        u.campaign().scripts.gold,
+        50,
+        "B1: direct gold mutation in Cell 0 must survive when Cell 1 emits a global intent"
+    );
+    assert_eq!(
+        sim::script::global(&u.campaign().scripts.numbers, "K_CLAMP_TEST").copied(),
+        Some(127),
+        "M13: AddGlobalNumber must clamp to NWScript signed byte max (127)"
+    );
+    let (c0_item_after, c0_eff_after, c0_ord_after) = {
+        let s = u.cell(CellId(0)).unwrap().sim().script_state();
+        (s.next_item, s.next_effect, s.next)
+    };
+    let (c1_item_after, c1_eff_after, c1_ord_after) = {
+        let s = u.cell(CellId(1)).unwrap().sim().script_state();
+        (s.next_item, s.next_effect, s.next)
+    };
+    assert_eq!(
+        (c0_item_after, c0_eff_after, c0_ord_after),
+        (c0_item_before, c0_eff_before, c0_ord_before),
+        "B1: Cell 0 leased script ID counters must not be clobbered by apply_campaign"
+    );
+    assert_eq!(
+        (c1_item_after, c1_eff_after, c1_ord_after),
+        (c1_item_before, c1_eff_before, c1_ord_before),
+        "B1: Cell 1 leased script ID counters must not be clobbered by apply_campaign"
+    );
+
+    // B2: `State::current_cell` must equal CellId(1) inside Cell 1 so deferred closures
+    // created in Cell 1 get stamped with `origin_cell = CellId(1)` (not ROOT)!
+    assert_eq!(
+        u.cell(CellId(1)).unwrap().sim().script_state().current_cell,
+        CellId(1),
+        "B2: Cell 1 script_state.current_cell must be stamped with CellId(1)"
     );
 }

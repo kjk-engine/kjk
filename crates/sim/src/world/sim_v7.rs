@@ -650,11 +650,11 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 personal_space_m: 0.75,
                 entity_id: pose.id.0,
                 target_id: NO_ID,
-                hp: if pose.alive { 100 } else { 0 },
-                max_hp: 100,
+                hp: pose.hp,
+                max_hp: pose.max_hp,
                 actor_flags: af,
                 faction: pose.side.faction,
-                life: if pose.alive { 0 } else { 2 },
+                life: pose.life,
                 driver_seat: u8::MAX,
                 ..SimActorSummary::default()
             });

@@ -2013,7 +2013,13 @@ pub(super) fn scripts(
             for intent in out.campaign_intents.drain(..) {
                 overlay.push(intent);
             }
-            if let Some(nm) = &out.new_module {
+            // L6 (Opus review): only emit `RequestStartNewModule` onto the multi-cell
+            // overlay when actually running inside a multi-cell Universe so single-cell
+            // play never accumulates stale transition intents.
+            let in_multi_cell = universe_party
+                .as_deref()
+                .is_some_and(|pv| pv.entities.values().any(|e| e.cell != pv.local_cell));
+            if in_multi_cell && let Some(nm) = &out.new_module {
                 overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
                     module: nm.module.clone(),
                     entry: Some(nm.tag.clone()),

@@ -1289,6 +1289,7 @@ pub fn plan_with_additions(
         cache: &c.sim_bounds,
         bakes: c.bakes.as_ref(),
         game: request.game.as_str(),
+        module,
     });
     doors::fill(source, &mut data, &ir.areas[area], bounds_ctx);
     let mut tables = sheets::Tables::with_bounds(source, bounds_ctx);

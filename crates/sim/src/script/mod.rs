@@ -29,6 +29,7 @@ pub mod dialogue;
 pub mod dialogue_probes;
 pub mod effects;
 mod engine;
+pub use engine::legacy_local_owner_hash;
 mod force;
 #[cfg(feature = "probes")]
 pub(crate) use force::random_destination;

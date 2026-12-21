@@ -288,7 +288,7 @@ impl UniversePartyView {
     }
 }
 
-/// Entity pose visible through an open portal seam in an adjacent active cell (`H4`, `H9`).
+/// Entity pose visible through an open portal seam in an adjacent active cell (`H4`, `H9`, `M10`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeamEntityPose {
     pub id: SimId,
@@ -296,6 +296,9 @@ pub struct SeamEntityPose {
     /// Position already transformed into the *observing* cell's local sim units!
     pub pos_in_observer_units: [f32; 3],
     pub alive: bool,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub life: u8,
     pub side: Side,
 }
 

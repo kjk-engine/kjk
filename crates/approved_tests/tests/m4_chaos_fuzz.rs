@@ -426,8 +426,8 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
         Universe::from_head(&head_mid, |_| Level::arena(), UniverseLoadPolicy::default())
             .expect("restore mid-run universe")
             .universe;
-    u_reloaded.add_portal(portal(1, CellId(0), CellId(1)));
-    u_reloaded.add_portal(portal(2, CellId(1), CellId(2)));
+    // L3 (Opus review): `from_head` already restores portals — no duplicate `add_portal`!
+    assert_eq!(u_reloaded.portals().len(), 2);
 
     for i in (CHECKPOINT_TICK + 1)..=TOTAL_TICKS {
         let tick = i + 1;
@@ -457,8 +457,7 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
     )
     .expect("restore initial recording universe")
     .universe;
-    u_replay.add_portal(portal(1, CellId(0), CellId(1)));
-    u_replay.add_portal(portal(2, CellId(1), CellId(2)));
+    assert_eq!(u_replay.portals().len(), 2);
 
     for entry in &decoded_rec.ticks {
         let i = entry.tick - 1;

@@ -75,7 +75,9 @@ impl ActiveLevels {
     pub fn floor_height_m(&self, observer_cell: CellId, pos_m: [f32; 3]) -> Option<f32> {
         let mut best: Option<f32> = None;
         for (&cid, (level, doors)) in &self.cells {
-            let xform = frame_xform(&self.frames, observer_cell, cid)?;
+            let Some(xform) = frame_xform(&self.frames, observer_cell, cid) else {
+                continue;
+            };
             let local_m = xform.apply_metres(pos_m, f64::from(UNIT));
             let start = [local_m[0], local_m[1], local_m[2] + 0.5];
             let end = [local_m[0], local_m[1], local_m[2] - 4.0];

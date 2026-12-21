@@ -22,7 +22,8 @@ use sim::module::Bulk;
 use crate::Bakes;
 
 /// Disk bake format tag under `bake/{game}/sim-bounds-v1`.
-const SIM_BOUNDS_VERSION: u8 = 1;
+/// Bump `SIM_BOUNDS_VERSION` whenever any sim-bounds derivation changes (`H4`).
+pub const SIM_BOUNDS_VERSION: u8 = 2;
 const SIM_BOUNDS_KIND_SUFFIX: &str = "sim-bounds-v1";
 
 /// Cached sim-side derivations from `MDL`/`MDX` resources held inside [`crate::AreaCache`].
@@ -46,14 +47,45 @@ pub(crate) struct SimBoundsCtx<'a> {
     pub cache: &'a SimBoundsCache,
     pub bakes: Option<&'a Bakes>,
     pub game: &'a str,
+    pub module: &'a str,
 }
 
 impl<'a> SimBoundsCtx<'a> {
+    /// Builds a collision-free in-memory cache key scoped by derivation version,
+    /// game, module, and active world digest (`H4`) so module-specific model
+    /// overrides and K1/TSL installations never poison each other.
+    fn scoped_key(&self, model: &str) -> String {
+        let game = self.game.to_ascii_lowercase();
+        let module = self.module.to_ascii_lowercase();
+        let model = model.to_ascii_lowercase();
+        match self.bakes {
+            Some(b) => format!(
+                "v{SIM_BOUNDS_VERSION}|{game}|{module}|{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}|{model}",
+                b.world[0],
+                b.world[1],
+                b.world[2],
+                b.world[3],
+                b.world[4],
+                b.world[5],
+                b.world[6],
+                b.world[7],
+            ),
+            None => format!("v{SIM_BOUNDS_VERSION}|{game}|{module}||{model}"),
+        }
+    }
+
     fn disk_get(&self, tag: &str, model: &str) -> Option<Vec<u8>> {
         let bakes = self.bakes?;
+        let model_lower = model.to_ascii_lowercase();
+        let module_lower = self.module.to_ascii_lowercase();
         let key = store::Key::of(
             &format!("sim-bounds/v{SIM_BOUNDS_VERSION}/{tag}"),
-            &[&bakes.world, model.as_bytes()],
+            &[
+                &bakes.world,
+                self.game.as_bytes(),
+                module_lower.as_bytes(),
+                model_lower.as_bytes(),
+            ],
         );
         let kind = format!("bake/{}/{SIM_BOUNDS_KIND_SUFFIX}", self.game);
         bakes.store.get(&kind, &key)
@@ -63,16 +95,23 @@ impl<'a> SimBoundsCtx<'a> {
         let Some(bakes) = self.bakes else {
             return;
         };
+        let model_lower = model.to_ascii_lowercase();
+        let module_lower = self.module.to_ascii_lowercase();
         let key = store::Key::of(
             &format!("sim-bounds/v{SIM_BOUNDS_VERSION}/{tag}"),
-            &[&bakes.world, model.as_bytes()],
+            &[
+                &bakes.world,
+                self.game.as_bytes(),
+                module_lower.as_bytes(),
+                model_lower.as_bytes(),
+            ],
         );
         let kind = format!("bake/{}/{SIM_BOUNDS_KIND_SUFFIX}", self.game);
         let _ = bakes.store.put(&kind, &key, bytes);
     }
 
     pub fn drawn_boxes(&self, model: &str, build: impl FnOnce() -> Arc<[Bulk]>) -> Arc<[Bulk]> {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(hit) = self
             .cache
             .drawn
@@ -82,7 +121,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return Arc::clone(hit);
         }
-        if let Some(bytes) = self.disk_get("drawn", &key)
+        if let Some(bytes) = self.disk_get("drawn", model)
             && let Some(decoded) = decode_bulks(&bytes)
         {
             let arc: Arc<[Bulk]> = Arc::from(decoded);
@@ -94,7 +133,7 @@ impl<'a> SimBoundsCtx<'a> {
             return arc;
         }
         let val = build();
-        self.disk_put("drawn", &key, &encode_bulks(&val));
+        self.disk_put("drawn", model, &encode_bulks(&val));
         self.cache
             .drawn
             .lock()
@@ -104,7 +143,7 @@ impl<'a> SimBoundsCtx<'a> {
     }
 
     pub fn door_open_ms(&self, model: &str, build: impl FnOnce() -> u16) -> u16 {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(&hit) = self
             .cache
             .door_open
@@ -114,7 +153,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit;
         }
-        if let Some(bytes) = self.disk_get("door-open", &key)
+        if let Some(bytes) = self.disk_get("door-open", model)
             && let Ok(arr) = <[u8; 2]>::try_from(bytes.as_slice())
         {
             let val = u16::from_le_bytes(arr);
@@ -126,7 +165,7 @@ impl<'a> SimBoundsCtx<'a> {
             return val;
         }
         let val = build();
-        self.disk_put("door-open", &key, &val.to_le_bytes());
+        self.disk_put("door-open", model, &val.to_le_bytes());
         self.cache
             .door_open
             .lock()
@@ -136,7 +175,7 @@ impl<'a> SimBoundsCtx<'a> {
     }
 
     pub fn door_opens_twice(&self, model: &str, build: impl FnOnce() -> bool) -> bool {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(&hit) = self
             .cache
             .door_opens_twice
@@ -146,7 +185,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit;
         }
-        if let Some(bytes) = self.disk_get("door-twice", &key)
+        if let Some(bytes) = self.disk_get("door-twice", model)
             && bytes.len() == 1
         {
             let val = bytes[0] != 0;
@@ -158,7 +197,7 @@ impl<'a> SimBoundsCtx<'a> {
             return val;
         }
         let val = build();
-        self.disk_put("door-twice", &key, &[u8::from(val)]);
+        self.disk_put("door-twice", model, &[u8::from(val)]);
         self.cache
             .door_opens_twice
             .lock()
@@ -172,7 +211,7 @@ impl<'a> SimBoundsCtx<'a> {
         model: &str,
         build: impl FnOnce() -> Vec<(u16, u32)>,
     ) -> Vec<(u16, u32)> {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(hit) = self
             .cache
             .transitions
@@ -182,7 +221,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit.clone();
         }
-        if let Some(bytes) = self.disk_get("transitions", &key)
+        if let Some(bytes) = self.disk_get("transitions", model)
             && let Some(decoded) = decode_transitions(&bytes)
         {
             self.cache
@@ -193,7 +232,7 @@ impl<'a> SimBoundsCtx<'a> {
             return decoded;
         }
         let val = build();
-        self.disk_put("transitions", &key, &encode_transitions(&val));
+        self.disk_put("transitions", model, &encode_transitions(&val));
         self.cache
             .transitions
             .lock()
@@ -203,7 +242,7 @@ impl<'a> SimBoundsCtx<'a> {
     }
 
     pub fn standing_bulk(&self, model: &str, build: impl FnOnce() -> Option<Bulk>) -> Option<Bulk> {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(&hit) = self
             .cache
             .standing_bulk
@@ -213,7 +252,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit;
         }
-        if let Some(bytes) = self.disk_get("standing", &key)
+        if let Some(bytes) = self.disk_get("standing", model)
             && let Some(decoded) = decode_opt_bulk(&bytes)
         {
             self.cache
@@ -224,7 +263,7 @@ impl<'a> SimBoundsCtx<'a> {
             return decoded;
         }
         let val = build();
-        self.disk_put("standing", &key, &encode_opt_bulk(val));
+        self.disk_put("standing", model, &encode_opt_bulk(val));
         self.cache
             .standing_bulk
             .lock()
@@ -234,7 +273,7 @@ impl<'a> SimBoundsCtx<'a> {
     }
 
     pub fn attacks(&self, model: &str, build: impl FnOnce() -> (u16, bool)) -> (u16, bool) {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(&hit) = self
             .cache
             .attacks
@@ -244,7 +283,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit;
         }
-        if let Some(bytes) = self.disk_get("attacks", &key)
+        if let Some(bytes) = self.disk_get("attacks", model)
             && bytes.len() == 3
         {
             let val = (u16::from_le_bytes([bytes[0], bytes[1]]), bytes[2] != 0);
@@ -259,7 +298,7 @@ impl<'a> SimBoundsCtx<'a> {
         let mut raw = [0u8; 3];
         raw[..2].copy_from_slice(&val.0.to_le_bytes());
         raw[2] = u8::from(val.1);
-        self.disk_put("attacks", &key, &raw);
+        self.disk_put("attacks", model, &raw);
         self.cache
             .attacks
             .lock()
@@ -269,7 +308,7 @@ impl<'a> SimBoundsCtx<'a> {
     }
 
     pub fn humanoid(&self, model: &str, build: impl FnOnce() -> bool) -> bool {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(&hit) = self
             .cache
             .humanoid
@@ -279,7 +318,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit;
         }
-        if let Some(bytes) = self.disk_get("humanoid", &key)
+        if let Some(bytes) = self.disk_get("humanoid", model)
             && bytes.len() == 1
         {
             let val = bytes[0] != 0;
@@ -291,7 +330,7 @@ impl<'a> SimBoundsCtx<'a> {
             return val;
         }
         let val = build();
-        self.disk_put("humanoid", &key, &[u8::from(val)]);
+        self.disk_put("humanoid", model, &[u8::from(val)]);
         self.cache
             .humanoid
             .lock()
@@ -305,7 +344,7 @@ impl<'a> SimBoundsCtx<'a> {
         model: &str,
         build: impl FnOnce() -> Vec<(String, u32)>,
     ) -> Vec<(String, u32)> {
-        let key = model.to_ascii_lowercase();
+        let key = self.scoped_key(model);
         if let Some(hit) = self
             .cache
             .camera_clips
@@ -315,7 +354,7 @@ impl<'a> SimBoundsCtx<'a> {
         {
             return hit.clone();
         }
-        if let Some(bytes) = self.disk_get("cam-clips", &key)
+        if let Some(bytes) = self.disk_get("cam-clips", model)
             && let Some(decoded) = decode_cam_clips(&bytes)
         {
             self.cache
@@ -326,7 +365,7 @@ impl<'a> SimBoundsCtx<'a> {
             return decoded;
         }
         let val = build();
-        self.disk_put("cam-clips", &key, &encode_cam_clips(&val));
+        self.disk_put("cam-clips", model, &encode_cam_clips(&val));
         self.cache
             .camera_clips
             .lock()
@@ -340,12 +379,20 @@ impl<'a> SimBoundsCtx<'a> {
         table_key: &[u8],
         build: impl FnOnce() -> BTreeMap<(u16, u16), u32>,
     ) -> BTreeMap<(u16, u16), u32> {
+        let mut scoped =
+            Vec::with_capacity(self.game.len() + self.module.len() + table_key.len() + 4);
+        scoped.push(SIM_BOUNDS_VERSION);
+        scoped.extend_from_slice(self.game.as_bytes());
+        scoped.push(0);
+        scoped.extend_from_slice(self.module.as_bytes());
+        scoped.push(0);
+        scoped.extend_from_slice(table_key);
         if let Some(hit) = self
             .cache
             .body_clips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(table_key)
+            .get(&scoped)
         {
             return (**hit).clone();
         }
@@ -354,7 +401,7 @@ impl<'a> SimBoundsCtx<'a> {
             .body_clips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(table_key.to_vec(), Arc::new(val.clone()));
+            .insert(scoped, Arc::new(val.clone()));
         val
     }
 

@@ -324,10 +324,11 @@ pub fn description() -> ModeDescription {
             local_index: COMP_PARTY,
             size: ComponentSize::Fixed(PARTY_BYTES as u16),
             sync: ComponentSync::AuthorityOnly,
-            // Promoted to `Game` lifetime (`PR 4.1b` / `H3` / `S5`) so `enemy_seen`
-            // and `door_until_ms` survive seamless cell crossings without false
-            // Enemy Sighted autopauses!
-            lifetime: ComponentLifetime::Game,
+            // Kept at `Area` lifetime (`H3` Opus review) so hard module transitions
+            // (`StartNewModule` / `drop_area_rows`) always reset `enemy_seen` and
+            // `door_until_ms` cleanly in live single-cell play; multi-cell `Universe`
+            // Step 3 syncs this row across active cells on seamless portal crossings!
+            lifetime: ComponentLifetime::Area,
         })
         .with_pause_action_tags(&[
             tag::QUEUE_PUSH,

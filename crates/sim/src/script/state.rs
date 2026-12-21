@@ -390,6 +390,8 @@ pub struct State {
     /// run. A save keeps it, because a restored world can be saved before
     /// its first step.
     pub load_from_save: bool,
+    /// Active cell currently stepping this script state (`B2` Opus review; not saved).
+    pub current_cell: crate::CellId,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -498,6 +500,8 @@ pub struct CellScriptState {
     pub encounters: BTreeMap<u32, crate::spawner::Spawn>,
     pub encounter_creatures: BTreeMap<u32, crate::spawner::Link>,
     pub floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
+    /// Active cell currently stepping this cell script state (`B2`; not saved).
+    pub current_cell: crate::CellId,
 }
 
 impl CellScriptState {
@@ -623,6 +627,7 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            current_cell,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
         let (watch_campaign, watch_cell) = watch.split_campaign_cell();
@@ -720,6 +725,7 @@ impl State {
                 encounters,
                 encounter_creatures,
                 floor,
+                current_cell,
             },
         )
     }
@@ -819,6 +825,7 @@ impl State {
             encounters,
             encounter_creatures,
             floor,
+            current_cell,
         } = cell;
         Self {
             numbers,
@@ -909,6 +916,7 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            current_cell,
         }
     }
 }
@@ -1243,7 +1251,7 @@ impl State {
             ai,
             code,
             bench: false,
-            origin_cell: crate::CellId::ROOT,
+            origin_cell: self.current_cell,
         });
         self.next += 1;
     }

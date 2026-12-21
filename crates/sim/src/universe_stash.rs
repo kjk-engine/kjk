@@ -48,7 +48,16 @@ impl StashedCellEntry {
         authority_rng: SimRng,
     ) -> Self {
         let mut payload = Writer::default();
-        let snap_bytes = snapshot.encode();
+        // M5 (Opus review): record the wire format versions inside every stashed
+        // cell so future format bumps decode historical stashes accurately.
+        payload.u32(crate::snapshot::FORMAT);
+        payload.u32(Versions::THIS_BUILD.save);
+        payload.u32(Versions::THIS_BUILD.pack);
+        // M4 (Opus review): strip the legacy campaign-wide `snapshot.stash` before
+        // per-cell encoding so demotion stays strictly O(1) even with 45+ visited modules!
+        let mut cell_snap = snapshot.clone();
+        cell_snap.stash = crate::snapshot::Stash::default();
+        let snap_bytes = cell_snap.encode();
         payload.section(&snap_bytes);
         // Encode unified `CellScriptState` by joining with a blank `CampaignScriptState`
         // so it uses the exact versioned `script::State` encoder (`M13`).
@@ -97,13 +106,22 @@ impl StashedCellEntry {
             });
         }
         let mut r = Reader::new("StashedCellEntry", &raw).with_versions(Versions::THIS_BUILD);
+        let snap_ver = r.u32()?;
+        let save_ver = r.u32()?;
+        let pack_ver = r.u32()?;
+        let recorded_versions = Versions {
+            save: save_ver,
+            snapshot: snap_ver,
+            pack: pack_ver,
+            prerelease: None,
+        };
         let snap_len = r.u32()? as usize;
         let snap_bytes = r.take(snap_len)?;
         let snapshot = Snapshot::decode(snap_bytes)?;
         let script_len = r.u32()? as usize;
         let script_bytes = r.take(script_len)?;
-        let mut sr = Reader::new("StashedCellEntry.scripts", script_bytes)
-            .with_versions(Versions::THIS_BUILD);
+        let mut sr =
+            Reader::new("StashedCellEntry.scripts", script_bytes).with_versions(recorded_versions);
         let script_state = ScriptState::decode(&mut sr)?;
         let (_, cell_scripts) = script_state.split_campaign_cell();
         r.finish()?;

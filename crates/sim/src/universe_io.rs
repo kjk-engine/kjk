@@ -51,7 +51,10 @@ impl CellParts {
     /// Captures a standalone [`CellParts`] checkpoint from a live [`CellWorld`].
     pub fn from_cell(cell: &mut CellWorld, frame: CellFrame) -> Self {
         let cell_id = cell.cell_id();
-        let snapshot_bytes = cell.snapshot().encode();
+        // M4 (Opus review): strip legacy campaign-wide `stash` so each CellParts stays O(1)!
+        let mut snap = cell.snapshot();
+        snap.stash = crate::snapshot::Stash::default();
+        let snapshot_bytes = snap.encode();
         let (_, cell_scripts) = cell.split_script_state();
         let full_scripts =
             ScriptState::join_campaign_cell(CampaignScriptState::default(), cell_scripts);
@@ -320,6 +323,14 @@ impl UniverseHead {
         let next_effect_id = r.u32()?;
         let next_deferred_order = r.u64()?;
         let lease_count = r.u32()? as usize;
+        // M5 (Opus review): bound allocation count by remaining wire bytes (21 bytes/entry).
+        if lease_count > r.remaining() / 21 {
+            return Err(DecodeError::Invalid {
+                format: "UniverseHead",
+                what: "lease_count exceeds remaining bytes",
+                at: r.at(),
+            });
+        }
         let mut lease_log = Vec::with_capacity(lease_count);
         for _ in 0..lease_count {
             let cell = CellId(r.u32()?);
@@ -354,6 +365,13 @@ impl UniverseHead {
         }
 
         let portal_count = r.u32()? as usize;
+        if portal_count > r.remaining() / 24 {
+            return Err(DecodeError::Invalid {
+                format: "UniverseHead",
+                what: "portal_count exceeds remaining bytes",
+                at: r.at(),
+            });
+        }
         let mut portals = Vec::with_capacity(portal_count);
         for _ in 0..portal_count {
             portals.push(decode_portal_spec(r)?);

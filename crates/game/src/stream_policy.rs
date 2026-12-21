@@ -319,9 +319,17 @@ impl StreamPolicy {
         }
     }
 
-    /// Called when `UniverseStepper` confirms in-band `ActivateCell` completed.
+    /// Called when `UniverseStepper` confirms in-band `ActivateCell` completed (`M9`).
     pub fn notify_activated(&mut self, cell_id: CellId, tick: u64) {
-        if let Some(rec) = self.cells.get_mut(&cell_id) {
+        if let Some(rec) = self.cells.get_mut(&cell_id)
+            && matches!(
+                rec.state,
+                CellResidencyState::CpuReady
+                    | CellResidencyState::GpuStaging
+                    | CellResidencyState::ResidentHidden
+                    | CellResidencyState::Active
+            )
+        {
             rec.state = CellResidencyState::Active;
             rec.last_active_tick = tick;
         }
@@ -375,8 +383,10 @@ impl StreamPolicy {
             rec.last_distance_m = sample.distance_to_seam_m;
             rec.pins = sample.pins;
 
-            // Mandatory-seam deterministic portal-barrier fallback (`S7` / `M4-17`).
-            if sample.mandatory_seam_reached && !rec.state.is_cpu_ready_or_active() {
+            // Mandatory-seam deterministic portal-barrier fallback (`S7` / `M4-17` / `M9`):
+            // Hold barrier whenever a mandatory seam is reached and the cell is NOT YET
+            // `Active` (never lift prematurely at `CpuReady` before activation succeeds!).
+            if sample.mandatory_seam_reached && rec.state != CellResidencyState::Active {
                 if !rec.barrier_held {
                     rec.barrier_held = true;
                     self.barrier_holds += 1;
@@ -384,7 +394,7 @@ impl StreamPolicy {
                         cell_id: sample.cell_id,
                     });
                 }
-            } else if rec.barrier_held && rec.state.is_cpu_ready_or_active() {
+            } else if rec.barrier_held && rec.state == CellResidencyState::Active {
                 rec.barrier_held = false;
                 actions.push(StreamPolicyAction::ReleasePortalBarrier {
                     cell_id: sample.cell_id,
@@ -497,6 +507,17 @@ impl StreamPolicy {
                                 cell_id: sample.cell_id,
                                 key: sample.key.clone(),
                             });
+                        } else if sample.mandatory_seam_reached {
+                            // M9: all active slots are pinned — keep the portal barrier held!
+                            if let Some(rec) = self.cells.get_mut(&sample.cell_id)
+                                && !rec.barrier_held
+                            {
+                                rec.barrier_held = true;
+                                self.barrier_holds += 1;
+                                actions.push(StreamPolicyAction::HoldPortalBarrier {
+                                    cell_id: sample.cell_id,
+                                });
+                            }
                         }
                     } else if gpu_stage && wants_preload {
                         if let Some(rec) = self.cells.get_mut(&sample.cell_id) {

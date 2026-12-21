@@ -261,6 +261,10 @@ impl<'a> ByteReader<'a> {
         self.at
     }
 
+    pub fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
+    }
+
     pub fn invalid(&self, what: &'static str, at: usize) -> DecodeError {
         DecodeError::Invalid {
             format: self.format,

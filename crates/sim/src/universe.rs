@@ -81,6 +81,11 @@ pub struct Universe {
     entity_cells: BTreeMap<SimId, CellId>,
     /// Winning `StartNewModule` universe transition barrier `(module, waypoint)` (`M4-14`).
     pending_module_transition: Option<(String, String)>,
+    /// Last synced `(all_peers_gen, authority_gen)` per active cell (`B3` — skips
+    /// redundant Game-component syncs and preserves `SharedSections` caches!).
+    last_comp_gens: BTreeMap<CellId, (u64, u64)>,
+    /// Per-entity tick deadline preventing immediate portal bounce-back (`M7`).
+    crossing_cooldown: BTreeMap<SimId, u64>,
 }
 
 impl Universe {
@@ -118,6 +123,8 @@ impl Universe {
             last_crossings: Vec::new(),
             entity_cells: BTreeMap::new(),
             pending_module_transition: None,
+            last_comp_gens: BTreeMap::new(),
+            crossing_cooldown: BTreeMap::new(),
         };
         universe.rebuild_entity_index();
         universe
@@ -755,8 +762,12 @@ impl Universe {
                 .get_mut(&cell_id)
                 .expect("primary cell present")
                 .step(tick, input, msec, reason);
-            self.campaign = self.cells[&cell_id].extract_campaign();
-            self.rebuild_entity_index();
+            // M2 (Opus review): avoid O(campaign_size) `extract_campaign()` +
+            // `rebuild_entity_index()` on every single-cell tick! Sync only the
+            // lightweight clock & pause fields (24 bytes).
+            let world = &self.cells[&cell_id].sim().world;
+            self.campaign.clock = *world.resource::<Clock>();
+            self.campaign.paused_by = world.resource::<PartyState>().paused_by;
             let hash = snap.hash();
             let mut snapshots = BTreeMap::new();
             snapshots.insert(cell_id, snap);
@@ -968,6 +979,9 @@ impl Universe {
                 ps.zero_dt = universe_paused;
             }
             world.resource_mut::<Lost>().0 = self.campaign.lost;
+            // B2 (Opus review): stamp the active cell ID so every `Delayed`,
+            // `Pending`, and `Action::Code` created in Step 2 records its true origin!
+            world.resource_mut::<Scripts>().state.current_cell = cid;
             // Note: Step 3 drains every cell's `CampaignOverlay` at the end of each
             // tick; do NOT clear it here so intents queued via `queue_cell_intent`
             // right before `step()` are merged in Step 3 rather than dropped!
@@ -989,6 +1003,12 @@ impl Universe {
             let ci = cell_inputs.remove(&cid).unwrap_or_default();
             let cell = self.cells.get_mut(&cid).expect("cell exists");
             if universe_paused {
+                // B4 (Opus review): if this cell received pause-safe actions (e.g. Classic
+                // RTwP queued combat/medpac/stance commands), run a zero-time step (`msec = 0`)
+                // identically to single-cell play so pause-and-queue inputs are never dropped!
+                if !ci.actions().is_empty() {
+                    let _ = cell.step(tick, &ci, 0, reason);
+                }
                 // Keep every cell's clock tick & paused state synchronized (`S12`)
                 // without advancing `time_ms`!
                 let mut clock = cell.sim_mut().world.resource_mut::<Clock>();
@@ -1052,7 +1072,7 @@ impl Universe {
         struct CellCache {
             level: Arc<CombatLevel>,
             door_states: Vec<u8>,
-            entities: Vec<(SimId, [f32; 3], bool, sim_world::object::Side)>,
+            entities: Vec<(SimId, [f32; 3], bool, i32, i32, u8, sim_world::object::Side)>,
         }
         let mut caches: BTreeMap<CellId, CellCache> = BTreeMap::new();
         for (&cid, cell) in &mut self.cells {
@@ -1075,7 +1095,22 @@ impl Universe {
                     faction: fighting.0.faction.unwrap_or(0),
                     party: avatar.is_some() || fighting.0.mind.leader.is_some(),
                 };
-                entities.push((id.0, player.0.origin, fighting.0.alive(), side));
+                // M10 (Opus review): carry real hp / max_hp / life so cross-seam AI
+                // never sees synthetic 100/100 values!
+                let life = match fighting.0.life {
+                    sim_world::Life::Standing => 0,
+                    sim_world::Life::Down { .. } => 1,
+                    sim_world::Life::Dead => 2,
+                };
+                entities.push((
+                    id.0,
+                    player.0.origin,
+                    fighting.0.alive(),
+                    fighting.0.hp,
+                    fighting.0.max_hp,
+                    life,
+                    side,
+                ));
             }
             caches.insert(
                 cid,
@@ -1120,13 +1155,18 @@ impl Universe {
                 let seam_entities = dst_cache
                     .entities
                     .iter()
-                    .map(|&(id, pos_dst, alive, side)| SeamEntityPose {
-                        id,
-                        cell: dst,
-                        pos_in_observer_units: from_neighbor.apply_units(pos_dst),
-                        alive,
-                        side,
-                    })
+                    .map(
+                        |&(id, pos_dst, alive, hp, max_hp, life, side)| SeamEntityPose {
+                            id,
+                            cell: dst,
+                            pos_in_observer_units: from_neighbor.apply_units(pos_dst),
+                            alive,
+                            hp,
+                            max_hp,
+                            life,
+                            side,
+                        },
+                    )
                     .collect();
                 views
                     .entry(src)
@@ -1148,18 +1188,57 @@ impl Universe {
     }
 
     fn merge_step3_intents(&mut self, cell_ids: &[CellId]) {
+        // B1 + B4 (Opus review): fold direct per-cell campaign changes (gold delta,
+        // newly queued `DeferredModEvents`, and `ModPauseState`) in deterministic
+        // ascending `CellId` order BEFORE applying overlay intents so no direct
+        // cell mutation is ever wiped when another cell sets a global!
+        let base_gold = self.campaign.scripts.gold;
+        let base_mod_events_len = self.campaign.deferred_mod_events.len();
+        let base_mod_pause = self.campaign.mod_pause;
+        let mut gold_delta_sum: i32 = 0;
+        let mut extra_mod_events: Vec<sim_core::cold_cx::DeferredModEvent> = Vec::new();
+        let mut new_mod_pause = base_mod_pause;
+        let mut campaign_dirty = false;
+
         // Drain intents in strict ascending CellId order (`B1` / `S1`).
         let mut all_intents: Vec<(CellId, CampaignIntent)> = Vec::new();
         for &cid in cell_ids {
             if let Some(cell) = self.cells.get_mut(&cid) {
-                let mut overlay = cell.sim_mut().world.resource_mut::<CampaignOverlay>();
+                let world = &mut cell.sim_mut().world;
+                let cell_gold = world.resource::<Scripts>().state.gold;
+                if cell_gold != base_gold {
+                    gold_delta_sum =
+                        gold_delta_sum.saturating_add(cell_gold.saturating_sub(base_gold));
+                    campaign_dirty = true;
+                }
+                let cell_events = &world.resource::<crate::world::DeferredModEvents>().0;
+                if cell_events.len() > base_mod_events_len {
+                    extra_mod_events.extend_from_slice(&cell_events[base_mod_events_len..]);
+                    campaign_dirty = true;
+                }
+                let cell_mp = world
+                    .resource::<crate::world::sim_v7::ModPauseState>()
+                    .snapshot();
+                if cell_mp != base_mod_pause {
+                    new_mod_pause = cell_mp;
+                    campaign_dirty = true;
+                }
+                let mut overlay = world.resource_mut::<CampaignOverlay>();
                 for intent in overlay.intents.drain(..) {
                     all_intents.push((cid, intent));
                 }
                 overlay.clear();
             }
         }
-        if all_intents.is_empty() {
+        if gold_delta_sum != 0 {
+            self.campaign.scripts.gold = base_gold.saturating_add(gold_delta_sum).max(0);
+        }
+        if !extra_mod_events.is_empty() {
+            self.campaign.deferred_mod_events.extend(extra_mod_events);
+        }
+        self.campaign.mod_pause = new_mod_pause;
+
+        if all_intents.is_empty() && !campaign_dirty {
             return;
         }
         for (_cid, intent) in all_intents {
@@ -1168,13 +1247,15 @@ impl Universe {
                     crate::script::set_global(&mut self.campaign.scripts.numbers, &name, value);
                 }
                 CampaignIntent::AddGlobalNumber { name, delta } => {
+                    // M13 (Opus review): clamp to NWScript signed-byte global range `-128..=127`!
                     let cur = crate::script::global(&self.campaign.scripts.numbers, &name)
                         .copied()
                         .unwrap_or(0);
                     crate::script::set_global(
                         &mut self.campaign.scripts.numbers,
                         &name,
-                        cur.saturating_add(delta),
+                        cur.saturating_add(delta)
+                            .clamp(i32::from(i8::MIN), i32::from(i8::MAX)),
                     );
                 }
                 CampaignIntent::SetGlobalBool { name, value } => {
@@ -1309,19 +1390,50 @@ impl Universe {
                     if let Some(cell) = self.cells.get_mut(&target_cell) {
                         let now_ms = self.campaign.clock.time_ms;
                         let world = &mut cell.sim_mut().world;
-                        let mut q = world.query::<(&Id, &mut Fighting)>();
-                        for (id, mut fighting) in q.iter_mut(world) {
+                        let mut q = world.query::<(&Id, Option<&Object>, &mut Fighting)>();
+                        for (id, obj, mut fighting) in q.iter_mut(world) {
                             if id.0 == target && fighting.0.alive() {
-                                fighting.0.hp = (fighting.0.hp - damage).max(0);
-                                fighting.0.last_attacker = Some((attacker, now_ms));
-                                if knockdown_ms > 0 {
-                                    fighting.0.knock_down(now_ms, knockdown_ms);
+                                // H1 (Opus review): respect plot immunity and min-1-HP flags!
+                                let (plot, min_one_hp) = obj
+                                    .and_then(|o| o.facts.as_ref())
+                                    .map_or((false, false), |f| {
+                                        (f.toughness.plot, f.toughness.min_one_hp)
+                                    });
+                                if !plot {
+                                    let floor_hp = if min_one_hp { 1 } else { 0 };
+                                    fighting.0.hp = (fighting.0.hp - damage).max(floor_hp);
+                                    fighting.0.last_attacker = Some((attacker, now_ms));
+                                    if knockdown_ms > 0 {
+                                        fighting.0.knock_down(now_ms, knockdown_ms);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                CampaignIntent::GameComponentWrite { .. } => {}
+                CampaignIntent::GameComponentWrite {
+                    mod_id,
+                    component_id,
+                    entity,
+                    bytes,
+                } => {
+                    for &cid in cell_ids {
+                        if let Some(cell) = self.cells.get_mut(&cid) {
+                            let mut tables =
+                                cell.sim_mut().world.resource_mut::<ModComponentTables>();
+                            if let Some(idx) = tables
+                                .descriptors()
+                                .iter()
+                                .position(|d| d.mod_id == mod_id && d.component_id == component_id)
+                            {
+                                match &bytes {
+                                    Some(raw) => tables.set_slice(idx, entity, raw),
+                                    None => tables.remove(idx, entity),
+                                }
+                            }
+                        }
+                    }
+                }
                 CampaignIntent::RequestStartNewModule { module, entry } => {
                     // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
                     if self.pending_module_transition.is_none() {
@@ -1337,6 +1449,9 @@ impl Universe {
             for &cid in cell_ids {
                 if let Some(cell) = self.cells.get_mut(&cid) {
                     let world = &mut cell.sim_mut().world;
+                    // H3: clear area-lifetime rows (including Classic RTwP `COMP_PARTY`)
+                    // on a hard `StartNewModule` transition barrier!
+                    world.resource_mut::<ModComponentTables>().drop_area_rows();
                     let mut scripts = world.resource_mut::<Scripts>();
                     scripts.state.talk.conversations.clear();
                     scripts.state.trades.clear();
@@ -1356,35 +1471,128 @@ impl Universe {
         }
     }
 
-    /// Synchronizes `ComponentLifetime::Game` mod component rows (`COMP_PARTY` etc.,
-    /// `H3` / `S5`) deterministically across active cells in ascending `CellId` order.
+    /// Synchronizes `ComponentLifetime::Game` mod component rows AND Classic RTwP's
+    /// `rtwp_party` row (`B3` + `H3` / `S5`) deterministically across active cells in
+    /// ascending `CellId` order, ONLY when at least one cell's table generation changed
+    /// (preserving `SharedSections` byte/digest caches on every quiet tick!).
     fn sync_game_components_step3(&mut self, cell_ids: &[CellId]) {
-        let mut latest_all: Vec<sim_world::components::ComponentSection> = Vec::new();
-        let mut latest_auth: Vec<sim_world::components::ComponentSection> = Vec::new();
+        // Check whether ANY active cell mutated its mod component tables since last sync!
+        let mut changed_cells: Vec<CellId> = Vec::new();
         for &cid in cell_ids {
             if let Some(cell) = self.cells.get(&cid) {
                 let tables = cell.sim().world.resource::<ModComponentTables>();
-                let (all_g, auth_g) = tables.to_game_sections();
-                if !all_g.is_empty() {
-                    latest_all = all_g;
-                }
-                if !auth_g.is_empty() {
-                    latest_auth = auth_g;
+                let cur_gen = (tables.all_peers_generation(), tables.authority_generation());
+                if self.last_comp_gens.get(&cid).copied() != Some(cur_gen) {
+                    changed_cells.push(cid);
                 }
             }
         }
-        if latest_all.is_empty() && latest_auth.is_empty() {
+        if changed_cells.is_empty() {
             return;
         }
-        self.campaign.game_components_all = sim_world::SharedSections::from_vec(latest_all.clone());
-        self.campaign.game_components_authority =
-            sim_world::SharedSections::from_vec(latest_auth.clone());
+
+        // B3: merge row-by-row ONLY from cells whose tables actually mutated this tick
+        // (in ascending `CellId` order), so a write in Cell 0 is NEVER overwritten by
+        // unchanged rows sitting in Cell 1!
+        let mut merged_all: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>> = BTreeMap::new();
+        let mut merged_auth: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>> = BTreeMap::new();
+        for sec in self.campaign.game_components_all.as_slice() {
+            let entry = merged_all
+                .entry((sec.mod_id.clone(), sec.component_id.clone()))
+                .or_default();
+            for (eid, bytes) in &sec.rows {
+                entry.insert(*eid, bytes.clone());
+            }
+        }
+        for sec in self.campaign.game_components_authority.as_slice() {
+            let entry = merged_auth
+                .entry((sec.mod_id.clone(), sec.component_id.clone()))
+                .or_default();
+            for (eid, bytes) in &sec.rows {
+                entry.insert(*eid, bytes.clone());
+            }
+        }
+
+        // Also capture any changed Classic RTwP `rtwp_party` (`Area` lifetime in single-cell,
+        // synced across active cells on seamless crossings — `H3`!).
+        let mut rtwp_party_row: Option<(String, String, Vec<(SimId, Vec<u8>)>)> = None;
+
+        for &cid in &changed_cells {
+            if let Some(cell) = self.cells.get(&cid) {
+                let tables = cell.sim().world.resource::<ModComponentTables>();
+                let (all_g, auth_g) = tables.to_game_sections();
+                for sec in all_g {
+                    let entry = merged_all
+                        .entry((sec.mod_id, sec.component_id))
+                        .or_default();
+                    for (eid, bytes) in sec.rows {
+                        entry.insert(eid, bytes);
+                    }
+                }
+                for sec in auth_g {
+                    let entry = merged_auth
+                        .entry((sec.mod_id, sec.component_id))
+                        .or_default();
+                    for (eid, bytes) in sec.rows {
+                        entry.insert(eid, bytes);
+                    }
+                }
+                for (idx, desc) in tables.descriptors().iter().enumerate() {
+                    if desc.component_id == "party" && desc.mod_id.contains("rtwp") {
+                        let rows: Vec<(SimId, Vec<u8>)> =
+                            tables.table_rows(idx).unwrap_or(&[]).to_vec();
+                        if !rows.is_empty() {
+                            rtwp_party_row =
+                                Some((desc.mod_id.clone(), desc.component_id.clone(), rows));
+                        }
+                    }
+                }
+            }
+        }
+
+        let to_sections = |map: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>>| {
+            map.into_iter()
+                .map(
+                    |((mod_id, component_id), rows)| sim_world::components::ComponentSection {
+                        mod_id,
+                        component_id,
+                        rows: rows.into_iter().collect(),
+                    },
+                )
+                .collect::<Vec<_>>()
+        };
+        let next_all = to_sections(merged_all);
+        let next_auth = to_sections(merged_auth);
+        let game_changed = next_all != self.campaign.game_components_all.as_slice()
+            || next_auth != self.campaign.game_components_authority.as_slice();
+
+        if game_changed {
+            self.campaign.game_components_all =
+                sim_world::SharedSections::from_vec(next_all.clone());
+            self.campaign.game_components_authority =
+                sim_world::SharedSections::from_vec(next_auth.clone());
+        }
+
         for &cid in cell_ids {
             if let Some(cell) = self.cells.get_mut(&cid) {
-                cell.sim_mut()
-                    .world
-                    .resource_mut::<ModComponentTables>()
-                    .replace_game_sections(&latest_all, &latest_auth);
+                let mut tables = cell.sim_mut().world.resource_mut::<ModComponentTables>();
+                if game_changed {
+                    tables.replace_game_sections(&next_all, &next_auth);
+                }
+                if let Some((ref mod_id, ref comp_id, ref rows)) = rtwp_party_row
+                    && let Some(idx) = tables
+                        .descriptors()
+                        .iter()
+                        .position(|d| &d.mod_id == mod_id && &d.component_id == comp_id)
+                {
+                    for (eid, raw) in rows {
+                        tables.set_slice(idx, *eid, raw);
+                    }
+                }
+                self.last_comp_gens.insert(
+                    cid,
+                    (tables.all_peers_generation(), tables.authority_generation()),
+                );
             }
         }
     }
@@ -1462,7 +1670,9 @@ impl Universe {
                     }
                 }
             }
+            let owner_level = self.cells[&owner].sim().level().clone();
             let mut candidates: Vec<SimId> = Vec::new();
+            let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             {
                 let world = &mut self.cells.get_mut(&other).unwrap().sim_mut().world;
                 let active_leaps: BTreeSet<u32> = world
@@ -1488,8 +1698,22 @@ impl Universe {
                     }
                     let fac = f.0.faction.unwrap_or(0);
                     let pos_in_owner = other_to_owner.apply_units(p.0.origin);
+                    // H2 (Opus review): verify destination walkmesh/floor exists before pulling!
+                    let m = [
+                        pos_in_owner[0] * UNIT,
+                        pos_in_owner[1] * UNIT,
+                        pos_in_owner[2] * UNIT,
+                    ];
+                    let tr =
+                        owner_level.line(None, [m[0], m[1], m[2] + 1.5], [m[0], m[1], m[2] - 4.0]);
+                    if tr.start_solid || tr.fraction >= 1.0 {
+                        continue;
+                    }
+                    // H2 (Opus review): use true hostility (Hostile faction = 1 vs PC/ally = 0)
+                    // instead of raw `ofac != fac` so neutral/friendly NPCs are never falsely pulled!
                     let near_hostile_in_owner = owner_band.iter().any(|&(_, op, ofac)| {
-                        if ofac == fac {
+                        let hostile = (fac == 1 && ofac == 0) || (fac == 0 && ofac == 1);
+                        if !hostile {
                             return false;
                         }
                         let dx = pos_in_owner[0] - op[0];
@@ -1500,7 +1724,20 @@ impl Universe {
                     });
                     if Self::is_in_active_seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
                         candidates.push(id.0);
+                        // H2: keep saber-lock and grapple pairs together!
+                        if let Some(lock) = &f.0.saber.lock {
+                            lock_pairs.push((id.0, lock.enemy));
+                        }
+                        if let Some(grapple) = &f.0.grapple {
+                            lock_pairs.push((id.0, grapple.partner));
+                        }
                     }
+                }
+            }
+            for (_, partner) in lock_pairs {
+                if self.entity_cells.get(&partner) == Some(&other) && !candidates.contains(&partner)
+                {
+                    candidates.push(partner);
                 }
             }
             candidates.sort();
@@ -1980,9 +2217,20 @@ impl Universe {
 
         crossings.sort();
 
+        let cur_tick = self.campaign.clock.tick;
         let mut applied = Vec::with_capacity(crossings.len());
         for entry in crossings {
+            // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!
+            if self
+                .crossing_cooldown
+                .get(&entry.sim_id)
+                .is_some_and(|&until| cur_tick < until)
+            {
+                continue;
+            }
             if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
+                self.crossing_cooldown
+                    .insert(entry.sim_id, cur_tick.saturating_add(4));
                 applied.push(entry);
             }
         }
@@ -1991,11 +2239,25 @@ impl Universe {
 
     fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Snapshot>) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v1\0");
+        hasher.update(b"kjk-universe-hash-v2\0");
         hasher.update(&self.campaign.clock.tick.to_le_bytes());
         hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
         hasher.update(&self.campaign.scripts.gold.to_le_bytes());
         hasher.update(&u8::from(self.campaign.paused_by.is_some()).to_le_bytes());
+        // M12 (Opus review): fold stash digest, ID allocator watermarks, and active frames
+        // into the universe hash so co-op peers detect any stash/lease/frame divergence immediately!
+        hasher.update(&self.stashed_cells.universe_digest());
+        hasher.update(&self.id_allocator.highest_leased_entity_id().to_le_bytes());
+        hasher.update(&self.id_allocator.next_item_id().to_le_bytes());
+        hasher.update(&self.id_allocator.next_effect_id().to_le_bytes());
+        hasher.update(&self.id_allocator.next_deferred_order().to_le_bytes());
+        hasher.update(&(self.frames.len() as u32).to_le_bytes());
+        for (&cid, frame) in &self.frames {
+            hasher.update(&cid.0.to_le_bytes());
+            for axis in frame.origin_units_256 {
+                hasher.update(&axis.to_le_bytes());
+            }
+        }
         hasher.update(&(snapshots.len() as u32).to_le_bytes());
         for (&cid, snap) in snapshots {
             hasher.update(&cid.0.to_le_bytes());
