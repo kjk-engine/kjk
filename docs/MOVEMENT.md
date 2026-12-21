@@ -327,8 +327,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   screen, up to 25 metres away and in sight, and follows it with some
   give. The mouse and the right stick do not turn the camera while
   locked on. The character always faces forward, whatever Always Face
-  Forward says. Swap to previous and next interaction (and the mouse
-  wheel) step to the next enemy left or right. A flick of the right
+  Forward says. Swap to previous and next interaction step to the next
+  enemy left or right. The mouse wheel does not. A flick of the right
   stick steps to the enemy that way on the screen. A creature 2.6 metres
   tall or taller has four lock points (head, torso, both legs), each
   stepped to on its own. The lock lets go when the enemy dies or cannot
