@@ -10,7 +10,9 @@ enable wgpu_ray_query;
 // plus one of the triangle that lies on it facing the other way, or 0
 // (`one_of_each` in `gpu.rs`). `sides` holds the sides a bake without the
 // placeables meets (`MEASURED_FRONT` and `MEASURED_BACK`). `glow.w` is 1
-// for a placeable's triangle and 0 for any other.
+// for a placeable's triangle and 0 for any other. `albedo.w` is 1 for a
+// triangle that is solid only in the cells that `solid` marks
+// (`solid_at`), and 0 for one that is solid all over.
 struct Tri {
     normal: vec4<f32>,
     albedo: vec4<f32>,
@@ -19,6 +21,7 @@ struct Tri {
     uv2: vec2<f32>,
     twin: u32,
     sides: u32,
+    solid: vec4<u32>,
 }
 
 // A place that gathers light. Its cell of the light grid is in
@@ -128,6 +131,16 @@ const MODE_DIRECT_SOFT: u32 = 1u;
 const MODE_BOUNCE_NEW: u32 = 3u;
 const MODE_SKY: u32 = 4u;
 
+// The cells along each side of a triangle's mask (`MASK_SIDE` in
+// `detail_bake.rs`).
+const MASK_SIDE: u32 = 11u;
+// The most see-through places (`solid_at`) a ray crosses. A ray that
+// crosses more is stopped there.
+const SPARSE_MOST: u32 = 16u;
+// How far past a see-through place the next triangle is looked for
+// (metres), so the same triangle and one beside it on a shared edge are
+// not met again.
+const SPARSE_STEP: f32 = 1e-4;
 // How far a ray to the sun or the sky goes before it counts as free (metres).
 const SKY_REACH: f32 = 400.0;
 // Half the width of the sun as the bake sees it (radians). It is wider than
@@ -208,6 +221,64 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
+// Whether `tri` is solid where a ray met it, at `bary`: everywhere on a
+// triangle that is solid all over, and in the cells its mask marks on one
+// that is mostly see-through, such as a shrub's leaves.
+fn solid_at(tri: Tri, bary: vec2<f32>) -> bool {
+    if tri.albedo.w <= 0.0 {
+        return true;
+    }
+    let i = min(u32(bary.x * f32(MASK_SIDE)), MASK_SIDE - 1u);
+    let j = min(u32(bary.y * f32(MASK_SIDE)), MASK_SIDE - 1u);
+    let cell = i * MASK_SIDE + j;
+    return ((tri.solid[cell / 32u] >> (cell % 32u)) & 1u) != 0u;
+}
+
+// The nearest triangle a ray meets between `past` and `reach`.
+fn nearest_hit(origin: vec3<f32>, toward: vec3<f32>, past: f32, reach: f32, mask: u32) -> RayIntersection {
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, mask, past, reach, origin, toward));
+    _ = rayQueryProceed(&query);
+    return rayQueryGetCommittedIntersection(&query);
+}
+
+// How far along a ray the nearest solid place within `reach` lies
+// (`solid_at`), or -1 where there is none. The triangles are met in order,
+// nearest first, past the see-through places of at most `SPARSE_MOST`.
+fn solid_hit(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> f32 {
+    var past = 0.0;
+    for (var k = 0u; k < SPARSE_MOST; k++) {
+        let next = nearest_hit(origin, toward, past, reach, mask);
+        if next.kind == RAY_QUERY_INTERSECTION_NONE {
+            return -1.0;
+        }
+        if solid_at(tris[tri_of(next)], next.barycentrics) {
+            return next.t;
+        }
+        past = next.t + SPARSE_STEP;
+    }
+    return past;
+}
+
+// Whether a ray meets a solid place within `reach` (`solid_at`). As a
+// solid sheet, the shrub at the corner of a wall in Anchorhead (tat_m17aa,
+// room m17aa_07) cast a black block on the sunlit wall, where its texture
+// is about 82% see-through. Only a ray whose first hit found is on a
+// triangle that is mostly see-through looks for the nearest solid place.
+fn blocked(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool {
+    if reach <= 0.0 {
+        return false;
+    }
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, reach, origin, toward));
+    _ = rayQueryProceed(&query);
+    let hit = rayQueryGetCommittedIntersection(&query);
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return false;
+    }
+    return tris[tri_of(hit)].albedo.w <= 0.0 || solid_hit(origin, toward, reach, mask) >= 0.0;
+}
+
 // The light a sky ray toward `toward` brings, against the sky's mean.
 // A ray that meets nothing within `SKY_REACH` brings the sky's light that
 // way, `shine` (brighter toward the horizon, `params.sky.x`). Without mist
@@ -229,19 +300,16 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
 fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> vec2<f32> {
     let shine = mix(params.sky.x, 1.0, toward.z) / params.sky.y;
     if params.sky.z <= 0.0 {
-        if hit_any(origin, toward, SKY_REACH, BLOCKERS) {
+        if blocked(origin, toward, SKY_REACH, BLOCKERS) {
             return vec2<f32>(0.0, least);
         }
         return vec2<f32>(shine);
     }
-    var query: ray_query;
-    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, BLOCKERS, 0.0, SKY_REACH, origin, toward));
-    _ = rayQueryProceed(&query);
-    let hit = rayQueryGetCommittedIntersection(&query);
-    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+    let met = solid_hit(origin, toward, SKY_REACH, BLOCKERS);
+    if met < 0.0 {
         return vec2<f32>(shine);
     }
-    let mist = shine * params.sky2.y * (1.0 - exp(-hit.t / params.sky.z));
+    let mist = shine * params.sky2.y * (1.0 - exp(-met / params.sky.z));
     return vec2<f32>(mist, max(mist, least));
 }
 
@@ -274,7 +342,7 @@ fn reaches(at: vec3<f32>, goal: vec3<f32>, short: f32, mask: u32) -> bool {
     if far <= short + params.lift {
         return true;
     }
-    return !hit_any(at, way / far, far - short, mask);
+    return !blocked(at, way / far, far - short, mask);
 }
 
 // The number plus one of the nearest triangle a ray meets within `reach`
@@ -510,7 +578,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let r = width * sqrt(su);
                 let phi = TAU * sv;
                 let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
-                if !hit_any(start, direction, SKY_REACH, BLOCKERS) {
+                if !blocked(start, direction, SKY_REACH, BLOCKERS) {
                     seen += 1u;
                 }
             }

@@ -989,7 +989,11 @@ fn corner_bits(corner: Vec3) -> [u32; 3] {
     corner.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
-/// `values` (`Tri` in `gpu.wgsl`, five values to a triangle) with each
+/// The values of four floats of one triangle in the shader (`Tri` in
+/// `gpu.wgsl`).
+const TRI_VALUES: usize = 6;
+
+/// `values` (`Tri` in `gpu.wgsl`, `TRI_VALUES` to a triangle) with each
 /// twin's texture coordinates in the order of the corners of the triangle
 /// it is the twin of (`one_of_each`), so the place a ray meets on that
 /// triangle reads the twin's lightmap at the same place.
@@ -1006,9 +1010,9 @@ fn twin_corners(
             .filter_map(|corner| corner_of(twin, *corner).map(|at| facts[twin].uv[at]))
             .collect();
         if let [a, b, c] = uv[..] {
-            values[5 * twin + 3] = [a.x, a.y, b.x, b.y];
-            values[5 * twin + 4][0] = c.x;
-            values[5 * twin + 4][1] = c.y;
+            values[TRI_VALUES * twin + 3] = [a.x, a.y, b.x, b.y];
+            values[TRI_VALUES * twin + 4][0] = c.x;
+            values[TRI_VALUES * twin + 4][1] = c.y;
         }
     }
     values
@@ -1633,17 +1637,18 @@ pub(super) fn bake_lights(
     }
     // Each triangle's facts as the shader reads them (`Tri`). A triangle
     // with a twin holds the twin's number plus one, and the twin's texture
-    // coordinates are in the order of its own corners. The twin and the
-    // sides are whole numbers, written as their bits.
+    // coordinates are in the order of its own corners. The twin, the sides
+    // and the solid cells are whole numbers, written as their bits.
     let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
         .flat_map(|(number, fact)| {
             let twin = twins[number].map_or(0, |twin| twin + 1);
             [
                 four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
-                four(fact.albedo, 0.0),
+                four(fact.albedo, if fact.solid.is_some() { 1.0 } else { 0.0 }),
                 four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
                 [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
                 [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
+                fact.solid.unwrap_or_default().map(f32::from_bits),
             ]
         })
         .collect();

@@ -984,9 +984,9 @@ fn effective_coverage(facts: &TextureFacts, mean_alpha: f32) -> f32 {
     }
 }
 
-/// The mean colour of a texture in linear light, from a small level, and
-/// its effective occlusion coverage (`effective_coverage`).
-fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
+/// A texture's facts and the pixels of its largest level with at most
+/// `side` pixels to a side: its width, its height and its RGBA bytes.
+fn texture_level(resolver: &Resolver, name: &str, side: usize) -> Option<(TextureIr, usize, usize, Vec<u8>)> {
     let texture = TextureIr::from_texture(&resolver.texture(name)?, None)?;
     let size = |level: usize| {
         (
@@ -995,7 +995,7 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
         )
     };
     let level = (0..texture.mips.len())
-        .find(|&level| size(level).0.max(size(level).1) <= 16)
+        .find(|&level| size(level).0.max(size(level).1) <= side)
         .or(texture.mips.len().checked_sub(1))?;
     let (width, height) = size(level);
     let data = &texture.mips[level];
@@ -1005,6 +1005,13 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
+    Some((texture, width, height, rgba))
+}
+
+/// The mean colour of a texture in linear light, from a small level, and
+/// its effective occlusion coverage (`effective_coverage`).
+fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
+    let (texture, width, height, rgba) = texture_level(resolver, name, 16)?;
     let mut sum = Vec3::ZERO;
     let mut alpha = 0.0f32;
     let mut count = 0.0f32;
@@ -1024,12 +1031,73 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
     Some((sum / count, coverage))
 }
 
+/// The cells along each side of a triangle's mask of solid places
+/// (`Facts::solid`), `MASK_SIDE` squared in all. 121 cells fit the
+/// mask's 128 bits.
+const MASK_SIDE: usize = 11;
+/// The most pixels to a side of the texture level a mask is made from.
+const MASK_TEXTURE: usize = 128;
+
+/// Where a texture is solid: its alpha, where the game's alpha test keeps
+/// a pixel (`solid_mask`).
+struct Solid {
+    width: usize,
+    height: usize,
+    kept: Vec<bool>,
+}
+
+impl Solid {
+    fn read(resolver: &Resolver, name: &str) -> Option<Solid> {
+        let (_, width, height, rgba) = texture_level(resolver, name, MASK_TEXTURE)?;
+        let kept = rgba.as_chunks::<4>().0.iter().take(width * height).map(|[.., a]| *a >= 128).collect();
+        Some(Solid { width, height, kept })
+    }
+
+    fn at(&self, uv: Vec2) -> bool {
+        let x = ((uv.x * self.width as f32).floor() as i64).rem_euclid(self.width as i64);
+        let y = ((uv.y * self.height as f32).floor() as i64).rem_euclid(self.height as i64);
+        self.kept[y as usize * self.width + x as usize]
+    }
+}
+
+/// The cells of a triangle where its texture is solid, one bit for each
+/// cell of a grid of `MASK_SIDE` by `MASK_SIDE` over the weights of its
+/// second and third corners (`solid_at` in `gpu.wgsl`). `uv` is the
+/// texture's place at each corner. A cell takes the share of 16 places in
+/// it that are solid. It is set where that share is over a fixed threshold
+/// of its own, spread between 0 and 1, so a region of cells keeps its
+/// share of solid places.
+fn solid_mask(solid: &Solid, uv: [Vec2; 3]) -> [u32; 4] {
+    let mut mask = [0u32; 4];
+    for i in 0..MASK_SIDE {
+        for j in 0..MASK_SIDE {
+            let (mut inside, mut kept) = (0u32, 0u32);
+            for k in 0..16 {
+                let u = (i as f32 + (k % 4) as f32 / 4.0 + 0.125) / MASK_SIDE as f32;
+                let v = (j as f32 + (k / 4) as f32 / 4.0 + 0.125) / MASK_SIDE as f32;
+                if u + v > 1.0 {
+                    continue;
+                }
+                inside += 1;
+                kept += u32::from(solid.at(uv[0] * (1.0 - u - v) + uv[1] * u + uv[2] * v));
+            }
+            let cell = i * MASK_SIDE + j;
+            let threshold = ((cell as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / 16_777_216.0;
+            if inside > 0 && kept as f32 / inside as f32 > threshold {
+                mask[cell / 32] |= 1 << (cell % 32);
+            }
+        }
+    }
+    mask
+}
+
 /// A mesh with a lightmap whose effective coverage is under this is a layer
 /// the game draws over another by its alpha: wet sand, foam or a shore's
 /// water. It casts no shadow and walls no texel in. As a solid sheet the sand
 /// layers of unk_m41ac walled in the shore's bottom, and the bake left hard
 /// black shapes there (22 November 2026). A mesh with no lightmap, such as
-/// leaves, still casts its shadow. Surfaces whose alpha is an envmap/bumpmap
+/// leaves, still casts its shadow, where its texture is solid
+/// (`Facts::solid`). Surfaces whose alpha is an envmap/bumpmap
 /// reflectivity mask have `effective_coverage == 1.0` so solid panels never
 /// leave holes in baked shadows.
 const LAYER_ALPHA: f32 = 0.9;
@@ -1053,6 +1121,12 @@ struct Facts {
     prop: Option<u32>,
     /// Whether it is a placeable's that blocks rays (`occluders`).
     placeable: bool,
+    /// The cells where its texture is solid (`solid_mask`), for a room
+    /// mesh with no lightmap whose texture is mostly see-through
+    /// (`LAYER_ALPHA`), such as a shrub's leaves. A ray toward a light, the
+    /// sun or the sky passes it elsewhere. `None` for a triangle that is
+    /// solid all over.
+    solid: Option<[u32; 4]>,
 }
 
 /// A placeable with a mesh the bake may light
@@ -1319,6 +1393,7 @@ fn texels(
 
     let mut unwalked: Vec<String> = Vec::new();
     let mut albedos: HashMap<String, (Vec3, f32)> = HashMap::new();
+    let mut solids: HashMap<String, Option<Solid>> = HashMap::new();
     let mut maps: Vec<Stored> = Vec::new();
     let mut map_of: BTreeMap<String, Option<usize>> = BTreeMap::new();
     let mut claims: Vec<Vec<Option<Claim>>> = Vec::new();
@@ -1485,6 +1560,14 @@ fn texels(
                 && mesh.alpha >= 0.99
                 && !layer
                 && (mesh.texture.is_some() || mesh.lightmap.is_some());
+            let solid = (mesh.texture.as_deref())
+                .filter(|_| opaque && mesh.lightmap.is_none() && coverage < LAYER_ALPHA)
+                .filter(|_| mesh.uv1.len() == mesh.positions.len())
+                .and_then(|name| {
+                    (solids.entry(name.to_ascii_lowercase()))
+                        .or_insert_with(|| Solid::read(resolver, name))
+                        .as_ref()
+                });
             for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
                 let corner = |i: u32| world.get(i as usize).copied();
                 let (Some(pa), Some(pb), Some(pc)) = (corner(a), corner(b), corner(c)) else {
@@ -1514,6 +1597,7 @@ fn texels(
                         mesh: mesh_number,
                         prop: None,
                         placeable: false,
+                        solid: solid.map(|solid| solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize])))),
                     });
                 }
                 let Some(map) = map else {
@@ -1584,6 +1668,7 @@ fn texels(
                     mesh: mesh_number,
                     prop: None,
                     placeable: true,
+                    solid: None,
                 });
             }
         }
@@ -1808,6 +1893,7 @@ fn prop_texels(
                         mesh: mesh_number,
                         prop: Some(number),
                         placeable: false,
+                        solid: None,
                     });
                 }
                 let stored = &maps[map];
