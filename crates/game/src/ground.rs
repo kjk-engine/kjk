@@ -258,6 +258,7 @@ struct FileToml {
     #[serde(default)]
     specular_aa: f32,
     sand: Option<crate::sand_relief::SandToml>,
+    dunes: Option<crate::dunes::Dunes>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -468,6 +469,9 @@ pub struct Ground {
     /// The sand's ripples with real height and its look
     /// (`sand_relief`), from the file's `[sand]` table, or none.
     pub sand: Option<crate::sand_relief::Sand>,
+    /// The drawn shape of its dunes (`dunes`), from the file's `[dunes]`
+    /// table, or none.
+    pub dunes: Option<crate::dunes::Dunes>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -709,6 +713,9 @@ impl Ground {
             .sand
             .map(|table| crate::sand_relief::Sand::read(table, folder, parsed.sand_wind))
             .transpose()?;
+        if let Some(dunes) = &parsed.dunes {
+            dunes.check(parsed.sand_wind)?;
+        }
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -743,6 +750,7 @@ impl Ground {
             sand_wind: parsed.sand_wind,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             sand,
+            dunes: parsed.dunes,
             shape: parsed.shape,
             prints,
         })
@@ -1649,6 +1657,9 @@ impl AreaGround {
                 params.sand_spill,
             ] = sand.params();
         }
+        if let Some(turn) = self.ground.dunes.as_ref().and_then(|d| d.turn) {
+            params.dune_turn = turn.rows();
+        }
         params
     }
 }
@@ -1755,6 +1766,12 @@ pub struct GroundParams {
     pub sand_colour: Vec4,
     pub sand_print: Vec4,
     pub sand_spill: Vec4,
+    /// The second wind that turns the dunes (`dunes::Turn::rows`): x and y
+    /// its direction, z and w a game X and Y near the line where the winds
+    /// meet; then x the metres that line is moved, y the square of the
+    /// metres of the change, z 1 where there is a second wind. All 0
+    /// without one.
+    pub dune_turn: [Vec4; 2],
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

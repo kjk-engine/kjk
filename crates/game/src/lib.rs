@@ -123,6 +123,7 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+pub mod dunes;
 pub mod falls;
 pub mod gpu_particles;
 pub mod graphics_guard;
