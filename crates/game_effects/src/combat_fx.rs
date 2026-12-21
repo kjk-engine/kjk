@@ -535,13 +535,15 @@ fn draw(
         Option<ResMut<HookVisuals>>,
         ResMut<BlasterShots>,
     ),
-    (rooms, mut level, doors, origin): (
+    (rooms, mut level, doors, origin, live): (
         Option<Res<kjk_game::shadows::RoomSurfaces>>,
         Local<DrawnLevel>,
         Res<kjk_game::sim_host::PresentedDoors>,
         Option<Res<kjk_game::scene::RenderOrigin>>,
+        Option<Res<kjk_game::sim_host::LiveRules>>,
     ),
 ) {
+    let live = live.as_deref();
     let Some(mut drawn) = drawn else { return };
     // KOTOR's sparks are drawn by `script_fx`; none without it.
     let mut sparked = Vec::new();
@@ -689,7 +691,11 @@ fn draw(
     }
     for snapshot in &presented.1 {
         if let Some(last) = drawn.last.take() {
-            for shot in shots::shots(&last, snapshot, &swap.level, me) {
+            let fired = match live {
+                Some(live) => shots::shots_with_rules(&last, snapshot, &swap.level, me, &live.0),
+                None => shots::shots(&last, snapshot, &swap.level, me),
+            };
+            for shot in fired {
                 flash(drawn, &shot, shot.ms as f32, 1, (cues, kotor));
             }
         }

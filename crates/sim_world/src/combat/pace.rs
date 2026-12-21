@@ -417,8 +417,10 @@ pub struct Sight {
     pub aware: bool,
     pub own_swinging: bool,
     pub other_charging: bool,
-    /// Remaining vitality as a fraction of maximum vitality (`0.0` to `1.0`).
+    /// Its vitality points.
     pub health: f32,
+    /// Its vitality as a share of the most it can have (0 to 1).
+    pub health_share: f32,
     pub saber_move: u8,
     pub bounced: bool,
     pub broken: bool,

@@ -20,6 +20,11 @@ pub struct Trigger {
     pub refire_ms: u32,
     /// Unscaled blaster refire interval used for cadence damage scaling.
     pub pace_ms: u32,
+    /// Whether a Sniper Shot let go before it is steady fires a plain shot:
+    /// a player let go of the button. A mind that drops its hold (it is hurt,
+    /// its fight ends) fires nothing, and neither does a player whose keys a
+    /// conversation takes away.
+    pub tap_fires: bool,
 }
 
 /// A shot leaving this tick, with its active feat special and cadence window.
@@ -108,8 +113,9 @@ pub fn pull_with_rules(
         msec,
         refire_ms,
         pace_ms,
+        tap_fires,
     } = trigger;
-    let (press, _let_go) = (alt && !shooting.alt_held, !alt && shooting.alt_held);
+    let (press, let_go) = (alt && !shooting.alt_held, !alt && shooting.alt_held);
     shooting.alt_held = alt;
     // Power Blast charges with `steadying == false`, while Sniper Shot
     // steadies with `steadying == true` (or holds a queued shot in
@@ -180,18 +186,23 @@ pub fn pull_with_rules(
         }
         Some(special @ Special::SniperShot(_)) => {
             let need = book.feats.specials.sniper_shot.steady_ms[usize::from(shooting.aiming)];
-            let cadence = pace_ms
-                .max(need as u32)
-                .max(book.feats.specials.sniper_shot.min_cadence_ms);
+            // The floor is what the shot's stamina buys. A character that
+            // pays none (a Force user outside the duel rules) could fire at
+            // the floor's damage without end.
+            let floor = match cost {
+                ..=0 => 0,
+                _ => book.feats.specials.sniper_shot.min_cadence_ms,
+            };
+            let cadence = pace_ms.max(need as u32).max(floor);
 
             // A steadied shot queued during cooldown fires as soon as the gun
             // is ready, even if the player has already pressed [Feat] again to
             // begin steadying the next shot.
             if shooting.sniper_queued {
-                if press && shooting.charging_from.is_none() && *pool >= cost {
+                if press && shooting.charging_from.is_none() && *pool >= cost.saturating_mul(2) {
                     shooting.charging_from = Some(now);
                     shooting.steadying = true;
-                } else if !alt
+                } else if let_go
                     && let Some(from) = shooting.charging_from
                     && now.saturating_sub(from) < need
                 {
@@ -222,9 +233,9 @@ pub fn pull_with_rules(
                 shooting.charging_from = None;
                 if !steady {
                     shooting.steadying = false;
-                    // Releasing early while the gun is ready fires a plain
-                    // shot at zero stamina cost instead of silently eating the tap.
-                    if ready {
+                    // A player who lets go early while the gun is ready fires
+                    // a plain shot, which costs no stamina.
+                    if ready && tap_fires {
                         *timer_ms += refire_ms as i32;
                         return Some(Shot {
                             special: None,
@@ -234,7 +245,7 @@ pub fn pull_with_rules(
                     return None;
                 }
                 if !ready {
-                    // Steadier finished during refire: queue it until ready.
+                    // Steady before the gun is ready: the shot waits for it.
                     shooting.sniper_queued = true;
                     return None;
                 }

@@ -209,6 +209,7 @@ pub(crate) fn run<T>(
         figure.follow(
             &ja.rig,
             (now, Default::default(), None),
+            &rules::DEFAULTS,
             &entity,
             (true, seat),
         );

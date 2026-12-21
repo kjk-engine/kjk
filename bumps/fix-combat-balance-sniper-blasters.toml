@@ -1,4 +1,4 @@
-sim = "cap dual-pistol pair_aim at 0, scale AI blade rating health by max HP with a distant-gun floor, and update Sniper Shot cadence and release-to-fire queueing"
+sim = "rebalance dual-pistol aim, AI blade health rating, and Sniper Shot"
 
 [formats]
 snapshot = "a fighter's shooting state carries whether a steadied Sniper Shot is queued awaiting refire (`Shooting::sniper_queued`)."

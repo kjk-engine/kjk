@@ -373,29 +373,32 @@ When a creature faces a new enemy, it sets its Aggression to the average of
 three numbers, rounded up. The first is a score for its health. The second
 is a score for the enemy's weapon. The third is its Aggression before.
 
-The health score is the creature's remaining vitality fraction divided by
-{ai.blades.rating.health_full:bare} (clamped to 0..1), then multiplied by a
-factor that depends on the enemy's weapon. Against a ranged weapon farther away
-than {ai.blades.aggression.gun_near:m}, the health score counts the vitality
-fraction the creature is missing instead, floored at
-{ai.blades.rating.gun_far_health_min:bare} so a healthy melee creature still
-closes on a distant blaster.
+The health score is the creature's vitality points divided by
+{ai.blades.rating.health_full:bare}, or the share of its vitality that it has
+left, whichever is higher. It is then multiplied by a factor that depends on
+the enemy's weapon. Against a ranged weapon farther away than
+{ai.blades.aggression.gun_near:m}, the health score counts the vitality the
+creature is missing instead. A healthier creature therefore stays farther back
+from a distant enemy with a ranged weapon. That score is never lower than
+{ai.blades.rating.gun_far_health_min:bare}, so the creature does not start out
+so cautious that it backs away when the enemy comes close.
 """
 
 [blades.rating.health_full]
 name = "Full Vitality"
-value = 1.0
-range = [0.1, 2.0]
-summary = "When a creature judges a new enemy, {ai.blades.rating.health_full:bare} of its maximum vitality counts as full health."
-source = "ours (scaled from JA's flat 200 HP denominator so low-level creatures rate their own health proportionally)"
+value = 200.0
+unit = "HP"
+range = [1.0, 2000.0]
+summary = "When a creature judges a new enemy, {ai.blades.rating.health_full:bare} vitality points count as full health. A creature that has all of its vitality also counts as at full health, even if its maximum is lower."
+source = "JA: a Jedi NPC's rating of a new enemy. The share is ours: early characters have about 30 vitality points, and rated themselves too weak to attack (playtest of 2026-12-21)."
 see = "sim::combat::pace::Pace::rate"
 
 [blades.rating.gun_far_health_min]
-name = "Distant Ranged Health Floor"
+name = "Lowest Health Score Against a Distant Ranged Weapon"
 value = 5.0
 range = [0.0, 20.0]
-summary = "Against a ranged weapon farther away than {ai.blades.aggression.gun_near:m}, the health score never drops below {ai.blades.rating.gun_far_health_min:bare}, keeping healthy melee creatures from retreating from distant blasters."
-source = "ours (keeps healthy melee creatures advancing against distant blasters)"
+summary = "Against a ranged weapon farther away than {ai.blades.aggression.gun_near:m}, a creature's health score is never lower than {ai.blades.rating.gun_far_health_min:bare}. Without this limit, a healthy creature with a melee weapon would back away from an enemy it could reach."
+source = "ours"
 see = "sim::combat::pace::Pace::rate"
 
 [blades.rating.health_weight]

@@ -2322,6 +2322,7 @@ impl Figure {
         &mut self,
         rig: &Rig,
         (time_ms, rules, stances): (u64, SaberRules, Option<&sim::skeleton::StanceSets>),
+        book: &rules::RuleBook,
         entity: &EntityState,
         (armed, seat): (bool, bool),
     ) {
@@ -2373,7 +2374,9 @@ impl Figure {
         // What kind of shot a shot seen now was: a feat attack's or a plain
         // one.
         let kind = || match (self.shooting_seen, shooting) {
-            (Some(then), Some(now)) => crate::recoil::ShotKind::of(&then, &now, time_ms as f64),
+            (Some(then), Some(now)) => {
+                crate::recoil::ShotKind::of_with_rules(&then, &now, time_ms as f64, book)
+            }
             _ => crate::recoil::ShotKind::Plain,
         };
         // A body seen for the first time has fired nothing yet, whatever
@@ -3952,6 +3955,9 @@ pub type Reaching = BTreeMap<SimId, Vec<(Blade, Hand)>>;
 /// Every character's body and figure.
 pub struct Cast {
     pub rig: Rig,
+    /// The rule book the session plays by (`sim_host::LiveRules`), which
+    /// tells a Sniper Shot from a plain one (`recoil::ShotKind`).
+    pub rules: Arc<rules::RuleBook>,
     /// The camera's player's seat.
     pub seat: Seat,
     /// The players' bodies and each seat's rig in turn (none for JA's own
@@ -4134,6 +4140,7 @@ impl Cast {
     ) -> Cast {
         Cast {
             rig,
+            rules: Arc::new(rules::DEFAULTS.clone()),
             seat: Seat(0),
             bodies,
             player_rigs,
@@ -5320,6 +5327,7 @@ impl Cast {
                 member.figure.follow(
                     &self.rig,
                     (snapshot.time_ms, snapshot.saber_rules, stances),
+                    &self.rules,
                     entity,
                     (armed, seated.contains(&entity.id)),
                 );
@@ -7719,9 +7727,8 @@ fn gun_aim(
             .map(|shot| ms - shot)
             .fold(f64::MAX, f64::min);
         let shooting = fighter.map(|fighter| &fighter.shooting);
-        let busy = shooting.is_some_and(|shooting| {
-            shooting.aim > 0 || shooting.charging_from.is_some() || shooting.burst > 0
-        });
+        let busy = shooting
+            .is_some_and(|shooting| shooting.aim > 0 || shooting.holds_up() || shooting.burst > 0);
         let [x, y, _] = at.state.velocity;
         let shoots = guns[0].is_some_and(|(gun, _)| gun.is_some());
         if busy {

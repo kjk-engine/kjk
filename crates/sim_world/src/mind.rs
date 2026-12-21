@@ -79,7 +79,9 @@ pub struct OwnMind {
     pub saber_move: Move,
     pub busy: bool,
     pub pain_until: u64,
+    /// Its vitality points, and the share of the most it can have (0 to 1).
     pub health: f32,
+    pub health_share: f32,
     pub ally: bool,
     pub duel: bool,
     pub points: i32,

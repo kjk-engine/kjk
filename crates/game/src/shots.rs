@@ -72,6 +72,17 @@ pub fn shots(
     level: &sim::Level,
     skip: Option<SimId>,
 ) -> Vec<Shot> {
+    shots_with_rules(before, now, level, skip, &rules::DEFAULTS)
+}
+
+/// [`shots`] reading a live [`rules::RuleBook`].
+pub fn shots_with_rules(
+    before: &Snapshot,
+    now: &Snapshot,
+    level: &sim::Level,
+    skip: Option<SimId>,
+    book: &rules::RuleBook,
+) -> Vec<Shot> {
     let objects = Instances::in_snapshot(level, now);
     now.entities
         .iter()
@@ -151,7 +162,7 @@ pub fn shots(
                     Special::of(&sheet, blaster).filter(|special| match special {
                         Special::PowerBlast(_) => then.charging_from.is_some() && !then.steadying,
                         Special::RapidShot(_) => then.burst > 0 || shooting_now.burst > 0,
-                        Special::SniperShot(_) => then.sniper_ready(now.time_ms),
+                        Special::SniperShot(_) => then.sniper_ready_with_rules(now.time_ms, book),
                     })
                 })
                 .flatten();

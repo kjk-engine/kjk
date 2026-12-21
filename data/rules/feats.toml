@@ -474,8 +474,8 @@ Hold [Saber throw/kata/ranged feat] for
 {feats.specials.sniper_shot.steady_ms[0]:s}
 ({feats.specials.sniper_shot.steady_ms[1]:s} while aiming) to steady your
 shot, then release to fire with no spread (fires both pistols if
-dual-wielding; releasing early when the gun is ready fires a plain shot at no
-stamina cost). Grants +{feats.specials.sniper_shot.attack_bonus[0]:bare} /
+dual-wielding). Releasing early while the gun is ready fires a plain shot at no
+stamina cost. Grants +{feats.specials.sniper_shot.attack_bonus[0]:bare} /
 +{feats.specials.sniper_shot.attack_bonus[1]:bare} /
 +{feats.specials.sniper_shot.attack_bonus[2]:bare} to hit and
 {feats.specials.sniper_shot.threat_times[0]:bare}× /
@@ -537,7 +537,7 @@ type = "u32"
 value = 800
 unit = "ms"
 range = [50, 2000]
-summary = "A steadied Sniper Shot counts at least {feats.specials.sniper_shot.min_cadence_ms:s} of attack time (and at least its steadying time) when scaling damage, giving fast weapons like blaster rifles and repeaters full per-shot weight for their stamina cost."
+summary = "A weapon's damage per shot grows with the time between its shots. A Sniper Shot that costs stamina counts as at least {feats.specials.sniper_shot.min_cadence_ms:s} between shots, so a blaster rifle or a repeating blaster deals as much with it as a slower gun. A Sniper Shot that costs no stamina counts the weapon's own time between shots or the steadying time, whichever is longer."
 source = "ours (matching Blaster Pistol cadence floor for Sniper Shot)"
 see = "sim::combat::specials::pull"
 

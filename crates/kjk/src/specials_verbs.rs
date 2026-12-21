@@ -62,6 +62,18 @@ pub(crate) fn rifle() -> Weapon {
     )
 }
 
+pub(crate) fn repeater() -> Weapon {
+    blaster(
+        23,
+        1,
+        [
+            feats::PROFICIENCY_HEAVY_WEAPONS,
+            feats::WEAPON_FOCUS_HEAVY_WEAPONS,
+            feats::WEAPON_SPEC_HEAVY_WEAPONS,
+        ],
+    )
+}
+
 fn disruptor() -> Weapon {
     blaster(16, 2, [feats::PROFICIENCY_BLASTER_RIFLE, 0, 0])
 }

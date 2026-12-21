@@ -1078,6 +1078,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                     crate::made::track::<H>,
                     crate::wardrobe::dress::<H>,
                     follow_keys,
+                    live_rules,
                     view_keys,
                     draw.in_set(Drawn),
                 )
@@ -1858,7 +1859,13 @@ impl View {
             self.cast.follow((snapshot, &self.level), None, Some(me));
             if let Some(before) = at.checked_sub(1) {
                 let correction = Vec3::from_array(self.own.correction);
-                let fired = shots::shots(&own_history[before], snapshot, &self.level, None);
+                let fired = shots::shots_with_rules(
+                    &own_history[before],
+                    snapshot,
+                    &self.level,
+                    None,
+                    &self.cast.rules,
+                );
                 self.own
                     .shots
                     .extend(
@@ -2476,6 +2483,13 @@ fn let_go(
             commands.entity(gone.root).despawn();
             blades
         }
+    }
+}
+
+/// The cast reads the session's own rule book (`Cast::rules`).
+fn live_rules(live: Option<Res<crate::sim_host::LiveRules>>, mut view: ResMut<View>) {
+    if let Some(live) = live.filter(|live| !Arc::ptr_eq(&live.0, &view.cast.rules)) {
+        view.cast.rules = Arc::clone(&live.0);
     }
 }
 

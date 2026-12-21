@@ -107,7 +107,8 @@ fn duel_sight(apart: f32) -> Sight {
         deflects: false,
         shot_at: 0,
         bolt_incoming: false,
-        health: 1.0,
+        health: 100.0,
+        health_share: 0.5,
         saber_move: 0,
         bounced: false,
         broken: false,
@@ -1391,12 +1392,12 @@ fn powers_are_free() -> Result<String, String> {
     )
 }
 
-/// Rating a new enemy scales with remaining vitality fraction (`hp / max_hp`)
-/// for both allies and hostiles across all four enemy weapon categories:
-/// full-HP level-3 melee (30/30 -> 1.0) advances against melee/saber/near gun
-/// (Aggression >= 6), holds without fleeing against a distant blaster (> 256 u,
-/// Aggression >= 4), and a near-death ally can still drop below `back_below`
-/// to retreat.
+/// A weak character's rating of a new enemy goes by the share of its
+/// vitality it has left, for an ally and an enemy, against all four kinds of
+/// weapon. With all of its 30 points it advances on a lightsaber, a blade or
+/// a gun nearby (Aggression 6 or more), and it does not run from a gun far
+/// away (4 or more). A nearly dead ally can still back away. A character with
+/// 400 points rates as it did before the share counted.
 fn rate_scales_with_max_hp() -> Result<String, String> {
     let mut failures = Vec::new();
     let arms = [
@@ -1412,7 +1413,7 @@ fn rate_scales_with_max_hp() -> Result<String, String> {
             let mut sight = duel_sight(gap);
             sight.ally = ally;
             sight.arms = weapon;
-            sight.health = 1.0;
+            (sight.health, sight.health_share) = (30.0, 1.0);
             let mut dice = Dice::new(1000, SimId(1));
             let (way, _) = pace.decide(&sight, 1000, &mut dice, &|_, _| true);
             if pace.aggression < min_full {
@@ -1435,7 +1436,7 @@ fn rate_scales_with_max_hp() -> Result<String, String> {
             }
             // Low HP (e.g. level-3 3/30 -> 0.1): melee/saber drops below full-HP aggression
             let mut low = Pacing::default();
-            sight.health = 0.1;
+            (sight.health, sight.health_share) = (3.0, 0.1);
             let mut dice = Dice::new(1000, SimId(2));
             let _ = low.decide(&sight, 1000, &mut dice, &|_, _| true);
             if label != "far_gun" && low.aggression >= pace.aggression {
@@ -1451,7 +1452,7 @@ fn rate_scales_with_max_hp() -> Result<String, String> {
     let mut sight = duel_sight(20.0);
     sight.ally = true;
     sight.arms = Arms::Saber { lit: true };
-    sight.health = 1.0 / 30.0;
+    (sight.health, sight.health_share) = (1.0, 1.0 / 30.0);
     let mut dice = Dice::new(1000, SimId(3));
     let _ = hurt.decide(&sight, 1000, &mut dice, &|_, _| true);
     sight.saber_move = 1;
@@ -1463,10 +1464,32 @@ fn rate_scales_with_max_hp() -> Result<String, String> {
             hurt.aggression
         ));
     }
+    // An enemy with all of its 400 points that meets a lightsaber with
+    // Aggression 3: (2 x 6 + 7 + 3) / 3 rounds up to 8.
+    let mut veteran = Pacing {
+        aggression: 3,
+        weighed: 99,
+        // No rise is due, so the think only rates the enemy.
+        rise_due: 60_000,
+        ..Pacing::default()
+    };
+    let mut vet_sight = duel_sight(100.0);
+    vet_sight.foe = SimId(2);
+    vet_sight.ally = false;
+    vet_sight.arms = Arms::Saber { lit: true };
+    (vet_sight.health, vet_sight.health_share) = (400.0, 1.0);
+    let mut dice = Dice::new(1000, SimId(4));
+    let (vet_way, _) = veteran.decide(&vet_sight, 1000, &mut dice, &|_, _| true);
+    if veteran.aggression != 8 || vet_way != Way::Advance {
+        failures.push(format!(
+            "high-level non-boss vs saber: aggr {} (want 8), way {vet_way:?}",
+            veteran.aggression
+        ));
+    }
     check(
         failures.is_empty(),
         if failures.is_empty() {
-            "all 4 weapon classes x ally/hostile at full & low HP + hurt ally retreat".into()
+            "all 4 weapon classes x ally/hostile at full & low HP + hurt ally retreat + high-level enemy".into()
         } else {
             failures.join("; ")
         },

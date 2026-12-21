@@ -131,6 +131,7 @@ pub fn probes() -> Checks {
         ("steady_walks", steady_walks()),
         ("steady_broke", steady_broke()),
         ("steady_drops", steady_drops()),
+        ("steady_dies", steady_dies()),
         ("mind_snipes", mind_snipes()),
         ("bar_feat_slot", bar_feat_slot()),
         ("feat_held_scene", super::scene::probes::party_feat_held()),
@@ -754,6 +755,7 @@ fn aimed_sample() -> Shooting {
         aim: 12345,
         aiming: true,
         steadying: true,
+        sniper_queued: true,
         ..Shooting::default()
     }
 }
@@ -762,7 +764,16 @@ fn aim_round_trips() -> Result<String, String> {
     let mut out = Writer::default();
     aimed_sample().encode(&mut out);
     let read = Shooting::decode(&mut Reader::new("probe", &out.0));
-    check(read.as_ref() == Ok(&aimed_sample()), format!("{read:?}"))
+    // Older snapshot before sniper_queued must still refuse flags > 127.
+    let old_versions = Versions {
+        snapshot: crate::since::snapshot::FIX_COMBAT_BALANCE_SNIPER_BLASTERS.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let rejected = Shooting::decode(&mut Reader::new("probe", &out.0).with_versions(old_versions));
+    check(
+        read.as_ref() == Ok(&aimed_sample()) && rejected.is_err(),
+        format!("round_trip {read:?}; old snapshot with bit 7 {rejected:?}"),
+    )
 }
 
 /// The bytes a build before hold to aim wrote, with the old Sniper Shot's
@@ -1736,6 +1747,7 @@ fn steady_drops() -> Result<String, String> {
                 before,
                 after.charging_from,
                 after.steadying,
+                after.sniper_queued,
                 snipes,
                 pool - ground.fighter.fp,
             ))
@@ -1743,13 +1755,48 @@ fn steady_drops() -> Result<String, String> {
         .collect::<Result<Vec<_>, String>>()?;
     check(
         seen.iter()
-            .all(|&(.., before, charging, after, bolts, spent)| {
-                before && charging.is_none() && !after && bolts == 0 && spent == 0
+            .all(|&(.., before, charging, after, queued, bolts, spent)| {
+                before && charging.is_none() && !after && !queued && bolts == 0 && spent == 0
             }),
         format!(
             "(how, waiting for the gun, steadying before, charging after, steadying after, \
-             Sniper Shots, spent): {seen:?}"
+             sniper_queued after, Sniper Shots, spent): {seen:?}"
         ),
+    )
+}
+
+/// A player killed with a Sniper Shot under way fires nothing more: while
+/// it steadies, once it is steady with [Feat attack] still held, and while a
+/// steady shot waits for the gun.
+fn steady_dies() -> Result<String, String> {
+    let steadying = |ms| -> Result<Ground, String> {
+        let mut ground = Ground::drawn(sniping(Blaster::Pistol))?;
+        ground.hold(200, idle())?;
+        ground.hold(ms, feat(0))?;
+        Ok(ground)
+    };
+    let mut waiting = after_plain_shot()?;
+    waiting.hold(past(STEADY_MS[0]), feat(0))?;
+    waiting.hold(MSEC, idle())?;
+    let cases = [
+        ("steadying", steadying(short_of(STEADY_MS[1]))?, feat(0)),
+        ("steady", steadying(past(STEADY_MS[0]))?, feat(0)),
+        ("waiting for the gun", waiting, idle()),
+    ];
+    let mut seen = Vec::new();
+    for (name, mut ground, command) in cases {
+        let before = ground.fired.len();
+        let under_way = ground.fighter.shooting.holds_up();
+        ground.poke(|fighter, _| fighter.hp = 0);
+        ground.hold(MSEC, command)?;
+        let dead = !ground.fighter.alive();
+        ground.hold(1000, idle())?;
+        seen.push((name, under_way, dead, ground.fired.len() - before));
+    }
+    check(
+        seen.iter()
+            .all(|&(_, held, dead, bolts)| held && dead && bolts == 0),
+        format!("(state, a shot under way, dead, bolts fired after): {seen:?}"),
     )
 }
 
@@ -1811,7 +1858,7 @@ fn mind_snipes() -> Result<String, String> {
         }
     }
     check(
-        snipes > 0 && aim == 0,
+        snipes == 1 && aim == 0,
         format!("{bolts} bolts, {snipes} Sniper Shots; the creature's aim at most {aim}"),
     )
 }

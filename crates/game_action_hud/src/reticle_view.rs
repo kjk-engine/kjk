@@ -6,8 +6,8 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    ActiveModeCapabilities, OwnFire, PlayViewDrawn, ReticleInput, TargetViewUpdated, Ui, UiFloated,
-    UiSoundsHeard, photo_mode_off,
+    ActiveModeCapabilities, ActiveRules, OwnFire, PlayViewDrawn, ReticleInput, TargetViewUpdated,
+    Ui, UiFloated, UiSoundsHeard, photo_mode_off,
 };
 #[cfg(feature = "probes")]
 use kjk_game::hud_api::{sheet as cast_sheet, weapon as cast_weapon};
@@ -37,16 +37,47 @@ impl Plugin for ReticleViewPlugin {
     }
 }
 
+/// Tracks which Sniper Shot steady (`charging_from`) has already played its
+/// ready tick so the sound plays once when each shot finishes steadying, never
+/// repeats while queued or firing, and plays again for a second shot started
+/// while the first is queued.
+fn sniper_steady_tick(
+    ticked_from: &mut Option<u64>,
+    input: Option<ReticleInput>,
+    book: &rules::RuleBook,
+) -> bool {
+    // A frame without a crosshair (a menu, a conversation) forgets nothing:
+    // the shot that ticked before it does not tick again after it.
+    let Some(input) = input else {
+        return false;
+    };
+    let shooting = &input.shooting;
+    if !shooting.steadying && !shooting.sniper_queued {
+        *ticked_from = None;
+        return false;
+    }
+    let Some(from) = shooting.charging_from else {
+        return false;
+    };
+    let need = book.feats.specials.sniper_shot.steady_ms[usize::from(shooting.aiming)];
+    if input.now_ms.saturating_sub(from) >= need && *ticked_from != Some(from) {
+        *ticked_from = Some(from);
+        return true;
+    }
+    false
+}
+
 /// Computes the raw blaster spread crosshair from the compact inputs written by `play_view`,
-/// and emits a crisp interface tick once when a Sniper Shot finishes steadying.
+/// and emits a crisp interface tick once when each Sniper Shot finishes steadying.
 fn compute(
     modes: Option<Res<ActiveModeCapabilities>>,
+    rules: Option<Res<ActiveRules>>,
     fire: Option<ResMut<OwnFire>>,
     mut heard: Option<ResMut<UiSoundsHeard>>,
-    mut was_steady: Local<bool>,
+    mut ticked_from: Local<Option<u64>>,
 ) {
     let Some(mut fire) = fire else {
-        *was_steady = false;
+        *ticked_from = None;
         return;
     };
     if modes
@@ -54,20 +85,18 @@ fn compute(
         .is_some_and(|modes| modes.has(sim::hooks::ModeCaps::FREE_CURSOR))
     {
         fire.reticle = None;
-        *was_steady = false;
+        *ticked_from = None;
         return;
     }
-    let steady = fire
-        .reticle_input
-        .is_some_and(|input| input.shooting.sniper_ready(input.now_ms));
-    if steady
-        && !*was_steady
+    let book = rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
+    if sniper_steady_tick(&mut ticked_from, fire.reticle_input, book)
         && let Some(heard) = heard.as_deref_mut()
     {
         heard.0.push(ui::intent::GuiSound::Check);
     }
-    *was_steady = steady;
-    fire.reticle = fire.reticle_input.and_then(of_input);
+    fire.reticle = fire
+        .reticle_input
+        .and_then(|input| of_input_with_rules(input, book));
 }
 
 /// Eases the shown blaster reticle spread after `target_view::target` decides
@@ -110,7 +139,12 @@ pub fn ease(shown: f32, target: f32, dt_ms: f32) -> f32 {
 }
 
 /// What the own crosshair shows from compact [`ReticleInput`], before easing.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 fn of_input(input: ReticleInput) -> Option<ReticleView> {
+    of_input_with_rules(input, &rules::DEFAULTS)
+}
+
+fn of_input_with_rules(input: ReticleInput, book: &rules::RuleBook) -> Option<ReticleView> {
     if input.blaster == Blaster::Disruptor && input.shooting.steadying {
         return None;
     }
@@ -120,7 +154,7 @@ fn of_input(input: ReticleInput) -> Option<ReticleView> {
         family: family_of(input.blaster),
         cone,
         fov: input.fov,
-        sniper_steady: input.shooting.sniper_ready(input.now_ms),
+        sniper_steady: input.shooting.sniper_ready_with_rules(input.now_ms, book),
     })
 }
 
@@ -244,5 +278,77 @@ pub fn probes() -> sim::probe::Checks {
                 format!("before steady_ms: {before_ready:?}, at steady_ms: {at_ready:?}"),
             ),
         ),
+        ("sniper_steady_tick_once_per_shot", {
+            let mut ticked = None;
+            let sample = |shooting, now_ms| {
+                Some(ReticleInput {
+                    ps,
+                    shooting,
+                    blaster: Blaster::Rifle,
+                    now_ms,
+                    fov: 60.0,
+                })
+            };
+            let queued = sim::combat::specials::Shooting {
+                steadying: true,
+                sniper_queued: true,
+                ..Default::default()
+            };
+            let second = sim::combat::specials::Shooting {
+                charging_from: Some(1600),
+                steadying: true,
+                sniper_queued: true,
+                ..Default::default()
+            };
+            let ticks = [
+                // 1st shot: before steady -> false, at steady -> true, still held -> false
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(steadying, 1000 + steady_hip - 1),
+                    &rules::DEFAULTS,
+                ),
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(steadying, 1000 + steady_hip),
+                    &rules::DEFAULTS,
+                ),
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(steadying, 1000 + steady_hip + 50),
+                    &rules::DEFAULTS,
+                ),
+                // A frame without a crosshair -> false, and the shot does not tick again
+                sniper_steady_tick(&mut ticked, None, &rules::DEFAULTS),
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(steadying, 1000 + steady_hip + 40),
+                    &rules::DEFAULTS,
+                ),
+                // Released and queued -> false (no duplicate tick)
+                sniper_steady_tick(&mut ticked, sample(queued, 1580), &rules::DEFAULTS),
+                // 2nd shot started while 1st queued -> false before steady, true once steady
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(second, 1600 + steady_hip - 1),
+                    &rules::DEFAULTS,
+                ),
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(second, 1600 + steady_hip),
+                    &rules::DEFAULTS,
+                ),
+                // Idle resets cleanly
+                sniper_steady_tick(
+                    &mut ticked,
+                    sample(Default::default(), 2200),
+                    &rules::DEFAULTS,
+                ),
+            ];
+            let want = [false, true, false, false, false, false, false, true, false];
+            sim::probe::check(
+                ticks == want && ticked.is_none(),
+                format!("ticks {ticks:?}, want {want:?}, reset {:?}", ticked),
+            )
+        }),
     ]
 }

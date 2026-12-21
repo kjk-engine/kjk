@@ -201,7 +201,7 @@ const GROUPS: &[Group] = &[
     ("saber falls", sim::trace::saber_fall_probes::probes),
     ("stance sets", stance_sets_probes),
     ("weapon sets", sim::weapon_set_probes::probes),
-    ("aim", sim::aim_probes::probes),
+    ("aim", aim_probes),
     ("bloom", bloom_probes),
     ("bloom shots", sim::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
@@ -516,6 +516,12 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn aim_probes() -> sim::probe::Checks {
+    let mut checks = sim::aim_probes::probes();
+    checks.extend(combat_action::fire::trigger_probes::probes());
+    checks
 }
 
 fn bloom_probes() -> sim::probe::Checks {

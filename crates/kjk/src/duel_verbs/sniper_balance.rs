@@ -1,7 +1,7 @@
 //! Sniper Shot's balance, as the gunplay design asks for it
 //! (`docs/superpowers/specs/2026-11-17-gunplay-design.md`, "Sniper Shot's
 //! balance"). A soldier fires at an idle dummy for a minute with one pistol,
-//! a pair of pistols or a rifle. The soldier fires plainly, charges Power
+//! a pair of pistols, a rifle or a repeating blaster. The soldier fires plainly, charges Power
 //! Blasts or steadies Sniper Shots, from the hip or with [Aim] held. The
 //! dummy's Defense is set so that a plain shot hits 95%, 75% or 40% of the
 //! time, and it stands 6 m or 30 m away. Each case is averaged over
@@ -33,7 +33,7 @@ use sim::{Level, holds};
 
 use super::{Bout, Keys, dummy};
 use crate::saber_verbs::{ATTACK, Report};
-use crate::specials_verbs::{pistol, rifle};
+use crate::specials_verbs::{pistol, repeater, rifle};
 
 /// How long each case fires (seconds).
 const SECONDS: u64 = 60;
@@ -113,13 +113,14 @@ impl Way {
     }
 }
 
-const GUNS: [&str; 3] = ["one pistol", "a pair", "a rifle"];
+const GUNS: [&str; 4] = ["one pistol", "a pair", "a rifle", "a repeater"];
 
 fn guns(at: usize) -> [Option<Weapon>; 2] {
     match at {
         0 => [Some(pistol()), None],
         1 => [Some(pistol()), Some(pistol())],
-        _ => [Some(rifle()), None],
+        2 => [Some(rifle()), None],
+        _ => [Some(repeater()), None],
     }
 }
 

@@ -6,6 +6,8 @@ pub mod bloom;
 pub mod bloom_probes;
 pub mod pair;
 pub mod specials;
+#[cfg(feature = "probes")]
+pub mod trigger_probes;
 
 use sim_world::combat::weapons;
 
@@ -347,6 +349,10 @@ pub fn fire(
             clock.msec,
             rulebook,
         );
+        // The dead let go of the trigger without a shot.
+        if !fighter.alive() {
+            fighter.shooting.interrupt();
+        }
         let scripted = scene_strikes.is_scripted_shooter(id.0);
         let pressed = |button: u16| fighter.alive() && fighter.last_command.buttons & button != 0;
         let feat = fighter.alive() && fighter.last_command.holds & holds::FEAT != 0;
@@ -366,6 +372,7 @@ pub fn fire(
             msec: clock.msec,
             refire_ms: refires[0],
             pace_ms: paced.unwrap_or_else(|| weapons::pace_ms_with_rules(blaster, rulebook)),
+            tap_fires: !creature && !scene.in_scene(&talk_hold, id.0),
         };
         let duel = scene
             .saber_rules_held(&talk_hold, id.0, rules.0)

@@ -330,7 +330,9 @@ fire one shot. The gun is steady after
 {feats.specials.sniper_shot.steady_ms[1]:s} while the character aims. The
 character can start to steady the gun while it is still cooling down after
 the last shot. If the gun is steady but not yet ready to fire again, the
-shot leaves as soon as the gun is ready. While the character steadies the
+shot leaves as soon as the gun is ready. If the player releases the button
+before the gun is steady and the gun is ready to fire, the character fires a
+plain shot, which costs no stamina. While the character steadies the
 gun, it moves at walking speed and cannot jump.
 A Sniper Shot has no spread. It gets
 +{feats.specials.sniper_shot.attack_bonus[0]:bare} to hit with Sniper Shot,

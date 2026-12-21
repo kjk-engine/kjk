@@ -988,6 +988,7 @@ fn sight_of(
         own_swinging: own.swinging,
         other_charging: own.others_charge,
         health: own.health,
+        health_share: own.health_share,
         saber_move: swing as u8,
         bounced: swing.bounce(),
         broken: swing.broken(),

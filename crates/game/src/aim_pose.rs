@@ -408,8 +408,8 @@ pub(crate) enum Lift {
 
 /// How far a body's guns are held up at `now_ms`. A body a seat acts
 /// through (`seat`) follows the sim's raise while the gun is raised at
-/// all. Any body has a timed raise while it charges a Power Blast or
-/// steadies a Sniper Shot. Any other body also holds its guns up from each
+/// all. Any body has a timed raise while it charges a Power Blast, steadies
+/// a Sniper Shot or waits to fire a steady one. Any other body also holds its guns up from each
 /// of its shots until `OTHERS_HOLD_MS` after its last one (`last_shot_ms`).
 pub(crate) fn lift(
     seat: bool,
@@ -424,7 +424,7 @@ pub(crate) fn lift(
     // held up here (`sim::shot_muzzle`).
     if seat && shooting.aim > 0 {
         Lift::Level(shooting.raised())
-    } else if shooting.charging_from.is_some() {
+    } else if shooting.holds_up() {
         Lift::Timed
     } else if after_shot {
         Lift::AfterShot

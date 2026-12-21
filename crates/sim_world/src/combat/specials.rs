@@ -224,6 +224,13 @@ impl Shooting {
         self.aim > 0 || self.steadying || self.sniper_queued
     }
 
+    /// Whether a feat attack under way holds the gun up: a Power Blast that
+    /// charges, or a Sniper Shot that steadies or waits steady for the gun.
+    #[inline]
+    pub fn holds_up(&self) -> bool {
+        self.charging_from.is_some() || self.sniper_queued
+    }
+
     /// Whether a Sniper Shot is steady and ready to fire at `now_ms`: either
     /// already queued awaiting gun cooldown, or held past `steady_ms`.
     #[inline]

@@ -35,9 +35,10 @@ Mode stays unlit until the character attacks.
 
 A shot ends Stealth Mode on the moment it leaves the gun, and a grenade on
 the moment it leaves the hand. A Sniper Shot let go before it is steady
-fires nothing, so the character stays in Stealth Mode. A Power Blast whose
-charge is dropped by a change of weapons also fires nothing, and the
-character stays in Stealth Mode.
+fires a plain shot if the gun is ready, which ends Stealth Mode. If the gun
+is still cooling down, it fires nothing and the character stays in Stealth
+Mode. A Power Blast whose charge is dropped by a change of weapons also
+fires nothing, and the character stays in Stealth Mode.
 """
 applies = ["kind:stealth", "skill:Stealth", "baseitem:Stealth_Unit"]
 

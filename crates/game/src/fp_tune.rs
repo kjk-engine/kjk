@@ -386,9 +386,10 @@ fn stance_holds() -> Result<String, String> {
 }
 
 /// Which special shots raise a gun (`aim_pose::lift`). For a player's own
-/// body, a Power Blast's charge and a Sniper Shot's steadying raise the
-/// gun. A Rapid Shot's burst leaves it down, and so does nothing under way.
-/// For another body, a Power Blast's charge raises the gun too.
+/// body, a Power Blast's charge, a Sniper Shot's steadying and a steady
+/// Sniper Shot that waits for the gun raise the gun. A Rapid Shot's burst
+/// leaves it down, and so does nothing under way. For another body, a Power
+/// Blast's charge raises the gun too.
 #[cfg(feature = "probes")]
 fn special_raises() -> Result<String, String> {
     use crate::aim_pose::{Lift, lift};
@@ -406,13 +407,24 @@ fn special_raises() -> Result<String, String> {
         steadying: true,
         ..Default::default()
     };
+    let waiting = Shooting {
+        sniper_queued: true,
+        ..Default::default()
+    };
     let idle = Shooting::default();
-    let own = [&burst, &charge, &steady, &idle].map(|shooting| lift(true, shooting, None, 0.0));
+    let own =
+        [&burst, &charge, &steady, &waiting, &idle].map(|shooting| lift(true, shooting, None, 0.0));
     let other = lift(false, &charge, None, 0.0);
     sim::probe::check(
-        own == [Lift::Down, Lift::Timed, Lift::Timed, Lift::Down] && other == Lift::Timed,
+        own == [
+            Lift::Down,
+            Lift::Timed,
+            Lift::Timed,
+            Lift::Timed,
+            Lift::Down,
+        ] && other == Lift::Timed,
         format!(
-            "a player's burst, charge, steadying, nothing: {own:?}; another's charge: {other:?}"
+            "a player's burst, charge, steadying, steady shot waiting, nothing: {own:?}; another's charge: {other:?}"
         ),
     )
 }

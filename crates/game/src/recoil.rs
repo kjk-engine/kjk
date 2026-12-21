@@ -209,8 +209,17 @@ impl ShotKind {
         now: &sim::combat::specials::Shooting,
         at_ms: f64,
     ) -> ShotKind {
+        Self::of_with_rules(then, now, at_ms, &rules::DEFAULTS)
+    }
+
+    pub(crate) fn of_with_rules(
+        then: &sim::combat::specials::Shooting,
+        now: &sim::combat::specials::Shooting,
+        at_ms: f64,
+        book: &rules::RuleBook,
+    ) -> ShotKind {
         use sim::combat::specials::{CHARGE_STEP_MS, CHARGE_STEPS};
-        if then.sniper_ready(at_ms.max(0.0) as u64) {
+        if then.sniper_ready_with_rules(at_ms.max(0.0) as u64, book) {
             ShotKind::SniperShot
         } else if then.steadying {
             ShotKind::Plain
@@ -1653,6 +1662,38 @@ mod checks {
             }),
             ("gun_push_scales", every(WIELDS, push_scales)),
             ("shot_wobbles_gun", every(WIELDS, push_wobbles)),
+            ("shot_kind_sniper_states", {
+                use sim::combat::specials::Shooting;
+                let steady = rules::feats::specials::sniper_shot::STEADY_MS[0];
+                let idle = Shooting::default();
+                let holding = Shooting {
+                    charging_from: Some(1000),
+                    steadying: true,
+                    ..idle
+                };
+                let queued = Shooting {
+                    steadying: true,
+                    sniper_queued: true,
+                    ..idle
+                };
+                let early = ShotKind::of(&holding, &idle, (1000 + steady - 1) as f64);
+                let ready = ShotKind::of(&holding, &idle, (1000 + steady) as f64);
+                let later = ShotKind::of(&queued, &idle, 1050.0);
+                let mut custom = rules::DEFAULTS.clone();
+                custom.feats.specials.sniper_shot.steady_ms[0] = 900;
+                let custom_early = ShotKind::of_with_rules(&holding, &idle, 1700.0, &custom);
+                let custom_ready = ShotKind::of_with_rules(&holding, &idle, 1900.0, &custom);
+                check(
+                    early == ShotKind::Plain
+                        && ready == ShotKind::SniperShot
+                        && later == ShotKind::SniperShot
+                        && custom_early == ShotKind::Plain
+                        && custom_ready == ShotKind::SniperShot,
+                    format!(
+                        "early {early:?}, steady {ready:?}, queued {later:?}, custom early {custom_early:?}, custom steady {custom_ready:?}"
+                    ),
+                )
+            }),
             ("rifle_push_raised", every(BLASTERS, push_raised)),
             ("gun_push_settles", every(&singles, |run| push_settles(run))),
             ("gun_push_bounded", every(runs(), push_bounded)),

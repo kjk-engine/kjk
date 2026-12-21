@@ -913,9 +913,18 @@ after the first or as the burst ends, −4/−2/−1 to hit and defence for 3 s;
 **Sniper Shot** (one steadied shot): the player holds [Feat attack] to
 steady the gun and lets go to fire one shot. The steadying takes 500 ms
 from the hip and 250 ms while the gun is raised with [Aim]
-(`feats.specials.sniper_shot.steady_ms`). Letting go before the gun is
-steady fires nothing and costs nothing. The cost is paid only when the
-shot leaves. A Sniper Shot deals the gun's normal damage. The shot has no
+(`feats.specials.sniper_shot.steady_ms`). When the player lets go before the
+gun is steady, a gun that is ready fires a plain shot, which costs nothing,
+and a gun that still cools down fires nothing. A creature's mind that drops
+its hold, a player who dies and a player whose keys a conversation takes
+away fire nothing (`specials::Trigger::tap_fires`). The cost is paid only
+when the shot leaves. A weapon's damage per shot grows with the time between
+its shots (its pace). A Sniper Shot that costs stamina counts as at least
+800 ms (`feats.specials.sniper_shot.min_cadence_ms`), a blaster pistol's
+pace, so a blaster rifle's deals about 2.3 times its plain shot's damage. A
+Sniper Shot that costs nothing (a Force user's under Jedi Academy's rules)
+counts the gun's own pace or the steadying time, whichever is longer. The
+shot has no
 spread and no kick, gets +4/+6/+8 to hit, and multiplies its critical
 threat range by 2, 3 or 4. The shooter's Defense then falls by 5 for 3 s.
 A pair of pistols fires both guns for one cost. The steadying may begin
