@@ -98,6 +98,11 @@ fn wall_surface(world: vec3<f32>, mesh_uv: vec2<f32>, lit: f32, bias: f32, face:
         let filtered = slope * mix(vec3<f32>(0.24), vec3<f32>(1.0), reliable);
         let fallback = 1.0 - smoothstep(0.0, 0.35, dot(filtered, vec3<f32>(1.0)));
         slope = mix(filtered, axis * axis, 0.28 * fallback);
+        // Keep steep faces from sampling a projection that is almost edge-on.
+        if wall.params.look.x > 0.5 {
+            let stable = smoothstep(vec3<f32>(0.12), vec3<f32>(0.55), axis);
+            slope = (0.72 * slope + 0.28 * axis * axis) * stable;
+        }
     }
 }
 @if(BARK) {
@@ -146,6 +151,30 @@ fn wall_surface(world: vec3<f32>, mesh_uv: vec2<f32>, lit: f32, bias: f32, face:
         bent += big.bent * wall.params.wall_macro.z;
         height = mix(height, big.height, 0.4);
     }
+@if(!BARK && !OWN_SURFACE) {
+    // Dry, wind-shaped sandstone with a baked UV atlas. Resolve the fine
+    // laminae in world space so the grain can cross an atlas seam.
+    if wall.params.look.x > 0.5 && dot(wind, wind) > 0.0001 && big_joints {
+        let footprint = max(length(dx), length(dy));
+        let near_detail = 1.0 - smoothstep(0.008, 0.032, footprint);
+        let bedding = world.y + dot(flat_game, vec2<f32>(0.054, -0.033));
+        let dip = ground_value_noise(flat_game * 0.82 + vec2<f32>(0.0, bedding * 0.6));
+        let chips = ground_value_noise(flat_game * 7.3 + vec2<f32>(bedding * 3.2, 0.0));
+        let phase = (bedding + 0.086 * dip + 0.012 * chips) * 11.6;
+        let split = abs(fract(phase) - 0.5);
+        let exposed = (1.0 - smoothstep(0.5, 0.9, abs(face.y))) * smoothstep(0.24, 0.72, chips);
+        let line = (1.0 - smoothstep(0.012, 0.145, split)) * exposed * near_detail;
+        out.colour *= 1.0 - 0.12 * line;
+        bent.y += 0.14 * line * sign(0.5 - fract(phase));
+        if near_detail > 0.0 {
+            let grit = wall_layer(world, dx, dy, s, slope, 0, wall.params.tiles.x * 6.7, 1.0, -1.0, 3.0);
+            let fleck = clamp(1.0 + 0.63 * (grit.height - 0.5), 0.79, 1.21);
+            out.colour *= mix(1.0, fleck, near_detail);
+            bent += grit.bent * (0.75 * near_detail);
+            out.roughness = mix(out.roughness, grit.roughness, 0.32 * near_detail);
+        }
+    }
+}
     // The soil bank at the foot of the wall is soil all over; above it the
     // soil thins out on the rock along a ragged line, highest in the rock's
     // hollows.
