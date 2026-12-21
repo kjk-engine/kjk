@@ -424,7 +424,6 @@ pub struct CampaignScriptState {
     pub levelling: Vec<(u32, crate::levels::Choices)>,
     pub known: BTreeMap<String, crate::inventory::ItemFacts>,
     pub galaxy: Galaxy,
-    pub watch: WatchCampaign,
     pub reputation: std::sync::Arc<crate::module::Adjustments>,
     pub hints: Hints,
     pub stealth_xp: BTreeMap<String, StealthXp>,
@@ -487,7 +486,7 @@ pub struct CellScriptState {
     pub corpses: BTreeMap<u32, Corpse>,
     pub goals: BTreeMap<u32, Goal>,
     pub intents: BTreeMap<u32, Intent>,
-    pub watch: WatchCell,
+    pub watch: Watch,
     pub traps: BTreeMap<u32, TrapState>,
     pub skill_uses: BTreeMap<u8, SkillUse>,
     pub door_mines: BTreeMap<u32, DoorMine>,
@@ -502,6 +501,12 @@ pub struct CellScriptState {
     pub floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
     /// Active cell currently stepping this cell script state (`B2`; not saved).
     pub current_cell: crate::CellId,
+    /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
+    /// several cells each counts through the block it leased, so what is kept
+    /// of a cell must keep them too.
+    pub next: u64,
+    pub next_item: u32,
+    pub next_effect: u32,
 }
 
 impl CellScriptState {
@@ -523,7 +528,7 @@ impl CellScriptState {
         self.beats.clear();
         self.goals.clear();
         self.intents.clear();
-        self.watch = WatchCell::default();
+        self.watch = Watch::default();
         self.strikes.clear();
         self.kept.clear();
         self.talk.conversations.clear();
@@ -630,7 +635,6 @@ impl State {
             current_cell,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
-        let (watch_campaign, watch_cell) = watch.split_campaign_cell();
         (
             CampaignScriptState {
                 numbers,
@@ -655,7 +659,6 @@ impl State {
                 levelling,
                 known,
                 galaxy,
-                watch: watch_campaign,
                 reputation,
                 hints,
                 stealth_xp,
@@ -712,7 +715,7 @@ impl State {
                 corpses,
                 goals,
                 intents,
-                watch: watch_cell,
+                watch,
                 traps,
                 skill_uses,
                 door_mines,
@@ -726,11 +729,15 @@ impl State {
                 encounter_creatures,
                 floor,
                 current_cell,
+                next,
+                next_item,
+                next_effect,
             },
         )
     }
 
-    /// Rejoins [`CampaignScriptState`] and [`CellScriptState`] losslessly into [`State`].
+    /// Rejoins [`CampaignScriptState`] and [`CellScriptState`] losslessly into
+    /// [`State`]. The counters are the cell's own (`CellScriptState::next`).
     pub fn join_campaign_cell(campaign: CampaignScriptState, cell: CellScriptState) -> Self {
         let CampaignScriptState {
             numbers,
@@ -740,11 +747,11 @@ impl State {
             place_cells,
             unescapable,
             left,
-            next,
+            next: _,
             spawned,
-            next_effect,
+            next_effect: _,
             items,
-            next_item,
+            next_item: _,
             gold,
             party,
             talk: talk_campaign,
@@ -755,7 +762,6 @@ impl State {
             levelling,
             known,
             galaxy,
-            watch: watch_campaign,
             reputation,
             hints,
             stealth_xp,
@@ -812,7 +818,7 @@ impl State {
             corpses,
             goals,
             intents,
-            watch: watch_cell,
+            watch,
             traps,
             skill_uses,
             door_mines,
@@ -826,6 +832,9 @@ impl State {
             encounter_creatures,
             floor,
             current_cell,
+            next,
+            next_item,
+            next_effect,
         } = cell;
         Self {
             numbers,
@@ -882,7 +891,7 @@ impl State {
             corpses,
             goals,
             intents,
-            watch: Watch::join_campaign_cell(watch_campaign, watch_cell),
+            watch,
             reputation,
             traps,
             skill_uses,
@@ -1063,56 +1072,10 @@ pub struct Watch {
     /// last ran (C15).
     pub attacked: BTreeMap<(u32, u32), u64>,
     pub spelled: BTreeMap<(u32, u32), u64>,
-    /// The party's items as last seen: what acquire events are told from.
+    /// The items the party's store and the party members in this cell held
+    /// as last seen: what acquire events are told from. Each cell tells its
+    /// own, so one item is told once however many cells are active.
     pub held: Option<BTreeSet<u32>>,
-}
-
-/// Campaign-global portion of [`Watch`].
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct WatchCampaign {
-    pub held: Option<BTreeSet<u32>>,
-}
-
-/// Per-cell portion of [`Watch`].
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct WatchCell {
-    pub seen: BTreeMap<u32, Watched>,
-    pub attacked: BTreeMap<(u32, u32), u64>,
-    pub spelled: BTreeMap<(u32, u32), u64>,
-}
-
-impl Watch {
-    pub fn split_campaign_cell(self) -> (WatchCampaign, WatchCell) {
-        let Watch {
-            seen,
-            attacked,
-            spelled,
-            held,
-        } = self;
-        (
-            WatchCampaign { held },
-            WatchCell {
-                seen,
-                attacked,
-                spelled,
-            },
-        )
-    }
-
-    pub fn join_campaign_cell(campaign: WatchCampaign, cell: WatchCell) -> Self {
-        let WatchCampaign { held } = campaign;
-        let WatchCell {
-            seen,
-            attacked,
-            spelled,
-        } = cell;
-        Self {
-            seen,
-            attacked,
-            spelled,
-            held,
-        }
-    }
 }
 
 /// A character's HP and life as last seen, and when its damaged script
@@ -1411,23 +1374,17 @@ impl State {
 
     /// Every deferred stack (waiting code and queued code).
     fn stacks(&mut self) -> impl Iterator<Item = &mut Deferred> {
-        fn code(queued: &mut Queued) -> Option<&mut Deferred> {
-            match &mut queued.action {
-                Action::Code { deferred, .. } => Some(deferred),
-                _ => None,
-            }
-        }
         // The modules left keep theirs too.
         let left = self.left.values_mut().flat_map(|left| {
             left.delayed
                 .iter_mut()
                 .map(|delayed| &mut delayed.deferred)
-                .chain(left.actions.values_mut().flatten().filter_map(code))
+                .chain(left.actions.values_mut().flatten().filter_map(queued_code))
         });
         self.delayed
             .iter_mut()
             .map(|delayed| &mut delayed.deferred)
-            .chain(self.actions.values_mut().flatten().filter_map(code))
+            .chain(self.actions.values_mut().flatten().filter_map(queued_code))
             .chain(left)
     }
 
@@ -1437,24 +1394,87 @@ impl State {
     pub(super) fn compact(&mut self) {
         if self.locations.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.locations);
-            self.locations = compact(old, self.stacks(), 0, |cell| match cell {
-                Value::Location(handle) => Some(handle),
-                _ => None,
-            });
+            self.locations = compact(old, self.stacks(), 0, location_handle);
         }
         if self.effects.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.effects);
-            self.effects = compact(old, self.stacks(), 0, |cell| match cell {
-                Value::Effect(handle) => Some(handle),
-                _ => None,
-            });
+            self.effects = compact(old, self.stacks(), 0, effect_handle);
         }
         if self.spell_events.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.spell_events);
-            self.spell_events = compact(old, self.stacks(), SPELL_EVENT, |cell| match cell {
-                Value::Event(handle) if handle.0 & SPELL_EVENT != 0 => Some(handle),
-                _ => None,
-            });
+            self.spell_events = compact(old, self.stacks(), SPELL_EVENT, spell_event_handle);
+        }
+    }
+
+    /// Copies the location, effect and spell event values that `actions` and
+    /// `delayed` refer to, and renumbers the references to match the copy.
+    /// Each cell numbers its own values, so code that goes to another cell
+    /// takes them along (`put_values`).
+    pub(crate) fn take_values(
+        &self,
+        actions: &mut [Queued],
+        delayed: &mut [Delayed],
+    ) -> CodeValues {
+        CodeValues {
+            locations: compact(
+                self.locations.clone(),
+                code_stacks(actions, delayed),
+                0,
+                location_handle,
+            ),
+            effects: compact(
+                self.effects.clone(),
+                code_stacks(actions, delayed),
+                0,
+                effect_handle,
+            ),
+            spell_events: compact(
+                self.spell_events.clone(),
+                code_stacks(actions, delayed),
+                SPELL_EVENT,
+                spell_event_handle,
+            ),
+        }
+    }
+
+    /// Adds `values` to this state's own, and points `actions` and `delayed`,
+    /// which refer to them, at their numbers here.
+    pub(crate) fn put_values(
+        &mut self,
+        values: CodeValues,
+        actions: &mut [Queued],
+        delayed: &mut [Delayed],
+    ) {
+        let CodeValues {
+            locations,
+            effects,
+            spell_events,
+        } = values;
+        let locations: Vec<Handle> = locations
+            .into_iter()
+            .map(|(at, yaw)| self.location(at, yaw))
+            .collect();
+        let effects: Vec<Handle> = effects.into_iter().map(|e| self.effect(e)).collect();
+        let spell_events: Vec<Handle> = spell_events
+            .into_iter()
+            .map(|event| self.spell_event(event))
+            .collect();
+        let here = |handle: &mut Handle, numbers: &[Handle], bits: u32| {
+            let n = usize::try_from(handle.0 & !bits).ok();
+            if let Some(now) = n.and_then(|n| numbers.get(n.checked_sub(1)?)) {
+                *handle = *now;
+            }
+        };
+        for deferred in code_stacks(actions, delayed) {
+            for value in deferred.globals.iter_mut().chain(&mut deferred.locals) {
+                if let Some(handle) = location_handle(value) {
+                    here(handle, &locations, 0);
+                } else if let Some(handle) = effect_handle(value) {
+                    here(handle, &effects, 0);
+                } else if let Some(handle) = spell_event_handle(value) {
+                    here(handle, &spell_events, SPELL_EVENT);
+                }
+            }
         }
     }
 
@@ -2319,6 +2339,54 @@ fn encode_ids(out: &mut Writer, ids: &[u32]) {
 
 fn decode_ids(input: &mut Reader) -> Result<Vec<u32>, DecodeError> {
     (0..input.u32()?).map(|_| input.u32()).collect()
+}
+
+/// The values that a character's queued and deferred code refers to
+/// (`State::take_values`).
+#[derive(Default)]
+pub(crate) struct CodeValues {
+    pub locations: Vec<([f32; 3], f32)>,
+    effects: Vec<Effect>,
+    spell_events: Vec<SpellEvent>,
+}
+
+fn queued_code(queued: &mut Queued) -> Option<&mut Deferred> {
+    match &mut queued.action {
+        Action::Code { deferred, .. } => Some(deferred),
+        _ => None,
+    }
+}
+
+/// The stacks of one character's queued and deferred code.
+fn code_stacks<'a>(
+    actions: &'a mut [Queued],
+    delayed: &'a mut [Delayed],
+) -> impl Iterator<Item = &'a mut Deferred> {
+    actions
+        .iter_mut()
+        .filter_map(queued_code)
+        .chain(delayed.iter_mut().map(|delayed| &mut delayed.deferred))
+}
+
+fn location_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Location(handle) => Some(handle),
+        _ => None,
+    }
+}
+
+fn effect_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Effect(handle) => Some(handle),
+        _ => None,
+    }
+}
+
+fn spell_event_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Event(handle) if handle.0 & SPELL_EVENT != 0 => Some(handle),
+        _ => None,
+    }
 }
 
 /// Keeps only the values of `old` a deferred stack holds (`pick` gives a

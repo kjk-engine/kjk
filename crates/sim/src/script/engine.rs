@@ -2539,7 +2539,9 @@ impl Engine<'_> {
                     .and_then(|strref| self.library.text(strref))
                     .unwrap_or_else(String::new),
             ),
-            GetArea => Value::Object(ObjectId(sim_core::id_space::area_object_id(view.cell_id))),
+            // Scripts act only on their own cell, so its area is always `AREA`,
+            // the id that the area's own scripts, hooks and events use.
+            GetArea => Value::Object(AREA),
             GetObjectType if state.items.contains_key(&object(args, 0).0) => {
                 Value::Int(self.library.item_type)
             }

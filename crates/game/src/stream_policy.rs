@@ -565,8 +565,17 @@ impl StreamPolicy {
         max_active: usize,
         actions: &mut Vec<StreamPolicyAction>,
     ) -> bool {
-        if self.active_cell_count() < max_active {
+        let active = self.active_cell_count();
+        if active < max_active {
             return true;
+        }
+        // A cell on its way out leaves a free slot once `notify_demoted` confirms
+        // it, so asking again before then must not send a second cell away.
+        let demoting = (self.cells.values())
+            .filter(|rec| rec.state == CellResidencyState::Demoting)
+            .count();
+        if active - demoting < max_active {
+            return false;
         }
         // Prefer evicting an unpinned `Cooldown` cell with the lowest remaining ticks.
         let cooldown_victim = self

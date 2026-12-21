@@ -402,8 +402,8 @@ fn s4_ja_single_authority_portal_band_and_h9_cross_seam_ranged_effect() {
 fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tiebreak() {
     // S5 / H3 (Opus review): `combat_rtwp`'s `COMP_PARTY` stays at `ComponentLifetime::Area`
     // so live single-cell hard module transitions (`StartNewModule` / `drop_area_rows`) reset
-    // `enemy_seen` and `door_until_ms` cleanly, while multi-cell `Universe` Step 3 syncs
-    // `COMP_PARTY` across active cells on seamless portal crossings!
+    // `enemy_seen` and `door_until_ms` cleanly. The row lives on the party member and
+    // goes along with that member through a portal.
     let desc = combat_rtwp::description();
     let party_comp = desc
         .components

@@ -97,9 +97,8 @@ use script_ncs::catalog::Catalog;
 use script_ncs::vm::{self, Deferred, ObjectId, Program, Routines};
 
 pub use state::{
-    CampaignScriptState, CellScriptState, Delayed, DoorMine, Hints, Left, Pending, Perceived,
-    SkillUse, State, StealthXp, TrapState, UseKind, Watch, WatchCampaign, WatchCell, Watched,
-    global, set_global,
+    CampaignScriptState, CellScriptState, Delayed, DoorMine, Galaxy, Hints, Left, Pending,
+    Perceived, SkillUse, State, StealthXp, TrapState, UseKind, Watch, Watched, global, set_global,
 };
 
 /// `GetNearestCreature`'s criteria (`CREATURE_TYPE_*`).

@@ -100,6 +100,15 @@ pub(crate) fn spawn_offset_m(seat: u8, total_seats: u8) -> [f32; 2] {
     [4.6 * cos, 4.6 * sin]
 }
 
+/// What a new world takes from the universe it joins (`SimWorld::make`).
+pub(crate) struct Underway<'a> {
+    pub cell: crate::CellId,
+    pub campaign: &'a crate::CampaignState,
+    pub next: crate::universe::NextIds,
+    /// Its shared and its authority stream.
+    pub streams: (SimRng, SimRng),
+}
+
 impl SimWorld {
     /// A new world: the players at `config.spawn`, or in a module's level
     /// at its entry, with the module's objects. Refused with more seats
@@ -114,12 +123,29 @@ impl SimWorld {
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
+        Self::make(config, level, rules, None)
+    }
+
+    /// A new world. One that joins a universe under way as another cell
+    /// takes its time, its campaign, its random streams and its ids from there
+    /// before its module comes alive, so what the module makes is right.
+    pub(crate) fn make(
+        config: WorldConfig,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+        underway: Option<Underway<'_>>,
+    ) -> Result<Self, InstallError> {
         if config.seats > MAX_SEATS {
             return Err(InstallError::Seat(Seat(config.seats - 1)));
         }
-        let mut authority = SimRng::new(config.seed, 1);
+        let (shared, mut authority) = match &underway {
+            Some(underway) => underway.streams,
+            None => (SimRng::new(config.seed, 0), SimRng::new(config.seed, 1)),
+        };
+        let campaign = underway.as_ref().map(|underway| underway.campaign);
+        let clock = campaign.map(|campaign| campaign.clock);
         let mut entities = Vec::new();
-        let mut next_id = 0;
+        let mut next_id = (underway.as_ref()).map_or(0, |underway| underway.next.entity());
         // Under `Guests::Companions` only seat 0 has a player of its own.
         let players = match config.guests {
             Guests::Avatars => config.seats,
@@ -178,8 +204,8 @@ impl SimWorld {
             next_id += 1;
         }
         let start = Snapshot {
-            tick: 0,
-            time_ms: 0,
+            tick: clock.map_or(0, |clock| clock.tick),
+            time_ms: clock.map_or(0, |clock| clock.time_ms),
             place: None,
             entities,
             transition: None,
@@ -223,11 +249,12 @@ impl SimWorld {
             mod_nav_goals: Vec::new(),
             mod_facing_goals: Vec::new(),
             link_crossings: Vec::new(),
-            shared: SimRng::new(config.seed, 0),
+            shared,
             authority,
             next_id,
             next_cell: 0,
-            active_sim_modes: Vec::new(),
+            active_sim_modes: campaign
+                .map_or_else(Vec::new, |campaign| campaign.active_sim_modes.clone()),
             mode_epoch: 0,
             pending_mode_switch: None,
             mod_components: sim_world::SharedSections::new(),
@@ -253,9 +280,52 @@ impl SimWorld {
             start
         };
         let mut world = SimWorld::from_snapshot_with_rules(&start, level, rules)?;
+        if let Some(underway) = &underway {
+            underway
+                .next
+                .after_entities(&world.world)
+                .put(&mut world.world);
+            underway.campaign.apply_to_world(&mut world.world);
+            // Those wait in the cells they happened in.
+            world
+                .world
+                .resource_mut::<crate::kv::DeferredModEvents>()
+                .0
+                .clear();
+        }
         let carried = world.take_scripts();
         world.enter_module(carried);
+        if let Some(underway) = &underway {
+            world.starts_as(underway.cell);
+            // Entering a module closes the party's screens (`enter_module`).
+            // The party did not enter this one.
+            let party = &underway.campaign.scripts.party;
+            let state = &mut world.world.resource_mut::<scripts::Scripts>().state;
+            state.party.selection.clone_from(&party.selection);
+            state.party.restrict = party.restrict;
+        }
         Ok(world)
+    }
+
+    /// Makes this new world the cell `cell`: all its scripts that wait to run
+    /// are that cell's.
+    pub(crate) fn starts_as(&mut self, cell: crate::CellId) {
+        self.set_cell_id(cell);
+        let state = &mut self.world.resource_mut::<scripts::Scripts>().state;
+        state.current_cell = cell;
+        let origins = (state
+            .pending
+            .iter_mut()
+            .map(|pending| &mut pending.origin_cell))
+        .chain(
+            state
+                .delayed
+                .iter_mut()
+                .map(|delayed| &mut delayed.origin_cell),
+        );
+        for origin in origins {
+            *origin = cell;
+        }
     }
 
     /// A world in exactly the state `snapshot` describes, in `level`,

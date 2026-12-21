@@ -9,13 +9,14 @@
 
 use std::sync::Arc;
 
-use sim_core::CellId;
+use sim_core::{CellId, SimRng};
+use sim_world::Streams;
 
 use crate::campaign::CampaignState;
 use crate::components::ModComponentTables;
 use crate::input::TickInput;
 use crate::install::InstallError;
-use crate::script::{CampaignScriptState, CellScriptState};
+use crate::script::{CampaignScriptState, CellScriptState, State};
 use crate::snapshot::Snapshot;
 use crate::world::{Level, SimWorld, StepReason, WorldConfig};
 
@@ -29,9 +30,12 @@ pub struct CellWorld {
 impl CellWorld {
     /// Creates a new [`CellWorld`] with identity `cell_id`.
     pub fn new(cell_id: CellId, config: WorldConfig, level: Level) -> Result<Self, InstallError> {
-        let mut sim = SimWorld::new(config, level)?;
-        sim.set_cell_id(cell_id);
-        Ok(Self { cell_id, sim })
+        Self::new_with_rules(
+            cell_id,
+            config,
+            level,
+            Arc::new(rules::RuleBook::defaults()),
+        )
     }
 
     /// Creates a new [`CellWorld`] with custom [`rules::RuleBook`].
@@ -42,7 +46,7 @@ impl CellWorld {
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
         let mut sim = SimWorld::new_with_rules(config, level, rules)?;
-        sim.set_cell_id(cell_id);
+        sim.starts_as(cell_id);
         Ok(Self { cell_id, sim })
     }
 
@@ -54,6 +58,27 @@ impl CellWorld {
     ) -> Result<Self, InstallError> {
         let mut sim = SimWorld::from_snapshot(snapshot, level)?;
         sim.set_cell_id(cell_id);
+        Ok(Self { cell_id, sim })
+    }
+
+    /// Restores a cell of a universe from what a stash, a save or a checkpoint
+    /// kept of it: its snapshot, its scripts and its `(shared, authority)`
+    /// random streams. The scripts' campaign half is the universe's.
+    pub(crate) fn restore(
+        cell_id: CellId,
+        (snapshot, scripts): (&Snapshot, CellScriptState),
+        (shared, authority): (SimRng, SimRng),
+        campaign: CampaignScriptState,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
+        let mut sim = SimWorld::from_snapshot_with_rules(snapshot, level, rules)?;
+        sim.set_cell_id(cell_id);
+        {
+            let mut streams = sim.world.resource_mut::<Streams>();
+            (streams.shared, streams.authority) = (shared, authority);
+        }
+        sim.set_script_state(State::join_campaign_cell(campaign, scripts));
         Ok(Self { cell_id, sim })
     }
 

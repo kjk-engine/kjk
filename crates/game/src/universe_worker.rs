@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use sim::{
@@ -341,124 +341,110 @@ impl UniverseStepper {
         }
     }
 
-    /// Non-blocking drain of all landed ticks. Never drops an unexpected `CheckedOut` (`M8`).
-    pub fn drain(&mut self) -> Vec<UniverseStepped> {
-        let mut out = Vec::new();
-        let rx = self
-            .rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            match rx.try_recv() {
-                Ok(UniverseWorkerEvent::Stepped(s)) => {
-                    if s.generation == self.generation {
-                        self.in_flight = self.in_flight.saturating_sub(1);
-                        out.push(s);
-                    }
-                }
-                Ok(UniverseWorkerEvent::LifecycleError {
-                    generation,
-                    cell_id,
-                    error,
-                }) => {
-                    if generation == self.generation {
-                        self.errors.push((cell_id, error));
-                    }
-                }
-                Ok(UniverseWorkerEvent::CheckedOut(u)) => {
-                    self.checked_in = false;
-                    self.returned = Some(u);
-                }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-            }
-        }
-        out
+    fn events(&mut self) -> &mut Receiver<UniverseWorkerEvent> {
+        self.rx
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits until all currently queued `StepTick` orders have landed.
-    pub fn wait_all(&mut self) -> Vec<UniverseStepped> {
-        let mut out = self.drain();
-        let rx = self
-            .rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while self.in_flight > 0 {
-            match rx.recv() {
-                Ok(UniverseWorkerEvent::Stepped(s)) => {
-                    if s.generation == self.generation {
-                        self.in_flight = self.in_flight.saturating_sub(1);
-                        out.push(s);
-                    }
+    /// Takes in one event from the worker thread, adding a finished tick to `stepped`.
+    fn accept(&mut self, event: UniverseWorkerEvent, stepped: &mut Vec<UniverseStepped>) {
+        match event {
+            UniverseWorkerEvent::Stepped(tick) => {
+                if tick.generation == self.generation {
+                    self.in_flight = self.in_flight.saturating_sub(1);
+                    stepped.push(tick);
                 }
-                Ok(UniverseWorkerEvent::LifecycleError {
-                    generation,
-                    cell_id,
-                    error,
-                }) => {
-                    if generation == self.generation {
-                        self.errors.push((cell_id, error));
-                    }
+            }
+            UniverseWorkerEvent::LifecycleError {
+                generation,
+                cell_id,
+                error,
+            } => {
+                if generation == self.generation {
+                    self.errors.push((cell_id, error));
                 }
-                Ok(UniverseWorkerEvent::CheckedOut(u)) => {
-                    self.checked_in = false;
-                    self.returned = Some(u);
-                    break;
-                }
-                Err(_) => break,
+            }
+            // The worker steps nothing after it returns the universe, so no tick
+            // that is still queued will ever arrive.
+            UniverseWorkerEvent::CheckedOut(universe) => {
+                self.checked_in = false;
+                self.in_flight = 0;
+                self.returned = Some(universe);
             }
         }
-        out
+    }
+
+    /// Non-blocking drain of all landed ticks. Never drops an unexpected `CheckedOut` (`M8`).
+    pub fn drain(&mut self) -> Vec<UniverseStepped> {
+        let mut stepped = Vec::new();
+        while let Ok(event) = self.events().try_recv() {
+            self.accept(event, &mut stepped);
+        }
+        stepped
+    }
+
+    /// Waits until all currently queued `StepTick` orders have landed, or until the
+    /// worker returns the universe because a tick panicked.
+    pub fn wait_all(&mut self) -> Vec<UniverseStepped> {
+        let mut stepped = self.drain();
+        while self.in_flight > 0
+            && let Ok(event) = self.events().recv()
+        {
+            self.accept(event, &mut stepped);
+        }
+        stepped
     }
 
     /// Checks the [`Universe`] back out to `slot` (e.g., on save, hard cut, or shutdown).
     /// Returns immediately if no universe is checked in (`M8`, never hangs forever!).
     pub fn check_out(&mut self, slot: &mut UniverseSlot) -> Vec<UniverseStepped> {
-        let mut landed = self.drain();
-        if let Some(u) = self.returned.take() {
-            slot.put_universe(u);
-            self.checked_in = false;
-            return landed;
-        }
-        if !self.checked_in {
-            return landed;
-        }
-        if let Some(tx) = &self.tx {
+        let mut stepped = self.drain();
+        if self.checked_in
+            && let Some(tx) = &self.tx
+        {
             let _ = tx.send(UniverseStepCmd::CheckOut);
         }
-        let rx = self
-            .rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while let Ok(evt) = rx.recv() {
-            match evt {
-                UniverseWorkerEvent::Stepped(s) => {
-                    if s.generation == self.generation {
-                        self.in_flight = self.in_flight.saturating_sub(1);
-                        landed.push(s);
-                    }
-                }
-                UniverseWorkerEvent::LifecycleError {
-                    generation,
-                    cell_id,
-                    error,
-                } => {
-                    if generation == self.generation {
-                        self.errors.push((cell_id, error));
-                    }
-                }
-                UniverseWorkerEvent::CheckedOut(u) => {
-                    slot.put_universe(u);
-                    self.checked_in = false;
-                    break;
-                }
-            }
+        while self.checked_in
+            && let Ok(event) = self.events().recv()
+        {
+            self.accept(event, &mut stepped);
         }
-        landed
+        if let Some(universe) = self.returned.take() {
+            slot.put_universe(universe);
+        }
+        stepped
     }
 
     pub fn take_errors(&mut self) -> Vec<(CellId, String)> {
         std::mem::take(&mut self.errors)
     }
+}
+
+/// Does `work` on the checked-in universe, if it is still the one of `generation`.
+/// If `work` panics, the worker reports it for `cell_id` and returns the universe,
+/// so that the host never loses it.
+fn attempt<T>(
+    current: &mut Option<(u64, Box<Universe>)>,
+    events: &Sender<UniverseWorkerEvent>,
+    generation: u64,
+    cell_id: CellId,
+    task: &str,
+    work: impl FnOnce(&mut Universe) -> T,
+) -> Option<T> {
+    let (_, universe) = (current.as_mut()).filter(|(checked_in, _)| *checked_in == generation)?;
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(universe))).ok();
+    if done.is_none() {
+        let _ = events.send(UniverseWorkerEvent::LifecycleError {
+            generation,
+            cell_id,
+            error: format!("worker panicked while {task}"),
+        });
+        if let Some((_, universe)) = current.take() {
+            let _ = events.send(UniverseWorkerEvent::CheckedOut(universe));
+        }
+    }
+    done
 }
 
 fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerEvent>) {
@@ -468,6 +454,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
     let mut pending_demote_us: u64 = 0;
 
     while let Ok(cmd) = cmd_rx.recv() {
+        let t0 = Instant::now();
         match cmd {
             UniverseStepCmd::CheckIn {
                 universe,
@@ -486,56 +473,56 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 config,
                 digest,
             } => {
-                if let Some((cur_gen, u)) = current.as_mut()
-                    && *cur_gen == generation
-                {
-                    let t0 = Instant::now();
-                    match u.activate_cell(cell_id, frame, *level, *config) {
-                        Ok(()) => {
-                            pending_activate_us =
-                                pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);
-                            pending_lifecycle.push(RecordedCellLifecycle::ActivateCell {
-                                cell: cell_id,
-                                frame,
-                                digest,
-                            });
-                        }
-                        Err(error) => {
-                            let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
-                                generation,
-                                cell_id,
-                                error,
-                            });
-                        }
+                let task = format!("activating cell {}", cell_id.0);
+                let done = attempt(&mut current, &evt_tx, generation, cell_id, &task, |u| {
+                    u.activate_cell(cell_id, frame, *level, *config)
+                });
+                match done {
+                    Some(Ok(())) => {
+                        pending_activate_us =
+                            pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);
+                        pending_lifecycle.push(RecordedCellLifecycle::ActivateCell {
+                            cell: cell_id,
+                            frame,
+                            digest,
+                        });
                     }
+                    Some(Err(error)) => {
+                        let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
+                            generation,
+                            cell_id,
+                            error,
+                        });
+                    }
+                    None => {}
                 }
             }
             UniverseStepCmd::DemoteCell {
                 generation,
                 cell_id,
             } => {
-                if let Some((cur_gen, u)) = current.as_mut()
-                    && *cur_gen == generation
-                {
-                    let t0 = Instant::now();
-                    match u.demote_cell(cell_id) {
-                        Ok(()) => {
-                            pending_demote_us =
-                                pending_demote_us.saturating_add(t0.elapsed().as_micros() as u64);
-                            let digest = u.incremental_stash().universe_digest();
-                            pending_lifecycle.push(RecordedCellLifecycle::DemoteCell {
-                                cell: cell_id,
-                                digest,
-                            });
-                        }
-                        Err(error) => {
-                            let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
-                                generation,
-                                cell_id,
-                                error,
-                            });
-                        }
+                let task = format!("demoting cell {}", cell_id.0);
+                let done = attempt(&mut current, &evt_tx, generation, cell_id, &task, |u| {
+                    u.demote_cell(cell_id)
+                        .map(|()| u.incremental_stash().universe_digest())
+                });
+                match done {
+                    Some(Ok(digest)) => {
+                        pending_demote_us =
+                            pending_demote_us.saturating_add(t0.elapsed().as_micros() as u64);
+                        pending_lifecycle.push(RecordedCellLifecycle::DemoteCell {
+                            cell: cell_id,
+                            digest,
+                        });
                     }
+                    Some(Err(error)) => {
+                        let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
+                            generation,
+                            cell_id,
+                            error,
+                        });
+                    }
+                    None => {}
                 }
             }
             UniverseStepCmd::StepTick {
@@ -545,43 +532,29 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 msec,
                 reason,
             } => {
-                if let Some((cur_gen, u)) = current.as_mut()
-                    && *cur_gen == generation
-                {
-                    let t0 = Instant::now();
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let task = format!("stepping tick {tick}");
+                let done = attempt(
+                    &mut current,
+                    &evt_tx,
+                    generation,
+                    CellId::ROOT,
+                    &task,
+                    |u| {
                         let step = u.step(tick, &input, msec, reason);
                         let ended = universe_ends(u, &step);
                         (step, ended)
+                    },
+                );
+                if let Some((step, ended)) = done {
+                    let _ = evt_tx.send(UniverseWorkerEvent::Stepped(UniverseStepped {
+                        generation,
+                        step: Box::new(step),
+                        lifecycle: std::mem::take(&mut pending_lifecycle),
+                        step_us: t0.elapsed().as_micros() as u64,
+                        activate_us: std::mem::take(&mut pending_activate_us),
+                        demote_us: std::mem::take(&mut pending_demote_us),
+                        ended,
                     }));
-                    match result {
-                        Ok((step, ended)) => {
-                            let step_us = t0.elapsed().as_micros() as u64;
-                            let lifecycle = std::mem::take(&mut pending_lifecycle);
-                            let activate_us = std::mem::take(&mut pending_activate_us);
-                            let demote_us = std::mem::take(&mut pending_demote_us);
-                            let _ = evt_tx.send(UniverseWorkerEvent::Stepped(UniverseStepped {
-                                generation,
-                                step: Box::new(step),
-                                lifecycle,
-                                step_us,
-                                activate_us,
-                                demote_us,
-                                ended,
-                            }));
-                        }
-                        Err(_) => {
-                            // M8: panic safety — report error and return universe cleanly!
-                            let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
-                                generation,
-                                cell_id: CellId::ROOT,
-                                error: format!("worker panicked while stepping tick {tick}"),
-                            });
-                            if let Some((_, boxed)) = current.take() {
-                                let _ = evt_tx.send(UniverseWorkerEvent::CheckedOut(boxed));
-                            }
-                        }
-                    }
                 }
             }
             UniverseStepCmd::CheckOut => {

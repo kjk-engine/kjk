@@ -20,6 +20,7 @@
 
 pub mod action;
 pub mod campaign;
+mod campaign_merge;
 pub mod cell_world;
 pub mod combat;
 pub mod components;
@@ -84,6 +85,7 @@ pub mod trace;
 pub mod transition;
 pub mod traps;
 pub mod universe;
+mod universe_crossing;
 pub mod universe_io;
 pub mod universe_stash;
 pub mod visuals;

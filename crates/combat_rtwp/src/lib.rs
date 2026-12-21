@@ -324,10 +324,9 @@ pub fn description() -> ModeDescription {
             local_index: COMP_PARTY,
             size: ComponentSize::Fixed(PARTY_BYTES as u16),
             sync: ComponentSync::AuthorityOnly,
-            // Kept at `Area` lifetime (`H3` Opus review) so hard module transitions
-            // (`StartNewModule` / `drop_area_rows`) always reset `enemy_seen` and
-            // `door_until_ms` cleanly in live single-cell play; multi-cell `Universe`
-            // Step 3 syncs this row across active cells on seamless portal crossings!
+            // A module transition drops `Area` rows, which resets `enemy_seen` and
+            // `door_until_ms`. The row lives on the party member, so when that
+            // member walks through a portal into another cell, the row goes along.
             lifetime: ComponentLifetime::Area,
         })
         .with_pause_action_tags(&[

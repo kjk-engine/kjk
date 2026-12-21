@@ -623,47 +623,53 @@ impl ModComponentTables {
     }
 
     /// Replaces only `ComponentLifetime::Game` tables from campaign-global sections,
-    /// leaving `Entity` and `Area` rows in this cell untouched.
+    /// leaving `Entity` and `Area` rows in this cell untouched. A table that
+    /// already has these rows stays as it is, so its cached encoding stays too.
     pub fn replace_game_sections(
         &mut self,
         all_peers: &[ComponentSection],
         authority: &[ComponentSection],
     ) {
         for idx in 0..self.tables.len() {
-            if self.lifetime(idx) == ComponentLifetime::Game && !self.tables[idx].is_empty() {
-                self.tables[idx].clear();
-                self.bump_gen(idx);
-            }
-        }
-        for section in all_peers {
-            let Some(idx) = self.find_by_key(
-                &section.mod_id,
-                &section.component_id,
-                section.size,
-                ComponentSync::AllPeers,
-            ) else {
+            if self.lifetime(idx) != ComponentLifetime::Game {
                 continue;
-            };
-            if self.lifetime(idx) == ComponentLifetime::Game {
-                for (id, bytes) in &section.rows {
-                    self.set_slice(idx, *id, bytes);
-                }
             }
+            let desc = &self.descriptors[idx];
+            let sections = match desc.sync {
+                ComponentSync::AllPeers => all_peers,
+                ComponentSync::AuthorityOnly => authority,
+            };
+            let rows: BTreeMap<SimId, &[u8]> = sections
+                .iter()
+                .filter(|section| {
+                    section.mod_id == desc.mod_id
+                        && section.component_id == desc.component_id
+                        && section.size == desc.size
+                })
+                .flat_map(|section| &section.rows)
+                .filter(|(_, bytes)| desc.size.matches_len(bytes.len()))
+                .map(|(id, bytes)| (*id, bytes.as_slice()))
+                .collect();
+            self.set_rows(idx, &rows);
         }
-        for section in authority {
-            let Some(idx) = self.find_by_key(
-                &section.mod_id,
-                &section.component_id,
-                section.size,
-                ComponentSync::AuthorityOnly,
-            ) else {
-                continue;
-            };
-            if self.lifetime(idx) == ComponentLifetime::Game {
-                for (id, bytes) in &section.rows {
-                    self.set_slice(idx, *id, bytes);
-                }
-            }
+    }
+
+    /// Makes `rows` the whole of table `table_idx`. Rows that are already the
+    /// same are left alone.
+    pub fn set_rows(&mut self, table_idx: usize, rows: &BTreeMap<SimId, &[u8]>) {
+        let Some(table) = self.tables.get(table_idx) else {
+            return;
+        };
+        let gone: Vec<SimId> = table
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !rows.contains_key(id))
+            .collect();
+        for id in gone {
+            self.remove(table_idx, id);
+        }
+        for (id, bytes) in rows {
+            self.set_slice(table_idx, *id, bytes);
         }
     }
 

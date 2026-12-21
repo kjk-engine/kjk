@@ -3,6 +3,7 @@
 //! (`UniverseRecording`) with per-cell Step 3 received-result stream (`M10`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sim_core::universe::{
     CampaignIdAllocator, CellFrame, CrossingEntry, IdLeaseBlock, LeaseCounterKind, PortalSpec,
@@ -13,6 +14,7 @@ use sim_world::Streams;
 
 use crate::cell_world::CellWorld;
 use crate::input::{Seat, TickInput};
+use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Snapshot};
 use crate::universe::Universe;
@@ -173,6 +175,24 @@ impl CellParts {
         let (_, cell_scripts) = full_scripts.split_campaign_cell();
         Ok((snapshot, cell_scripts))
     }
+
+    /// Brings the cell back from `state`, what [`CellParts::decode_state`] read.
+    fn restore(
+        &self,
+        (snapshot, scripts): (Snapshot, CellScriptState),
+        campaign: CampaignScriptState,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<CellWorld, InstallError> {
+        CellWorld::restore(
+            self.cell_id,
+            (&snapshot, scripts),
+            (self.shared_rng, self.authority_rng),
+            campaign,
+            level,
+            rules,
+        )
+    }
 }
 
 /// Optional multi-cell save envelope (`Seam 5` / `M4-2` / `M4-12` / `S13`).
@@ -201,6 +221,14 @@ pub struct UniverseHead {
 }
 
 impl UniverseHead {
+    /// The campaign's half of the scripts.
+    fn campaign_scripts(&self) -> Result<CampaignScriptState, DecodeError> {
+        let bytes = &self.campaign_scripts_bytes;
+        let mut r =
+            Reader::new("UniverseHead.campaign_scripts", bytes).with_versions(Versions::THIS_BUILD);
+        Ok(ScriptState::decode(&mut r)?.split_campaign_cell().0)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Writer::default();
         out.bytes(UNIVERSE_HEAD_MAGIC);
@@ -613,14 +641,15 @@ impl UniverseRecording {
         let mut r = Reader::new("UniverseRecording", bytes).with_versions(Versions::THIS_BUILD);
         r.header(UNIVERSE_REC_MAGIC, UNIVERSE_REC_FORMAT)?;
         let initial_head = UniverseHead::decode_body(&mut r)?;
+        // A damaged file can name any count, so none of these is allocated for.
         let tick_count = r.u32()? as usize;
-        let mut ticks = Vec::with_capacity(tick_count);
+        let mut ticks = Vec::new();
         for _ in 0..tick_count {
             let tick = r.u64()?;
             let msec = r.u32()?;
             let input = TickInput::decode(&mut r)?;
             let lc_count = r.u32()? as usize;
-            let mut lifecycle = Vec::with_capacity(lc_count);
+            let mut lifecycle = Vec::new();
             for _ in 0..lc_count {
                 match r.u8()? {
                     1 => {
@@ -653,12 +682,12 @@ impl UniverseRecording {
                 let cell_id = CellId(r.u32()?);
                 let cell_hash = SnapshotHash(r.take(32)?.try_into().expect("32 bytes"));
                 let in_n = r.u32()? as usize;
-                let mut inbound_crossings = Vec::with_capacity(in_n);
+                let mut inbound_crossings = Vec::new();
                 for _ in 0..in_n {
                     inbound_crossings.push(decode_crossing(&mut r)?);
                 }
                 let out_n = r.u32()? as usize;
-                let mut outbound_crossings = Vec::with_capacity(out_n);
+                let mut outbound_crossings = Vec::new();
                 for _ in 0..out_n {
                     outbound_crossings.push(decode_crossing(&mut r)?);
                 }
@@ -739,24 +768,16 @@ impl UniverseRecording {
             .active_cells
             .get(&cell_id)
             .ok_or_else(|| format!("cell {cell_id:?} not active in initial_head"))?;
-        let (snap, cell_scripts) = parts.decode_state().map_err(|e| e.to_string())?;
-        let mut cell =
-            CellWorld::from_snapshot(cell_id, &snap, level).map_err(|e| e.to_string())?;
-        {
-            let world = &mut cell.sim_mut().world;
-            let mut streams = world.resource_mut::<Streams>();
-            streams.shared = parts.shared_rng;
-            streams.authority = parts.authority_rng;
-            let mut sr = Reader::new(
-                "UniverseHead.campaign_scripts",
-                &self.initial_head.campaign_scripts_bytes,
+        let state = parts.decode_state().map_err(|e| e.to_string())?;
+        let campaign = (self.initial_head.campaign_scripts()).map_err(|e| e.to_string())?;
+        let mut cell = parts
+            .restore(
+                state,
+                campaign,
+                level,
+                Arc::new(rules::RuleBook::defaults()),
             )
-            .with_versions(Versions::THIS_BUILD);
-            let camp_full = ScriptState::decode(&mut sr).map_err(|e| e.to_string())?;
-            let (camp_scripts, _) = camp_full.split_campaign_cell();
-            world.resource_mut::<crate::world::scripts::Scripts>().state =
-                ScriptState::join_campaign_cell(camp_scripts, cell_scripts);
-        }
+            .map_err(|e| e.to_string())?;
 
         let mut verified = 0usize;
         for rec in &self.ticks {
@@ -798,18 +819,10 @@ impl Universe {
         parts: &CellParts,
         level: Level,
     ) -> Result<(), String> {
-        let (snap, cell_scripts) = parts.decode_state().map_err(|e| e.to_string())?;
-        let mut cell =
-            CellWorld::from_snapshot(parts.cell_id, &snap, level).map_err(|e| e.to_string())?;
-        {
-            let world = &mut cell.sim_mut().world;
-            let mut streams = world.resource_mut::<Streams>();
-            streams.shared = parts.shared_rng;
-            streams.authority = parts.authority_rng;
-            world.resource_mut::<crate::world::scripts::Scripts>().state =
-                ScriptState::join_campaign_cell(self.campaign().scripts.clone(), cell_scripts);
-        }
-        cell.apply_campaign(self.campaign());
+        let state = parts.decode_state().map_err(|e| e.to_string())?;
+        let cell = parts
+            .restore(state, self.campaign().scripts.clone(), level, self.rules())
+            .map_err(|e| e.to_string())?;
         self.insert_restored_cell(parts.cell_id, parts.frame, cell);
         Ok(())
     }
@@ -864,8 +877,22 @@ impl Universe {
     /// save downgrade & split-party refusal rule when incompatible mods are active.
     pub fn from_head<F>(
         head: &UniverseHead,
+        level_for_cell: F,
+        policy: UniverseLoadPolicy,
+    ) -> Result<UniverseLoadOutcome, UniverseLoadError>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        let rules = Arc::new(rules::RuleBook::defaults());
+        Self::from_head_with_rules(head, level_for_cell, policy, rules)
+    }
+
+    /// [`Universe::from_head`] under a loaded [`rules::RuleBook`].
+    pub fn from_head_with_rules<F>(
+        head: &UniverseHead,
         mut level_for_cell: F,
         policy: UniverseLoadPolicy,
+        rules: Arc<rules::RuleBook>,
     ) -> Result<UniverseLoadOutcome, UniverseLoadError>
     where
         F: FnMut(CellId) -> Level,
@@ -898,13 +925,12 @@ impl Universe {
         }
 
         // Decode CampaignScriptState.
-        let mut sr = Reader::new(
-            "UniverseHead.campaign_scripts",
-            &head.campaign_scripts_bytes,
-        )
-        .with_versions(Versions::THIS_BUILD);
-        let camp_full = ScriptState::decode(&mut sr).map_err(UniverseLoadError::Decode)?;
-        let (camp_scripts, _) = camp_full.split_campaign_cell();
+        let camp_scripts = head.campaign_scripts().map_err(UniverseLoadError::Decode)?;
+        let mut restore = |parts: &CellParts, state: (Snapshot, CellScriptState)| {
+            let level = level_for_cell(parts.cell_id);
+            (parts.restore(state, camp_scripts.clone(), level, Arc::clone(&rules)))
+                .map_err(|e| UniverseLoadError::Install(e.to_string()))
+        };
 
         // Build primary cell first.
         let (primary_snap, primary_cs, primary_parts) =
@@ -914,20 +940,7 @@ impl Universe {
                     head.primary_cell
                 ))
             })?;
-        let mut primary_cell = CellWorld::from_snapshot(
-            head.primary_cell,
-            &primary_snap,
-            level_for_cell(head.primary_cell),
-        )
-        .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
-        {
-            let world = &mut primary_cell.sim_mut().world;
-            let mut streams = world.resource_mut::<Streams>();
-            streams.shared = primary_parts.shared_rng;
-            streams.authority = primary_parts.authority_rng;
-            world.resource_mut::<crate::world::scripts::Scripts>().state =
-                ScriptState::join_campaign_cell(camp_scripts.clone(), primary_cs);
-        }
+        let primary_cell = restore(primary_parts, (primary_snap, primary_cs))?;
 
         let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
         universe.set_mode(if needs_downgrade {
@@ -961,23 +974,14 @@ impl Universe {
                     .iter()
                     .any(|e| matches!(e.kind, Kind::Avatar(_)));
                 if has_seats && policy.allow_gather_downgrade {
-                    let mut tmp = CellWorld::from_snapshot(cid, &snap, level_for_cell(cid))
-                        .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
-                    {
-                        let world = &mut tmp.sim_mut().world;
-                        let mut streams = world.resource_mut::<Streams>();
-                        streams.shared = parts.shared_rng;
-                        streams.authority = parts.authority_rng;
-                        world.resource_mut::<crate::world::scripts::Scripts>().state =
-                            ScriptState::join_campaign_cell(camp_scripts.clone(), cs);
-                    }
-                    universe.insert_restored_cell(cid, parts.frame, tmp);
                     let seat_ids: Vec<SimId> = snap
                         .entities
                         .iter()
                         .filter(|e| matches!(e.kind, Kind::Avatar(_)))
                         .map(|e| e.id)
                         .collect();
+                    let tmp = restore(parts, (snap, cs))?;
+                    universe.insert_restored_cell(cid, parts.frame, tmp);
                     for sid in seat_ids {
                         let _ = universe.rehome_entity(sid, cid, head.primary_cell);
                     }
@@ -1005,18 +1009,11 @@ impl Universe {
             ));
         } else {
             for (cid, (snap, cs, parts)) in decoded_cells {
-                let mut cell = CellWorld::from_snapshot(cid, &snap, level_for_cell(cid))
-                    .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
-                {
-                    let world = &mut cell.sim_mut().world;
-                    let mut streams = world.resource_mut::<Streams>();
-                    streams.shared = parts.shared_rng;
-                    streams.authority = parts.authority_rng;
-                    world.resource_mut::<crate::world::scripts::Scripts>().state =
-                        ScriptState::join_campaign_cell(camp_scripts.clone(), cs);
-                }
-                cell.apply_campaign(universe.campaign());
+                let cell = restore(parts, (snap, cs))?;
                 universe.insert_restored_cell(cid, parts.frame, cell);
+            }
+            if universe.mode().is_multi_cell() {
+                universe.publish();
             }
         }
 

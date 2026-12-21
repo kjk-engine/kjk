@@ -104,6 +104,8 @@ crates/sim_world/src/combat/bar.rs EMPTY  # an empty slot's wire tag
 crates/sim_world/src/combat/bar.rs FILLED  # the action bar's layout: the slots its own fill uses
 crates/sim_world/src/combat/bar.rs KEPT  # the action bar's layout: the slots the HUD always shows
 crates/sim_world/src/combat/bar.rs MINE  # format bit index: preserves Contents::others bit layout across older saves
+crates/sim/src/campaign_merge.rs AMOUNT  # the range of the integer that keeps an amount, from nothing up
+crates/sim/src/campaign_merge.rs INFLUENCE  # the range of an influence value, up to script::party::MAX_INFLUENCE
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim_world/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim_world/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace

@@ -1569,13 +1569,15 @@ impl Action {
             IN_CELL => {
                 let cell = crate::CellId(input.u32()?);
                 let inner_at = input.at();
-                let inner = Action::decode(input)?;
-                if matches!(inner, Action::InCell { .. }) {
+                let inner = input.u8()?;
+                // The tag is refused before the action behind it is read. A peer
+                // could otherwise nest enough of them to overflow the stack.
+                if inner == IN_CELL {
                     return Err(input.invalid("nested in-cell action", inner_at));
                 }
                 Action::InCell {
                     cell,
-                    action: Box::new(inner),
+                    action: Box::new(Action::decode_tag(input, inner, inner_at)?),
                 }
             }
             _ => return Err(input.invalid("action", at)),

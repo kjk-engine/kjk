@@ -15,7 +15,8 @@
 //! - Minigame track splines & obstacle bounds (`minigame::rules`)
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sim::module::Bulk;
 
@@ -77,136 +78,76 @@ impl<'a> SimBoundsCtx<'a> {
         }
     }
 
-    fn disk_get(&self, tag: &str, model: &str) -> Option<Vec<u8>> {
-        let bakes = self.bakes?;
-        let model_lower = model.to_ascii_lowercase();
-        let module_lower = self.module.to_ascii_lowercase();
+    /// The kind and key under which one model's derived value is stored on disk.
+    fn disk_key(&self, bakes: &Bakes, tag: &str, model: &str) -> (String, store::Key) {
         let key = store::Key::of(
             &format!("sim-bounds/v{SIM_BOUNDS_VERSION}/{tag}"),
             &[
                 &bakes.world,
                 self.game.as_bytes(),
-                module_lower.as_bytes(),
-                model_lower.as_bytes(),
+                self.module.to_ascii_lowercase().as_bytes(),
+                model.to_ascii_lowercase().as_bytes(),
             ],
         );
         let kind = format!("bake/{}/{SIM_BOUNDS_KIND_SUFFIX}", self.game);
-        bakes.store.get(&kind, &key)
+        (kind, key)
     }
 
-    fn disk_put(&self, tag: &str, model: &str, bytes: &[u8]) {
-        let Some(bakes) = self.bakes else {
-            return;
-        };
-        let model_lower = model.to_ascii_lowercase();
-        let module_lower = self.module.to_ascii_lowercase();
-        let key = store::Key::of(
-            &format!("sim-bounds/v{SIM_BOUNDS_VERSION}/{tag}"),
-            &[
-                &bakes.world,
-                self.game.as_bytes(),
-                module_lower.as_bytes(),
-                model_lower.as_bytes(),
-            ],
-        );
-        let kind = format!("bake/{}/{SIM_BOUNDS_KIND_SUFFIX}", self.game);
-        let _ = bakes.store.put(&kind, &key, bytes);
+    /// One model's derived value: from memory, else from disk, else from `build`.
+    fn model_value<V: Clone>(
+        &self,
+        memory: &Mutex<HashMap<String, V>>,
+        tag: &str,
+        model: &str,
+        decode: impl FnOnce(&[u8]) -> Option<V>,
+        encode: impl FnOnce(&V) -> Vec<u8>,
+        build: impl FnOnce() -> V,
+    ) -> V {
+        kept(memory, self.scoped_key(model), || {
+            let Some(bakes) = self.bakes else {
+                return build();
+            };
+            let (kind, key) = self.disk_key(bakes, tag, model);
+            if let Some(value) = bakes.store.get(&kind, &key).and_then(|raw| decode(&raw)) {
+                return value;
+            }
+            let value = build();
+            let _ = bakes.store.put(&kind, &key, &encode(&value));
+            value
+        })
     }
 
     pub fn drawn_boxes(&self, model: &str, build: impl FnOnce() -> Arc<[Bulk]>) -> Arc<[Bulk]> {
-        let key = self.scoped_key(model);
-        if let Some(hit) = self
-            .cache
-            .drawn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return Arc::clone(hit);
-        }
-        if let Some(bytes) = self.disk_get("drawn", model)
-            && let Some(decoded) = decode_bulks(&bytes)
-        {
-            let arc: Arc<[Bulk]> = Arc::from(decoded);
-            self.cache
-                .drawn
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, Arc::clone(&arc));
-            return arc;
-        }
-        let val = build();
-        self.disk_put("drawn", model, &encode_bulks(&val));
-        self.cache
-            .drawn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Arc::clone(&val));
-        val
+        self.model_value(
+            &self.cache.drawn,
+            "drawn",
+            model,
+            |raw| decode_bulks(raw).map(Arc::from),
+            |boxes| encode_bulks(boxes),
+            build,
+        )
     }
 
     pub fn door_open_ms(&self, model: &str, build: impl FnOnce() -> u16) -> u16 {
-        let key = self.scoped_key(model);
-        if let Some(&hit) = self
-            .cache
-            .door_open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit;
-        }
-        if let Some(bytes) = self.disk_get("door-open", model)
-            && let Ok(arr) = <[u8; 2]>::try_from(bytes.as_slice())
-        {
-            let val = u16::from_le_bytes(arr);
-            self.cache
-                .door_open
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, val);
-            return val;
-        }
-        let val = build();
-        self.disk_put("door-open", model, &val.to_le_bytes());
-        self.cache
-            .door_open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val);
-        val
+        self.model_value(
+            &self.cache.door_open,
+            "door-open",
+            model,
+            |raw| raw.try_into().ok().map(u16::from_le_bytes),
+            |ms| ms.to_le_bytes().to_vec(),
+            build,
+        )
     }
 
     pub fn door_opens_twice(&self, model: &str, build: impl FnOnce() -> bool) -> bool {
-        let key = self.scoped_key(model);
-        if let Some(&hit) = self
-            .cache
-            .door_opens_twice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit;
-        }
-        if let Some(bytes) = self.disk_get("door-twice", model)
-            && bytes.len() == 1
-        {
-            let val = bytes[0] != 0;
-            self.cache
-                .door_opens_twice
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, val);
-            return val;
-        }
-        let val = build();
-        self.disk_put("door-twice", model, &[u8::from(val)]);
-        self.cache
-            .door_opens_twice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val);
-        val
+        self.model_value(
+            &self.cache.door_opens_twice,
+            "door-twice",
+            model,
+            decode_flag,
+            encode_flag,
+            build,
+        )
     }
 
     pub fn transitions(
@@ -214,132 +155,53 @@ impl<'a> SimBoundsCtx<'a> {
         model: &str,
         build: impl FnOnce() -> Vec<(u16, u32)>,
     ) -> Vec<(u16, u32)> {
-        let key = self.scoped_key(model);
-        if let Some(hit) = self
-            .cache
-            .transitions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit.clone();
-        }
-        if let Some(bytes) = self.disk_get("transitions", model)
-            && let Some(decoded) = decode_transitions(&bytes)
-        {
-            self.cache
-                .transitions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, decoded.clone());
-            return decoded;
-        }
-        let val = build();
-        self.disk_put("transitions", model, &encode_transitions(&val));
-        self.cache
-            .transitions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val.clone());
-        val
+        self.model_value(
+            &self.cache.transitions,
+            "transitions",
+            model,
+            decode_transitions,
+            |clips| encode_transitions(clips),
+            build,
+        )
     }
 
     pub fn standing_bulk(&self, model: &str, build: impl FnOnce() -> Option<Bulk>) -> Option<Bulk> {
-        let key = self.scoped_key(model);
-        if let Some(&hit) = self
-            .cache
-            .standing_bulk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit;
-        }
-        if let Some(bytes) = self.disk_get("standing", model)
-            && let Some(decoded) = decode_opt_bulk(&bytes)
-        {
-            self.cache
-                .standing_bulk
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, decoded);
-            return decoded;
-        }
-        let val = build();
-        self.disk_put("standing", model, &encode_opt_bulk(val));
-        self.cache
-            .standing_bulk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val);
-        val
+        self.model_value(
+            &self.cache.standing_bulk,
+            "standing",
+            model,
+            decode_opt_bulk,
+            |bulk| encode_opt_bulk(*bulk),
+            build,
+        )
     }
 
     pub fn attacks(&self, model: &str, build: impl FnOnce() -> (u16, bool)) -> (u16, bool) {
-        let key = self.scoped_key(model);
-        if let Some(&hit) = self
-            .cache
-            .attacks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit;
-        }
-        if let Some(bytes) = self.disk_get("attacks", model)
-            && bytes.len() == 3
-        {
-            let val = (u16::from_le_bytes([bytes[0], bytes[1]]), bytes[2] != 0);
-            self.cache
-                .attacks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, val);
-            return val;
-        }
-        let val = build();
-        let mut raw = [0u8; 3];
-        raw[..2].copy_from_slice(&val.0.to_le_bytes());
-        raw[2] = u8::from(val.1);
-        self.disk_put("attacks", model, &raw);
-        self.cache
-            .attacks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val);
-        val
+        self.model_value(
+            &self.cache.attacks,
+            "attacks",
+            model,
+            |raw| match *raw {
+                [low, high, melee] => Some((u16::from_le_bytes([low, high]), melee != 0)),
+                _ => None,
+            },
+            |&(ms, melee)| {
+                let [low, high] = ms.to_le_bytes();
+                vec![low, high, u8::from(melee)]
+            },
+            build,
+        )
     }
 
     pub fn humanoid(&self, model: &str, build: impl FnOnce() -> bool) -> bool {
-        let key = self.scoped_key(model);
-        if let Some(&hit) = self
-            .cache
-            .humanoid
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit;
-        }
-        if let Some(bytes) = self.disk_get("humanoid", model)
-            && bytes.len() == 1
-        {
-            let val = bytes[0] != 0;
-            self.cache
-                .humanoid
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, val);
-            return val;
-        }
-        let val = build();
-        self.disk_put("humanoid", model, &[u8::from(val)]);
-        self.cache
-            .humanoid
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val);
-        val
+        self.model_value(
+            &self.cache.humanoid,
+            "humanoid",
+            model,
+            decode_flag,
+            encode_flag,
+            build,
+        )
     }
 
     pub fn camera_clips(
@@ -347,41 +209,21 @@ impl<'a> SimBoundsCtx<'a> {
         model: &str,
         build: impl FnOnce() -> Vec<(String, u32)>,
     ) -> Vec<(String, u32)> {
-        let key = self.scoped_key(model);
-        if let Some(hit) = self
-            .cache
-            .camera_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit.clone();
-        }
-        if let Some(bytes) = self.disk_get("cam-clips", model)
-            && let Some(decoded) = decode_cam_clips(&bytes)
-        {
-            self.cache
-                .camera_clips
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, decoded.clone());
-            return decoded;
-        }
-        let val = build();
-        self.disk_put("cam-clips", model, &encode_cam_clips(&val));
-        self.cache
-            .camera_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val.clone());
-        val
+        self.model_value(
+            &self.cache.camera_clips,
+            "cam-clips",
+            model,
+            decode_cam_clips,
+            |clips| encode_cam_clips(clips),
+            build,
+        )
     }
 
     pub fn body_clips(
         &self,
         table_key: &[u8],
-        build: impl FnOnce() -> BTreeMap<(u16, u16), u32>,
-    ) -> BTreeMap<(u16, u16), u32> {
+        build: impl FnOnce() -> BodyClipTable,
+    ) -> BodyClipTable {
         let mut scoped =
             Vec::with_capacity(self.game.len() + self.module.len() + table_key.len() + 4);
         scoped.push(SIM_BOUNDS_VERSION);
@@ -390,22 +232,8 @@ impl<'a> SimBoundsCtx<'a> {
         scoped.extend_from_slice(self.module.as_bytes());
         scoped.push(0);
         scoped.extend_from_slice(table_key);
-        if let Some(hit) = self
-            .cache
-            .body_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&scoped)
-        {
-            return (**hit).clone();
-        }
-        let val = build();
-        self.cache
-            .body_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(scoped, Arc::new(val.clone()));
-        val
+        let table = kept(&self.cache.body_clips, scoped, || Arc::new(build()));
+        Arc::unwrap_or_clone(table)
     }
 
     pub fn minigame(
@@ -419,67 +247,68 @@ impl<'a> SimBoundsCtx<'a> {
             module.to_ascii_lowercase(),
             per_player_hp,
         );
-        if let Some(hit) = self
-            .cache
-            .minigame
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return hit.clone();
-        }
-        let val = build();
-        self.cache
-            .minigame
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, val.clone());
-        val
+        kept(&self.cache.minigame, key, build)
     }
+}
+
+/// The value that `memory` has under `key`, or the one that `make` returns.
+///
+/// A cancelled load reads empty data, so a value made during one is returned to
+/// that load and never kept. The next load then makes it again from whole data.
+fn kept<K: Eq + Hash, V: Clone>(
+    memory: &Mutex<HashMap<K, V>>,
+    key: K,
+    make: impl FnOnce() -> V,
+) -> V {
+    if let Some(hit) = locked(memory).get(&key) {
+        return hit.clone();
+    }
+    let value = make();
+    if !rules::task_budget::is_tainted_or_cancelled() {
+        locked(memory).insert(key, value.clone());
+    }
+    value
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SimBoundsCache {
     pub fn clear(&self) {
-        self.drawn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.door_open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.door_opens_twice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.transitions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.standing_bulk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.attacks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.humanoid
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.camera_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.body_clips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.minigame
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        let SimBoundsCache {
+            drawn,
+            door_open,
+            door_opens_twice,
+            transitions,
+            standing_bulk,
+            attacks,
+            humanoid,
+            camera_clips,
+            body_clips,
+            minigame,
+        } = self;
+        locked(drawn).clear();
+        locked(door_open).clear();
+        locked(door_opens_twice).clear();
+        locked(transitions).clear();
+        locked(standing_bulk).clear();
+        locked(attacks).clear();
+        locked(humanoid).clear();
+        locked(camera_clips).clear();
+        locked(body_clips).clear();
+        locked(minigame).clear();
+    }
+}
+
+fn encode_flag(flag: &bool) -> Vec<u8> {
+    vec![u8::from(*flag)]
+}
+
+fn decode_flag(raw: &[u8]) -> Option<bool> {
+    match *raw {
+        [flag] => Some(flag != 0),
+        _ => None,
     }
 }
 

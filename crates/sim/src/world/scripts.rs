@@ -285,6 +285,26 @@ impl Scripts {
     pub(super) fn invalidate_goods(&mut self) {
         self.gathered = None;
     }
+
+    /// Has the next step gather the goods again, even one in which nothing
+    /// else is due.
+    pub(crate) fn gather_goods_again(&mut self) {
+        self.members.clear();
+        self.gathered = None;
+    }
+
+    /// The items the party holds: its goods and what its members here wear.
+    pub(crate) fn party_items(&self) -> BTreeSet<u32> {
+        party_items(&self.state, &self.members).collect()
+    }
+}
+
+/// The items in the party's goods and those `members` wear.
+fn party_items<'a>(state: &'a State, members: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    [crate::inventory::PARTY]
+        .into_iter()
+        .chain(members.iter().copied())
+        .flat_map(|holder| state.items.held_ids(holder))
 }
 
 /// All that the players' goods (`State::goods`) and the characters' usable
@@ -453,22 +473,32 @@ fn kill_xp(
     let worth = || {
         let thing = view.thing(dead)?;
         let character = thing.character?;
-        let main = view
-            .thing(view.first_main_character(&state.party))?
-            .character?;
+        let main = (view.thing(view.first_main_character(&state.party)))
+            .and_then(|main| main.character)
+            .map(|main| (main.faction, main.level));
+        let (faction, level) = match main {
+            Some(main) => main,
+            // The main character is in another cell of the universe. The XP
+            // says which level it reaches (`Classes::potential_level`).
+            None if view.party_view.is_some() => {
+                let level = u8::try_from(state.pc_level()).unwrap_or(0).max(1);
+                (crate::combat::sheet::factions::PLAYER, level)
+            }
+            None => return None,
+        };
         if character.party
             || !view
                 .module
                 .repute
                 .with(&state.reputation)
-                .hostile(character.faction, main.faction)
+                .hostile(character.faction, faction)
         {
             return None;
         }
         let facts = view.facts(dead)?;
         let experience = library.experience();
         let xp = state.xp(crate::inventory::PARTY);
-        let potential = library.classes().potential_level(main.level, xp);
+        let potential = library.classes().potential_level(level, xp);
         if crate::combat::passive::Game::named(&view.module.game)
             != crate::combat::passive::Game::Tsl
         {
@@ -484,7 +514,7 @@ fn kill_xp(
             } else {
                 script::global(&state.numbers, script::xp::PC_LEVEL)
                     .and_then(|level| u8::try_from(*level).ok())
-                    .unwrap_or(main.level)
+                    .unwrap_or(level)
             };
             (facts.multiplier_set, pc_level)
         });
@@ -1919,11 +1949,7 @@ pub(super) fn scripts(
     // global so), then its unacquire hook for each lost (`GetModuleItemLost`;
     // TSL's Ebon Hawk tells the mine is gone so). What its members wear is
     // the party's too: a weapon put back is neither.
-    let mut held: Vec<u32> = [crate::inventory::PARTY]
-        .iter()
-        .chain(&members)
-        .flat_map(|holder| state.items.held_ids(*holder))
-        .collect();
+    let mut held: Vec<u32> = party_items(state, &members).collect();
     held.sort_unstable();
     held.dedup();
     // On nearly every step the party holds what it held on the last one.
@@ -2721,9 +2747,7 @@ impl SimWorld {
         {
             let mut scripts = self.world.resource_mut::<Scripts>();
             scripts.state = state;
-            // The goods are gathered from it again on the next step.
-            scripts.members.clear();
-            scripts.gathered = None;
+            scripts.gather_goods_again();
             scripts.told_ai_styles = None;
         }
         // Pre-bump saves only kept script-changed object factions in script state.
@@ -2799,7 +2823,6 @@ impl SimWorld {
                 .trace
                 .push(format!("left behind: {left} scripts and queues waiting"));
         }
-        campaign.watch.held = None;
         campaign.party.selection = None;
         campaign.party.restrict = false;
         carried.state = State::join_campaign_cell(campaign, cell);
