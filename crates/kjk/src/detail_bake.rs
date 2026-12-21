@@ -826,8 +826,10 @@ fn new_lightmaps(
         let Some(drawn) = drawn else {
             continue;
         };
-        // The room, as its own first lightmap names it, as `texels` names it.
-        let room = (object.model.ir.meshes.iter())
+        // The room, as the first lightmap it is drawn with names it, as
+        // `texels` names it for the room's placeables.
+        let room = (drawn.iter())
+            .filter(|mesh| mesh.skin.is_none() && mesh.uv2.len() == mesh.positions.len())
             .find_map(|mesh| mesh.lightmap.as_deref())
             .map_or_else(
                 || object.model.ir.name.to_ascii_lowercase(),
