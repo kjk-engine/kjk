@@ -45,9 +45,9 @@ use kjk_game::hardware_budget::{
 use kjk_game::lifecycle::Installer;
 use kjk_game::probe_kit::{Checks, not_installed};
 use kjk_game::scene::{
-    BLOCKS_ON_GPU, Culling, KeepSceneTexturePixels, SceneContent, SceneEntity, SharedImages,
-    TEXTURE_SIDE, current_anisotropy, image as plain_image, material_image,
-    reset_upload_fallback_count, set_anisotropy_for_probe, texture_side, upload_fallback_count,
+    BLOCKS_ON_GPU, Culling, KeepSceneTexturePixels, SceneEntity, SharedImages, TEXTURE_SIDE,
+    current_anisotropy, image as plain_image, material_image, reset_upload_fallback_count,
+    set_anisotropy_for_probe, set_primary_scene_world, texture_side, upload_fallback_count,
 };
 use kjk_game::stream_loader::{CellKey, SceneInputs, StreamLoader};
 use kjk_game::vram_pool::{
@@ -64,7 +64,7 @@ use crate::ray_structures::{
     probe_gather_rooms_slot_isolation, spatial_sort_key,
 };
 use crate::spawn::{
-    AnimatedMaterials, SceneTextures, Spawner, init_streaming_resources, spawn_scene,
+    AnimatedMaterials, SceneTextures, Spawner, add_spawn_systems, init_streaming_resources,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -1549,10 +1549,8 @@ fn build_minimal_spawn_app(gpu_class: GpuStreamingClass) -> App {
         .init_resource::<kjk_game::pipelines::WarmupModule>()
         .init_resource::<PrimaryRaySlot>();
     init_streaming_resources(&mut app);
-    app.insert_resource(gpu_class).add_systems(
-        Update,
-        spawn_scene.run_if(resource_exists_and_changed::<SceneContent>),
-    );
+    app.insert_resource(gpu_class);
+    add_spawn_systems(&mut app);
     app
 }
 
@@ -1672,9 +1670,7 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         None,
         None,
     ));
-    app_potato
-        .world_mut()
-        .insert_resource(SceneContent(Box::new(scene_a1)));
+    set_primary_scene_world(app_potato.world_mut(), Box::new(scene_a1));
     app_potato.update();
     let timing_a1 = app_potato
         .world()
@@ -1684,9 +1680,7 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         .cloned()
         .ok_or("spawn_timing missing on end_m01aa")?;
 
-    app_potato
-        .world_mut()
-        .insert_resource(SceneContent(Box::new(scene_b)));
+    set_primary_scene_world(app_potato.world_mut(), Box::new(scene_b));
     app_potato.update();
     let potato_hits_ab = app_potato.world().resource::<AssetTexturePool>().live_hits;
     let potato_dormant = app_potato
@@ -1725,9 +1719,7 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
     }
 
     // Revisit end_m01aa -> verify zero fallback & clean teardown.
-    app_potato
-        .world_mut()
-        .insert_resource(SceneContent(Box::new(scene_a2)));
+    set_primary_scene_world(app_potato.world_mut(), Box::new(scene_a2));
     app_potato.update();
     let potato_hits_aba = app_potato.world().resource::<AssetTexturePool>().live_hits;
     if potato_hits_aba <= potato_hits_ab {
@@ -1740,9 +1732,7 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
     //    bypassing pool) must match pooled spawn 100% on scene facts, lights & entities!
     let mut app_cold = build_minimal_spawn_app(discrete_8g_class());
     app_cold.world_mut().insert_resource(KeepSceneTexturePixels);
-    app_cold
-        .world_mut()
-        .insert_resource(SceneContent(Box::new(scene_b_cold)));
+    set_primary_scene_world(app_cold.world_mut(), Box::new(scene_b_cold));
     app_cold.update();
     let cold_b_facts = app_cold
         .world()
@@ -1803,9 +1793,10 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         None,
     );
     let mut app_dgpu = build_minimal_spawn_app(dgpu_class);
-    app_dgpu.world_mut().insert_resource(SceneContent(Box::new(
-        prep_d_a1.scene.ok_or("dgpu a1 missing")?,
-    )));
+    set_primary_scene_world(
+        app_dgpu.world_mut(),
+        Box::new(prep_d_a1.scene.ok_or("dgpu a1 missing")?),
+    );
     app_dgpu.update();
 
     // Stage end_m01ab via CellUploadQueue before entering it, then spawn & adopt!
@@ -1877,9 +1868,10 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         }
     }
 
-    app_dgpu.world_mut().insert_resource(SceneContent(Box::new(
-        prep_d_b.scene.ok_or("dgpu b missing")?,
-    )));
+    set_primary_scene_world(
+        app_dgpu.world_mut(),
+        Box::new(prep_d_b.scene.ok_or("dgpu b missing")?),
+    );
     app_dgpu.update();
     let dgpu_adopted = app_dgpu
         .world()
@@ -1910,9 +1902,10 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         .world()
         .resource::<AssetTexturePool>()
         .dormant_bytes();
-    app_dgpu.world_mut().insert_resource(SceneContent(Box::new(
-        prep_d_a2.scene.ok_or("dgpu a2 missing")?,
-    )));
+    set_primary_scene_world(
+        app_dgpu.world_mut(),
+        Box::new(prep_d_a2.scene.ok_or("dgpu a2 missing")?),
+    );
     app_dgpu.update();
     let dgpu_dormant_hits = app_dgpu.world().resource::<AssetTexturePool>().dormant_hits;
     if dgpu_dormant_after_ab == 0 || dgpu_dormant_hits == 0 {

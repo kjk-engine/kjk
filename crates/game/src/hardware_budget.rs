@@ -97,6 +97,9 @@ pub struct HardwareBudget {
     pub upload_budget_bytes_throttled: usize,
     /// M2 maximum new non-primary RT room BLAS chunks built per frame.
     pub rt_room_chunks_per_frame: usize,
+    /// M3 maximum simultaneously resident render cells (1 lit primary + N-1
+    /// hidden dormant cells): `1` Potato, `2` Standard, `3` High.
+    pub max_resident_render_cells: usize,
 }
 
 /// Adapter class reported by the active render device (`RenderAdapterInfo`).
@@ -359,20 +362,27 @@ impl HardwareBudget {
             && mem_avail >= 2560 * MIB
             && cores >= 5;
 
-        let (vram_pool_dormant_bytes, vram_soft_budget_bytes, upload_us, upload_bytes) = match tier
-        {
-            StreamingTier::Potato => (0, 512 * MIB as usize, 750, 4 * MIB as usize),
+        let (
+            vram_pool_dormant_bytes,
+            vram_soft_budget_bytes,
+            upload_us,
+            upload_bytes,
+            max_resident_render_cells,
+        ) = match tier {
+            StreamingTier::Potato => (0, 512 * MIB as usize, 750, 4 * MIB as usize, 1),
             StreamingTier::Standard => (
                 192 * MIB as usize,
                 1536 * MIB as usize,
                 1500,
                 8 * MIB as usize,
+                2,
             ),
             StreamingTier::High => (
                 512 * MIB as usize,
                 2560 * MIB as usize,
                 1500,
                 8 * MIB as usize,
+                3,
             ),
         };
 
@@ -398,6 +408,7 @@ impl HardwareBudget {
             upload_budget_us_throttled: 500,
             upload_budget_bytes_throttled: 2 * MIB as usize,
             rt_room_chunks_per_frame: 1,
+            max_resident_render_cells,
         }
     }
 
@@ -433,6 +444,7 @@ impl HardwareBudget {
                 upload_budget_us_throttled: 500,
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
+                max_resident_render_cells: 1,
             },
             StreamingTier::Standard => HardwareBudget {
                 tier,
@@ -456,6 +468,7 @@ impl HardwareBudget {
                 upload_budget_us_throttled: 500,
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
+                max_resident_render_cells: 2,
             },
             StreamingTier::High => HardwareBudget {
                 tier,
@@ -479,6 +492,7 @@ impl HardwareBudget {
                 upload_budget_us_throttled: 500,
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
+                max_resident_render_cells: 3,
             },
         }
     }

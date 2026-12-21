@@ -48,6 +48,7 @@ pub fn build_stamp() -> BuildStamp {
 }
 
 pub mod acting;
+pub mod active_scenes;
 mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]

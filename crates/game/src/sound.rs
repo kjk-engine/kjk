@@ -792,7 +792,7 @@ fn clock(
     clock.0 = presented.map(|presented| shown_ms(&presented.0, waited.as_deref()));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn mix(
     (presented, swap): (
         Option<Res<PresentedSnapshot>>,
@@ -819,10 +819,11 @@ fn mix(
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
     (volumes, mut marks): (Res<Volumes>, ResMut<AudioMarks>),
-    (scene_clock, scene_time, held): (
+    (scene_clock, scene_time, held, origin): (
         Option<Res<SceneClock>>,
         Res<Time>,
         Option<Res<console::AnimationTime>>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
 ) {
     let mixing = &mut *mixing;
@@ -897,7 +898,7 @@ fn mix(
     let mut listener_eye_m = None;
     let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_camera::eye_of(camera);
+        let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))

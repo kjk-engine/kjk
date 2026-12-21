@@ -412,14 +412,14 @@ pub struct OdysseyMaterialPlugin;
 /// each one takes the shaders that match. The settings follow the area's
 /// lighting first (`settings::AreaFollowed`).
 fn follow_lights(
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    rev: Option<Res<kjk_game::scene::PrimarySceneRev>>,
     materials: Option<ResMut<Assets<OdysseyMaterial>>>,
     mut held: ResMut<FittedHeld>,
 ) {
     let now = kjk_game::light_mode::in_shaders();
     let was = held.0;
     held.set_if_neq(FittedHeld(now));
-    if scene.is_some_and(|scene| scene.is_changed())
+    if rev.is_some_and(|rev| rev.is_changed())
         && was != now
         && let Some(mut materials) = materials
     {

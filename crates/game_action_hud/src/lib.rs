@@ -246,9 +246,11 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
                 .insert_resource(OwnSeat(Seat(0)))
                 .insert_resource(SceneSwap {
                     generation: 1,
+                    session_generation: 1,
                     body: None,
                     level: sim::Level::arena(),
                     scene: false,
+                    resolver: None,
                 })
                 .insert_resource(PresentedSnapshot(
                     sim::Presented::shared(Arc::new(snap)),

@@ -428,7 +428,6 @@ fn validate_open(
 fn open(
     picker: &mut Picker,
     commands: &mut Commands,
-    content: &mut kjk_game::scene::SceneContent,
     camera_request: &mut console::CameraRequest,
     (game, module, project): (Game, &str, &str),
     folder: Option<&Path>,
@@ -456,7 +455,7 @@ fn open(
                         fov: None,
                     });
                 }
-                *content.0 = scene;
+                kjk_game::scene::set_primary_scene_commands(commands, Box::new(scene));
                 commands.insert_resource(rooms);
                 commands.remove_resource::<Picker>();
             }
@@ -479,7 +478,7 @@ fn open(
                     fov: None,
                 });
             }
-            *content.0 = scene;
+            kjk_game::scene::set_primary_scene_commands(commands, Box::new(scene));
             commands.insert_resource(state);
             commands.insert_resource(crate::ui::UiState::default());
             commands.remove_resource::<Picker>();
@@ -492,7 +491,6 @@ fn commands(
     mut picker: ResMut<Picker>,
     mut requests: ResMut<console::EditRequests>,
     mut commands: Commands,
-    mut content: ResMut<kjk_game::scene::SceneContent>,
     mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -514,7 +512,6 @@ fn commands(
                 open(
                     &mut picker,
                     &mut commands,
-                    &mut content,
                     &mut camera_request,
                     (game, module, &project),
                     folder,
@@ -529,7 +526,6 @@ fn commands(
                 open(
                     &mut picker,
                     &mut commands,
-                    &mut content,
                     &mut camera_request,
                     (game, name, name),
                     None,
@@ -566,7 +562,6 @@ fn window(
     mut contexts: EguiContexts,
     mut picker: ResMut<Picker>,
     mut commands: Commands,
-    mut content: ResMut<kjk_game::scene::SceneContent>,
     mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -769,7 +764,6 @@ fn window(
         open(
             picker,
             &mut commands,
-            &mut content,
             &mut camera_request,
             (game, &name, &name),
             None,
@@ -780,7 +774,6 @@ fn window(
         open(
             picker,
             &mut commands,
-            &mut content,
             &mut camera_request,
             (game, &module, &project),
             folder.as_deref(),

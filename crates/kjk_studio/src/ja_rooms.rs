@@ -27,7 +27,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use fmt_ja::bsp::Bsp;
 use fmt_ja::md3::Md3;
-use kjk_game::scene::{FlyCamera, FlyControls, SceneContent};
+use kjk_game::scene::{FlyCamera, FlyControls, PrimaryScene};
 use kjk_game::viewer::LoadedScene;
 use kjk_game::viewer_ja::Files;
 
@@ -740,7 +740,7 @@ fn commands(mut rooms: ResMut<Rooms>, mut requests: ResMut<console::EditRequests
 /// in the place of the ones drawn.
 fn rebuild(
     mut rooms: ResMut<Rooms>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     models: Query<&kjk_game::scene::SceneModel>,
@@ -750,6 +750,9 @@ fn rebuild(
     if !rooms.rebuild {
         return;
     }
+    let Some(scene) = primary.get() else {
+        return;
+    };
     // The level is the scene's first model, and its one mesh hangs from
     // the model's one node, once the scene has drawn it.
     let node = (models.iter())
@@ -767,7 +770,7 @@ fn rebuild(
         return;
     };
     let _ = meshes.insert(mesh.id(), kjk_game::scene::level_mesh(part));
-    (scene.0.images).replace(
+    (scene.images).replace(
         &asset_ja::level::light_name(&rooms.view_name()),
         &level.light,
         &mut images,
@@ -811,13 +814,16 @@ fn reshow(
 }
 
 /// Writes the palette anew after a change.
-fn repaint(mut rooms: ResMut<Rooms>, scene: Res<SceneContent>, mut images: ResMut<Assets<Image>>) {
+fn repaint(mut rooms: ResMut<Rooms>, primary: PrimaryScene, mut images: ResMut<Assets<Image>>) {
     if !rooms.repaint {
         return;
     }
+    let Some(scene) = primary.get() else {
+        return;
+    };
     let texture = rooms.palette_texture();
     // The image is there once the scene has drawn its first frame.
-    if (scene.0.images).replace(&rooms.palette.name, &texture, &mut images) {
+    if (scene.images).replace(&rooms.palette.name, &texture, &mut images) {
         rooms.repaint = false;
     }
 }

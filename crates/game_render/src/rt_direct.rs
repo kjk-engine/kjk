@@ -41,7 +41,7 @@ use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::light_probes::fallback_suns;
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, rt_direct_active_for};
-use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::scene::{PrimaryScene, SceneLights};
 
 const SHADER: Handle<Shader> = crate::shaders::RT_DIRECT.handle();
 
@@ -192,16 +192,16 @@ fn update_state(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     scene_lights: Option<Res<SceneLights>>,
     cameras: Query<(Entity, Has<bevy::camera::Hdr>, &Msaa, Has<RtDirectEnabled>), SceneCamera>,
-    mut last_gen: Local<(u32, bool)>,
+    mut last_gen: Local<(u32, bool, u64)>,
     mut state: ResMut<RtDirectState>,
     mut commands: Commands,
 ) {
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    let baked = primary.get().is_some_and(|s| s.baked);
     let lighting_mode = lighting
         .as_deref()
         .copied()
@@ -221,7 +221,10 @@ fn update_state(
         }
     }
 
-    if scene.as_ref().is_some_and(DetectChanges::is_changed) || (any_on && !last_gen.1) {
+    let rev = primary.rev();
+    let rev_changed = last_gen.2 != rev;
+    last_gen.2 = rev;
+    if rev_changed || (any_on && !last_gen.1) {
         last_gen.0 = last_gen.0.wrapping_add(1);
     }
     last_gen.1 = any_on;
@@ -233,10 +236,9 @@ fn update_state(
         return;
     }
 
-    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = scene.as_ref() {
-        if let Some(sun) = loaded.0.probes.sun {
+    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = primary.get() {
+        if let Some(sun) = loaded.probes.sun {
             let s2 = loaded
-                .0
                 .probes
                 .sun2
                 .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {

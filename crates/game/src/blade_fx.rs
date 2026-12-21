@@ -343,6 +343,7 @@ fn sound(
         Res<crate::sim_host::PresentedDoors>,
     ),
     cameras: Query<(&GlobalTransform, &Projection), SceneCamera>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     kotor: Option<Res<WeaponSounds>>,
 ) {
     let kotor = kotor.as_deref();
@@ -393,13 +394,14 @@ fn sound(
     let eye = cameras
         .iter()
         .next()
-        .map(|(camera, _)| crate::scene_camera::eye_of(camera).eye);
+        .map(|(camera, _)| crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye);
     if let (Some((at, from, look)), Some((camera, projection))) =
         (blades.flash, cameras.iter().next())
     {
         added.0.extend(flare(
             (at, now - from, now, look),
             camera,
+            origin.as_deref(),
             projection,
             (level, doors.of(&presented.0, &swap).as_deref()),
         ));
@@ -472,6 +474,7 @@ impl FlareLook {
 fn flare(
     (at, since, now, look): (Vec3, f32, f32, FlareLook),
     camera: &GlobalTransform,
+    origin: Option<&crate::scene::RenderOrigin>,
     projection: &Projection,
     (level, doors): (&Level, Option<&[u8]>),
 ) -> Option<asset_ja::fx::Spawned> {
@@ -479,7 +482,7 @@ fn flare(
         return None;
     }
     let to_game = crate::scene::game_to_bevy().inverse();
-    let eye = crate::scene_camera::eye_of(camera).eye;
+    let eye = crate::scene_camera::eye_of_with_origin(camera, origin).eye;
     let forward = to_game * camera.forward().as_vec3();
     let away = at - eye;
     if away.dot(forward) < 0.2 {
@@ -1233,6 +1236,7 @@ fn flare_colours() -> Result<String, String> {
             let spawned = flare(
                 (at, 50.0, 0.0, *look),
                 &camera,
+                None,
                 &projection,
                 (&level, level.states_in(&snapshot).as_deref()),
             );

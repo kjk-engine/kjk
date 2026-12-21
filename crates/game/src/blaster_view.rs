@@ -41,7 +41,7 @@ use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
 use crate::model_spawn::Batch;
-use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
 use crate::script_fx::Loaded;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::transforms::Transforms;
@@ -428,7 +428,7 @@ fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
 fn spawn<H: crate::model_spawn::RenderHub>(
     view: ResMut<BlasterView>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     shots_kotor: (
         Res<BlasterShots>,
         Option<Res<crate::weapon_sounds::WeaponSounds>>,
@@ -442,7 +442,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
     spawn_with(
         view,
         swap,
-        scene,
+        primary,
         shots_kotor,
         roots,
         models,
@@ -455,7 +455,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
 fn spawn_with(
     mut view: ResMut<BlasterView>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     (shots, kotor): (
         Res<BlasterShots>,
         Option<Res<crate::weapon_sounds::WeaponSounds>>,
@@ -514,6 +514,9 @@ fn spawn_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
+    let Some(scene) = primary.get() else {
+        return;
+    };
     for (name, model) in &mut view.models {
         let Some(Some(read)) = model.poll() else {
             continue;
@@ -526,13 +529,13 @@ fn spawn_with(
         }
         let mut spawning = Spawning {
             spawner: models.spawner(
-                (&read.textures, Some(&scene.0.images)),
-                scene.0.area_light(),
+                (&read.textures, Some(&scene.images)),
+                scene.area_light(),
                 Batch::default(),
             ),
             hazes: &mut hazes,
             textures: &read.textures,
-            lit: scene.0.lit,
+            lit: scene.lit,
             root,
             // Each batch's emitters seeded on from the copies before it.
             seed: 0x5eed ^ (copies.len() as u32).wrapping_mul(0x9e37_79b9),

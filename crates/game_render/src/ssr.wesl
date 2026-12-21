@@ -142,6 +142,7 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 
 struct DdgiProbe {
@@ -205,6 +206,11 @@ fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> v
         edge_fade = 1.0 - smoothstep(0.65, 1.0, r);
     }
     let nw = n * n;
+    let cell_bias = ddgi.header.origin_blocks.xyz * select(
+        vec3<i32>(32, 12, 32),
+        vec3<i32>(9, 6, 9),
+        is_far,
+    );
     let ax = select(1u, 0u, n.x > 0.0);
     let ay = select(3u, 2u, n.y > 0.0);
     let az = select(5u, 4u, n.z > 0.0);
@@ -229,15 +235,16 @@ fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> v
                 if tri <= 1e-4 {
                     continue;
                 }
-                let sx = u32(cell.x) & 15u;
-                let sz = u32(cell.z) & 15u;
+                let abs_cell = cell + cell_bias;
+                let sx = u32(abs_cell.x) & 15u;
+                let sz = u32(abs_cell.z) & 15u;
                 let slot = select(
-                    sx | ((u32(cell.y) & 7u) << 4u) | (sz << 7u),
-                    DDGI_FAR_BASE + (sx | ((u32(cell.y) & 15u) << 4u) | (sz << 8u)),
+                    sx | ((u32(abs_cell.y) & 7u) << 4u) | (sz << 7u),
+                    DDGI_FAR_BASE + (sx | ((u32(abs_cell.y) & 15u) << 4u) | (sz << 8u)),
                     is_far,
                 );
                 let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
-                if cs.w <= 0 || any(cs.xyz != cell) {
+                if cs.w <= 0 || any(cs.xyz != abs_cell) {
                     continue;
                 }
                 let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
