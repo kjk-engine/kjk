@@ -253,6 +253,7 @@ impl Universe {
         frame: CellFrame,
         cell: CellWorld,
     ) {
+        self.stashed_cells.remove(&cell_id);
         self.frames.insert(cell_id, frame);
         self.cells.insert(cell_id, cell);
         self.rebuild_entity_index();
