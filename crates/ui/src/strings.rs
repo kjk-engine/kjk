@@ -941,6 +941,17 @@ pub fn asks(name: &[u8], npc: &[u8]) -> Vec<u8> {
     [name, b" asks you to join: ", npc].concat()
 }
 
+/// A guest at a computer asking the host to approve the reply it picked:
+/// "Carth asks you to approve a choice: Security Terminal".
+pub fn asks_computer(name: &[u8], terminal: &[u8]) -> Vec<u8> {
+    [name, b" asks you to approve a choice: ", terminal].concat()
+}
+
+/// The keys that answer a request from a computer: "Y: approve   N: decline".
+pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
+    [accept, b": approve   ", end, b": decline"].concat()
+}
+
 /// The keys that answer a request (R5): "Y: accept   N: end".
 pub fn answers(accept: &[u8], end: &[u8]) -> Vec<u8> {
     [accept, b": accept   ", end, b": end"].concat()

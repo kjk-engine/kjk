@@ -244,6 +244,16 @@ impl Step<'_> {
         self.line(line);
     }
 
+    /// Whether `by` waits for the host to approve its reply on a computer's
+    /// screen. Its mark names that reply (`request` runs the one marked), so
+    /// pointing at another meanwhile must not move it. Picking another does.
+    pub(super) fn asks_computer(&self, by: ObjectId) -> bool {
+        by != ObjectId::INVALID
+            && self.state.talk.conversations.iter().any(|c| {
+                c.asking == by && self.library.dialogue(&c.dialog).is_some_and(is_computer)
+            })
+    }
+
     /// `by` picked a story reply of the conversation at `at`, where no PC
     /// stands: it asks the host in (R5), unless another asks already.
     pub(super) fn ask(&mut self, at: usize, by: ObjectId) {
@@ -362,8 +372,10 @@ impl Step<'_> {
     /// Conversation `id` becomes the party's, for the host to answer (R5,
     /// R12): the host's own conversations cut short (`why`; one it joined,
     /// it steps out of), the host's character its listener, every seat
-    /// gathered to its owner but those in another player's own. The
-    /// listener before; `None` when an end script ended it too.
+    /// gathered to its owner but those in another player's own. A computer's
+    /// screen becomes the host's own instead, used by the body the host acts
+    /// through (`computer_user`), and gathers nobody. The listener before;
+    /// `None` when an end script ended it too.
     pub(super) fn hand_to_host(&mut self, id: u32, why: &'static str) -> Option<ObjectId> {
         let host = self.host();
         let own: Vec<u32> = self
@@ -382,7 +394,12 @@ impl Step<'_> {
         }
         let c = &mut talk.conversations[at];
         let computer = self.library.dialogue(&c.dialog).is_some_and(is_computer);
-        let before = std::mem::replace(&mut c.listener, host[0]);
+        let [character, acting] = host;
+        let user = if computer { acting } else { character };
+        let before = std::mem::replace(&mut c.listener, user);
+        if computer {
+            c.asker = user;
+        }
         c.party = !computer;
         c.asking = ObjectId::INVALID;
         if !computer {

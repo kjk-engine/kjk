@@ -94,7 +94,7 @@ fn stacks(assets: &mut GuiAssets, goods: &Goods, pc: u32) -> (u32, u32) {
 #[derive(Default)]
 struct ShowCache {
     line: Option<Line>,
-    host_only: Option<((u32, u64), Vec<bool>)>,
+    host_only: Option<(crate::dialogue_view::Offer, Vec<bool>)>,
 }
 
 /// This player's computer conversation as the screen shows it, and its
@@ -156,10 +156,9 @@ fn view(
     let host_only = if talk.auto || snapshot.seats() <= 1 {
         Vec::new()
     } else {
-        let key = (talk.id, talk.shown_ms);
-        if cache.host_only.as_ref().is_none_or(|(of, _)| *of != key) {
+        if (cache.host_only.as_ref()).is_none_or(|(offer, _)| !offer.is(talk)) {
             cache.host_only = Some((
-                key,
+                crate::dialogue_view::Offer::of(talk),
                 crate::dialogue_view::host_only(talk, snapshot, seat, swap),
             ));
         }

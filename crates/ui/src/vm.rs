@@ -1641,6 +1641,10 @@ pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
 #[serde(default)]
 pub struct RequestsView {
     pub asks: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Which of `asks` come from a computer's screen, in the same order (one
+    /// missing does not). Accepting such a request lets the guest's choice
+    /// run and brings the host nowhere, so the card says so.
+    pub computers: Vec<bool>,
     pub accept: Vec<u8>,
     pub end: Vec<u8>,
     #[serde(with = "answer_wait")]

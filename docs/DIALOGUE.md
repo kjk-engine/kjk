@@ -922,7 +922,8 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     code 72, `Talk::quiet`). Both are kept per seat in the scripts' state,
     so a recording replays the same. A save keeps the option but no screen
     open. A computer's screen (a DLG of `ConversationType` 1) brings nobody
-    in, because one player uses a computer at a time. While more than one
+    in, because one player uses a computer at a time, and another player's
+    use of it joins nobody to it. While more than one
     player plays, each player's game sends both again as play starts or
     becomes shared, after every load or level change, and each time it
     joins the host (`game::dialogue_view::talk_options`). So the value a
@@ -991,6 +992,22 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     card"). Several guests ask each in their own
     conversation; the host's screen lists them and its keys answer the
     first.
+  - **Computers in co-op** (a DLG of `ConversationType` 1): the screen is
+    always one player's own and never a party conversation, a script's start
+    and one whose lines cannot be skipped too. A player's use makes it that
+    player's. A script's start makes it the player's whose body the script
+    names (`named_user`: Taris's strongbox starts its password screen with
+    `GetLastUsedBy()`), else the player's whose conversation asked for it,
+    else the one whose body came into the trigger, else the host's, through
+    the body the host acts through (`Step::computer_user`). A reply that
+    only takes or gives items and credits is the user's to take, a guest's
+    too (`COMPUTER_EXEMPT_ROUTINES`). A guest's pick of any other story
+    reply asks the host. Accepted, that reply runs at once and the guest
+    keeps the screen, its skills counting as before. Declined, the request
+    goes and the screen stays. While the guest waits, pointing at another
+    reply does not change what the host is asked, picking another does, and
+    a new line ends the request. A guest who drops from a locked screen
+    hands it to the body the host acts through.
   - **Locks and leaving**. A conversation locks for good
     (`locked`): a party one the game started, and a clicked cutscene,
     from its first line; one whose `EndConverAbort` may move the story
