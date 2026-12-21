@@ -993,6 +993,7 @@ pub(crate) fn tick_cell_teardown_queue(
     mut ledger: Option<ResMut<CellVramLedger>>,
     gpu_class: Option<Res<GpuStreamingClass>>,
     keep_pixels: Option<Res<KeepSceneTexturePixels>>,
+    mut facts: Option<ResMut<console::DumpFacts>>,
 ) {
     let pending = if active.has_pending_teardowns() {
         active.bypass_change_detection().take_pending_teardowns()
@@ -1164,5 +1165,16 @@ pub(crate) fn tick_cell_teardown_queue(
     queue.metrics.max_frame_us = queue.metrics.max_frame_us.max(elapsed_us);
     if hit_slice_cap {
         queue.metrics.frames_sliced += 1;
+    }
+    if let Some(facts) = facts.as_deref_mut() {
+        facts.0.insert("teardown_queue".into(), queue.facts_json());
+        if let Some(pool) = pool.as_deref() {
+            facts.0.insert("texture_pool".into(), pool.facts_json());
+            if let Some(ledger) = ledger.as_deref() {
+                facts
+                    .0
+                    .insert("vram_ledger".into(), ledger.facts_json(pool));
+            }
+        }
     }
 }
