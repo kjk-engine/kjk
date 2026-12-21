@@ -759,6 +759,10 @@ struct Passes<'g> {
     /// The sky's shape, for `Params::sky` and `Params::sky2`
     /// (`Sun::sky_shape`).
     sky: [f32; 8],
+    /// 1 when the direct pass also gives the places that count as a bake
+    /// without the placeables sees them (`Params::first_run`), and 0
+    /// otherwise.
+    first_run: f32,
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -863,8 +867,7 @@ impl Passes<'_> {
                 rays,
                 seed,
             ]);
-            // The shader does not read this value (`Params::unused`).
-            params.extend(0.0f32.to_le_bytes());
+            params.extend(self.first_run.to_le_bytes());
             params.extend(LIFT.to_le_bytes());
             params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
             params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
@@ -1030,6 +1033,9 @@ struct LampPart {
     /// Every number of every light, as bits.
     lights: Vec<u32>,
     counts: Vec<bool>,
+    /// The texels that count as a bake without the placeables sees them
+    /// (`Params::first_run`), where the bake works out its levels.
+    first_run_counts: Option<Vec<bool>>,
     vertex_counts: Vec<bool>,
     direct_dir: Vec<Vec3>,
     direct_light: Vec<Vec3>,
@@ -1563,7 +1569,7 @@ pub(super) fn bake_lights(
             [
                 four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
                 four(fact.albedo, 0.0),
-                four(fact.glow, 0.0),
+                four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
                 [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
                 [fact.uv[2].x, fact.uv[2].y, twin, 0.0],
             ]
@@ -1843,6 +1849,7 @@ pub(super) fn bake_lights(
         group,
         params,
         sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
+        first_run: if options.levels_of.is_some() { 1.0 } else { 0.0 },
         field_a,
         field_b,
         tri_light,
@@ -1852,7 +1859,7 @@ pub(super) fn bake_lights(
 
     // The vertices under a smaller placeable (`covered_vertices`).
     let covered = covered_vertices(vertices, &still, &own_lights);
-    let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds) = match &lamp_kept {
+    let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts) = match &lamp_kept {
         Some(part) => (
             part.counts.clone(),
             part.vertex_counts.clone(),
@@ -1861,6 +1868,7 @@ pub(super) fn bake_lights(
             part.probe_direct.clone(),
             part.unshadowed.clone(),
             part.kinds.clone(),
+            part.first_run_counts.clone(),
         ),
         None => {
             // The direct light, with shadows and without.
@@ -1868,6 +1876,10 @@ pub(super) fn bake_lights(
             let first = gpu.read(&passes.results)?;
             let count = points.len();
             let counts: Vec<bool> = (0..count).map(|i| first[4 * i][3] > 0.5).collect();
+            // The texels that count as a bake without the placeables sees
+            // them, for the levels the bake works out (`Params::first_run`).
+            let first_run_counts: Option<Vec<bool>> = (options.levels_of.as_ref())
+                .map(|_| (0..count).map(|i| first[4 * i + 3][0] > 0.5).collect());
             let first_counts: Vec<bool> = (0..places.len()).map(|i| first[4 * i][3] > 0.5).collect();
             let mut shadowed: Vec<Vec3> = (0..places.len())
                 .map(|i| Vec3::from_slice(&first[4 * i]))
@@ -1929,7 +1941,7 @@ pub(super) fn bake_lights(
             gpu.queue
                 .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_direct));
 
-            (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds)
+            (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts)
         }
     };
     let count = points.len();
@@ -2278,6 +2290,7 @@ pub(super) fn bake_lights(
         kept.lamps = Some(std::rc::Rc::new(LampPart {
             lights: lamp_key,
             counts: counts.clone(),
+            first_run_counts: first_run_counts.clone(),
             vertex_counts: vertex_counts.clone(),
             direct_dir: direct_dir.clone(),
             direct_light: direct_light.clone(),
@@ -2554,7 +2567,20 @@ pub(super) fn bake_lights(
         let factor = B_MEAN / mean(&|i| stored_level(unshadowed[i])).max(1e-6);
         let mut stated = read_levels(options.levels.as_deref())?;
         if let Some(levels_of) = &options.levels_of {
-            let own = own_levels(levels_of, &original, &rooms_a);
+            // The levels are measured over the texels that count without
+            // the placeables, as in the measuring run of
+            // `tools/light-kinds/rebake.sh`.
+            let first_counted: Vec<usize> = match &first_run_counts {
+                Some(first) => (0..count)
+                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map].prop.is_none())
+                    .collect(),
+                None => counted.clone(),
+            };
+            let first_original = original_levels(maps, points, &first_counted, &stored_at);
+            let first_live: Vec<(String, f32)> = (texels_by_room(maps, points, &first_counted).into_iter())
+                .map(|(room, texels)| (room, live_target(&texels)))
+                .collect();
+            let own = own_levels(levels_of, &first_original, &first_live);
             // Each area of the module adds its rooms to the one file, which
             // `bake_areas` empties before the first area.
             if let Some(path) = &levels_of.out {
@@ -4349,7 +4375,7 @@ fn original_levels(
 fn own_levels(
     levels_of: &LevelsOf,
     original: &std::collections::BTreeMap<String, (Vec3, usize, f32, f32)>,
-    rooms_a: &RoomLevels,
+    live: &[(String, f32)],
 ) -> std::collections::BTreeMap<String, f32> {
     let levels: Vec<(String, f32)> = match levels_of.of.as_str() {
         "original" => (original.iter())
@@ -4358,7 +4384,7 @@ fn own_levels(
         "lit" => (original.iter())
             .map(|(name, (_, _, squares, lumas))| (name.clone(), squares / lumas.max(1e-9)))
             .collect(),
-        _ => rooms_a.rooms.iter().map(|room| (room.name.clone(), room.target)).collect(),
+        _ => live.to_vec(),
     };
     let rounded = |level: f32| format!("{level:.4}").parse::<f32>().unwrap_or(level);
     (levels.into_iter())

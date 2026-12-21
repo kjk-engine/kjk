@@ -502,6 +502,19 @@ fn bake_areas(
         }
         outln!("wrote into {}", folder.display());
     }
+    // A module none of whose rooms has a level to work out fails, as the
+    // measuring run of `tools/light-kinds/rebake.sh` does.
+    if let Some(levels_of) = &options.levels_of
+        && let Some(path) = &levels_of.out
+    {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !text.lines().any(|line| !line.starts_with('#') && !line.trim().is_empty()) {
+            return Err(format!(
+                "no room of {} has a {} level, so the bake has no level to aim at",
+                built.name, levels_of.of
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -958,6 +971,8 @@ struct Facts {
     /// The prop it belongs to, by its number among `Texels::props`.
     /// `None` for a room's or a placeable's.
     prop: Option<u32>,
+    /// Whether it is a placeable's that blocks rays (`occluders`).
+    placeable: bool,
 }
 
 /// A placeable with a mesh the bake may light
@@ -1418,6 +1433,7 @@ fn texels(
                         glow: colour * glow,
                         mesh: mesh_number,
                         prop: None,
+                        placeable: false,
                     });
                 }
                 let Some(map) = map else {
@@ -1487,6 +1503,7 @@ fn texels(
                     glow: colour * glow,
                     mesh: mesh_number,
                     prop: None,
+                    placeable: true,
                 });
             }
         }
@@ -1710,6 +1727,7 @@ fn prop_texels(
                         glow: Vec3::ZERO,
                         mesh: mesh_number,
                         prop: Some(number),
+                        placeable: false,
                     });
                 }
                 let stored = &maps[map];
