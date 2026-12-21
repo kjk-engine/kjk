@@ -391,6 +391,7 @@ impl SimWorld {
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
+            cell_id: crate::CellId::ROOT,
             world,
             schedule,
             rows,

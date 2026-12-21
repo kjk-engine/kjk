@@ -177,7 +177,7 @@ use scene::HeldExt as _;
 #[cfg(feature = "probes")]
 pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
-mod scripts;
+pub(crate) mod scripts;
 pub use scripts::HEARTBEAT_MS;
 #[cfg(feature = "probes")]
 pub mod spawner_probes;
@@ -388,7 +388,7 @@ const USE_EVERY_MS: u64 = rules::interaction::using::EVERY_MS;
 use sim_world::NextId;
 
 #[derive(Resource)]
-struct NextCell(u32);
+pub(crate) struct NextCell(pub(crate) u32);
 
 use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 
@@ -409,12 +409,12 @@ struct Talking(Told);
 /// What players see of the items in play (`Snapshot::goods`): the
 /// authority's scripts gather it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Holding(pub std::sync::Arc<crate::inventory::Goods>);
+pub(crate) struct Holding(pub std::sync::Arc<crate::inventory::Goods>);
 
 /// The story's progress as everyone sees it (`Snapshot::progress`): the
 /// authority's scripts write it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Progressed(pub std::sync::Arc<crate::snapshot::Progress>);
+pub(crate) struct Progressed(pub std::sync::Arc<crate::snapshot::Progress>);
 
 /// The pazaak matches as everyone sees them (`Snapshot::pazaak`): the
 /// authority's scripts write them, a snapshot restores them.
@@ -431,18 +431,18 @@ struct Static(Level);
 
 /// The module the world is in, the transition asked for, the modules left.
 #[derive(Resource)]
-struct Module {
-    place: Option<Place>,
-    pending: Option<Transition>,
-    stash: Stash,
+pub(crate) struct Module {
+    pub(crate) place: Option<Place>,
+    pub(crate) pending: Option<Transition>,
+    pub(crate) stash: Stash,
     /// The area's sound as scripts set it (`snapshot::AreaSound`).
-    sound: crate::snapshot::AreaSound,
+    pub(crate) sound: crate::snapshot::AreaSound,
     /// The screen's fade as scripts set it (`snapshot::Fade`).
-    fade: Option<crate::snapshot::Fade>,
+    pub(crate) fade: Option<crate::snapshot::Fade>,
     /// The engine's fade in at the module's beginning.
-    world_fade_in: crate::snapshot::WorldFadeIn,
+    pub(crate) world_fade_in: crate::snapshot::WorldFadeIn,
     /// The video effect scripts enabled (`Snapshot::video_effect`).
-    video_effect: Option<u16>,
+    pub(crate) video_effect: Option<u16>,
     /// Every object of the area, by number: its placements and what play
     /// made (`crate::instance`).
     pub(super) instances: Instances,
@@ -470,7 +470,7 @@ struct Module {
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,
     /// What the party explored of each area's map (`crate::fog`).
-    explored: Arc<Vec<crate::fog::Explored>>,
+    pub(crate) explored: Arc<Vec<crate::fog::Explored>>,
     /// The scripts' visual effects on its doors and placeables
     /// (`crate::visuals`).
     visuals: Vec<crate::visuals::OnObject>,
@@ -906,7 +906,8 @@ type RestoreRow = (
 );
 
 pub struct SimWorld {
-    world: World,
+    pub(crate) cell_id: crate::CellId,
+    pub(crate) world: World,
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
@@ -915,6 +916,26 @@ pub struct SimWorld {
 }
 
 impl SimWorld {
+    /// This world's cell identity (`CellId::ROOT` in single-cell mode).
+    pub fn cell_id(&self) -> crate::CellId {
+        self.cell_id
+    }
+
+    /// Assigns this world's cell identity.
+    pub fn set_cell_id(&mut self, cell_id: crate::CellId) {
+        self.cell_id = cell_id;
+    }
+
+    /// Extracts the universe-global [`crate::CampaignState`] from this world.
+    pub fn extract_campaign(&self) -> crate::CampaignState {
+        crate::CampaignState::extract_from_world(&self.world)
+    }
+
+    /// Applies universe-global [`crate::CampaignState`] onto this world without
+    /// disturbing cell-local entities or `CellScriptState`.
+    pub fn apply_campaign(&mut self, campaign: &crate::CampaignState) {
+        campaign.apply_to_world(&mut self.world);
+    }
     /// Takes over what `old` worked out from what it showed and keeps
     /// across steps without it being state (the faces under the made
     /// placeables, `MadeFaces`), when both stand in the same level: each

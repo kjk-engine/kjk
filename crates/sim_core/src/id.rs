@@ -10,3 +10,8 @@ pub struct SimId(pub u32);
 /// kept when the module is stashed and entered again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct CellId(pub u32);
+
+impl CellId {
+    /// The root / single-cell identity (`CellId(0)`).
+    pub const ROOT: CellId = CellId(0);
+}

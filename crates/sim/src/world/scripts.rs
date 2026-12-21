@@ -69,7 +69,7 @@ use crate::script::actions::{Goal, Intent};
 use crate::script::dialogue::{Answer, Pick};
 use crate::script::{
     self, AREA, Change, Character, Hook, MODULE, Out, Pending, Perceived, Report, State, Thing,
-    View, Watch, Watched, perception,
+    View, Watched, perception,
 };
 use crate::snapshot::Going;
 use crate::snapshot::{SimId, lock};
@@ -2751,61 +2751,22 @@ impl SimWorld {
             report: carried.report,
             ..Scripts::default()
         };
-        let state = &mut carried.state;
-        let left =
-            state.pending.len() + state.delayed.len() + state.actions.len() + state.strikes.len();
+        // Partition state into campaign-global and cell-local halves (`PR 4.0a`)
+        // so module entry resets only cell-local queues/runtime state while
+        // preserving universe-global campaign progress.
+        let (mut campaign, mut cell) = std::mem::take(&mut carried.state).split_campaign_cell();
+        let left = cell.reset_for_module_entry();
         if left > 0 {
             carried
                 .report
                 .trace
                 .push(format!("left behind: {left} scripts and queues waiting"));
         }
-        // The module left took what waited for its own (`State::left`);
-        // what is still here is the party's, which arrives afresh. A queue
-        // dropped frees its owner: KOTOR's cutscene locks one
-        // (`SetCommandable(FALSE)`) behind a queue that ends by freeing it
-        // (Carth's walk to the Council on Dantooine, dropped by the dream:
-        // locked for good, he never rejoined).
-        state.pending.clear();
-        state.delayed.clear();
-        for id in state.actions.keys() {
-            state.uncommandable.remove(id);
-        }
-        state.actions.clear();
-        state.occupants.clear();
-        state.perceived.clear();
-        state.rounds.clear();
-        // Heartbeats a script ran keep their period in their own module.
-        state.beats.clear();
-        // What the left module's queues asked of the minds, and the world
-        // as its step last saw it: the new one's is seen afresh.
-        state.goals.clear();
-        state.intents.clear();
-        state.watch = Watch::default();
-        // Blows on their way and a screen still open are the left module's.
-        state.strikes.clear();
-        // The bodies kept after death are the left module's (their ids are
-        // its own: kept on, they named creatures of the next one).
-        state.kept.clear();
-        state.party.selection = None;
-        // The player restrict mode is the module's: TSL's asteroid walk
-        // sets it on entering (a_104per_enter, every time) and in the
-        // airlock before it (a_airlockout), and no script of the games
-        // ever turns it off. Carried on, it held for the rest of the game,
-        // and every hostile's AI that asks it (k_ai_master's perception
-        // and heartbeat) stood idle beside the player: Czerka's mercenaries
-        // in the Ithorian compound, and the companions' talk
-        // (k_hen_*dlg) refused.
-        state.party.restrict = false;
-        // The left module's conversations end without their scripts
-        // (those belong to the module left behind).
-        state.talk.conversations.clear();
-        state.talk.asked.clear();
-        state.talk.barks.clear();
-        state.talk.picked = None;
-        // Trades end with the module left (its stores stay in it), and
-        // matches (an exit's: a script's ended as it asked).
-        state.trades.clear();
+        campaign.watch.held = None;
+        campaign.party.selection = None;
+        campaign.party.restrict = false;
+        carried.state = State::join_campaign_cell(campaign, cell);
+        let state = &mut carried.state;
         state.leave_matches();
         // A module come back to: what it left waiting goes on.
         if let Some(module) = self.level().module() {

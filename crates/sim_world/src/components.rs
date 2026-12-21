@@ -599,6 +599,115 @@ impl ModComponentTables {
         (all_peers, authority)
     }
 
+    /// Serializes all non-empty `ComponentLifetime::Game` tables into
+    /// `(all_peers, authority_only)` sections for universe-global [`CampaignState`].
+    pub fn to_game_sections(&self) -> (Vec<ComponentSection>, Vec<ComponentSection>) {
+        let mut all_peers = Vec::new();
+        let mut authority = Vec::new();
+        for (idx, (desc, table)) in self.descriptors.iter().zip(&self.tables).enumerate() {
+            if table.is_empty() || self.lifetime(idx) != ComponentLifetime::Game {
+                continue;
+            }
+            let section = ComponentSection {
+                mod_id: desc.mod_id.clone(),
+                component_id: desc.component_id.clone(),
+                size: desc.size,
+                rows: table.clone(),
+            };
+            match desc.sync {
+                ComponentSync::AllPeers => all_peers.push(section),
+                ComponentSync::AuthorityOnly => authority.push(section),
+            }
+        }
+        (all_peers, authority)
+    }
+
+    /// Replaces only `ComponentLifetime::Game` tables from campaign-global sections,
+    /// leaving `Entity` and `Area` rows in this cell untouched.
+    pub fn replace_game_sections(
+        &mut self,
+        all_peers: &[ComponentSection],
+        authority: &[ComponentSection],
+    ) {
+        for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Game && !self.tables[idx].is_empty() {
+                self.tables[idx].clear();
+                self.bump_gen(idx);
+            }
+        }
+        for section in all_peers {
+            let Some(idx) = self.find_by_key(
+                &section.mod_id,
+                &section.component_id,
+                section.size,
+                ComponentSync::AllPeers,
+            ) else {
+                continue;
+            };
+            if self.lifetime(idx) == ComponentLifetime::Game {
+                for (id, bytes) in &section.rows {
+                    self.set_slice(idx, *id, bytes);
+                }
+            }
+        }
+        for section in authority {
+            let Some(idx) = self.find_by_key(
+                &section.mod_id,
+                &section.component_id,
+                section.size,
+                ComponentSync::AuthorityOnly,
+            ) else {
+                continue;
+            };
+            if self.lifetime(idx) == ComponentLifetime::Game {
+                for (id, bytes) in &section.rows {
+                    self.set_slice(idx, *id, bytes);
+                }
+            }
+        }
+    }
+
+    /// Removes and returns `(all_peers, authority_only)` sections for non-`Game`
+    /// lifetime rows matching `take` (used during cross-cell entity migration so
+    /// universe-global `Game` tables are never stripped from a cell).
+    pub fn take_non_game_entities(
+        &mut self,
+        take: impl Fn(SimId) -> bool,
+    ) -> (Vec<ComponentSection>, Vec<ComponentSection>) {
+        let mut all_peers = Vec::new();
+        let mut authority = Vec::new();
+        for idx in 0..self.descriptors.len() {
+            if self.tables[idx].is_empty() || self.lifetime(idx) == ComponentLifetime::Game {
+                continue;
+            }
+            let mut taken = Vec::new();
+            let mut kept = Vec::with_capacity(self.tables[idx].len());
+            for (id, bytes) in self.tables[idx].drain(..) {
+                if take(id) {
+                    taken.push((id, bytes));
+                } else {
+                    kept.push((id, bytes));
+                }
+            }
+            self.tables[idx] = kept;
+            if !taken.is_empty() {
+                self.bump_gen(idx);
+                let desc = &self.descriptors[idx];
+                let section = ComponentSection {
+                    mod_id: desc.mod_id.clone(),
+                    component_id: desc.component_id.clone(),
+                    size: desc.size,
+                    rows: taken,
+                };
+                match desc.sync {
+                    ComponentSync::AllPeers => all_peers.push(section),
+                    ComponentSync::AuthorityOnly => authority.push(section),
+                }
+            }
+        }
+        (all_peers, authority)
+    }
+
     /// Returns Arc-shared `(all_peers, authority_only)` sections (`Seam 7+`).
     ///
     /// - Clean ticks return cached `SharedSections` in O(1) (`Arc::clone`),
