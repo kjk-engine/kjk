@@ -25,11 +25,15 @@ pub fn profile_arg(path: &std::path::Path) -> std::ffi::OsString {
 /// spawns cannot leak past shutdown or project switch (finding 49).
 struct Running {
     stopped: bool,
+    /// How many times `stop_all` ran. A run that started before a
+    /// `stop_all` and its `reset_stopped` both ended is stopped too.
+    stops: u64,
     children: Vec<Arc<Mutex<Child>>>,
 }
 
 static RUNNING: Mutex<Running> = Mutex::new(Running {
     stopped: false,
+    stops: 0,
     children: Vec::new(),
 });
 
@@ -58,7 +62,11 @@ fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandl
 /// does. Hides any console window on Windows (finding 43) and honors
 /// `stop_all()` without spawning leaks (finding 49).
 pub fn output(mut command: Command) -> std::io::Result<Output> {
-    if lock(&RUNNING).stopped {
+    let (stops, stopped) = {
+        let running = lock(&RUNNING);
+        (running.stops, running.stopped)
+    };
+    if stopped {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
             "Studio is stopping child processes",
@@ -80,7 +88,7 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     let child = Arc::new(Mutex::new(child));
     {
         let mut running = lock(&RUNNING);
-        if running.stopped {
+        if running.stopped || running.stops != stops {
             drop(running);
             let mut guard = lock(&child);
             let _ = guard.kill();
@@ -114,7 +122,11 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
 /// as a bake that stays open for its area. Hides any console window on
 /// Windows.
 pub fn spawn_kept(mut command: Command) -> std::io::Result<Arc<Mutex<Child>>> {
-    if lock(&RUNNING).stopped {
+    let (stops, stopped) = {
+        let running = lock(&RUNNING);
+        (running.stops, running.stopped)
+    };
+    if stopped {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
             "Studio is stopping child processes",
@@ -131,7 +143,21 @@ pub fn spawn_kept(mut command: Command) -> std::io::Result<Arc<Mutex<Child>>> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let child = Arc::new(Mutex::new(command.spawn()?));
-    lock(&RUNNING).children.push(child.clone());
+    // `stop_all` may have run while the child started. It is then stopped
+    // here, as `output` does, so that no run outlives the switch or the
+    // close that stopped the others.
+    let mut running = lock(&RUNNING);
+    if running.stopped || running.stops != stops {
+        drop(running);
+        let mut guard = lock(&child);
+        let _ = guard.kill();
+        let _ = guard.wait();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Studio stopped child processes",
+        ));
+    }
+    running.children.push(child.clone());
     Ok(child)
 }
 
@@ -152,6 +178,7 @@ pub fn stop_all() {
     let children = {
         let mut running = lock(&RUNNING);
         running.stopped = true;
+        running.stops += 1;
         std::mem::take(&mut running.children)
     };
     for child in children {

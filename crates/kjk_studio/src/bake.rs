@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use studio_core::bake_serve::{Answer, Request, RequestLevels};
+
 /// A bake running.
 pub struct BakeJob {
     pub label: String,
@@ -153,9 +155,12 @@ enum Levels<'a> {
     Share(f32, &'a Path),
 }
 
-/// The tag of the lines `kjk detail-bake --serve` answers with
-/// (`detail_bake::SERVE_TAG`).
-const SERVE_TAG: &str = "detail-bake-serve";
+/// How long the open bake may write nothing before Studio takes it as hung.
+/// It is then stopped, the bake fails, and the next bake starts another.
+/// A bake writes a line at the end of each stage, and the graphics card's
+/// own wait for one chunk of work is at most 30 seconds (`WAIT_LIMIT` in
+/// `detail_bake/gpu.rs`).
+const SILENT_MOST: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// A bake that stays open for an area and its settings (`kjk detail-bake
 /// --serve`). Each bake after the first reuses what did not change, so a
@@ -165,13 +170,68 @@ struct OpenBake {
     args: Vec<std::ffi::OsString>,
     child: std::sync::Arc<Mutex<std::process::Child>>,
     input: std::process::ChildStdin,
-    /// Its answers, one a request (`SERVE_TAG`).
-    answers: Receiver<String>,
+    /// Its answers, one for each request (`studio_core::bake_serve`).
+    answers: Receiver<Answer>,
     /// What it wrote since the last request.
     log: std::sync::Arc<Mutex<String>>,
+    /// When it last wrote a line.
+    heard: std::sync::Arc<Mutex<std::time::Instant>>,
 }
 
-/// The editor's open bake, at most one.
+/// Why an open bake gave no answer.
+enum NoAnswer {
+    /// It ended, killed or crashed, or Studio stopped its runs.
+    Ended,
+    /// It wrote nothing for `SILENT_MOST`, and was stopped.
+    Silent,
+}
+
+impl OpenBake {
+    /// Whether its process still runs.
+    fn alive(&self) -> bool {
+        matches!(
+            self.child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_wait(),
+            Ok(None)
+        )
+    }
+
+    /// Its next answer. An open bake that writes nothing for `SILENT_MOST`
+    /// is stopped.
+    fn next_answer(&self) -> Result<Answer, NoAnswer> {
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            match self.answers.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(answer) => return Ok(answer),
+                Err(RecvTimeoutError::Disconnected) => return Err(NoAnswer::Ended),
+                Err(RecvTimeoutError::Timeout) => {
+                    let heard = *self
+                        .heard
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if heard.elapsed() > SILENT_MOST {
+                        crate::child::stop_kept(&self.child);
+                        return Err(NoAnswer::Silent);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last lines it wrote, joined, for an error.
+    fn log_tail(&self) -> String {
+        let log = self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tail: Vec<&str> = log.lines().rev().take(4).collect();
+        tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+    }
+}
+
+/// The editor's open bake. There is at most one at a time.
 static OPEN: Mutex<Option<OpenBake>> = Mutex::new(None);
 
 /// The command line of `plan`'s bake: everything but the lights, the output
@@ -190,38 +250,11 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
     if let Some(skylights) = &entry.skylights {
         push(&["--skylights", skylights]);
     }
-    if !entry.even {
-        push(&["--no-even"]);
-    }
     if weigh {
         push(&["--weigh"]);
     }
-    if entry.fill_stored {
-        push(&["--fill-stored"]);
-    }
-    if entry.every_room {
-        push(&["--every-room"]);
-    }
-    if entry.stored_backdrop {
-        push(&["--stored-backdrop"]);
-    }
-    if entry.open_sky {
-        push(&["--open-sky"]);
-    }
-    if !entry.sky_rooms.is_empty() {
-        push(&["--sky-rooms", &entry.sky_rooms.join(",")]);
-    }
-    for (key, value) in [
-        ("least", entry.least),
-        ("most", entry.most),
-        ("floor", entry.floor),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| Some((key.to_string(), value?)))
-    .chain(entry.sky.iter().cloned())
-    {
-        push(&[&format!("--{}", key.replace('_', "-")), &value.to_string()]);
-    }
+    let flags = entry.flags();
+    push(&flags.iter().map(String::as_str).collect::<Vec<_>>());
     if let Levels::Share(share, _) = levels {
         push(&["--levels-of", &entry.of, "--share", &share.to_string()]);
         if let Some(ceiling) = entry.ceiling {
@@ -259,43 +292,48 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
         return Err("detail-bake started without its pipes".into());
     };
     let log: std::sync::Arc<Mutex<String>> = std::sync::Arc::default();
+    let heard = std::sync::Arc::new(Mutex::new(std::time::Instant::now()));
     let (send, answers) = channel();
-    let kept = log.clone();
+    // Each line the bake writes is when it was last heard. A line that is
+    // not an answer goes in its log.
+    let note = {
+        let (log, heard) = (log.clone(), heard.clone());
+        move |line: Option<&str>| {
+            *heard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = std::time::Instant::now();
+            if let Some(line) = line {
+                let mut log = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                log.push_str(line);
+                log.push('\n');
+            }
+        }
+    };
+    let note_out = note.clone();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(output)
             .lines()
             .map_while(Result::ok)
         {
-            match line
-                .strip_prefix(SERVE_TAG)
-                .and_then(|rest| rest.strip_prefix('\t'))
-            {
+            match Answer::parse(&line) {
                 Some(answer) => {
-                    if send.send(answer.to_string()).is_err() {
+                    note_out(None);
+                    if send.send(answer).is_err() {
                         return;
                     }
                 }
-                None => {
-                    let mut log = kept
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    log.push_str(&line);
-                    log.push('\n');
-                }
+                None => note_out(Some(&line)),
             }
         }
     });
-    let kept = log.clone();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(errors)
             .lines()
             .map_while(Result::ok)
         {
-            let mut log = kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            log.push_str(&line);
-            log.push('\n');
+            note(Some(&line));
         }
     });
     let open = OpenBake {
@@ -304,35 +342,36 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
         input,
         answers,
         log,
+        heard,
     };
-    match open.answers.recv() {
-        Ok(answer) if answer == "ready" => Ok(open),
+    match open.next_answer() {
+        Ok(Answer::Ready) => Ok(open),
         Ok(answer) => {
             crate::child::stop_kept(&open.child);
-            Err(format!(
-                "detail-bake did not start: {}",
-                answer.replace('\t', " ")
-            ))
+            let why = match answer {
+                Answer::Failed(why) => why,
+                _ => "it answered before it was ready".into(),
+            };
+            Err(format!("detail-bake did not start: {why}"))
         }
-        Err(_) => {
+        Err(NoAnswer::Ended) => {
             crate::child::stop_kept(&open.child);
-            let log = open
-                .log
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let tail: Vec<&str> = log.lines().rev().take(4).collect();
-            Err(format!(
-                "detail-bake stopped: {}",
-                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
-            ))
+            Err(format!("detail-bake stopped: {}", open.log_tail()))
         }
+        Err(NoAnswer::Silent) => Err(format!(
+            "detail-bake wrote nothing for {} seconds while it started, and was stopped: {}",
+            SILENT_MOST.as_secs(),
+            open.log_tail()
+        )),
     }
 }
 
 /// One bake of `plan` into `out`, by the editor's open bake, with its
-/// output in `log`. The open bake is started first where there is none, or
-/// where its settings differ.
+/// output in `log`. The open bake is started first where there is none,
+/// where its settings differ, or where it ended since the last bake, as
+/// when Studio stopped its runs on a switch of project or the bake was
+/// killed. When it turns out to have ended as the request is sent, one
+/// more is started for the request.
 fn detail_bake(
     plan: &Plan,
     levels: &Levels,
@@ -342,48 +381,60 @@ fn detail_bake(
 ) -> Result<String, String> {
     use std::io::Write as _;
     let args = serve_args(plan, levels, weigh);
+    let request = Request::Bake {
+        lights: plan.dump.clone(),
+        out: out.to_path_buf(),
+        levels: match levels {
+            Levels::File(file) => RequestLevels::File(file.to_path_buf()),
+            Levels::Share(_, file) => RequestLevels::WorkOutInto(file.to_path_buf()),
+        },
+    }
+    .line()?;
     let mut open = OPEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if open.as_ref().is_some_and(|open| open.args != args)
-        && let Some(old) = open.take()
-    {
-        crate::child::stop_kept(&old.child);
-    }
-    if open.is_none() {
-        *open = Some(open_bake(&plan.program, args)?);
-    }
-    let Some(bake) = open.as_mut() else {
-        return Err("no open bake".into());
+    let mut tries = 0;
+    let (answer, text) = loop {
+        tries += 1;
+        if open
+            .as_ref()
+            .is_some_and(|open| open.args != args || !open.alive())
+            && let Some(old) = open.take()
+        {
+            crate::child::stop_kept(&old.child);
+        }
+        let fresh = open.is_none();
+        if fresh {
+            *open = Some(open_bake(&plan.program, args.clone())?);
+        }
+        let Some(bake) = open.as_mut() else {
+            return Err("no open bake".into());
+        };
+        bake.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let sent = (bake.input.write_all(request.as_bytes())).and_then(|()| bake.input.flush());
+        if sent.is_err() && !fresh && tries == 1 {
+            if let Some(old) = open.take() {
+                crate::child::stop_kept(&old.child);
+            }
+            continue;
+        }
+        let answer = match sent {
+            Ok(()) => bake.next_answer(),
+            Err(_) => Err(NoAnswer::Ended),
+        };
+        let text = bake
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        break (answer, text);
     };
-    bake.log
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
-    let path = |path: &Path| path.to_string_lossy().replace(['\t', '\n'], " ");
-    let (levels_file, levels_out) = match levels {
-        Levels::File(file) => (path(file), String::new()),
-        Levels::Share(_, file) => (String::new(), path(file)),
-    };
-    let request = format!(
-        "bake\t{}\t{}\t{levels_file}\t{levels_out}\n",
-        path(&plan.dump),
-        path(out)
-    );
-    let answer = bake
-        .input
-        .write_all(request.as_bytes())
-        .and_then(|()| bake.input.flush())
-        .ok()
-        .and_then(|()| bake.answers.recv().ok());
-    let text = bake
-        .log
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
     let _ = std::fs::write(log, &text);
     match answer {
-        Some(answer) if answer.starts_with("baked") => {
+        Ok(Answer::Baked(_)) => {
             // The bake's report, which the log of a bake of its own held.
             let report = std::fs::read_dir(out)
                 .into_iter()
@@ -393,25 +444,28 @@ fn detail_bake(
                 .unwrap_or_else(String::new);
             Ok(format!("{text}{report}"))
         }
-        Some(answer) => Err(format!(
-            "kjk detail-bake failed ({}): {}",
-            log.display(),
-            answer
-                .trim_start_matches("failed")
-                .trim()
-                .replace('\t', " ")
+        Ok(Answer::Failed(why)) => {
+            Err(format!("kjk detail-bake failed ({}): {why}", log.display()))
+        }
+        Ok(Answer::Ready) => Err(format!(
+            "kjk detail-bake answered that it is ready, and not with a bake ({})",
+            log.display()
         )),
-        None => {
+        Err(stopped) => {
             // The open bake stopped. The next bake starts another.
             if let Some(old) = open.take() {
                 crate::child::stop_kept(&old.child);
             }
             let tail: Vec<&str> = text.lines().rev().take(4).collect();
-            Err(format!(
-                "kjk detail-bake stopped ({}): {}",
-                log.display(),
-                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
-            ))
+            let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" / ");
+            Err(match stopped {
+                NoAnswer::Ended => format!("kjk detail-bake stopped ({}): {tail}", log.display()),
+                NoAnswer::Silent => format!(
+                    "kjk detail-bake wrote nothing for {} seconds, and was stopped ({}): {tail}",
+                    SILENT_MOST.as_secs(),
+                    log.display()
+                ),
+            })
         }
     }
 }
