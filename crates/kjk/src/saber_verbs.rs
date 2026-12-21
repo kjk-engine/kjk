@@ -1460,11 +1460,12 @@ fn cycling(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Report) {
 /// swing and the crouched lunge starts, but both attacks start no kata and
 /// forward at an enemy who lies ahead stabs no one down.
 fn one_blade_lit(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Report) {
-    let forward = Keys::press(ATTACK).with(127, 0);
-    let kata = Keys::press(ATTACK | ALT);
     // The weapon, the move tried, its setup and keys, the move looked for,
     // and whether that move starts.
-    let cases: [(Style, &str, fn(&mut Duel), Keys, Move, bool); 8] = [
+    type Case = (Style, &'static str, fn(&mut Duel), Keys, Move, bool);
+    let forward = Keys::press(ATTACK).with(127, 0);
+    let kata = Keys::press(ATTACK | ALT);
+    let cases: [Case; 8] = [
         (Style::Staff, "forward swing", nothing, forward, Move::S_T2B, true),
         (Style::Staff, "kata", nothing, kata, Move::A2_SPECIAL, true),
         (Style::Staff, "flip", nothing, forward.up(127), Move::A_FLIP_SLASH, true),
