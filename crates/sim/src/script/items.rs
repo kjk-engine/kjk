@@ -327,7 +327,11 @@ impl State {
 
     /// `count` of `item`'s stack, as its own item where the stack is more
     /// than that (the rest left where it was, `count` fewer), else the item
-    /// itself.
+    /// itself. The part is a copy of the stack, so it keeps the stack's
+    /// upgrades, charges and flags, as both games split a stack
+    /// (`CSWSItem::SplitItem` copies the item). This is the only way to take
+    /// items off a stack. An item made anew from its template would lose
+    /// what the bench fitted to the stack.
     fn part_of(&mut self, item: ObjectId, count: u16) -> ObjectId {
         let Some(from) = self
             .items
@@ -371,7 +375,9 @@ impl State {
         self.seen_templates.extend(templates);
     }
 
-    /// A new item of `facts`' template with `holder`, a stack of its own.
+    /// A new item of `facts`' template with `holder`, a stack of its own,
+    /// with no upgrades. One item taken off an existing stack is
+    /// `part_of`'s copy instead.
     fn new_item(
         &mut self,
         facts: &ItemFacts,
@@ -541,18 +547,25 @@ impl State {
         worn
     }
 
-    /// Puts `item` on `who` in `slot`, what was there back with `back` (its
-    /// carried items' holder); keeps what `who` wore before in `out`.
-    pub(crate) fn equip(&mut self, out: &mut Out, item: ObjectId, who: u32, slot: u8, back: u32) {
+    /// Puts `item` on `who` in `slot`; keeps what `who` wore before in
+    /// `out`. What was in the slot goes back to `back` (its carried items'
+    /// holder) and joins a stack it matches there (`stow`), as both games
+    /// put back the item an equip replaces. It goes back after `item` is in
+    /// the slot, so it never joins `item` itself.
+    pub(crate) fn equip(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        item: ObjectId,
+        who: u32,
+        slot: u8,
+        back: u32,
+    ) {
         if !self.items.contains_key(&item.0) {
             return;
         }
         self.wearing(out, who);
-        if let Some(was) = self.in_slot(who, slot).filter(|was| *was != item)
-            && let Some(mut was) = self.items.get_mut(&was.0)
-        {
-            (was.holder, was.slot) = (back, None);
-        }
+        let was = self.in_slot(who, slot).filter(|was| *was != item);
         if let Some(previous) = self.items.get(&item.0).map(|item| (item.holder, item.slot))
             && let (from, Some(_)) = previous
         {
@@ -561,9 +574,23 @@ impl State {
         if let Some(mut item) = self.items.get_mut(&item.0) {
             (item.holder, item.slot) = (who, Some(slot));
         }
+        if let Some(was) = was {
+            self.stow(catalog, out, was, back);
+        }
     }
 
-    /// Moves `item` to `holder`'s carried items (unequipping it).
+    /// `item` off its wearer and among `holder`'s carried items, where it
+    /// joins a stack it matches (`add_to`). Both games put an item taken
+    /// off a character back this way (`CSWSCreature::RunUnequip` adds it
+    /// to the inventory with a merge). An upgraded sword taken off goes
+    /// back onto the stack of swords upgraded the same.
+    pub(crate) fn stow(&mut self, catalog: &Catalog, out: &mut Out, item: ObjectId, holder: u32) {
+        self.carry(out, item, holder);
+        self.add_to(catalog, item.0, holder);
+    }
+
+    /// Moves `item` to `holder`'s carried items as it is, without joining
+    /// a stack. Taking an item off a character is `stow`.
     pub(crate) fn carry(&mut self, out: &mut Out, item: ObjectId, holder: u32) {
         let Some((from, slot)) = self.items.get(&item.0).map(|item| (item.holder, item.slot))
         else {
@@ -980,8 +1007,7 @@ impl State {
             let wears = passive::may_equip(&wearer.feats, &now.needs)
                 && properties::may_wear(&now.limits, wearer).is_ok();
             if !wears {
-                self.carry(out, ObjectId(item), PARTY);
-                self.add_to(catalog, item, PARTY);
+                self.stow(catalog, out, ObjectId(item), PARTY);
             }
         }
         Ok(())
@@ -1029,7 +1055,7 @@ impl State {
             && !weapon.is_some_and(|right| pairs(&right, &off))
             && let Some(off) = self.in_slot(holder, left)
         {
-            self.carry(out, off, PARTY);
+            self.stow(catalog, out, off, PARTY);
         }
     }
 
@@ -1197,7 +1223,7 @@ impl State {
                     } else {
                         holder
                     };
-                    self.carry(&mut out, off_id, dest);
+                    self.stow(catalog, &mut out, off_id, dest);
                     changed = true;
                 }
             }
@@ -1268,7 +1294,7 @@ impl State {
         }
         match action {
             Action::Equip { item, slot } | Action::EquipOn { item, slot, .. } => {
-                let (stack, facts) = self
+                let facts = self
                     .items
                     .get(&item)
                     .filter(|carried| {
@@ -1278,18 +1304,15 @@ impl State {
                         let facts = self.item_facts(catalog, &carried.template)?;
                         // As its upgrades leave it: a fitted crystal's limits
                         // are its own.
-                        Some((
-                            carried.stack,
-                            facts.fitted(carried.upgrades, &carried.fitted, catalog, &self.known),
-                        ))
+                        Some(facts.fitted(carried.upgrades, &carried.fitted, catalog, &self.known))
                     })
-                    .filter(|(_, facts)| {
+                    .filter(|facts| {
                         slot < slots::COUNT && facts.slots & 1 << slots::rules(slot) != 0
                     })
                     // A droid wears only what is for droids, a human only what
                     // is for humans (`droidorhuman`): T3-M4 takes no forearm
                     // band nor stealth unit, nor the Exile a droid's device.
-                    .filter(|(_, facts)| facts.fits(wearer.race))
+                    .filter(|facts| facts.fits(wearer.race))
                     .ok_or(Notice::CannotEquip)?;
                 if let (Limits::Kept, Some(refused)) = (limits, Self::equip_refusal(&facts, wearer))
                 {
@@ -1298,45 +1321,42 @@ impl State {
                 // The hands pair (`inventory::pairs`): an off hand takes only
                 // what goes with its main hand's weapon; a main hand's new
                 // weapon sends an off hand that no longer goes with it back.
-                if let Some(&[right, left]) = slots::SETS.iter().find(|set| set.contains(&slot)) {
-                    if slot == left {
+                let pairs = |right: &Weapon, left: &Weapon| {
+                    crate::inventory::pairs_with_rules(right, left, book)
+                };
+                let unpaired = match slots::SETS.iter().find(|set| set.contains(&slot)) {
+                    Some(&[right, left]) if slot == left => {
                         let paired = self
                             .held_weapon(catalog, who, right)
                             .zip(facts.weapon)
-                            .is_some_and(|(right, left)| {
-                                crate::inventory::pairs_with_rules(&right, &left, book)
-                            });
+                            .is_some_and(|(right, left)| pairs(&right, &left));
                         if !paired {
                             return Err(Notice::CannotEquip);
                         }
-                    } else if let Some(off) = self.held_weapon(catalog, who, left)
-                        && !facts.weapon.is_some_and(|right| {
-                            crate::inventory::pairs_with_rules(&right, &off, book)
-                        })
-                        && let Some(off) = self.in_slot(who, left)
-                    {
-                        self.carry(out, off, PARTY);
+                        None
                     }
-                }
-                let one = if stack > 1 {
-                    if let Some(mut rest) = self.items.get_mut(&item) {
-                        rest.stack -= 1;
-                    }
-                    self.new_item(&facts, PARTY, 1, None)
-                } else {
-                    ObjectId(item)
+                    Some(&[_, left]) => self
+                        .held_weapon(catalog, who, left)
+                        .filter(|off| !facts.weapon.is_some_and(|right| pairs(&right, off)))
+                        .and_then(|_| self.in_slot(who, left)),
+                    None => None,
                 };
-                self.equip(out, one, who, slot, PARTY);
+                // One of a stack, split off as a copy (`one_of`), so the
+                // upgrades fitted to the stack stay on the item worn.
+                let one = self.one_of(ObjectId(item));
+                self.equip(catalog, out, one, who, slot, PARTY);
+                if let Some(off) = unpaired {
+                    self.stow(catalog, out, off, PARTY);
+                }
             }
             Action::Unequip(slot) | Action::UnequipFrom { slot, .. } => {
-                if let Some(worn) = self.in_slot(who, slot) {
-                    self.carry(out, worn, PARTY);
-                }
                 // An off hand goes with its main hand [verify: K1's].
-                if let Some(&[_, left]) = slots::SETS.iter().find(|set| set[0] == slot)
-                    && let Some(off) = self.in_slot(who, left)
-                {
-                    self.carry(out, off, PARTY);
+                let off = slots::SETS
+                    .iter()
+                    .find(|set| set[0] == slot)
+                    .and_then(|&[_, left]| self.in_slot(who, left));
+                for worn in self.in_slot(who, slot).into_iter().chain(off) {
+                    self.stow(catalog, out, worn, PARTY);
                 }
             }
             _ => {}
