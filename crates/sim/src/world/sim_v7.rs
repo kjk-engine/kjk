@@ -1876,7 +1876,7 @@ fn exec_deal_combat_blow(
             .filter(|(_, pose)| pose.alive)
             .map(|(nbr, _)| nbr.neighbor_cell);
         if let Some(target_cell) = cross_cell {
-            let landed = matches!(c.outcome, 1 | 2 | 3);
+            let landed = matches!(c.outcome, 1..=3);
             let damage = if landed {
                 c.damage.clamp(0, MAX_MOD_BLOW_DAMAGE)
             } else {

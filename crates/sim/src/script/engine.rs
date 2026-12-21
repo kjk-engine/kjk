@@ -5274,7 +5274,6 @@ impl Engine<'_> {
                     let mut pending = Pending::new(&script, target);
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
-                    let mut pending = pending;
                     pending.origin_cell = state.current_cell;
                     state.pending.push(pending);
                 }

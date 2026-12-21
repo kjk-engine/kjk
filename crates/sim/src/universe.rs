@@ -691,10 +691,10 @@ impl Universe {
             authority_rng,
         );
         self.stashed_cells.insert(entry);
-        if self.primary_cell == cell_id {
-            if let Some(&first) = self.cells.keys().next() {
-                self.primary_cell = first;
-            }
+        if self.primary_cell == cell_id
+            && let Some(&first) = self.cells.keys().next()
+        {
+            self.primary_cell = first;
         }
         self.rebuild_entity_index();
         Ok(())
@@ -876,8 +876,10 @@ impl Universe {
         }
 
         // Evaluate universe-wide defeat (`H5` / `S11`) and build frozen `UniversePartyView`.
-        let mut party_view = UniversePartyView::default();
-        party_view.seat_cells = self.seat_cells.clone();
+        let mut party_view = UniversePartyView {
+            seat_cells: self.seat_cells.clone(),
+            ..Default::default()
+        };
         let mut total_party_bodies = 0usize;
         let mut standing_party_bodies = 0usize;
 
@@ -1074,10 +1076,20 @@ impl Universe {
             return views;
         }
         // Snapshot each active cell's level, door states, and entity poses once.
+        #[derive(Clone, Copy)]
+        struct CachedSeamEntity {
+            id: SimId,
+            pos_dst: [f32; 3],
+            alive: bool,
+            hp: i32,
+            max_hp: i32,
+            life: u8,
+            side: sim_world::object::Side,
+        }
         struct CellCache {
             level: Arc<CombatLevel>,
             door_states: Vec<u8>,
-            entities: Vec<(SimId, [f32; 3], bool, i32, i32, u8, sim_world::object::Side)>,
+            entities: Vec<CachedSeamEntity>,
         }
         let mut caches: BTreeMap<CellId, CellCache> = BTreeMap::new();
         for (&cid, cell) in &mut self.cells {
@@ -1114,15 +1126,15 @@ impl Universe {
                     sim_world::combat::Life::Dead => 2,
                 };
                 let max_hp = sheet.map_or(fighting.0.hp.max(100), |s| i32::from(s.0.max_hp) * 100);
-                entities.push((
-                    id.0,
-                    player.0.origin,
-                    fighting.0.alive(),
-                    fighting.0.hp,
+                entities.push(CachedSeamEntity {
+                    id: id.0,
+                    pos_dst: player.0.origin,
+                    alive: fighting.0.alive(),
+                    hp: fighting.0.hp,
                     max_hp,
                     life,
                     side,
-                ));
+                });
             }
             caches.insert(
                 cid,
@@ -1167,18 +1179,16 @@ impl Universe {
                 let seam_entities = dst_cache
                     .entities
                     .iter()
-                    .map(
-                        |&(id, pos_dst, alive, hp, max_hp, life, side)| SeamEntityPose {
-                            id,
-                            cell: dst,
-                            pos_in_observer_units: from_neighbor.apply_units(pos_dst),
-                            alive,
-                            hp,
-                            max_hp,
-                            life,
-                            side,
-                        },
-                    )
+                    .map(|e| SeamEntityPose {
+                        id: e.id,
+                        cell: dst,
+                        pos_in_observer_units: from_neighbor.apply_units(e.pos_dst),
+                        alive: e.alive,
+                        hp: e.hp,
+                        max_hp: e.max_hp,
+                        life: e.life,
+                        side: e.side,
+                    })
                     .collect();
                 views
                     .entry(src)
@@ -1507,14 +1517,11 @@ impl Universe {
         // B3: merge row-by-row ONLY from cells whose tables actually mutated this tick
         // (in ascending `CellId` order), so a write in Cell 0 is NEVER overwritten by
         // unchanged rows sitting in Cell 1!
-        let mut merged_all: BTreeMap<
-            (String, String),
-            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
-        > = BTreeMap::new();
-        let mut merged_auth: BTreeMap<
-            (String, String),
-            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
-        > = BTreeMap::new();
+        type MergedSections =
+            BTreeMap<(String, String), (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>)>;
+        type RtwpPartyRow = (String, String, Vec<(SimId, Vec<u8>)>);
+        let mut merged_all: MergedSections = BTreeMap::new();
+        let mut merged_auth: MergedSections = BTreeMap::new();
         for sec in self.campaign.game_components_all.as_slice() {
             let entry = merged_all
                 .entry((sec.mod_id.clone(), sec.component_id.clone()))
@@ -1534,7 +1541,7 @@ impl Universe {
 
         // Also capture any changed Classic RTwP `rtwp_party` (`Area` lifetime in single-cell,
         // synced across active cells on seamless crossings — `H3`!).
-        let mut rtwp_party_row: Option<(String, String, Vec<(SimId, Vec<u8>)>)> = None;
+        let mut rtwp_party_row: Option<RtwpPartyRow> = None;
 
         for &cid in &changed_cells {
             if let Some(cell) = self.cells.get(&cid) {
@@ -1569,10 +1576,7 @@ impl Universe {
             }
         }
 
-        let to_sections = |map: BTreeMap<
-            (String, String),
-            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
-        >| {
+        let to_sections = |map: MergedSections| {
             map.into_iter()
                 .map(|((mod_id, component_id), (size, rows))| {
                     sim_world::components::ComponentSection {
