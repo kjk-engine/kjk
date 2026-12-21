@@ -903,10 +903,137 @@ fn saber_throw_from_low_ready_and_unlit() -> Result<String, String> {
     let (barred_f, _, barred_spun) = run(Sheath::Drawn, true, 5000, true, Some(10), 5);
     let barred_ok = !barred_f.saber.on && barred_f.saber.thrown.is_none() && !barred_spun;
 
+    // 5. Mid-PUTAWAY flourish in low-ready: cuts PUTAWAY cleanly (no stale
+    //    PUTAWAY move left behind), ignites, and launches throw on tick 1.
+    let putaway_ok = {
+        let mut kit = Kit::of(&sheet);
+        kit.resolve_throw(false, Some(20));
+        let mut fighter = Fighter::fresh(10_000, 100);
+        fighter.sheath = Sheath::Fight;
+        fighter.saber.on = false;
+        fighter.saber.style = Some(Style::Staff);
+        fighter.saber.current_move = Move::PUTAWAY;
+        fighter.weapon_wait_ms = 300;
+        fighter.fp = 2700;
+        let mut ps = MotionState::standing([0.0; 3], 0.0);
+        ps.torso.timer = 300;
+        let mut rng = SimRng::new(1, 0);
+        let hostile = |_: u32| false;
+        let mut cmd = Command {
+            buttons: buttons::FORCE_POWER,
+            holds: holds::LOWERED,
+            force: FORCE_POWER_LIGHT_SABER_THROW,
+            ..Command::default()
+        };
+        let raw = cmd;
+        let mut ctx = MotionStepCtx {
+            ps: &mut ps,
+            cmd: &mut cmd,
+            raw,
+            angles_before: [0; 3],
+            animator: Animator {
+                table: &anims,
+                sent_legs: Anim::BOTH_STAND1,
+                sent_torso: Anim::BOTH_STAND1,
+            },
+            collision: &empty_world,
+            rules: &::rules::DEFAULTS,
+            time_ms: 1_000,
+            ms: 16,
+            seconds: 0.016,
+            mins: [-15.0, -15.0, -24.0],
+            maxs: [15.0, 15.0, 40.0],
+        };
+        let mut arms = Arms {
+            fighter: &mut fighter,
+            kit: &kit,
+            player: true,
+            keyed: true,
+            others: &[],
+            is_hostile: &hostile,
+            rng: &mut rng,
+            enemy: None,
+            at_rest: false,
+            drew: false,
+            rules: SaberRules::DuelAdvanced,
+            targeted: true,
+            id: SimId(1),
+            moves: MoveSite::none(),
+            motion_out: None,
+            action: Some(&driver),
+        };
+        driver.weapon_step(&mut ctx, &mut arms, false);
+        fighter.saber.on
+            && fighter.saber.thrown.is_some()
+            && fighter.saber.current_move != Move::PUTAWAY
+    };
+
+    // 6. Active non-put-away weapon wait (e.g. roll/kick recovery): respects
+    //    `weapon_wait_ms` and neither ignites nor throws early.
+    let wait_ok = {
+        let mut kit = Kit::of(&sheet);
+        kit.resolve_throw(false, Some(20));
+        let mut fighter = Fighter::fresh(10_000, 100);
+        fighter.sheath = Sheath::Drawn;
+        fighter.saber.on = false;
+        fighter.saber.style = Some(Style::Staff);
+        fighter.saber.current_move = Move::READY;
+        fighter.weapon_wait_ms = 200;
+        fighter.fp = 2700;
+        let mut ps = MotionState::standing([0.0; 3], 0.0);
+        let mut rng = SimRng::new(1, 0);
+        let hostile = |_: u32| false;
+        let mut cmd = Command {
+            buttons: buttons::FORCE_POWER,
+            holds: holds::LOWERED,
+            force: FORCE_POWER_LIGHT_SABER_THROW,
+            ..Command::default()
+        };
+        let raw = cmd;
+        let mut ctx = MotionStepCtx {
+            ps: &mut ps,
+            cmd: &mut cmd,
+            raw,
+            angles_before: [0; 3],
+            animator: Animator {
+                table: &anims,
+                sent_legs: Anim::BOTH_STAND1,
+                sent_torso: Anim::BOTH_STAND1,
+            },
+            collision: &empty_world,
+            rules: &::rules::DEFAULTS,
+            time_ms: 1_000,
+            ms: 16,
+            seconds: 0.016,
+            mins: [-15.0, -15.0, -24.0],
+            maxs: [15.0, 15.0, 40.0],
+        };
+        let mut arms = Arms {
+            fighter: &mut fighter,
+            kit: &kit,
+            player: true,
+            keyed: true,
+            others: &[],
+            is_hostile: &hostile,
+            rng: &mut rng,
+            enemy: None,
+            at_rest: false,
+            drew: false,
+            rules: SaberRules::DuelAdvanced,
+            targeted: true,
+            id: SimId(1),
+            moves: MoveSite::none(),
+            motion_out: None,
+            action: Some(&driver),
+        };
+        driver.weapon_step(&mut ctx, &mut arms, false);
+        !fighter.saber.on && fighter.saber.thrown.is_none()
+    };
+
     check(
-        held_ok && tap_ok && low_fp_ok && barred_ok,
+        held_ok && tap_ok && low_fp_ok && barred_ok && putaway_ok && wait_ok,
         format!(
-            "held={held_ok} (on={} thrown={} spun={held_spun}), tap={tap_ok} (on={} thrown={} fp={} spun={tap_spun}), low_fp={low_fp_ok}, barred={barred_ok}",
+            "held={held_ok} (on={} thrown={} spun={held_spun}), tap={tap_ok} (on={} thrown={} fp={} spun={tap_spun}), low_fp={low_fp_ok}, barred={barred_ok}, putaway={putaway_ok}, wait={wait_ok}",
             held_f.saber.on,
             held_f.saber.thrown.is_some(),
             tap_f.saber.on,

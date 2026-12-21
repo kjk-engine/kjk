@@ -1695,6 +1695,22 @@ fn furniture_tops() -> Result<String, String> {
             "thin half-wall before floor: a walk got {hw_walk:.2} m, a jump {hw_jump:.2} m, a Force jump {hw_flight:.2} m"
         ));
     }
+    // A thin rail with walkable floor straight behind it but an open drop to
+    // one side must still keep its edge wall whole (never loosening the side
+    // checks).
+    let mut ledge_floor = rect([0.0, -4.0], [4.0, 0.0]);
+    ledge_floor.extend(rect([1.8, 0.85], [4.0, 3.0]));
+    let ledge_solids = [
+        ([1.0, 0.32, 0.0], [3.0, 0.53, 1.0f32]),
+        ([1.8, 0.0, -0.1], [4.0, 3.0, 0.0]),
+        ([-10.0, -10.0, 4.0], [10.0, 10.0, 4.1]),
+    ];
+    let [ledge_walk, ledge_jump, ..] = edge_runs(&ledge_floor, &ledge_solids, 2.0);
+    if !(stopped(ledge_walk) && stopped(ledge_jump)) {
+        wrong.push(format!(
+            "thin rail before floor with open side drop: a walk got {ledge_walk:.2} m, a jump {ledge_jump:.2} m"
+        ));
+    }
     if wrong.is_empty() {
         Ok(
             "a jump passes the wall in a crate under a roof; a walk and a Force jump do not; under the sky, before open ground, lower than a step, taller than the jump, a rail or a parapet, the wall stops a walk and a jump"

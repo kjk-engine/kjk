@@ -648,11 +648,12 @@ impl Step<'_, '_> {
             self.torso_follows_legs();
         }
         if self.can_power_throw_now(arms) {
-            arms.fighter.weapon_wait_ms = 0;
-            self.ps.torso.timer = 0;
-            self.ignite(arms);
-            if self.throw(arms, blade) {
-                return true;
+            self.cut_put_away(arms);
+            if arms.fighter.weapon_wait_ms < 1 {
+                self.ignite(arms);
+                if self.throw(arms, blade) {
+                    return true;
+                }
             }
         }
         let wants = self.either_held();

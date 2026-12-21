@@ -743,10 +743,12 @@ impl Step<'_, '_> {
 
     /// Whether the command asks to throw the lightsaber in hand via the
     /// Force power button (`throw::is_throw`) AND all launch preconditions
-    /// (known/unbarred throw, FP, not gripped/stunned/thrown, and clear ahead)
-    /// are met.
+    /// (known/unbarred throw, FP, not gripped/stunned/thrown, no active
+    /// non-put-away weapon wait, and clear ahead) are met.
     pub(super) fn can_power_throw_now(&self, arms: &Arms) -> bool {
-        arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
+        let ready = arms.fighter.weapon_wait_ms < 1 || arms.fighter.saber.current_move == PUTAWAY;
+        ready
+            && arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
             && self.0.can_power_throw(arms)
             && self.has_throw_room()
     }

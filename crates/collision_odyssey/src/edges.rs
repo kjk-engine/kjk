@@ -1133,15 +1133,13 @@ pub(crate) fn furniture_top(
             }
         };
         let [back, one, two] = BEHIND.each_ref().map(behind_it);
-        let closed = if thin {
-            // A thin top (half-wall, counter, bench) only opens a jumpable
-            // slot when walkable floor lies straight behind it, not when a
-            // wall or shallow shelf lies behind a railing.
-            back == Behind::Floor
-        } else {
-            (one == Behind::Floor && two == Behind::Floor)
-                || ![back, one, two].contains(&Behind::Open)
-        };
+        // A thin top (half-wall, counter, bench) only opens a jumpable slot
+        // when walkable floor also lies straight behind it, never loosening
+        // the surrounding closed-behind check (so an open drop to either side
+        // still keeps the edge wall whole).
+        let closed = ((one == Behind::Floor && two == Behind::Floor)
+            || ![back, one, two].contains(&Behind::Open))
+            && (!thin || back == Behind::Floor);
         closed.then_some(top - UNDER_TOP)
     })
 }

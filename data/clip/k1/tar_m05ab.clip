@@ -1,4 +1,4 @@
-# Taris Upper Sewers, k1 tar_m05ab. Format: crates/collision/src/clip_file.rs.
+# Taris Lower Sewers, k1 tar_m05ab. Format: crates/collision/src/clip_file.rs.
 # Check with `kjk collision audit k1 tar_m05ab`.
 #
 # Catwalk railings and sewer channel edges opened furniture-top windows that let

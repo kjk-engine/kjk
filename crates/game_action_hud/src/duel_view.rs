@@ -520,26 +520,26 @@ pub(crate) fn uninstall(world: &mut World) {
 
 /// Filters `candidates` (`duel.warn` fighters) to those that can actually
 /// threaten the local viewer: fighters hostile to the viewer's body `mine`
-/// (or friendly party members only when `friendly_fire == FriendlyFire::Full`),
-/// and when the viewer has no body (`mine == None`, e.g. dead or controlling
-/// the remote droid), only fighters hostile to at least one living party body.
+/// (or friendly party members whenever `friendly_fire` does not spare
+/// `Relation::Party`, matching `sim`'s `foes()`), and when the viewer has no
+/// body (`mine == None`, e.g. dead or controlling the remote droid), only
+/// fighters hostile to at least one living party body.
 fn filter_warned(
     candidates: &[SimId],
     bodies: &BTreeMap<u32, Body>,
     mine: Option<&Body>,
     party_ids: &[SimId],
-    full_friendly_fire: bool,
+    friendly_fire: sim::combat::FriendlyFire,
     hostile: &impl Fn(&Body, &Body) -> bool,
 ) -> Vec<SimId> {
+    let party_hurts = !friendly_fire.spares(sim::combat::Relation::Party);
     let mut out = Vec::new();
     for &id in candidates {
         let Some(attacker) = bodies.get(&id.0) else {
             continue;
         };
         let threatens = match mine {
-            Some(mine) => {
-                hostile(attacker, mine) || (full_friendly_fire && party_ids.contains(&id))
-            }
+            Some(mine) => hostile(attacker, mine) || (party_hurts && party_ids.contains(&id)),
             None => party_ids
                 .iter()
                 .filter_map(|p| bodies.get(&p.0))
@@ -615,8 +615,15 @@ fn warning(
             .filter(|entity| snapshot.in_party(entity))
             .map(|entity| entity.id)
             .collect();
-        let full_ff = swap.level.friendly_fire() == sim::combat::FriendlyFire::Full;
-        filter_warned(&candidates, &bodies, mine, &party_ids, full_ff, &hostile)
+        let friendly_fire = swap.level.friendly_fire();
+        filter_warned(
+            &candidates,
+            &bodies,
+            mine,
+            &party_ids,
+            friendly_fire,
+            &hostile,
+        )
     } else {
         Vec::new()
     };
@@ -984,25 +991,42 @@ pub fn probes() -> sim::probe::Checks {
                 &body_map,
                 mine,
                 &party_ids,
-                false,
+                sim::combat::FriendlyFire::Off,
                 &sym_hostile,
             );
-            let ff_full =
-                filter_warned(&candidates, &body_map, mine, &party_ids, true, &sym_hostile);
+            let ff_area = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                sim::combat::FriendlyFire::Area,
+                &sym_hostile,
+            );
+            let ff_full = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                sim::combat::FriendlyFire::Full,
+                &sym_hostile,
+            );
             let no_body = filter_warned(
                 &candidates,
                 &body_map,
                 None,
                 &party_ids,
-                false,
+                sim::combat::FriendlyFire::Off,
                 &sym_hostile,
             );
             let ok = ff_off == vec![SimId(3)]
+                && ff_area == vec![SimId(2), SimId(3)]
                 && ff_full == vec![SimId(2), SimId(3)]
                 && no_body == vec![SimId(3)];
             check(
                 ok,
-                format!("ff_off={ff_off:?}, ff_full={ff_full:?}, no_body={no_body:?}"),
+                format!(
+                    "ff_off={ff_off:?}, ff_area={ff_area:?}, ff_full={ff_full:?}, no_body={no_body:?}"
+                ),
             )
         }),
         ("enemy_stamina_bar_only_when_used", {

@@ -534,6 +534,16 @@ type Out<'a> = (&'a mut Vec<Cue>, &'a mut Vec<Burst>);
 /// A snapshot, its instances, and KOTOR's weapon sounds.
 type Met<'a> = (&'a Snapshot, &'a Instances, Option<&'a WeaponSounds>);
 
+/// Whether a block involves a lightsaber (either fighter holds one, or KOTOR
+/// weapon-sound data did not load so we fall back to lightsaber sounds).
+fn has_saber_in_block(
+    defender_saber: Option<bool>,
+    attacker_saber: Option<bool>,
+    has_kotor_sounds: bool,
+) -> bool {
+    defender_saber.is_some() || attacker_saber.is_some() || !has_kotor_sounds
+}
+
 /// Gain of KOTOR's weapon clash layered onto a non-saber perfect block.
 const CLASH_PERFECT_GAIN: f32 = 1.8;
 
@@ -708,13 +718,16 @@ fn changes(
         };
         let perfect = (perfect.iter()).any(|&(id, _)| id == entity.id || id == by);
         let other = cast::entity(snapshot, by);
-        let has_saber = saber.is_some()
-            || other.is_some_and(|other| held_saber(other, objects).is_some())
-            || kotor.is_none();
+        let other_saber = other.and_then(|other| held_saber(other, objects));
+        let has_saber = has_saber_in_block(saber, other_saber, kotor.is_some());
         let striker = other.and_then(row);
-        let parry = striker.map(|(kotor, row)| kotor.parry(row, &mut rng));
+        // For non-saber blocks where the striker has no weapon-sound row (e.g.
+        // unarmed/creature), fall back to the defender's own weapon-sound row
+        // so the parry is not silent.
+        let non_saber_row = striker.or_else(|| (!has_saber).then(|| row(entity)).flatten());
+        let parry = non_saber_row.map(|(kotor, row)| kotor.parry(row, &mut rng));
         let clash = (perfect && !has_saber)
-            .then(|| striker.and_then(|(kotor, row)| kotor.clash(row, &mut rng)))
+            .then(|| non_saber_row.and_then(|(kotor, row)| kotor.clash(row, &mut rng)))
             .flatten();
         cues.extend(block_cues(
             perfect,
@@ -1241,6 +1254,15 @@ fn block_sounds() -> Result<String, String> {
             vec![(ring, PERFECT_GAIN)],
         ),
     ];
+    let saber_checks_ok = has_saber_in_block(Some(false), None, true)
+        && has_saber_in_block(None, Some(true), true)
+        && has_saber_in_block(Some(false), Some(false), true)
+        && !has_saber_in_block(None, None, true)
+        && has_saber_in_block(None, None, false);
+    if !saber_checks_ok {
+        return Err("has_saber_in_block classification mismatch".into());
+    }
+    let row_count = rows.len();
     let wrong: Vec<String> = (rows.into_iter())
         .filter_map(|(name, perfect, has_saber, parry, clash, want)| {
             let cues = block_cues(
@@ -1256,7 +1278,7 @@ fn block_sounds() -> Result<String, String> {
         })
         .collect();
     match wrong.is_empty() {
-        true => Ok(format!("{} rows right", 9)),
+        true => Ok(format!("{row_count} rows right")),
         false => Err(wrong.join("; ")),
     }
 }
