@@ -154,13 +154,15 @@ def sculpt_a3_natural_sweep(
     z_mm = V[:, 2] * 1000.0
     ax_mm = np.abs(x_mm)
 
-    # 2. Smooth lumbar & posterolateral flank fill (fixes 52° ski-slope!)
+    # 2. Smooth lumbar & posterolateral flank fill (fixes 52° ski-slope and bridges smoothly
+    #    through y=1040..980 into the upper glute with ZERO side-profile shelf/bend!)
     LUMBAR_MAIN = [
         (1180, 0.0), (1160, -1.5), (1140, -5.8), (1120, -10.8), (1100, -14.2),
-        (1080, -15.8), (1060, -14.0), (1040, -9.8), (1020, -4.8), (1000, 0.0),
+        (1080, -15.6), (1060, -14.0), (1040, -11.6), (1020, -9.0), (1000, -5.4),
+        (980, -2.0), (960, 0.0),
     ]
     LUMBAR_FLANK = [(1160, 0.0), (1140, -2.5), (1120, -5.8), (1100, -3.2), (1080, 0.0)]
-    dz_lumbar = eval_smoothed_curve_mm(y_mm, LUMBAR_MAIN, half_win_mm=10, passes=2)
+    dz_lumbar = eval_smoothed_curve_mm(y_mm, LUMBAR_MAIN, half_win_mm=12, passes=2)
     dz_flank = eval_smoothed_curve_mm(y_mm, LUMBAR_FLANK, half_win_mm=10, passes=2) * smoothstep01((ax_mm - 45.0) / 30.0)
     w_post = smoothstep01((15.0 - z_mm) / 32.0)
     w_lat = smoothstep01((165.0 - ax_mm) / 65.0)
@@ -169,48 +171,54 @@ def sculpt_a3_natural_sweep(
 
     # 3. Plump pressed-together buttocks + A3 Natural Sweep upper-buttock heart/peach contour
     t_arch = np.clip(ax_mm / 112.0, 0.0, 1.0)
-    y_rim = 974.0 + 38.0 * (np.sin(math.pi * t_arch) ** 0.85)
+    y_rim = 968.0 + 28.0 * (np.sin(math.pi * t_arch) ** 0.85)
     y_bot = 856.0 + 14.0 * smoothstep01((ax_mm - 55.0) / 48.0)
 
     w_y_bot = smoothstep01((y_mm - (y_bot - 12.0)) / 36.0)
-    w_y_top = 1.0 - smoothstep01((y_mm - (y_rim - 12.0)) / 24.0)
+    # Wide smooth upper roll-off (62 mm) cross-fading cleanly with lumbar fill -> zero waistband shelf!
+    w_y_top = 1.0 - smoothstep01((y_mm - (y_rim - 34.0)) / 62.0)
     w_cheek_y = w_y_bot * w_y_top
     z_glute_post = smoothstep01((-55.0 - z_mm) / 30.0)
 
-    # Tight skin-to-skin medial contact closure (strictly monotonic -> 0 flips!)
+    # Tight skin-to-skin medial contact closure (strictly monotonic -> 0 flips!),
+    # easing gently above y=942..980 mm to eliminate upper-cleft pinching.
     pull_frac = 0.78 * np.exp(-((ax_mm / 20.5) ** 1.65))
-    w_press_y = smoothstep01((y_mm - 856.0) / 22.0) * (1.0 - smoothstep01((y_mm - 960.0) / 28.0))
+    w_press_y = smoothstep01((y_mm - 856.0) / 22.0) * (1.0 - smoothstep01((y_mm - 942.0) / 38.0))
     dx_press = -np.sign(x_mm) * (ax_mm * pull_frac) * w_press_y * z_glute_post
 
     # Raise overly deep cleft chasm floor to realistic pressed-skin contact depth
     w_floor_x = 1.0 - smoothstep01(ax_mm / 13.5)
-    w_floor_y = smoothstep01((y_mm - 865.0) / 22.0) * (1.0 - smoothstep01((y_mm - 958.0) / 26.0))
-    dz_floor_lift = -17.0 * w_floor_x * w_floor_y * z_glute_post
+    w_floor_y = smoothstep01((y_mm - 865.0) / 22.0) * (1.0 - smoothstep01((y_mm - 948.0) / 32.0))
+    dz_floor_lift = -16.5 * w_floor_x * w_floor_y * z_glute_post
 
     # Plump medial & central convex dome
     convex_wall = 1.0 - np.exp(-((ax_mm / 9.2) ** 1.75))
-    w_medial_fill = convex_wall * (1.0 - smoothstep01((ax_mm - 34.0) / 48.0))
+    w_medial_fill = convex_wall * (1.0 - smoothstep01((ax_mm - 28.0) / 36.0))
     w_overall_plump = convex_wall * (1.0 - smoothstep01((ax_mm - 62.0) / 56.0))
-    dz_medial_plump = -10.0 * w_medial_fill * w_cheek_y * z_glute_post
-    dz_body_plump = -3.0 * w_overall_plump * w_cheek_y * z_glute_post
+    dz_medial_plump = -8.6 * w_medial_fill * w_cheek_y * z_glute_post
+    dz_body_plump = -3.6 * w_overall_plump * w_cheek_y * z_glute_post
 
-    # A3 Natural Sweep upper-buttock crown (5.5 mm) & gentle curved sacral/iliac transition (2.4 mm)
+    # A3 Natural Sweep upper-buttock heart/peach contour:
+    # Focused in the medial-to-mid upper cheek (|x|=6..48 mm) so it sweeps cleanly upward and outward
+    # from the top of the cleft in Rear 180° WITHOUT protruding past the 90° lateral silhouette!
     dy_rim = y_mm - y_rim
-    w_sweep_x = smoothstep01((ax_mm - 6.0) / 18.0) * (1.0 - smoothstep01((ax_mm - 66.0) / 44.0))
+    w_sweep_x = smoothstep01((ax_mm - 6.0) / 14.0) * (1.0 - smoothstep01((ax_mm - 24.0) / 26.0))
     w_z_up = smoothstep01((-46.0 - z_mm) / 28.0)
-    crown_prof = np.exp(-0.5 * ((dy_rim + 15.0) / 15.0) ** 2) * (1.0 - smoothstep01((dy_rim + 1.0) / 14.0))
-    dz_upper_crown = -5.5 * w_sweep_x * crown_prof * w_z_up
+    crown_prof = np.exp(-0.5 * ((dy_rim + 12.0) / 18.0) ** 2) * (1.0 - smoothstep01((dy_rim + 2.0) / 22.0))
+    dz_upper_crown = -3.0 * w_sweep_x * crown_prof * w_z_up
 
-    w_above_x = 1.0 - smoothstep01((ax_mm - 68.0) / 38.0)
-    above_prof = smoothstep01((dy_rim - 1.0) / 10.0) * np.exp(-0.5 * ((dy_rim - 16.0) / 15.0) ** 2)
-    dz_upper_hollow = +2.4 * w_above_x * above_prof * w_z_up
+    # Subtle central sacral-triangle recession strictly inside |x| < 38 mm (zero dent on 90° side profile!)
+    w_above_x = 1.0 - smoothstep01((ax_mm - 18.0) / 20.0)
+    above_prof = smoothstep01((dy_rim - 2.0) / 12.0) * np.exp(-0.5 * ((dy_rim - 18.0) / 18.0) ** 2)
+    dz_upper_hollow = +2.2 * w_above_x * above_prof * w_z_up
 
+    # Soft un-pinched sacral apex transition
     w_sacral_apex = (
-        np.exp(-0.5 * ((y_mm - 986.0) / 13.0) ** 2)
-        * (1.0 - smoothstep01((ax_mm - 4.0) / 14.0))
+        np.exp(-0.5 * ((y_mm - 978.0) / 16.0) ** 2)
+        * (1.0 - smoothstep01((ax_mm - 4.0) / 16.0))
         * smoothstep01((-55.0 - z_mm) / 25.0)
     )
-    dz_sacral_apex = -2.2 * w_sacral_apex
+    dz_sacral_apex = -0.8 * w_sacral_apex
 
     # Soft natural lower-cheek roundness
     w_lower_x = smoothstep01((ax_mm - 12.0) / 16.0) * (1.0 - smoothstep01((ax_mm - 62.0) / 45.0))
@@ -239,12 +247,37 @@ def sculpt_a3_natural_sweep(
     flips = count_flips(V_orig, V, F)
     V_f32 = V.astype(np.float32)
     move_mm = np.linalg.norm(V_f32.astype(np.float64) - V_orig.astype(np.float32).astype(np.float64), axis=1) * 1000.0
+
+    # Automated 10 mm horizontal-slice 90° side-profile smoothness audit (guards against waistband bend!)
+    ys_chk = list(range(1130, 930, -10))
+    v0, v1, v2p = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    z_sil = []
+    for y_cur in ys_chk:
+        ym = y_cur * 1e-3
+        pts = []
+        for a, b in ((v0, v1), (v1, v2p), (v2p, v0)):
+            ya, yb = a[:, 1], b[:, 1]
+            m = ((ya <= ym) & (yb > ym)) | ((yb <= ym) & (ya > ym))
+            if m.any():
+                t = (ym - ya[m]) / (yb[m] - ya[m])
+                pts.append(a[m] + t[:, None] * (b[m] - a[m]))
+        P = np.concatenate(pts, axis=0)
+        z_sil.append(float(P[P[:, 2] < 0.0, 2].min() * 1000.0))
+    d1_sil = [z_sil[i + 1] - z_sil[i] for i in range(len(z_sil) - 1)]
+    d2_sil = [d1_sil[i] - d1_sil[i - 1] for i in range(1, len(d1_sil))]
+    # Waistband/lumbar transition zone y = 1120..980 mm (indices 1..14)
+    wb_d1 = [abs(d1_sil[i]) for i, y_cur in enumerate(ys_chk[:-1]) if 980 <= y_cur <= 1120]
+    wb_d2 = [abs(d2_sil[i - 1]) for i, y_cur in enumerate(ys_chk[:-1]) if i > 0 and 980 <= y_cur <= 1120]
+
     audit = {
         "flips": flips,
         "max_move_mm": round(float(move_mm.max()), 3),
         "front_z_ge_15_max_mm": round(float(move_mm[V_orig[:, 2] >= 0.015].max()), 6),
         "bra_y_ge_1180_max_mm": round(float(move_mm[pin_bra].max()), 6),
         "locked_chest_moved": int((move_mm[locked_chest] > 0.0).sum()),
+        "side_wb_max_d1_10mm": round(float(max(wb_d1)), 2),
+        "side_wb_max_d2_10mm": round(float(max(wb_d2)), 2),
+        "glute_peak_z_mm": round(float(min(z_sil)), 2),
     }
     return V, N_out, audit
 
@@ -472,7 +505,7 @@ def compute_contact_split_loop_normals(V_bl, F, V_mhr):
     w_split_v = (
         (ax_mm < 1.0).astype(np.float64)
         * smoothstep01((y_mm - 852.0) / 14.0)
-        * (1.0 - smoothstep01((y_mm - 968.0) / 22.0))
+        * (1.0 - smoothstep01((y_mm - 955.0) / 23.0))
         * smoothstep01((-50.0 - z_mm) / 20.0)
     )
     loop_v = F.reshape(-1)
@@ -747,6 +780,12 @@ def main():
     assert aud0["front_z_ge_15_max_mm"] == 0.0 and aud1["front_z_ge_15_max_mm"] == 0.0
     assert aud0["bra_y_ge_1180_max_mm"] == 0.0 and aud1["bra_y_ge_1180_max_mm"] == 0.0
     assert aud0["locked_chest_moved"] == 0 and aud1["locked_chest_moved"] == 0
+    assert aud0["side_wb_max_d1_10mm"] <= 7.5 and aud1["side_wb_max_d1_10mm"] <= 7.5, (
+        f"Side waistband slope too steep: LOD0={aud0['side_wb_max_d1_10mm']}, LOD1={aud1['side_wb_max_d1_10mm']}"
+    )
+    assert aud0["side_wb_max_d2_10mm"] <= 1.8 and aud1["side_wb_max_d2_10mm"] <= 1.8, (
+        f"Side waistband bend too sharp: LOD0={aud0['side_wb_max_d2_10mm']}, LOD1={aud1['side_wb_max_d2_10mm']}"
+    )
 
     # Save versioned non-destructive `female_posterior_a3_bind.npz`
     save_bind = {k: bs[k] for k in bs.files}

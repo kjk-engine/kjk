@@ -330,7 +330,7 @@ def split_uv_submesh(
     """Extracts a UV-split triangle sub-mesh keeping exact `(vi, tci)` uniqueness and returning `orig_vi`.
     When `contact_split_mhr_V` is supplied (Female A3 pressed-together glutes), applies exact C0
     skin-to-skin split contact normals to the UV-split midline seam vertices along the gluteal
-    cleft (y=852..968 mm, blending cleanly back to welded normals over y=968..990 mm)."""
+    cleft (y=852..955 mm, blending cleanly back to welded normals over y=955..978 mm)."""
     sel_f = faces[face_mask]
     sel_tf = tcf[face_mask]
     v_flat = sel_f.ravel()
@@ -377,7 +377,7 @@ def split_uv_submesh(
         w_sp = (
             (ax_mm < 1.2).astype(np.float64)
             * _smoothstep(852.0, 866.0, y_mm)
-            * (1.0 - _smoothstep(968.0, 990.0, y_mm))
+            * (1.0 - _smoothstep(955.0, 978.0, y_mm))
             * _smoothstep(50.0, 70.0, -z_mm)
         )
         n_side = np.where(out_is_L[:, None], vn_L[orig_vi], vn_R[orig_vi])
