@@ -27,7 +27,7 @@ use sim_world::universe_views::{
 };
 use sim_world::{
     Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
-    Streams,
+    PlayerSheet, Streams,
 };
 
 use crate::action::{Action, ActionRoute};
@@ -1088,8 +1088,14 @@ impl Universe {
                     .unwrap_or_default()
             };
             let mut entities = Vec::new();
-            let mut q = world.query::<(&Id, Option<&Avatar>, &Player, &Fighting)>();
-            for (id, avatar, player, fighting) in q.iter(world) {
+            let mut q = world.query::<(
+                &Id,
+                Option<&Avatar>,
+                &Player,
+                &Fighting,
+                Option<&PlayerSheet>,
+            )>();
+            for (id, avatar, player, fighting, sheet) in q.iter(world) {
                 let side = sim_world::object::Side {
                     id: id.0.0,
                     faction: fighting.0.faction.unwrap_or(0),
@@ -1098,16 +1104,17 @@ impl Universe {
                 // M10 (Opus review): carry real hp / max_hp / life so cross-seam AI
                 // never sees synthetic 100/100 values!
                 let life = match fighting.0.life {
-                    sim_world::Life::Standing => 0,
-                    sim_world::Life::Down { .. } => 1,
-                    sim_world::Life::Dead => 2,
+                    sim_world::combat::fighter::Life::Standing => 0,
+                    sim_world::combat::fighter::Life::Down { .. } => 1,
+                    sim_world::combat::fighter::Life::Dead => 2,
                 };
+                let max_hp = sheet.map_or(fighting.0.hp.max(100), |s| i32::from(s.0.max_hp) * 100);
                 entities.push((
                     id.0,
                     player.0.origin,
                     fighting.0.alive(),
                     fighting.0.hp,
-                    fighting.0.max_hp,
+                    max_hp,
                     life,
                     side,
                 ));
@@ -1211,14 +1218,14 @@ impl Universe {
                         gold_delta_sum.saturating_add(cell_gold.saturating_sub(base_gold));
                     campaign_dirty = true;
                 }
-                let cell_events = &world.resource::<crate::world::DeferredModEvents>().0;
+                let cell_events = &world.resource::<crate::kv::DeferredModEvents>().0;
                 if cell_events.len() > base_mod_events_len {
                     extra_mod_events.extend_from_slice(&cell_events[base_mod_events_len..]);
                     campaign_dirty = true;
                 }
                 let cell_mp = world
                     .resource::<crate::world::sim_v7::ModPauseState>()
-                    .snapshot();
+                    .to_snapshot();
                 if cell_mp != base_mod_pause {
                     new_mod_pause = cell_mp;
                     campaign_dirty = true;
@@ -1494,22 +1501,28 @@ impl Universe {
         // B3: merge row-by-row ONLY from cells whose tables actually mutated this tick
         // (in ascending `CellId` order), so a write in Cell 0 is NEVER overwritten by
         // unchanged rows sitting in Cell 1!
-        let mut merged_all: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>> = BTreeMap::new();
-        let mut merged_auth: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>> = BTreeMap::new();
+        let mut merged_all: BTreeMap<
+            (String, String),
+            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
+        > = BTreeMap::new();
+        let mut merged_auth: BTreeMap<
+            (String, String),
+            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
+        > = BTreeMap::new();
         for sec in self.campaign.game_components_all.as_slice() {
             let entry = merged_all
                 .entry((sec.mod_id.clone(), sec.component_id.clone()))
-                .or_default();
+                .or_insert_with(|| (sec.size, BTreeMap::new()));
             for (eid, bytes) in &sec.rows {
-                entry.insert(*eid, bytes.clone());
+                entry.1.insert(*eid, bytes.clone());
             }
         }
         for sec in self.campaign.game_components_authority.as_slice() {
             let entry = merged_auth
                 .entry((sec.mod_id.clone(), sec.component_id.clone()))
-                .or_default();
+                .or_insert_with(|| (sec.size, BTreeMap::new()));
             for (eid, bytes) in &sec.rows {
-                entry.insert(*eid, bytes.clone());
+                entry.1.insert(*eid, bytes.clone());
             }
         }
 
@@ -1524,17 +1537,17 @@ impl Universe {
                 for sec in all_g {
                     let entry = merged_all
                         .entry((sec.mod_id, sec.component_id))
-                        .or_default();
+                        .or_insert_with(|| (sec.size, BTreeMap::new()));
                     for (eid, bytes) in sec.rows {
-                        entry.insert(eid, bytes);
+                        entry.1.insert(eid, bytes);
                     }
                 }
                 for sec in auth_g {
                     let entry = merged_auth
                         .entry((sec.mod_id, sec.component_id))
-                        .or_default();
+                        .or_insert_with(|| (sec.size, BTreeMap::new()));
                     for (eid, bytes) in sec.rows {
-                        entry.insert(eid, bytes);
+                        entry.1.insert(eid, bytes);
                     }
                 }
                 for (idx, desc) in tables.descriptors().iter().enumerate() {
@@ -1550,15 +1563,19 @@ impl Universe {
             }
         }
 
-        let to_sections = |map: BTreeMap<(String, String), BTreeMap<SimId, Vec<u8>>>| {
+        let to_sections = |map: BTreeMap<
+            (String, String),
+            (sim_core::hooks::ComponentSize, BTreeMap<SimId, Vec<u8>>),
+        >| {
             map.into_iter()
-                .map(
-                    |((mod_id, component_id), rows)| sim_world::components::ComponentSection {
+                .map(|((mod_id, component_id), (size, rows))| {
+                    sim_world::components::ComponentSection {
                         mod_id,
                         component_id,
+                        size,
                         rows: rows.into_iter().collect(),
-                    },
-                )
+                    }
+                })
                 .collect::<Vec<_>>()
         };
         let next_all = to_sections(merged_all);
