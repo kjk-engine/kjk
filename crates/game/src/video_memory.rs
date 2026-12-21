@@ -977,35 +977,69 @@ fn allowance_probe() -> Result<String, String> {
     )
 }
 
+/// A device that refuses allocations past `percent` of the card's budget of
+/// `budget` bytes, with `room` bytes left under that percent.
+#[cfg(feature = "probes")]
+struct TightDevice {
+    probe: ProbeDevice,
+    room: u64,
+    percent: u8,
+    budget: u64,
+}
+
+/// What `tight_device` found: a device, or a note on why this machine
+/// cannot make one.
+#[cfg(feature = "probes")]
+enum Tight {
+    Device(TightDevice),
+    Note(String),
+}
+
+#[cfg(feature = "probes")]
+impl Tight {
+    /// The device, or the note that the probe returns as its result.
+    fn device(self) -> Result<TightDevice, String> {
+        match self {
+            Tight::Device(device) => Ok(device),
+            Tight::Note(note) => Err(note),
+        }
+    }
+}
+
 /// A device that refuses allocations past a percent of the card's budget,
 /// as `refused_probe` makes it, and the room left under that percent. A
 /// note is returned instead when this machine cannot make one.
 #[cfg(feature = "probes")]
-fn tight_device() -> Result<Result<(ProbeDevice, u64, u8, u64), String>, String> {
+fn tight_device() -> Result<Tight, String> {
     let first = match ProbeDevice::open(None) {
         Ok(first) => first,
-        Err(why) => return Ok(Err(format!("{why}, so there is nothing to see"))),
+        Err(why) => return Ok(Tight::Note(format!("{why}, so there is nothing to see"))),
     };
     let Some((budget, used)) = probe_budget(&first) else {
-        return Ok(Err(format!(
+        return Ok(Tight::Note(format!(
             "{} reports no Vulkan memory budget, so wgpu refuses nothing and there is nothing to see",
             first.name
         )));
     };
     drop(first);
-    let percent = ((used + HEADROOM) * 100).div_ceil(budget.max(1));
+    let percent = ((used + PROBE_HEADROOM) * 100).div_ceil(budget.max(1));
     let Some(percent) = u8::try_from(percent).ok().filter(|percent| *percent <= 100) else {
-        return Ok(Err(format!(
+        return Ok(Tight::Note(format!(
             "{} MiB of a {} MiB budget is in use, so no percent of the budget leaves {} MiB",
             used / MIB,
             budget / MIB,
-            HEADROOM / MIB
+            PROBE_HEADROOM / MIB
         )));
     };
     let probe = ProbeDevice::open(Some(percent))?;
     let (budget, used) = probe_budget(&probe).ok_or("the budget no longer reads")?;
     let room = (budget / 100 * u64::from(percent)).saturating_sub(used);
-    Ok(Ok((probe, room, percent, budget)))
+    Ok(Tight::Device(TightDevice {
+        probe,
+        room,
+        percent,
+        budget,
+    }))
 }
 
 /// On a device that refuses allocations past the room left, a storage
@@ -1015,7 +1049,12 @@ fn tight_device() -> Result<Result<(ProbeDevice, u64, u8, u64), String>, String>
 #[cfg(feature = "probes")]
 fn refused_buffer_probe() -> Result<String, String> {
     use bevy::render::render_resource::{BufferDescriptor, BufferInitDescriptor, BufferUsages};
-    let (probe, room, percent, budget) = match tight_device()? {
+    let TightDevice {
+        probe,
+        room,
+        percent,
+        budget,
+    } = match tight_device()?.device() {
         Ok(device) => device,
         Err(note) => return Ok(note),
     };
@@ -1264,7 +1303,7 @@ fn chained_bytes(side: u32) -> u64 {
 /// On a device that shares the system's memory, such as lavapipe, a smaller
 /// try also takes a copy of its data and a staging buffer from this room.
 #[cfg(feature = "probes")]
-const HEADROOM: u64 = 512 * MIB;
+const PROBE_HEADROOM: u64 = 512 * MIB;
 
 /// The frames `refused_probe` gives its texture. The texture waits four
 /// frames for memory, and the fifth frame tries every smaller size. If none
@@ -1291,13 +1330,18 @@ fn probe_budget(_probe: &ProbeDevice) -> Option<(u64, u64)> {
 }
 
 /// A device is made that refuses any allocation past the smallest percent
-/// of the card's budget that leaves `HEADROOM` over what the program uses
+/// of the card's budget that leaves `PROBE_HEADROOM` over what the program uses
 /// when the probe begins. A texture larger than the room left under that
 /// percent is refused by wgpu, as a full card's driver refuses it. The
 /// renderer then makes it smaller, and no error reaches the program.
 #[cfg(feature = "probes")]
 fn refused_probe() -> Result<String, String> {
-    let (probe, room, percent, budget) = match tight_device()? {
+    let TightDevice {
+        probe,
+        room,
+        percent,
+        budget,
+    } = match tight_device()?.device() {
         Ok(device) => device,
         Err(note) => return Ok(note),
     };

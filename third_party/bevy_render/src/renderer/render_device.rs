@@ -320,8 +320,12 @@ impl RenderDevice {
             mapped_at_creation: len > 0,
         })?;
         if len > 0 {
-            buffer.slice(..).get_mapped_range_mut()[..desc.contents.len()]
+            let Ok(mut view) = buffer.slice(..).get_mapped_range_mut() else {
+                return None;
+            };
+            view.slice(..desc.contents.len())
                 .copy_from_slice(desc.contents);
+            drop(view);
             buffer.unmap();
         }
         Some(buffer)

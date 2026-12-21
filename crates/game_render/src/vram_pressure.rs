@@ -326,7 +326,7 @@ impl Textures<'_> {
                 fits.then(|| (self.ledger.asset_bytes(id).unwrap_or(0), id))
             })
             .collect();
-        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_unstable_by_key(|&(bytes, _)| std::cmp::Reverse(bytes));
         for (bytes, id) in candidates {
             let Some(key) = self.keys.0.get(&id).or_else(|| pool.key_of(id)).cloned() else {
                 continue;

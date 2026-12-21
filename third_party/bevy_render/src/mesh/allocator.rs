@@ -578,7 +578,7 @@ impl MeshAllocator {
         // allocated, waits, and is allocated again later.
         let mut deallocation_stage = self.slab_allocator.stage_deallocation();
         for (mesh_id, _) in &unfit {
-            for class in MESH_CLASSES {
+            for &class in MESH_CLASSES {
                 deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, class));
             }
         }
@@ -726,7 +726,7 @@ impl MeshAllocator {
         for mesh_id in meshes_to_free {
             // kjk: a mesh removed or written anew no longer waits for memory.
             self.deferred.remove(mesh_id);
-            for class in MESH_CLASSES {
+            for &class in MESH_CLASSES {
                 deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, class));
             }
         }
