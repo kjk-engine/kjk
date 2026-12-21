@@ -50,6 +50,7 @@
 //!   K1's handler asks `k_ai_master` for the round; its `ActionAttack`
 //!   becomes the mind's target for a round (`Intent`, `world::minds`).
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
@@ -1515,7 +1516,7 @@ pub(super) fn scripts(
                     .fraction
             })
         });
-        (1.0 - there - back).max(0.0) * length
+        (1.0 - there - back).fmax(0.0) * length
     };
     perceive(
         &view,

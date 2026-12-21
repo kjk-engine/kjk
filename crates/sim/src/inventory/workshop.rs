@@ -27,6 +27,7 @@
 //!   only what its table lists outside its last group (`UNMADE`: HK-50
 //!   parts, keys).
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
 use crate::wire::Writer;
@@ -144,7 +145,7 @@ impl Workshop {
     /// What breaking `piece` down yields to a maker with `rank` in the
     /// bench's skill (`yield_skill`).
     pub fn yields(&self, piece: Piece, rank: u8) -> u32 {
-        let share = (f32::from(rank) / rules::items::workbench::FULL_YIELD_RANKS).min(1.0);
+        let share = (f32::from(rank) / rules::items::workbench::FULL_YIELD_RANKS).fmin(1.0);
         let yielded = (self.price(piece) as f32 * share) as u32;
         yielded.max(1)
     }

@@ -79,7 +79,7 @@ Every player in a co-op game needs `kjk v0.26.0-rc.1`. The network protocol and 
 - While the camera is locked on, it follows the enemy, and the mouse and the right stick do not turn the view. The camera stays behind the character's back. It turns toward the enemy by half the angle between the character's back and the enemy, and never by more than 15 degrees.
 - The locked camera stands further back and lower. It pulls back only as far as it must to keep the enemy on the screen, and at most to 1.6 times its usual distance.
 - While the camera is locked on, the character always faces the enemy squarely.
-- Swap to previous interaction, Swap to next interaction and the mouse wheel move the lock to the enemy on the left or on the right. A flick of the right stick moves it to the enemy in that direction on the screen.
+- Swap to previous interaction and Swap to next interaction move the lock to the enemy on the left or on the right. A flick of the right stick moves it to the enemy in that direction on the screen. The mouse wheel does not move the lock.
 - A creature that is 2.6 meters tall or taller has four lock points, at its head, its torso and each leg.
 - When the locked enemy dies, the lock moves to the nearest other enemy. The lock lets go when the enemy is more than 30 meters away, out of sight for 1.5 seconds, or in a conversation or a movie.
 - A character with a blaster in hand cannot lock on.
@@ -93,7 +93,8 @@ Every player in a co-op game needs `kjk v0.26.0-rc.1`. The network protocol and 
 - Doors, containers, corpses and characters to talk to have one style. Enemies have a second style, and the enemy the camera is locked onto has a third. The first two styles are Vanilla by default, and the lock-on style is Dot by default.
 - Enemies are not marked by default, unless the camera is locked onto them. The option "Reticle on enemies" turns their mark on.
 - A marked target that is off the screen has a small arrow at the side of the screen that points to it.
-- Swap to previous interaction and Swap to next interaction are on the comma and the period, and on the D-pad's left and right on a controller. The mouse wheel works too. These keys first step through the target's own actions, then on to the next object within 10 meters that the character can use, in any direction. While an enemy is within reach, they step only between enemies.
+- Swap to previous interaction and Swap to next interaction are on the comma and the period, and on the D-pad's left and right on a controller. These keys first step through the target's own actions, then on to the next object within 10 meters that the character can use, in any direction. While an enemy is within reach, they step only between enemies.
+- The mouse wheel steps through the target's own actions, as in v0.25.0. It never moves to another object or to another enemy.
 - Interaction Stepping, on the Reticle Settings page, is on by default. Turning it off makes these keys only step through the target's own actions, as in v0.25.0.
 - With Interaction Stepping on, the camera turns quickly onto an object off the screen that these keys step to, while the player stands still. The camera never turns onto an enemy this way.
 

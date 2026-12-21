@@ -1001,6 +1001,7 @@ impl Server {
             collision: self.config.collision,
             allow_client_mods: self.allow_client_mods,
             ja_assets: self.ja_assets,
+            host_target: self.config.credentials.target,
         })
         .to_bytes()
     }

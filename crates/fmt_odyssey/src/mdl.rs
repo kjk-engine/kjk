@@ -19,6 +19,7 @@
 //!
 //! An "array" is (offset, count, count again).
 
+use crate::DetFloat as _;
 use std::cell::Cell;
 
 use crate::FormatError;
@@ -1483,8 +1484,8 @@ pub fn pack_quaternion(q: [f32; 4]) -> u32 {
 pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError> {
     let mut copy = Words::of(mdl)?;
     // The half angle's, for the quaternions: cos² (a/2) = (1 + cos a) / 2.
-    let half_cos = ((1.0 + cos) * 0.5).max(0.0).sqrt();
-    let half_sin = ((1.0 - cos) * 0.5).max(0.0).sqrt().copysign(sin);
+    let half_cos = ((1.0 + cos) * 0.5).fmax(0.0).sqrt();
+    let half_sin = ((1.0 - cos) * 0.5).fmax(0.0).sqrt().copysign(sin);
     let turn = |x: f32, y: f32| (cos * x - sin * y, sin * x + cos * y);
     // Rz ⊗ q, with q as (x, y, z, w).
     let spin = |q: [f32; 4]| {
@@ -1572,8 +1573,8 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
     for x in [low[0], high[0]] {
         for y in [low[1], high[1]] {
             let (tx, ty) = turn(x, y);
-            min = [min[0].min(tx), min[1].min(ty)];
-            max = [max[0].max(tx), max[1].max(ty)];
+            min = [min[0].fmin(tx), min[1].fmin(ty)];
+            max = [max[0].fmax(tx), max[1].fmax(ty)];
         }
     }
     if min.iter().chain(&max).all(|v| v.is_finite()) {
@@ -1687,8 +1688,8 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
         let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for point in points {
             for axis in 0..3 {
-                low[axis] = low[axis].min(point[axis]);
-                high[axis] = high[axis].max(point[axis]);
+                low[axis] = low[axis].fmin(point[axis]);
+                high[axis] = high[axis].fmax(point[axis]);
             }
         }
         if low[0].is_finite() {
@@ -1716,7 +1717,10 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
     }
     let (low, high) = bounds(meshes.iter().flat_map(|mesh| &mesh.positions));
     let radius = (0..3)
-        .map(|axis| (high[axis] - low[axis]).powi(2))
+        .map(|axis| {
+            let d = high[axis] - low[axis];
+            d * d
+        })
         .sum::<f32>()
         .sqrt()
         / 2.0;

@@ -1,0 +1,13 @@
+{
+  "files": [
+    "crates/session/src/ja_anims.rs",
+    "crates/asset_ja/src/level.rs",
+    "crates/asset_ja/src/level_collision.rs",
+    "crates/asset_ja/src/level_rooms.rs",
+    "crates/asset_ja/src/movers.rs",
+    "crates/map_build/src/kotor.rs",
+    "crates/game/src/stage.rs",
+    "crates/game/src/skeleton.rs",
+    "crates/game/src/stance_sets.rs"
+  ]
+}

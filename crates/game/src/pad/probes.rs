@@ -497,6 +497,7 @@ impl PadWorld {
                 SCREEN_FRAME,
                 &mut held,
                 &mut None,
+                crate::input_devices::Reading::ALL,
             );
             seen.0.extend(input.keys);
             seen.1.extend(input.raw);
@@ -914,6 +915,7 @@ fn remapped_modifier() -> Result<String, String> {
             SCREEN_FRAME,
             &mut held,
             &mut None,
+            crate::input_devices::Reading::ALL,
         );
         seen.0.extend(input.keys);
         seen.1.extend(input.raw);

@@ -2,6 +2,7 @@
 //! bound ones over the step's `View` and the scripts' `State`; every other
 //! one a counted gap.
 
+use crate::math::DetFloat as _;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -960,7 +961,7 @@ pub(super) fn destroy_going(
 }
 
 pub(super) fn seconds_ms(seconds: f32) -> u32 {
-    (seconds.max(0.0) * 1000.0).round() as u32
+    (seconds.fmax(0.0) * 1000.0).round() as u32
 }
 
 /// Who holds `item` (`GetItemPossessor`): the first PC for the party's
@@ -1705,9 +1706,10 @@ impl Engine<'_> {
                 // A cone: along the axis from the origin, within `size` of it.
                 let axis: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
                 let to: [f32; 3] = std::array::from_fn(|i| p[i] - origin[i]);
-                let length = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt().max(0.01);
+                let length = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt().fmax(0.01);
                 let along = (to[0] * axis[0] + to[1] * axis[1]) / length;
-                let across = (flat(p, origin).powi(2) - along * along).max(0.0).sqrt();
+                let flat_len = flat(p, origin);
+                let across = (flat_len * flat_len - along * along).fmax(0.0).sqrt();
                 along >= 0.0 && along <= length + size && across <= size
             }
         };
@@ -1748,7 +1750,7 @@ impl Engine<'_> {
                     .and_then(|facts| facts.senses)
                     .filter(|_| thing.character.is_some())
                     .map_or(f32::MAX, |senses| senses.hearing);
-                let near = distance(thing.position, from) <= reach.min(hearing);
+                let near = distance(thing.position, from) <= reach.fmin(hearing);
                 let number = self
                     .state
                     .patterns
@@ -5303,7 +5305,7 @@ impl Engine<'_> {
                     caller,
                     Action::Follow {
                         object: followed,
-                        range: float(args, 1).max(self.book.scripts.moves.follow_least),
+                        range: float(args, 1).fmax(self.book.scripts.moves.follow_least),
                     },
                 ),
             },
@@ -7354,7 +7356,7 @@ impl Engine<'_> {
                 Some(_) => self.queue(
                     caller,
                     Action::FollowOwner {
-                        range: float(args, 0).max(self.book.scripts.moves.follow_least),
+                        range: float(args, 0).fmax(self.book.scripts.moves.follow_least),
                     },
                 ),
                 None => Value::Int(0),

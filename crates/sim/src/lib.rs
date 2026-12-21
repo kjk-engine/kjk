@@ -88,7 +88,10 @@ mod world;
 
 pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
-pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
+pub use install::{
+    AnimMismatch, Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts,
+    format_mismatches,
+};
 #[cfg(feature = "probes")]
 pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;

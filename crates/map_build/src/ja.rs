@@ -403,8 +403,8 @@ fn origin(model: &ModelIr, floor: &[([[f32; 3]; 3], Ground)]) -> [f32; 3] {
     let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for corner in &corners {
         for axis in 0..3 {
-            low[axis] = low[axis].min(corner[axis]);
-            high[axis] = high[axis].max(corner[axis]);
+            low[axis] = collision::vector::fmin(low[axis], corner[axis]);
+            high[axis] = collision::vector::fmax(high[axis], corner[axis]);
         }
     }
     [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]]

@@ -14,6 +14,7 @@
 //! moves (`saber.rs`) add their own methods to the step's working state,
 //! [`Move`].
 
+use crate::math::DetFloat as _;
 pub(crate) mod anim;
 #[cfg(feature = "probes")]
 pub mod body_probes;
@@ -31,7 +32,7 @@ use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 pub use anim::is_kick;
 pub use anim::is_run;
 pub use anim::{
-    Anim, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple,
+    Anim, AnimDigests, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple,
     is_saber_swing_anim,
 };
 use anim::{Animator, Parts, play_flags};
@@ -647,7 +648,7 @@ impl Move<'_, '_> {
             } else {
                 divisors[1]
             };
-            speed = ((left / divisor) as f32).min(rolls.most_speed);
+            speed = ((left / divisor) as f32).fmin(rolls.most_speed);
         }
         self.speed = speed;
     }
@@ -1265,7 +1266,7 @@ impl Move<'_, '_> {
         } else {
             0.0
         };
-        let factor = (speed - drop).max(0.0) / speed;
+        let factor = (speed - drop).fmax(0.0) / speed;
         self.ps.velocity = scale(self.ps.velocity, factor);
     }
 
@@ -1276,7 +1277,7 @@ impl Move<'_, '_> {
         if add <= 0.0 {
             return;
         }
-        let amount = (rate * self.seconds * wanted).min(add);
+        let amount = (rate * self.seconds * wanted).fmin(add);
         self.ps.velocity = mad(self.ps.velocity, amount, way);
     }
 
@@ -1340,7 +1341,7 @@ impl Move<'_, '_> {
         let rate = if knocked_back {
             self.rules.movement.air.air_accelerate
         } else if self.ps.flags & motion_flags::PACED != 0 && wanted > 0.0 {
-            ground.accelerate * (ground.stop_speed / wanted).max(1.0)
+            ground.accelerate * (ground.stop_speed / wanted).fmax(1.0)
         } else {
             ground.accelerate
         };

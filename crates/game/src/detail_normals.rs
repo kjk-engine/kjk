@@ -31,7 +31,9 @@ use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{
     AlphaMask3d, Opaque3d, main_opaque_pass_3d, main_transparent_pass_3d,
 };
-use bevy::core_pipeline::prepass::{NormalPrepass, ViewPrepassTextures};
+use bevy::core_pipeline::prepass::{
+    MOTION_VECTOR_PREPASS_FORMAT, NORMAL_PREPASS_FORMAT, NormalPrepass, ViewPrepassTextures,
+};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
 use bevy::prelude::*;
@@ -145,12 +147,43 @@ pub fn target(write_mask: ColorWrites) -> Option<ColorTargetState> {
     })
 }
 
+/// Whether `descriptor` is a 1-sample prepass pipeline with normal and motion
+/// targets and empty deferred slots (`[Some(Rgba16Float), Some(Rg16Float), None, None]`),
+/// which receives the `R32Uint` surface-ID attachment at slot 2 on HW RT GPUs
+/// (`shadow_rays::prepass_with_surface_id`).
+pub fn takes_prepass_surface_id(descriptor: &RenderPipelineDescriptor) -> bool {
+    crate::render_options::available()
+        && crate::render_options::compute_shadow_rays_enabled()
+        && descriptor.multisample.count == 1
+        && descriptor.fragment.as_ref().is_some_and(|fragment| {
+            matches!(
+                fragment.targets.as_slice(),
+                [Some(t0), Some(t1), None, None]
+                    if t0.format == NORMAL_PREPASS_FORMAT
+                        && t1.format == MOTION_VECTOR_PREPASS_FORMAT
+            )
+        })
+}
+
+pub fn prepass_surface_id_target(write_mask: ColorWrites) -> Option<ColorTargetState> {
+    Some(ColorTargetState {
+        format: TextureFormat::R32Uint,
+        blend: None,
+        write_mask,
+    })
+}
+
 fn add_target(descriptor: &mut RenderPipelineDescriptor) {
-    if !takes_target(descriptor) {
+    if takes_target(descriptor) {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.targets.push(target(ColorWrites::empty()));
+        }
         return;
     }
-    if let Some(fragment) = descriptor.fragment.as_mut() {
-        fragment.targets.push(target(ColorWrites::empty()));
+    if takes_prepass_surface_id(descriptor)
+        && let Some(fragment) = descriptor.fragment.as_mut()
+    {
+        fragment.targets[2] = prepass_surface_id_target(ColorWrites::empty());
     }
 }
 

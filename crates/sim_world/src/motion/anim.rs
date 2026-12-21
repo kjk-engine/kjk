@@ -1090,6 +1090,25 @@ pub struct AnimTable {
     /// The stance sets whose frames the skeleton lends, if the level has
     /// any. The digest leaves them out.
     stances: Option<Arc<StanceSets>>,
+    /// True only when constructed via [`AnimTable::stand_in`].
+    stand_in: bool,
+}
+
+/// The separate parts of an `AnimTable`'s digest, carried in co-op install
+/// announcements so a mismatch names whether the frame lengths, sole
+/// positions, skeleton, or stand-in mode differed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimDigests {
+    /// Whole table digest (`AnimTable::digest`).
+    pub whole: [u8; 32],
+    /// First frames, frame counts, millisecond rates, and looping flags.
+    pub lengths: [u8; 32],
+    /// Sole positions (`AnimInfo::feet`), hashed as IEEE-754 bits.
+    pub soles: [u8; 32],
+    /// `SkeletonData::digest`, if a skeleton is attached.
+    pub skeleton: Option<[u8; 32]>,
+    /// True when built as a stand-in table without Jedi Academy animations.
+    pub stand_in: bool,
 }
 
 impl AnimTable {
@@ -1102,6 +1121,7 @@ impl AnimTable {
                 .collect(),
             skeleton: None,
             stances: None,
+            stand_in: false,
         }
     }
 
@@ -1123,6 +1143,7 @@ impl AnimTable {
     pub fn with_skeleton(self, skeleton: Arc<SkeletonData>) -> AnimTable {
         AnimTable {
             skeleton: Some(skeleton),
+            stand_in: false,
             ..self
         }
     }
@@ -1146,7 +1167,7 @@ impl AnimTable {
     /// A made-up table for runs without JA's data (the placeholder world,
     /// CI): every animation 20 frames of 50 ms, feet 6 units either side.
     pub fn stand_in() -> AnimTable {
-        AnimTable::from_lookup(|_| {
+        let mut table = AnimTable::from_lookup(|_| {
             Some(AnimInfo {
                 first_frame: 1,
                 frames: 20,
@@ -1154,7 +1175,9 @@ impl AnimTable {
                 feet: Some([[0.0, 6.0], [0.0, -6.0]]),
                 looping: false,
             })
-        })
+        });
+        table.stand_in = true;
+        table
     }
 
     #[inline]
@@ -1189,6 +1212,38 @@ impl AnimTable {
             hasher.update(&skeleton.digest());
         }
         *hasher.finalize().as_bytes()
+    }
+
+    /// The animation table's whole digest together with separate sub-digests
+    /// for its frame lengths, sole positions, skeleton, and stand-in flag.
+    pub fn digests(&self) -> AnimDigests {
+        let mut lengths = collision::Digester::new();
+        let mut soles = collision::Digester::new();
+        for info in &self.infos {
+            for value in [info.first_frame, info.frames, info.frame_lerp] {
+                lengths.update(&value.to_le_bytes());
+            }
+            lengths.update(&[u8::from(info.looping)]);
+            match info.feet {
+                Some(feet) => {
+                    soles.update(&[1]);
+                    for value in feet.iter().flatten() {
+                        soles.update(&value.to_bits().to_le_bytes());
+                    }
+                }
+                None => {
+                    soles.update(&[0]);
+                }
+            }
+        }
+        let skeleton = self.skeleton.as_ref().map(|s| s.digest());
+        AnimDigests {
+            whole: self.digest(),
+            lengths: *lengths.finalize().as_bytes(),
+            soles: *soles.finalize().as_bytes(),
+            skeleton,
+            stand_in: self.stand_in,
+        }
     }
 }
 
