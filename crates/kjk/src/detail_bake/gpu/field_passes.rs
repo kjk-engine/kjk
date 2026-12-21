@@ -23,7 +23,8 @@ const _: () = assert!(FILL_ROUNDS.is_multiple_of(2));
 /// a dynamic offset to be aligned to.
 const OPS_STRIDE: u64 = 256;
 
-/// What a smoothing takes (`Ops::which` in the shader).
+/// What a smoothing takes (`Ops::which` in the shader, whose numbers are
+/// the variants' in this order).
 #[derive(Clone, Copy)]
 pub(super) enum Smooth {
     /// The light field a gathered.
@@ -32,6 +33,13 @@ pub(super) enum Smooth {
     BAndGlow,
     /// The light field b gathered, times the sky's bounce gain.
     BTimesGain,
+}
+
+/// One of the two light fields, a and b.
+#[derive(Clone, Copy)]
+pub(super) enum Field {
+    A,
+    B,
 }
 
 /// The passes, their buffers and the table of cells.
@@ -161,26 +169,27 @@ impl FieldPasses {
         // Each pass's `Ops`, `OPS_STRIDE` bytes apart.
         let map_count = (map_words.len() / 4) as u32;
         let mut ops = vec![0u8; (OPS_STRIDE * u64::from(OPS_COUNT)) as usize];
-        let mut put = |at: u32, which: u32, gain: f32, same: u32| {
+        // `same` makes a scatter put field b's light into field a as well.
+        let mut put = |at: u32, which: Smooth, gain: f32, same: bool| {
             let words = [
                 count as u32,
                 field_size as u32,
                 map_count,
-                which,
+                which as u32,
                 gain.to_bits(),
-                same,
+                u32::from(same),
                 cells.mask,
                 0,
             ];
             let start = (OPS_STRIDE * u64::from(at)) as usize;
             ops[start..start + 32].copy_from_slice(&word_bytes(&words));
         };
-        put(OPS_SCATTER, 0, 1.0, 0);
-        put(OPS_SCATTER_SAME, 0, 1.0, 1);
-        put(OPS_FILL, 0, 1.0, 0);
-        put(OPS_SMOOTH_A, 0, 1.0, 0);
-        put(OPS_SMOOTH_B, 1, 1.0, 0);
-        put(OPS_SMOOTH_GAIN, 2, sky_bounce_gain, 0);
+        put(OPS_SCATTER, Smooth::A, 1.0, false);
+        put(OPS_SCATTER_SAME, Smooth::A, 1.0, true);
+        put(OPS_FILL, Smooth::A, 1.0, false);
+        put(OPS_SMOOTH_A, Smooth::A, 1.0, false);
+        put(OPS_SMOOTH_B, Smooth::BAndGlow, 1.0, false);
+        put(OPS_SMOOTH_GAIN, Smooth::BTimesGain, sky_bounce_gain, false);
         let ops = gpu.buffer("detail_bake_ops", &ops, wgpu::BufferUsages::UNIFORM);
 
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
@@ -364,9 +373,12 @@ impl FieldPasses {
         Ok(())
     }
 
-    /// The smoothed bounce of field a or field b, one value for each texel.
-    pub(super) fn read(&self, b: bool) -> Result<Vec<Vec3>, String> {
-        let values = self.gpu.read(if b { &self.acc_b } else { &self.acc_a })?;
+    /// The smoothed bounce of `field`, one value for each texel.
+    pub(super) fn read(&self, field: Field) -> Result<Vec<Vec3>, String> {
+        let values = self.gpu.read(match field {
+            Field::A => &self.acc_a,
+            Field::B => &self.acc_b,
+        })?;
         Ok(values.iter().take(self.count).map(|v| Vec3::new(v[0], v[1], v[2])).collect())
     }
 }

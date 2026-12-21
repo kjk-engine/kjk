@@ -278,13 +278,46 @@ pub(crate) struct GpuOptions {
 /// gives (20 December 2026).
 #[derive(Clone)]
 pub(crate) struct LevelsOf {
-    /// `original`, `lit` or `live`.
-    pub of: String,
+    pub of: LevelKind,
     pub share: f32,
     /// The most a room aims at.
     pub ceiling: Option<f32>,
     /// Where the rooms' aims are written, as a levels file.
     pub out: Option<std::path::PathBuf>,
+}
+
+/// Which level of each room a bake holds it to (`LevelsOf`).
+#[derive(Clone, Copy)]
+pub(crate) enum LevelKind {
+    /// The mean of the stored lightmaps over the room's counted texels.
+    Original,
+    /// The same with each texel counted by its own stored level.
+    Lit,
+    /// The level of the live look.
+    Live,
+}
+
+impl LevelKind {
+    /// The kind named `name` as `--levels-of` and the levels files give
+    /// it.
+    pub(crate) fn named(name: &str) -> Option<LevelKind> {
+        match name {
+            "original" => Some(LevelKind::Original),
+            "lit" => Some(LevelKind::Lit),
+            "live" => Some(LevelKind::Live),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for LevelKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            LevelKind::Original => "original",
+            LevelKind::Lit => "lit",
+            LevelKind::Live => "live",
+        })
+    }
 }
 
 /// An area's sun and sky for set `b`. The games' files hold neither. The
@@ -2225,9 +2258,9 @@ pub(super) fn bake_lights(
         // Without set `a`, field a is not read back.
         let bounce_a = match options.b_only {
             true => vec![Vec3::ZERO; count],
-            false => fields.read(false)?,
+            false => fields.read(field_passes::Field::A)?,
         };
-        (bounce_a, fields.read(true)?, bounce_dir)
+        (bounce_a, fields.read(field_passes::Field::B)?, bounce_dir)
     } else {
         let mut bounce_a = vec![Vec3::ZERO; count];
         let mut bounce_b = vec![Vec3::ZERO; count];
@@ -2341,7 +2374,7 @@ pub(super) fn bake_lights(
                 }
                 lap(format!("the sun's bounce {}", pass + 1), &mut times);
             }
-            bounced = fields.read(true)?;
+            bounced = fields.read(field_passes::Field::B)?;
         }
         for pass in (0..sky_bounces).filter(|_| fields.is_none()) {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
@@ -4380,14 +4413,14 @@ fn own_levels(
     original: &std::collections::BTreeMap<String, (Vec3, usize, f32, f32)>,
     live: &[(String, f32)],
 ) -> std::collections::BTreeMap<String, f32> {
-    let levels: Vec<(String, f32)> = match levels_of.of.as_str() {
-        "original" => (original.iter())
+    let levels: Vec<(String, f32)> = match levels_of.of {
+        LevelKind::Original => (original.iter())
             .map(|(name, (sum, texels, _, _))| (name.clone(), luma(*sum / *texels as f32)))
             .collect(),
-        "lit" => (original.iter())
+        LevelKind::Lit => (original.iter())
             .map(|(name, (_, _, squares, lumas))| (name.clone(), squares / lumas.max(1e-9)))
             .collect(),
-        _ => live.to_vec(),
+        LevelKind::Live => live.to_vec(),
     };
     let rounded = |level: f32| format!("{level:.4}").parse::<f32>().unwrap_or(level);
     (levels.into_iter())

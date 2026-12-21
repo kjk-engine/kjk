@@ -379,15 +379,15 @@ pub(crate) fn detail_bake(
             return ExitCode::from(2);
         }
     };
-    let levels_of = match levels_of.as_deref() {
+    let levels_of = match levels_of.as_deref().map(|name| (name, detail_bake::LevelKind::named(name))) {
         None => None,
-        Some(of @ ("original" | "lit" | "live")) => Some(detail_bake::LevelsOf {
-            of: of.to_string(),
+        Some((_, Some(of))) => Some(detail_bake::LevelsOf {
+            of,
             share,
             ceiling,
             out: levels_out,
         }),
-        Some(other) => {
+        Some((other, None)) => {
             eprintln!("--levels-of: give original, lit or live, not {other}");
             return ExitCode::from(2);
         }
