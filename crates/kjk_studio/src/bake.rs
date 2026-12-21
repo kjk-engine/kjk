@@ -11,7 +11,10 @@
 //! - a module with a levels file bakes once, held to that file;
 //! - a module with a share bakes once too, held to the share of each room's
 //!   level, which the bake works out itself (`--levels-of`). The scripts
-//!   bake such a module twice, and the levels are the same.
+//!   bake such a module twice, and the levels are the same. A module whose
+//!   bake lights fewer rooms than the scripts' measuring run
+//!   (`BakeEntry::lights_fewer_rooms`) is measured first by a run of its
+//!   own, as the scripts measure it, and then baked held to those levels.
 //!
 //! The bake lands where the scripts put theirs,
 //! `target/light-kinds/game/bake-<module>/bake/<label>`, with its dump,
@@ -170,8 +173,9 @@ struct OpenBake {
     args: Vec<std::ffi::OsString>,
     child: std::sync::Arc<Mutex<std::process::Child>>,
     input: std::process::ChildStdin,
-    /// Its answers, one for each request (`studio_core::bake_serve`).
-    answers: Receiver<Answer>,
+    /// Its answers, one for each request (`studio_core::bake_serve`), or
+    /// why a line it tagged as an answer is not one.
+    answers: Receiver<Result<Answer, String>>,
     /// What it wrote since the last request.
     log: std::sync::Arc<Mutex<String>>,
     /// When it last wrote a line.
@@ -184,6 +188,9 @@ enum NoAnswer {
     Ended,
     /// It wrote nothing for `SILENT_MOST`, and was stopped.
     Silent,
+    /// It wrote a line tagged as an answer that is not one, for this
+    /// reason, and was stopped.
+    Garbled(String),
 }
 
 impl OpenBake {
@@ -198,13 +205,43 @@ impl OpenBake {
         )
     }
 
-    /// Its next answer. An open bake that writes nothing for `SILENT_MOST`
-    /// is stopped.
+    /// Sends one request and waits for its answer. It returns the answer
+    /// and what the bake wrote meanwhile, or `None` where the request
+    /// could not be sent. The silence before the answer is counted from
+    /// the request, not from the bake's last line before it.
+    fn ask(&mut self, request: &str) -> Option<(Result<Answer, NoAnswer>, String)> {
+        use std::io::Write as _;
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        *self
+            .heard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::time::Instant::now();
+        (self.input.write_all(request.as_bytes()))
+            .and_then(|()| self.input.flush())
+            .ok()?;
+        let answer = self.next_answer();
+        let text = self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Some((answer, text))
+    }
+
+    /// Its next answer. An open bake that writes nothing for `SILENT_MOST`,
+    /// or that writes an answer that is not understood, is stopped.
     fn next_answer(&self) -> Result<Answer, NoAnswer> {
         use std::sync::mpsc::RecvTimeoutError;
         loop {
             match self.answers.recv_timeout(std::time::Duration::from_secs(1)) {
-                Ok(answer) => return Ok(answer),
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(why)) => {
+                    crate::child::stop_kept(&self.child);
+                    return Err(NoAnswer::Garbled(why));
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(NoAnswer::Ended),
                 Err(RecvTimeoutError::Timeout) => {
                     let heard = *self
@@ -363,6 +400,9 @@ fn open_bake(program: &Path, args: Vec<std::ffi::OsString>) -> Result<OpenBake, 
             SILENT_MOST.as_secs(),
             open.log_tail()
         )),
+        Err(NoAnswer::Garbled(why)) => Err(format!(
+            "detail-bake did not start, and was stopped, because {why}"
+        )),
     }
 }
 
@@ -379,7 +419,6 @@ fn detail_bake(
     out: &Path,
     log: &Path,
 ) -> Result<String, String> {
-    use std::io::Write as _;
     let args = serve_args(plan, levels, weigh);
     let request = Request::Bake {
         lights: plan.dump.clone(),
@@ -410,27 +449,15 @@ fn detail_bake(
         let Some(bake) = open.as_mut() else {
             return Err("no open bake".into());
         };
-        bake.log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        let sent = (bake.input.write_all(request.as_bytes())).and_then(|()| bake.input.flush());
-        if sent.is_err() && !fresh && tries == 1 {
-            if let Some(old) = open.take() {
-                crate::child::stop_kept(&old.child);
+        match bake.ask(&request) {
+            Some(asked) => break asked,
+            None if !fresh && tries == 1 => {
+                if let Some(old) = open.take() {
+                    crate::child::stop_kept(&old.child);
+                }
             }
-            continue;
+            None => break (Err(NoAnswer::Ended), String::new()),
         }
-        let answer = match sent {
-            Ok(()) => bake.next_answer(),
-            Err(_) => Err(NoAnswer::Ended),
-        };
-        let text = bake
-            .log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        break (answer, text);
     };
     let _ = std::fs::write(log, &text);
     match answer {
@@ -465,9 +492,63 @@ fn detail_bake(
                     SILENT_MOST.as_secs(),
                     log.display()
                 ),
+                NoAnswer::Garbled(why) => format!(
+                    "kjk detail-bake was stopped, because {why} ({}): {tail}",
+                    log.display()
+                ),
             })
         }
     }
+}
+
+/// Measures each room's level for `plan` into the levels file `levels`, at
+/// `share` of it, as the measuring run of `tools/light-kinds/rebake.sh`
+/// measures it: a bake of its own with the sun and the flags that choose
+/// the rooms (`BakeEntry::room_flags`), and without the placeables. Its
+/// lightmaps and log go beside the bake's, as `<label>-first`.
+fn measure_levels(plan: &Plan, share: f32, weigh: bool, levels: &Path) -> Result<(), String> {
+    let entry = &plan.entry;
+    let label = &plan.label;
+    let out = plan.folder.join("bake").join(format!("{label}-first"));
+    let log = plan.folder.join(format!("first-{label}.log"));
+    let mut command = std::process::Command::new(&plan.program);
+    command.arg(crate::child::profile_arg(&plan.profile));
+    command.args(["detail-bake", &format!("--game={}", plan.game), "--gpu"]);
+    if let Some(sun) = &entry.sun_args {
+        command.args(["--sun", sun]);
+    }
+    if let Some(skylights) = &entry.skylights {
+        command.args(["--skylights", skylights]);
+    }
+    if weigh {
+        command.arg("--weigh");
+    }
+    command.args(entry.room_flags());
+    command.args(["--levels-of", &entry.of, "--share", &share.to_string()]);
+    if let Some(ceiling) = entry.ceiling {
+        command.args(["--ceiling", &ceiling.to_string()]);
+    }
+    command.arg("--levels-out").arg(levels);
+    command.arg("--lights").arg(&plan.dump);
+    command.arg("--out").arg(&out);
+    command.args(["--gpu-fields", "--b-only", "--", &plan.module]);
+    let ran = crate::child::output(command)
+        .map_err(|error| format!("Failed to start detail-bake to measure the levels: {error}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let _ = std::fs::write(&log, &text);
+    if !ran.status.success() {
+        let tail: Vec<&str> = text.lines().rev().take(4).collect();
+        let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" / ");
+        return Err(format!(
+            "kjk detail-bake failed to measure the levels ({}): {tail}",
+            log.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The bake (`bake.sh`'s two ways), telling `send` how far it is.
@@ -524,6 +605,20 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             std::fs::write(&levels_path, scaled)
                 .map_err(|error| format!("{}: {error}", levels_path.display()))?;
             say(format!("Baking (targets from {file})…"));
+        }
+        (None, Some(share)) if plan.entry.lights_fewer_rooms() => {
+            // The bake's one run would measure fewer rooms than the
+            // scripts' measuring run, so the levels are measured first by
+            // a run of their own, with the measuring run's rooms.
+            say(format!(
+                "Measuring each room's {} level…",
+                plan.entry.of
+            ));
+            measure_levels(plan, share, weigh, &levels_path)?;
+            say(format!(
+                "Baking ({share} of each room's {} level)…",
+                plan.entry.of
+            ));
         }
         (None, Some(share)) => {
             levels = Levels::Share(share, &levels_path);

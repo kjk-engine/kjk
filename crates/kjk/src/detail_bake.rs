@@ -185,9 +185,14 @@ pub fn print_bake_settings(
     let light_file = match profile {
         None => None,
         Some(profile) => match install_with(discovery, &module, game, Some(profile)) {
-            Ok((_, install)) => kjk_game::area_data::AreaData::load(install.level_data(), &module)
-                .light_file()
-                .map(str::to_string),
+            Ok((_, install)) => {
+                let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &module);
+                if let Some(why) = area_data.light_problem() {
+                    eprintln!("detail-bake: the bake settings of {module} were not read, because the {why}");
+                    return ExitCode::FAILURE;
+                }
+                area_data.light_file().map(str::to_string)
+            }
             Err(error) => {
                 eprintln!("detail-bake: {error}");
                 return ExitCode::FAILURE;
@@ -282,6 +287,7 @@ pub fn serve(
                         return ExitCode::SUCCESS;
                     };
                     match Request::parse(&line) {
+                        Ok(Request::Quit) => return ExitCode::SUCCESS,
                         Ok(request) => {
                             let now = print.of(profile_path, &install.level_data().mods);
                             if let Some(changed) = first_changed(&seen, &now) {
@@ -376,30 +382,66 @@ fn open_module(
 /// The print of what a bake that stays open was opened from, besides the
 /// game's own files: the profile's file and each file of the profile's
 /// mods, by their bytes. kjk Studio writes every file of its project when it
-/// saves, so a file's time alone would change at each bake. A file whose
-/// size and time did not change keeps the digest it had, and only the others
-/// are read again. An area file is printed without its placed lights, which
-/// come with each request's dump of the lights. Files and folders whose
-/// names start with a dot, such as kjk Studio's own `.kjk-studio`, are left
-/// out.
+/// saves, so a file's time alone would change at each bake. A file of at
+/// most `READ_EACH_TIME` bytes is read again for each request. A larger
+/// file, such as a model, a texture or a packed mod, keeps the digest it
+/// had while its revision (`FileStamp`) is the same. An area file is
+/// printed without its placed lights, which come with each request's dump
+/// of the lights. Files and folders whose names start with a dot, such as
+/// kjk Studio's own `.kjk-studio`, are left out.
 #[derive(Default)]
 struct OpenedFrom {
-    known: HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Option<blake3::Hash>)>,
+    known: HashMap<PathBuf, (FileStamp, Option<blake3::Hash>)>,
+}
+
+/// The largest file that `OpenedFrom` reads again for each request: the
+/// profile, the mods' manifests, their area and light files and other
+/// small text files.
+const READ_EACH_TIME: u64 = 1 << 20;
+
+/// What tells that a large file changed without reading it: its size, its
+/// time of change, and on Unix its inode and the time its entry last
+/// changed. A tool that writes a file and then sets its time of change back
+/// still changes the entry's time.
+#[derive(Clone, Copy, PartialEq)]
+struct FileStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    entry: (u64, i64, i64),
+}
+
+impl FileStamp {
+    fn of(meta: Option<&std::fs::Metadata>) -> FileStamp {
+        #[cfg(unix)]
+        let entry = meta.map_or((0, 0, 0), |meta| {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.ino(), meta.ctime(), meta.ctime_nsec())
+        });
+        #[cfg(not(unix))]
+        let entry = (0, 0, 0);
+        FileStamp {
+            size: meta.map_or(0, std::fs::Metadata::len),
+            modified: meta.and_then(|meta| meta.modified().ok()),
+            entry,
+        }
+    }
 }
 
 impl OpenedFrom {
     /// The digest of each file of the profile at `profile` and of the mods
     /// `mods` now, by its path. An area file that holds nothing the bake
     /// reads counts as no file. A mod's `mod.toml` is compared without its
-    /// capabilities (`studio_core::bake_serve::manifest_print`).
+    /// capabilities (`studio_core::bake_print::manifest_print`).
     fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> BTreeMap<PathBuf, blake3::Hash> {
         let mut files: Vec<PathBuf> = profile.map(Path::to_path_buf).into_iter().collect();
         let mut manifests: Vec<PathBuf> = Vec::new();
+        let mut area_folders: Vec<PathBuf> = Vec::new();
         for source in mods {
             match source {
                 record::ModSource::Dir(root) => {
                     files_under(root, 0, &mut files);
                     manifests.push(root.join("mod.toml"));
+                    area_folders.push(root.join("areas"));
                 }
                 record::ModSource::Archive(archive) => {
                     files.extend(archive.source_path().map(Path::to_path_buf));
@@ -408,25 +450,25 @@ impl OpenedFrom {
         }
         let mut known = HashMap::new();
         let mut digests = BTreeMap::new();
+        let is_area_file = |file: &Path| {
+            file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                && file.parent().is_some_and(|folder| area_folders.iter().any(|areas| areas == folder))
+        };
         for file in files {
-            let meta = std::fs::metadata(&file).ok();
-            let (size, time) = (
-                meta.as_ref().map_or(0, std::fs::Metadata::len),
-                meta.and_then(|meta| meta.modified().ok()),
-            );
+            let stamp = FileStamp::of(std::fs::metadata(&file).ok().as_ref());
             let digest = match self.known.get(&file) {
-                Some((was_size, was_time, digest)) if (*was_size, *was_time) == (size, time) => *digest,
+                Some((was, digest)) if *was == stamp && stamp.size > READ_EACH_TIME => *digest,
                 _ => match std::fs::read(&file) {
                     Ok(bytes) if manifests.contains(&file) => {
                         let text = String::from_utf8_lossy(&bytes);
-                        match studio_core::bake_serve::manifest_print(&text) {
+                        match studio_core::bake_print::manifest_print(&text) {
                             Some(print) => Some(blake3::hash(print.as_bytes())),
                             None => Some(blake3::hash(&bytes)),
                         }
                     }
                     Ok(bytes) if is_area_file(&file) => {
                         let text = String::from_utf8_lossy(&bytes);
-                        match studio_core::bake_serve::area_file_print(&text) {
+                        match studio_core::bake_print::area_file_print(&text) {
                             Some(print) if print.is_empty() => None,
                             Some(print) => Some(blake3::hash(print.as_bytes())),
                             None => Some(blake3::hash(&bytes)),
@@ -439,7 +481,7 @@ impl OpenedFrom {
             if let Some(digest) = digest {
                 digests.insert(file.clone(), digest);
             }
-            known.insert(file, (size, time, digest));
+            known.insert(file, (stamp, digest));
         }
         self.known = known;
         digests
@@ -452,16 +494,6 @@ fn first_changed<'a>(before: &'a BTreeMap<PathBuf, blake3::Hash>, now: &'a BTree
     let gone = before.iter().find(|(file, digest)| now.get(*file) != Some(*digest));
     let new = now.keys().find(|file| !before.contains_key(*file));
     gone.map(|(file, _)| file.as_path()).or(new.map(PathBuf::as_path))
-}
-
-/// Whether `file` is an area file of a mod (`areas/<module>.toml`), whose
-/// placed lights the print leaves out (`studio_core::bake_serve::area_file_print`).
-fn is_area_file(file: &Path) -> bool {
-    file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-        && file
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|folder| folder.eq_ignore_ascii_case("areas"))
 }
 
 /// Every file under the folder `folder`, into `files`, but for those whose
@@ -533,9 +565,15 @@ fn bake_areas(
             .map_err(|error| format!("{}: {error}", folder.display()))?;
         // Each set the bake wrote gets the fingerprint of the files it was
         // made from, so that the game shows it only over those files. Each
-        // set's exact lines name the lightmaps of its own PNGs.
+        // set's exact lines name the lightmaps of its own PNGs. A bake of
+        // set `b` alone leaves an older set `a` in the same folder as it
+        // was, with its own fingerprint (`--stamp` stamps it again).
         let current = kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data);
-        for set in [folder.clone(), folder.join("a"), folder.join("b")] {
+        let written = match options.b_only {
+            true => vec![folder.join("b")],
+            false => vec![folder.clone(), folder.join("a"), folder.join("b")],
+        };
+        for set in written {
             if holds_lightmaps(&set) {
                 stamp_set(&set, &current)?;
             }

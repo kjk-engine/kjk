@@ -50,17 +50,21 @@ pub enum Answer {
     Failed(String),
 }
 
+/// Why a path's text cannot be a word of a line, or `None` where it can.
+fn unfit_path(text: &str) -> Option<String> {
+    (text.is_empty() || text.contains(['\t', '\n', '\r']))
+        .then(|| format!("the path {text:?} is empty or holds a tab or a line break"))
+}
+
 /// A path as a word of a line, or why it cannot be one.
 fn path_word(path: &Path) -> Result<&str, String> {
     let text = path
         .to_str()
         .ok_or_else(|| format!("the path {} is not UTF-8 text", path.display()))?;
-    if text.is_empty() || text.contains(['\t', '\n', '\r']) {
-        return Err(format!(
-            "the path {text:?} is empty or holds a tab or a line break"
-        ));
+    match unfit_path(text) {
+        Some(why) => Err(why),
+        None => Ok(text),
     }
-    Ok(text)
 }
 
 impl Request {
@@ -87,12 +91,16 @@ impl Request {
         })
     }
 
-    /// The request a line holds, or why it holds none.
+    /// The request a line holds, or why it holds none. A path must be one
+    /// that `Request::line` writes.
     pub fn parse(line: &str) -> Result<Request, String> {
         let words: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
         match words.as_slice() {
             ["quit"] => Ok(Request::Quit),
             ["bake", lights, out, kind, rest @ ..] => {
+                if let Some(why) = [lights, out].into_iter().chain(rest).find_map(|path| unfit_path(path)) {
+                    return Err(format!("the request's {why}: {line}"));
+                }
                 let levels = match (*kind, rest) {
                     ("options", []) => RequestLevels::FromOptions,
                     ("file", [path]) => RequestLevels::File(PathBuf::from(path)),
@@ -124,48 +132,23 @@ impl Answer {
     }
 
     /// The answer a line of the bake's output holds. `None` for a line of
-    /// its log.
-    pub fn parse(line: &str) -> Option<Answer> {
+    /// its log. A line that starts with `TAG` but is not an answer that
+    /// `Answer::line` writes gives the reason it is not understood.
+    pub fn parse(line: &str) -> Option<Result<Answer, String>> {
         let rest = line
             .trim_end_matches(['\r', '\n'])
             .strip_prefix(TAG)?
             .strip_prefix('\t')?;
-        let (word, rest) = rest.split_once('\t').unwrap_or((rest, ""));
-        match word {
-            "ready" => Some(Answer::Ready),
-            "baked" => Some(Answer::Baked(rest.parse().unwrap_or(0.0))),
-            "failed" => Some(Answer::Failed(rest.to_string())),
-            _ => Some(Answer::Failed(format!(
-                "an answer that is not understood: {rest}"
-            ))),
-        }
+        let words: Vec<&str> = rest.splitn(2, '\t').collect();
+        let seconds = |text: &str| text.parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0);
+        Some(match words.as_slice() {
+            ["ready"] => Ok(Answer::Ready),
+            ["baked", time] => match seconds(time) {
+                Some(seconds) => Ok(Answer::Baked(seconds)),
+                None => Err(format!("the bake's time {time:?} is not a number of seconds")),
+            },
+            ["failed", why] => Ok(Answer::Failed(why.to_string())),
+            _ => Err(format!("the answer {rest:?} is not understood")),
+        })
     }
-}
-
-/// The text of an area file (`areas/<module>.toml` in a mod) as a bake
-/// that stays open compares it, without its placed lights (`[[light]]`).
-/// The bake takes the lights from each request's dump of them, so a lamp's
-/// edit needs nothing else made again. It is empty where the file holds
-/// nothing else but its schema and its module, as a file that kjk Studio
-/// writes for a first lamp does. `None` where the text is not TOML.
-pub fn area_file_print(text: &str) -> Option<String> {
-    let mut document = text.parse::<toml_edit::DocumentMut>().ok()?;
-    document.remove("light");
-    let holds_more = (document.iter()).any(|(key, _)| key != "schema_version" && key != "module");
-    Some(match holds_more {
-        true => document.to_string(),
-        false => String::new(),
-    })
-}
-
-/// The text of a mod's `mod.toml` as a bake that stays open compares it,
-/// without its `[capabilities]` table. kjk Studio sets the capabilities
-/// from the files the mod holds, such as `areas` with its first area file,
-/// and a mod whose capabilities do not match its files is refused when it
-/// loads. The files themselves are compared, so the table adds nothing.
-/// `None` where the text is not TOML.
-pub fn manifest_print(text: &str) -> Option<String> {
-    let mut document = text.parse::<toml_edit::DocumentMut>().ok()?;
-    document.remove("capabilities");
-    Some(document.to_string())
 }

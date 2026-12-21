@@ -184,6 +184,14 @@ impl AreaData {
         self.lights.text.as_deref()
     }
 
+    /// Why the area's light file cannot be used, when it does not read or
+    /// parse: as the area loaded, or as it was read again (`reload`) while
+    /// its last good text is kept.
+    pub fn light_problem(&self) -> Option<&str> {
+        (self.refused.get(&System::Lights).map(|(_, why)| why.as_str()))
+            .or(self.lights.problem.as_deref())
+    }
+
     /// Whether any mod replaces a room or a model.
     pub fn has_replacements(&self) -> bool {
         !self.replacements.files.is_empty()

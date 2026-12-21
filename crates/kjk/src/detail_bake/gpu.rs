@@ -237,7 +237,8 @@ pub(crate) struct GpuOptions {
     /// not `BOUNCES`. In a cave or a roofed canyon, the only light is what
     /// comes in at the mouths and bounces along the walls, and each bounce
     /// carries it a few metres further in. With more bounces the light
-    /// fades with the depth instead of stopping near the mouth.
+    /// fades with the depth instead of stopping near the mouth. It is at
+    /// least 1 (`--sky-bounces`).
     pub sky_bounces: Option<usize>,
     /// What each bounce of the sun's and the sky's light keeps, over what
     /// the surfaces' colours keep (1 is the surfaces' own). KOTOR's
@@ -2412,7 +2413,7 @@ pub(super) fn bake_lights(
         gpu.queue
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
         let mut bounced = vec![Vec3::ZERO; count];
-        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES).max(1);
+        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES);
         if let Some(fields) = &fields {
             fields.start_from(&sky_light);
             for pass in 0..sky_bounces {

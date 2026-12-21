@@ -198,10 +198,10 @@ pub(crate) struct DetailBakeArgs {
     /// commas or spaces between. They are not baked and block no ray
     #[arg(long)]
     pub(crate) sky_rooms: Option<String>,
-    /// With --sun, how many times the sun's and the sky's light bounces.
-    /// It is 3 when left out
-    #[arg(long)]
-    pub(crate) sky_bounces: Option<usize>,
+    /// With --sun, how many times the sun's and the sky's light bounces,
+    /// at least 1. It is 3 when left out
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) sky_bounces: Option<u32>,
     /// With --sun, what each bounce of the sun's and the sky's light
     /// keeps over what the surfaces' colours keep. It is 1 when left out
     #[arg(long, default_value_t = 1.0)]
@@ -422,7 +422,7 @@ pub(crate) fn detail_bake(
             .filter(|name| !name.is_empty())
             .map(str::to_ascii_lowercase)
             .collect(),
-        sky_bounces,
+        sky_bounces: sky_bounces.map(|count| count as usize),
         sky_bounce_gain,
         levels_of,
         gpu_fields,

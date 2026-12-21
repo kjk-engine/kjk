@@ -2077,9 +2077,14 @@ pub(super) fn start_bake(
     }
     // The area's light file sets its bake in its `[bake]` table, before
     // `bake.toml`'s entry for the module. It is read again now, so a light
-    // file changed since the scene was drawn bakes as it is now.
+    // file changed since the scene was drawn bakes as it is now. A light
+    // file that does not read or parse stops the bake, where the drawing
+    // keeps its last good text.
     let mut area_data = (*scene.area_data).clone();
     let _ = area_data.reload();
+    if let Some(why) = area_data.light_problem() {
+        return Err(format!("The bake did not start, because the {why}"));
+    }
     let light_file = area_data.light_file();
     let bake_toml = match std::fs::read_to_string(light_data.join("bake.toml")) {
         Ok(text) => text,

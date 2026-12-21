@@ -117,7 +117,7 @@ pub struct BakeEntry {
     /// `sky_bounce_gain` become `--sky-horizon` and so on.
     pub sky: Vec<(String, f32)>,
     /// How many times the sky's light bounces (`sky_bounces`,
-    /// `--sky-bounces`), a whole number.
+    /// `--sky-bounces`), a whole number of 1 or more.
     pub sky_bounces: Option<u32>,
     /// Whether the least sky share stays out of the light's direction
     /// (`sky_least_undirected = true`, `--sky-least-undirected`).
@@ -146,20 +146,16 @@ impl BakeEntry {
     /// `--sky-bounces` and `--sky-least-undirected`. One argument an item.
     /// Studio and `tools/light-kinds/bake.sh` both pass these.
     pub fn flags(&self) -> Vec<String> {
-        let mut flags: Vec<String> = Vec::new();
+        let mut flags = self.room_flags();
         for (on, flag) in [
             (!self.even, "--no-even"),
             (self.fill_stored, "--fill-stored"),
-            (self.every_room, "--every-room"),
             (self.stored_backdrop, "--stored-backdrop"),
             (self.open_sky, "--open-sky"),
         ] {
             if on {
                 flags.push(flag.into());
             }
-        }
-        if !self.sky_rooms.is_empty() {
-            flags.extend(["--sky-rooms".into(), self.sky_rooms.join(",")]);
         }
         let numbers = [
             ("least", self.least),
@@ -179,6 +175,16 @@ impl BakeEntry {
             flags.push("--sky-least-undirected".into());
         }
         flags
+    }
+
+    /// Whether the bake lights fewer rooms than the measuring run of
+    /// `tools/light-kinds/rebake.sh`, which takes only `room_flags` and the
+    /// sun. A bake with a stored backdrop and no sun leaves out a room with
+    /// no walkable face that lies away from the walkable rooms, unless it
+    /// lights every room (`--every-room`). The measuring run has no stored
+    /// backdrop, so it lights that room and gives it a level.
+    pub fn lights_fewer_rooms(&self) -> bool {
+        self.stored_backdrop && self.sun_args.is_none() && !self.every_room
     }
 
     /// The flags of `flags` that choose which rooms the bake lights:
@@ -237,7 +243,8 @@ impl BakeEntry {
                 .into_iter()
                 .map(|flag| ("room_flag", flag)),
         );
-        if let Some((name, value)) = (lines.iter()).find(|(_, value)| value.contains(['\t', '\n']))
+        if let Some((name, value)) =
+            (lines.iter()).find(|(_, value)| value.contains(['\t', '\n', '\r']))
         {
             return Err(format!(
                 "the bake setting {name} holds a tab or a line break: {value:?}"
@@ -339,10 +346,11 @@ fn entry_of(table: Option<&Item>, own: bool) -> BakeEntry {
         .and_then(|item| {
             let bounces = item
                 .as_integer()
-                .and_then(|count| u32::try_from(count).ok());
+                .and_then(|count| u32::try_from(count).ok())
+                .filter(|&count| count >= 1);
             if bounces.is_none() {
                 problems.push(format!(
-                    "sky_bounces is {}, and it must be a whole number of 0 or more",
+                    "sky_bounces is {}, and it must be a whole number of 1 or more",
                     item.to_string().trim()
                 ));
             }
