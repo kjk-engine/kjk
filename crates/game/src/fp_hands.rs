@@ -1037,6 +1037,12 @@ const LAG_S: f32 = 0.006;
 const LAG_MOST_DEG: f32 = 1.2;
 const LAG_EASE_S: f32 = 0.05;
 
+/// How far the steps turn a gun raised to the eye (degrees). Walking, its
+/// muzzle swings 0.17 degrees from side to side and 0.10 degrees up and
+/// down. At a full run it swings 0.33 and 0.20 degrees. The first-person
+/// tuning's `sway` scales it too.
+const SIGHTS_SWAY_DEG: [[f32; 2]; 2] = [[0.08, 0.25], [0.05, 0.15]];
+
 /// How far a gun rolls on its way up to the eye at most (degrees, its top
 /// to the left). Metro Exodus rolls its guns about this far as they come
 /// up to the eye (`cant_deg`).
@@ -1253,15 +1259,23 @@ impl Carry {
     /// (`PISTOL_PIVOT_M`, `REAR_SIGHT_SHARE`).
     ///
     /// A gun raised to the eye lags behind the view as the view turns
-    /// (`LAG_S`). The lag grows as the gun comes up, and a gun at the hip is
-    /// not turned.
-    ///
-    /// Nothing else turns a gun at the eye. The gun no longer sways with the
-    /// holder's steps at the eye. The gun, its sights and the crosshair hold
-    /// still there, and a shot goes where the view points.
+    /// (`LAG_S`). It no longer moves with the steps there (`sway`), so the
+    /// steps turn it a little instead (`SIGHTS_SWAY_DEG`). Metro Exodus moves
+    /// its sights so: the rear sight stays put and the front of the gun
+    /// moves a little. Both grow as the gun comes up, and a gun at the hip
+    /// is not turned.
     pub(crate) fn turn(&self) -> [f32; 2] {
-        let lagged = self.sighted();
-        [self.lag[0] * lagged, self.lag[1] * lagged]
+        let sight = self.sighted();
+        let lagged = sight;
+        let pace = self.pace.clamp(0.0, 1.15);
+        let moving = smoothstep(0.02, 0.2, pace);
+        let swayed = sight * moving * crate::fp_tune::get().sway;
+        let (step, twice) = (self.stride.sin(), (2.0 * self.stride).cos());
+        let [[across, across_run], [rise, rise_run]] = SIGHTS_SWAY_DEG;
+        [
+            self.lag[0] * lagged - twice * (rise + rise_run * pace) * swayed,
+            self.lag[1] * lagged - step * (across + across_run * pace) * swayed,
+        ]
     }
 
     /// The settle as the gun arrives at the eye at `ms` (sim ms), between -1
