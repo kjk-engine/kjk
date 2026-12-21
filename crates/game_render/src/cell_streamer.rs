@@ -679,7 +679,8 @@ impl CellUploadQueue {
     pub fn facts_json(&self) -> serde_json::Value {
         serde_json::json!({
             "active_warm_id": self.active.as_ref().map(|a| a.warm_id),
-            "active_module": self.active.as_ref().map(|a| a.key.module.as_str()),
+            "active_module": self.active.as_ref().and_then(|a| a.key.module_name()),
+            "active_cell": self.active.as_ref().map(|a| a.key.to_string()),
             "active_completed": self.active.as_ref().is_some_and(|a| a.completed),
             "active_staged_count": self.active.as_ref().map_or(0, |a| a.staged.len()),
             "frames_stepped": self.metrics.frames_stepped,

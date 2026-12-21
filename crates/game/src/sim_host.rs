@@ -1400,6 +1400,7 @@ impl Plugin for SimHostPlugin {
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
+            .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
@@ -3106,6 +3107,7 @@ fn probe_host_clock_offset(
         .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
         .insert_resource(RunFolder(dir.clone()));
 
@@ -3626,13 +3628,26 @@ fn advance(
         Res<CameraAim>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        bar_use,
+        wheel,
+        mut replay,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        last_cam,
+        mod_cursor,
+        preload_intent,
+    ): (
         Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<Res<crate::view_mods::LastSceneCamera>>,
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::preload::PreloadIntent>>,
     ),
 ) {
     let authority = &mut *authority;
@@ -4649,23 +4664,51 @@ fn advance(
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
-    // Opportunistic KOTOR transition preloading (PR 1.3): disabled during
-    // replays, paused in combat on Potato, respects low-memory floor.
+    // Opportunistic KOTOR transition preloading (PR 1.3 + Guardrail): disabled
+    // during replays, paused in combat on Potato, respects low-memory floor,
+    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), live
+    // `LastSceneCamera` yaw/pitch in radians (`High #4`), and explicit RTwP
+    // cursor hover (`ModCursor::pick`, `High #5`, `Medium #6`, `Low #15`).
     if authority.job.is_none()
         && let Some(lifecycle) = &authority.lifecycle
     {
         let is_replay = matches!(authority.source, Source::Replay { .. });
         let want_scene = lifecycle.body.is_some();
         let installer = lifecycle.installer.clone();
-        let snapshot = authority.last.clone();
         let seat = authority.seat;
-        authority.preload.tick(
+        let cam_angles = last_cam
+            .as_deref()
+            .filter(|c| c.viewport_w > 0.0)
+            .map(|c| (c.yaw.to_radians(), c.pitch.to_radians()));
+        // When `ModCursor` is present (live play), cursor pick is authoritative
+        // (`None` when not hovering anything, avoiding stale fallback hover, `Low #15`).
+        // Automatic crosshair targeting (`Targeted::object`) is intentionally NOT
+        // treated as an explicit hover so walk-past `DWELL_SECS` stays intact (`Medium #6`).
+        let hovered_entity = match mod_cursor.as_deref() {
+            Some(cursor) => cursor
+                .pick
+                .filter(|p| p.entity_id != mod_abi::NO_ID)
+                .map(|p| sim::SimId(p.entity_id)),
+            None => preload_intent.as_deref().and_then(|i| i.hovered_entity),
+        };
+        let intent = crate::preload::PreloadIntent {
+            camera_yaw: cam_angles
+                .map(|(yaw, _)| yaw)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_yaw)),
+            camera_pitch: cam_angles
+                .map(|(_, pitch)| pitch)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_pitch)),
+            hovered_entity,
+        };
+        authority.preload.tick_with_intent(
             &installer,
-            &snapshot,
+            &authority.last,
             &swap.level,
             seat,
             is_replay,
             want_scene,
+            time.delta_secs(),
+            &intent,
         );
     }
     // Where the play is, for a crash's report.
