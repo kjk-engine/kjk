@@ -508,13 +508,16 @@ impl EventHook for ScriptModule {
         if !self.filter.matches_topic(&event.topic) || !self.has_function("on_event") {
             return Ok(());
         }
+        // Compile-time guard: Rhai `payload_bytes` array can always hold a full
+        // `MAX_EVENT_PAYLOAD_BYTES` event payload without hitting `MAX_ARRAY_SIZE`.
+        const _: () =
+            assert!(sim_core::cold_cx::MAX_EVENT_PAYLOAD_BYTES <= crate::limits::MAX_ARRAY_SIZE);
+        // Leave headroom under `MAX_STRING_SIZE = 1_024` for the 64-byte topic
+        // while keeping lossy-decoded KOTOR cp1252 text readable when invalid UTF-8.
+        const MAX_EVENT_PAYLOAD_STRING_BYTES: usize = 960;
+
         let mut ctx = Map::new();
         ctx.insert("topic".into(), Dynamic::from(event.topic.clone()));
-        // Seam 6: Always expose lossless byte values (`payload_bytes`, bounded
-        // by `MAX_EVENT_PAYLOAD_BYTES == MAX_ARRAY_SIZE == 512`) plus a UTF-8
-        // validity flag. Invalid UTF-8 keeps `payload` empty so 512 bytes of
-        // `0xFF` cannot expand to 1,536 bytes of U+FFFD and trip Rhai's
-        // `MAX_STRING_SIZE = 1_024` limit.
         let payload_bytes: rhai::Array = event
             .payload
             .iter()
@@ -527,7 +530,15 @@ impl EventHook for ScriptModule {
                 ctx.insert("payload_utf8".into(), Dynamic::from(true));
             }
             Err(_) => {
-                ctx.insert("payload".into(), Dynamic::from(String::new()));
+                let mut lossy = String::from_utf8_lossy(&event.payload).into_owned();
+                if lossy.len() > MAX_EVENT_PAYLOAD_STRING_BYTES {
+                    let mut cut = MAX_EVENT_PAYLOAD_STRING_BYTES;
+                    while cut > 0 && !lossy.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    lossy.truncate(cut);
+                }
+                ctx.insert("payload".into(), Dynamic::from(lossy));
                 ctx.insert("payload_utf8".into(), Dynamic::from(false));
             }
         }

@@ -3635,9 +3635,8 @@ fn advance(
         mut mod_logs,
         mut mod_floaties,
         mut stealth_latch,
-        cameras,
+        last_cam,
         mod_cursor,
-        targeted,
         preload_intent,
     ): (
         Option<Res<crate::hud_api::BarUse>>,
@@ -3646,9 +3645,8 @@ fn advance(
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
-        Query<&crate::scene::FlyCamera>,
+        Option<Res<crate::view_mods::LastSceneCamera>>,
         Option<Res<crate::view_mods::ModCursor>>,
-        Option<Res<crate::target_view::Targeted>>,
         Option<Res<crate::preload::PreloadIntent>>,
     ),
 ) {
@@ -4668,8 +4666,9 @@ fn advance(
     }
     // Opportunistic KOTOR transition preloading (PR 1.3 + Guardrail): disabled
     // during replays, paused in combat on Potato, respects low-memory floor,
-    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), and live
-    // camera look-cone + cursor/crosshair hover intent (`H7`, `H9`, `M4`).
+    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), live
+    // `LastSceneCamera` yaw/pitch in radians (`High #4`), and explicit RTwP
+    // cursor hover (`ModCursor::pick`, `High #5`, `Medium #6`, `Low #15`).
     if authority.job.is_none()
         && let Some(lifecycle) = &authority.lifecycle
     {
@@ -4677,14 +4676,21 @@ fn advance(
         let want_scene = lifecycle.body.is_some();
         let installer = lifecycle.installer.clone();
         let seat = authority.seat;
-        let cam_angles = cameras.single().ok().map(|c| (c.yaw, c.pitch));
-        let hovered_entity = mod_cursor
+        let cam_angles = last_cam
             .as_deref()
-            .and_then(|c| c.pick)
-            .filter(|p| p.entity_id != mod_abi::NO_ID)
-            .map(|p| sim::SimId(p.entity_id))
-            .or_else(|| targeted.as_deref().and_then(|t| t.object).map(sim::SimId))
-            .or_else(|| preload_intent.as_deref().and_then(|i| i.hovered_entity));
+            .filter(|c| c.viewport_w > 0.0)
+            .map(|c| (c.yaw.to_radians(), c.pitch.to_radians()));
+        // When `ModCursor` is present (live play), cursor pick is authoritative
+        // (`None` when not hovering anything, avoiding stale fallback hover, `Low #15`).
+        // Automatic crosshair targeting (`Targeted::object`) is intentionally NOT
+        // treated as an explicit hover so walk-past `DWELL_SECS` stays intact (`Medium #6`).
+        let hovered_entity = match mod_cursor.as_deref() {
+            Some(cursor) => cursor
+                .pick
+                .filter(|p| p.entity_id != mod_abi::NO_ID)
+                .map(|p| sim::SimId(p.entity_id)),
+            None => preload_intent.as_deref().and_then(|i| i.hovered_entity),
+        };
         let intent = crate::preload::PreloadIntent {
             camera_yaw: cam_angles
                 .map(|(yaw, _)| yaw)

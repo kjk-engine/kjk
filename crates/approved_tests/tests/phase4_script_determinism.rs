@@ -569,12 +569,14 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
 #[test]
 fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
     approved_tests::init_stage_plugins();
-    use sim_core::events::{DeferredModEvent, EventHook, MAX_EVENT_PAYLOAD_BYTES};
+    use sim_core::cold_cx::{DeferredModEvent, MAX_EVENT_PAYLOAD_BYTES};
+    use sim_core::events::EventHook;
 
     let src = r#"
         fn on_event(ctx) {
             kv_set("evt.utf8", ctx.payload_utf8);
             kv_set("evt.text", ctx.payload);
+            kv_set("evt.text_len", ctx.payload.len());
             kv_set("evt.len", ctx.payload_bytes.len());
             kv_set("evt.b0", ctx.payload_bytes[0]);
             kv_set("evt.b1", ctx.payload_bytes[1]);
@@ -587,8 +589,8 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
     let mut notices = Vec::new();
     let mut components = ModComponentTables::new(Vec::new());
 
-    // 1. Worst-case 512-byte non-UTF-8 binary payload (every 0xFF would expand
-    // to 3-byte U+FFFD = 1,536 B > MAX_STRING_SIZE = 1,024 under lossy UTF-8!).
+    // 1. Worst-case 512-byte non-UTF-8 binary payload (every 0xFF expands to
+    // 3-byte U+FFFD = 1,536 B > MAX_STRING_SIZE = 1,024 if untruncated!).
     let mut bin_payload = vec![0xFFu8; MAX_EVENT_PAYLOAD_BYTES];
     bin_payload[1] = 0x00;
     bin_payload[MAX_EVENT_PAYLOAD_BYTES - 1] = 0xAB;
@@ -596,6 +598,7 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         topic: "bin.packet".into(),
         payload: bin_payload,
         emitter_mod_index: 2,
+        emitter_priority: 0,
         sequence: 11,
     };
     {
@@ -615,10 +618,17 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
         Some(&KvValue::Bool(false))
     );
-    assert_eq!(
-        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
-        Some(&KvValue::Str(String::new()))
-    );
+    match kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text") {
+        Some(KvValue::Str(s)) => {
+            assert!(!s.is_empty(), "lossy payload must remain readable");
+            assert!(
+                s.len() <= 960,
+                "lossy payload must stay bounded under MAX_STRING_SIZE (got {})",
+                s.len()
+            );
+        }
+        other => panic!("expected KvValue::Str, got {other:?}"),
+    }
     assert_eq!(
         kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.len"),
         Some(&KvValue::Int(MAX_EVENT_PAYLOAD_BYTES as i64))
@@ -636,12 +646,47 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         Some(&KvValue::Int(0xAB))
     );
 
-    // 2. Valid UTF-8 payload keeps `ctx.payload` exact AND populates `payload_bytes`.
+    // 2. cp1252-like accented text preserves readable lossy text AND exact bytes (`Medium #9`).
+    let cp1252_evt = DeferredModEvent {
+        topic: "tlk.line".into(),
+        payload: b"Caf\xE9".to_vec(),
+        emitter_mod_index: 2,
+        emitter_priority: 0,
+        sequence: 12,
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&cp1252_evt, 0, &mut cx)
+            .expect("cp1252 lossy payload succeeds");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(false))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
+        Some(&KvValue::Str("Caf\u{FFFD}".to_string()))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.blast"),
+        Some(&KvValue::Int(0xE9))
+    );
+
+    // 3. Valid UTF-8 payload keeps `ctx.payload` exact AND populates `payload_bytes`.
     let utf8_evt = DeferredModEvent {
         topic: "text.packet".into(),
         payload: b"hello".to_vec(),
         emitter_mod_index: 2,
-        sequence: 12,
+        emitter_priority: 0,
+        sequence: 13,
     };
     {
         let mut backend = WorldColdBackend {

@@ -148,6 +148,7 @@ fn seam10_recording_source_forwards_all_twelve_methods() {
         talk: Arc::new(Tlk {
             language: 0,
             entries: Vec::new(),
+            lent: BTreeMap::new(),
         }),
         style: StyleRow {
             id: "shii_cho".into(),
@@ -240,35 +241,38 @@ fn seam10_allowlist_and_synthetic_plan_art_isolation_parity() {
     // 2. Build a complete synthetic module with walkable WOK, surfacemat.2da,
     // loadscreens.2da, door/placeable/creature blueprints, plus decoy art files
     // (`load_synth.tpc`, `decoy.tga`, `decoy.txi`, `decoy.wav`).
+    let f = |v: f32| GffValue::Float(v.to_bits());
+    let s = |v: &str| GffValue::String(v.as_bytes().to_vec());
+
     let area_entry = node(vec![("Area_Name", resref("area"))]);
     let ifo = gff(
         b"IFO ",
         vec![
             ("Mod_Entry_Area", resref("area")),
-            ("Mod_Entry_X", GffValue::Float(0.0)),
-            ("Mod_Entry_Y", GffValue::Float(0.0)),
-            ("Mod_Entry_Z", GffValue::Float(0.0)),
-            ("Mod_Entry_Dir_X", GffValue::Float(1.0)),
-            ("Mod_Entry_Dir_Y", GffValue::Float(0.0)),
+            ("Mod_Entry_X", f(0.0)),
+            ("Mod_Entry_Y", f(0.0)),
+            ("Mod_Entry_Z", f(0.0)),
+            ("Mod_Entry_Dir_X", f(1.0)),
+            ("Mod_Entry_Dir_Y", f(0.0)),
             ("Mod_Area_list", GffValue::List(vec![area_entry])),
         ],
     );
     let are = gff(b"ARE ", vec![("LoadScreenID", GffValue::Dword(0))]);
     let door_inst = node(vec![
         ("TemplateResRef", resref("door01")),
-        ("Tag", GffValue::CExoString(b"synth_door".to_vec())),
-        ("X", GffValue::Float(4.0)),
-        ("Y", GffValue::Float(0.0)),
-        ("Z", GffValue::Float(0.0)),
-        ("Bearing", GffValue::Float(0.0)),
+        ("Tag", s("synth_door")),
+        ("X", f(4.0)),
+        ("Y", f(0.0)),
+        ("Z", f(0.0)),
+        ("Bearing", f(0.0)),
     ]);
     let plc_inst = node(vec![
         ("TemplateResRef", resref("plc01")),
-        ("Tag", GffValue::CExoString(b"synth_plc".to_vec())),
-        ("X", GffValue::Float(-4.0)),
-        ("Y", GffValue::Float(0.0)),
-        ("Z", GffValue::Float(0.0)),
-        ("Bearing", GffValue::Float(0.0)),
+        ("Tag", s("synth_plc")),
+        ("X", f(-4.0)),
+        ("Y", f(0.0)),
+        ("Z", f(0.0)),
+        ("Bearing", f(0.0)),
     ]);
     let git = gff(
         b"GIT ",
@@ -279,17 +283,11 @@ fn seam10_allowlist_and_synthetic_plan_art_isolation_parity() {
     );
     let utd = gff(
         b"UTD ",
-        vec![
-            ("Tag", GffValue::CExoString(b"synth_door".to_vec())),
-            ("GenericType", GffValue::Byte(0)),
-        ],
+        vec![("Tag", s("synth_door")), ("GenericType", GffValue::Byte(0))],
     );
     let utp = gff(
         b"UTP ",
-        vec![
-            ("Tag", GffValue::CExoString(b"synth_plc".to_vec())),
-            ("Appearance", GffValue::Dword(0)),
-        ],
+        vec![("Tag", s("synth_plc")), ("Appearance", GffValue::Dword(0))],
     );
     let surfacemat = make_twoda(
         &["label", "walk", "walkcheck", "lineofsight", "sound"],
@@ -298,6 +296,16 @@ fn seam10_allowlist_and_synthetic_plan_art_isolation_parity() {
     let loadscreens = make_twoda(&["label", "bmpresref"], &[&["synth", "load_table_bmp"]]);
     let genericdoors = make_twoda(&["label", "modelname"], &[&["door0", "d_synth"]]);
     let placeables = make_twoda(&["label", "modelname"], &[&["plc0", "p_synth"]]);
+    // Include an `appearance.2da` with both a type-B row (`modela` + `texa`) and
+    // a type-F row (`race` + `racetex`) so `session::library::body_clips` runs
+    // and proves it NEVER probes `TPC`/`TGA` textures (`Blocker #3`)!
+    let appearance = make_twoda(
+        &["label", "modeltype", "modela", "texa", "race", "racetex"],
+        &[
+            &["Human_B", "B", "pfbam", "pfbam", "****", "****"],
+            &["Droid_F", "F", "****", "****", "c_drdast", "c_drdast"],
+        ],
+    );
 
     let files = Files(BTreeMap::from([
         ("module.ifo".into(), ifo),
@@ -314,8 +322,11 @@ fn seam10_allowlist_and_synthetic_plan_art_isolation_parity() {
         ("loadscreens.2da".into(), loadscreens),
         ("genericdoors.2da".into(), genericdoors),
         ("placeables.2da".into(), placeables),
+        ("appearance.2da".into(), appearance),
         // Decoy presentation art that `session::plan` MUST NEVER read or probe!
         ("load_synth.tpc".into(), vec![0xDE, 0xAD, 0xBE, 0xEF]),
+        ("pfbam01.tpc".into(), vec![1, 2, 3, 4]),
+        ("c_drdast.tga".into(), vec![1, 2, 3, 4]),
         ("decoy.tga".into(), vec![1, 2, 3, 4]),
         ("decoy.txi".into(), b"blending additive\n".to_vec()),
         ("decoy.wav".into(), vec![0; 16]),

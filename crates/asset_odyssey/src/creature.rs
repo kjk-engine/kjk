@@ -1174,6 +1174,37 @@ pub fn resolve_dressed(
 const MAX_REDIRECTS: u8 = 4;
 
 /// `resolve_appearance` after following `redirects` `&` cells.
+/// Resolves only the unarmoured body model name and uppercase `modeltype` for an
+/// `appearance.2da` row without probing presentation textures (`TPC`/`TGA`) or
+/// reading `heads.2da` (`Seam 10`: used by `session::library::body_clips` so
+/// simulation planning never touches presentation art).
+pub fn resolve_body_model(
+    source: &dyn Source,
+    appearance: u32,
+    tables: &mut Tables,
+) -> Result<(String, String), CreatureRefusal> {
+    let appearances = match tables.load(source, "appearance") {
+        Ok(table) => table,
+        Err(TableError::Missing) => return Err(CreatureRefusal::NoAppearanceTable),
+        Err(TableError::Parse(why)) => return Err(CreatureRefusal::BadAppearanceTable(why)),
+    };
+    let row = appearance as usize;
+    if row >= appearances.cells.len() {
+        return Err(CreatureRefusal::NoAppearanceRow(appearance));
+    }
+    let model_type = appearances
+        .resref(row, "modeltype")
+        .unwrap_or_else(String::new)
+        .to_ascii_uppercase();
+    let body = if model_type == "B" {
+        appearances.resref(row, "modela")
+    } else {
+        appearances.resref(row, "race")
+    };
+    let body = body.ok_or(CreatureRefusal::NoBodyModel(appearance))?;
+    Ok((body, model_type))
+}
+
 fn resolve_row(
     source: &dyn Source,
     appearance: u32,

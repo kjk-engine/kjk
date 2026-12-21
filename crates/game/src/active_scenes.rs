@@ -387,14 +387,18 @@ impl ActiveScenes {
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`), accounting for any
+    /// (`HardwareBudget::max_resident_render_cells`), bounded by the PR 1.3
+    /// standby guardrail (`1 + MAX_STANDBY_CELLS`) and accounting for any
     /// `draining_cells` still draining in `CellTeardownQueue` (`M5`).
     pub fn can_admit_hidden_with_draining(
         &self,
         max_resident: usize,
         draining_cells: usize,
     ) -> bool {
-        self.resident_count().saturating_add(draining_cells) < max_resident.max(1)
+        let cap = max_resident
+            .max(1)
+            .min(1 + crate::preload::MAX_STANDBY_CELLS);
+        self.resident_count().saturating_add(draining_cells) < cap
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`

@@ -29,8 +29,8 @@ use vfs::Game;
 use crate::hardware_budget::{HardwareBudget, StreamingTier, set_test_mem_available_override};
 use crate::lifecycle::Installer;
 use crate::preload::{
-    DWELL_SECS, EXIT_SWITCH_COOLDOWN_TICKS, HOVER_DWELL_SECS, PreloadController, PreloadIntent,
-    R_PRELOAD_M, T_CANCEL_TICKS, is_preloadable_exit,
+    EXIT_SWITCH_COOLDOWN_SECS, HOVER_DWELL_SECS, PRELOAD_TICK_INTERVAL_SECS, PreloadController,
+    PreloadIntent, R_PRELOAD_M, T_CANCEL_TICKS, is_preloadable_exit,
 };
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::stream_loader::{
@@ -1216,7 +1216,10 @@ pub fn probes() -> Checks {
             let additions = inst.area_additions(module);
             let anims = Arc::clone(&inst.anims);
 
-            // Cold run (fresh AreaCache) through RecordingSource vs raw Source.
+            // Cold run (fresh AreaCache + cleared STATIC_EXTRAS & STATIC_LIBRARIES,
+            // `Medium #8`) through RecordingSource vs raw Source.
+            session::clear_static_extras_cache();
+            session::clear_static_libraries_cache();
             let fresh_cache = session::AreaCache::default();
             let raw_cold = session::plan_with_additions(
                 &raw_source,
@@ -1229,6 +1232,8 @@ pub fn probes() -> Checks {
             )
             .map_err(|e| format!("{label}/{module} raw cold: {e}"))?;
 
+            session::clear_static_extras_cache();
+            session::clear_static_libraries_cache();
             let rec_cache = session::AreaCache::default();
             let rec = session::RecordingSource::new(&raw_source);
             let rec_cold = session::plan_with_additions(
@@ -1250,7 +1255,7 @@ pub fn probes() -> Checks {
             let rec_warm = session::plan_with_additions(
                 &rec,
                 &req,
-                anims,
+                Arc::clone(&anims),
                 inst.overrides(true),
                 Some(&rec_cache),
                 additions.as_ref(),
@@ -1260,9 +1265,34 @@ pub fn probes() -> Checks {
             let warm_disallowed = rec.disallowed_reads();
             let warm_voices = rec.voice_reads().len();
 
-            if !cold_disallowed.is_empty() || !warm_disallowed.is_empty() {
+            // Real imported-store path check (`Medium #8`): run against the
+            // installer's real `AreaCache` (with bakes/import when present) and
+            // assert 0 disallowed reads + 0 voice reads whenever `gathered_stored`.
+            rec.clear();
+            let rec_live = session::plan_with_additions(
+                &rec,
+                &req,
+                anims,
+                inst.overrides(true),
+                Some(inst.area_cache()),
+                additions.as_ref(),
+                &|_| {},
+            )
+            .map_err(|e| format!("{label}/{module} rec live: {e}"))?;
+            let live_disallowed = rec.disallowed_reads();
+            let live_voices = rec.voice_reads().len();
+
+            if !cold_disallowed.is_empty()
+                || !warm_disallowed.is_empty()
+                || !live_disallowed.is_empty()
+            {
                 return Err(format!(
-                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, warm={warm_disallowed:?}"
+                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, warm={warm_disallowed:?}, live={live_disallowed:?}"
+                ));
+            }
+            if rec_live.facts.gathered_stored && live_voices != 0 {
+                return Err(format!(
+                    "{label}/{module} imported path made {live_voices} voice reads (expected 0)"
                 ));
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
@@ -1272,7 +1302,8 @@ pub fn probes() -> Checks {
             }
             let total_reads: usize = cold_census.values().sum();
             Ok(format!(
-                "{label}/{module}(reads={total_reads}, disallowed=0, voices={cold_voices}/{warm_voices}, parity=ok)"
+                "{label}/{module}(reads={total_reads}, disallowed=0, voices={cold_voices}/{warm_voices}/live={live_voices}, stored={}, parity=ok)",
+                rec_live.facts.gathered_stored
             ))
         };
 
@@ -1353,12 +1384,12 @@ pub fn probes() -> Checks {
                 }
             }
         }
-        let mut s2_ok = false;
-        let mut s2_detail = String::new();
-        if let Some(&(door_a_id, ref door_a_mod, door_a_pos)) = exit_doors.first() {
+        let (s2_ok, s2_detail) = if let Some(&(door_a_id, ref door_a_mod, door_a_pos)) =
+            exit_doors.first()
+        {
             // Place player 4 m from Door A and verify brief walk-past (< DWELL_SECS)
-            // fires 0 tickets, while pausing (frozen snapshot.tick) for DWELL_SECS
-            // fires 1 ticket (`H8`)!
+            // fires 0 tickets, while pausing (frozen snapshot.tick) across >= DWELL_SECS
+            // fires 1 ticket (`H8`, `Low #11`)!
             if let Some(avatar) = snap
                 .entities
                 .iter_mut()
@@ -1368,34 +1399,38 @@ pub fn probes() -> Checks {
             }
             snap.paused_by = Some(sim::Seat(0));
             let mut ctrl = PreloadController::new();
-            // Brief 0.15 s walk-past (< 0.30 s DWELL_SECS): MUST NOT fire!
-            ctrl.tick_with_intent(
-                &installer,
-                &snap,
-                &prep.plan.level,
-                sim::Seat(0),
-                false,
-                false,
-                0.15,
-                &PreloadIntent::default(),
-            );
+            // First scan spots Door A (dwell = 0.0) + one 0.10 s scan (< 0.30 s DWELL_SECS): MUST NOT fire!
+            for _ in 0..2 {
+                ctrl.tick_with_intent(
+                    &installer,
+                    &snap,
+                    &prep.plan.level,
+                    sim::Seat(0),
+                    false,
+                    false,
+                    PRELOAD_TICK_INTERVAL_SECS,
+                    &PreloadIntent::default(),
+                );
+            }
             let walk_past_issued = ctrl.stats().exit_issued;
-            // Continue dwelling while RTwP-paused (snapshot.tick unchanged!) until
-            // elapsed >= DWELL_SECS: MUST fire 1 ticket (`H8`).
-            ctrl.tick_with_intent(
-                &installer,
-                &snap,
-                &prep.plan.level,
-                sim::Seat(0),
-                false,
-                false,
-                DWELL_SECS,
-                &PreloadIntent::default(),
-            );
+            // Continue dwelling while RTwP-paused (snapshot.tick unchanged!) for
+            // 3 more 0.10 s steps (elapsed >= 0.30 s): MUST fire 1 ticket (`H8`).
+            for _ in 0..3 {
+                ctrl.tick_with_intent(
+                    &installer,
+                    &snap,
+                    &prep.plan.level,
+                    sim::Seat(0),
+                    false,
+                    false,
+                    PRELOAD_TICK_INTERVAL_SECS,
+                    &PreloadIntent::default(),
+                );
+            }
             let pause_dwell_issued = ctrl.stats().exit_issued;
-            // Now sweep hover onto a second exit door (if present) within 3 s
-            // cooldown (`H7`): MUST NOT exceed 1 ticket!
-            if let Some(&(door_b_id, _, door_b_pos)) = exit_doors.get(1) {
+            // Now sweep hover onto a second exit door (if present) within 3.0 s
+            // real-time cooldown (`H7`, `Medium #7`): MUST NOT exceed 1 ticket!
+            let res = if let Some(&(door_b_id, _, door_b_pos)) = exit_doors.get(1) {
                 if let Some(avatar) = snap
                     .entities
                     .iter_mut()
@@ -1416,42 +1451,48 @@ pub fn probes() -> Checks {
                         sim::Seat(0),
                         false,
                         false,
-                        HOVER_DWELL_SECS + 0.05,
+                        HOVER_DWELL_SECS + 0.01,
                         &hover_b,
                     );
                 }
                 let sweep_before_cd = ctrl.stats().exit_issued;
-                // Advance snapshot.tick past EXIT_SWITCH_COOLDOWN_TICKS -> now hover switch succeeds!
-                snap.tick = snap.tick.saturating_add(EXIT_SWITCH_COOLDOWN_TICKS);
-                ctrl.tick_with_intent(
-                    &installer,
-                    &snap,
-                    &prep.plan.level,
-                    sim::Seat(0),
-                    false,
-                    false,
-                    HOVER_DWELL_SECS + 0.05,
-                    &hover_b,
-                );
+                // Advance real frame time (still paused — snapshot.tick UNCHANGED!)
+                // past `EXIT_SWITCH_COOLDOWN_SECS` (3.0 s) -> now hover switch succeeds (`Medium #7`)!
+                let steps = ((EXIT_SWITCH_COOLDOWN_SECS / 0.25).ceil() as usize) + 2;
+                for _ in 0..steps {
+                    ctrl.tick_with_intent(
+                        &installer,
+                        &snap,
+                        &prep.plan.level,
+                        sim::Seat(0),
+                        false,
+                        false,
+                        0.25,
+                        &hover_b,
+                    );
+                }
                 let sweep_after_cd = ctrl.stats().exit_issued;
-                s2_ok = walk_past_issued == 0
+                let ok = walk_past_issued == 0
                     && pause_dwell_issued == 1
                     && sweep_before_cd == 1
                     && sweep_after_cd == 2;
-                s2_detail = format!(
+                let detail = format!(
                     "door_a={door_a_mod}, walk_past={walk_past_issued}, pause_dwell={pause_dwell_issued}, sweep_in_cd={sweep_before_cd}, sweep_after_cd={sweep_after_cd}"
                 );
+                (ok, detail)
             } else {
                 let _ = door_a_id;
-                s2_ok = walk_past_issued == 0 && pause_dwell_issued == 1;
-                s2_detail = format!(
+                let ok = walk_past_issued == 0 && pause_dwell_issued == 1;
+                let detail = format!(
                     "door_a={door_a_mod}, walk_past={walk_past_issued}, pause_dwell={pause_dwell_issued}"
                 );
-            }
+                (ok, detail)
+            };
             ctrl.clear();
+            res
         } else {
-            s2_detail = "no preloadable exits found in tar_m02aa".into();
-        }
+            (false, "no preloadable exits found in tar_m02aa".into())
+        };
 
         checks.push((
             "spike 18 (S2 + Seam 8): generalized CellKey refusal & hub dwell/pause/hover cooldown",

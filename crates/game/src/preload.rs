@@ -82,8 +82,13 @@ pub const PRELOAD_TICK_INTERVAL_SECS: f32 = 0.10;
 /// Minimum ticks between re-issuing a `ReadyCheck` preload for the same module.
 const READY_RATE_LIMIT_TICKS: u64 = 250;
 
-/// Minimum ticks (3 s at 125 Hz) between switching proximity preload targets
-/// in a dense multi-exit hub so camera/walk oscillation cannot churn tickets (M4).
+/// Minimum real-time seconds (3.0 s) between switching proximity preload targets
+/// in a dense multi-exit hub so camera/walk/cursor oscillation cannot churn
+/// tickets — measured in real frame time so paused players can still preload a
+/// newly hovered exit after the cooldown elapses (`M4`, `Medium #7`).
+pub const EXIT_SWITCH_COOLDOWN_SECS: f32 = 3.0;
+
+/// Equivalent tick count (3 s at 125 Hz) retained for diagnostics/documentation.
 pub const EXIT_SWITCH_COOLDOWN_TICKS: u64 = 375;
 
 /// Stickiness bonus (metres) given to the currently tracked exit in multi-exit
@@ -300,7 +305,10 @@ pub struct PreloadController {
     current_target: Option<CellKey>,
     away_since_tick: Option<u64>,
     last_ready: Option<(String, u64)>,
-    last_exit_switch_tick: Option<u64>,
+    /// Accumulated real frame seconds since controller start (`Medium #7`).
+    clock_secs: f64,
+    /// `clock_secs` when the last proximity exit ticket was issued.
+    last_exit_switch_secs: Option<f64>,
     /// Candidate currently accumulating frame-time dwell (`(module, elapsed_secs)`).
     dwell_candidate: Option<(String, f32)>,
     /// Accumulated real frame seconds since the last throttled proximity scan (`M6`).
@@ -450,12 +458,18 @@ impl PreloadController {
         } else {
             0.0
         };
+        self.clock_secs += f64::from(dt);
         let hover_changed = intent.hovered_entity != self.last_hovered;
         self.last_hovered = intent.hovered_entity;
         self.throttle_accum_secs += dt;
         // Throttle idle proximity scans to ~10 Hz (`M6`), waking immediately on
-        // hover change or when enough real frame time has elapsed.
-        if !hover_changed && self.throttle_accum_secs < PRELOAD_TICK_INTERVAL_SECS {
+        // hover change or sooner when actively dwelling on a hovered exit (`Low #11`).
+        let wake_interval = if intent.hovered_entity.is_some() && self.dwell_candidate.is_some() {
+            HOVER_DWELL_SECS
+        } else {
+            PRELOAD_TICK_INTERVAL_SECS
+        };
+        if !hover_changed && self.throttle_accum_secs < wake_interval {
             return;
         }
         let step_dt = std::mem::take(&mut self.throttle_accum_secs);
@@ -470,14 +484,19 @@ impl PreloadController {
                     self.dwell_candidate = None;
                     return;
                 }
+                // `Low #11`: Start brand-new candidates at 0.0 s (never credit
+                // the full arrival `step_dt`) and cap each scan's dwell credit
+                // to `PRELOAD_TICK_INTERVAL_SECS` so a single frame hitch cannot
+                // fire an un-dwelt walk-past door.
+                let credit = step_dt.min(PRELOAD_TICK_INTERVAL_SECS);
                 let elapsed = match &mut self.dwell_candidate {
                     Some((tracked, elapsed)) if tracked == &cand.module => {
-                        *elapsed += step_dt;
+                        *elapsed += credit;
                         *elapsed
                     }
                     _ => {
-                        self.dwell_candidate = Some((cand.module.clone(), step_dt));
-                        step_dt
+                        self.dwell_candidate = Some((cand.module.clone(), 0.0));
+                        0.0
                     }
                 };
                 let required_dwell = if cand.hovered {
@@ -488,11 +507,12 @@ impl PreloadController {
                 if elapsed + 1e-5 < required_dwell {
                     return;
                 }
-                // `H7`: Even hovered exits MUST respect `EXIT_SWITCH_COOLDOWN_TICKS`
-                // so sweeping a cursor across a 3-door hub never churns tickets.
+                // `H7` + `Medium #7`: Even hovered exits MUST respect the 3.0 s
+                // real-time switch cooldown (works cleanly during RTwP pauses
+                // while preventing cursor-sweep churn across dense hubs).
                 let cooled_down = self.current_target.is_none()
-                    || self.last_exit_switch_tick.is_none_or(|prev| {
-                        snapshot.tick.saturating_sub(prev) >= EXIT_SWITCH_COOLDOWN_TICKS
+                    || self.last_exit_switch_secs.is_none_or(|prev| {
+                        (self.clock_secs - prev) + 1e-5 >= f64::from(EXIT_SWITCH_COOLDOWN_SECS)
                     });
                 if cooled_down {
                     let want_scene = want_scene_allowed && budget.speculative_render;
@@ -500,7 +520,7 @@ impl PreloadController {
                         installer.plan_ahead(&cand.module, StreamPriority::P2Normal, want_scene);
                     self.active_ticket = Some(ticket);
                     self.current_target = Some(key);
-                    self.last_exit_switch_tick = Some(snapshot.tick);
+                    self.last_exit_switch_secs = Some(self.clock_secs);
                     self.dwell_candidate = None;
                     self.stats.exit_issued += 1;
                 }
@@ -607,6 +627,20 @@ pub fn verify_invariants() -> Result<(), String> {
             "MAX_STANDBY_CELLS must be 2, got {MAX_STANDBY_CELLS}"
         ));
     }
+    // Verify every StreamingTier respects `1 + MAX_STANDBY_CELLS` (`Low #10`).
+    for tier in [
+        StreamingTier::Potato,
+        StreamingTier::Standard,
+        StreamingTier::High,
+    ] {
+        let cap = HardwareBudget::preset(tier, 16 * (1 << 30), 8 * (1 << 30), 8, None)
+            .max_resident_render_cells;
+        if cap > 1 + MAX_STANDBY_CELLS {
+            return Err(format!(
+                "tier {tier:?} max_resident_render_cells={cap} exceeds 1 + MAX_STANDBY_CELLS"
+            ));
+        }
+    }
     let mut d_east = make_door("dest_east", Opens::Yes, false);
     d_east.tag = "door_east".into();
     d_east.position = [6.0, 0.0, 0.0];
@@ -652,15 +686,9 @@ pub fn verify_invariants() -> Result<(), String> {
         force: Default::default(),
     };
     let level = Level::arena().with_module(mod_data);
-    let world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
         .map_err(|e| format!("S2 hub SimWorld failed: {e:?}"))?;
     let snap = world.snapshot();
-    let east_id = snap
-        .entities
-        .iter()
-        .find(|e| e.object.is_some() && (e.position[0] - 6.0).abs() < 0.2)
-        .map(|e| e.id)
-        .ok_or("S2 missing east door entity")?;
     let west_id = snap
         .entities
         .iter()
@@ -715,23 +743,23 @@ pub fn verify_invariants() -> Result<(), String> {
         ));
     }
 
-    // 4. Dwell reset margin (`M5`): tracking `dest_east` keeps `dest_east` sticky
-    // against an equidistant un-hovered competitor (`dest_north`) without look bonus.
+    // 4. Dwell reset margin (`M5`, `Low #12`): tracking the LAST placement
+    // (`dest_west`, which otherwise loses tie-breaks to `dest_east`) MUST win
+    // via `DWELL_RESET_MARGIN_M`!
     let sticky = select_proximity_exit_with_intent(
         &snap,
         &level,
         Seat(0),
         None,
-        Some("dest_east"),
+        Some("dest_west"),
         &PreloadIntent::default(),
     )
     .ok_or("S2 dwell stickiness returned None")?;
-    if sticky.module != "dest_east" {
+    if sticky.module != "dest_west" {
         return Err(format!(
-            "S2 M5 dwell stickiness failed: expected dest_east, got {}",
+            "S2 M5 dwell stickiness failed: expected dest_west, got {}",
             sticky.module
         ));
     }
-    let _ = east_id;
     Ok(())
 }

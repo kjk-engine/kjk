@@ -583,8 +583,25 @@ impl StreamLoader {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let key = target.key.clone();
+        // Seam 8: Refuse unsupported non-module keys immediately before touching
+        // the worker queue, fault hooks, or memory-headroom guards (`Low #13`).
+        if !key.is_module() {
+            done.store(true, Ordering::Release);
+            let _ = tx.send(WarmOutcome::Failed {
+                key: key.clone(),
+                error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
+            });
+            return PlanTicket {
+                key,
+                priority,
+                cancel,
+                done,
+                rx: Mutex::new(rx),
+                started: Instant::now(),
+            };
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.bg_submitted.fetch_add(1, Ordering::Relaxed);
 
         let (lock, cv) = &*self.queue;
@@ -662,7 +679,7 @@ impl StreamLoader {
         F: FnOnce(Option<WarmScene>, TaskBudget) + Send + 'static,
     {
         if !key.is_module() {
-            tracing::warn!(
+            bevy::log::warn!(
                 target: "stream",
                 key = %key,
                 "refusing foreground spawn for unsupported non-module CellKey"
@@ -1098,6 +1115,12 @@ fn run_bg_warm(
 ) -> WarmOutcome {
     let started = Instant::now();
     let key = target.key.clone();
+    let Some((_, module_name)) = key.as_module() else {
+        return WarmOutcome::Failed {
+            key: key.clone(),
+            error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
+        };
+    };
     if check_fault(FaultPhase::Open, cancel) {
         return WarmOutcome::Cancelled {
             key,
@@ -1115,13 +1138,6 @@ fn run_bg_warm(
             max_cancel_stretch_us: budget.max_stretch_us(),
         };
     }
-
-    let Some((_, module_name)) = key.as_module() else {
-        return WarmOutcome::Failed {
-            key: key.clone(),
-            error: format!("unsupported non-module CellKey for Odyssey loader: {key}"),
-        };
-    };
 
     // Stage 1: Warm AreaCache (collision + nav) + StaticExtras + ModuleIr.
     // Never creates a Resolver shared across tickets (Opus H4).

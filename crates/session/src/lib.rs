@@ -56,8 +56,8 @@ pub use area_additions::AreaAdditions;
 pub use doors::door_open_ms;
 pub use items::item_catalog;
 pub use library::{
-    clip_names, clip_probes, dialog_animations, gather_probes, health_regeneration,
-    mod_power_shapes, regeneration, voice_resolution_probes,
+    clear_static_libraries_cache, clip_names, clip_probes, dialog_animations, gather_probes,
+    health_regeneration, mod_power_shapes, regeneration, voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
@@ -339,8 +339,9 @@ pub struct Facts {
     pub cached: bool,
     /// The script library's gathering came from the store.
     pub gathered_stored: bool,
-    /// The loading screen's image for the module (reone: `load_<module>`,
-    /// else the area's `loadscreens.2da` row), if either exists.
+    /// The area's table-declared loading screen name from `loadscreens.2da`
+    /// (`BmpResRef`), resolved without probing presentation `TPC` art (`Seam 10`).
+    /// The render host (`Installer::loading_screen`) still checks `load_<module>.tpc` first.
     pub load_screen: Option<String>,
 }
 
