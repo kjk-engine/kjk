@@ -14,6 +14,7 @@ import bevy_pbr::prepass::io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_trace};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -179,6 +180,52 @@ fn seen_normal(in: VertexOutput, front: bool) -> vec3<f32> {
 }
 }
 
+@if(SAND_RELIEF) {
+// The sand's depth where the trace through the face meets it
+// (`sand_relief.wesl`), so a boot sinks behind a crest. Its normal and
+// motion are that point's too.
+@if(!NORMAL_PREPASS && !MOTION_VECTOR_PREPASS) {
+struct SandOut {
+    @builtin(frag_depth) depth: f32,
+}
+}
+@if(NORMAL_PREPASS && !MOTION_VECTOR_PREPASS) {
+struct SandOut {
+    @location(0) normal: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+}
+@if(!NORMAL_PREPASS && MOTION_VECTOR_PREPASS) {
+struct SandOut {
+    @location(1) motion_vector: vec2<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+}
+@if(NORMAL_PREPASS && MOTION_VECTOR_PREPASS) {
+struct SandOut {
+    @location(0) normal: vec4<f32>,
+    @location(1) motion_vector: vec2<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+}
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SandOut {
+    let bed = sand_bed(in.world_position.xyz);
+    let point = sand_trace(in.world_position.xyz, bed);
+    cut(in, front);
+    var out: SandOut;
+    out.depth = sand_depth(point);
+@if(NORMAL_PREPASS) {
+    out.normal = vec4<f32>(sand_normal(point.xz, bed) * 0.5 + 0.5, 1.0);
+}
+@if(MOTION_VECTOR_PREPASS) {
+    let now = view.unjittered_clip_from_world * vec4<f32>(point, 1.0);
+    let then = previous_view_uniforms.clip_from_world * vec4<f32>(point, 1.0);
+    out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
+}
+    return out;
+}
+} @else {
 @if(PREPASS_FRAGMENT) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -208,5 +255,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) {
     cut(in, front);
+}
 }
 }

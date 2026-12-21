@@ -471,7 +471,10 @@ impl Feet {
     /// as the sim traces it. Run after the body is posed (its clips laid),
     /// before its head is turned. `slope` (0 to 1) is how much of the pose
     /// is JA's slope stance (`slope_stance`), whose own lift of the uphill
-    /// foot is taken off. A body settled back with a share of none costs
+    /// foot is taken off. `loose` is true on sand whose ripples have height
+    /// (`sand_relief`): the feet follow the sand at once, with no deadband,
+    /// eased two and a half times faster, and a loaded sole sinks up to
+    /// 17 mm into it. A body settled back with a share of none costs
     /// nothing.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plant<T: Transforms>(
@@ -479,7 +482,7 @@ impl Feet {
         legs: &Legs,
         nodes: &[Entity],
         (root, ground): (Transform, f32),
-        (share, most_drop, slope): (f32, f32, f32),
+        (share, most_drop, slope, loose): (f32, f32, f32, bool),
         floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>,
         ms: f64,
         transforms: &mut T,
@@ -493,6 +496,7 @@ impl Feet {
             .map_or(1e3, |was| ((ms - was) / 1000.0).clamp(0.0, 0.25)) as f32;
         self.planted_ms = Some(ms);
         let share = share.clamp(0.0, 1.0);
+        let seconds = if loose { seconds * 2.5 } else { seconds };
         if share <= 0.0 && self.settled() {
             self.wanted = 0.0;
             self.last = None;
@@ -524,7 +528,7 @@ impl Feet {
                     .round()
                     .as_ivec3();
                 let found = match foot.traced {
-                    Some((at, found)) if at == key => found,
+                    Some((at, found)) if !loose && at == key => found,
                     _ => {
                         let from = Vec3::new(ankle.x, ankle.y, ground + TRACE_FROM_M);
                         let found = floor(from, ground - SHEER_M - CACHE_STEP_M);
@@ -535,7 +539,8 @@ impl Feet {
                 match found {
                     Some(found) if found.z - ground >= -SHEER_M => {
                         let raw = found.z - ground;
-                        let offset = (raw.abs() - DEADBAND_M).max(0.0).copysign(raw);
+                        let deadband = if loose { 0.0 } else { DEADBAND_M };
+                        let offset = (raw.abs() - deadband).max(0.0).copysign(raw);
                         let offset = offset.clamp(-MOST_OFFSET_M, MOST_OFFSET_M);
                         let up = clamp_tilt(found.normal);
                         let tilt = stance_share(lift) * share;
@@ -584,6 +589,10 @@ impl Feet {
                 };
                 foot.slope_at = traced_normal.map(|n| (ankle_xy, n));
                 foot.floor_z = Some(match foot.floor_z {
+                    // A crest that gives way drops faster than a rigid
+                    // step. The foot follows it down under load, then
+                    // eases back when it lifts.
+                    Some(was) if loose && floor_z < was && lift <= 0.012 => floor_z,
                     Some(was) if !first => ease(was + slope_dz, floor_z, seconds),
                     _ => floor_z,
                 });
@@ -612,7 +621,15 @@ impl Feet {
             let short = up.angle_between(floor_up);
             let tilt_lift = leg.sole * (1.0 / up.z.max(0.5) - 1.0)
                 + FOOT_HALF_M * short.sin() * stance_share(lift);
-            let rise = offset + self.drop + tilt_lift - lifted;
+            // The sole beds into loose grains at contact. The swing is
+            // left as it is, and the bedding fades with the planting.
+            let bed_in = if loose {
+                let t = (1.0 - lift.max(0.0) / 0.035).clamp(0.0, 1.0);
+                share * t * t * (3.0 - 2.0 * t) * (0.005 + lift.clamp(0.0, 0.012))
+            } else {
+                0.0
+            };
+            let rise = offset + self.drop + tilt_lift - lifted - bed_in;
             let tilt = Quat::from_rotation_arc(model_up, (to_model * up).normalize_or(model_up));
             planted.offsets[side] = offset;
             planted.tilts[side] = up.angle_between(Vec3::Z).to_degrees();

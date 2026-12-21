@@ -80,6 +80,31 @@ struct GroundParams {
     // The share of the relief range over each surface layer's highest
     // grains: its picture's height is multiplied by one minus it.
     relief_room: vec4<f32>,
+    // The sand's relief (`sand_relief.wesl`, `kjk_game::sand_relief`), all
+    // 0 without a `[sand]` table. field: xy the game X and Y of the
+    // ripples' field's centre, z its samples a metre, w the metres a unit
+    // of it stands for. reach: x and y the metres from the field's centre
+    // where it starts to fade and where it ends, z and w the metres from
+    // the camera where the relief starts to fade and where it ends. shape:
+    // x how tall the ripples stand against the field's own height, y the
+    // metres of the lip's rounding, z the metres of the smaller waves from
+    // trough to crest. light: x how much the lip brightens, y how much the
+    // lee face darkens, z how much the troughs hide the sky, w how much
+    // the windward backs vary. grain: x the grain's contrast, y how much
+    // its grains tilt the normal, z the glints' strength, w how much darker
+    // a print's hollow is. colour: the sand's colour, times the grain's.
+    // print: x the metres of a print's floor over the trough, y the share
+    // of the ripple's height a boot presses away, z its walls' rise over
+    // their run, w the metres its rim rises. spill: x how much sand spills
+    // on the lee.
+    sand_field: vec4<f32>,
+    sand_reach: vec4<f32>,
+    sand_shape: vec4<f32>,
+    sand_light: vec4<f32>,
+    sand_grain: vec4<f32>,
+    sand_colour: vec4<f32>,
+    sand_print: vec4<f32>,
+    sand_spill: vec4<f32>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -99,6 +124,9 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // rank, the order it fell in, in A.
 @group(constants::MATERIAL_BIND_GROUP) @binding(58) var ground_cover: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(59) var ground_cover_data: texture_2d_array<f32>;
+// The sand's ripples' field (`sand_relief.wesl`): their height in units of
+// `sand_field.w`, its X along the wind and its Y across it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(77) var sand_ripples: texture_2d<u32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -310,9 +338,13 @@ fn sand_bands(p: vec2<f32>, width: f32) -> vec4<f32> {
         let exposure = 0.18 + 0.82 * smoothstep(0.16, 0.83, 0.58 * fold + 0.39 * eddy + 0.17 * swell + 0.16 * curl);
         ripple = 0.46 * crest * exposure * (1.0 - smoothstep(0.029, 0.142, width));
     }
+    // Traced sand takes its fine grain from its grain picture
+    // (`sand_grain`), not from this noise.
+@if(!SAND_RELIEF) {
     if width < 0.009 {
         grit = (sand_noise(p * 175.0) - 0.5 + 0.46 * (sand_noise(p * 271.0) - 0.5)) * (1.0 - smoothstep(0.0016, 0.009, width));
     }
+}
     return vec4<f32>(swell, bank, ripple, grit);
 }
 
@@ -356,6 +388,42 @@ fn sand_surface(game: vec2<f32>, width: f32, layer: u32, with_pbr: bool) -> Grou
         result.pbr = vec4<f32>(n.xy * 0.5 + 0.5, 0.88 + 0.16 * h.w, 0.94 + 0.10 * h.z);
     }
     return result;
+}
+
+@if(SAND_RELIEF) {
+// The grain of sand under a traced point (`sand_relief.wesl`) at `game`
+// (game X and Y), with the pixel's footprint `dx` by `dy` there, from
+// surface layer `layer`'s two pictures, read with those footprints so a
+// rim seen side on stays sharp. Its colour takes the sand's contrast and
+// colour. `lifted` is 1 where the relief is whole and 0 where it has faded
+// out, where the ripples' old shading takes over.
+fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted: f32) -> GroundTexel {
+    let tile = ground.tiles[layer];
+    let uv = game * tile;
+    let ch = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
+    let nr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
+    let mean = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), layer, 16.0).rgb;
+    let grain = mix(mean, ch.rgb, ground.sand_grain.x) * ground.sand_colour.rgb;
+    let wind = normalize(ground.hex_look.zw);
+    let side = vec2<f32>(-wind.y, wind.x);
+    let p = vec2<f32>(dot(game, wind), dot(game, side));
+    let width = max(length(dx), length(dy));
+    let h = sand_bands(p, width);
+    let d = clamp(width * 0.42, 0.0017, 0.18);
+    let sx = (sand_bands(p + vec2<f32>(d, 0.0), width) - h) / d;
+    let sy = (sand_bands(p + vec2<f32>(0.0, d), width) - h) / d;
+    let metres = vec3<f32>(1.64, 0.37, 0.053 * (1.0 - lifted));
+    let slope = wind * dot(sx.xyz, metres) + side * dot(sy.xyz, metres);
+    let facet = nr.rg * 2.0 - 1.0;
+    let n = normalize(vec3<f32>(facet * ground.sand_grain.y - slope, 1.0));
+    // The broad changes of hue and relief stay. The ripples' tint is kept
+    // only on the far bed, where the relief has faded out.
+    let flank = clamp(dot(sx.xyz, vec3<f32>(1.55, 0.23, 0.049 * (1.0 - lifted))), -0.65, 0.68);
+    let tint = vec3<f32>(1.0, 1.0 + 0.21 * flank, 1.17 + 0.24 * flank);
+    let tone = 0.944 + 0.19 * h.x + 0.28 * h.y + mix(0.47, 0.0, lifted) * h.z
+        + mix(0.24, 0.09, lifted) * flank - 0.12 * (1.0 - lifted) * smoothstep(0.06, 0.59, -flank);
+    return GroundTexel(vec4<f32>(grain * tint * tone, ch.a), vec4<f32>(n.xy * 0.5 + 0.5, nr.b, 0.94 + 0.32 * (nr.a - 0.9)));
+}
 }
 
 // Surface layer `layer` at `uv` (in repeats of its picture) with footprint

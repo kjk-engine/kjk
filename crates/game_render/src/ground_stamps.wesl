@@ -56,6 +56,37 @@ fn stamp_f(i: u32) -> f32 {
     return bitcast<f32>(stamps[i]);
 }
 
+// The boots' prints (`footprints::List`), from word 12 on (0 without
+// boots): `BOOT_LIMIT` records of eight words, then as many rows of the
+// index, each sixteen one-based record numbers two to a word, zero ending
+// the row. A print lies in the row of each half-metre cell it touches.
+const BOOT_LIMIT: u32 = 16384u;
+// The metres a print's picture reaches either side of its sole's centre
+// along the sole, at its scale 1 (`footprints::PRINT_HALF_M`).
+const BOOT_PRINT_HALF_M: f32 = 0.20;
+
+// The index's row of the half-metre cell `cell` (`footprints::row_of`).
+fn boot_row(cell: vec2<i32>) -> u32 {
+    return ((u32(cell.x) * 73856093u) ^ (u32(cell.y) * 19349663u)) & (BOOT_LIMIT - 1u);
+}
+
+// The `j`th record number in the index's row `row`.
+fn boot_number(row: u32, j: u32) -> u32 {
+    return (stamps[stamps[12] + (BOOT_LIMIT + row) * 8u + j / 2u] >> ((j & 1u) * 16u)) & 65535u;
+}
+
+// The first word of the boots' record `number`.
+fn boot_record(number: u32) -> u32 {
+    return stamps[12] + (number - 1u) * 8u;
+}
+
+// The age in seconds, at `now` on Bevy's clock, of a print whose last word
+// is `info`. Both wrap each hour.
+fn boot_age(info: u32, now: f32) -> f32 {
+    let age = now - f32(info & 4194303u) * 0.001;
+    return select(age, age + 3600.0, age < -1800.0);
+}
+
 // Whether the floor has stamps: placed ones (word 5) or sown ones (word 10).
 fn stamps_on() -> bool {
     return ground.stamps.x > 0.5 && (stamps[5] > 0u || stamps[10] > 0u || stamps[12] > 0u);
@@ -136,18 +167,19 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     let ids = stamps[7];
     let base = stamps[8];
     let boots = stamps[12];
-    let grid = vec2<i32>(floor(game * 2.0));
-    let row = ((u32(grid.x) * 73856093u) ^ (u32(grid.y) * 19349663u)) & 16383u;
-    let index_at = boots + (16384u + row) * 8u;
+    let row = boot_row(vec2<i32>(floor(game * 2.0)));
     for (var k = first; k < last + 16u; k++) {
         let moving = k >= last;
+@if(SAND_RELIEF) {
+        // The sand's height cuts the boots' prints (`sand_relief`).
+        if moving { break; }
+}
         var s = 0u;
         if moving {
             if boots == 0u { break; }
-            let j = k - last;
-            let number = (stamps[index_at + j / 2u] >> ((j & 1u) * 16u)) & 65535u;
+            let number = boot_number(row, k - last);
             if number == 0u { break; }
-            s = boots + (number - 1u) * 8u;
+            s = boot_record(number);
         } else {
             s = base + stamps[ids + k] * 8u;
         }
@@ -254,8 +286,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 let info = stamps[s + 7u];
                 var fill = f32((info >> 22u) & 511u) / 511.0;
                 if (info >> 31u) == 0u {
-                    let age = now - f32(info & 4194303u) * 0.001;
-                    let left = 1.0 - clamp(select(age, age + 3600.0, age < -1800.0) / print_look(look_i, 2u).y, 0.0, 1.0);
+                    let left = 1.0 - clamp(boot_age(info, now) / print_look(look_i, 2u).y, 0.0, 1.0);
                     fill *= 1.0 - left * left;
                 }
                 if fill > 0.0 {

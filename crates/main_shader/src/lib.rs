@@ -61,6 +61,7 @@ pub const MODULES: &[&str] = &[
     "odyssey_water_wet.wesl",
     "odyssey_weather.wesl",
     "odyssey_wound.wesl",
+    "sand_relief.wesl",
 ];
 
 /// Whether the file `file` holds the root or a module of the main shader.

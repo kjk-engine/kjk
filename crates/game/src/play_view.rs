@@ -2531,11 +2531,16 @@ type Family<'w, 's> = (
 );
 
 /// Real time, the player's screen as scripts set it, the camera shake of
-/// the player's own perfect block, and KOTOR's weapon sounds.
+/// the player's own perfect block, KOTOR's weapon sounds, and the clock and
+/// the boots' prints the sand is drawn with (`sand_relief`).
 type Pace<'w> = (
     Res<'w, Time<Real>>,
     (Option<Res<'w, OwnScreen>>, Option<Res<'w, ClashShake>>),
     Option<Res<'w, WeaponSounds>>,
+    (
+        Res<'w, Time>,
+        Option<Res<'w, crate::sand_relief::SandPrints>>,
+    ),
 );
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2551,7 +2556,7 @@ fn draw(
     swap: Res<SceneSwap>,
     mut request: ResMut<CameraRequest>,
     scene: Res<SceneContent>,
-    (time, (screen, clash), kotor): Pace,
+    (time, (screen, clash), kotor, (clock, sand_prints)): Pace,
     mut view: ResMut<View>,
     (mut hitboxes, mut guns, (mut roots, mut heights, mut heads), mut eyes, mut own_remote): (
         ResMut<Hitboxes>,
@@ -3023,6 +3028,10 @@ fn draw(
     );
     // The bolts that struck bodies lately: the bodies flinch from them.
     view.cast.bolt_hits = bolt_hits.map_or_else(Vec::new, |hits| hits.0.clone());
+    view.cast.sand_prints = (
+        sand_prints.and_then(|prints| prints.0.clone()),
+        clock.elapsed_secs_wrapped(),
+    );
     let posed = view.cast.draw(
         (&view.history, &view.level),
         ms,

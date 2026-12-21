@@ -199,7 +199,7 @@ impl Stand {
             &self.legs,
             &self.nodes,
             (root, at.z),
-            (share, most, self.slope),
+            (share, most, self.slope, false),
             floor,
             ms,
             &mut transforms,
