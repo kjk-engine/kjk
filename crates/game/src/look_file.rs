@@ -133,7 +133,7 @@ impl Look {
                     .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let sky_unlit = table
             .get("sky_unlit")
             .and_then(|v| v.as_bool())

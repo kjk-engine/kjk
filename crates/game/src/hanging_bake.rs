@@ -144,7 +144,7 @@ pub fn bake_field(
         .area_data
         .look()
         .map(|look| look.sky_rooms.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
 
     let mut host_tris: Vec<HostTri> = Vec::new();
     let mut rock_tris: Vec<[Vec3; 3]> = Vec::new();
@@ -1336,7 +1336,7 @@ fn grow_strands(
         .area_data
         .look()
         .map(|look| look.sky_rooms.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
     let wall_shapes = inputs.wall_shapes.as_deref();
     const ROCK_CELL: f32 = 0.50;
     let mut rock_tris: Vec<([Vec3; 3], Vec3)> = Vec::new();
