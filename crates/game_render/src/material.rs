@@ -2273,6 +2273,13 @@ fn surface_flags(surface: Surface) -> u32 {
     }
 }
 
+/// Whether a material of `surface`, as `OdysseyMaterial::new` makes it,
+/// tests its texture's alpha (`WarmupSpec::alpha_test`). A blended opaque
+/// surface and a cut-out surface test it. Every other surface does not.
+pub(crate) fn surface_tests_alpha(surface: Surface) -> bool {
+    surface_flags(surface) & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0
+}
+
 /// `kjk sim probes`' cut-out group. The prepass decides which pixels a
 /// cut-out surface covers, and the main pass then draws only those pixels.
 /// Both must read the texture's alpha at the same mip level. If the prepass
@@ -2495,7 +2502,7 @@ pub fn hint_probes() -> sim::probe::Checks {
             crate::spawn::background_geometry_probe(),
         ),
         (
-            "warmup CORE_PAIRS parse without skipped lines",
+            "the warm-up's hand-written and basis pairs are the pipelines real meshes draw with",
             crate::warmup::core_pairs_probe(),
         ),
     ]
@@ -3336,6 +3343,28 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+}
+
+impl WarmupSpec {
+    /// The spec of the motion proxy of a material with this spec, as the
+    /// proxy's own material gives it (`OdysseyMaterial::motion_only`). The
+    /// proxy draws no texture maps and no weather. Its alpha mode is a
+    /// mask, so it is cut exactly when the material discards alpha 0
+    /// (`discards`, `DISCARD_ZERO_ALPHA`).
+    pub(crate) fn motion_proxy(self, discards: bool) -> WarmupSpec {
+        WarmupSpec {
+            cut: discards,
+            motion_only: true,
+            maps: false,
+            emissive_map: false,
+            height_map: false,
+            packed_height: false,
+            paint_coat: false,
+            weather: false,
+            wet: false,
+            ..self
+        }
+    }
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes

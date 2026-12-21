@@ -363,6 +363,29 @@ fn parse_bool_flag(word: &str) -> Option<bool> {
     }
 }
 
+/// The spec and the shape's three words of an `odyssey` pair line
+/// (`format_odyssey_pair`). `None` for a line of another kind, or one that
+/// does not read. A legacy line with 21 flags reads with the 7 flags it
+/// lacks off.
+fn parse_odyssey_pair(line: &str) -> Option<(WarmupSpec, [&str; 3])> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let ["odyssey", surface, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    if rest.len() != ODYSSEY_FLAGS + 3 && rest.len() != LEGACY_ODYSSEY_FLAGS + 3 {
+        return None;
+    }
+    let (flag_words, shape) = rest.split_at(rest.len() - 3);
+    let mut flags: Vec<bool> = flag_words
+        .iter()
+        .map(|word| parse_bool_flag(word))
+        .collect::<Option<_>>()?;
+    flags.resize(ODYSSEY_FLAGS, false);
+    let flags = <[bool; ODYSSEY_FLAGS]>::try_from(flags).ok()?;
+    let surface = Surface::from_name(surface)?;
+    Some((odyssey_spec(surface, flags), shape.try_into().ok()?))
+}
+
 #[derive(Component)]
 pub struct StandIn;
 
@@ -498,28 +521,13 @@ fn spawn_pair_stand_ins(
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
         match words.as_slice() {
-            ["odyssey", surface, rest @ ..]
-                if rest.len() == ODYSSEY_FLAGS + 3 || rest.len() == LEGACY_ODYSSEY_FLAGS + 3 =>
-            {
-                let flag_count = rest.len() - 3;
-                let (flag_words, shape) = rest.split_at(flag_count);
-                let parsed: Option<Vec<bool>> = flag_words
-                    .iter()
-                    .map(|word| parse_bool_flag(word))
-                    .collect();
-                let flags = parsed.and_then(|mut v| {
-                    v.resize(ODYSSEY_FLAGS, false);
-                    <[bool; ODYSSEY_FLAGS]>::try_from(v).ok()
-                });
-                let (Some(surface), Some(flags), [topo, skinned, attrs]) =
-                    (Surface::from_name(surface), flags, shape)
-                else {
+            ["odyssey", ..] => {
+                let Some((spec, [topo, skinned, attrs])) = parse_odyssey_pair(pair) else {
                     continue;
                 };
                 let Some(sample) = get_shape(topo, skinned, attrs) else {
                     continue;
                 };
-                let spec = odyssey_spec(surface, flags);
                 let handle = odyssey_cache
                     .entry(spec)
                     .or_insert_with(|| {
@@ -688,6 +696,88 @@ fn rain_pairs(
     out
 }
 
+/// The shape of a rigid part of a character, such as a weapon.
+const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
+
+/// The shape of a character's skinned body or head.
+const SKINNED_SHAPE: &str = "triangles skinned position,normal,uv0,uv1,colour,weights,joints";
+
+/// How the area lights its creatures, read from the material of one of its
+/// creatures' opaque skinned meshes. It is that material's spec with every
+/// flag that belongs to the one mesh cleared: its surface, culling, cut,
+/// alpha test, texture maps and tint. What is left is what the area sets
+/// for every creature in it: the area's lights, its shadows and its weather.
+#[derive(Clone, Copy)]
+struct CreatureLight(WarmupSpec);
+
+impl CreatureLight {
+    /// The area's lighting of creatures, from `spec`, the spec of a skinned
+    /// mesh. `None` when the mesh is not a plain opaque one, such as a
+    /// motion proxy, a wound cap, a glowing shell or a mesh close to the
+    /// camera that is cut away (`near_cut`).
+    fn of(spec: WarmupSpec) -> Option<CreatureLight> {
+        let plain = spec.surface.is_opaque()
+            && !(spec.motion_only
+                || spec.wound_cap
+                || spec.particles
+                || spec.plain_unlit
+                || spec.room_unlit
+                || spec.has_lightmap
+                || spec.on_top
+                || spec.water
+                || spec.near_cut);
+        plain.then_some(CreatureLight(WarmupSpec {
+            surface: Surface::Opaque,
+            culled: true,
+            sided: false,
+            listed_quads: false,
+            cut: false,
+            glowing: false,
+            ocean_shore: false,
+            alpha_test: false,
+            has_dir_lightmap: false,
+            has_pbr_rm: false,
+            maps: false,
+            emissive_map: false,
+            height_map: false,
+            packed_height: false,
+            paint_coat: false,
+            wet: false,
+            slot_tint: false,
+            ..spec
+        }))
+    }
+}
+
+/// The pairs a creature made later in an area most likely needs, with the
+/// area's lighting of creatures. A creature's body and head are skinned
+/// meshes. The alpha of a mesh's texture makes it opaque, blended opaque
+/// (a head with eyelashes, such as Mira's in TSL) or cut out (a Wookiee's
+/// fur, such as Hanharr's). Each of the three is drawn culled, and drawn
+/// from both sides once a blade cuts it (`sliced_body`). A blended opaque
+/// mesh also has a motion proxy (`motion_proxy`), which has a cut.
+///
+/// The area's own creatures warm the pairs they use. These pairs cover a
+/// creature that a conversation or a script makes later with a surface no
+/// creature in the area has yet.
+fn creature_basis(CreatureLight(plain): CreatureLight) -> impl Iterator<Item = String> {
+    [Surface::Opaque, Surface::OpaqueAlpha, Surface::Cutout]
+        .into_iter()
+        .flat_map(|surface| [true, false].map(|culled| (surface, culled)))
+        .flat_map(move |(surface, culled)| {
+            let own = WarmupSpec {
+                surface,
+                culled,
+                alpha_test: crate::material::surface_tests_alpha(surface),
+                cut: surface == Surface::Cutout,
+                ..plain
+            };
+            let proxy = (surface == Surface::OpaqueAlpha).then(|| own.motion_proxy(true));
+            std::iter::once(own).chain(proxy)
+        })
+        .map(|spec| format_odyssey_pair(spec, SKINNED_SHAPE))
+}
+
 fn collect_pairs<'a>(
     read: (&Assets<Mesh>, &Shapes),
     odyssey_assets: &Assets<OdysseyMaterial>,
@@ -710,7 +800,7 @@ fn collect_pairs<'a>(
         }
     };
     let mut has_skinned = false;
-    const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
+    let mut creature_light = None;
     for (mesh, mat_handle, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
@@ -742,11 +832,7 @@ fn collect_pairs<'a>(
         }
         if mat.wants_proxy() {
             push(format_odyssey_pair(
-                WarmupSpec {
-                    cut: mat.has_discard_zero_alpha(),
-                    motion_only: true,
-                    ..spec
-                },
+                spec.motion_proxy(mat.has_discard_zero_alpha()),
                 &shape,
             ));
         }
@@ -755,6 +841,7 @@ fn collect_pairs<'a>(
         // otherwise compile their first pipeline mid-fight.
         if skinned {
             has_skinned = true;
+            creature_light = creature_light.or_else(|| CreatureLight::of(spec));
             if matches!(
                 canonical_surface(spec.surface),
                 Surface::Opaque | Surface::OpaqueAlpha
@@ -788,6 +875,11 @@ fn collect_pairs<'a>(
             push(pair);
         }
         push(format!("heat_haze {RIGID_CHARACTER_SHAPE}"));
+    }
+    if let Some(light) = creature_light {
+        for pair in creature_basis(light) {
+            push(pair);
+        }
     }
     for (mesh, kinds, layers) in marked {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
@@ -1093,16 +1185,21 @@ fn pairs_key(module: &str) -> store::Key {
 
 /// Core dismemberment pipelines warmed on every scene so the first planar cut
 /// never hits a late pipeline compile or 1-frame prepass/opaque black flash.
-const DISMEMBER_PAIRS: [&str; 9] = [
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+/// A body cut in two is drawn from both sides (`sliced_body`). A blended
+/// one (`opaque_alpha`) tests its alpha, as every blended opaque surface
+/// does (`material::surface_tests_alpha`), and its motion proxy stands for
+/// it in the prepass.
+const DISMEMBER_PAIRS: [&str; 10] = [
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
 ];
 
 /// Skinned cloth pipelines (`CLOTH_SLOT=8`) warmed on every scene so robed
@@ -1113,8 +1210,11 @@ const CLOTH_PAIRS: [&str; 2] = [
 ];
 
 /// Small core set used on a completely cold store before any area pairs have
-/// been learned.
-const CORE_PAIRS: [&str; 21] = [
+/// been learned. A blended opaque surface (`opaque_alpha`) and a cut-out one
+/// test their alpha (`material::surface_tests_alpha`). A blended opaque
+/// surface's own line has no cut, because only a prepass reads the cut and
+/// its own pipelines have none. Its motion proxy's line has the cut.
+const CORE_PAIRS: [&str; 23] = [
     "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
@@ -1124,10 +1224,12 @@ const CORE_PAIRS: [&str; 21] = [
     "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
     "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
     "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
     "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
@@ -1918,8 +2020,15 @@ fn prewarm_install(
     commands.entity(camera).insert(PrewarmCamera);
 }
 
-/// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
-/// round-trips through `format_odyssey_pair` without being silently skipped.
+/// Checks every pair line the warm-up writes by hand (`CORE_PAIRS`,
+/// `DISMEMBER_PAIRS`, `CLOTH_PAIRS`) and every line of the creature basis
+/// (`creature_basis`), in an area without weather and in one with it. Each
+/// line must give a stand-in, and the stand-in's material must give back
+/// the same line, word for word. A line that does not is a pipeline that
+/// no real mesh draws with. Each line that is not a particle's or a wound
+/// cap's must also test alpha exactly when its surface does
+/// (`surface_tests_alpha`). A blended opaque head that does not was the
+/// pipeline issue 1287's Mira waited 19 seconds for.
 #[cfg(feature = "probes")]
 pub(crate) fn core_pairs_probe() -> Result<String, String> {
     use bevy::ecs::system::SystemState;
@@ -1930,7 +2039,21 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<OdysseyMaterial>>();
     world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 
-    let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
+    let area = |weather: bool| {
+        let (spec, _) = parse_odyssey_pair(CORE_PAIRS[2])?;
+        CreatureLight::of(WarmupSpec { weather, ..spec })
+    };
+    let lights = [area(false), area(true)]
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or("the core skinned body line does not read as a creature's lighting")?;
+    let pairs: Vec<String> = CORE_PAIRS
+        .iter()
+        .chain(&DISMEMBER_PAIRS)
+        .chain(&CLOTH_PAIRS)
+        .map(|s| (*s).to_string())
+        .chain(lights.into_iter().flat_map(creature_basis))
+        .collect();
     type StandInParams<'w, 's> = (
         Commands<'w, 's>,
         ResMut<'w, Assets<Mesh>>,
@@ -1952,11 +2075,11 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         )
     };
     state.apply(&mut world);
-    if spawned.len() != CORE_PAIRS.len() {
+    if spawned.len() != pairs.len() {
         return Err(format!(
-            "spawned {} of {} CORE_PAIRS",
+            "spawned {} stand-ins for {} lines",
             spawned.len(),
-            CORE_PAIRS.len()
+            pairs.len()
         ));
     }
     let materials = world.resource::<Assets<OdysseyMaterial>>();
@@ -1967,30 +2090,25 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         let mat = materials
             .get(&handle.0)
             .ok_or_else(|| format!("missing material asset for {line}"))?;
-        // The word "odyssey", the surface, the flags, then the shape's three words.
-        let words = ODYSSEY_FLAGS + 5;
-        let shape = line
-            .split_whitespace()
-            .skip(ODYSSEY_FLAGS + 2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
-        let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
-        let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != words || line_words.len() != words {
-            return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
-        }
-        // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).
-        if line_words[1] == "opaque_alpha" {
-            round_trip_words[5] = "0";
-            line_words[5] = "0";
-        }
-        if round_trip_words != line_words {
+        let (spec, shape) =
+            parse_odyssey_pair(line).ok_or_else(|| format!("{line:?} does not read"))?;
+        let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape.join(" "));
+        if round_trip != *line {
             return Err(format!("round-trip mismatch: {round_trip:?} != {line:?}"));
+        }
+        if !spec.particles
+            && !spec.wound_cap
+            && spec.alpha_test != crate::material::surface_tests_alpha(spec.surface)
+        {
+            return Err(format!(
+                "{line:?} tests alpha {}, but its surface tests it {}",
+                spec.alpha_test,
+                crate::material::surface_tests_alpha(spec.surface)
+            ));
         }
     }
     Ok(format!(
-        "{} CORE_PAIRS parsed and round-tripped",
+        "{} hand-written and basis lines read, test alpha as their surfaces do, and round-trip",
         spawned.len()
     ))
 }
