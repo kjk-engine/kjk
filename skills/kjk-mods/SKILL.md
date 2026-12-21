@@ -82,7 +82,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `history`, `undo`, `redo`, `restore <rev>` | Lists, takes back or applies changes again. Each history line and change message lists the touched profiles in `profiles` and the touched mods in `mods`. |
 | `access [pause]` | Shows the access mode, or pauses AI changes. |
 | `report` | Writes a Markdown report of the profile for a chat. |
-| `kjk profile list\|new\|copy\|use\|rename\|delete` | Works with profiles (MCP: `profiles`, `profile_new` and the others). |
+| `kjk profile list\|new\|copy\|use\|rename\|delete\|export\|import` | Works with profiles (MCP: `profiles`, `profile_new`, `profile_export`, `profile_import` and the others). |
 
 Over MCP, `batch` and `plan` take `lines`, one text command per line, such as `"move k1cp after k1r"`. A path in a text command that has spaces goes in double quotes.
 
@@ -90,7 +90,7 @@ Over MCP, the group commands are the tools `group_new`, `group_rename`, `group_r
 
 ## Files that you may name
 
-`inspect`, `add`, `kjk mod new` and the `--file` of `batch` and `plan` accept only paths in these folders:
+`inspect`, `add`, `profile export`, `profile import`, `kjk mod new` and the `--file` of `batch` and `plan` accept only paths in these folders:
 - the player's Downloads folder;
 - kjk's mods folder (`<kjk>/mods/`);
 - My mods (`<kjk>/studio/projects/`).

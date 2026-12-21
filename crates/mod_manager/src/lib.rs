@@ -21,10 +21,12 @@
 //! - [`mcp`] speaks the Model Context Protocol for AI apps (`kjk mod mcp`).
 //! - [`untrusted`] wraps and cleans text that mod authors wrote.
 //! - [`folders`] moves the library and keeps the original archives.
+//! - [`export`] writes and reads `.kjkprofile` files.
 
 pub mod access;
 pub mod bus;
 pub mod explain;
+pub mod export;
 pub mod folders;
 pub mod fsio;
 pub mod import;

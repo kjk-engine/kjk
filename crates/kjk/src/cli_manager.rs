@@ -414,6 +414,20 @@ pub enum ProfileManage {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Export a profile to a .kjkprofile TOML file with no mod payloads.
+    Export {
+        path: PathBuf,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Import a .kjkprofile TOML file as a new profile.
+    Import {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
 }
 
 /// The kjk folder.
@@ -1158,6 +1172,31 @@ pub(crate) fn run_profile(cmd: ProfileManage, profile: Option<&Path>) -> ExitCod
         P::Delete { slug, flags } => one(&flags, ModCommand::ProfileDelete { slug }),
         P::Lock { flags } => one(&flags, ModCommand::Lock { on: true }),
         P::Unlock { flags } => one(&flags, ModCommand::Lock { on: false }),
+        P::Export { path, flags } => {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            let answer = service().and_then(|s| {
+                mod_manager::export::export_profile(
+                    &s,
+                    &target(&flags, profile)?,
+                    &path,
+                    caller(&flags),
+                )
+            });
+            finish(&flags, answer, |exported| {
+                format!(
+                    "Exported {} ({}) to {}. {} total, {} outside the library.",
+                    exported.profile,
+                    exported.game,
+                    exported.path,
+                    counted(exported.mods, "mod"),
+                    exported.local_mods
+                )
+            })
+        }
+        P::Import { path, name, flags } => {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            one(&flags, ModCommand::ProfileImport { path, name })
+        }
     }
 }
 

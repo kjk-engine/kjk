@@ -5491,6 +5491,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "store",
+ "toml_edit",
  "vfs",
  "zip",
 ]

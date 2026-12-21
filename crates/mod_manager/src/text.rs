@@ -74,7 +74,7 @@ pub fn quote(word: &str) -> String {
 }
 
 /// The flags that take a value.
-const VALUE_FLAGS: [&str; 4] = ["--option", "--at", "--game", "--from"];
+const VALUE_FLAGS: [&str; 5] = ["--option", "--at", "--game", "--from", "--name"];
 /// The flags that stand alone.
 const SWITCHES: [&str; 1] = ["--off"];
 
@@ -397,7 +397,21 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
                 let [slug] = line.fixed(2, [PROFILE])?;
                 (ModCommand::ProfileDelete { slug }, &[])
             }
-            _ => return Err(Error::bad("profile needs new, copy, use, rename or delete")),
+            "import" => {
+                let [path] = line.fixed(2, ["a profile file"])?;
+                (
+                    ModCommand::ProfileImport {
+                        path: PathBuf::from(path),
+                        name: line.flag("--name"),
+                    },
+                    &["--name"],
+                )
+            }
+            _ => {
+                return Err(Error::bad(
+                    "profile needs new, copy, use, rename, delete or import",
+                ));
+            }
         },
         "" => return Err(Error::bad("the line has no command")),
         other => return Err(Error::bad(format!("{} is not a mod command", quote(other)))),

@@ -103,6 +103,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   any `M2xx` warning for a set of mods until one of them changes.
 /// - `touched_mods`: `history` lines and `change` messages list the mods
 ///   that each change touched in `mods`.
+/// - `profile_export_import`: the `profile_export` request writes a
+///   `.kjkprofile` file, and the `profile_import` command imports one.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -116,6 +118,7 @@ pub const FEATURES: &[&str] = &[
     "file_search",
     "ignore_warnings",
     "touched_mods",
+    "profile_export_import",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -417,6 +420,18 @@ impl Session<'_> {
                     .ok_or_else(|| Error::bad("inspect needs a path"))?;
                 let mut progress = |step: import::Progress| self.progress(&message.id, &step);
                 to_value(service.inspect(path, self.caller_of(None), &mut progress)?)
+            }
+            "profile_export" => {
+                let path = message
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| Error::bad("profile_export needs a path"))?;
+                to_value(crate::export::export_profile(
+                    self.service,
+                    &message.target,
+                    path,
+                    self.caller_of(None),
+                )?)
             }
             other => Err(Error::bad(format!(
                 "{} is not a request",

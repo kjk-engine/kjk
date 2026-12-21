@@ -830,7 +830,7 @@ const fn read(
 }
 
 /// Every tool. Each change applies as one revision, and `undo` takes it back.
-static TOOLS: [Tool; 41] = [
+static TOOLS: [Tool; 43] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -1263,6 +1263,38 @@ static TOOLS: [Tool; 41] = [
             Ok(ModCommand::ProfileRename {
                 slug: needed(args, "slug")?,
                 name: needed(args, "name")?,
+            })
+        },
+    ),
+    read(
+        "profile_export",
+        "Exports a profile to a .kjkprofile TOML file with no mod payloads and no local paths. The path must be in the Downloads folder, in kjk's mods folder or in My mods.",
+        &[need(
+            "path",
+            "The absolute path of the .kjkprofile file to write.",
+        )],
+        true,
+        |server, args, _| {
+            let path = text_arg(args, "path").unwrap_or_else(String::new);
+            to_value(crate::export::export_profile(
+                server.service,
+                &target(args),
+                Path::new(&path),
+                Caller::Ai,
+            )?)
+        },
+    ),
+    profile_change(
+        "profile_import",
+        "Imports a .kjkprofile TOML file as a new profile. The path must be in the Downloads folder, in kjk's mods folder or in My mods. Missing mods are paused with M109.",
+        &[
+            need("path", "The absolute path of the .kjkprofile file to read."),
+            maybe("name", "The name of the imported profile."),
+        ],
+        |args| {
+            Ok(ModCommand::ProfileImport {
+                path: PathBuf::from(needed(args, "path")?),
+                name: text_arg(args, "name"),
             })
         },
     ),

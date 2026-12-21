@@ -192,6 +192,13 @@ pub enum ModCommand {
     ProfileDelete {
         slug: String,
     },
+    /// Imports a `.kjkprofile` file as a new profile. Missing mods keep
+    /// placeholder paths so kjk pauses them with `M109`.
+    ProfileImport {
+        path: PathBuf,
+        #[serde(default)]
+        name: Option<String>,
+    },
     /// Deletes a mod's files from the library. Only a person may run it, and
     /// no profile may use the mod.
     LibraryDelete {
@@ -387,12 +394,20 @@ impl Service {
         // the lock is taken. The copy waits in a staging folder, and it moves
         // into the library only when the whole request applies.
         let mut adding = Vec::new();
+        let mut adds = Vec::new();
         for cmd in &commands {
-            if let ModCommand::Add { path, .. } = cmd {
-                adding.push(self.library_entry(path, ai, progress)?);
+            match cmd {
+                ModCommand::Add { path, .. } => {
+                    let entry = self.library_entry(path, ai, progress)?;
+                    adds.push(entry.stamp());
+                    adding.push(entry);
+                }
+                ModCommand::ProfileImport { path, .. } => {
+                    adds.push(crate::export::stamp(path)?);
+                }
+                _ => {}
             }
         }
-        let adds: Vec<String> = adding.iter().map(Adding::stamp).collect();
         // The archives that kjk unpacked, of which it keeps a copy when the
         // player turned that on. A folder and a `.kjkmod` are no such
         // archive, because the library keeps a `.kjkmod` whole.
@@ -663,10 +678,14 @@ impl Service {
     fn contain(&self, commands: &[ModCommand]) -> Result<Vec<ModCommand>> {
         let mut checked = commands.to_vec();
         for cmd in &mut checked {
-            if let ModCommand::Add { path, .. } = cmd
-                && !bare_name(path)
-            {
-                *path = self.check_ai_path(path)?;
+            match cmd {
+                ModCommand::Add { path, .. } if !bare_name(path) => {
+                    *path = self.check_ai_path(path)?;
+                }
+                ModCommand::ProfileImport { path, .. } => {
+                    *path = self.check_ai_path(path)?;
+                }
+                _ => {}
             }
         }
         Ok(checked)
@@ -1017,6 +1036,13 @@ pub fn describe(cmd: &ModCommand) -> String {
             format!("Renamed the profile {slug} to {name}.")
         }
         ModCommand::ProfileDelete { slug } => format!("Deleted the profile {slug}."),
+        ModCommand::ProfileImport { path, .. } => format!(
+            "Imported the profile from {}.",
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ),
         ModCommand::LibraryDelete { key } => format!("Deleted {key} from the library."),
         ModCommand::Undo => "Took back a change.".to_string(),
         ModCommand::Redo => "Applied a change again.".to_string(),
@@ -1482,6 +1508,25 @@ impl<'a> Work<'a> {
                 }
                 self.profiles.insert(slug.clone(), None);
                 Ok(json!({ "changed": true }))
+            }
+            ModCommand::ProfileImport { path, name } => {
+                let export = crate::export::read_export(path)?;
+                let mut profile = export.profile;
+                let chosen = profile_name(name.as_deref().unwrap_or(&profile.name))?;
+                let slug = self.free_slug(&chosen)?;
+                profile.name = chosen.clone();
+                profile.manager.locked = false;
+                let (matched, missing) =
+                    crate::export::resolve_import_layers(self.paths, &mut profile, &export.mods)?;
+                self.put(&slug, &profile)?;
+                Ok(json!({
+                    "changed": true,
+                    "profile": slug,
+                    "name": chosen,
+                    "game": profile.game.key(),
+                    "matched": matched,
+                    "missing": missing,
+                }))
             }
             ModCommand::LibraryDelete { key } => {
                 let paths = self.paths;

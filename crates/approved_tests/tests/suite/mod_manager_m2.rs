@@ -966,7 +966,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (41, 41));
+    assert_eq!((tools.len(), names.len()), (43, 43));
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(
@@ -2038,7 +2038,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(41));
+    assert_eq!(tools.as_array().map(Vec::len), Some(43));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -3320,4 +3320,177 @@ fn history_and_change_events_name_the_touched_mods() {
     let undo_line = &query::history_lines(kjk.paths(), 1).expect("history")[0];
     assert_eq!(undo_line.mods, ["gamma"]);
     assert!(undo_line.undo_of.is_some());
+}
+
+#[test]
+fn profile_export_and_import_match_library_and_check_paths() {
+    let kjk = kjk("profile-export-import");
+    kjk.add("alpha");
+    let target = Target {
+        profile: None,
+        game: Some("tsl".into()),
+    };
+    let out_file = kjk.download("shared.kjkprofile");
+    let exported =
+        mod_manager::export::export_profile(&kjk.service, &target, &out_file, Caller::Ai)
+            .expect("export in downloads");
+    assert_eq!(exported.mods, 1);
+    assert_eq!(exported.local_mods, 0);
+
+    // No local filesystem path leaks into the exported file.
+    let raw = fs::read_to_string(&out_file).expect("reads export");
+    let temp = kjk.temp.0.display().to_string();
+    assert!(!raw.contains(&temp), "{raw}");
+    assert!(raw.contains("format_version = 1"), "{raw}");
+
+    // An AI cannot export or import outside the allowed folders.
+    let outside = kjk.temp.0.join("outside.kjkprofile");
+    let err = mod_manager::export::export_profile(&kjk.service, &target, &outside, Caller::Ai)
+        .expect_err("deny outside export");
+    assert_eq!(err.code, ErrorCode::PathDenied);
+    let err = kjk
+        .send(
+            vec![ModCommand::ProfileImport {
+                path: outside.clone(),
+                name: None,
+            }],
+            false,
+            None,
+        )
+        .expect_err("deny outside import");
+    assert_eq!(err.code, ErrorCode::PathDenied);
+
+    // Import into a second fresh kjk folder matches alpha by digest, and a
+    // local/missing mod gets paused with M109.
+    let other = kjk_second(&kjk, "profile-export-target");
+    other.add("alpha");
+    let reply = other.run(vec![ModCommand::ProfileImport {
+        path: out_file.clone(),
+        name: Some("Imported One".into()),
+    }]);
+    let slug = reply.results[0]["profile"]
+        .as_str()
+        .expect("slug")
+        .to_string();
+    assert_eq!(
+        reply.results[0]["matched"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        reply.results[0]["missing"].as_array().map(Vec::len),
+        Some(0)
+    );
+    let imported = store::read_profile(other.paths(), &slug).expect("reads imported");
+    assert_eq!(imported.name, "Imported One");
+    assert!(!imported.manager.locked);
+
+    // Undo deletes the imported profile.
+    other.run(vec![ModCommand::Undo]);
+    assert!(store::read_profile(other.paths(), &slug).is_err());
+
+    // Round-trip when alpha is missing in the target library reports M109.
+    let empty = kjk_second(&kjk, "profile-export-empty");
+    let reply = empty.run(vec![ModCommand::ProfileImport {
+        path: out_file.clone(),
+        name: Some("Missing Mods".into()),
+    }]);
+    let missing_slug = reply.results[0]["profile"]
+        .as_str()
+        .expect("slug")
+        .to_string();
+    assert_eq!(
+        reply.results[0]["missing"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let missing_profile = store::read_profile(empty.paths(), &missing_slug).expect("reads profile");
+    let found = issues::offline(&missing_profile, &empty.paths().profiles());
+    assert!(found.iter().any(|issue| issue.code == "M109"), "{found:?}");
+
+    // Unknown format version, bad TOML and unsafe traversal slugs are refused.
+    let bad_ver = kjk.download("bad-ver.kjkprofile");
+    fs::write(&bad_ver, "format_version = 99\nprofile = \"\"\n").expect("write");
+    assert!(mod_manager::export::read_export(&bad_ver).is_err());
+
+    let traversal = kjk.download("traversal.kjkprofile");
+    let evil = format!(
+        "format_version = 1\nprofile = \"{}\"\n\n[[mods]]\nlayer = \"evil\"\nlayer_kind = \"mod_folder\"\nid = \"a..b\"\nversion = \"1.0\"\n",
+        raw.lines()
+            .find(|line| line.starts_with("profile = "))
+            .expect("profile line")
+            .trim_start_matches("profile = ")
+            .trim_matches('"')
+    );
+    fs::write(&traversal, evil).expect("write");
+    let err = mod_manager::export::read_export(&traversal).expect_err("rejects traversal id");
+    assert_eq!(err.code, ErrorCode::BadRequest);
+
+    // Local mod outside the library is exported with local = true and pauses
+    // with M109 on import.
+    let local_mod = kjk.temp.0.join("local-mod");
+    write_files(&local_mod, &[("override/local.2da", b"loc")]);
+    let mut profile = kjk.profile();
+    profile.layers.push(vfs::profile::ProfileLayer {
+        name: "local-mod".into(),
+        kind: vfs::profile::LayerKind::ModFolder,
+        path: Some(local_mod),
+        namespace: None,
+        enabled: true,
+        hidden_files: Vec::new(),
+    });
+    mod_manager::fsio::write_atomic(
+        &kjk.paths().profile("default-tsl"),
+        profile.to_toml().as_bytes(),
+    )
+    .expect("writes profile");
+    let with_local = kjk.download("with-local.kjkprofile");
+    let exported =
+        mod_manager::export::export_profile(&kjk.service, &target, &with_local, Caller::Person)
+            .expect("export local");
+    assert_eq!(exported.local_mods, 1);
+    let reply = empty.run(vec![ModCommand::ProfileImport {
+        path: with_local,
+        name: Some("With Local".into()),
+    }]);
+    let local_missing = reply.results[0]["missing"].as_array().expect("missing");
+    assert!(
+        local_missing
+            .iter()
+            .any(|item| item["layer"] == "local-mod" && item["local"] == true)
+    );
+
+    // In Ask first mode, changing the .kjkprofile before approval makes the plan stale.
+    access::change(kjk.paths(), Change::Mode(Mode::Ask), Caller::Person).expect("ask mode");
+    let waiting = kjk
+        .send(
+            vec![ModCommand::ProfileImport {
+                path: out_file.clone(),
+                name: Some("Planned".into()),
+            }],
+            false,
+            None,
+        )
+        .expect("waits as plan");
+    let plan_id = waiting.pending.expect("pending").plan_id;
+    fs::write(&out_file, format!("{raw}\n# changed\n")).expect("mutates export");
+    let err = kjk
+        .service
+        .approve(&plan_id, Caller::Person, &mut |_| {})
+        .expect_err("changed file refused");
+    assert_eq!(err.code, ErrorCode::BadRequest);
+
+    // serve answers profile_export too.
+    let replies = serve_with(
+        &kjk.service,
+        &[json!({
+            "id": 1,
+            "op": "profile_export",
+            "game": "tsl",
+            "path": kjk.download("served.kjkprofile"),
+        })],
+    );
+    assert_eq!(replies[0]["ok"], true, "{replies:?}");
+}
+
+fn kjk_second(_base: &Kjk, name: &str) -> Kjk {
+    kjk(name)
 }
