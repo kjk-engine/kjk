@@ -44,8 +44,13 @@ fn char_direct_scale_cap() -> Result<String, String> {
     let blown = clamp_char_direct_scale(6.0);
     let neg = clamp_char_direct_scale(-0.5);
     let nan = clamp_char_direct_scale(f32::NAN);
-    // The shader's own copy of the number.
-    let shader = include_str!("../../../game_render/src/odyssey_bindings.wesl")
+    // The shader's own copy of the number, read from the source tree.
+    let bindings = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../game_render/src/odyssey_bindings.wesl"
+    );
+    let shader = std::fs::read_to_string(bindings)
+        .map_err(|error| format!("{bindings}: {error}"))?
         .lines()
         .find_map(|line| line.strip_prefix("const MAX_CHAR_DIRECT_SCALE: f32 = "))
         .and_then(|value| value.trim_end().trim_end_matches(';').parse::<f32>().ok());
