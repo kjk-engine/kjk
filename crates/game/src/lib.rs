@@ -172,6 +172,8 @@ pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
+#[cfg(feature = "probes")]
+pub mod m4_stream_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "checks")]
@@ -221,6 +223,7 @@ pub mod screens;
 pub mod scripted_input;
 pub mod splash;
 pub mod stream_loader;
+pub mod stream_policy;
 #[cfg(feature = "probes")]
 pub mod stream_probes;
 pub mod sun;

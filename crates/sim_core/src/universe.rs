@@ -465,6 +465,15 @@ impl CampaignIdAllocator {
         Ok(block)
     }
 
+    /// Returns the most recently leased block for `(cell, kind)`, if any.
+    pub fn latest_lease(&self, cell: CellId, kind: LeaseCounterKind) -> Option<IdLeaseBlock> {
+        self.lease_log
+            .iter()
+            .rev()
+            .find(|b| b.cell == cell && b.kind == kind)
+            .copied()
+    }
+
     /// Highest entity `SimId` watermark leased so far (`id.0 < highest_leased_entity_id()`).
     pub const fn highest_leased_entity_id(&self) -> u32 {
         self.next_entity_id

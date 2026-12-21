@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sim_core::universe::{CampaignIdAllocator, CellFrame, CrossingEntry, PortalSpec, UniverseMode};
+use sim_core::universe::{
+    CampaignIdAllocator, CellFrame, CrossingEntry, IdLeaseBlock, LeaseCounterKind, PortalSpec,
+    UniverseMode,
+};
 use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 use sim_world::Streams;
 
@@ -186,6 +189,7 @@ pub struct UniverseHead {
     pub next_item_id: u32,
     pub next_effect_id: u32,
     pub next_deferred_order: u64,
+    pub lease_log: Vec<IdLeaseBlock>,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<PortalSpec>,
     pub campaign_scripts_bytes: Vec<u8>,
@@ -235,6 +239,13 @@ impl UniverseHead {
         out.u32(self.next_item_id);
         out.u32(self.next_effect_id);
         out.u64(self.next_deferred_order);
+        out.u32(self.lease_log.len() as u32);
+        for blk in &self.lease_log {
+            out.u32(blk.cell.0);
+            out.u8(blk.kind as u8);
+            out.u64(blk.start);
+            out.u64(blk.end_exclusive);
+        }
 
         out.u32(self.frames.len() as u32);
         for frame in self.frames.values() {
@@ -308,6 +319,32 @@ impl UniverseHead {
         let next_item_id = r.u32()?;
         let next_effect_id = r.u32()?;
         let next_deferred_order = r.u64()?;
+        let lease_count = r.u32()? as usize;
+        let mut lease_log = Vec::with_capacity(lease_count);
+        for _ in 0..lease_count {
+            let cell = CellId(r.u32()?);
+            let kind = match r.u8()? {
+                0 => LeaseCounterKind::EntityId,
+                1 => LeaseCounterKind::ItemId,
+                2 => LeaseCounterKind::EffectId,
+                3 => LeaseCounterKind::DeferredOrder,
+                _ => {
+                    return Err(DecodeError::Invalid {
+                        format: "UniverseHead",
+                        what: "LeaseCounterKind",
+                        at: r.at(),
+                    });
+                }
+            };
+            let start = r.u64()?;
+            let end_exclusive = r.u64()?;
+            lease_log.push(IdLeaseBlock {
+                cell,
+                kind,
+                start,
+                end_exclusive,
+            });
+        }
 
         let frame_count = r.u32()? as usize;
         let mut frames = BTreeMap::new();
@@ -345,6 +382,7 @@ impl UniverseHead {
             next_item_id,
             next_effect_id,
             next_deferred_order,
+            lease_log,
             frames,
             portals,
             campaign_scripts_bytes,
@@ -786,6 +824,7 @@ impl Universe {
             next_item_id: alloc.next_item_id(),
             next_effect_id: alloc.next_effect_id(),
             next_deferred_order: alloc.next_deferred_order(),
+            lease_log: alloc.lease_log.clone(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             campaign_scripts_bytes: cw.0,
@@ -883,12 +922,14 @@ impl Universe {
         universe.campaign_mut().paused_by = head.paused_by;
         universe.campaign_mut().lost = head.lost;
         universe.campaign_mut().scripts = camp_scripts.clone();
-        universe.replace_allocator(CampaignIdAllocator::new(
+        let mut alloc = CampaignIdAllocator::new(
             head.next_entity_id,
             head.next_item_id,
             head.next_effect_id,
             head.next_deferred_order,
-        ));
+        );
+        alloc.lease_log = head.lease_log.clone();
+        universe.replace_allocator(alloc);
         universe.replace_frames_and_portals(head.frames.clone(), head.portals.clone());
         universe.replace_incremental_stash(head.stashed.clone());
 

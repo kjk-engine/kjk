@@ -383,9 +383,17 @@ impl Universe {
             Player(ps),
             Fighting(fighter),
         ));
-        let next_id_res = world.resource::<NextId>().0;
-        if sim_id.0 >= next_id_res {
-            world.resource_mut::<NextId>().0 = sim_id.0.saturating_add(1);
+        if let Some(blk) = self
+            .id_allocator
+            .latest_lease(cell_id, LeaseCounterKind::EntityId)
+        {
+            let sid = u64::from(sim_id.0);
+            if sid >= blk.start && sid < blk.end_exclusive {
+                let next_id_res = world.resource::<NextId>().0;
+                if sim_id.0 >= next_id_res {
+                    world.resource_mut::<NextId>().0 = sim_id.0.saturating_add(1);
+                }
+            }
         }
         self.entity_cells.insert(sim_id, cell_id);
         true
@@ -501,6 +509,78 @@ impl Universe {
             scripts.state.next_item = scripts.state.next_item.max(item_blk.start as u32);
             scripts.state.next_effect = scripts.state.next_effect.max(eff_blk.start as u32);
             scripts.state.next = scripts.state.next.max(ord_blk.start);
+        }
+        self.campaign.next_id = self.id_allocator.highest_leased_entity_id();
+    }
+
+    /// Step 1 low-watermark lease refill (`B3`): if any active cell is within
+    /// `256` IDs of exhausting its current leased block for any of the 4 shared
+    /// monotonic counters, deterministically lease a fresh disjoint block in
+    /// ascending `CellId` order so counters can never collide across cells.
+    fn refill_exhausted_leases(&mut self) {
+        const LOW_WATERMARK: u64 = 256;
+        let cell_ids: Vec<CellId> = self.cells.keys().copied().collect();
+        for cid in cell_ids {
+            let (cur_ent, cur_item, cur_eff, cur_ord) = {
+                let cell = self.cells.get(&cid).unwrap();
+                let world = &cell.sim().world;
+                let scripts = world.resource::<Scripts>();
+                (
+                    u64::from(world.resource::<NextId>().0),
+                    u64::from(scripts.state.next_item),
+                    u64::from(scripts.state.next_effect),
+                    scripts.state.next,
+                )
+            };
+
+            let needs_ent = self
+                .id_allocator
+                .latest_lease(cid, LeaseCounterKind::EntityId)
+                .is_none_or(|b| b.remaining(cur_ent) < LOW_WATERMARK);
+            let needs_item = self
+                .id_allocator
+                .latest_lease(cid, LeaseCounterKind::ItemId)
+                .is_none_or(|b| b.remaining(cur_item) < LOW_WATERMARK);
+            let needs_eff = self
+                .id_allocator
+                .latest_lease(cid, LeaseCounterKind::EffectId)
+                .is_none_or(|b| b.remaining(cur_eff) < LOW_WATERMARK);
+            let needs_ord = self
+                .id_allocator
+                .latest_lease(cid, LeaseCounterKind::DeferredOrder)
+                .is_none_or(|b| b.remaining(cur_ord) < LOW_WATERMARK);
+
+            if needs_ent
+                && let Ok(blk) = self.id_allocator.lease(cid, LeaseCounterKind::EntityId)
+                && let Some(cell) = self.cells.get_mut(&cid)
+            {
+                let world = &mut cell.sim_mut().world;
+                let cur = world.resource::<NextId>().0;
+                world.resource_mut::<NextId>().0 = cur.max(blk.start as u32);
+            }
+            if needs_item
+                && let Ok(blk) = self.id_allocator.lease(cid, LeaseCounterKind::ItemId)
+                && let Some(cell) = self.cells.get_mut(&cid)
+            {
+                let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+                scripts.state.next_item = scripts.state.next_item.max(blk.start as u32);
+            }
+            if needs_eff
+                && let Ok(blk) = self.id_allocator.lease(cid, LeaseCounterKind::EffectId)
+                && let Some(cell) = self.cells.get_mut(&cid)
+            {
+                let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+                scripts.state.next_effect = scripts.state.next_effect.max(blk.start as u32);
+            }
+            if needs_ord
+                && let Ok(blk) = self
+                    .id_allocator
+                    .lease(cid, LeaseCounterKind::DeferredOrder)
+                && let Some(cell) = self.cells.get_mut(&cid)
+            {
+                let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+                scripts.state.next = scripts.state.next.max(blk.start);
+            }
         }
         self.campaign.next_id = self.id_allocator.highest_leased_entity_id();
     }
@@ -691,8 +771,9 @@ impl Universe {
         }
 
         // =====================================================================
-        // STEP 1: Universe Authority — Band Rule, Clock, Pause, Defeat, Routing
+        // STEP 1: Universe Authority — Leases, Band Rule, Clock, Pause, Routing
         // =====================================================================
+        self.refill_exhausted_leases();
         self.rebuild_entity_index();
         // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
         // saber-lock / grapple / Force-Grip fighters (or hostile fighters within
@@ -887,7 +968,9 @@ impl Universe {
                 ps.zero_dt = universe_paused;
             }
             world.resource_mut::<Lost>().0 = self.campaign.lost;
-            world.resource_mut::<CampaignOverlay>().clear();
+            // Note: Step 3 drains every cell's `CampaignOverlay` at the end of each
+            // tick; do NOT clear it here so intents queued via `queue_cell_intent`
+            // right before `step()` are merged in Step 3 rather than dropped!
             let mut pv_for_cell = party_view.clone();
             pv_for_cell.local_cell = cid;
             *world.resource_mut::<UniversePartyView>() = pv_for_cell;
@@ -1642,10 +1725,9 @@ impl Universe {
 
         let dst = self.cells.get_mut(&dst_id).unwrap();
         let dst_world = &mut dst.sim_mut().world;
-        let next_id_res = dst_world.resource::<NextId>().0;
-        if state.id.0 >= next_id_res {
-            dst_world.resource_mut::<NextId>().0 = state.id.0.saturating_add(1);
-        }
+        // Never bump `dst_world`'s `NextId` to `state.id.0 + 1`: each cell allocates
+        // strictly from its own disjoint leased `IdLeaseBlock` (`B3`), so jumping
+        // `NextId` to an arriving entity's birth-cell ID would collide with that cell!
 
         let reindexed_object = src_object.map(|mut obj| {
             let tpl = obj

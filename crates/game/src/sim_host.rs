@@ -1715,6 +1715,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         });
         app.init_resource::<crate::presented_universe::PresentedUniverse>();
         app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
