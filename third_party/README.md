@@ -270,7 +270,12 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     and a pipeline that a creature on screen waits for would otherwise
     come after all of them. A pipeline left out of a later call moves back
     to the urgent lane, and a background pipeline that is already being
-    created finishes as it is.
+    created finishes as it is. Each frame, `process_queue` first drops
+    from its set of background pipelines being created every pipeline that
+    is not being created any more. A shader reload (`set_shader`,
+    `remove_shader`) queues a pipeline that is being created again.
+    Without this, that pipeline kept its place in the set for good, and no
+    background pipeline started again.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports

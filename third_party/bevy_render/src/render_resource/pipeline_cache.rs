@@ -357,9 +357,10 @@ pub struct PipelineCache {
 /// be created at once. Half of the async compute threads, 1 or 2, so the
 /// other threads are free for the urgent pipelines and for the game's own
 /// work there, such as reading a creature's models. When pipelines are
-/// created on the render thread (`synchronous`), 1 starts in each frame.
+/// created on the render thread (`synchronous`, and always on macOS, where
+/// `create_pipeline_task` blocks), 1 starts in each frame.
 fn background_limit(synchronous: bool) -> usize {
-    if synchronous {
+    if synchronous || cfg!(target_os = "macos") {
         return 1;
     }
     bevy_tasks::AsyncComputeTaskPool::try_get()
@@ -1186,7 +1187,13 @@ impl PipelineCache {
         // kjk: the urgent pipelines start first. A queued background one
         // starts only while fewer than `background_limit` background ones
         // are being created, and otherwise waits for a later frame
-        // (`set_background`).
+        // (`set_background`). A shader reload (`set_shader`, `remove_shader`)
+        // queues a pipeline that is being created again, so the running set
+        // keeps only the pipelines that are being created now. Otherwise a
+        // reloaded pipeline would hold its place in the set for good, and no
+        // background pipeline would start again.
+        self.background_running
+            .retain(|&id| matches!(pipelines[id].state, CachedPipelineState::Creating(_)));
         let mut waiting: Vec<CachedPipelineId> = waiting_pipelines.into_iter().collect();
         waiting.sort_unstable_by_key(|id| self.background.contains(id));
         let limit = background_limit(self.synchronous_pipeline_compilation);
