@@ -18,7 +18,7 @@
 
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::ActiveScenes;
 use kjk_game::viewer::{DIR_LIGHTMAP_SUFFIX, LoadedScene};
 
 use std::collections::BTreeMap;
@@ -47,7 +47,9 @@ pub fn swap_baked_light(
         .filter(|name| is_lightmap(&new, name))
         .collect();
     let replaced = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-        let shown = &world.resource::<SceneContent>().0;
+        let Some(shown) = world.resource::<ActiveScenes>().primary() else {
+            return 0;
+        };
         lightmaps
             .iter()
             .filter(|name| {
@@ -88,11 +90,14 @@ pub fn swap_baked_light(
         }
     }
     // The new scene in the shown one's place, with the shown images, which
-    // the spawned materials use.
-    let mut content = world.resource_mut::<SceneContent>();
-    let shown = &mut content.bypass_change_detection().0;
-    std::mem::swap(&mut shown.images, &mut new.images);
-    **shown = new;
+    // the spawned materials use. Neither the primary scene's revision nor its
+    // content's moves, so no system spawns it again.
+    let mut scenes = world.resource_mut::<ActiveScenes>();
+    let Some(entry) = scenes.bypass_change_detection().primary_entry_mut() else {
+        return Err(("no scene is shown".into(), Box::new(new)));
+    };
+    std::mem::swap(&mut entry.scene.images, &mut new.images);
+    *entry.scene = new;
     world
         .resource_mut::<kjk_game::light_probes::ProbesSwapped>()
         .0 += 1;
@@ -156,10 +161,12 @@ fn fits(range: &LitRange, light: &[[f32; 3]]) -> Option<usize> {
 /// vertices, or why the light of `new` cannot be put in place of the shown
 /// scene's.
 fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
-    let Some(content) = world.get_resource::<SceneContent>() else {
+    let Some(shown) = world
+        .get_resource::<ActiveScenes>()
+        .and_then(|scenes| scenes.primary())
+    else {
         return Err("no scene is shown".into());
     };
-    let shown = &content.0;
     if shown.name != new.name || shown.models.len() != new.models.len() {
         return Err("the shown scene is of another area or has other models".into());
     }
