@@ -2003,6 +2003,8 @@ impl OdysseyMaterial {
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
+            room: !particles && flag(ROOM),
+            unlit: !particles && flag(UNLIT),
         }
     }
 
@@ -2041,8 +2043,8 @@ impl OdysseyMaterial {
         if spec.water {
             mat.params.flags |= WATER | UNLIT;
         }
-        if spec.room_unlit {
-            mat.params.flags |= ROOM | UNLIT;
+        if spec.room || spec.room_unlit {
+            mat.params.flags |= ROOM;
         } else {
             mat.params.flags &= !ROOM;
         }
@@ -2062,14 +2064,32 @@ impl OdysseyMaterial {
                 mat.params.flags |= bit;
             }
         }
-        // The stand-in starts unlit. When the material it stands for is not
-        // drawn from its texture alone, the stand-in loses `UNLIT`. The key
-        // reads `UNLIT` in one other place, together with `ROOM`, and the
-        // room flag is already set above.
-        if spec.plain_unlit {
+        // The stand-in starts unlit (`overlay`). A stand-in for anything but
+        // particles is unlit exactly when its material is, because the key
+        // tells a lit surface outside a room (`non_room`) from an unlit one.
+        // A particle's pipelines read `UNLIT` only through `plain_unlit`, so
+        // a particle's stand-in loses it only where it would otherwise be
+        // drawn from its texture alone. Lines written before the spec had
+        // `unlit` say it through `plain_unlit`, `water` and `room_unlit`.
+        let unlit = if spec.particles {
+            spec.plain_unlit || mat.params.flags & PLAIN_UNLIT_MASK != UNLIT
+        } else {
+            spec.unlit || spec.plain_unlit || spec.water || spec.room_unlit
+        };
+        if unlit {
             mat.params.flags |= UNLIT;
-        } else if mat.params.flags & PLAIN_UNLIT_MASK == UNLIT {
+        } else {
             mat.params.flags &= !UNLIT;
+        }
+        // Of the flags that make a surface drawn from its texture alone,
+        // only `ENVMAP` is not in the spec. An unlit material that is not
+        // drawn that way, with no other of those flags, has an env map.
+        if unlit
+            && !spec.plain_unlit
+            && !spec.wound_cap
+            && mat.params.flags & PLAIN_UNLIT_MASK == UNLIT
+        {
+            mat.params.flags |= ENVMAP;
         }
         if spec.motion_only {
             mat = mat.motion_only();
@@ -2593,7 +2613,94 @@ pub fn hint_probes() -> sim::probe::Checks {
             "the warm-up's hand-written and basis pairs are the pipelines real meshes draw with",
             crate::warmup::core_pairs_probe(),
         ),
+        (
+            "a stand-in compiles the pipeline its material draws with",
+            stand_in_keys(),
+        ),
     ]
+}
+
+/// A stand-in made from a material's spec (`warmup_stand_in`) has the
+/// pipeline key of the material itself. A lit surface outside a room has
+/// a shader of its own (`non_room`). Before the spec said whether its
+/// material is unlit, the stand-ins of lit bodies and heads stayed unlit,
+/// and issue 1287's Mira was drawn without her head while its pipeline
+/// compiled after she was shown.
+#[cfg(feature = "probes")]
+fn stand_in_keys() -> Result<String, String> {
+    let texture: Handle<Image> = Handle::default();
+    let mut area = AreaLight::ambient([0.5; 3]);
+    area.shadowed = true;
+    let lighting = |is_room: bool, room_flat: bool| Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: is_room,
+        is_room,
+        room_flat,
+        fogged: false,
+    };
+    let creature = lighting(false, false);
+    let made = |surface: Surface, lighting: &Lighting, lightmap: bool, envmap: bool| {
+        OdysseyMaterial::new(
+            Vec4::ONE,
+            Some(texture.clone()),
+            lightmap.then(|| texture.clone()),
+            envmap.then(|| texture.clone()),
+            surface,
+            lighting,
+            &area,
+        )
+    };
+    let cases = [
+        ("a lit body", made(Surface::Opaque, &creature, false, false)),
+        (
+            "a lit head with eyelashes",
+            made(Surface::OpaqueAlpha, &creature, false, false),
+        ),
+        ("lit fur", made(Surface::Cutout, &creature, false, false)),
+        (
+            "a lit body that fades",
+            made(Surface::Blend, &creature, false, false),
+        ),
+        (
+            "a lightsaber's core",
+            made(Surface::Opaque, &creature, false, false).unlit_unshadowed(),
+        ),
+        (
+            "an unlit room",
+            made(Surface::Opaque, &lighting(true, false), true, false),
+        ),
+        (
+            "a room lit as creatures are",
+            made(Surface::Opaque, &lighting(true, true), false, false),
+        ),
+        (
+            "an added glow with an env map",
+            made(Surface::Additive, &creature, false, true),
+        ),
+    ];
+    let wrong: Vec<&str> = cases
+        .iter()
+        .filter(|(_, material)| {
+            let stand_in = OdysseyMaterial::warmup_stand_in(material.warmup_spec());
+            OdysseyKey::specialised(&stand_in) != OdysseyKey::specialised(material)
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    if wrong.is_empty() {
+        Ok(format!(
+            "{} materials, split shaders {}",
+            cases.len(),
+            split_shaders_enabled()
+        ))
+    } else {
+        Err(format!(
+            "these stand-ins compile another pipeline: {}",
+            wrong.join(", ")
+        ))
+    }
 }
 
 /// Phase 4 PBR material, bump/normal parsing, directional map encoding, and GGX checks.
@@ -3431,6 +3538,12 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+    /// The material is a room's opaque surface (`ROOM`). It is always off
+    /// for particles, because no pipeline of theirs reads the flag.
+    pub room: bool,
+    /// The material is unlit (`UNLIT`). It is always off for particles,
+    /// because their pipelines read the flag only through `plain_unlit`.
+    pub unlit: bool,
 }
 
 /// The flags a substitute may change (`OdysseyMaterial::substituted`): the
