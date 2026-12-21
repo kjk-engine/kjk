@@ -320,8 +320,11 @@ jobs:
       - name: kjk --help (default features)
         run: ./target/ci-smoke/kjk --help
 
+      # A release build of the launcher needs at least one combat mode
+      # (`compile_error!` in crates/kjk/src/lib.rs), so the DLSS build turns
+      # on both.
       - name: build (DLSS)
-        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss
+        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp
 
       - name: kjk --help (DLSS)
         run: ./target/ci-smoke/kjk --help
