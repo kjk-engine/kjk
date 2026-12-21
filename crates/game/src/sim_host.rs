@@ -19,7 +19,7 @@
 //! and plans the module on a thread of its own (the sim's level and the
 //! scene: `lifecycle::Installer`). Once it is ready the plan is committed
 //! (the world swaps in one call, recorded as an install), the new scene
-//! replaces the old (`SceneContent`, `SceneSwap`), and stepping goes on
+//! replaces the old (`ActiveScenes`, `SceneSwap`), and stepping goes on
 //! from the tick it stopped at. A transition that fails to plan (its
 //! module, arriving at its tag) is not asked for again; the world goes on
 //! where it is. A replay installs the modules its recording did, after
@@ -55,7 +55,7 @@ use sim::{
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
-use crate::scene::{Headless, SceneContent};
+use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
@@ -567,9 +567,15 @@ pub fn shown_ms(presented: &Presented, waited: Option<&Waited>) -> f64 {
 #[derive(Resource)]
 pub struct SceneSwap {
     pub generation: u32,
+    /// Monotonic session counter: increments ONLY on a true session reset
+    /// (new game, save reload, menu return), NOT on ordinary module transitions.
+    pub session_generation: u32,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
+    /// Module archive resolver already opened off-thread by `Installer::prepare`,
+    /// handed straight to `dialogue_view` to avoid main-thread archive opens.
+    pub resolver: Option<Arc<vfs::resolver::Resolver>>,
 }
 
 /// The loading screen's state, for the view that draws it
@@ -1151,6 +1157,7 @@ struct Authority {
     declined: Vec<(String, Option<String>)>,
     installs: Vec<Installed>,
     generation: u32,
+    session_generation: u32,
     /// The session: the server, the player's client, the loopback.
     solo: Solo,
     /// A live world's ticks streamed to the run's folder (a replay's are
@@ -1685,9 +1692,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         ));
         app.insert_resource(SceneSwap {
             generation: 0,
+            session_generation: 1,
             body: None,
             level: world.level().clone(),
             scene: false,
+            resolver: None,
         });
         app.get_resource_or_insert_with(States::default)
             .0
@@ -1728,6 +1737,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             declined: Vec::new(),
             installs: Vec::new(),
             generation: 0,
+            session_generation: 1,
             solo,
             flight,
             autosave_asked: false,
@@ -3901,6 +3911,9 @@ fn advance(
                 authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
+                if was_reload {
+                    authority.session_generation += 1;
+                }
                 let mut body = None;
                 let scene = prepared.scene.is_some();
                 if let Some(scene) = prepared.scene {
@@ -3912,13 +3925,15 @@ fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: authority.generation,
+                    session_generation: authority.session_generation,
                     body,
                     level: authority.world.level().clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());

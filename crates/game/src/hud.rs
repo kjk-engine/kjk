@@ -675,7 +675,7 @@ type KotorSide<'w, 's> = (
         Option<Res<'w, crate::hud_api::ActionDuelBar>>,
     ),
     Query<'w, 's, &'static mut RenderLayers>,
-    Option<Res<'w, crate::scene::SceneContent>>,
+    crate::scene::PrimaryScene<'w>,
 );
 
 /// How long a droid kit's name shows over its slot, and the fade at its
@@ -922,7 +922,7 @@ fn show_parts(
         }
     }
     if let Some(ui) = ui.as_deref_mut() {
-        let map = scene.as_ref().and_then(|scene| scene.0.map.as_ref());
+        let map = scene.get().and_then(|scene| scene.map.as_ref());
         // KOTOR 2's feedback option "Mini Map" off hides the minimap.
         let minimap_on = ui::feedback::on(&ui.vm.settings, ui::feedback::MINIMAP);
         let minimap = swap

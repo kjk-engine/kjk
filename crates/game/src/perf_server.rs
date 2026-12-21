@@ -976,7 +976,7 @@ struct Reach<'w> {
     shader_edits: crate::shader_checks::Edits<'w>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
-    scene: Option<Res<'w, crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene<'w>,
     photo: Option<ResMut<'w, crate::photo_mode::PhotoMode>>,
 }
 
@@ -1002,9 +1002,9 @@ impl Reach<'_> {
     }
 
     fn module(&self) -> Option<String> {
-        self.scene
-            .as_ref()
-            .map(|scene| crate::pipelines::module_of(&scene.0.name))
+        self.primary
+            .get()
+            .map(|scene| crate::pipelines::module_of(&scene.name))
     }
 
     fn graphics_options(&self) -> BTreeMap<String, String> {

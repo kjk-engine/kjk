@@ -24,6 +24,8 @@ pub mod legacy_blend;
 #[cfg(feature = "probes")]
 pub mod m2_stream_probes;
 #[cfg(feature = "probes")]
+pub mod m3_stream_probes;
+#[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;

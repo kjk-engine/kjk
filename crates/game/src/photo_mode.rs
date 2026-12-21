@@ -713,7 +713,7 @@ pub(crate) struct Play<'w> {
     loading: Option<Res<'w, crate::sim_host::Loading>>,
     picture: Option<Res<'w, crate::lifecycle_view::Picture>>,
     culling: Option<Res<'w, crate::scene::Culling>>,
-    scene: Option<Res<'w, crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene<'w>,
 }
 
 impl Play<'_> {
@@ -749,8 +749,8 @@ impl Play<'_> {
         let area = self
             .culling
             .as_ref()
-            .zip(self.scene.as_ref())
-            .and_then(|(culling, scene)| culling.area(&scene.0.rooms));
+            .zip(self.primary.get())
+            .and_then(|(culling, scene)| culling.area(&scene.rooms));
         Limits {
             area,
             soles: self

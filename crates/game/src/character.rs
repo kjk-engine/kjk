@@ -1516,8 +1516,8 @@ fn show(
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
     ),
-    (scene, active_rules): (
-        Option<Res<crate::scene::SceneContent>>,
+    (primary, active_rules): (
+        crate::scene::PrimaryScene,
         Option<Res<crate::profile::ActiveRules>>,
     ),
     mut ui: ResMut<Ui>,
@@ -1667,7 +1667,7 @@ fn show(
             crate::dialogue_view::Fill::party(snapshot),
         )
     });
-    let map = scene.as_ref().and_then(|scene| scene.0.map.as_ref());
+    let map = primary.get().and_then(|scene| scene.map.as_ref());
     ui.vm.map =
         swap.and_then(|swap| crate::map_view::page(assets, map, &swap.level, snapshot, own.0));
 }

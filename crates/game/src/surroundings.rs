@@ -31,7 +31,7 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::scene::SceneContent;
+use crate::scene::PrimaryScene;
 
 /// The six views, as (yaw, pitch) in degrees for the `camera` command, in
 /// the picture's order: Bevy's +X, -X, +Z, -Z, +Y and -Y. Up and down stop
@@ -91,24 +91,27 @@ impl Plugin for SurroundingsPlugin {
 /// Takes the loaded area's surroundings when the scene changes, and drops
 /// them when no scene is loaded.
 fn show_on_scene(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut images: ResMut<Assets<Image>>,
     mut area: ResMut<AreaSurroundings>,
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene else {
+    let rev = primary.rev();
+    if *last_rev == rev {
+        return;
+    }
+    *last_rev = rev;
+    let Some(scene) = primary.get() else {
         if let Some(old) = area.image.take() {
             images.remove(&old);
             *area = AreaSurroundings::default();
         }
         return;
     };
-    if !scene.is_changed() {
-        return;
-    }
     if let Some(old) = area.image.take() {
         images.remove(&old);
     }
-    *area = match &scene.0.surroundings {
+    *area = match &scene.surroundings {
         Some(surroundings) => AreaSurroundings {
             image: Some(images.add(surroundings.image.clone())),
             strength: surroundings.strength,

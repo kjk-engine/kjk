@@ -1,7 +1,7 @@
 // The fitted lights: the area's lamps found in its rooms. It is split out of
 // the main surface shader, `odyssey.wesl`, which imports it.
 
-import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, shadows};
+import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, lights, shadows};
 @if(FITTED_LIGHTS) import kjk::odyssey_bindings::{fitted};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{scene_rays};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{

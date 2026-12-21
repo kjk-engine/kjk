@@ -10726,14 +10726,17 @@ impl Clips {
     }
 }
 
-/// The scene's models by index: each one's root and node entities.
+/// The primary cell's models by index: each one's root and node entities.
 pub fn model_index(
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<crate::scene::DormantCell>>,
+    primary_cell: crate::scene::RenderCell,
     count: usize,
 ) -> Vec<Option<(Entity, Vec<Entity>)>> {
     let mut index = vec![None; count];
     for (entity, model) in models {
-        if let Some(slot) = index.get_mut(model.index) {
+        if model.cell == primary_cell
+            && let Some(slot) = index.get_mut(model.index)
+        {
             *slot = Some((entity, model.nodes.clone()));
         }
     }

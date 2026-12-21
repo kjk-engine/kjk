@@ -33,7 +33,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
-use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 
@@ -206,19 +206,19 @@ fn glow_sprite(
 fn spawn_model(
     read: &Read,
     (models, hazes): (&mut dyn SpawnModels, &mut Assets<HeatHazeMaterial>),
-    (scene, root, seed): (&SceneContent, Entity, u32),
+    (scene, root, seed): (&crate::viewer::LoadedScene, Entity, u32),
     commands: &mut Commands,
 ) -> Option<Spawned> {
     let (model, textures) = read.as_ref()?;
     let mut spawning = Spawning {
         spawner: models.spawner(
-            (textures, Some(&scene.0.images)),
-            scene.0.area_light(),
+            (textures, Some(&scene.images)),
+            scene.area_light(),
             Batch::default(),
         ),
         hazes,
         textures,
-        lit: scene.0.lit,
+        lit: scene.lit,
         root,
         seed,
         commands,
@@ -262,7 +262,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
     view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
     mut models: StaticSystemParam<H::Models>,
@@ -286,7 +286,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
         view,
         presented,
         swap,
-        scene,
+        primary,
         hitboxes,
         roots,
         models,
@@ -304,7 +304,7 @@ fn draw_with(
     mut view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
     models: &mut dyn crate::model_spawn::SpawnModels,
@@ -371,6 +371,9 @@ fn draw_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
+    let Some(scene) = primary.get() else {
+        return;
+    };
     for (&id, missile) in &flying {
         if view.live.contains_key(&id) {
             continue;
@@ -379,7 +382,7 @@ fn draw_with(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
+        let place = (scene, root, id.0 | 1);
         let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands)
         else {
             continue;
@@ -423,7 +426,7 @@ fn draw_with(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
+        let place = (scene, root, id.0 | 1);
         if let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands) {
             view.held.insert(id, (spawned, row));
         }

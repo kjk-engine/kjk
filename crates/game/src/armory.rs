@@ -33,7 +33,7 @@ use sim::{Instances, Kind, SimId};
 
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use crate::scene::{LiveBlades, SceneContent, SceneRoot};
+use crate::scene::{LiveBlades, PrimaryScene, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, Placed};
 use crate::weapons::{self, Armed, Arms, Owner, Sabers};
@@ -325,7 +325,7 @@ impl Armory {
 pub fn arm<H: RenderHub>(
     armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
-    scene: (Res<SceneSwap>, Res<SceneContent>),
+    scene: (Res<SceneSwap>, PrimaryScene),
     roots: Query<Entity, With<SceneRoot>>,
     held: (ResMut<Rearms>, ResMut<LiveBlades>),
     commands: Commands,
@@ -342,7 +342,7 @@ pub fn arm<H: RenderHub>(
 fn arm_with(
     mut armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
-    (swap, scene): (Res<SceneSwap>, Res<SceneContent>),
+    (swap, primary): (Res<SceneSwap>, PrimaryScene),
     roots: Query<Entity, With<SceneRoot>>,
     (mut rearms, mut lives): (ResMut<Rearms>, ResMut<LiveBlades>),
     mut commands: Commands,
@@ -419,6 +419,9 @@ fn arm_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
+    let Some(scene) = primary.get() else {
+        return;
+    };
     let done: Vec<Owner> = armory
         .loading
         .iter_mut()
@@ -453,8 +456,8 @@ fn arm_with(
             ..Batch::default()
         };
         let mut spawner = models.spawner(
-            (&ready.textures, Some(&scene.0.images)),
-            scene.0.area_light(),
+            (&ready.textures, Some(&scene.images)),
+            scene.area_light(),
             batch,
         );
         // Out of the scene's model indices: never a body's or a room's.

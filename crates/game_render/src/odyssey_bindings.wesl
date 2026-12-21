@@ -74,6 +74,10 @@ struct LightList {
     tile_viewport: vec4<f32>,
     // 32x18 screen-space tile bitmasks of overlapping combat lights (4 tiles/vec4).
     tile_masks: array<vec4<u32>, 144>,
+    // Current RenderOrigin in Bevy Y-up metres (xyz, w=0).
+    world_origin: vec4<f32>,
+    // Precision-safe f64-wrapped Bevy XYZ offset in [-2048, +2048) for procedural shader noise.
+    world_phase_xz: vec4<f32>,
 }
 
 // A character casting shadows (`shadows.rs`'s `GpuCaster`).
@@ -483,6 +487,7 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 
 struct DdgiProbe {

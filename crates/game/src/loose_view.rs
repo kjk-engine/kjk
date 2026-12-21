@@ -35,7 +35,7 @@ use console::{CameraRequest, DumpDue, DumpFacts};
 use ragdoll::{Group, Solid, Template};
 
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{FlyCamera, SceneContent, SceneModel, camera_transform, game_to_bevy, to_mat4};
+use crate::scene::{ActiveScenes, FlyCamera, SceneModel, camera_transform, game_to_bevy, to_mat4};
 use crate::sim_blades::Quads;
 use crate::view_material::ViewMaterial;
 use console::CameraPose;
@@ -208,16 +208,19 @@ fn distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// Each body that has a scene's first model gets its parts worked out once.
 fn start(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     added: Query<(Entity, &SceneModel), Added<SceneModel>>,
 ) {
-    let Some(scene) = scene else { return };
-    let Some(loose) = &scene.0.loose else { return };
+    let Some(scenes) = scenes else { return };
     for (entity, model) in &added {
         if model.index != 0 {
             continue;
         }
-        let placed = &scene.0.models[0];
+        let Some(scene) = scenes.scene_of(model.cell) else {
+            continue;
+        };
+        let Some(loose) = &scene.loose else { continue };
+        let placed = &scene.models[0];
         let ir = &placed.ir;
         commands.insert_resource(Slow(loose.slow));
         let fitted = (loose.capsules || loose.marks)
@@ -385,19 +388,23 @@ fn garment_marks(
 /// The body's surfaces drawn faint, once its meshes exist.
 fn ghost<M: ViewMaterial>(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     bodies: Query<(Entity, &SceneModel), Without<Ghosted>>,
     children: Query<&Children>,
     mut meshes: Query<&mut MeshMaterial3d<M>>,
     mut materials: ResMut<Assets<M>>,
 ) {
-    let Some(alpha) = scene.and_then(|scene| scene.0.loose.as_ref()?.ghost) else {
-        return;
-    };
+    let Some(scenes) = scenes else { return };
     for (entity, model) in &bodies {
         if model.index != 0 {
             continue;
         }
+        let Some(alpha) = scenes
+            .scene_of(model.cell)
+            .and_then(|scene| scene.loose.as_ref()?.ghost)
+        else {
+            continue;
+        };
         for descendant in children.iter_descendants(entity) {
             let Ok(mut worn) = meshes.get_mut(descendant) else {
                 continue;

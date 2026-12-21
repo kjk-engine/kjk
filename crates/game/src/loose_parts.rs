@@ -78,6 +78,7 @@ mod comb;
 mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub use comb::Combing;
 pub use drape::Draping;
 
 pub(crate) fn wanted() -> bool {

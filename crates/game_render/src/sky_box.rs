@@ -13,7 +13,7 @@
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
 
-use kjk_game::scene::{SceneRoot, game_to_bevy};
+use kjk_game::scene::{DormantCell, RenderOrigin, SceneRoot, to_game_world};
 
 pub struct SkyBoxPlugin;
 
@@ -41,14 +41,19 @@ type Cameras<'w, 's> =
     Query<'w, 's, (&'static Camera, &'static Transform), (With<Camera3d>, Without<SceneRoot>)>;
 
 /// The roots of the sky boxes' models.
-type Skies<'w, 's> =
-    Query<'w, 's, (Entity, &'static mut Transform), (With<SkyBox>, Without<Camera3d>)>;
+type Skies<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut Transform),
+    (With<SkyBox>, Without<Camera3d>, Without<DormantCell>),
+>;
 
 /// Moves each sky model to the camera that draws the world, and keeps its
 /// meshes from being culled.
 fn follow_camera(
     mut commands: Commands,
     cameras: Cameras,
+    origin: Option<Res<RenderOrigin>>,
     mut skies: Skies,
     children: Query<&Children>,
     meshes: Query<(), (With<Mesh3d>, Without<NoFrustumCulling>)>,
@@ -60,7 +65,7 @@ fn follow_camera(
     else {
         return;
     };
-    let in_game = game_to_bevy().inverse() * eye.translation;
+    let in_game = to_game_world(eye.translation, origin.as_deref());
     for (sky, mut transform) in &mut skies {
         if transform.translation != in_game {
             transform.translation = in_game;
