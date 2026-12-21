@@ -799,6 +799,10 @@ impl Plugin for VideoMemoryPlugin {
 /// use, and `track` works out the pressure from both.
 #[cfg(feature = "probes")]
 pub fn install_test_budget(budget: u64, rays: bool) -> TestBudget {
+    // A refusal that an earlier probe caught would make this one start in
+    // an emergency.
+    REFUSED_AT.store(0, Ordering::Relaxed);
+    TRIM.store(false, Ordering::Relaxed);
     let kept = lock().replace(Budget {
         source: Source::Fixed(budget),
         cap: None,
