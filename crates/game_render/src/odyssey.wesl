@@ -775,9 +775,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
     var shade_normal = geom_normal;
+    var bump_eff = bump_texel;
+    var rm_eff = rm_texel;
 @if(ENHANCED_LIGHTING) {
+@if(HAS_PAINT_COAT) {
+    if pbr_on
+        && (params.flags & HAS_PBR_RM) != 0u
+        && (maps.glow.z > 0.0 || maps.glow.w > 0.0)
+        && maps.paint.w > 0.5
+        && rm_texel.a < 0.95
+    {
+        let mask_d = rm_texel.g;
+        let mask_f = bump_texel.a;
+        let k_d = max(maps.paint.y, 0.0);
+        let k_f = max(maps.paint.z, 0.0);
+        let n_scale = mix(1.0, k_d, mask_d) * mix(1.0, k_f, mask_f);
+        let tn_xy = (bump_texel.xy * 2.0 - vec2<f32>(1.0)) * n_scale;
+        let tn_z = max(bump_texel.z * 2.0 - 1.0, 0.05);
+        let tn_n = safe_normalize(vec3<f32>(tn_xy, tn_z), vec3<f32>(0.0, 0.0, 1.0));
+        bump_eff = vec4<f32>(tn_n * 0.5 + vec3<f32>(0.5), bump_texel.a);
+        let c_scale = mix(1.0, clamp(k_d, 0.0, 1.0), mask_d)
+            * mix(1.0, clamp(k_f, 0.0, 1.0), mask_f);
+        rm_eff = vec4<f32>(rm_texel.r, 0.0, mix(1.0, rm_texel.b, c_scale), rm_texel.a);
+    }
+}
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
-        shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
+        shade_normal = compute_shading_normal(geom_normal, uv, bump_eff, dp1, dp2, duv1, duv2);
     }
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
@@ -792,7 +815,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
-        pbr = derive_pbr(base.rgb, texel.a, rm_texel);
+        pbr = derive_pbr(base.rgb, texel.a, rm_eff);
 @if(WOUND_CAP) {
         // Charcoal slag is physically matte (roughness ~0.92, dielectric F0) so dark
         // carbon voids and exterior carbonized halos suppress armor specular cleanly.

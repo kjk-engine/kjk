@@ -473,7 +473,11 @@ impl<'a> Kotor<'a> {
                     let to = (TURN * (ja.base_mean(ja_aim)? - ja.base(b))).try_normalize()?;
                     Some(Quat::from_rotation_arc(from, to))
                 })
-                .filter(|_| !(pair.kotor.ends_with("collar_g") && off_spine(rest[k].position)))
+                .filter(|q| {
+                    !(pair.kotor.ends_with("collar_g")
+                        && (off_spine(rest[k].position)
+                            || q.angle_between(Quat::IDENTITY) > COLLAR_ALIGN_MAX_RAD))
+                })
                 .or_else(|| foot_splay_align(pair.kotor, b, ja))
                 .unwrap_or(Quat::IDENTITY);
             mapped.insert(k, (b, align));
@@ -863,6 +867,11 @@ fn spans(
 /// still be lined up with JA's clavicle.
 const OFF_SPINE: f32 = 0.03;
 
+/// Maximum rest-direction angle (radians) from JA's clavicle before a collar
+/// keeps its own rest orientation instead of snapping onto JA's level clavicle
+/// (protects MHR's 33° rearward clavicle as well as K1's 35° female collar).
+const COLLAR_ALIGN_MAX_RAD: f32 = 12.0 * std::f32::consts::PI / 180.0;
+
 /// Whether a collar starts off the spine: K1's female skeleton's (every
 /// woman's body, Bastila's too) starts 7.7 cm out and slopes 35° down to
 /// the shoulder; JA's clavicle and K1's male collar start on the spine,
@@ -964,6 +973,51 @@ pub fn retarget(kotor: &ModelIr, gla: &Gla, clip: &AnimationIr) -> AnimationIr {
     retarget_with(kotor, gla, clip, &Options::default())
 }
 
+/// Movement style selection for hip-cocking and narrow-stance overlay.
+///
+/// [`MoveStyle::Auto`] preserves the retail KOTOR `off_spine` skeleton heuristic
+/// (bit-identical on retail models); [`MoveStyle::Man`] and [`MoveStyle::Woman`]
+/// allow MHR / custom skeletons with shared collar geometry to pick explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MoveStyle {
+    #[default]
+    Auto,
+    Man,
+    Woman,
+}
+
+/// Per-skeleton collar shrug limits for aim-hold (`hold_collars`) and reach
+/// (`reach_collar`), plus an optional vertical shoulder-rise cap (`most_rise_m`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollarLimits {
+    /// Maximum collar turn (radians) when shrugging toward an aimed gun hold.
+    pub hold_most_rad: f32,
+    /// Maximum collar turn (radians) when shrugging toward an out-of-reach target.
+    pub reach_most_rad: f32,
+    /// Optional cap on upward shoulder-pivot rise (metres, `+Z` in KOTOR space).
+    pub most_rise_m: Option<f32>,
+}
+
+impl Default for CollarLimits {
+    fn default() -> Self {
+        Self {
+            hold_most_rad: HOLD_COLLAR_MOST,
+            reach_most_rad: COLLAR_MOST,
+            most_rise_m: None,
+        }
+    }
+}
+
+impl CollarLimits {
+    /// Limits tuned for MHR's 17.7 cm clavicle (28.6° anatomical limit -> 25° turn,
+    /// 4 cm vertical shoulder rise cap).
+    pub const MHR: Self = Self {
+        hold_most_rad: 25.0 * std::f32::consts::PI / 180.0,
+        reach_most_rad: 25.0 * std::f32::consts::PI / 180.0,
+        most_rise_m: Some(0.04),
+    };
+}
+
 /// What else a retargeted clip carries.
 #[derive(Default)]
 pub struct Options<'a> {
@@ -983,6 +1037,10 @@ pub struct Options<'a> {
     /// stand 3.1 units up), so a foot's lift is measured from standing.
     /// KOTOR bodies stand on their origin.
     pub ja_sole: f32,
+    /// Movement style override (`Auto` keeps retail `off_spine` detection).
+    pub style: MoveStyle,
+    /// Per-skeleton collar shrug & vertical rise limits (`Default` keeps retail 40°/45°).
+    pub collar_limits: CollarLimits,
 }
 
 /// `retarget` with `Options`.
@@ -1096,6 +1154,8 @@ pub struct Retargeter<'a> {
     /// The nodes every pose sets: the mapped ones, the held ones, and the
     /// nodes the pose takes at rest that carry the others (`carriers`).
     posed_nodes: Vec<usize>,
+    /// Per-skeleton collar shrug limits (`Options::collar_limits`).
+    collar_limits: CollarLimits,
 }
 
 /// The nodes K1's women's style moves (`Retargeter::cocked`,
@@ -1116,11 +1176,20 @@ struct Woman {
 }
 
 impl Woman {
-    /// K1's female skeleton (its collars start off the spine, `off_spine`).
-    fn of(k: &Kotor) -> Option<Woman> {
-        let collar = k.node("lcollar_g")?;
-        if !off_spine(k.rest[collar].position) {
-            return None;
+    /// Resolves female movement style according to `style`:
+    /// - `MoveStyle::Auto`: K1's retail `off_spine` collar heuristic.
+    /// - `MoveStyle::Man`: disabled.
+    /// - `MoveStyle::Woman`: enabled whenever the leg/spine bones exist.
+    fn of(k: &Kotor, style: MoveStyle) -> Option<Woman> {
+        match style {
+            MoveStyle::Man => return None,
+            MoveStyle::Auto => {
+                let collar = k.node("lcollar_g")?;
+                if !off_spine(k.rest[collar].position) {
+                    return None;
+                }
+            }
+            MoveStyle::Woman => {}
         }
         let leg = |s: &str| {
             let [thigh, shin, foot] =
@@ -1202,7 +1271,7 @@ impl<'a> Retargeter<'a> {
             .node("lthigh_g")
             .zip(k.node("rthigh_g"))
             .map(<[usize; 2]>::from);
-        let woman = Woman::of(&k);
+        let woman = Woman::of(&k, options.style);
         let count = kotor.nodes.len();
         let feet = FEET
             .iter()
@@ -1246,6 +1315,7 @@ impl<'a> Retargeter<'a> {
                 .filter(|bolt| bolt.bone < gla.bones.len())
                 .map(|bolt| (bolt.bone, Frame::of(&bolt.matrix))),
             ja_sole: options.ja_sole,
+            collar_limits: options.collar_limits,
         }
     }
 
@@ -1773,7 +1843,7 @@ impl<'a> Retargeter<'a> {
             let shrugs = if audit_off("shrug") {
                 [None; 2]
             } else {
-                hold_collars(&posing.globals, arms, aim, wrist)
+                hold_collars(&posing.globals, arms, aim, wrist, self.collar_limits)
             };
             if shrugs.iter().any(Option::is_some) {
                 for turn in shrugs.into_iter().flatten() {
@@ -1918,7 +1988,9 @@ impl<'a> Retargeter<'a> {
                 name.len() >= 8 && name[name.len() - 8..].eq_ignore_ascii_case(b"collar_g")
             });
             if let Some(turn) =
-                collar.and_then(|c| reach_collar(&posing.globals, [c, upper, fore, hand], wanted))
+                collar.and_then(|c| {
+                    reach_collar(&posing.globals, [c, upper, fore, hand], wanted, self.collar_limits)
+                })
             {
                 posing.turn(turn);
                 update(&mut posing);
@@ -3222,12 +3294,13 @@ fn hold_collars(
     arms: &AimArms,
     aim: &Aim,
     wrist: Vec3,
+    limits: CollarLimits,
 ) -> [Option<(usize, Quat)>; 2] {
     let (Some(hold), Some(_)) = (aim.hold, aim.view) else {
         return [None; 2];
     };
     let stow_keep = 1.0 - aim.stow.map_or(0.0, |stow| stow.share.clamp(0.0, 1.0));
-    let most = HOLD_COLLAR_MOST * aim.weight.clamp(0.0, 1.0) * stow_keep;
+    let most = limits.hold_most_rad * aim.weight.clamp(0.0, 1.0) * stow_keep;
     if most <= 0.0 {
         return [None; 2];
     }
@@ -3254,7 +3327,13 @@ fn hold_collars(
     let placed = wrist.lerp(hold - turn * (muzzle - at), aim.weight);
     let mut turns = [None; 2];
     if let Some(collar) = collar {
-        turns[0] = collar_toward(globals, [collar, upper, fore, hand], placed, most);
+        turns[0] = collar_toward(
+            globals,
+            [collar, upper, fore, hand],
+            placed,
+            most,
+            limits.most_rise_m,
+        );
     }
     // The support hand holds the gun with its palm, which reaches
     // `PALM_REACH_M` past its wrist.
@@ -3268,7 +3347,13 @@ fn hold_collars(
         let shoulder = globals[left[0]].position;
         let wrist = held - (held - shoulder).normalize_or_zero() * PALM_REACH_M;
         let most = most * (1.0 - aim.support_free.clamp(0.0, 1.0));
-        turns[1] = collar_toward(globals, [collar, left[0], left[1], left[2]], wrist, most);
+        turns[1] = collar_toward(
+            globals,
+            [collar, left[0], left[1], left[2]],
+            wrist,
+            most,
+            limits.most_rise_m,
+        );
     }
     turns
 }
@@ -3755,17 +3840,24 @@ const COLLAR_MOST: f32 = 45.0 * std::f32::consts::PI / 180.0;
 
 /// The collar's global turn (`[collar, upper arm, forearm, hand]`) that
 /// brings the shoulder toward `wanted`, the wrist's goal, as far as the arm
-/// falls short of it, at most `COLLAR_MOST`; `None` within the arm's reach.
-fn reach_collar(globals: &[Frame], chain: [usize; 4], wanted: Vec3) -> Option<(usize, Quat)> {
-    collar_toward(globals, chain, wanted, COLLAR_MOST)
+/// falls short of it, at most `limits.reach_most_rad` (and optional `most_rise_m`);
+/// `None` within the arm's reach.
+fn reach_collar(
+    globals: &[Frame],
+    chain: [usize; 4],
+    wanted: Vec3,
+    limits: CollarLimits,
+) -> Option<(usize, Quat)> {
+    collar_toward(globals, chain, wanted, limits.reach_most_rad, limits.most_rise_m)
 }
 
-/// The same, the collar turned at most `most` (radians).
+/// The same, the collar turned at most `most` (radians) and optional vertical rise cap (metres).
 fn collar_toward(
     globals: &[Frame],
     [collar, upper, fore, hand]: [usize; 4],
     wanted: Vec3,
     most: f32,
+    most_rise_m: Option<f32>,
 ) -> Option<(usize, Quat)> {
     let (pivot, shoulder) = (globals[collar].position, globals[upper].position);
     let reach = globals[fore].position.distance(shoulder)
@@ -3778,13 +3870,21 @@ fn collar_toward(
     let toward = (wanted - pivot).try_normalize()?;
     let full = Quat::from_rotation_arc(from, toward);
     // As much of the turn as moves the shoulder `short` along, at most
-    // `COLLAR_MOST`.
+    // `most` (and capped vertically by `most_rise_m` when configured).
     let length = shoulder.distance(pivot).max(1e-3);
-    let angle = (short / length)
+    let mut angle = (short / length)
         .min(most)
         .min(full.angle_between(Quat::IDENTITY));
-    let share = angle / full.angle_between(Quat::IDENTITY).max(1e-4);
-    let turn = Quat::IDENTITY.slerp(full, share.clamp(0.0, 1.0));
+    let full_angle = full.angle_between(Quat::IDENTITY).max(1e-4);
+    let mut turn = Quat::IDENTITY.slerp(full, (angle / full_angle).clamp(0.0, 1.0));
+    if let Some(cap_z) = most_rise_m {
+        let arm_vec = shoulder - pivot;
+        let dz = (turn * arm_vec).z - arm_vec.z;
+        if dz > cap_z && dz > 1e-5 {
+            angle *= (cap_z / dz).clamp(0.0, 1.0);
+            turn = Quat::IDENTITY.slerp(full, (angle / full_angle).clamp(0.0, 1.0));
+        }
+    }
     Some((collar, (turn * globals[collar].rotation).normalize()))
 }
 

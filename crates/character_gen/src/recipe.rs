@@ -704,6 +704,68 @@ impl CharacterRecipe {
     }
 }
 
+/// Anatomical chest compression/support fit state declared by torso garments.
+///
+/// Precedence across layered garments covering `chest` is strictly by highest rank
+/// (`Compressed > Supported > Natural`): a looser outer layer cannot undo a tighter inner layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChestFit {
+    /// Bare / unshaped natural chest (rank 0, `jiggle_scale = 1.0`).
+    #[default]
+    Natural = 0,
+    /// Structured tunic / athletic bra / fitted shirt support (rank 1, `jiggle_scale = 0.35`).
+    Supported = 1,
+    /// Heavy leather / chest-plate / cuirass compression (rank 2, `jiggle_scale = 0.0`).
+    Compressed = 2,
+}
+
+impl ChestFit {
+    #[inline]
+    pub const fn rank(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ChestFit::Natural => "natural",
+            ChestFit::Supported => "supported",
+            ChestFit::Compressed => "compressed",
+        }
+    }
+
+    /// Secondary-motion chest spring multiplier (`1.0` natural, `0.35` supported, `0.0` compressed).
+    #[inline]
+    pub const fn jiggle_scale(self) -> f32 {
+        match self {
+            ChestFit::Natural => 1.0,
+            ChestFit::Supported => 0.35,
+            ChestFit::Compressed => 0.0,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "natural" => Ok(ChestFit::Natural),
+            "supported" => Ok(ChestFit::Supported),
+            "compressed" => Ok(ChestFit::Compressed),
+            other => Err(format!(
+                "unknown chest_fit {other:?} (expected natural, supported, compressed)"
+            )),
+        }
+    }
+
+    /// Resolves the effective chest state across all worn layers covering `chest`:
+    /// highest rank wins (`Compressed > Supported > Natural`).
+    pub fn resolve_effective(covering_layers: &[ChestFit]) -> ChestFit {
+        covering_layers
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(ChestFit::Natural)
+    }
+}
+
 /// Starter equipment kind for Phase 3 proof slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -754,6 +816,15 @@ pub struct EquipManifest {
     pub primary_rgb: [f32; 3],
     /// Secondary trim/accent RGB `[0..1]`.
     pub accent_rgb: [f32; 3],
+    /// Chest shape state applied by this garment when covering `chest`.
+    #[serde(default)]
+    pub chest_fit: ChestFit,
+    /// Chest shape variants this garment is fitted to support.
+    #[serde(default)]
+    pub chest_variants: Vec<ChestFit>,
+    /// Wear layer order (`0` = base/underwear, `1` = tunic/mid, `2` = armor/outer).
+    #[serde(default)]
+    pub layer: u8,
 }
 
 impl EquipManifest {
@@ -769,6 +840,9 @@ impl EquipManifest {
             bitmap: "c_jrobe_01".to_string(),
             primary_rgb: [0.34, 0.24, 0.16],
             accent_rgb: [0.58, 0.48, 0.34],
+            chest_fit: ChestFit::Supported,
+            chest_variants: vec![ChestFit::Supported, ChestFit::Compressed],
+            layer: 1,
         }
     }
 
@@ -784,6 +858,22 @@ impl EquipManifest {
             bitmap: "c_rarmr_01".to_string(),
             primary_rgb: [0.56, 0.24, 0.14],
             accent_rgb: [0.64, 0.66, 0.68],
+            chest_fit: ChestFit::Compressed,
+            chest_variants: vec![ChestFit::Compressed],
+            layer: 2,
+        }
+    }
+
+    /// Validates that this garment carries a fitted variant for `effective_chest_fit`.
+    pub fn validate_chest_variant(&self, effective: ChestFit) -> Result<(), String> {
+        if self.chest_variants.is_empty() || self.chest_variants.contains(&effective) {
+            Ok(())
+        } else {
+            Err(format!(
+                "equipment {:?} lacks a fitted chest variant for effective state {:?}",
+                self.name,
+                effective.name()
+            ))
         }
     }
 
@@ -808,6 +898,14 @@ impl EquipManifest {
             "accent_rgb = [{:.3}, {:.3}, {:.3}]",
             self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]
         );
+        let _ = writeln!(s, "chest_fit = {:?}", self.chest_fit.name());
+        let variants_str: Vec<String> = self
+            .chest_variants
+            .iter()
+            .map(|v| format!("{:?}", v.name()))
+            .collect();
+        let _ = writeln!(s, "chest_variants = [{}]", variants_str.join(", "));
+        let _ = writeln!(s, "layer = {}", self.layer);
         s
     }
 
@@ -887,6 +985,22 @@ impl EquipManifest {
                     }
                 }
             }
+        }
+        if let Some(v) = tbl.get("chest_fit").and_then(|v| v.as_str()) {
+            m.chest_fit = ChestFit::parse(v)?;
+        }
+        if let Some(arr) = tbl.get("chest_variants").and_then(|v| v.as_array()) {
+            let mut vars = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .ok_or("chest_variants entries must be strings")?;
+                vars.push(ChestFit::parse(s)?);
+            }
+            m.chest_variants = vars;
+        }
+        if let Some(v) = tbl.get("layer").and_then(|v| v.as_integer()) {
+            m.layer = v.clamp(0, 15) as u8;
         }
         Ok(m)
     }

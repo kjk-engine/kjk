@@ -938,6 +938,8 @@ fn panels(
                         | "stage"
                         | "character"
                         | "char"
+                        | "mpfb"
+                        | "shot"
                         | "lod"
                         | "clip"
                         | "talk"

@@ -1108,10 +1108,10 @@ pub(crate) fn camera_preset_pose_fov(
     // after `-90°` turn in `place_look`, so `front_angle = yaw_deg`).
     // Distances calibrated for the 26° vertical portrait lens (~85 mm full-frame).
     let (dist, rel_yaw, z_target, pitch) = match preset.to_ascii_lowercase().as_str() {
-        "front" | "full" => (4.20, 0.0, 0.96, -3.0),
-        "back" => (4.20, 180.0, 0.96, -3.0),
-        "flank" | "right" => (3.80, -75.0, 0.96, -3.0),
-        "left" => (3.80, 75.0, 0.96, -3.0),
+        "front" | "full" => (4.65, 0.0, 0.88, -3.0),
+        "back" => (4.65, 180.0, 0.88, -3.0),
+        "flank" | "right" => (4.55, -75.0, 0.88, -3.0),
+        "left" => (4.55, 75.0, 0.88, -3.0),
         "face" | "head" => (1.05, 14.0, 1.56, -2.0),
         "eyes" => (0.62, 4.0, 1.59, 0.0),
         "macro" => (0.30, 18.0, 1.56, 0.0),
@@ -3013,8 +3013,26 @@ pub(crate) fn handle_command(
         }
         ["character", "mannequin", preset] => match MannequinPreset::parse(preset) {
             Some(p) => {
-                p.apply_to(&mut cs.spec);
+                if cs.mpfb.live.mhr_instant_mode
+                    || cs
+                        .mounted_mods
+                        .iter()
+                        .any(|m| m.join("mhr_manifest.json").is_file() || m.join("mpfb_morphs").is_dir())
+                {
+                    cs.spec.body = None;
+                    cs.spec.body_tex = None;
+                    cs.spec.head = None;
+                    cs.spec.head_tex = None;
+                    cs.spec.armor = None;
+                    cs.spec.appearance = Some(match p {
+                        MannequinPreset::Female => 4,
+                        MannequinPreset::Male => 6,
+                    });
+                } else {
+                    p.apply_to(&mut cs.spec);
+                }
                 cs.mpfb.active_female = matches!(p, MannequinPreset::Female);
+                cs.mpfb.live.live_morph_dirty = true;
                 cs.pending_reload = Some(PendingAction::CharacterOnly);
                 Some(format!("ok: mannequin {}", p.label()))
             }
@@ -3106,6 +3124,46 @@ pub(crate) fn handle_command(
             cs.lod_override = label.to_string();
             cs.pending_reload = Some(PendingAction::CharacterLod);
             Some(format!("ok: lod {label}"))
+        }
+        ["shot", "triptych", rest @ ..] => {
+            let name = rest
+                .first()
+                .copied()
+                .filter(|s| !s.contains('x'))
+                .unwrap_or("triptych.png");
+            let (w, h) = rest
+                .iter()
+                .find_map(|s| crate::parse_size(s).ok())
+                .unwrap_or((1920, 1080));
+            let out = if Path::new(name).is_absolute() {
+                PathBuf::from(name)
+            } else {
+                state.setup.project.folder.join(name)
+            };
+            let panel_w = (w / 3).max(1);
+            let stem = out
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "triptych".into());
+            let dir = out.parent().unwrap_or_else(|| Path::new("."));
+            let panel_paths = [
+                dir.join(format!(".{stem}_panel0.png")),
+                dir.join(format!(".{stem}_panel1.png")),
+                dir.join(format!(".{stem}_panel2.png")),
+            ];
+            cs.triptych = Some(TriptychCapture {
+                out_path: out.clone(),
+                final_size: (w, h),
+                panel_size: (panel_w, h),
+                panel_paths,
+                saved_target: cs.orbit_target,
+                saved_distance: cs.orbit_distance,
+                saved_yaw_deg: cs.orbit_yaw_deg,
+                saved_pitch_deg: cs.orbit_pitch_deg,
+                step: 0,
+                pending_ticket: None,
+            });
+            Some(format!("ok: triptych queued -> {} ({w}x{h})", out.display()))
         }
         ["__triptych", out_path, w_str, h_str] => {
             let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else {
@@ -3737,13 +3795,14 @@ pub(crate) fn character_panel(
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("LOD:");
-                    for (arg, title) in [
-                        ("high", "High"),
-                        ("med", "Med"),
-                        ("low", "Low"),
-                        ("auto", "Auto"),
+                    for (arg, norm, title) in [
+                        ("high", "high", "High"),
+                        ("med", "medium", "Med"),
+                        ("low", "low", "Low"),
+                        ("auto", "auto", "Auto"),
                     ] {
-                        if ui.small_button(title).clicked() {
+                        let active = cs.lod_override.eq_ignore_ascii_case(norm);
+                        if ui.selectable_label(active, title).clicked() {
                             state.pending_commands.push(format!("lod {arg}"));
                         }
                     }
@@ -3845,10 +3904,15 @@ pub(crate) fn character_panel(
                         }
                     });
                     let mut yaw = cs.light_yaw_deg;
-                    if ui
-                        .add(egui::Slider::new(&mut yaw, 0.0..=360.0).text("Light yaw"))
-                        .drag_stopped()
-                    {
+                    let resp = ui.add(
+                        egui::Slider::new(&mut yaw, 0.0..=360.0)
+                            .text("Light yaw")
+                            .suffix("°"),
+                    );
+                    if resp.changed() {
+                        cs.light_yaw_deg = yaw;
+                    }
+                    if resp.drag_stopped() || (resp.lost_focus() && resp.changed()) {
                         state.pending_commands.push(format!("light_yaw {yaw:.1}"));
                     }
                     ui.horizontal(|ui| {

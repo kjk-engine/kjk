@@ -320,6 +320,7 @@ fn load_with(
                     off_bolt: None,
                     hold,
                     ja_sole: sole_height(&glm),
+                    ..asset_ja::rig::Options::default()
                 },
             );
             let (clip, ja_from) = if options.probe == "c" {

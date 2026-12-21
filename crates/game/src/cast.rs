@@ -492,6 +492,7 @@ impl BodyRig {
                 off_bolt: rig.hands[1].clone(),
                 hold: hold.clone(),
                 ja_sole: rig.ja_sole,
+                ..asset_ja::rig::Options::default()
             },
         );
         let rest = rest_of(ir);

@@ -1888,10 +1888,15 @@ fn prepare(
         }
         if !ready.layer.batches.is_empty() || !ready.pieces.is_empty() {
             ready.live = !ready.layer.batches.is_empty();
-            // The same draws and matrices as the frame before: the GPU has
-            // them, and the layer has their picture.
-            let matrices_same =
-                !remade && !atlas_changed && *ready.layer.matrices.values() == jobs.matrices;
+            // The same draws, matrices, and mesh buffers as the frame before:
+            // the GPU has them, and the layer has their picture.
+            // If Bevy mutated any mesh in-place (e.g. live morph sliders), force
+            // re-skinning, shadow-tile refresh, and RT posed-BLAS rebuild.
+            let meshes_stirred = skin.is_stirred();
+            let matrices_same = !remade
+                && !atlas_changed
+                && !meshes_stirred
+                && *ready.layer.matrices.values() == jobs.matrices;
             if matrices_same {
                 ready.still = true;
                 for piece in &mut ready.pieces {
@@ -1907,6 +1912,9 @@ fn prepare(
                 );
             } else {
                 ready.posed = true;
+                if meshes_stirred {
+                    ready.slot_hashes = [None; kjk_game::shadows::TILES];
+                }
                 ready.layer.pose(&mut jobs.matrices);
                 ready.layer.write((remade, list), &pipelines, gpu);
                 // A mesh written anew since its job was made: the draw
@@ -1940,7 +1948,8 @@ fn prepare(
                                 hash_mat4(&mut h, m);
                             }
                         }
-                        piece.dirty = ready.ray_hashes.get(&piece.key) != Some(&h);
+                        piece.dirty =
+                            meshes_stirred || ready.ray_hashes.get(&piece.key) != Some(&h);
                         next_hashes.insert(piece.key, h);
                     }
                     ready.ray_hashes = next_hashes;

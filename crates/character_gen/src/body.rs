@@ -34,6 +34,8 @@ pub struct FittedBody {
     pub skin_joints: Vec<[u8; 4]>,
     /// Per-vertex 4 normalized bone weights (`sum == 1.0`).
     pub skin_weights: Vec<[f32; 4]>,
+    /// Original welded MHR vertex index for every emitted (possibly UV-split) vertex.
+    pub weld_id: Vec<usize>,
     /// Reference `headhook` position in glTF Y-up metres.
     pub headhook: Vec3,
     /// Reference `pelvis_g` position in glTF Y-up metres.
@@ -127,36 +129,52 @@ pub fn evaluate_fitted_body(
 
     // Keep body faces below `headhook.y + 0.025` (collar line)
     let keep_v: Vec<bool> = pts_all.iter().map(|p| p.y <= headhook.y + 0.024).collect();
-    let mut remap = vec![u32::MAX; pts_all.len()];
-    let mut positions = Vec::new();
-    let mut uvs = Vec::new();
-    let mut orig_idx = Vec::new();
-    let mut triangles = Vec::new();
-
+    let mut kept_faces: Vec<usize> = Vec::with_capacity(pack.faces.len());
     for (fi, &[a, b, c]) in pack.faces.iter().enumerate() {
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
         if !keep_v[ia] || !keep_v[ib] || !keep_v[ic] {
             continue;
         }
-        let mut tri = [0u32; 3];
-        for (corner, &vi) in [ia, ib, ic].iter().enumerate() {
-            if remap[vi] == u32::MAX {
-                let ni = positions.len() as u32;
-                remap[vi] = ni;
-                positions.push(pts_all[vi].to_array());
-                let uv_i = pack.texcoord_faces[fi][corner] as usize;
-                uvs.push(pack.texcoords.get(uv_i).copied().unwrap_or([0.5, 0.5]));
-                orig_idx.push(vi);
-            }
-            tri[corner] = remap[vi];
-        }
-        triangles.push(tri);
+        kept_faces.push(fi);
     }
-    if triangles.is_empty() {
+    if kept_faces.is_empty() {
         return Err("fitted body extraction produced 0 triangles".into());
     }
 
-    let normals = compute_vertex_normals(&positions, &triangles);
+    // Compute smooth welded vertex normals over ALL MHR faces BEFORE cutting the collar
+    // or splitting UV seam corners so collar-rim vertices match the head's pre-cut normals
+    // (no one-sided collar normals) and UV-seam pairs share identical positions & normals.
+    let pts_all_arr: Vec<[f32; 3]> = pts_all.iter().map(|p| p.to_array()).collect();
+    let welded_normals = compute_vertex_normals(&pts_all_arr, &pack.faces);
+
+    // Deduplicate by `(vertex_idx, uv_idx)` (matching `head.rs`) so UV seam edges retain
+    // distinct texcoords on each side of the seam instead of collapsing onto the first corner.
+    let mut pair_map: HashMap<(usize, usize), u32> = HashMap::with_capacity(pts_all.len());
+    let mut positions = Vec::with_capacity(pts_all.len());
+    let mut normals = Vec::with_capacity(pts_all.len());
+    let mut uvs = Vec::with_capacity(pts_all.len());
+    let mut orig_idx = Vec::with_capacity(pts_all.len());
+    let mut triangles = Vec::with_capacity(kept_faces.len());
+
+    for &fi in &kept_faces {
+        let face = pack.faces[fi];
+        let uv_face = pack.texcoord_faces[fi];
+        let mut tri = [0u32; 3];
+        for corner in 0..3 {
+            let vi = face[corner] as usize;
+            let uv_i = uv_face[corner] as usize;
+            let ni = *pair_map.entry((vi, uv_i)).or_insert_with(|| {
+                let id = positions.len() as u32;
+                positions.push(pts_all_arr[vi]);
+                normals.push(welded_normals[vi]);
+                uvs.push(pack.texcoords.get(uv_i).copied().unwrap_or([0.5, 0.5]));
+                orig_idx.push(vi);
+                id
+            });
+            tri[corner] = ni;
+        }
+        triangles.push(tri);
+    }
 
     // Map MHR joints -> KOTOR canonical body bones present in `reference`!
     let preferred_bones = [
@@ -331,6 +349,7 @@ pub fn evaluate_fitted_body(
         skin_bones,
         skin_joints,
         skin_weights,
+        weld_id: orig_idx,
         headhook,
         pelvis: pelvis_ref,
         height_scale,

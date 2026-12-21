@@ -6,21 +6,67 @@
 //! deterministic synthetic humanoid fixture for hermetic unit tests.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use glam::{Quat, Vec3};
 
-/// Binary magic header for `.mhrpack` files (v2: includes version, topology hash, SHA-256).
+/// Legacy v2 binary magic header (always `MhrLod::Lod1`).
 pub const MHRPACK_MAGIC: &[u8; 8] = b"MHRPACK2";
-/// Expected MHR v1.2.2 LOD1 vertex count (enforced on real MHR imports).
+/// v3 binary magic header (adds explicit `MhrLod` byte; supports both LOD0 and LOD1).
+pub const MHRPACK_MAGIC_V3: &[u8; 8] = b"MHRPACK3";
+/// Expected MHR v1.2.2 LOD0 vertex count (`.glb` native path).
+pub const MHR_V122_LOD0_VERTICES: usize = 73_639;
+/// Expected MHR v1.2.2 LOD0 triangle count (`.glb` native path).
+pub const MHR_V122_LOD0_FACES: usize = 147_274;
+/// Expected MHR v1.2.2 LOD1 vertex count (enforced on LOD1 `.mdl` imports).
 pub const MHR_V122_VERTICES: usize = 18_439;
-/// Expected MHR v1.2.2 LOD1 triangle count (enforced on real MHR imports).
+/// Expected MHR v1.2.2 LOD1 triangle count (enforced on LOD1 `.mdl` imports).
 pub const MHR_V122_FACES: usize = 36_874;
 /// Maximum allowed decompressed `.mhrpack` payload (256 MiB safety cap).
 const MAX_MHRPACK_RAW_BYTES: usize = 256 * 1024 * 1024;
-/// Maximum allowed decompressed `.npy` entry inside `.npz` (256 MiB safety cap).
+/// Maximum allowed `.npy` entry inside `.npz` (256 MiB safety cap, applied to stored & deflated entries).
 const MAX_ZIP_ENTRY_BYTES: usize = 256 * 1024 * 1024;
+
+/// MHR template mesh resolution level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MhrLod {
+    Lod0,
+    #[default]
+    Lod1,
+}
+
+impl MhrLod {
+    pub const fn expected_counts(self) -> (usize, usize) {
+        match self {
+            MhrLod::Lod0 => (MHR_V122_LOD0_VERTICES, MHR_V122_LOD0_FACES),
+            MhrLod::Lod1 => (MHR_V122_VERTICES, MHR_V122_FACES),
+        }
+    }
+
+    pub const fn archive_filename(self) -> &'static str {
+        match self {
+            MhrLod::Lod0 => "lod0.npz",
+            MhrLod::Lod1 => "lod1.npz",
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            MhrLod::Lod0 => 0,
+            MhrLod::Lod1 => 1,
+        }
+    }
+
+    fn from_byte(b: u8) -> Result<Self, String> {
+        match b {
+            0 => Ok(MhrLod::Lod0),
+            1 => Ok(MhrLod::Lod1),
+            other => Err(format!("invalid MhrLod tag {other} in MHRPACK3 header")),
+        }
+    }
+}
 /// Number of identity blendshape vectors in MHR v1.2.2 (`shape_vectors[0..45]`).
 pub const IDENTITY_COUNT: usize = 45;
 /// Number of sparse FACS expression vectors in MHR v1.2.2 (`shape_vectors[45..117]`).
@@ -31,6 +77,8 @@ pub const SHAPE_VECTOR_COUNT: usize = IDENTITY_COUNT + EXPRESSION_COUNT;
 /// Frozen MHR v1.2.2 template data evaluated in pure Rust.
 #[derive(Debug, Clone)]
 pub struct MhrPack {
+    /// Mesh resolution level (`Lod0` = 73,639v `.glb` native, `Lod1` = 18,439v `.mdl` path).
+    pub lod: MhrLod,
     /// Template version tag (`"mhr-1.2.2"` for real MHR or `"synthetic-v1"` for fixtures).
     pub mhr_version: String,
     /// BLAKE3 hex digest of `faces` + `texcoord_faces` topology.
@@ -134,20 +182,37 @@ impl MhrPack {
 
     /// Imports real Meta MHR v1.2.2 `lod1.npz` and `rig.npz` from `mhr_dir`.
     pub fn import_from_mhr_dir(mhr_dir: &Path) -> Result<Self, String> {
-        let lod1_path = mhr_dir.join("lod1.npz");
+        Self::import_lod_from_mhr_dir(mhr_dir, MhrLod::Lod1)
+    }
+
+    /// Imports real Meta MHR v1.2.2 (`lod0.npz` or `lod1.npz`) and `rig.npz` from `mhr_dir`
+    /// using a streaming ZIP central-directory seek (never reads the 2.5 GB `corrective_blendshapes.npy`)
+    /// and streaming BLAKE3 + SHA-256 hashing.
+    pub fn import_lod_from_mhr_dir(mhr_dir: &Path, lod: MhrLod) -> Result<Self, String> {
+        let lod_name = lod.archive_filename();
+        let lod_path = mhr_dir.join(lod_name);
         let rig_path = mhr_dir.join("rig.npz");
-        let lod1_bytes =
-            fs::read(&lod1_path).map_err(|e| format!("reading {}: {e}", lod1_path.display()))?;
-        let rig_bytes =
-            fs::read(&rig_path).map_err(|e| format!("reading {}: {e}", rig_path.display()))?;
 
-        let lod1_blake3 = blake3::hash(&lod1_bytes).to_hex().to_string();
-        let rig_blake3 = blake3::hash(&rig_bytes).to_hex().to_string();
-        let lod1_sha256 = sha256_hex(&lod1_bytes);
-        let rig_sha256 = sha256_hex(&rig_bytes);
+        let (lod1_blake3, lod1_sha256) = hash_file_blake3_sha256(&lod_path)?;
+        let (rig_blake3, rig_sha256) = hash_file_blake3_sha256(&rig_path)?;
 
-        let lod1_zip = read_zip_entries(&lod1_bytes)?;
-        let rig_zip = read_zip_entries(&rig_bytes)?;
+        let lod_wanted = [
+            "base_shape.npy",
+            "faces.npy",
+            "texcoords.npy",
+            "texcoord_faces.npy",
+            "shape_vectors.npy",
+            "skin_indices.npy",
+            "skin_weights.npy",
+        ];
+        let rig_wanted = [
+            "joint_names.npy",
+            "joint_parents.npy",
+            "joint_offsets.npy",
+            "joint_prerotations.npy",
+        ];
+        let lod1_zip = read_zip_selected_from_file(&lod_path, &lod_wanted)?;
+        let rig_zip = read_zip_selected_from_file(&rig_path, &rig_wanted)?;
 
         let base_npy = parse_npy(
             lod1_zip
@@ -264,18 +329,18 @@ impl MhrPack {
 
         let joint_world_pos = compute_world_joint_positions(&offsets, &prerots, &joint_parents);
 
-        if base_shape.len() != MHR_V122_VERTICES || faces.len() != MHR_V122_FACES {
+        let (exp_v, exp_f) = lod.expected_counts();
+        if base_shape.len() != exp_v || faces.len() != exp_f {
             return Err(format!(
-                "unsupported MHR topology: got {} verts / {} faces, expected MHR v1.2.2 LOD1 ({} verts / {} faces)",
+                "unsupported MHR topology in {lod_name}: got {} verts / {} faces, expected MHR v1.2.2 {lod:?} ({exp_v} verts / {exp_f} faces)",
                 base_shape.len(),
                 faces.len(),
-                MHR_V122_VERTICES,
-                MHR_V122_FACES
             ));
         }
         let topology_blake3 = compute_topology_blake3(&faces, &texcoord_faces);
 
         Ok(Self {
+            lod,
             mhr_version: "mhr-1.2.2".to_string(),
             topology_blake3,
             lod1_blake3,
@@ -297,9 +362,10 @@ impl MhrPack {
         })
     }
 
-    /// Serializes this pack to a compact `lz4_flex`-compressed binary `.mhrpack`.
+    /// Serializes this pack to a compact `lz4_flex`-compressed binary `.mhrpack` (`MHRPACK3`).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(1024 * 1024);
+        raw.push(self.lod.to_byte());
         write_str(&mut raw, &self.mhr_version);
         write_str(&mut raw, &self.topology_blake3);
         write_str(&mut raw, &self.lod1_blake3);
@@ -360,17 +426,22 @@ impl MhrPack {
         }
 
         let compressed = lz4_flex::compress_prepend_size(&raw);
-        let mut out = Vec::with_capacity(MHRPACK_MAGIC.len() + compressed.len());
-        out.extend_from_slice(MHRPACK_MAGIC);
+        let mut out = Vec::with_capacity(MHRPACK_MAGIC_V3.len() + compressed.len());
+        out.extend_from_slice(MHRPACK_MAGIC_V3);
         out.extend_from_slice(&compressed);
         out
     }
 
-    /// Deserializes a `.mhrpack` binary buffer.
+    /// Deserializes a `.mhrpack` binary buffer (supports `MHRPACK3` and legacy `MHRPACK2`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < MHRPACK_MAGIC.len() + 4 || &bytes[..8] != MHRPACK_MAGIC {
-            return Err("invalid .mhrpack magic header (expected MHRPACK2)".into());
+        if bytes.len() < MHRPACK_MAGIC.len() + 4 {
+            return Err("invalid .mhrpack magic header (buffer too short)".into());
         }
+        let is_v3 = match &bytes[..8] {
+            m if m == MHRPACK_MAGIC_V3 => true,
+            m if m == MHRPACK_MAGIC => false,
+            _ => return Err("invalid .mhrpack magic header (expected MHRPACK3 or MHRPACK2)".into()),
+        };
         let declared_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         if declared_size > MAX_MHRPACK_RAW_BYTES {
             return Err(format!(
@@ -381,6 +452,13 @@ impl MhrPack {
             .map_err(|e| format!("decompressing .mhrpack: {e}"))?;
         let mut cur = 0usize;
 
+        let lod = if is_v3 {
+            let b = *raw.get(cur).ok_or("unexpected EOF reading MHRPACK3 LOD byte")?;
+            cur += 1;
+            MhrLod::from_byte(b)?
+        } else {
+            MhrLod::Lod1
+        };
         let mhr_version = read_str(&raw, &mut cur)?;
         let topology_blake3 = read_str(&raw, &mut cur)?;
         let lod1_blake3 = read_str(&raw, &mut cur)?;
@@ -420,19 +498,19 @@ impl MhrPack {
                 ".mhrpack topology hash mismatch (header={topology_blake3}, actual={actual_topo})"
             ));
         }
-        if mhr_version != "synthetic-v1"
-            && (mhr_version != "mhr-1.2.2"
-                || base_shape.len() != MHR_V122_VERTICES
-                || faces.len() != MHR_V122_FACES)
-        {
-            return Err(format!(
-                "unsupported .mhrpack version/topology: {mhr_version} ({} verts / {} faces)",
-                base_shape.len(),
-                faces.len()
-            ));
+        if mhr_version != "synthetic-v1" {
+            let (exp_v, exp_f) = lod.expected_counts();
+            if mhr_version != "mhr-1.2.2" || base_shape.len() != exp_v || faces.len() != exp_f {
+                return Err(format!(
+                    "unsupported .mhrpack version/topology: {mhr_version} {lod:?} ({} verts / {} faces)",
+                    base_shape.len(),
+                    faces.len()
+                ));
+            }
         }
 
         Ok(Self {
+            lod,
             mhr_version,
             topology_blake3,
             lod1_blake3,
@@ -624,7 +702,29 @@ impl MhrPack {
             }
         }
 
-        // Add closed legs & arms cylinders so body + equipment + dismemberment tests have full limbs
+        // Cap bottom of torso loft (y = 85.0) and top crown (y = 172.5) so torso+head is watertight.
+        let bot_center = base_shape.len() as u32;
+        base_shape.push([0.0, 85.0, 0.0]);
+        texcoords.push([0.75, 0.97]);
+        skin_indices.push([1, 0, 0, 0, 0, 0, 0, 0]);
+        skin_weights.push([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        for ir in 0..n_rad {
+            let ir1 = (ir + 1) % n_rad;
+            faces.push([bot_center, ir1 as u32, ir as u32]);
+        }
+        let top_center = base_shape.len() as u32;
+        base_shape.push([0.0, 172.5, 4.2]);
+        texcoords.push([0.25, 0.02]);
+        skin_indices.push([8, 0, 0, 0, 0, 0, 0, 0]);
+        skin_weights.push([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let top_ring = (n_h * n_rad) as u32;
+        for ir in 0..n_rad {
+            let ir1 = (ir + 1) % n_rad;
+            faces.push([top_center, top_ring + ir as u32, top_ring + ir1 as u32]);
+        }
+
+        // Add closed, capped, non-intersecting legs & arms cylinders so body + equipment SDF +
+        // dismemberment tests operate on clean watertight outward-oriented manifolds.
         let mut add_limb = |p0: [f32; 3], p1: [f32; 3], r0: f32, r1: f32, j0: u16, j1: u16| {
             let base_v = base_shape.len() as u32;
             let segs = 12usize;
@@ -664,13 +764,30 @@ impl MhrPack {
                     faces.push([a0, b1, a1]);
                 }
             }
+            // Start cap (normal = -dir) & end cap (normal = +dir)
+            let cap0 = base_shape.len() as u32;
+            base_shape.push(p0);
+            texcoords.push([0.75, 0.55]);
+            skin_indices.push([j0, 0, 0, 0, 0, 0, 0, 0]);
+            skin_weights.push([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            let cap1 = base_shape.len() as u32;
+            base_shape.push(p1);
+            texcoords.push([0.75, 0.95]);
+            skin_indices.push([j1, 0, 0, 0, 0, 0, 0, 0]);
+            skin_weights.push([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            let end_ring = base_v + (rings * segs) as u32;
+            for isg in 0..segs {
+                let s1 = (isg + 1) % segs;
+                faces.push([cap0, base_v + s1 as u32, base_v + isg as u32]);
+                faces.push([cap1, end_ring + isg as u32, end_ring + s1 as u32]);
+            }
         };
-        // Left & right legs
-        add_limb([10.0, 88.0, 0.0], [14.0, 4.0, -2.0], 8.0, 4.5, 20, 21);
-        add_limb([-10.0, 88.0, 0.0], [-14.0, 4.0, -2.0], 8.0, 4.5, 23, 24);
-        // Left & right arms
-        add_limb([17.0, 138.0, 1.0], [52.0, 96.0, 2.0], 5.2, 3.2, 13, 14);
-        add_limb([-17.0, 138.0, 1.0], [-52.0, 96.0, 2.0], 5.2, 3.2, 17, 18);
+        // Left & right legs (cleanly below torso bottom y=85.0, non-intersecting across all presets)
+        add_limb([10.5, 82.0, 0.0], [14.0, 4.0, -2.0], 6.2, 4.0, 20, 21);
+        add_limb([-10.5, 82.0, 0.0], [-14.0, 4.0, -2.0], 6.2, 4.0, 23, 24);
+        // Left & right arms (cleanly outside torso rx=18.0 across all presets)
+        add_limb([26.0, 136.0, 1.0], [54.0, 96.0, 2.0], 4.2, 2.8, 13, 14);
+        add_limb([-26.0, 136.0, 1.0], [-54.0, 96.0, 2.0], 4.2, 2.8, 17, 18);
 
         let vcount = base_shape.len();
         let texcoord_faces = faces.clone();
@@ -702,6 +819,7 @@ impl MhrPack {
 
         let topology_blake3 = compute_topology_blake3(&faces, &texcoord_faces);
         Self {
+            lod: MhrLod::Lod1,
             mhr_version: "synthetic-v1".to_string(),
             topology_blake3,
             lod1_blake3: "synthetic".to_string(),
@@ -734,121 +852,180 @@ struct NpyArray {
     data: Vec<u8>,
 }
 
-fn read_zip_entries(bytes: &[u8]) -> Result<HashMap<String, Vec<u8>>, String> {
-    if bytes.len() < 22 {
-        return Err("ZIP archive too small".into());
+/// Seeks the ZIP central directory directly on disk and extracts ONLY entries listed in `wanted`,
+/// enforcing `MAX_ZIP_ENTRY_BYTES` on both stored (method 0) and deflated (method 8) payloads
+/// so multi-gigabyte unused arrays like `corrective_blendshapes.npy` are never read into RAM.
+fn read_zip_selected_from_file(
+    path: &Path,
+    wanted: &[&str],
+) -> Result<HashMap<String, Vec<u8>>, String> {
+    let mut file = File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?
+        .len();
+    if file_len < 22 {
+        return Err(format!("ZIP archive {} too small", path.display()));
     }
-    // Locate EOCD signature `0x06054b50` scanning backward from EOF (max 65557 bytes)
-    let search_start = bytes.len().saturating_sub(65557);
-    let mut eocd_off = None;
-    for i in (search_start..=bytes.len() - 22).rev() {
-        if &bytes[i..i + 4] == b"PK\x05\x06" {
-            eocd_off = Some(i);
+    let tail_len = file_len.min(65557) as usize;
+    let tail_start = file_len - tail_len as u64;
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("seeking EOCD in {}: {e}", path.display()))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("reading EOCD tail in {}: {e}", path.display()))?;
+
+    let mut eocd_rel = None;
+    for i in (0..=tail.len() - 22).rev() {
+        if &tail[i..i + 4] == b"PK\x05\x06" {
+            eocd_rel = Some(i);
             break;
         }
     }
-    let eocd_off = eocd_off.ok_or("ZIP EOCD signature not found")?;
-    let mut total_entries = u16::from_le_bytes([bytes[eocd_off + 10], bytes[eocd_off + 11]]) as u64;
-    let mut cd_offset = u32::from_le_bytes([
-        bytes[eocd_off + 16],
-        bytes[eocd_off + 17],
-        bytes[eocd_off + 18],
-        bytes[eocd_off + 19],
-    ]) as u64;
+    let eocd_rel = eocd_rel.ok_or("ZIP EOCD signature not found")?;
+    let mut total_entries = u16::from_le_bytes([tail[eocd_rel + 10], tail[eocd_rel + 11]]) as u64;
+    let mut cd_size = u32::from_le_bytes(tail[eocd_rel + 12..eocd_rel + 16].try_into().unwrap()) as u64;
+    let mut cd_offset = u32::from_le_bytes(tail[eocd_rel + 16..eocd_rel + 20].try_into().unwrap()) as u64;
 
-    // Handle ZIP64 EOCD locator (`PK\x06\x07`) immediately preceding EOCD
-    if eocd_off >= 20 && &bytes[eocd_off - 20..eocd_off - 16] == b"PK\x06\x07" {
-        let loc = eocd_off - 20;
-        let z64_off = u64::from_le_bytes(bytes[loc + 8..loc + 16].try_into().unwrap()) as usize;
-        if z64_off + 56 <= bytes.len() && &bytes[z64_off..z64_off + 4] == b"PK\x06\x06" {
-            total_entries =
-                u64::from_le_bytes(bytes[z64_off + 32..z64_off + 40].try_into().unwrap());
-            cd_offset = u64::from_le_bytes(bytes[z64_off + 48..z64_off + 56].try_into().unwrap());
+    if eocd_rel >= 20 && &tail[eocd_rel - 20..eocd_rel - 16] == b"PK\x06\x07" {
+        let loc = eocd_rel - 20;
+        let z64_off = u64::from_le_bytes(tail[loc + 8..loc + 16].try_into().unwrap());
+        if z64_off + 56 <= file_len {
+            let mut z64 = [0u8; 56];
+            file.seek(SeekFrom::Start(z64_off))
+                .map_err(|e| format!("seeking ZIP64 EOCD: {e}"))?;
+            file.read_exact(&mut z64)
+                .map_err(|e| format!("reading ZIP64 EOCD: {e}"))?;
+            if &z64[0..4] == b"PK\x06\x06" {
+                total_entries = u64::from_le_bytes(z64[32..40].try_into().unwrap());
+                cd_size = u64::from_le_bytes(z64[40..48].try_into().unwrap());
+                cd_offset = u64::from_le_bytes(z64[48..56].try_into().unwrap());
+            }
         }
     }
 
-    let mut entries = HashMap::new();
-    let mut off = cd_offset as usize;
+    if cd_size > 64 * 1024 * 1024 || cd_offset.saturating_add(cd_size) > file_len {
+        return Err(format!("invalid ZIP central directory bounds (off={cd_offset}, sz={cd_size})"));
+    }
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("seeking central directory: {e}"))?;
+    let mut cd = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd)
+        .map_err(|e| format!("reading central directory: {e}"))?;
+
+    struct SelectedMeta {
+        name: String,
+        method: u16,
+        comp_size: u64,
+        uncomp_size: u64,
+        local_off: u64,
+    }
+    let mut selected = Vec::with_capacity(wanted.len());
+    let mut off = 0usize;
     for _ in 0..total_entries {
-        if off + 46 > bytes.len() || &bytes[off..off + 4] != b"PK\x01\x02" {
+        if off + 46 > cd.len() || &cd[off..off + 4] != b"PK\x01\x02" {
             return Err(format!("invalid ZIP central directory entry at {off}"));
         }
-        let method = u16::from_le_bytes([bytes[off + 10], bytes[off + 11]]);
-        let mut comp_size =
-            u32::from_le_bytes(bytes[off + 20..off + 24].try_into().unwrap()) as u64;
-        let mut uncomp_size =
-            u32::from_le_bytes(bytes[off + 24..off + 28].try_into().unwrap()) as u64;
-        let name_len = u16::from_le_bytes([bytes[off + 28], bytes[off + 29]]) as usize;
-        let extra_len = u16::from_le_bytes([bytes[off + 30], bytes[off + 31]]) as usize;
-        let comment_len = u16::from_le_bytes([bytes[off + 32], bytes[off + 33]]) as usize;
-        let mut local_off =
-            u32::from_le_bytes(bytes[off + 42..off + 46].try_into().unwrap()) as u64;
+        let method = u16::from_le_bytes([cd[off + 10], cd[off + 11]]);
+        let mut comp_size = u32::from_le_bytes(cd[off + 20..off + 24].try_into().unwrap()) as u64;
+        let mut uncomp_size = u32::from_le_bytes(cd[off + 24..off + 28].try_into().unwrap()) as u64;
+        let name_len = u16::from_le_bytes([cd[off + 28], cd[off + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[off + 30], cd[off + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[off + 32], cd[off + 33]]) as usize;
+        let mut local_off = u32::from_le_bytes(cd[off + 42..off + 46].try_into().unwrap()) as u64;
 
         let name_start = off + 46;
         let extra_start = name_start
             .checked_add(name_len)
             .ok_or("ZIP filename length overflow")?;
-        if extra_start > bytes.len() {
+        if extra_start > cd.len() {
             return Err(format!("ZIP filename slice out of bounds at {off}"));
         }
-        let name = String::from_utf8_lossy(&bytes[name_start..extra_start]).into_owned();
+        let name = String::from_utf8_lossy(&cd[name_start..extra_start]).into_owned();
 
-        // Parse ZIP64 extra field `0x0001` if any 32-bit field is sentinel `0xFFFF_FFFF`
         if comp_size == 0xFFFF_FFFF || uncomp_size == 0xFFFF_FFFF || local_off == 0xFFFF_FFFF {
             let mut epos = extra_start;
             let eend = extra_start + extra_len;
-            while epos + 4 <= eend && eend <= bytes.len() {
-                let tag = u16::from_le_bytes([bytes[epos], bytes[epos + 1]]);
-                let sz = u16::from_le_bytes([bytes[epos + 2], bytes[epos + 3]]) as usize;
+            while epos + 4 <= eend && eend <= cd.len() {
+                let tag = u16::from_le_bytes([cd[epos], cd[epos + 1]]);
+                let sz = u16::from_le_bytes([cd[epos + 2], cd[epos + 3]]) as usize;
                 let mut fpos = epos + 4;
                 if tag == 0x0001 {
                     if uncomp_size == 0xFFFF_FFFF && fpos + 8 <= epos + 4 + sz {
-                        uncomp_size = u64::from_le_bytes(bytes[fpos..fpos + 8].try_into().unwrap());
+                        uncomp_size = u64::from_le_bytes(cd[fpos..fpos + 8].try_into().unwrap());
                         fpos += 8;
                     }
                     if comp_size == 0xFFFF_FFFF && fpos + 8 <= epos + 4 + sz {
-                        comp_size = u64::from_le_bytes(bytes[fpos..fpos + 8].try_into().unwrap());
+                        comp_size = u64::from_le_bytes(cd[fpos..fpos + 8].try_into().unwrap());
                         fpos += 8;
                     }
                     if local_off == 0xFFFF_FFFF && fpos + 8 <= epos + 4 + sz {
-                        local_off = u64::from_le_bytes(bytes[fpos..fpos + 8].try_into().unwrap());
+                        local_off = u64::from_le_bytes(cd[fpos..fpos + 8].try_into().unwrap());
                     }
                     break;
                 }
                 epos += 4 + sz;
             }
         }
-
         off = extra_start + extra_len + comment_len;
 
-        let lo = local_off as usize;
-        if lo + 30 > bytes.len() || &bytes[lo..lo + 4] != b"PK\x03\x04" {
-            return Err(format!("invalid ZIP local header for {name}"));
+        if wanted.iter().any(|&w| w == name) {
+            selected.push(SelectedMeta {
+                name,
+                method,
+                comp_size,
+                uncomp_size,
+                local_off,
+            });
         }
-        let l_name_len = u16::from_le_bytes([bytes[lo + 26], bytes[lo + 27]]) as usize;
-        let l_extra_len = u16::from_le_bytes([bytes[lo + 28], bytes[lo + 29]]) as usize;
-        let data_start = lo + 30 + l_name_len + l_extra_len;
-        let data_end = data_start + comp_size as usize;
-        if data_end > bytes.len() {
-            return Err(format!("ZIP entry {name} out of bounds"));
+    }
+
+    let mut entries = HashMap::with_capacity(selected.len());
+    for meta in selected {
+        if meta.uncomp_size > MAX_ZIP_ENTRY_BYTES as u64 || meta.comp_size > MAX_ZIP_ENTRY_BYTES as u64 {
+            return Err(format!(
+                "ZIP entry {} size ({} / {} bytes) exceeds safety cap ({MAX_ZIP_ENTRY_BYTES})",
+                meta.name, meta.comp_size, meta.uncomp_size
+            ));
         }
-        let payload = match method {
-            0 => bytes[data_start..data_end].to_vec(),
+        if meta.local_off + 30 > file_len {
+            return Err(format!("ZIP local header for {} out of bounds", meta.name));
+        }
+        file.seek(SeekFrom::Start(meta.local_off))
+            .map_err(|e| format!("seeking local header for {}: {e}", meta.name))?;
+        let mut lhdr = [0u8; 30];
+        file.read_exact(&mut lhdr)
+            .map_err(|e| format!("reading local header for {}: {e}", meta.name))?;
+        if &lhdr[0..4] != b"PK\x03\x04" {
+            return Err(format!("invalid ZIP local header for {}", meta.name));
+        }
+        let l_name_len = u16::from_le_bytes([lhdr[26], lhdr[27]]) as u64;
+        let l_extra_len = u16::from_le_bytes([lhdr[28], lhdr[29]]) as u64;
+        let data_start = meta.local_off + 30 + l_name_len + l_extra_len;
+        if data_start.saturating_add(meta.comp_size) > file_len {
+            return Err(format!("ZIP entry {} payload out of bounds", meta.name));
+        }
+        file.seek(SeekFrom::Start(data_start))
+            .map_err(|e| format!("seeking payload for {}: {e}", meta.name))?;
+        let mut comp_buf = vec![0u8; meta.comp_size as usize];
+        file.read_exact(&mut comp_buf)
+            .map_err(|e| format!("reading payload for {}: {e}", meta.name))?;
+
+        let payload = match meta.method {
+            0 => comp_buf,
             8 => {
-                let limit = (uncomp_size as usize).clamp(1024, MAX_ZIP_ENTRY_BYTES);
-                miniz_oxide::inflate::decompress_to_vec_with_limit(
-                    &bytes[data_start..data_end],
-                    limit,
-                )
-                .map_err(|e| format!("deflate error in {name}: {e:?}"))?
+                let limit = (meta.uncomp_size as usize).clamp(1024, MAX_ZIP_ENTRY_BYTES);
+                miniz_oxide::inflate::decompress_to_vec_with_limit(&comp_buf, limit)
+                    .map_err(|e| format!("deflate error in {}: {e:?}", meta.name))?
             }
             other => {
                 return Err(format!(
-                    "unsupported ZIP compression method {other} in {name}"
+                    "unsupported ZIP compression method {other} in {}",
+                    meta.name
                 ));
             }
         };
-        entries.insert(name, payload);
+        entries.insert(meta.name, payload);
     }
     Ok(entries)
 }
@@ -1240,9 +1417,15 @@ fn compute_topology_blake3(faces: &[[u32; 3]], uv_faces: &[[u32; 3]]) -> String 
     h.finalize().to_hex().to_string()
 }
 
-/// Pure-Rust SHA-256 hex digest (FIPS 180-4) so NOTICE records verifiable SHA-256 hashes
-/// alongside BLAKE3 without adding any external crypto crate.
-pub fn sha256_hex(data: &[u8]) -> String {
+/// Streaming FIPS 180-4 SHA-256 hasher so multi-GB `.npz` archives hash in constant memory.
+struct Sha256Stream {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256Stream {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -1255,20 +1438,20 @@ pub fn sha256_hex(data: &[u8]) -> String {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.as_chunks::<64>().0 {
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    fn compress(h: &mut [u32; 8], chunk: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
@@ -1281,15 +1464,15 @@ pub fn sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        for (&k_i, &w_i) in Self::K.iter().zip(&w) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let t1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(k_i)
+                .wrapping_add(w_i);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -1306,12 +1489,81 @@ pub fn sha256_hex(data: &[u8]) -> String {
             *slot = slot.wrapping_add(delta);
         }
     }
-    let mut hex = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{word:08x}");
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = need.min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let blk = self.buf;
+                Self::compress(&mut self.h, &blk);
+                self.buf_len = 0;
+            }
+        }
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
+            Self::compress(&mut self.h, chunk);
+        }
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
     }
-    hex
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let blk = self.buf;
+            Self::compress(&mut self.h, &blk);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let blk = self.buf;
+        Self::compress(&mut self.h, &blk);
+
+        let mut hex = String::with_capacity(64);
+        for word in self.h {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{word:08x}");
+        }
+        hex
+    }
+}
+
+/// Pure-Rust SHA-256 hex digest (FIPS 180-4) so NOTICE records verifiable SHA-256 hashes
+/// alongside BLAKE3 without adding any external crypto crate.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut s = Sha256Stream::new();
+    s.update(data);
+    s.finalize_hex()
+}
+
+/// Streams a file in 1 MiB chunks to compute `(blake3_hex, sha256_hex)` in constant RAM.
+fn hash_file_blake3_sha256(path: &Path) -> Result<(String, String), String> {
+    let file = File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    let mut b3 = blake3::Hasher::new();
+    let mut s256 = Sha256Stream::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        b3.update(&buf[..n]);
+        s256.update(&buf[..n]);
+    }
+    Ok((b3.finalize().to_hex().to_string(), s256.finalize_hex()))
 }
 
 // ---------------------------------------------------------------------------

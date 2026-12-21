@@ -699,3 +699,224 @@ fn five_body_equipment_proof_slice_loose_wear_and_packed_dismemberment() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn fitted_body_preserves_uv_seam_splits_and_welded_normals() {
+    let tmp = temp_dir("body_uv_seam");
+    let body_ref_path = write_synthetic_body_ref(&tmp);
+    let (bm, bx) = odyssey_mdl::read_mdl_mdx(&body_ref_path).unwrap();
+    let body_ref = Model::parse(&bm, &bx).unwrap();
+
+    // Inject a genuine UV seam into the synthetic fixture: duplicate texcoords on the first
+    // body face's 3 corners with distinct U values while keeping the exact same vertex indices.
+    let mut pack = MhrPack::synthetic_test_fixture();
+    let base_uv_len = pack.texcoords.len();
+    let target_fi = pack
+        .faces
+        .iter()
+        .position(|&[a, b, c]| {
+            pack.base_shape[a as usize][1] < 120.0
+                && pack.base_shape[b as usize][1] < 120.0
+                && pack.base_shape[c as usize][1] < 120.0
+        })
+        .expect("torso face below collar");
+    let seam_verts = pack.faces[target_fi];
+    for corner in 0..3 {
+        let orig_uv_i = pack.texcoord_faces[target_fi][corner] as usize;
+        let orig_uv = pack.texcoords[orig_uv_i];
+        let shifted = [(orig_uv[0] + 0.37) % 1.0, orig_uv[1]];
+        let new_uv_i = pack.texcoords.len() as u32;
+        pack.texcoords.push(shifted);
+        pack.texcoord_faces[target_fi][corner] = new_uv_i;
+    }
+    assert_eq!(pack.texcoords.len(), base_uv_len + 3);
+
+    let recipe = CharacterRecipe::preset("athletic").unwrap();
+    let body = evaluate_fitted_body(&pack, &recipe, &body_ref).expect("evaluate fitted body");
+
+    // Count coincident vertex pairs (identical 3D position, distinct UV): must preserve all 3 seam splits!
+    let mut by_pos: std::collections::HashMap<[u32; 3], Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, p) in body.positions.iter().enumerate() {
+        by_pos
+            .entry([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+            .or_default()
+            .push(i);
+    }
+    let split_groups: Vec<&Vec<usize>> = by_pos.values().filter(|g| g.len() > 1).collect();
+    assert_eq!(
+        split_groups.len(),
+        seam_verts.len(),
+        "all 3 injected UV seam vertices must be split instead of collapsed by vertex index"
+    );
+    for grp in split_groups {
+        let i0 = grp[0];
+        let i1 = grp[1];
+        // Distinct UVs preserved across seam
+        let uv_dist = (body.uvs[i0][0] - body.uvs[i1][0]).hypot(body.uvs[i0][1] - body.uvs[i1][1]);
+        assert!(uv_dist > 0.1, "seam duplicates must preserve distinct UVs");
+        // Identical welded normals & identical skin weights across seam
+        let n0 = Vec3::from_array(body.normals[i0]);
+        let n1 = Vec3::from_array(body.normals[i1]);
+        assert!(
+            n0.dot(n1) > 0.99999,
+            "UV seam duplicates must share welded normals (dot={})",
+            n0.dot(n1)
+        );
+        assert_eq!(body.skin_joints[i0], body.skin_joints[i1]);
+        assert_eq!(body.skin_weights[i0], body.skin_weights[i1]);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn equipment_sdf_clearance_detects_poke_through_and_conforms_cleanly() {
+    use character_gen::equip::{
+        conform_equipment, measure_min_signed_clearance_mm, min_signed_distance_to_surface_mm,
+    };
+
+    // 1. Exact SDF sign & magnitude check on an outward-oriented unit box [-0.5, 0.5]^3.
+    let cube_pos = vec![
+        [-0.5, -0.5, -0.5],
+        [0.5, -0.5, -0.5],
+        [0.5, 0.5, -0.5],
+        [-0.5, 0.5, -0.5],
+        [-0.5, -0.5, 0.5],
+        [0.5, -0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        [-0.5, 0.5, 0.5],
+    ];
+    let cube_tris = vec![
+        [0, 2, 1],
+        [0, 3, 2], // -Z
+        [4, 5, 6],
+        [4, 6, 7], // +Z
+        [0, 1, 5],
+        [0, 5, 4], // -Y
+        [3, 7, 6],
+        [3, 6, 2], // +Y
+        [0, 4, 7],
+        [0, 7, 3], // -X
+        [1, 2, 6],
+        [1, 6, 5], // +X
+    ];
+    let out_face = min_signed_distance_to_surface_mm(&cube_pos, &cube_tris, &[[0.0, 0.0, 0.505]]);
+    assert!(
+        (out_face - 5.0).abs() < 0.05,
+        "expected +5.0mm outside face, got {out_face:.3}mm"
+    );
+    let in_face = min_signed_distance_to_surface_mm(&cube_pos, &cube_tris, &[[0.0, 0.0, 0.4965]]);
+    assert!(
+        (in_face + 3.5).abs() < 0.05,
+        "expected -3.5mm inside face (poke-through), got {in_face:.3}mm"
+    );
+    let out_corner =
+        min_signed_distance_to_surface_mm(&cube_pos, &cube_tris, &[[0.503, 0.504, 0.5]]);
+    assert!(
+        (out_corner - 5.0).abs() < 0.05,
+        "expected +5.0mm outside edge, got {out_corner:.3}mm"
+    );
+
+    // 2. Real FittedBody + conform_equipment: conformed garment clears cleanly, and an
+    //    injected inward poke-through vertex immediately yields negative signed clearance!
+    let tmp = temp_dir("equip_sdf");
+    let body_ref_path = write_synthetic_body_ref(&tmp);
+    let (bm, bx) = odyssey_mdl::read_mdl_mdx(&body_ref_path).unwrap();
+    let body_ref = Model::parse(&bm, &bx).unwrap();
+    let pack = MhrPack::synthetic_test_fixture();
+    let recipe = CharacterRecipe::preset("athletic").unwrap();
+    let body = evaluate_fitted_body(&pack, &recipe, &body_ref).unwrap();
+    let armor = EquipManifest::starter_republic_armor("pfbm_sdf");
+    let mut bound = conform_equipment(&body, &armor).expect("conform armor");
+    assert!(
+        bound.min_clearance_mm >= armor.clearance_mm - 0.1,
+        "conformed armor SDF clearance {:.2}mm < {:.2}mm",
+        bound.min_clearance_mm,
+        armor.clearance_mm
+    );
+
+    // Push one mid-torso garment vertex 15mm inward along its body normal -> must report negative SDF!
+    let mid_i = body
+        .positions
+        .iter()
+        .position(|p| (p[1] - 1.15).abs() < 0.05 && p[0].abs() < 0.05)
+        .expect("mid-torso vertex");
+    let p_in = Vec3::from_array(body.positions[mid_i])
+        - Vec3::from_array(body.normals[mid_i]).normalize() * 0.015;
+    bound.meshes[0].positions_world[mid_i] = p_in.to_array();
+    let poked_mm = measure_min_signed_clearance_mm(&body, &bound.meshes);
+    assert!(
+        poked_mm < -5.0,
+        "injected inward poke-through must report negative SDF clearance, got {poked_mm:.2}mm"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn chest_fit_precedence_mhrpack_v3_and_streaming_sha256() {
+    use character_gen::mhr::{MHRPACK_MAGIC_V3, MhrLod, sha256_hex};
+    use character_gen::recipe::ChestFit;
+
+    // 1. Chest layer precedence: Compressed > Supported > Natural regardless of order
+    assert_eq!(ChestFit::resolve_effective(&[]), ChestFit::Natural);
+    assert_eq!(
+        ChestFit::resolve_effective(&[ChestFit::Natural, ChestFit::Supported]),
+        ChestFit::Supported
+    );
+    assert_eq!(
+        ChestFit::resolve_effective(&[ChestFit::Compressed, ChestFit::Natural]),
+        ChestFit::Compressed
+    );
+    assert_eq!(
+        ChestFit::resolve_effective(&[ChestFit::Supported, ChestFit::Compressed, ChestFit::Natural]),
+        ChestFit::Compressed
+    );
+    assert_eq!(ChestFit::Natural.jiggle_scale(), 1.0);
+    assert_eq!(ChestFit::Supported.jiggle_scale(), 0.35);
+    assert_eq!(ChestFit::Compressed.jiggle_scale(), 0.0);
+
+    // Garment variant compatibility validation
+    let robe = EquipManifest::starter_jedi_robe("pfbj_cf");
+    assert!(robe.validate_chest_variant(ChestFit::Supported).is_ok());
+    assert!(robe.validate_chest_variant(ChestFit::Compressed).is_ok());
+    assert!(robe.validate_chest_variant(ChestFit::Natural).is_err());
+
+    let armor = EquipManifest::starter_republic_armor("pfbm_cf");
+    assert!(armor.validate_chest_variant(ChestFit::Compressed).is_ok());
+    assert!(armor.validate_chest_variant(ChestFit::Supported).is_err());
+
+    // 2. Streaming FIPS 180-4 SHA-256 NIST vectors
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // 3. MHRPACK3 header & MhrLod round-trip
+    let mut pack = MhrPack::synthetic_test_fixture();
+    pack.lod = MhrLod::Lod0;
+    let bytes = pack.to_bytes();
+    assert_eq!(&bytes[..8], MHRPACK_MAGIC_V3);
+    let decoded = MhrPack::from_bytes(&bytes).expect("decode MHRPACK3");
+    assert_eq!(decoded.lod, MhrLod::Lod0);
+    assert_eq!(decoded.topology_blake3, pack.topology_blake3);
+}
+
+#[test]
+fn rig_options_move_style_and_collar_limits_defaults() {
+    use asset_ja::rig::{CollarLimits, MoveStyle, Options};
+
+    let def = Options::default();
+    assert_eq!(def.style, MoveStyle::Auto);
+    assert!(def.collar_limits.most_rise_m.is_none());
+    assert!((def.collar_limits.hold_most_rad.to_degrees() - 40.0).abs() < 1e-4);
+    assert!((def.collar_limits.reach_most_rad.to_degrees() - 45.0).abs() < 1e-4);
+
+    let mhr = CollarLimits::MHR;
+    assert_eq!(mhr.most_rise_m, Some(0.04));
+    assert!((mhr.hold_most_rad.to_degrees() - 25.0).abs() < 1e-4);
+    assert!((mhr.reach_most_rad.to_degrees() - 25.0).abs() < 1e-4);
+}

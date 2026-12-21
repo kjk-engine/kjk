@@ -114,6 +114,9 @@ pub struct MaterialLook {
     pub skin_oil_roughness: f32,
     /// Strength of the secondary sebum oil specular lobe (`0..=1.5`).
     pub skin_oil_strength: f32,
+    /// When `> 0.5` on skin, repurposes `_rm.g` as the muscle-definition mask (`D`)
+    /// and `_n.a` as the anatomical fold mask (`F`) modulated live by `maps.paint.yz`.
+    pub skin_def_masks: f32,
 }
 
 impl Default for MaterialLook {
@@ -138,13 +141,14 @@ impl Default for MaterialLook {
             skin_micro_strength: 0.42,
             skin_oil_roughness: 0.28,
             skin_oil_strength: 0.45,
+            skin_def_masks: 0.0,
         }
     }
 }
 
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -164,6 +168,7 @@ pub const KEYS: [&str; 19] = [
     "skin_micro_strength",
     "skin_oil_roughness",
     "skin_oil_strength",
+    "skin_def_masks",
 ];
 
 /// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
@@ -247,6 +252,7 @@ impl MaterialLook {
             skin_oil_roughness: get("skin_oil_roughness", base.skin_oil_roughness)
                 .clamp(0.12, 0.65),
             skin_oil_strength: get("skin_oil_strength", base.skin_oil_strength).clamp(0.0, 1.5),
+            skin_def_masks: unit("skin_def_masks", base.skin_def_masks),
         }
     }
 
@@ -467,7 +473,13 @@ impl AreaMaps {
                 // Living skin replaces the default `clear_coat = 1.0` car-paint
                 // layer with the dual-lobe sebum oil specular model so skin never
                 // receives waxy varnish or mirror SSR.
-                params.paint = Vec4::ZERO;
+                // When `skin_def_masks > 0.5`, `paint.yzw` carries live `(k_D, k_F, 1.0)`
+                // while `paint.x` stays `0.0` (clearcoat off).
+                params.paint = if look.skin_def_masks > 0.5 {
+                    Vec4::new(0.0, 0.72, 0.95, 1.0)
+                } else {
+                    Vec4::ZERO
+                };
                 params.glow.z = look.skin_sss;
                 params.glow.w = look.skin_sheen;
                 params.skin = look.skin();
