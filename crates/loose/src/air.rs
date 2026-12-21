@@ -12,6 +12,7 @@
 
 use glam::Vec3;
 use ragdoll::closest_on_segment;
+use wide::f32x4;
 
 /// The gusts' typical speed against the wind's own (the root mean square of
 /// each level component).
@@ -98,7 +99,35 @@ pub enum Puff {
 }
 
 impl Puff {
+    /// Whether this puff can affect any point inside the sphere `(center, radius)`.
+    #[inline]
+    fn reaches_sphere(&self, center: Vec3, radius: f32) -> bool {
+        match *self {
+            Puff::Blast {
+                centre, reach, age, ..
+            } => {
+                if age < 0.0 {
+                    return false;
+                }
+                let r = reach + radius;
+                center.distance_squared(centre) < r * r
+            }
+            Puff::Swirl { centre, reach, .. } => {
+                let d = (center - centre).truncate();
+                let r = reach + radius;
+                d.length_squared() < r * r
+            }
+            Puff::Blade { ends, reach, .. } => {
+                let mid = (ends[0] + ends[1]) * 0.5;
+                let half = ends[0].distance(ends[1]) * 0.5;
+                let r = reach + radius + half;
+                center.distance_squared(mid) < r * r
+            }
+        }
+    }
+
     /// The puff's air at `point`.
+    #[inline]
     fn at(&self, point: Vec3) -> Vec3 {
         match *self {
             Puff::Blast {
@@ -110,15 +139,20 @@ impl Puff {
                 age,
             } => {
                 let out = point - centre;
-                let distance = out.length();
-                let behind = age - distance / FRONT_SPEED;
-                let Some(out) = out.try_normalize() else {
-                    return Vec3::ZERO;
-                };
-                if distance >= reach || behind < 0.0 || out.dot(way) < front {
+                let dist2 = out.length_squared();
+                if dist2 >= reach * reach || dist2 <= 1e-12 {
                     return Vec3::ZERO;
                 }
-                out * (speed * fade(distance / reach) * (-behind / BLAST_FADE).exp())
+                let distance = dist2.sqrt();
+                let behind = age - distance / FRONT_SPEED;
+                if behind < 0.0 {
+                    return Vec3::ZERO;
+                }
+                let out_n = out / distance;
+                if out_n.dot(way) < front {
+                    return Vec3::ZERO;
+                }
+                out_n * (speed * fade(distance / reach) * (-behind / BLAST_FADE).exp())
             }
             Puff::Swirl {
                 centre,
@@ -126,11 +160,16 @@ impl Puff {
                 reach,
             } => {
                 let out = (point - centre).truncate();
-                let distance = out.length();
-                if distance >= reach {
+                let dist2 = out.length_squared();
+                if dist2 >= reach * reach {
                     return Vec3::ZERO;
                 }
-                let around = Vec3::new(-out.y, out.x, 0.0).normalize_or_zero();
+                let distance = dist2.sqrt();
+                let around = if distance > 1e-6 {
+                    Vec3::new(-out.y / distance, out.x / distance, 0.0)
+                } else {
+                    Vec3::ZERO
+                };
                 (around + Vec3::Z * SWIRL_LIFT) * (speed * fade(distance / reach))
             }
             Puff::Blade {
@@ -138,14 +177,27 @@ impl Puff {
                 speeds,
                 reach,
             } => {
-                let near = closest_on_segment(point, ends[0], ends[1]);
-                let distance = point.distance(near);
-                if distance >= reach {
+                let lo = ends[0].min(ends[1]) - Vec3::splat(reach);
+                let hi = ends[0].max(ends[1]) + Vec3::splat(reach);
+                if point.x < lo.x
+                    || point.x > hi.x
+                    || point.y < lo.y
+                    || point.y > hi.y
+                    || point.z < lo.z
+                    || point.z > hi.z
+                {
                     return Vec3::ZERO;
                 }
-                let length = ends[0].distance(ends[1]);
-                let share = if length > 0.0 {
-                    near.distance(ends[0]) / length
+                let near = closest_on_segment(point, ends[0], ends[1]);
+                let dist2 = point.distance_squared(near);
+                if dist2 >= reach * reach {
+                    return Vec3::ZERO;
+                }
+                let distance = dist2.sqrt();
+                let seg = ends[1] - ends[0];
+                let seg_len_sq = seg.length_squared();
+                let share = if seg_len_sq > 0.0 {
+                    ((near - ends[0]).dot(seg) / seg_len_sq).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
@@ -191,6 +243,8 @@ pub(crate) struct Air {
     /// The wind at the body (metres per second, world space).
     wind: Vec3,
     puffs: Vec<Puff>,
+    /// Subset of `puffs` whose reach overlaps the active body's bounding sphere.
+    active: Vec<Puff>,
     gusts: Gusts,
 }
 
@@ -202,6 +256,18 @@ impl Air {
     pub(crate) fn set_puffs(&mut self, puffs: &[Puff]) {
         self.puffs.clear();
         self.puffs.extend_from_slice(puffs);
+        self.active.clear();
+        self.active.extend_from_slice(puffs);
+    }
+
+    /// Narrows `active` to puffs whose reach intersects the sphere `(center, radius)`.
+    pub(crate) fn filter_near(&mut self, center: Vec3, radius: f32) {
+        self.active.clear();
+        for &puff in &self.puffs {
+            if puff.reaches_sphere(center, radius) {
+                self.active.push(puff);
+            }
+        }
     }
 
     pub(crate) fn set_gusts(&mut self, gusts: Gusts) {
@@ -214,7 +280,7 @@ impl Air {
 
     #[inline]
     pub(crate) fn is_still(&self) -> bool {
-        self.wind == Vec3::ZERO && self.puffs.is_empty()
+        self.wind == Vec3::ZERO && self.active.is_empty()
     }
 
     /// The wind without the puffs and the gusts, for a point that meets no
@@ -232,18 +298,23 @@ impl Air {
     /// The air's speed at `point` (metres a second, world space, +Z up).
     #[inline]
     pub(crate) fn at(&self, point: Vec3) -> Vec3 {
-        let steady = self.wind + self.puffs.iter().map(|puff| puff.at(point)).sum::<Vec3>();
-        let speed = steady.length();
-        if speed == 0.0 {
+        let mut steady = self.wind;
+        for puff in &self.active {
+            steady += puff.at(point);
+        }
+        let speed_sq = steady.length_squared();
+        if speed_sq == 0.0 {
             return Vec3::ZERO;
         }
+        let speed = speed_sq.sqrt();
         let Gusts { clock, drift } = self.gusts;
         let drifted = point - drift;
         let component = |waves: &[Wave; 3]| -> f32 {
-            (waves.iter())
-                .map(|&(k, turn, phase)| (Vec3::from(k).dot(drifted) + turn * clock + phase).sin())
-                .sum::<f32>()
-                * WAVE_HEIGHT
+            let p0 = Vec3::from(waves[0].0).dot(drifted) + waves[0].1 * clock + waves[0].2;
+            let p1 = Vec3::from(waves[1].0).dot(drifted) + waves[1].1 * clock + waves[1].2;
+            let p2 = Vec3::from(waves[2].0).dot(drifted) + waves[2].1 * clock + waves[2].2;
+            let s = f32x4::new([p0, p1, p2, 0.0]).sin().to_array();
+            (s[0] + s[1] + s[2]) * WAVE_HEIGHT
         };
         let gust = Vec3::new(
             component(&WAVES[0]),

@@ -86,10 +86,13 @@ const COMBAT_TAIL_FRAMES: u32 = 48;
 /// Extra bounce reach (m) added around the active combat light bounding sphere.
 const COMBAT_BOUNCE_MARGIN: f32 = 12.0;
 
-/// Header (144 B = 9 vec4) + 6,144 probes * (3 * 6 * 16 + 32 = 320 B) = 1,966,224 B.
+/// Header (144 B = 9 vec4) + 6,144 probes * 128 B (1 RDNA 2 cache line) + 2,048 near dyn_irrad * 48 B = 884,880 B.
 const HEADER_BYTES: u64 = 144;
-const PROBE_BYTES: u64 = 320;
-pub(crate) const VOLUME_BYTES: u64 = HEADER_BYTES + (DDGI_TOTAL_COUNT as u64) * PROBE_BYTES;
+const PROBE_BYTES: u64 = 128;
+const DYN_PROBE_BYTES: u64 = 48;
+pub(crate) const VOLUME_BYTES: u64 = HEADER_BYTES
+    + (DDGI_TOTAL_COUNT as u64) * PROBE_BYTES
+    + (DDGI_NEAR_COUNT as u64) * DYN_PROBE_BYTES;
 /// `DdgiHeader` (144 B = 9 vec4) + 4 sun vec4s (64 B) + `combat_bounds` (16 B) = 224 B (14 vec4).
 const PARAMS_BYTES: usize = 224;
 
@@ -835,7 +838,7 @@ pub fn probes() -> sim::probe::Checks {
     let reloc_lim = Vec3::from_array(DDGI_FAR_SPACING) * 0.42;
     let clamped = Vec3::new(10.0, -10.0, 0.5).clamp(-reloc_lim, reloc_lim);
     let reloc_ok = clamped.x <= reloc_lim.x + 1e-5 && clamped.y >= -reloc_lim.y - 1e-5;
-    let size_ok = VOLUME_BYTES == 144 + 6144 * 320
+    let size_ok = VOLUME_BYTES == 144 + 6144 * 128 + 2048 * 48
         && PARAMS_BYTES == 224
         && DDGI_NEAR_COUNT.is_multiple_of(PROBES_PER_WG)
         && DDGI_FAR_COUNT.is_multiple_of(PROBES_PER_WG);

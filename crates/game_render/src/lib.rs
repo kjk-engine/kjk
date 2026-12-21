@@ -59,6 +59,7 @@ pub mod rt_gi;
 pub mod runtime;
 pub mod saber_capsule;
 pub mod shaders;
+pub mod shadow_rays;
 pub mod shadow_tiles;
 pub mod shell;
 mod skin_once;
