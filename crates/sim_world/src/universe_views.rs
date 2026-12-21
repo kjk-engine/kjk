@@ -243,6 +243,8 @@ pub struct ActiveEntityEntry {
 /// active cell (`Seam 3`, `B1`, `H5`, `M2`).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct UniversePartyView {
+    /// Identity of the cell currently reading this view (`CellId::ROOT` in single-cell).
+    pub local_cell: CellId,
     /// Every live entity across all active cells (`SimId -> ActiveEntityEntry`).
     pub entities: BTreeMap<SimId, ActiveEntityEntry>,
     /// Active cell currently containing each connected seat's controlled body.

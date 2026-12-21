@@ -576,7 +576,17 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes): (
+    (
+        area,
+        mut cheats,
+        rulebook,
+        hooks,
+        shaped,
+        mut mod_components,
+        modes,
+        party_view,
+        mut campaign_overlay,
+    ): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
@@ -584,6 +594,8 @@ pub(super) fn scripts(
         Res<ShapedCasts>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<ResMut<sim_world::CampaignOverlay>>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -1237,6 +1249,11 @@ pub(super) fn scripts(
     };
     // The last step's, which this step's scripts replace.
     let intents = std::mem::take(&mut scripts.state.intents);
+    let active_party_view = party_view.as_deref().filter(|pv| !pv.entities.is_empty());
+    let cell_id = active_party_view
+        .map(|pv| pv.local_cell)
+        .or_else(|| area.place.as_ref().map(|p| p.cell))
+        .unwrap_or(crate::CellId::ROOT);
     let view = View {
         things: &list,
         party: &party,
@@ -1267,6 +1284,8 @@ pub(super) fn scripts(
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
+        cell_id,
+        party_view: active_party_view,
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {
@@ -1990,6 +2009,17 @@ pub(super) fn scripts(
         scripts.fade = out.fade;
         scripts.world_fade_in = out.world_fade_in;
         scripts.video_effect = out.video_effect;
+        if let Some(overlay) = campaign_overlay.as_deref_mut() {
+            for intent in out.campaign_intents.drain(..) {
+                overlay.push(intent);
+            }
+            if let Some(nm) = &out.new_module {
+                overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
+                    module: nm.module.clone(),
+                    entry: Some(nm.tag.clone()),
+                });
+            }
+        }
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
         if let Some(course) = out.minigame {

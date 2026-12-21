@@ -18,14 +18,17 @@ use sim_core::universe::{
     CampaignIdAllocator, CellFrame, CrossingEntry, LeaseCounterKind, PortalSpec, RigidXform,
     UniverseMode, derive_cell_rng_streams, frame_xform,
 };
-use sim_core::{CellId, SimId, SimRng, SnapshotHash};
+use sim_core::{CellId, LocalOwnerKey, SimId, SimRng, SnapshotHash};
 use sim_world::history::History;
 use sim_world::party::PartyState;
 use sim_world::universe_views::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, PortalNeighbor, PortalNeighborView,
     SeamEntityPose, UniversePartyView,
 };
-use sim_world::{Avatar, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Placed, Player, Streams};
+use sim_world::{
+    Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
+    Streams,
+};
 
 use crate::action::{Action, ActionRoute};
 use crate::campaign::CampaignState;
@@ -34,7 +37,7 @@ use crate::components::ModComponentTables;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::script::CellScriptState;
-use crate::snapshot::{EntityState, Kind, Snapshot};
+use crate::snapshot::{Kind, Snapshot};
 use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
 use crate::world::{Level, StepReason, WorldConfig};
@@ -76,6 +79,8 @@ pub struct Universe {
     last_crossings: Vec<CrossingEntry>,
     /// Tracks which cell currently holds each entity ID (updated every Step 1 & Step 4).
     entity_cells: BTreeMap<SimId, CellId>,
+    /// Winning `StartNewModule` universe transition barrier `(module, waypoint)` (`M4-14`).
+    pending_module_transition: Option<(String, String)>,
 }
 
 impl Universe {
@@ -112,6 +117,7 @@ impl Universe {
             primary_cell: cell_id,
             last_crossings: Vec::new(),
             entity_cells: BTreeMap::new(),
+            pending_module_transition: None,
         };
         universe.rebuild_entity_index();
         universe
@@ -214,6 +220,53 @@ impl Universe {
         &self.last_crossings
     }
 
+    /// Returns the winning `(module, waypoint)` if a `StartNewModule` universe
+    /// transition barrier was triggered (`M4-14`).
+    pub fn pending_module_transition(&self) -> Option<(&str, &str)> {
+        self.pending_module_transition
+            .as_ref()
+            .map(|(m, w)| (m.as_str(), w.as_str()))
+    }
+
+    /// Clears `pending_module_transition` once the host consumes the transition barrier.
+    pub fn take_pending_module_transition(&mut self) -> Option<(String, String)> {
+        self.pending_module_transition.take()
+    }
+
+    /// Checks line-of-sight across an open portal seam using BOTH cells' static
+    /// collision geometry and Step 1 door states (`H9` / `M4-7`).
+    pub fn check_cross_seam_los(
+        &self,
+        src_cell: CellId,
+        from_units: [f32; 3],
+        target_id: SimId,
+    ) -> bool {
+        let Some(src) = self.cells.get(&src_cell) else {
+            return false;
+        };
+        let pn = src.sim().world.resource::<PortalNeighborView>();
+        let Some((nbr, pose)) = pn.find_entity(target_id) else {
+            return false;
+        };
+        let src_level = src.sim().world.resource::<CombatLevel>();
+        let portal_pt = [
+            nbr.portal_entry_units[0],
+            nbr.portal_entry_units[1],
+            from_units[2],
+        ];
+        if !src_level.sees(None, from_units, portal_pt) {
+            return false;
+        }
+        let nbr_from = nbr.to_neighbor.apply_units(portal_pt);
+        let nbr_to = nbr.to_neighbor.apply_units([
+            pose.pos_in_observer_units[0],
+            pose.pos_in_observer_units[1],
+            pose.pos_in_observer_units[2] + 36.0,
+        ]);
+        let nbr_doors = (!nbr.door_states.is_empty()).then_some(nbr.door_states.as_slice());
+        nbr.level.sees(nbr_doors, nbr_from, nbr_to)
+    }
+
     /// Returns `(shared, authority)` RNG stream states for an active cell (`M8`/`S14`).
     pub fn cell_streams(&self, id: CellId) -> Option<(SimRng, SimRng)> {
         let cell = self.cells.get(&id)?;
@@ -235,6 +288,148 @@ impl Universe {
         world.spawn((Id(sim_id), Bolt(missile)));
         self.entity_cells.insert(sim_id, cell_id);
         Some(sim_id)
+    }
+
+    /// Spawns a non-party NPC creature (`Object` + `Player` + `Fighting`) in `cell_id`
+    /// and registers its `ObjectData` in `Module::instances` (`S2` / multi-cell fixtures).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_npc_in_cell(
+        &mut self,
+        cell_id: CellId,
+        sim_id: SimId,
+        tag: &str,
+        template: &str,
+        origin_units: [f32; 3],
+        hp: i32,
+        faction: u8,
+    ) -> bool {
+        let Some(cell) = self.cells.get_mut(&cell_id) else {
+            return false;
+        };
+        let world = &mut cell.sim_mut().world;
+        let pos_m = [
+            origin_units[0] * UNIT,
+            origin_units[1] * UNIT,
+            origin_units[2] * UNIT,
+        ];
+        let mut facts =
+            crate::module::ObjectData::bare(crate::module::ObjectKind::Creature, tag, pos_m);
+        facts.template = template.to_string();
+        let facts = Arc::new(facts);
+        let obj_idx = world
+            .resource_mut::<crate::world::Module>()
+            .instances
+            .insert_rehomed(
+                crate::module::ObjectKind::Creature,
+                template.to_string(),
+                0.0,
+                Some(Arc::clone(&facts)),
+            );
+        let ps = crate::motion::MotionState::standing(origin_units, 0.0);
+        let mut fighter = crate::combat::fighter::Fighter::fresh((hp / 100).max(1) as u16, 100);
+        fighter.hp = hp;
+        fighter.faction = Some(faction);
+        world.spawn((
+            Id(sim_id),
+            Object {
+                kind: crate::module::ObjectKind::Creature,
+                index: obj_idx,
+                state: crate::snapshot::ObjectState::default(),
+                facts: Some(facts),
+            },
+            Player(ps),
+            Fighting(fighter),
+        ));
+        let next_id_res = world.resource::<NextId>().0;
+        if sim_id.0 >= next_id_res {
+            world.resource_mut::<NextId>().0 = sim_id.0.saturating_add(1);
+        }
+        self.entity_cells.insert(sim_id, cell_id);
+        true
+    }
+
+    /// Queues a [`CampaignIntent`] into `cell_id`'s [`CampaignOverlay`].
+    pub fn queue_cell_intent(&mut self, cell_id: CellId, intent: CampaignIntent) -> bool {
+        let Some(cell) = self.cells.get_mut(&cell_id) else {
+            return false;
+        };
+        cell.sim_mut()
+            .world
+            .resource_mut::<CampaignOverlay>()
+            .push(intent);
+        true
+    }
+
+    /// Flushes all pending per-cell [`CampaignOverlay`] intents through canonical
+    /// Step 3 `(CellId, seq)` merge and Game-component sync.
+    pub fn flush_pending_intents(&mut self) {
+        let cell_ids: Vec<CellId> = self.cells.keys().copied().collect();
+        self.merge_step3_intents(&cell_ids);
+        self.sync_game_components_step3(&cell_ids);
+    }
+
+    /// Reads an active cell's [`crate::script::State`].
+    pub fn cell_script_state(&self, cell_id: CellId) -> Option<&crate::script::State> {
+        Some(
+            &self
+                .cells
+                .get(&cell_id)?
+                .sim()
+                .world
+                .resource::<Scripts>()
+                .state,
+        )
+    }
+
+    /// Mutably accesses an active cell's [`crate::script::State`] via closure.
+    pub fn with_cell_script_state_mut<R>(
+        &mut self,
+        cell_id: CellId,
+        f: impl FnOnce(&mut crate::script::State) -> R,
+    ) -> Option<R> {
+        let cell = self.cells.get_mut(&cell_id)?;
+        let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+        Some(f(&mut scripts.state))
+    }
+
+    /// Returns the registered `Module::instances` tag for `Object` entity `sim_id` in `cell_id`.
+    pub fn cell_instance_tag(&mut self, cell_id: CellId, sim_id: SimId) -> Option<String> {
+        let world = &mut self.cells.get_mut(&cell_id)?.sim_mut().world;
+        let mut q = world.query::<(&Id, &Object)>();
+        let idx = q
+            .iter(world)
+            .find(|(id, _)| id.0 == sim_id)
+            .map(|(_, obj)| obj.index)?;
+        world
+            .resource::<crate::world::Module>()
+            .instances
+            .get(idx)
+            .map(|f| f.tag.clone())
+    }
+
+    /// Inserts or removes an active [`crate::world::ground_nav::ForceLeapArc`] on `actor` in `cell_id`.
+    pub fn set_force_leap_arc(
+        &mut self,
+        cell_id: CellId,
+        actor: SimId,
+        arc: Option<crate::world::ground_nav::ForceLeapArc>,
+    ) -> bool {
+        let Some(cell) = self.cells.get_mut(&cell_id) else {
+            return false;
+        };
+        let mut leaps = cell
+            .sim_mut()
+            .world
+            .resource_mut::<crate::world::ground_nav::ActiveForceLeaps>();
+        match arc {
+            Some(a) => {
+                leaps.0.insert(actor.0, a);
+            }
+            None => {
+                leaps.0.remove(&actor.0);
+            }
+        }
+        true
     }
 
     /// Leases deterministic ID blocks for all 4 shared counters (`B3`) and applies
@@ -414,6 +609,19 @@ impl Universe {
         msec: u32,
         reason: StepReason,
     ) -> UniverseStep {
+        self.step_with_order(tick, input, msec, reason, false)
+    }
+
+    /// Executes one full deterministic universe tick, optionally stepping Step 2
+    /// cells in reversed `CellId` order to test order-independence (`S1`, `S4`, `M4-5`).
+    pub fn step_with_order(
+        &mut self,
+        tick: u64,
+        input: &TickInput,
+        msec: u32,
+        reason: StepReason,
+        reverse_step2_order: bool,
+    ) -> UniverseStep {
         self.last_crossings.clear();
 
         if !self.mode.is_multi_cell() && self.cells.len() == 1 {
@@ -439,9 +647,17 @@ impl Universe {
         }
 
         // =====================================================================
-        // STEP 1: Universe Authority — Clock, Pause, Defeat, Routing, Read Views
+        // STEP 1: Universe Authority — Band Rule, Clock, Pause, Defeat, Routing
         // =====================================================================
         self.rebuild_entity_index();
+        // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
+        // saber-lock / grapple / Force-Grip fighters (or hostile fighters within
+        // melee seam-band range) into the deterministic `portal.band_owner()` cell
+        // BEFORE Step 2 runs, and pin them in `band_owner()` during Step 4!
+        let (band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
+        if !band_crossings.is_empty() {
+            self.rebuild_entity_index();
+        }
 
         // Handle universe-level Break / Resume / Solo actions ONCE (`B1` / `S12`).
         let mut cell_inputs: BTreeMap<CellId, TickInput> = self
@@ -628,15 +844,21 @@ impl Universe {
             }
             world.resource_mut::<Lost>().0 = self.campaign.lost;
             world.resource_mut::<CampaignOverlay>().clear();
-            *world.resource_mut::<UniversePartyView>() = party_view.clone();
+            let mut pv_for_cell = party_view.clone();
+            pv_for_cell.local_cell = cid;
+            *world.resource_mut::<UniversePartyView>() = pv_for_cell;
             *world.resource_mut::<PortalNeighborView>() =
                 neighbor_views.get(&cid).cloned().unwrap_or_default();
         }
 
         // =====================================================================
-        // STEP 2: Step active CellWorlds in ascending CellId order
+        // STEP 2: Step active CellWorlds (canonical or reversed test order)
         // =====================================================================
-        for &cid in &cell_ids {
+        let mut step2_ids = cell_ids.clone();
+        if reverse_step2_order {
+            step2_ids.reverse();
+        }
+        for &cid in &step2_ids {
             let ci = cell_inputs.remove(&cid).unwrap_or_default();
             let cell = self.cells.get_mut(&cid).expect("cell exists");
             if universe_paused {
@@ -663,14 +885,17 @@ impl Universe {
         // STEP 3: Drain CampaignIntents in canonical (CellId, seq) order & merge
         // =====================================================================
         self.merge_step3_intents(&cell_ids);
+        self.sync_game_components_step3(&cell_ids);
+        self.cleanup_unloaded_origin_closures(&cell_ids);
 
         // =====================================================================
-        // STEP 4: Deterministic Entity Crossings (Avatars & Bolts, sorted)
+        // STEP 4: Deterministic Entity Crossings (Avatars, NPCs & Bolts, sorted)
         // =====================================================================
+        let mut crossings = band_crossings;
         if !universe_paused {
-            let crossings = self.collect_and_apply_crossings();
-            self.last_crossings = crossings;
+            crossings.extend(self.collect_and_apply_crossings(&band_pinned));
         }
+        self.last_crossings = crossings;
 
         // Sync universe-wide defeat post-step (`S11`) and take per-cell snapshots.
         self.rebuild_entity_index();
@@ -704,8 +929,17 @@ impl Universe {
         }
         let mut caches: BTreeMap<CellId, CellCache> = BTreeMap::new();
         for (&cid, cell) in &mut self.cells {
+            // Capture real Step 1 door states (`H9` / `M4-7`) so same-tick closing doors
+            // block cross-seam LOS & thrown sabers cleanly!
+            let static_lvl = cell.sim().level().clone();
             let world = &mut cell.sim_mut().world;
             let level = Arc::new(world.resource::<CombatLevel>().clone());
+            let door_states = {
+                let mut dq = world.query::<&Object>();
+                static_lvl
+                    .states(dq.iter(world).map(|o| (o.index, &o.state)))
+                    .unwrap_or_default()
+            };
             let mut entities = Vec::new();
             let mut q = world.query::<(&Id, Option<&Avatar>, &Player, &Fighting)>();
             for (id, avatar, player, fighting) in q.iter(world) {
@@ -720,7 +954,7 @@ impl Universe {
                 cid,
                 CellCache {
                     level,
-                    door_states: Vec::new(),
+                    door_states,
                     entities,
                 },
             );
@@ -960,9 +1194,31 @@ impl Universe {
                         }
                     }
                 }
-                CampaignIntent::AdjustReputation { .. }
-                | CampaignIntent::GameComponentWrite { .. }
-                | CampaignIntent::RequestStartNewModule { .. } => {}
+                CampaignIntent::GameComponentWrite { .. } => {}
+                CampaignIntent::RequestStartNewModule { module, entry } => {
+                    // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
+                    if self.pending_module_transition.is_none() {
+                        self.pending_module_transition = Some((module, entry.unwrap_or_default()));
+                    }
+                }
+                CampaignIntent::AdjustReputation { .. } => {}
+            }
+        }
+        // If a universe `StartNewModule` transition barrier won, cleanly terminate
+        // active conversations, trades, and pazaak across ALL active cells (`M4-14`).
+        if self.pending_module_transition.is_some() {
+            for &cid in cell_ids {
+                if let Some(cell) = self.cells.get_mut(&cid) {
+                    let world = &mut cell.sim_mut().world;
+                    let mut scripts = world.resource_mut::<Scripts>();
+                    scripts.state.talk.conversations.clear();
+                    scripts.state.trades.clear();
+                    scripts.state.pazaak.clear();
+                    world
+                        .resource_mut::<sim_world::ConversationHold>()
+                        .speakers
+                        .clear();
+                }
             }
         }
         // Propagate merged campaign script globals & gold back to all active cells.
@@ -973,9 +1229,570 @@ impl Universe {
         }
     }
 
-    /// Detects Avatars & Bolts crossing open `PortalSpec` boundaries and migrates
-    /// them deterministically in sorted `(target_cell, source_cell, sim_id)` order (`S10`).
-    fn collect_and_apply_crossings(&mut self) -> Vec<CrossingEntry> {
+    /// Synchronizes `ComponentLifetime::Game` mod component rows (`COMP_PARTY` etc.,
+    /// `H3` / `S5`) deterministically across active cells in ascending `CellId` order.
+    fn sync_game_components_step3(&mut self, cell_ids: &[CellId]) {
+        let mut latest_all: Vec<sim_world::components::ComponentSection> = Vec::new();
+        let mut latest_auth: Vec<sim_world::components::ComponentSection> = Vec::new();
+        for &cid in cell_ids {
+            if let Some(cell) = self.cells.get(&cid) {
+                let tables = cell.sim().world.resource::<ModComponentTables>();
+                let (all_g, auth_g) = tables.to_game_sections();
+                if !all_g.is_empty() {
+                    latest_all = all_g;
+                }
+                if !auth_g.is_empty() {
+                    latest_auth = auth_g;
+                }
+            }
+        }
+        if latest_all.is_empty() && latest_auth.is_empty() {
+            return;
+        }
+        self.campaign.game_components_all = sim_world::SharedSections::from_vec(latest_all.clone());
+        self.campaign.game_components_authority =
+            sim_world::SharedSections::from_vec(latest_auth.clone());
+        for &cid in cell_ids {
+            if let Some(cell) = self.cells.get_mut(&cid) {
+                cell.sim_mut()
+                    .world
+                    .resource_mut::<ModComponentTables>()
+                    .replace_game_sections(&latest_all, &latest_auth);
+            }
+        }
+    }
+
+    /// Cleans up due deferred closures whose `origin_cell` is no longer active (`M1`/`M4-4`),
+    /// preventing stale bytecode execution or VM faults when an origin cell unloads.
+    fn cleanup_unloaded_origin_closures(&mut self, cell_ids: &[CellId]) {
+        let active: BTreeSet<CellId> = cell_ids.iter().copied().collect();
+        for &cid in cell_ids {
+            if let Some(cell) = self.cells.get_mut(&cid) {
+                let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+                scripts
+                    .state
+                    .delayed
+                    .retain(|d| active.contains(&d.origin_cell));
+                scripts
+                    .state
+                    .pending
+                    .retain(|p| active.contains(&p.origin_cell));
+            }
+        }
+    }
+
+    /// Returns whether `fighter` is in an active close-quarters JA engagement
+    /// that must stay pinned to a single cell (`B5` / `S4`).
+    fn is_in_active_seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
+        fighter.saber.lock.is_some()
+            || fighter.grapple.is_some()
+            || fighter.force.gripped_by.is_some()
+            || fighter.force.channel.is_some()
+            || fighter.saber.current_move != sim_world::saber::Move::NONE
+            || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
+    }
+
+    /// Enforces the **JA Single-Authority Portal Band Rule (`B5` / `S4`)** before Step 2:
+    /// any fighter inside an open portal's seam band engaged in close-quarters saber
+    /// combat, saber lock, grapple, Force Grip, or within seam-band range of an
+    /// opponent in `portal.band_owner()` is migrated into `band_owner()` so all
+    /// close-quarters combat resolves inside ONE `CellWorld` in ONE pass.
+    fn enforce_single_authority_portal_band(&mut self) -> (Vec<CrossingEntry>, BTreeSet<SimId>) {
+        if self.portals.is_empty() || self.cells.len() < 2 {
+            return (Vec::new(), BTreeSet::new());
+        }
+        let now_ms = self.campaign.clock.time_ms;
+        let portals = self.portals.clone();
+        let mut to_migrate: Vec<CrossingEntry> = Vec::new();
+        let mut pinned: BTreeSet<SimId> = BTreeSet::new();
+
+        for portal in &portals {
+            if !portal.open {
+                continue;
+            }
+            let owner = portal.band_owner();
+            let other = if owner == portal.cell_a {
+                portal.cell_b
+            } else {
+                portal.cell_a
+            };
+            if !self.cells.contains_key(&owner) || !self.cells.contains_key(&other) {
+                continue;
+            }
+            let Some(other_to_owner) = frame_xform(&self.frames, other, owner) else {
+                continue;
+            };
+            let mut owner_band: Vec<(SimId, [f32; 3], u8)> = Vec::new();
+            {
+                let world = &mut self.cells.get_mut(&owner).unwrap().sim_mut().world;
+                let mut q = world.query::<(&Id, &Player, &Fighting)>();
+                for (id, p, f) in q.iter(world) {
+                    if f.0.alive() && portal.in_seam_band(owner, p.0.origin) {
+                        owner_band.push((id.0, p.0.origin, f.0.faction.unwrap_or(0)));
+                        if Self::is_in_active_seam_engagement(&f.0, now_ms) {
+                            pinned.insert(id.0);
+                        }
+                    }
+                }
+            }
+            let mut candidates: Vec<SimId> = Vec::new();
+            {
+                let world = &mut self.cells.get_mut(&other).unwrap().sim_mut().world;
+                let active_leaps: BTreeSet<u32> = world
+                    .resource::<crate::world::ground_nav::ActiveForceLeaps>()
+                    .0
+                    .keys()
+                    .copied()
+                    .collect();
+                let active_links: BTreeSet<u32> = world
+                    .resource::<crate::world::ground_nav::ActiveLinkCrossings>()
+                    .0
+                    .keys()
+                    .copied()
+                    .collect();
+                let mut q = world.query::<(&Id, &Player, &Fighting)>();
+                for (id, p, f) in q.iter(world) {
+                    if !f.0.alive()
+                        || !portal.in_seam_band(other, p.0.origin)
+                        || active_leaps.contains(&id.0.0)
+                        || active_links.contains(&id.0.0)
+                    {
+                        continue;
+                    }
+                    let fac = f.0.faction.unwrap_or(0);
+                    let pos_in_owner = other_to_owner.apply_units(p.0.origin);
+                    let near_hostile_in_owner = owner_band.iter().any(|&(_, op, ofac)| {
+                        if ofac == fac {
+                            return false;
+                        }
+                        let dx = pos_in_owner[0] - op[0];
+                        let dy = pos_in_owner[1] - op[1];
+                        let dz = pos_in_owner[2] - op[2];
+                        dx * dx + dy * dy + dz * dz
+                            <= portal.band_half_depth_units * portal.band_half_depth_units
+                    });
+                    if Self::is_in_active_seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
+                        candidates.push(id.0);
+                    }
+                }
+            }
+            candidates.sort();
+            for sim_id in candidates {
+                if self.rehome_entity(sim_id, other, owner) {
+                    pinned.insert(sim_id);
+                    to_migrate.push(CrossingEntry {
+                        target_cell: owner,
+                        source_cell: other,
+                        sim_id,
+                        portal_id: portal.id,
+                    });
+                }
+            }
+        }
+        to_migrate.sort();
+        (to_migrate, pinned)
+    }
+
+    /// Full `rehome(sim_id, src, dst)` contract (`B2`, `H10`, `S2`, `S16`):
+    /// migrates ANY entity (Avatar, non-avatar `Object` NPC, `Bolt`, `Placed`, etc.)
+    /// along with its `Module::instances` registration, ALL `SimId`-keyed
+    /// `CellScriptState` records, rebased `ModNavGoals`, rebased 64-tick `History`,
+    /// and non-`Game` `ModComponentTables` rows, leaving 0 orphaned rows in `src`.
+    pub fn rehome_entity(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
+        if src_id == dst_id {
+            return false;
+        }
+        let Some(xform) = frame_xform(&self.frames, src_id, dst_id) else {
+            return false;
+        };
+        if !self.cells.contains_key(&src_id) || !self.cells.contains_key(&dst_id) {
+            return false;
+        }
+
+        let (
+            mut state,
+            src_object,
+            src_placed,
+            src_benched,
+            src_away,
+            src_wanderer,
+            src_motion,
+            src_lifetime,
+            rehomed_history,
+            all_peers_comp,
+            authority_comp,
+            nav_goal,
+            script_bundle,
+        ) = {
+            let src = self.cells.get_mut(&src_id).unwrap();
+            let Some(state) = src.sim_mut().entity_state(sim_id) else {
+                return false;
+            };
+            let src_world = &mut src.sim_mut().world;
+            let mut q = src_world.query::<(bevy_ecs::prelude::Entity, &Id)>();
+            let Some(ecs_ent) = q
+                .iter(src_world)
+                .find(|(_, id)| id.0 == sim_id)
+                .map(|(e, _)| e)
+            else {
+                return false;
+            };
+            let src_object = src_world.get::<Object>(ecs_ent).cloned();
+            let src_placed = src_world.get::<Placed>(ecs_ent).map(|p| Placed(p.0));
+            let src_benched = src_world.get::<Benched>(ecs_ent).map(|b| Benched(b.0));
+            let src_away = src_world.get::<Away>(ecs_ent).is_some();
+            let src_wanderer = src_world.get::<crate::world::Wanderer>(ecs_ent).copied();
+            let src_motion = src_world.get::<crate::world::Motion>(ecs_ent).copied();
+            let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
+            src_world.despawn(ecs_ent);
+
+            let rehomed_history =
+                src_world
+                    .resource_mut::<History>()
+                    .take_and_rebase(sim_id, xform, f64::from(UNIT));
+            let (all_peers_comp, authority_comp) = src_world
+                .resource_mut::<ModComponentTables>()
+                .take_non_game_entities(|id| id == sim_id);
+            let mut nav_goal = src_world
+                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
+                .0
+                .remove(&sim_id.0);
+            if let Some(ng) = &mut nav_goal {
+                ng.goal.point = xform.apply_units(ng.goal.point);
+            }
+            src_world
+                .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
+                .0
+                .remove(&sim_id.0);
+
+            let script_bundle = {
+                let mut scripts = src_world.resource_mut::<Scripts>();
+                let st = &mut scripts.state;
+                let locals: Vec<((LocalOwnerKey, u8, i32), i32)> = st
+                    .locals
+                    .iter()
+                    .filter(|((owner, _, _), _)| *owner == LocalOwnerKey::Entity(sim_id.0))
+                    .map(|(k, &v)| (k.clone(), v))
+                    .collect();
+                for (k, _) in &locals {
+                    st.locals.remove(k);
+                }
+                let actions = st.actions.remove(&sim_id.0);
+                let uncommandable = st.uncommandable.remove(&sim_id.0);
+                let orient_on_click = st.orient_on_click.remove(&sim_id.0);
+                let lock_turn = st.lock_turn.remove(&sim_id.0);
+                let lock_head = st.lock_head.remove(&sim_id.0);
+                let always_update = st.always_update.remove(&sim_id.0);
+                let perceived = st.perceived.remove(&sim_id.0);
+                let rounds = st.rounds.remove(&sim_id.0);
+                let mut applied = Vec::new();
+                st.applied.retain(|a| {
+                    if a.target.0 == sim_id.0 {
+                        applied.push(a.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let purse = st.purses.remove(&sim_id.0);
+                let heartless = st.heartless.remove(&sim_id.0);
+                let faction = st.factions.remove(&sim_id.0);
+                let perception = st.perception.remove(&sim_id.0);
+                let stealth_loss = st.stealth_loss.remove(&sim_id.0);
+                let beat = st.beats.remove(&sim_id.0);
+                let mut goal = st.goals.remove(&sim_id.0);
+                if let Some(g) = &mut goal {
+                    g.point = xform.apply_units(g.point);
+                }
+                let intent = st.intents.remove(&sim_id.0);
+                let corpse = st.corpses.remove(&sim_id.0);
+                let last: Vec<((u32, u8), u32)> = st
+                    .last
+                    .iter()
+                    .filter(|((k, _), _)| *k == sim_id.0)
+                    .map(|(&k, &v)| (k, v))
+                    .collect();
+                for (k, _) in &last {
+                    st.last.remove(k);
+                }
+                let kept = st.kept.remove(&sim_id.0);
+                let swung = st.swung.remove(&sim_id.0);
+                let hoard = st.hoards.remove(&sim_id.0);
+                let trade = st.trades.remove(&sim_id.0);
+                let mut delayed = Vec::new();
+                st.delayed.retain(|d| {
+                    if d.caller.0 == sim_id.0 {
+                        delayed.push(d.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let mut pending = Vec::new();
+                st.pending.retain(|p| {
+                    if p.caller.0 == sim_id.0 {
+                        pending.push(p.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                (
+                    locals,
+                    actions,
+                    uncommandable,
+                    orient_on_click,
+                    lock_turn,
+                    lock_head,
+                    always_update,
+                    perceived,
+                    rounds,
+                    applied,
+                    purse,
+                    heartless,
+                    faction,
+                    perception,
+                    stealth_loss,
+                    beat,
+                    goal,
+                    intent,
+                    corpse,
+                    last,
+                    kept,
+                    swung,
+                    hoard,
+                    trade,
+                    delayed,
+                    pending,
+                )
+            };
+
+            (
+                state,
+                src_object,
+                src_placed,
+                src_benched,
+                src_away,
+                src_wanderer,
+                src_motion,
+                src_lifetime,
+                rehomed_history,
+                all_peers_comp,
+                authority_comp,
+                nav_goal,
+                script_bundle,
+            )
+        };
+
+        state.position = xform.apply_metres(state.position, f64::from(UNIT));
+        if let Some(p) = &mut state.player {
+            p.origin = xform.apply_units(p.origin);
+            p.takeoff_z = xform.apply_z_units(p.takeoff_z);
+            if matches!(p.ground, Some(sim_world::motion::Ground::Entity(_))) {
+                p.ground = None;
+            }
+        }
+        if let Some(m) = &mut state.missile {
+            m.base = xform.apply_units(m.base);
+        }
+
+        let dst = self.cells.get_mut(&dst_id).unwrap();
+        let dst_world = &mut dst.sim_mut().world;
+        let next_id_res = dst_world.resource::<NextId>().0;
+        if state.id.0 >= next_id_res {
+            dst_world.resource_mut::<NextId>().0 = state.id.0.saturating_add(1);
+        }
+
+        let reindexed_object = src_object.map(|mut obj| {
+            let tpl = obj
+                .facts
+                .as_ref()
+                .map(|f| f.template.clone())
+                .unwrap_or_default();
+            let yaw = state
+                .player
+                .map(|p| p.view[1])
+                .or_else(|| obj.facts.as_ref().map(|f| f.yaw))
+                .unwrap_or(0.0);
+            let new_idx = dst_world
+                .resource_mut::<crate::world::Module>()
+                .instances
+                .insert_rehomed(obj.kind, tpl, yaw, obj.facts.clone());
+            obj.index = new_idx;
+            obj
+        });
+
+        let mut spawned = dst_world.spawn(Id(state.id));
+        if let Kind::Avatar(seat) = state.kind {
+            spawned.insert(Avatar(seat));
+        }
+        if let Some(obj) = reindexed_object {
+            spawned.insert(obj);
+        }
+        if let Some(mut placed) = src_placed {
+            placed.0 = xform.apply_metres(placed.0, f64::from(UNIT));
+            spawned.insert(placed);
+        }
+        if let Some(benched) = src_benched {
+            spawned.insert(benched);
+        }
+        if src_away {
+            spawned.insert(Away);
+        }
+        if let Some(w) = src_wanderer {
+            spawned.insert(w);
+        }
+        if let Some(mut m) = src_motion {
+            m.position = xform.apply_metres(m.position, f64::from(UNIT));
+            spawned.insert(m);
+        }
+        if let Some(l) = src_lifetime {
+            spawned.insert(l);
+        }
+        if let Some(player) = state.player {
+            spawned.insert(Player(player));
+        }
+        if let Some(fighter) = state.fighter {
+            spawned.insert(Fighting(fighter));
+        }
+        if let Some(sheet) = state.sheet {
+            spawned.insert(sim_world::PlayerSheet(sheet));
+        }
+        if let Some(missile) = state.missile {
+            spawned.insert(Bolt(missile));
+        }
+        if let Some(hist) = rehomed_history {
+            dst_world
+                .resource_mut::<History>()
+                .insert_rehomed(sim_id, hist);
+        }
+        if let Some(ng) = nav_goal {
+            dst_world
+                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
+                .0
+                .insert(sim_id.0, ng);
+        }
+        {
+            let mut tables = dst_world.resource_mut::<ModComponentTables>();
+            tables.insert_sections(&all_peers_comp, ComponentSync::AllPeers);
+            tables.insert_sections(&authority_comp, ComponentSync::AuthorityOnly);
+        }
+        {
+            let (
+                locals,
+                actions,
+                uncommandable,
+                orient_on_click,
+                lock_turn,
+                lock_head,
+                always_update,
+                perceived,
+                rounds,
+                applied,
+                purse,
+                heartless,
+                faction,
+                perception,
+                stealth_loss,
+                beat,
+                goal,
+                intent,
+                corpse,
+                last,
+                kept,
+                swung,
+                hoard,
+                trade,
+                delayed,
+                pending,
+            ) = script_bundle;
+            let mut scripts = dst_world.resource_mut::<Scripts>();
+            let st = &mut scripts.state;
+            for (k, v) in locals {
+                st.locals.insert(k, v);
+            }
+            if let Some(v) = actions {
+                st.actions.insert(sim_id.0, v);
+            }
+            if uncommandable {
+                st.uncommandable.insert(sim_id.0);
+            }
+            if let Some(v) = orient_on_click {
+                st.orient_on_click.insert(sim_id.0, v);
+            }
+            if lock_turn {
+                st.lock_turn.insert(sim_id.0);
+            }
+            if lock_head {
+                st.lock_head.insert(sim_id.0);
+            }
+            if always_update {
+                st.always_update.insert(sim_id.0);
+            }
+            if let Some(v) = perceived {
+                st.perceived.insert(sim_id.0, v);
+            }
+            if let Some(v) = rounds {
+                st.rounds.insert(sim_id.0, v);
+            }
+            st.applied.extend(applied);
+            if let Some(v) = purse {
+                st.purses.insert(sim_id.0, v);
+            }
+            if heartless {
+                st.heartless.insert(sim_id.0);
+            }
+            if let Some(v) = faction {
+                st.factions.insert(sim_id.0, v);
+            }
+            if let Some(v) = perception {
+                st.perception.insert(sim_id.0, v);
+            }
+            if let Some(v) = stealth_loss {
+                st.stealth_loss.insert(sim_id.0, v);
+            }
+            if let Some(v) = beat {
+                st.beats.insert(sim_id.0, v);
+            }
+            if let Some(v) = goal {
+                st.goals.insert(sim_id.0, v);
+            }
+            if let Some(v) = intent {
+                st.intents.insert(sim_id.0, v);
+            }
+            if let Some(v) = corpse {
+                st.corpses.insert(sim_id.0, v);
+            }
+            for (k, v) in last {
+                st.last.insert(k, v);
+            }
+            if kept {
+                st.kept.insert(sim_id.0);
+            }
+            if let Some(v) = swung {
+                st.swung.insert(sim_id.0, v);
+            }
+            if let Some(v) = hoard {
+                st.hoards.insert(sim_id.0, v);
+            }
+            if let Some(v) = trade {
+                st.trades.insert(sim_id.0, v);
+            }
+            st.delayed.extend(delayed);
+            st.pending.extend(pending);
+        }
+
+        self.entity_cells.insert(sim_id, dst_id);
+        if let Kind::Avatar(seat) = state.kind {
+            self.seat_cells.insert(seat, dst_id);
+        }
+        true
+    }
+
+    /// Detects Avatars, mobile NPCs (`Player`), & Bolts crossing open `PortalSpec`
+    /// boundaries and migrates them deterministically in sorted
+    /// `(target_cell, source_cell, sim_id)` order (`S2`, `S3`, `S10`, `B5`).
+    fn collect_and_apply_crossings(&mut self, band_pinned: &BTreeSet<SimId>) -> Vec<CrossingEntry> {
         if self.portals.is_empty() || self.cells.len() < 2 {
             return Vec::new();
         }
@@ -985,7 +1802,6 @@ impl Universe {
         for (&src_cell, cell) in &mut self.cells {
             let world = &mut cell.sim_mut().world;
             let now_ms = world.resource::<Clock>().time_ms;
-            // Collect crossing avatars (deferring active ForceLeapArc / LinkCrossing per `B2`).
             let active_leaps: BTreeSet<u32> = world
                 .resource::<crate::world::ground_nav::ActiveForceLeaps>()
                 .0
@@ -999,9 +1815,12 @@ impl Universe {
                 .copied()
                 .collect();
 
-            let mut q = world.query::<(&Id, Option<&Avatar>, Option<&Player>, Option<&Bolt>)>();
-            for (id, avatar, player, bolt) in q.iter(world) {
-                let pos_units = if let (Some(_), Some(p)) = (avatar, player) {
+            let mut q = world.query::<(&Id, Option<&Player>, Option<&Fighting>, Option<&Bolt>)>();
+            for (id, player, fighting, bolt) in q.iter(world) {
+                if band_pinned.contains(&id.0) {
+                    continue;
+                }
+                let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
                     }
@@ -1015,6 +1834,12 @@ impl Universe {
                     if let Some(dst_cell) = portal.crossing_target(src_cell, pos_units)
                         && active_set.contains(&dst_cell)
                     {
+                        if src_cell == portal.band_owner()
+                            && fighting
+                                .is_some_and(|f| Self::is_in_active_seam_engagement(&f.0, now_ms))
+                        {
+                            break;
+                        }
                         crossings.push(CrossingEntry {
                             target_cell: dst_cell,
                             source_cell: src_cell,
@@ -1027,115 +1852,15 @@ impl Universe {
             }
         }
 
-        // Canonical sort order guarantees identical outcomes on simultaneous head-on crossings (`S10`)!
         crossings.sort();
 
-        // Phase A: Extract ALL crossing entities from their source cells BEFORE inserting
-        // into destination cells so reciprocal head-on crossings (`A -> B` and `B -> A`)
-        // never interfere with each other (`S10`)!
-        struct ExtractedEntity {
-            entry: CrossingEntry,
-            entity_state: EntityState,
-            rehomed_history: Option<sim_world::RehomedHistory>,
-            all_peers_comp: Vec<sim_world::components::ComponentSection>,
-            authority_comp: Vec<sim_world::components::ComponentSection>,
-        }
-
-        let mut extracted: Vec<ExtractedEntity> = Vec::with_capacity(crossings.len());
-        for &entry in &crossings {
-            let Some(xform) = frame_xform(&self.frames, entry.source_cell, entry.target_cell)
-            else {
-                continue;
-            };
-            let Some(src) = self.cells.get_mut(&entry.source_cell) else {
-                continue;
-            };
-            let Some(mut state) = src.sim_mut().entity_state(entry.sim_id) else {
-                continue;
-            };
-            // Rebase every spatial coordinate cleanly via exact `frame_xform` (`M7`, `B2`)!
-            state.position = xform.apply_metres(state.position, f64::from(UNIT));
-            if let Some(p) = &mut state.player {
-                p.origin = xform.apply_units(p.origin);
-                p.takeoff_z = xform.apply_z_units(p.takeoff_z);
-            }
-            if let Some(m) = &mut state.missile {
-                m.base = xform.apply_units(m.base);
-            }
-
-            // Remove entity from source ECS world and extract its lag-comp History & Entity components.
-            let src_world = &mut src.sim_mut().world;
-            let mut q = src_world.query::<(bevy_ecs::prelude::Entity, &Id)>();
-            let ecs_ent = q
-                .iter(src_world)
-                .find(|(_, id)| id.0 == entry.sim_id)
-                .map(|(e, _)| e);
-            if let Some(e) = ecs_ent {
-                src_world.despawn(e);
-            }
-            let rehomed_history = src_world.resource_mut::<History>().take_and_rebase(
-                entry.sim_id,
-                xform,
-                f64::from(UNIT),
-            );
-            let (all_peers_comp, authority_comp) = src_world
-                .resource_mut::<ModComponentTables>()
-                .take_non_game_entities(|id| id == entry.sim_id);
-
-            extracted.push(ExtractedEntity {
-                entry,
-                entity_state: state,
-                rehomed_history,
-                all_peers_comp,
-                authority_comp,
-            });
-        }
-
-        // Phase B: Insert all extracted entities into their destination cells.
-        for item in extracted {
-            let dst_id = item.entry.target_cell;
-            let Some(dst) = self.cells.get_mut(&dst_id) else {
-                continue;
-            };
-            let dst_world = &mut dst.sim_mut().world;
-            // Ensure `NextId` watermark stays strictly above any migrated entity ID (`B3`).
-            let next_id_res = dst_world.resource::<NextId>().0;
-            if item.entity_state.id.0 >= next_id_res {
-                dst_world.resource_mut::<NextId>().0 = item.entity_state.id.0.saturating_add(1);
-            }
-            let mut spawned = dst_world.spawn(Id(item.entity_state.id));
-            match item.entity_state.kind {
-                Kind::Avatar(seat) => {
-                    spawned.insert(Avatar(seat));
-                }
-                Kind::Missile => {}
-                _ => {}
-            }
-            if let Some(player) = item.entity_state.player {
-                spawned.insert(Player(player));
-            }
-            if let Some(fighter) = item.entity_state.fighter {
-                spawned.insert(Fighting(fighter));
-            }
-            if let Some(sheet) = item.entity_state.sheet {
-                spawned.insert(sim_world::PlayerSheet(sheet));
-            }
-            if let Some(missile) = item.entity_state.missile {
-                spawned.insert(Bolt(missile));
-            }
-            if let Some(hist) = item.rehomed_history {
-                dst_world
-                    .resource_mut::<History>()
-                    .insert_rehomed(item.entry.sim_id, hist);
-            }
-            {
-                let mut tables = dst_world.resource_mut::<ModComponentTables>();
-                tables.insert_sections(&item.all_peers_comp, ComponentSync::AllPeers);
-                tables.insert_sections(&item.authority_comp, ComponentSync::AuthorityOnly);
+        let mut applied = Vec::with_capacity(crossings.len());
+        for entry in crossings {
+            if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
+                applied.push(entry);
             }
         }
-
-        crossings
+        applied
     }
 
     fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Snapshot>) -> SnapshotHash {

@@ -1834,7 +1834,25 @@ impl Engine<'_> {
         b: ObjectId,
         measure: fn([f32; 3], [f32; 3]) -> f32,
     ) -> Option<f32> {
-        Some(measure(self.position(a)?, self.position(b)?))
+        if let (Some(pa), Some(pb)) = (self.position(a), self.position(b)) {
+            return Some(measure(pa, pb));
+        }
+        // Seam 3 (`PR 4.1b` / `M4-3`): in `MultiCell` mode, compute accurate frame-converted
+        // distance across active cells via frozen Step 1 `UniversePartyView` (never 0.0/-1.0).
+        let pv = self.view.party_view?;
+        let ea = pv.entities.get(&crate::SimId(a.0))?;
+        let eb = pv.entities.get(&crate::SimId(b.0))?;
+        let pa = [
+            ea.root_pos_units[0] * collision::UNIT,
+            ea.root_pos_units[1] * collision::UNIT,
+            ea.root_pos_units[2] * collision::UNIT,
+        ];
+        let pb = [
+            eb.root_pos_units[0] * collision::UNIT,
+            eb.root_pos_units[1] * collision::UNIT,
+            eb.root_pos_units[2] * collision::UNIT,
+        ];
+        Some(measure(pa, pb))
     }
 
     /// A location argument's place and facing.
@@ -2166,6 +2184,14 @@ impl Engine<'_> {
                         super::minigame::overlay(self, caller, |o| &mut o.numbers, name, value)
                     {
                         set_global(&mut self.state.numbers, name, value);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalNumber {
+                                    name: name.to_string(),
+                                    value,
+                                },
+                            );
+                        }
                     }
                 } else {
                     self.trace(&format!("  {name}: not a number global (globalcat.2da)"));
@@ -2195,6 +2221,14 @@ impl Engine<'_> {
                             super::minigame::overlay(self, caller, |o| &mut o.numbers, name, sum)
                         {
                             set_global(&mut self.state.numbers, name, sum);
+                            if self.view.party_view.is_some() {
+                                self.out.campaign_intents.push(
+                                    sim_world::CampaignIntent::AddGlobalNumber {
+                                        name: name.to_string(),
+                                        delta: by,
+                                    },
+                                );
+                            }
                         }
                     }
                     None => self.trace(&format!("  {name}: {was} {by:+} is out of range")),
@@ -2218,6 +2252,14 @@ impl Engine<'_> {
                         super::minigame::overlay(self, caller, |o| &mut o.booleans, name, value)
                     {
                         set_global(&mut self.state.booleans, name, value);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalBool {
+                                    name: name.to_string(),
+                                    value,
+                                },
+                            );
+                        }
                     }
                 } else {
                     self.trace(&format!("  {name}: not a boolean global (globalcat.2da)"));
@@ -2240,6 +2282,14 @@ impl Engine<'_> {
                     if let Err(value) =
                         super::minigame::overlay(self, caller, |o| &mut o.strings, name, value)
                     {
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalString {
+                                    name: name.to_string(),
+                                    value: value.clone(),
+                                },
+                            );
+                        }
                         set_global(&mut self.state.strings, name, value);
                     }
                 } else {
@@ -2258,6 +2308,19 @@ impl Engine<'_> {
                 match self.place(args, 1) {
                     Some(place) if declared(view.module, name, Global::Location) => {
                         set_global(&mut self.state.places, name, place);
+                        self.state
+                            .place_cells
+                            .insert(name.to_ascii_lowercase(), self.view.cell_id);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalLocation {
+                                    name: name.to_string(),
+                                    cell: self.view.cell_id,
+                                    pos: place.0,
+                                    facing: place.1,
+                                },
+                            );
+                        }
                     }
                     _ => self.trace(&format!("  {name}: not a location global (globalcat.2da)")),
                 }
@@ -2367,8 +2430,12 @@ impl Engine<'_> {
                 truth(
                     id == MODULE
                         || id == AREA
+                        || sim_core::id_space::is_area_object_id(id.0)
                         || state.items.contains_key(&id.0)
-                        || self.exists(id),
+                        || self.exists(id)
+                        || view
+                            .party_view
+                            .is_some_and(|pv| pv.entities.contains_key(&crate::SimId(id.0))),
                 )
             }
             // `GetFirstPC` / `GetNextPC` walk every seat's main character followed
@@ -2470,7 +2537,7 @@ impl Engine<'_> {
                     .and_then(|strref| self.library.text(strref))
                     .unwrap_or_else(String::new),
             ),
-            GetArea => Value::Object(AREA),
+            GetArea => Value::Object(ObjectId(sim_core::id_space::area_object_id(view.cell_id))),
             GetObjectType if state.items.contains_key(&object(args, 0).0) => {
                 Value::Int(self.library.item_type)
             }
@@ -2487,10 +2554,20 @@ impl Engine<'_> {
             // body faded, its creature gone, still counts (Korriban's
             // tomb opens on Yuthura's death only if Uthar's, long faded,
             // is dead).
-            GetIsDead => truth(
-                view.thing(object(args, 0))
-                    .is_none_or(|thing| thing.hp.is_some_and(|(now, _)| now <= 0)),
-            ),
+            GetIsDead => {
+                let id = object(args, 0);
+                let is_dead = match view.thing(id) {
+                    Some(thing) => thing.hp.is_some_and(|(now, _)| now <= 0),
+                    None => match view
+                        .party_view
+                        .and_then(|pv| pv.entities.get(&crate::SimId(id.0)))
+                    {
+                        Some(entry) => !entry.alive,
+                        None => true,
+                    },
+                };
+                truth(is_dead)
+            }
             GetIsOpen => truth(
                 view.thing(object(args, 0))
                     .and_then(|thing| thing.open)

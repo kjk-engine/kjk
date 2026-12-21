@@ -505,23 +505,23 @@ use sim_world::TorsoSent;
 
 use sim_world::{Away, Benched};
 
-#[derive(Component)]
-struct Wanderer {
-    retarget_ms: u32,
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Wanderer {
+    pub(crate) retarget_ms: u32,
 }
 
-#[derive(Component)]
-struct Motion {
-    position: [f32; 3],
-    velocity: [f32; 3],
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Motion {
+    pub(crate) position: [f32; 3],
+    pub(crate) velocity: [f32; 3],
 }
 
 /// Milliseconds until the entity is removed, and how it is drawn going
 /// (`Going`; none: it is not).
-#[derive(Component)]
-struct Lifetime {
-    left_ms: u32,
-    going: Option<Going>,
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Lifetime {
+    pub(crate) left_ms: u32,
+    pub(crate) going: Option<Going>,
 }
 
 /// The things out of the world still drawn going, by id (`Departing`).

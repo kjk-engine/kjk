@@ -324,7 +324,10 @@ pub fn description() -> ModeDescription {
             local_index: COMP_PARTY,
             size: ComponentSize::Fixed(PARTY_BYTES as u16),
             sync: ComponentSync::AuthorityOnly,
-            lifetime: ComponentLifetime::Area,
+            // Promoted to `Game` lifetime (`PR 4.1b` / `H3` / `S5`) so `enemy_seen`
+            // and `door_until_ms` survive seamless cell crossings without false
+            // Enemy Sighted autopauses!
+            lifetime: ComponentLifetime::Game,
         })
         .with_pause_action_tags(&[
             tag::QUEUE_PUSH,

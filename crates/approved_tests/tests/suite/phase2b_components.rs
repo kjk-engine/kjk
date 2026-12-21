@@ -584,8 +584,10 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
     );
     assert_eq!(copy_save.snapshot.mod_components, host_snap.mod_components);
     assert_eq!(
-        copy_save.snapshot.stash.to_vec()[0].mod_components,
-        host_snap.mod_components
+        copy_save.snapshot.stash.to_vec()[0]
+            .mod_components
+            .as_slice(),
+        host_snap.mod_components.as_slice()
     );
 }
 
