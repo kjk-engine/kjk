@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `f77b70c13a421580`.
+Edition `05b682ed0fabd57c`.
 
 ## Contents
 
@@ -465,8 +465,17 @@ Critical Strike to the medium style and Power Attack to the strong style.
 
 With a double-bladed lightsaber, [Saber style or pistol grip] turns the
 second blade off and on. With one blade lit, it fights like a single
-lightsaber. It then has no special attacks except the fast style's lunge. A
-character with two weapons always fights in the dual style.
+lightsaber in the medium style. A character who cannot use the medium style
+fights in the first style it knows. The character makes every special attack
+and the kata of that style.
+
+With two lightsabers, [Saber style or pistol grip] turns the second
+lightsaber off and on. With one lightsaber lit, the character fights in the
+fast style. A character without Flurry fights in the medium style, or else in
+the first style it knows. The
+character then makes no special attack except the fast style's lunge, and no
+kata, as in Jedi Academy. With both lit, a character with two weapons always
+fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
@@ -488,7 +497,9 @@ Press [Attack] and [Alt attack] together while standing on the ground with no
 movement key held. This works from the ready stance or at the start of a
 swing. Each style has its own kata. A character with two weapons spins to
 protect itself, but only if it is a Force user. A double-bladed lightsaber
-makes the Soulcal attack. The character can walk during the fast style's
+makes the Soulcal attack, or the kata of its single style with one blade lit.
+Two lightsabers with one of them off make no kata. The character can walk
+during the fast style's
 kata. The other katas move the character's body on their own. A kata uses up
 50% of the second bar.
 
@@ -4799,8 +4810,10 @@ instead.
 [Strafe left] or [Strafe right] with [Jump] and [Attack] makes a cartwheel.
 A character with a double-bladed weapon makes a butterfly instead.
 
-A character with two blades or a double-bladed weapon who fights in a
-single-blade style can make only the lunge with [Forward].
+A character with a double-bladed lightsaber and one blade lit makes the
+special attacks of its single-blade style. A character with two lightsabers
+and one of them off makes no special attack except the fast style's lunge.
+[Forward] with [Attack] then makes the plain downward swing.
 
 <a id="saber-moves-specials-jump-ground"></a>**Jump Attack Height** = **1 meter** (`40 units`) · `saber_moves.specials.jump_ground`
 
