@@ -17,15 +17,16 @@
 # KJK_BAKE_SUN, where it is set, is the area's sun for detail-bake's --sun,
 # and KJK_BAKE_SKYLIGHTS its skylights for --skylights. KJK_BAKE_FLAGS is
 # the module's other flags, such as --no-even, --fill-stored, --least and
-# --most, one argument a line. KJK_BAKE_ROOM_FLAGS is those of its flags
-# that choose which rooms are baked, --every-room and --sky-rooms, which the
-# first bake takes too, so that it measures the rooms the bake lights.
+# --most, one argument a line. KJK_BAKE_MEASURE_FLAGS is those of its flags
+# that the first bake takes too: --every-room and --sky-rooms, which choose
+# which rooms are baked, so that it measures the rooms the bake lights, and
+# --gpu-fields, which keeps the bounces' fields on the graphics card.
 # bake.sh sets them from the module's bake settings. An older caller's
 # KJK_BAKE_EVEN, with its flags separated by spaces, still works
 # (bake-env.sh).
 # The bake has the placeables block rays and lights them at their vertices
 # (--placeables --placeable-light), as canon/canon.sh does.
-[ $# -eq 6 ] || [ $# -eq 7 ] || { sed -n '2,25p' "$0"; exit 2; }
+[ $# -eq 6 ] || [ $# -eq 7 ] || { sed -n '2,28p' "$0"; exit 2; }
 . "$(dirname "$0")/bake-env.sh" "$1"
 module=$2 game=$3 label=$4
 cd "$HERE" || exit 1
@@ -34,7 +35,7 @@ weigh=
 KJK_FITTED_DUMP=$HERE/lights-$label.txt "$BIN/bake-play.sh" "$1" "$module" on "" "wait world; wait 200f; quit" > "dump-$label.log" 2>&1
 [ -f "lights-$label.txt" ] || { echo "the game wrote no lights; see $HERE/dump-$label.log"; tail -5 "dump-$label.log"; exit 1; }
 echo "fitted lights: $(grep -c '^fitted' "lights-$label.txt")"
-detail_bake "$BAKE_ROOM_FLAGS" "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} --out "bake/$label-first" > "first-$label.log" 2>&1 || { tail -5 "first-$label.log"; exit 1; }
+detail_bake "$BAKE_MEASURE_FLAGS" "$module" --game "$game" --lights "lights-$label.txt" --gpu ${KJK_BAKE_SUN:+--sun "$KJK_BAKE_SUN"} ${KJK_BAKE_SKYLIGHTS:+--skylights "$KJK_BAKE_SKYLIGHTS"} --out "bake/$label-first" > "first-$label.log" 2>&1 || { tail -5 "first-$label.log"; exit 1; }
 python -I - "$module" "$5" "first-$label.log" "levels-$label.txt" "$6" "${7:-original}" <<'PY' || exit 1
 import re, sys
 module, share, log, out, of = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[6]

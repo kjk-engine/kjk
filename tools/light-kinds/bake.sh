@@ -16,15 +16,19 @@
 # A module with a sun in data/lights/bake.toml is baked with it.
 # Its `even`, `fill`, `every_room`, `backdrop`, `least`, `most`, `floor`,
 # `open_sky`, `sky_rooms`, `sky_horizon`, `sky_mist`, `sky_least`,
-# `sky_least_walls`, `sky_least_undirected`, `sky_mist_gain`, `sky_bounces`
-# and `sky_bounce_gain` there become detail-bake's flags.
+# `sky_least_walls`, `sky_least_undirected`, `sky_mist_gain`, `sky_bounces`,
+# `sky_bounce_gain` and `fields` there become detail-bake's flags.
+# Every run keeps the bounces' light fields on the graphics card
+# (--gpu-fields), as kjk Studio does. An entry with `fields = "cpu"` smooths
+# them on the main processor instead, in Studio and here.
 # Where KJK_PROFILE names a profile, the [bake] table of the area's light file
 # in the profile's mods takes the place of the module's entry, as in kjk
 # Studio.
 # The bake has the placeables block rays and lights them at their vertices,
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
-# for the lighting download, with the same flags.
-[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,27p' "$0"; exit 2; }
+# for the lighting download, with the same flags but --gpu-fields. It reads
+# the settings with its own reader (canon/settings.py).
+[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,30p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
 . "$(dirname "$0")/bake-env.sh" "$folder"
 # kjk reads the module's bake settings as kjk Studio reads them, and prints
@@ -35,7 +39,7 @@ nl='
 '
 tab=$(printf '\t')
 kind= amount= of= scale= ceiling= dark= source=
-KJK_BAKE_SUN= KJK_BAKE_SKYLIGHTS= KJK_BAKE_FLAGS= KJK_BAKE_ROOM_FLAGS=
+KJK_BAKE_SUN= KJK_BAKE_SKYLIGHTS= KJK_BAKE_FLAGS= KJK_BAKE_MEASURE_FLAGS=
 while IFS=$tab read -r name value; do
   case $name in
     source) source=$value ;;
@@ -47,13 +51,13 @@ while IFS=$tab read -r name value; do
     sun) KJK_BAKE_SUN=$value ;;
     skylights) KJK_BAKE_SKYLIGHTS=$value ;;
     flag) KJK_BAKE_FLAGS=$KJK_BAKE_FLAGS$value$nl ;;
-    room_flag) KJK_BAKE_ROOM_FLAGS=$KJK_BAKE_ROOM_FLAGS$value$nl ;;
+    measure_flag) KJK_BAKE_MEASURE_FLAGS=$KJK_BAKE_MEASURE_FLAGS$value$nl ;;
   esac
 done <<SETTINGS
 $settings
 SETTINGS
-# KJK_BAKE_FLAGS and KJK_BAKE_ROOM_FLAGS hold one argument a line.
-export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_FLAGS KJK_BAKE_ROOM_FLAGS
+# KJK_BAKE_FLAGS and KJK_BAKE_MEASURE_FLAGS hold one argument a line.
+export KJK_BAKE_SUN KJK_BAKE_SKYLIGHTS KJK_BAKE_FLAGS KJK_BAKE_MEASURE_FLAGS
 [ "$source" = "the light file" ] && echo "$module takes its bake settings from its light file"
 [ -n "$KJK_BAKE_SUN" ] && echo "$module has a sun: $KJK_BAKE_SUN"
 case "$kind" in

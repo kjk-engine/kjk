@@ -21,17 +21,18 @@ case $KJK_PROFILE in
   *) KJK_PROFILE=$(pwd)/$KJK_PROFILE; export KJK_PROFILE ;;
 esac
 # The module's flags, one argument a line, as detail_bake below takes them:
-# BAKE_FLAGS for the bake, and BAKE_ROOM_FLAGS for the measuring run of
-# rebake.sh, which takes only the flags that choose the rooms. bake.sh sets
-# them from KJK_BAKE_FLAGS and KJK_BAKE_ROOM_FLAGS. An older caller sets
-# KJK_BAKE_EVEN alone, with its flags separated by spaces, and the measuring
-# run then takes its --every-room, as it did before.
+# BAKE_FLAGS for the bake, and BAKE_MEASURE_FLAGS for the measuring run of
+# rebake.sh, which takes only the flags that choose the rooms and
+# --gpu-fields. bake.sh sets them from KJK_BAKE_FLAGS and
+# KJK_BAKE_MEASURE_FLAGS. An older caller sets KJK_BAKE_EVEN alone, with its
+# flags separated by spaces, and the measuring run then takes its
+# --every-room and --gpu-fields, as it did before.
 if [ -n "${KJK_BAKE_FLAGS+set}" ]; then
-  BAKE_FLAGS=$KJK_BAKE_FLAGS BAKE_ROOM_FLAGS=$KJK_BAKE_ROOM_FLAGS
+  BAKE_FLAGS=$KJK_BAKE_FLAGS BAKE_MEASURE_FLAGS=$KJK_BAKE_MEASURE_FLAGS
 else
   set -f
   BAKE_FLAGS=$(printf '%s\n' $KJK_BAKE_EVEN)
-  BAKE_ROOM_FLAGS=$(printf '%s\n' $KJK_BAKE_EVEN | grep -x -e --every-room)
+  BAKE_MEASURE_FLAGS=$(printf '%s\n' $KJK_BAKE_EVEN | grep -x -e --every-room -e --gpu-fields)
   set +f
 fi
 mkdir -p "$HERE/run" "$HERE/appdata" "$HERE/shots" "$HERE/bake" || exit 1

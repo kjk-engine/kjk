@@ -273,9 +273,10 @@ static OPEN: Mutex<Option<OpenBake>> = Mutex::new(None);
 
 /// The command line of `plan`'s bake: everything but the lights, the output
 /// folder and the levels files, which come with each request. These are
-/// the flags `tools/light-kinds/bake.sh` passes for the same entry. The
-/// editor bakes set `b` alone (`--b-only`), as it shows nothing else, with
-/// the bounces' fields on the graphics card (`--gpu-fields`).
+/// the flags `tools/light-kinds/bake.sh` passes for the same entry, which
+/// keep the bounces' fields on the graphics card unless the entry says
+/// otherwise (`BakeEntry::measure_flags`). The editor bakes set `b` alone
+/// (`--b-only`), as it shows nothing else.
 fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsString> {
     let entry = &plan.entry;
     let mut args: Vec<std::ffi::OsString> = vec![crate::child::profile_arg(&plan.profile)];
@@ -301,7 +302,6 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
     push(&[
         "--placeables",
         "--placeable-light",
-        "--gpu-fields",
         "--b-only",
         "--serve",
         "--",
@@ -503,8 +503,8 @@ fn detail_bake(
 
 /// Measures each room's level for `plan` into the levels file `levels`, at
 /// `share` of it, as the measuring run of `tools/light-kinds/rebake.sh`
-/// measures it: a bake of its own with the sun and the flags that choose
-/// the rooms (`BakeEntry::room_flags`), and without the placeables. Its
+/// measures it: a bake of its own with the sun and the measuring run's
+/// flags (`BakeEntry::measure_flags`), and without the placeables. Its
 /// lightmaps and log go beside the bake's, as `<label>-first`.
 fn measure_levels(plan: &Plan, share: f32, weigh: bool, levels: &Path) -> Result<(), String> {
     let entry = &plan.entry;
@@ -523,7 +523,7 @@ fn measure_levels(plan: &Plan, share: f32, weigh: bool, levels: &Path) -> Result
     if weigh {
         command.arg("--weigh");
     }
-    command.args(entry.room_flags());
+    command.args(entry.measure_flags());
     command.args(["--levels-of", &entry.of, "--share", &share.to_string()]);
     if let Some(ceiling) = entry.ceiling {
         command.args(["--ceiling", &ceiling.to_string()]);
@@ -531,7 +531,7 @@ fn measure_levels(plan: &Plan, share: f32, weigh: bool, levels: &Path) -> Result
     command.arg("--levels-out").arg(levels);
     command.arg("--lights").arg(&plan.dump);
     command.arg("--out").arg(&out);
-    command.args(["--gpu-fields", "--b-only", "--", &plan.module]);
+    command.args(["--b-only", "--", &plan.module]);
     let ran = crate::child::output(command)
         .map_err(|error| format!("Failed to start detail-bake to measure the levels: {error}"))?;
     let text = format!(
