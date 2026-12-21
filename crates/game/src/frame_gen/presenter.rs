@@ -627,6 +627,7 @@ impl FgPresenterInner {
         // we present directly, without draining the entire GPU on every
         // bypassed frame (menus, fades, docked screens).
         let needs_reconfig = self.retire_all_slots();
+        self.last_handoff_done = None;
         let latency_frame = crate::latency::render_frame();
 
         #[cfg(any(windows, target_os = "linux"))]
@@ -1938,6 +1939,9 @@ impl FgPassTimer {
     }
 
     fn record_cpu(&mut self, retire: f64, dispatch: f64, submit: f64, send: f64) {
+        if !self.log_passes {
+            return;
+        }
         if let Ok(mut totals) = self.totals.lock() {
             totals.cpu_retire_ms += retire;
             totals.cpu_dispatch_ms += dispatch;

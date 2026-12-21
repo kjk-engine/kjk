@@ -1486,7 +1486,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let s_lit = select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
             var hybrid_block_rooms = true;
 @if(TRANSPARENT_SURFACE) {
-            hybrid_block_rooms = false;
+            if (params.flags & EVEN_LIGHT) != 0u {
+                hybrid_block_rooms = false;
+            }
 }
             let fitted_res = fitted_lights(
                 position,

@@ -372,7 +372,7 @@ fn fade(
         Handle::Strong(strong) => std::sync::Arc::strong_count(strong) > 1,
         Handle::Uuid(..) => true,
     });
-    if (showing || (swap_gen.is_some() && !swapped)) && glows.camera.is_none() {
+    if showing && glows.camera.is_none() {
         let mask = images.add(Image::new_target_texture(
             1,
             1,

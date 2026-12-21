@@ -427,6 +427,9 @@ impl FrameGenStatus {
         self.0.scene_gpu_us.store(us, Ordering::Release);
     }
 
+    /// Total recent GPU work time (scene render graph + FG/compose passes).
+    /// `GpuLoad` ends its timestamp query before `FgPresenter::present` submits
+    /// `fg_cmd + compose`, so the two spans do not overlap on the GPU timeline.
     #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
     pub(crate) fn total_gpu_period(&self) -> Option<std::time::Duration> {
         let scene = self.0.scene_gpu_us.load(Ordering::Acquire);

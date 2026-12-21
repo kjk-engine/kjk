@@ -2300,10 +2300,10 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
-    /// True once `root` has been observed in `Transform` after its spawn
-    /// command flushed; if `root` later disappears, the slot is cleared
-    /// instead of calling `hang` on a despawned entity every frame.
-    seen_live: bool,
+    /// Remaining grace frames before a missing `root` entity is treated as
+    /// despawned (`1` on spawn so deferred Commands have a frame to flush,
+    /// `0` once observed live or after one frame).
+    spawn_grace: u8,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2673,7 +2673,7 @@ impl Wielded {
                     .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
                 swing: None,
                 settle: false,
-                seen_live: false,
+                spawn_grace: 1,
             })
         });
         Wielded {
@@ -2903,8 +2903,10 @@ impl Wielded {
                 continue;
             };
             if transforms.contains(wield.root) {
-                wield.seen_live = true;
-            } else if wield.seen_live {
+                wield.spawn_grace = 0;
+            } else if wield.spawn_grace > 0 {
+                wield.spawn_grace -= 1;
+            } else {
                 *entry = None;
                 continue;
             }
