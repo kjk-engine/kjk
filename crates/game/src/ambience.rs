@@ -528,6 +528,7 @@ impl Worker {
                 let mut install: Option<Arc<Install>> = None;
                 let mut module: Option<Resolver> = None;
                 while let Ok(ask) = asked.recv() {
+                    let _audio_io = rules::task_budget::enter_audio_io();
                     match ask {
                         Ask::Module { game, module: name } => {
                             module = open(&mut install, &game, &name);

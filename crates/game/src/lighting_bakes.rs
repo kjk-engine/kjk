@@ -897,9 +897,10 @@ fn each_area<T: Send>(
         }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
+    let default_threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .clamp(1, 8);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     let (send, receive) = std::sync::mpsc::channel::<(String, T)>();
     let mut answers: BTreeMap<String, T> = BTreeMap::new();
     std::thread::scope(|scope| {

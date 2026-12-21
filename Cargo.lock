@@ -7857,6 +7857,7 @@ name = "store"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "rules",
 ]
 
 [[package]]

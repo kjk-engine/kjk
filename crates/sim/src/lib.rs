@@ -118,6 +118,8 @@ pub use snapshot::{
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
+pub use world::academy_surrender_probes;
+#[cfg(feature = "probes")]
 pub use world::aim_probes;
 pub use world::arena;
 #[cfg(feature = "probes")]
@@ -234,6 +236,7 @@ pub use world::strikes::{player_punch_apart_m, player_punch_reach_m};
 pub use world::switch;
 #[cfg(feature = "probes")]
 pub use world::talk_end_probes;
+pub use world::traps::carried_kits as carried_mine_kits;
 pub use world::traps::next_kit as next_mine_kit;
 #[cfg(feature = "probes")]
 pub use world::tsl_probes;

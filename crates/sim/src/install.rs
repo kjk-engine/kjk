@@ -362,10 +362,15 @@ fn keep_templates(party: &mut crate::script::party::Party, kept: &[(u8, std::syn
 }
 
 /// `level` with the creature templates the party table kept for its
-/// companions (`party::Npc::template_data`) that its library lacks: a
-/// companion made available by a module's own template is made, and
-/// carried in, as itself where another module does not ship it (KOTOR's
-/// table keeps the creature).
+/// companions (`party::Npc::template_data`). A companion made available by
+/// a module's own template is made, and carried in, as itself where
+/// another module does not ship that template (KOTOR's table keeps the
+/// creature). Where the module ships its own template of the same name,
+/// the companion is made from that template, but with the portrait of the
+/// creature the table kept. TSL's 203TEL and 209TEL ship an `n_b4d4` whose
+/// portrait row is empty, so the droid B-4D4 that the player took there
+/// from 204TEL had no portrait. The original game loads the whole kept
+/// creature, portrait included.
 pub(crate) fn with_party_templates(level: Level, party: &crate::script::party::Party) -> Level {
     let Some(library) = level.scripts() else {
         return level;
@@ -373,13 +378,22 @@ pub(crate) fn with_party_templates(level: Level, party: &crate::script::party::P
     let kept: std::collections::BTreeMap<String, std::sync::Arc<crate::module::ObjectData>> = party
         .available
         .values()
-        .filter(|npc| library.creature(&npc.template).is_none())
         .filter_map(|npc| {
             let facts = crate::pack::creature_of(
                 npc.template_data.as_deref()?,
                 crate::wire::Versions::THIS_BUILD,
             )
             .ok()?;
+            let facts = match library.creature(&npc.template) {
+                None => facts,
+                Some(own) if facts.portrait.is_some() && facts.portrait != own.portrait => {
+                    crate::module::ObjectData {
+                        portrait: facts.portrait,
+                        ..(**own).clone()
+                    }
+                }
+                Some(_) => return None,
+            };
             Some((npc.template.clone(), std::sync::Arc::new(facts)))
         })
         .collect();

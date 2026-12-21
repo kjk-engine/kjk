@@ -2083,7 +2083,18 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   TSL's astromech set attacks with the assassin droid's grunt. Each of
   these droids has its own recordings in the talk table, which no set
   plays.
-- Expected:   each set says its own recordings.
+  Some creature templates also name a whole set recorded for another
+  kind of body. K1's executable plays that set as it is and never
+  compares it with the body. TSL's executable was not checked. K1's insane
+  Selkath in the Hrakert Station (`man28_inssel` and its copies) name the
+  war droid's set (`c_drdwar`), so they shout, grunt and die like war
+  droids. A player reported this on Discord on 17 December 2026. K1's
+  generic war droids and Taris's rakghouls name the bantha's set. TSL's
+  astromechs on Peragus, the Harbinger, Telos and Nar Shaddaa name the
+  assassin droid's set. In all, 113 of K1's templates and 24 of TSL's do
+  this.
+- Expected:   each set says its own recordings, and each creature speaks
+  with the set recorded for its own body.
 - Status:     fixed (divergence, which the owner confirmed on 2026-11-12;
   the owner reported the Vulkar droids in GitHub issue 332): a set says
   each line in its own voice. The voice is the name its recordings share
@@ -2093,10 +2104,28 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   in order. A line in another voice plays the recording of the same kind
   in the set's voice, where the talk table has one. Every other set of
   both games is unchanged.
-- Ours:       `asset_odyssey::creature` (`own_line`, `sound_set_line`)
+  The template part is a second divergence, proposed on 2026-12-18 and
+  waiting on the owner's confirmation. A set is recorded for the bodies
+  whose model (`appearance.2da` `race` or `modela`) is its file's name.
+  A body's kinds are the `soundapptype` cells of every `appearance.2da`
+  row drawn with its models (humanoid, droid of each size, beast, and so
+  on). When a template's set is recorded for bodies of other kinds only,
+  the creature speaks with the set named after its own model, if that set
+  says any line. A set named after no body, a set recorded for a body of
+  the same kind (a human with another human's voice, a Mandalorian with a
+  dark Jedi's), a body with no set of its own (K1's Wookiees, Gizka and
+  turrets) and an own set with no line keep the template's set.
+- Ours:       `asset_odyssey::creature` (`own_line`, `sound_set_line`,
+  `body_sound_set`)
 - Evidence:   `kjk sim probes --only "sound sets"`: on K1's data sound set
   3 says `c_drdasasin_bat1`, `_atk1`, `_hit1` and `_dead`, and no line of
-  any set of either game plays a recording in another set's voice.
+  any set of either game plays a recording in another set's voice. K1's
+  `g_wardroid01` speaks with `c_drdwar`, `g_kinrath02` with `c_kinrath`
+  and `n_selkath` keeps `n_selkath`. TSL's `g_combatdroid01` speaks with
+  `c_drdsentry`. The approved test `creatures_speak_with_their_own_bodys_set`
+  checks K1's insane Selkath (`n_selkath`, pain grunts `n_selkath_hit1`
+  and `_hit2`, death cry `n_selkath_dead`), the war droid `man28_pdroid`
+  (`c_drdwar`) and TSL's Kelborn (keeps `n_darkjedim`).
 
 ### Q-0363 — KOTOR 2's dark body column for letter N
 
@@ -3055,3 +3084,53 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `crates/approved_tests/tests/suite/phase5_8_parity_combat.rs` checks that a
   held pause fires after 1 second out of combat, that it is dropped in
   combat, and that the next enemy then pauses the game.
+
+### Q-NNNN — The Handmaiden's surrender reply leads to the imprisonment
+
+- Reference:  TSL (Obsidian's data in `data/dialogs.bif`, conversation
+  `handmaiden.dlg`). The executable plays that data as it is. Aspyr's
+  Steam release for macOS also has a corrected copy of this conversation,
+  `handmaiden.DLG`, in the game's `override` folder. kjk reads that folder,
+  so an install with the corrected copy never meets this block. An install
+  without it, or whose `override` folder was emptied, plays the data in
+  `dialogs.bif`.
+- Behaviour:  when the party first enters the Telos academy (`262tel`), the
+  Handmaiden says "Lay down your weapons and you shall not be harmed."
+  (entry 310). One of the player's replies is "All right - we mean no
+  harm." (reply 464, talk-table line 132352). That reply runs
+  `a_262imprison` with its first parameter at 0, a step the script does
+  nothing for, and it links to no entry. The conversation then ends. The
+  two other replies that give up the weapons, "Very well. I did not come
+  here to do battle." (reply 467) and "I'll play along... for now."
+  (reply 470), run the script's step 1 (a fade out) and lead to entry 314.
+  That entry runs step 2. Step 2 puts Atton and Kreia in their cells and
+  sets the global `262TEL_Atton_Talk` to 1. Its silent reply runs step 3,
+  in which Atton starts his conversation `262atton`. After reply 464 none
+  of this happens. `262TEL_Atton_Talk` stays 0, so Atton's conversation
+  only offers its two "[Cheat Node]" replies. Kreia's conversation in the
+  prison (`262kreia`) begins only when `262TEL_Atton_Talk` is 2, and it is
+  the only way to free the party (`262TEL_CNPC_Freed`). The Ebon Hawk's
+  ramp refuses to take off without the party ("You'll need your companions
+  to fly the ship."). The game cannot go on.
+- Expected:   reply 464 imprisons the party as replies 467 and 470 do.
+  In Aspyr's corrected copy, this reply calls `a_262imprison` at step 1,
+  keeps its light-side point and links to entry 314. TSLRCM's copy of
+  `handmaiden.dlg` does the same.
+- Status:     proposed, waiting on the owner's approval. kjk copies the
+  script call and the link of reply 467 onto reply 464, as Aspyr's and
+  TSLRCM's copies do. The reply keeps its light-side point (`a_givelight`). The
+  change is made only on a conversation named `handmaiden` whose replies
+  464 and 467 and entry 314 have the talk-table lines, scripts and links
+  described above. Aspyr's copy, TSLRCM's copy and any other mod's file
+  under that name keep their own data.
+- Ours:       `sim::script::dialogue::fixes` (`surrender_leads_to_imprisonment`),
+  applied by `Library::with_dialogues`
+- Evidence:   `kjk sim probes --only "academy surrender"`, and the approved
+  test `academy_surrender`. In `handmaiden`, the reply leads to entry 314
+  and the imprisonment runs its steps 1, 2 and 3. Under another name the
+  conversation ends after the reply with step 0. Discord report
+  1583052303894847599 (17 December 2026): the player's save has no
+  `262TEL_Atton_Talk` and no `262TEL_CNPC_Freed` among its globals,
+  Atton offers only the "[Cheat Node]" replies, and the party is empty.
+  Players of the original game report the same block on the Obsidian
+  forums and on Steam.

@@ -245,14 +245,16 @@ fn galaxy(
 
 /// The party selection screen's table: each available companion's
 /// portrait and name, by its template; its figure in what it wears now
-/// (the table's), else what its template starts with. Its portrait and
-/// figure follow its alignment (`alignment_look`): its creature's as the
-/// table tells it, else, for a companion never made, its template's as
-/// `good_evil` gives it.
+/// (the table's), else what its template starts with. Its portrait is the
+/// one the facts of its template name (`template_facts`, which are the
+/// party table's kept creature where it keeps one), else its template
+/// file's. Its portrait and figure follow its alignment
+/// (`alignment_look`): its creature's as the table tells it, else, for a
+/// companion never made, its template's.
 fn party(
     assets: &mut GuiAssets,
     roster: &Roster,
-    good_evil: &dyn Fn(&str) -> Option<u8>,
+    template_facts: &dyn Fn(&str) -> Option<std::sync::Arc<sim::module::ObjectData>>,
 ) -> PartySelectionView {
     let numbers = |bits: u16| -> Vec<u8> {
         (0..NPCS)
@@ -264,12 +266,16 @@ fn party(
     let companions = (0..NPCS)
         .map(|npc| {
             let template = roster.template(npc)?;
-            let alignment = roster.good_evil(npc).or_else(|| good_evil(template));
+            let facts = template_facts(template);
+            let alignment = roster
+                .good_evil(npc)
+                .or_else(|| Some(facts.as_ref()?.sheet?.good_evil));
             let step = alignment.map_or(0, |good_evil| {
                 crate::alignment_look::in_game(assets.game, good_evil).step
             });
+            let row = facts.as_ref().and_then(|facts| facts.portrait);
             Some(CompanionView {
-                portrait: assets.portrait_of(template, step),
+                portrait: assets.creature_portrait(template, row, step),
                 appearance: assets.appearance_of(template),
                 good_evil: alignment,
                 armour: match roster.worn(npc) {
@@ -498,13 +504,13 @@ fn open(
                     waiting.push(screen);
                     continue;
                 };
-                // The alignment of a companion never made, by its template.
-                let good_evil = |template: &str| {
+                // The facts of a companion's template: its portrait, and
+                // the alignment of a companion never made.
+                let template_facts = |template: &str| {
                     let level = &swap.as_ref()?.level;
-                    let facts = level.template(sim::module::ObjectKind::Creature, template)?;
-                    Some(facts.sheet?.good_evil)
+                    level.template(sim::module::ObjectKind::Creature, template)
                 };
-                ui.vm.party_selection = Some(party(assets, roster, &good_evil));
+                ui.vm.party_selection = Some(party(assets, roster, &template_facts));
                 // The table told for the screen a player opened: it is
                 // open already.
                 if !roster.open && ui.stack.has("party") {

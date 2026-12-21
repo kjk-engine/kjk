@@ -399,12 +399,34 @@ fn struck_with(state: &mut State, by: u32) {
     };
 }
 
-/// Whether a script's attack waits in `who`'s action queue (`ActionAttack`).
-fn attacking(state: &State, who: ObjectId) -> bool {
+/// Whether a script's attack in `who`'s action queue (`ActionAttack`) is
+/// under way, so that a use by `who` waits behind it. A player's body that
+/// a script told to strike a door or placeable strikes it only while it
+/// stands within reach of it (`View::strikes_object`). Farther away, that
+/// attack waits until the player walks back. A use does not wait behind
+/// such an attack, because the use would then wait as long as the attack
+/// does, which may be for good. On TSL's Peragus, a player who picked
+/// "[Destroy the console]" at the shift console and walked off before the
+/// hidden object beside it broke could use no console or workbench in the
+/// area again (issue 1267).
+fn attacking(view: &View, state: &State, who: ObjectId, book: &rules::RuleBook) -> bool {
     use script::actions::Action;
+    let body = view.thing(who);
+    let waits_for_legs = |target: ObjectId| {
+        body.is_some_and(|body| {
+            body.kind.is_none()
+                && view
+                    .thing(target)
+                    .is_some_and(script::Thing::struck_as_object)
+                && !view.strikes_object(body, target, book)
+        })
+    };
     state.actions.get(&who.0).is_some_and(|queue| {
-        (queue.iter())
-            .any(|queued| matches!(queued.action, Action::Attack { .. } | Action::Bash { .. }))
+        queue.iter().any(|queued| match queued.action {
+            Action::Attack { target, .. } => !waits_for_legs(target),
+            Action::Bash { .. } => true,
+            _ => false,
+        })
     })
 }
 
@@ -1641,10 +1663,12 @@ pub(super) fn scripts(
         }
         if view.thing(object).and_then(|thing| thing.kind) == Some(ObjectKind::Door) {
             doors.push((object, player));
-        } else if attacking(state, player) {
+        } else if attacking(&view, state, player, book) {
             // A use while a script has the user attacking waits behind the
             // attack, as KOTOR queues a click behind the character's
             // actions. The script that hears the blow can then clear it.
+            // An attack the player stands too far away to strike does not
+            // count (`attacking`).
             // Peragus's turbolift console is destroyed by an attack on a
             // hidden object beside it (`a_bash_console`). The blow's script
             // (`k_destroytu`) clears the player's actions and starts the

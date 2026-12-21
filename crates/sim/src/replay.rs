@@ -114,7 +114,9 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// 67: optional trailing `CMB1` section naming the built-in combat modes `(id,
 /// version)` registered on the level that made the recording.
 /// 68: optional trailing `NOJA` section marking a JA-free recording.
-const VERSION: u32 = 68 + crate::pending::REPLAY;
+/// 69: a seat may pick the mine kit its mine key lays (`Action::PickMine`, tag
+/// 87).
+const VERSION: u32 = 69 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {

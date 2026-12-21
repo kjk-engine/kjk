@@ -457,6 +457,38 @@ impl Face {
 }
 
 impl NavMesh {
+    /// Approximate heap memory footprint (bytes) of this navigation mesh,
+    /// including per-face portal vectors, the spatial grid, obstacles, and
+    /// jump/drop links.
+    pub fn memory_bytes(&self) -> usize {
+        let faces_inline = self.faces.capacity() * std::mem::size_of::<Face>();
+        let portals_heap: usize = self
+            .faces
+            .iter()
+            .map(|f| f.portals.capacity() * std::mem::size_of::<Portal>())
+            .sum();
+        let grid_bytes: usize = self
+            .grid
+            .values()
+            .map(|v| v.capacity() * std::mem::size_of::<u32>() + 48)
+            .sum();
+        let obstacles_bytes: usize = self.obstacles.capacity() * std::mem::size_of::<Obstacle>()
+            + self
+                .obstacles
+                .iter()
+                .map(Obstacle::memory_bytes)
+                .sum::<usize>();
+        let links_bytes = self.links.capacity() * std::mem::size_of::<Link>()
+            + self.link_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.link_edges.capacity() * std::mem::size_of::<LinkEdge>();
+        faces_inline
+            + portals_heap
+            + grid_bytes
+            + obstacles_bytes
+            + links_bytes
+            + std::mem::size_of::<NavMesh>()
+    }
+
     /// Bakes the mesh from walkable triangles (world space, metres) for
     /// bodies `radius` metres wide either side (`JaBox`), using
     /// [`DEFAULT_WALK_RADIUS_M`] for [`NavProfile::Walkmesh`].
@@ -495,6 +527,24 @@ impl NavMesh {
         Self::build_inner(triangles, radius, DEFAULT_WALK_RADIUS_M, false, SEAM_RISE)
     }
 
+    fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
+        NavMesh {
+            faces: Vec::new(),
+            grid: BTreeMap::new(),
+            shared: 0,
+            seams: 0,
+            islands: 0,
+            ja_islands: 0,
+            steep: 0,
+            radius,
+            walk_radius,
+            obstacles: Vec::new(),
+            links: Vec::new(),
+            link_offsets: Vec::new(),
+            link_edges: Vec::new(),
+        }
+    }
+
     fn build_inner(
         triangles: &[[Vec3; 3]],
         radius: f32,
@@ -511,7 +561,10 @@ impl NavMesh {
         let mut ja_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep = 0;
-        for triangle in triangles {
+        for (tri_idx, triangle) in triangles.iter().enumerate() {
+            if (tri_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return Self::empty_nav(radius, walk_radius);
+            }
             let mut ids = triangle.map(|p| {
                 let next = points.len() as u32;
                 *vertices.entry(key(p)).or_insert_with(|| {
@@ -990,16 +1043,25 @@ impl NavMesh {
             face.covered = face.entity.is_none() && under * 4 >= samples.len() * 3;
         };
         if self.faces.len() >= 128 {
-            let workers = std::thread::available_parallelism()
+            let default_workers = std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(4)
                 .min(12);
+            let (workers, _permits) = rules::task_budget::acquire_workers(default_workers);
             if workers > 1 {
                 let chunk_size = (self.faces.len() / workers).max(64);
+                let inherited = rules::task_budget::current();
                 std::thread::scope(|scope| {
                     for chunk in self.faces.chunks_mut(chunk_size) {
-                        scope.spawn(|| {
+                        let inherited = inherited.clone();
+                        scope.spawn(move || {
+                            let _guard = inherited
+                                .as_ref()
+                                .map(rules::task_budget::TaskBudget::enter);
                             for face in chunk {
+                                if rules::task_budget::is_cancelled() {
+                                    return;
+                                }
                                 mark_face(face);
                             }
                         });
@@ -1007,13 +1069,22 @@ impl NavMesh {
                 });
             } else {
                 for face in &mut self.faces {
+                    if rules::task_budget::is_cancelled() {
+                        return 0;
+                    }
                     mark_face(face);
                 }
             }
         } else {
             for face in &mut self.faces {
+                if rules::task_budget::is_cancelled() {
+                    return 0;
+                }
                 mark_face(face);
             }
+        }
+        if rules::task_budget::is_cancelled() {
+            return 0;
         }
         let slivers: Vec<bool> = self.faces.iter().map(Face::sliver).collect();
         let open: Vec<bool> = self
@@ -1094,6 +1165,9 @@ impl NavMesh {
     ) {
         let mut wall_segs: Vec<Edge> = Vec::new();
         for (face_idx, face) in self.faces.iter().enumerate() {
+            if (face_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return;
+            }
             let own_pl = face.entity.filter(|&e| is_placeable(e));
             for side in 0..3 {
                 let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
@@ -1193,7 +1267,11 @@ impl NavMesh {
         let clearances: Vec<u16> = self
             .faces
             .iter()
-            .map(|face| {
+            .enumerate()
+            .map(|(face_idx, face)| {
+                if (face_idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                    return 0;
+                }
                 let own_pl = face.entity.filter(|&e| is_placeable(e));
                 if own_pl.is_some() {
                     return 0;

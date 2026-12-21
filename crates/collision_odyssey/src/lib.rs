@@ -507,22 +507,29 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     if items.len() <= 1 {
         return items.iter().map(f).collect();
     }
-    let workers = std::thread::available_parallelism()
+    let default_workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .min(items.len())
         .min(12);
+    let (workers, _permits) = collision::task_budget::acquire_workers(default_workers);
+    let workers = workers.min(items.len());
     if workers <= 1 {
         return items.iter().map(f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    let inherited = collision::task_budget::current();
     std::thread::scope(|scope| {
         let f = &f;
         let next = &next;
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
+            let inherited = inherited.clone();
             handles.push(scope.spawn(move || {
+                let _guard = inherited
+                    .as_ref()
+                    .map(collision::task_budget::TaskBudget::enter);
                 let mut local = Vec::new();
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -546,6 +553,18 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 }
 
 /// Builds an area's collision. `clip` adds the module's clip brushes.
+fn empty_cancelled(stats: BuildStats) -> AreaCollision {
+    AreaCollision {
+        level: LevelBuilder::new().build(),
+        walkable: Vec::new(),
+        doorways: Vec::new(),
+        triangles: Vec::new(),
+        entities: Vec::new(),
+        stats,
+        islands: Vec::new(),
+    }
+}
+
 pub fn build_area(
     loader: &Loader,
     area: &AreaIr,
@@ -568,6 +587,9 @@ pub fn build_area(
     let mut face_rooms = Vec::new();
     let mut walkable_rooms = Vec::new();
     for (index, room) in area.rooms.iter().enumerate() {
+        if collision::task_budget::is_cancelled() {
+            return empty_cancelled(stats);
+        }
         let Some(walkmesh) = loader.walkmesh(&room.model, ResType::WOK) else {
             stats.rooms_without_walkmesh.push(room.model.clone());
             continue;
@@ -607,7 +629,15 @@ pub fn build_area(
             kept_drawn.push((corners, texture));
         }
     }
-    let classified = par_map(&kept_drawn, |(corners, _)| classify(&walk_level, corners));
+    let classified = par_map(&kept_drawn, |(corners, _)| {
+        if collision::task_budget::is_cancelled() {
+            return None;
+        }
+        classify(&walk_level, corners)
+    });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     let drawn: Vec<([[f32; 3]; 3], Option<u32>, collision::Ground)> = kept_drawn
         .into_iter()
         .zip(classified)
@@ -633,10 +663,16 @@ pub fn build_area(
     }
     let look_level = look_builder.build();
     let face_grounds = par_map(&walk_faces, |(corners, _)| {
+        if collision::task_budget::is_cancelled() {
+            return None;
+        }
         lies_on(&look_level, corners)
             .map(|surface| surface.ground)
             .filter(|&ground| ground != collision::Ground::Unknown)
     });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     for ((&(corners, material), &room), face_ground) in
         walk_faces.iter().zip(&face_rooms).zip(face_grounds)
     {
@@ -661,8 +697,14 @@ pub fn build_area(
         }
     }
     let clutter = par_map(&drawn, |(corners, material, _)| {
+        if collision::task_budget::is_cancelled() {
+            return false;
+        }
         material.is_none() && floor_clutter(&walk_level, surfaces, corners)
     });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     for ((corners, material, ground), is_clutter) in drawn.into_iter().zip(clutter) {
         if is_clutter {
             *stats

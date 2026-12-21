@@ -1181,6 +1181,7 @@ fn show(
         let resolver = resolver.clone();
         let other = other.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
+            let _audio_io = rules::task_budget::enter_audio_io();
             let clip = if load_clip {
                 voice_clip(&resolver, &task_name)
             } else {

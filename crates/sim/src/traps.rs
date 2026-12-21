@@ -66,29 +66,48 @@ pub struct LaidKit {
 }
 
 /// The kit the party's next lay sets, as every seat sees the party's items:
-/// the best of the kits it carries (`best_kit`), the first in id order of
-/// that row, as the lay picks it. `catalog` is the module's item catalog,
-/// and `traps` is the module's `traps.2da`. `reach` is the layer's best
-/// possible check (`lay_reach`).
+/// the kit the layer picked, else the best of the kits it carries
+/// (`chosen_kit`), the first in id order of that row, as the lay picks it.
+/// `catalog` is the module's item catalog, and `traps` is the module's
+/// `traps.2da`. `reach` is the layer's best possible check (`lay_reach`),
+/// and `picked` the row of the kit the layer picked (`Picks::mine`).
 pub fn laid_kit(
     goods: &crate::inventory::Goods,
     catalog: &crate::inventory::Catalog,
     traps: &[TrapRow],
-    reach: Option<i16>,
+    (reach, picked): (Option<i16>, Option<u8>),
 ) -> Option<LaidKit> {
-    let kits: Vec<(&crate::inventory::Item, u8)> = goods
+    let kits = carried_kits(goods, catalog, traps);
+    let row = chosen_kit(traps, kits.iter().map(|kit| kit.row), reach, picked)?;
+    kits.into_iter().find(|kit| kit.row == row)
+}
+
+/// Each kind of mine kit the party carries, as every seat sees the party's
+/// items, in `traps.2da` row order: the first item of the row in id order
+/// and how many kits of the row the party carries. Both games' mine menu
+/// lists each of them. A row that is not a kit (`best_kit`) is left out.
+pub fn carried_kits(
+    goods: &crate::inventory::Goods,
+    catalog: &crate::inventory::Catalog,
+    traps: &[TrapRow],
+) -> Vec<LaidKit> {
+    let mut kits: Vec<LaidKit> = Vec::new();
+    let carried = goods
         .carried(crate::inventory::PARTY)
         .filter_map(|(_, item)| Some((item, goods.facts(catalog, &item.template)?.trap?)))
-        .collect();
-    let row = best_kit(traps, kits.iter().map(|(_, row)| *row), reach)?;
-    let of_row = || kits.iter().filter(move |(_, at)| *at == row);
-    let template = of_row().next()?.0.template.clone();
-    let left = of_row().map(|(item, _)| u32::from(item.stack)).sum();
-    Some(LaidKit {
-        template,
-        row,
-        left,
-    })
+        .filter(|(_, row)| is_kit(traps, *row));
+    for (item, row) in carried {
+        match kits.iter_mut().find(|kit| kit.row == row) {
+            Some(kit) => kit.left += u32::from(item.stack),
+            None => kits.push(LaidKit {
+                template: item.template.clone(),
+                row,
+                left: u32::from(item.stack),
+            }),
+        }
+    }
+    kits.sort_by_key(|kit| kit.row);
+    kits
 }
 
 pub use sim_world::object::{Trap, TrapRow};
@@ -297,14 +316,38 @@ pub fn best_kit(
 ) -> Option<u8> {
     rows.into_iter()
         .filter_map(|row| {
-            let trap = traps
-                .get(usize::from(row))
-                .filter(|trap| !trap.kit.is_empty())?;
+            let trap = traps.get(usize::from(row)).filter(|_| is_kit(traps, row))?;
             let settable = reach.is_some_and(|reach| i16::from(trap.set_dc) <= reach);
             Some((settable, trap.set_dc, row))
         })
         .max()
         .map(|(.., row)| row)
+}
+
+/// Whether `traps.2da` row `row` is a mine kit: it names one (`resref`).
+fn is_kit(traps: &[TrapRow], row: u8) -> bool {
+    traps
+        .get(usize::from(row))
+        .is_some_and(|trap| !trap.kit.is_empty())
+}
+
+/// Of the kits' rows in `traps`, the row a lay sets. Both games' mine menu
+/// lists each kit the party carries, and the player lays the one they
+/// choose, whether or not they can set it. So the kit the player picked
+/// (`picked`, `Picks::mine`) is laid while the party carries one of its
+/// row. With no pick, or once its kits are used up, the lay sets the best
+/// kit (`best_kit`).
+pub fn chosen_kit(
+    traps: &[TrapRow],
+    rows: impl IntoIterator<Item = u8> + Clone,
+    reach: Option<i16>,
+    picked: Option<u8>,
+) -> Option<u8> {
+    picked
+        .filter(|picked| {
+            is_kit(traps, *picked) && rows.clone().into_iter().any(|row| row == *picked)
+        })
+        .or_else(|| best_kit(traps, rows, reach))
 }
 
 /// TSL's mine on a lock (its exe's set-mine action and door and placeable

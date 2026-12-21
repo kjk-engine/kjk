@@ -2806,8 +2806,50 @@ pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
 /// `WarmupStart`). A texture that no
 /// material took is then freed, as it was before the spawner published
 /// them.
-fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {
+fn forget_scene_textures(
+    mut textures: ResMut<SceneTextures>,
+    scene: Option<ResMut<SceneContent>>,
+    animated: Option<Res<AnimatedMaterials>>,
+    keep_pixels: Option<Res<kjk_game::scene::KeepSceneTexturePixels>>,
+) {
     textures.0.clear();
+    if keep_pixels.is_some() {
+        return;
+    }
+    let Some(mut scene) = scene else { return };
+    // Mutate via `bypass_change_detection()` so `spawn_scene` and `game_grass`
+    // (which gate on `resource_exists_and_changed::<SceneContent>`) do NOT
+    // re-trigger on the next frame.
+    let loaded = scene.bypass_change_detection().0.as_mut();
+    loaded.stored_lightmaps.clear();
+    let mut keep_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(grass) = &loaded.grass {
+        keep_keys.insert(grass.texture.clone());
+        for patch in &grass.patches {
+            if let Some(lm) = &patch.lightmap {
+                keep_keys.insert(lm.clone());
+            }
+        }
+    }
+    if let Some(animated) = animated {
+        for entry in &animated.mode_swapped {
+            if let Some((name, _)) = &entry.rescaled_diffuse {
+                keep_keys.insert(name.clone());
+            }
+        }
+    }
+    // B3/M9: Retain particle emitter textures needed by `own_fx::bind` (which
+    // runs after `WarmupStart` and again on runtime `made` spawns).
+    for own in &loaded.own_fx {
+        for name in kjk_game::model_fx::texture_names((&own.fx, &own.chunks)) {
+            keep_keys.insert(name.clone());
+        }
+    }
+    for (name, tex) in &mut loaded.textures {
+        if !keep_keys.contains(name.as_str()) {
+            kjk_game::viewer::strip_texture_pixels(tex);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2819,6 +2861,7 @@ pub(crate) fn spawn_scene(
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
     mut scene_textures: ResMut<SceneTextures>,
+    mut animated: Option<ResMut<AnimatedMaterials>>,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
@@ -3316,9 +3359,13 @@ pub(crate) fn spawn_scene(
             "bytes": spawner.cutouts.bytes,
         }),
     );
-    let mut animated = AnimatedMaterials::default();
-    animated.adopt(&mut spawner);
-    commands.insert_resource(animated);
+    let mut next_animated = AnimatedMaterials::default();
+    next_animated.adopt(&mut spawner);
+    if let Some(animated) = animated.as_deref_mut() {
+        *animated = next_animated;
+    } else {
+        commands.insert_resource(next_animated);
+    }
     facts.0.insert(
         "effects".into(),
         serde_json::json!(loaded.effects.items.len()),
@@ -3769,6 +3816,9 @@ fn sync_lighting_mode_materials(
                 let stock = scene
                     .as_ref()
                     .and_then(|s| s.0.textures.get(name))
+                    .filter(|t| {
+                        !t.mips.is_empty() || !t.faces.is_empty() || !t.frame_mips.is_empty()
+                    })
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
                     // The shared images give each texture's images once, so
@@ -6483,4 +6533,103 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
         return vec![indices.to_vec()];
     }
     pieces.into_values().collect()
+}
+
+/// Bevy end-to-end check of `forget_scene_textures`, `own_fx` emitter texture
+/// retention, stripped-texture upload fallback, and Studio `KeepSceneTexturePixels`
+/// opt-out (invoked by `world streaming m1` probes).
+#[cfg(feature = "probes")]
+pub fn verify_pruning_invariants() -> Result<String, String> {
+    use kjk_game::model_fx::{Emitter, ModelFx};
+    use kjk_game::viewer::{GrassPatch, LoadedScene, OwnFx, Plays, SceneGrass};
+
+    fn rgba_tex(side: u32, fill: u8) -> TextureIr {
+        TextureIr {
+            width: side,
+            height: side,
+            encoding: Encoding::Rgba8,
+            mips: vec![vec![fill; (side * side * 4) as usize]],
+            cube: false,
+            frames: 1,
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+            facts: Default::default(),
+        }
+    }
+
+    let mut scene = LoadedScene::default();
+    scene
+        .textures
+        .insert("room_diffuse".into(), rgba_tex(128, 200));
+    scene
+        .textures
+        .insert("grass_blades".into(), rgba_tex(32, 180));
+    scene.textures.insert("grass_lm".into(), rgba_tex(32, 120));
+    scene.textures.insert("fx_spark".into(), rgba_tex(32, 255));
+    scene
+        .stored_lightmaps
+        .insert("room_lm".into(), rgba_tex(64, 90));
+    scene.grass = Some(SceneGrass {
+        texture: "grass_blades".into(),
+        missing_texture: false,
+        quad_size: 0.5,
+        ambient: Vec3::ONE,
+        diffuse: Vec3::ONE,
+        emissive: Vec3::ZERO,
+        wind: 0.0,
+        patches: vec![GrassPatch {
+            room: 0,
+            tufts: Vec::new(),
+            lightmap: Some("grass_lm".into()),
+        }],
+    });
+    let mut fx = ModelFx::default();
+    fx.emitters.push(Emitter::test_emitter("fx_spark"));
+    scene.own_fx.push(OwnFx {
+        model: 0,
+        plays: Plays::Body,
+        chunks: Arc::new(BTreeMap::new()),
+        fx: Arc::new(fx),
+    });
+
+    let mut app = App::new();
+    app.init_resource::<SceneTextures>()
+        .init_resource::<AnimatedMaterials>()
+        .insert_resource(SceneContent(Box::new(scene)))
+        .add_systems(Update, forget_scene_textures);
+    app.update();
+
+    let sc = app.world().resource::<SceneContent>();
+    if !sc.0.stored_lightmaps.is_empty()
+        || !sc.0.textures["room_diffuse"].mips.is_empty()
+        || sc.0.textures["grass_blades"].mips.is_empty()
+        || sc.0.textures["grass_lm"].mips.is_empty()
+        || sc.0.textures["fx_spark"].mips.is_empty()
+    {
+        return Err("forget_scene_textures retention/pruning mismatch".into());
+    }
+    let fallback = kjk_game::scene::material_image(&sc.0.textures["room_diffuse"]);
+    if fallback.texture_descriptor.mip_level_count != 1
+        || fallback.data.as_ref().is_none_or(Vec::is_empty)
+    {
+        return Err("stripped texture upload fallback produced invalid mip count".into());
+    }
+
+    let mut studio_scene = LoadedScene::default();
+    studio_scene
+        .textures
+        .insert("room_diffuse".into(), rgba_tex(64, 150));
+    let mut studio_app = App::new();
+    studio_app
+        .init_resource::<SceneTextures>()
+        .init_resource::<AnimatedMaterials>()
+        .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
+        .insert_resource(SceneContent(Box::new(studio_scene)))
+        .add_systems(Update, forget_scene_textures);
+    studio_app.update();
+    let studio_sc = studio_app.world().resource::<SceneContent>();
+    if studio_sc.0.textures["room_diffuse"].mips.is_empty() {
+        return Err("KeepSceneTexturePixels failed to preserve Studio pixels".into());
+    }
+    Ok("rooms pruned, grass/lightmaps/own_fx emitters retained, 1x1 fallback valid, Studio opt-out preserved".into())
 }

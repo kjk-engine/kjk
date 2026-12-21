@@ -154,6 +154,8 @@ pub mod snapshot {
     pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since =
         crate::Since(crate::Stored::Snapshot, 154);
     pub const FIX_KATA_HITS: crate::Since = crate::Since(crate::Stored::Snapshot, 155);
+    pub const SABER_POSE_SPEED: crate::Since = crate::Since(crate::Stored::Snapshot, 156);
+    pub const MINE_KIT_PICK: crate::Since = crate::Since(crate::Stored::Snapshot, 157);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -167,6 +169,7 @@ pub mod pack {
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
     pub const TRUE_SITH_ASSASSINS: crate::Since = crate::Since(crate::Stored::Pack, 27);
     pub const FIX_HOOD_AND_LEKKU_CLOTH: crate::Since = crate::Since(crate::Stored::Pack, 28);
+    pub const FIX_B4D4_PORTRAIT: crate::Since = crate::Since(crate::Stored::Pack, 29);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }
