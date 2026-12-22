@@ -805,19 +805,19 @@ fn plain_file(file: &str) -> bool {
 /// has one warning for each code, and the warning lists the files. Two
 /// copies with the same size and the same digest are the same and raise
 /// nothing.
-/// A file in a patcher's output raises a warning only when the patcher
-/// wrote it from the mod's own copy. A file that the patcher edited still
-/// has the changes of the earlier mods.
-/// The report leaves out the warnings that the player ignored in
-/// `profile`, which is the profile as the mod manager stores it. The game
-/// reuses an opened install while the profile's layers stay the same, so
-/// the copy of the profile in `mount` can be older.
+/// A patcher that edits a file starts from the copy of the mods before it,
+/// so that file still has their changes and the patcher replaces nothing.
+/// The report then compares the copy that the patcher started from with the
+/// copies before it. A file that a patcher installs without an edit counts
+/// as the mod's own copy.
+/// The report also has the warnings that the player ignored. The stored
+/// check keeps them, and [`drop_ignored`] removes them when kjk answers a
+/// request, so that they return when the player takes the ignore back.
 /// `resolver` is the install's resolver with the profile's layers, and
 /// `mount` tells which layers are `tsl_patch` layers.
 pub fn shadow_report(
     resolver: &vfs::resolver::Resolver,
     mount: &ProfileMount,
-    profile: &Profile,
     cache: &mut DigestCache,
 ) -> Vec<Issue> {
     let kinds: BTreeMap<&str, LayerKind> = mount
@@ -840,11 +840,9 @@ pub fn shadow_report(
             Some((layer.name.as_str(), names.collect()))
         })
         .collect();
-    let merged = |layer: &str, file: &str| {
-        whole
-            .get(layer)
-            .is_some_and(|files| !files.contains(&file.to_ascii_lowercase()))
-    };
+    // Whether the patcher `layer` edited `file`. Nobody knows it for a
+    // patcher without a report.
+    let edited = |layer: &str, file: &str| Some(!whole.get(layer)?.contains(file));
     // `prefer` hides files only in mod folders and in patchers' output.
     let hides = |layer: &str| {
         matches!(
@@ -854,25 +852,32 @@ pub fn shadow_report(
     };
     let mut found = Vec::new();
     for ((resref, restype), resolved) in resolver.all() {
-        let Some(winner) = mod_layer_of(resolved.layer) else {
+        if mod_layer_of(resolved.layer).is_none() {
+            continue;
+        }
+        let file = format!("{resref}.{restype}");
+        let lower = file.to_ascii_lowercase();
+        // The mods' copies of the file, from the copy that the game uses
+        // down to the copy that loads first.
+        let mut copies = std::iter::once((resolved.layer, resolved.location))
+            .chain(resolved.shadowed.iter().copied())
+            .filter_map(|(layer, location)| Some((mod_layer_of(layer)?, location)))
+            .skip_while(|(layer, _)| edited(layer, &lower) == Some(true));
+        let Some((winner, used)) = copies.next() else {
             continue;
         };
-        let file = format!("{resref}.{restype}");
-        for (layer, location) in &resolved.shadowed {
-            let Some(loser) = mod_layer_of(layer) else {
-                continue;
-            };
-            if loser == winner || merged(winner, &file) {
+        for (loser, location) in copies {
+            if loser == winner {
                 continue;
             }
-            let differs = location.size != resolved.location.size
-                || cache.digest(location) != cache.digest(resolved.location);
+            let differs =
+                location.size != used.size || cache.digest(location) != cache.digest(used);
             if !differs {
                 continue;
             }
-            let code = if file.to_ascii_lowercase().ends_with(".ncs") {
+            let code = if lower.ends_with(".ncs") {
                 "M208"
-            } else if patch(loser) {
+            } else if edited(loser, &lower).unwrap_or(patch(loser)) {
                 "M207"
             } else {
                 "M202"
@@ -885,9 +890,7 @@ pub fn shadow_report(
             });
         }
     }
-    let mut issues = replacement_warnings(found, hides);
-    drop_ignored(profile, &mut issues);
-    issues
+    replacement_warnings(found, hides)
 }
 
 /// One file that a later mod replaces in an earlier mod, as the shadow

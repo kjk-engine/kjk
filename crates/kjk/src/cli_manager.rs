@@ -1263,12 +1263,7 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
     found.extend(issues::purity(&install.purity()));
     if let (Ok(base), Some(mount)) = (install.base(), install.profile_mount()) {
         let mut cache = DigestCache::load(paths.cache().join("digests.json"));
-        found.extend(issues::shadow_report(
-            base,
-            mount,
-            &loaded.profile,
-            &mut cache,
-        ));
+        found.extend(issues::shadow_report(base, mount, &mut cache));
         cache.save();
     }
     Ok(found)

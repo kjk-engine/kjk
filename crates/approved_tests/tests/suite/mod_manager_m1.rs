@@ -1447,7 +1447,8 @@ mod game_profiles {
     use kjk_game::profile::LoadedProfile;
     use kjk_game::session_flow::RunContext;
     use mod_manager::issues::{self, DigestCache};
-    use mod_manager::text;
+    use mod_manager::scan::Checks;
+    use mod_manager::{Paths, query, text};
     use net::handshake::Refusal;
     use record::trust::{TofuStore, TrustRing};
     use vfs::Game;
@@ -1664,20 +1665,40 @@ mod game_profiles {
         .expect("opens the install");
         let base = install.base().expect("the install's resolver");
         let mount = install.profile_mount().expect("the profile's mount");
-        issues::shadow_report(base, mount, &loaded.profile, &mut DigestCache::default())
+        issues::shadow_report(base, mount, &mut DigestCache::default())
     }
 
-    /// The shadow report of a real install offers "Keep this order" as a
-    /// command, and after that command it no longer shows the warning.
+    /// The full check of a kjk folder on the synthetic install.
+    struct Report<'a>(&'a Kjk, &'a vfs::Discovery);
+
+    impl Checks for Report<'_> {
+        fn install_issues(
+            &self,
+            _: &Paths,
+            _: &str,
+            _: &Profile,
+        ) -> mod_manager::Result<Vec<issues::Issue>> {
+            Ok(shadow_report(self.0, self.1))
+        }
+    }
+
+    /// The full check of a real install offers "Keep this order" as a
+    /// command. After that command kjk no longer shows the warning, also
+    /// after another full check. When the player takes the command back, the
+    /// warning returns without a new check.
     #[test]
-    fn the_shadow_report_hides_a_kept_order() {
+    fn a_kept_order_hides_the_warning_of_the_full_check() {
         approved_tests::init_stage_plugins();
         let kjk = kjk("keep-report");
         kjk.add("alpha");
         kjk.add("beta");
         let discovery = discovery(&kjk.temp);
-        let report = || shadow_report(&kjk, &discovery);
-        let found = report();
+        let target = kjk.request(Vec::new()).target;
+        let full = Report(&kjk, &discovery);
+        let shown = |checks: Option<&dyn Checks>| {
+            query::issues(&kjk.service, &target, checks).expect("checks")
+        };
+        let found = shown(Some(&full));
         let [warning] = found.as_slice() else {
             panic!("one warning: {found:?}");
         };
@@ -1690,7 +1711,21 @@ mod game_profiles {
             .map(|line| text::parse(line).expect(line))
             .collect();
         assert!(kjk.run(commands).changed);
-        assert!(report().is_empty());
+        assert!(shown(None).is_empty());
+        assert!(shown(Some(&full)).is_empty());
+        let codes = |found: &[issues::Issue]| -> Vec<&str> {
+            found.iter().map(|issue| issue.code).collect()
+        };
+        for (line, back) in [
+            ("undo", true),
+            ("redo", false),
+            ("unignore M202 alpha beta", true),
+        ] {
+            let reply = kjk.run(vec![text::parse(line).expect(line)]);
+            let expected: &[&str] = if back { &["M202"] } else { &[] };
+            assert_eq!(codes(&reply.issues_added), expected, "{line}");
+            assert_eq!(codes(&shown(None)), expected, "{line}");
+        }
     }
 
     /// A 2DA with the one column `label` and a row for each of `labels`.
@@ -1747,5 +1782,74 @@ mod game_profiles {
         let mods = ["lower".to_string(), "gamma".to_string()];
         let files = ["portraits.2da".to_string()];
         assert_eq!(shown, [("M202", files.as_slice(), mods.as_slice())]);
+    }
+
+    /// A patcher at the end of the list edits a file that the mods before it
+    /// already replaced, and the report still shows who replaced whom. A
+    /// file that a patcher copies in whole counts as the mod's own file.
+    #[test]
+    fn a_later_patcher_hides_no_earlier_replacement() {
+        approved_tests::init_stage_plugins();
+        let kjk = kjk("patch-over");
+        let changes = "[InstallList]\ninstall_folder0=Override\n\
+            [install_folder0]\nReplace0=portraits.2da\n\
+            [2DAList]\nTable0=appearance.2da\nTable1=racialtypes.2da\n\
+            [appearance.2da]\nAddRow0=gamma_row\n\
+            [racialtypes.2da]\nAddRow0=gamma_row\n\
+            [gamma_row]\nlabel=GAMMA\n";
+        let mods: [(&str, Vec<(&str, Vec<u8>)>); 4] = [
+            (
+                "lower",
+                vec![
+                    ("override/appearance.2da", two_da(&["LOWER"])),
+                    ("override/racialtypes.2da", two_da(&["LOWER"])),
+                ],
+            ),
+            (
+                "middle",
+                vec![("override/appearance.2da", two_da(&["MIDDLE"]))],
+            ),
+            (
+                "gamma",
+                vec![
+                    ("tslpatchdata/changes.ini", changes.as_bytes().to_vec()),
+                    ("tslpatchdata/portraits.2da", two_da(&["GAMMA"])),
+                ],
+            ),
+            (
+                "upper",
+                vec![
+                    ("override/portraits.2da", two_da(&["UPPER"])),
+                    ("override/racialtypes.2da", two_da(&["UPPER"])),
+                ],
+            ),
+        ];
+        for (name, files) in &mods {
+            let files: Vec<(&str, &[u8])> = (files.iter())
+                .map(|(rel, bytes)| (*rel, bytes.as_slice()))
+                .collect();
+            write_files(&kjk.download(name), &files);
+            kjk.add(name);
+        }
+        let found = shadow_report(&kjk, &discovery(&kjk.temp));
+        let shown: Vec<String> = (found.iter())
+            .map(|issue| {
+                format!(
+                    "{} {} {}",
+                    issue.code,
+                    issue.mods.join(" "),
+                    issue.files.join(" ")
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "M202 gamma upper portraits.2da",
+                "M202 lower middle appearance.2da",
+                "M202 lower upper racialtypes.2da",
+                "M207 gamma upper racialtypes.2da",
+            ]
+        );
     }
 }
