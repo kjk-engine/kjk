@@ -31,6 +31,7 @@ use bevy::shader::ShaderRef;
 use game_render::material::OdysseyMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{AreaLight, Lighting};
+use kjk_game::live_env;
 use kjk_game::look_file::Look;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
@@ -278,9 +279,11 @@ struct Drawn {
 impl Drawn {
     /// The sky file's ships are drawn under Enhanced lighting.
     /// `KJK_SKY=original` brings the game's own sky back with its ships, so
-    /// ours go.
+    /// ours go. `KJK_SKY_SHIPS=off` hides ours alone, for a benchmark.
     fn now(now: &SkyNow, lighting: Option<&LightingMode>, look: Option<&Look>) -> Drawn {
-        let enhanced = lighting.is_some_and(|mode| mode.enhanced());
+        static HIDDEN: live_env::Cached<bool> = live_env::Cached::new();
+        let hidden = HIDDEN.get(|| live_env::var("KJK_SKY_SHIPS").as_deref() == Some("off"));
+        let enhanced = lighting.is_some_and(|mode| mode.enhanced()) && !hidden;
         let mut old = Traffic::default();
         for entry in Look::area(look).map_or(&[][..], |look| &look.traffic) {
             let (kind, lane) = entry.as_lane(old.kinds.len());

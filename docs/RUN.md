@@ -24,6 +24,7 @@ KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetri
 KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
 KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
 KJK_SKY=original kjk …                # the game's own sky where a sky file asks for a calculated one, so a benchmark measures what that costs; the perf server can change it while kjk runs (`game::sky_now`)
+KJK_SKY_SHIPS=off kjk …               # the ships of an area's sky file are not drawn, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_sky::traffic`)
 KJK_FOG_GRID_DEBUG=1 kjk …            # the fog grid's light in the air drawn four times as bright in place of the frame
 KJK_FOG_BEAMS_DUMP=folder kjk …       # each beam's shadow map written to the folder as a grey picture when the area loads
 KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game_render::rain_fall`)

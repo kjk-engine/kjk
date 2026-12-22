@@ -39,6 +39,8 @@ const LEAST_PX: f32 = 3.0;
 // The widest, as a share of the picture's height, so that a trail overhead
 // does not cross the picture as a beam.
 const MOST: f32 = 0.014;
+// How much of a coloured trail goes when it is 8 or more pixels wide.
+const NEAR_THINS: f32 = 0.94;
 // How much more a dark colour's light is swallowed than scattered.
 const SWALLOWS: f32 = 2.5;
 // The share of the suns' light that comes out to every side, after going from
@@ -97,6 +99,10 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     out.look = here.look;
     // Seen from its end a flat ribbon would show its edge.
     out.look.w *= min(here.at.w / width, 1.0) * smoothstep(0.03, 0.25, open);
+    // Coloured dust that shows as a line from afar would be a solid bar from
+    // nearby, so it is thinner the wider it is in the picture.
+    let coloured = 1.0 - min(here.look.r, min(here.look.g, here.look.b));
+    out.look.w *= 1.0 - NEAR_THINS * coloured * smoothstep(2.5, 8.0, width / pixel);
     // Soft at the ship and at the end.
     out.look.w *= smoothstep(0.0, 6.0, f32(step)) * smoothstep(0.0, 16.0, f32(STEPS - 1u - step));
     out.position = position_world_to_clip(out.world);
