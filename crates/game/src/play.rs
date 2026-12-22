@@ -76,6 +76,9 @@ pub struct Options<'a> {
     /// Script globals set before the first step (`--global`): a story's
     /// state by hand until saves carry it (I19).
     pub globals: &'a [(String, i32)],
+    /// The journal entries that quests have reached before the first step, by
+    /// the quests' tags (`--quest`).
+    pub quests: &'a [(String, i32)],
     /// The module's scripts run for the player at the end of the first
     /// step (`--run`), and the tags of its creatures that follow the player
     /// from the start (`--follow`): a story's moment and party by hand.
@@ -1054,6 +1057,7 @@ pub fn load_for(
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
             crate::by_hand::set_globals(&mut world, options.globals);
+            crate::by_hand::set_quests(&mut world, options.quests);
             if options.gold.is_some() || options.xp.is_some() {
                 let mut state = world.script_state().clone();
                 if let Some(gold) = options.gold {

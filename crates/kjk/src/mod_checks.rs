@@ -147,6 +147,25 @@ impl Checked<'_> {
             .any(|rel| rel.rsplit('/').next().is_some_and(|file| file == name))
     }
 
+    /// Whether the mod has a game file with the ending `ending`.
+    pub(crate) fn has_type(&self, ending: &str) -> bool {
+        self.files().any(|rel| {
+            let file = rel.rsplit_once('.');
+            file.is_some_and(|(_, own)| own == ending)
+        })
+    }
+
+    /// The files in the mod's folder `areas`, each with the name of its
+    /// module.
+    pub(crate) fn area_files(&self) -> Vec<(String, level_data::AreaFile)> {
+        let source = record::ModSource::Dir(self.dir.to_path_buf());
+        let texts = source.texts("areas", ".toml", false);
+        (texts.into_iter().flatten())
+            .filter_map(|(_, text)| level_data::AreaFile::parse(&text).ok())
+            .map(|area| (area.module.to_ascii_lowercase(), area))
+            .collect()
+    }
+
     /// The path in the mod of a record file, whose name in a message starts
     /// with the mod's ID.
     pub(crate) fn own_path<'p>(&self, path: &'p str) -> &'p str {
@@ -236,6 +255,24 @@ impl Checked<'_> {
     }
 }
 
+/// The mod's sound and music files that the game cannot play.
+fn sounds_checked(checked: &Checked) -> Vec<Failure> {
+    let files = checked.index.into_iter().flat_map(DirIndex::iter);
+    let sounds = files.filter(|(rel, _)| rel.ends_with(".wav") || rel.ends_with(".mp3"));
+    let unread = sounds.filter_map(|(rel, path)| {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string());
+        let why = bytes
+            .and_then(|bytes| kjk_game::sound::check_kotor_file(&bytes))
+            .err()?;
+        Some(Failure {
+            file: rel.to_string(),
+            line: None,
+            why: format!("the game cannot play this file ({why}). Use a WAV file or an MP3 file"),
+        })
+    });
+    unread.collect()
+}
+
 /// The ending of the names of files of the type `kind`, such as `.uti`.
 fn ending(kind: ResType) -> String {
     format!(".{}", kind.extension().unwrap_or("bin"))
@@ -255,8 +292,8 @@ fn value_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
     Some(after.strip_prefix('=')?.trim())
 }
 
-/// What the game makes of the items, models and names of a mod folder. It adds
-/// a warning for each mistake. `taken` finds who else has which model, and it
+/// What the game makes of the sounds, items, models and names of a mod folder.
+/// It adds a warning for each mistake. `taken` finds who else has which model, and it
 /// runs only for a mod with a model that has a number. The result says why
 /// nothing was checked, when that is so.
 pub fn content_checked(
@@ -267,6 +304,8 @@ pub fn content_checked(
 ) -> Option<&'static str> {
     let (items, models) = (checked.templates(ResType::UTI), checked.models());
     let id = &checked.manifest.id;
+    let said = |failure: &Failure| format!("{id}/{failure}");
+    warnings.extend(sounds_checked(checked).iter().map(said));
     let nothing = items.is_empty() && models.is_empty() && checked.patches.is_empty();
     if nothing {
         return None;
@@ -332,7 +371,7 @@ pub fn content_checked(
         }
     }
     found.extend(names_checked(checked, resolver, discovery));
-    warnings.extend(found.iter().map(|failure| format!("{id}/{failure}")));
+    warnings.extend(found.iter().map(said));
     None
 }
 
@@ -345,6 +384,12 @@ pub(crate) struct ItemLook {
     pub(crate) in_hand: bool,
     pub(crate) on_body: bool,
     pub(crate) on_head: bool,
+    /// The slots of a character that the item fits in, as bits.
+    pub(crate) slots: u32,
+    /// Whether only creatures have the item, such as claws.
+    pub(crate) of_creature: bool,
+    /// Whether only droids can use the item.
+    pub(crate) for_droids: bool,
     /// The picture in the inventory, unless only creatures have the item.
     pub(crate) icon: Option<String>,
     /// The pictures of the player's bodies with the item on.
@@ -377,6 +422,9 @@ impl ItemLook {
             in_hand: slots & item::HAND_SLOTS != 0 && !of_creature,
             on_body,
             on_head: slots & item::HEAD_SLOT != 0,
+            slots,
+            of_creature,
+            for_droids: kinds.int(kind, "droidorhuman") == Some(2),
             icon: (!of_creature).then_some(icon),
             bodies: (bodies.into_iter().flatten())
                 .map(|body| format!("{body}{paint:02}"))

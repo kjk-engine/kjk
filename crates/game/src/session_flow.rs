@@ -526,6 +526,7 @@ fn solo_options<'a>(
         replay: None,
         seat: 0,
         globals: &[],
+        quests: &[],
         scripts: &[],
         followers: &[],
         gold: None,

@@ -1068,6 +1068,7 @@ pub(crate) mod game {
             replay: None,
             seat: 0,
             globals: &[],
+            quests: &[],
             scripts: &[],
             followers: &[],
             gold: None,

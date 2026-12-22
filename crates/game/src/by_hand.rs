@@ -414,7 +414,8 @@ pub fn door_states(snapshot: &sim::Snapshot) -> impl Fn(u32) -> sim::ObjectState
     }
 }
 
-/// `NAME=NUMBER`, a script global (`--global`).
+/// `NAME=NUMBER`, a script global (`--global`) or a quest's entry
+/// (`--quest`).
 pub fn parse_global(text: &str) -> Result<(String, i32), String> {
     let (name, value) = text
         .split_once('=')
@@ -445,6 +446,19 @@ pub fn set_globals(world: &mut sim::SimWorld, globals: &[(String, i32)]) {
         } else {
             sim::script::set_global(&mut state.numbers, name, *value);
         }
+    }
+    world.set_script_state(state);
+}
+
+/// Sets the entries that quests have reached in the journal, by the quests'
+/// tags (`--quest`), as `AddJournalQuestEntry` does.
+pub fn set_quests(world: &mut sim::SimWorld, quests: &[(String, i32)]) {
+    if quests.is_empty() {
+        return;
+    }
+    let mut state = world.script_state().clone();
+    for (tag, entry) in quests {
+        state.set_quest(tag, *entry, true);
     }
     world.set_script_state(state);
 }

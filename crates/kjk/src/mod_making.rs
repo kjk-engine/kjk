@@ -181,6 +181,12 @@ pub fn out_folder(service: &Service, out: &Path, who: &Who) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Writes `value` to the file `path` as JSON.
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| Error::bad(error.to_string()))?;
+    std::fs::write(path, bytes).map_err(|error| Error::io(path.display(), error))
+}
+
 /// Writes the profile of a test game to `folder`: the game with only the mod
 /// `found`, or with the active profile and the mod when `in_profile` is set.
 pub fn trial_profile(

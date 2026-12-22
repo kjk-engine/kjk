@@ -1,0 +1,496 @@
+//! `kjk mod try`: a mod in the game itself, without a window. The game runs
+//! in child processes with a time limit, so a mod that crashes or hangs it
+//! ends as a message with the game's log.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use mod_manager::{Error, Result, Service, trials};
+use record::RecordId;
+use serde::Serialize;
+use vfs::DirIndex;
+
+use crate::child_run::{ChildRun, Ended};
+use crate::cli_mod::OutputFormat;
+use crate::mod_checks;
+use crate::mod_making::{self, Found, Who};
+use crate::mod_scene::Picture;
+use crate::mod_trial::{self, Job, Plan, TrialWish};
+
+/// How long one run of the game may take.
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// How long the game may take to open its window before
+/// [`Window::LeaveOpen`] answers.
+const OPENS: Duration = Duration::from_secs(5);
+
+/// The most lines of the log in an answer.
+const MOST_LINES: usize = 40;
+
+/// Who plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Window {
+    /// kjk plays without a window and takes pictures.
+    #[default]
+    None,
+    /// A person plays in a window. The command ends together with the game.
+    UntilClosed,
+    /// A person plays in a window. The command ends as soon as the game is
+    /// open.
+    LeaveOpen,
+}
+
+/// What `kjk mod try` does.
+#[derive(Clone, Debug, Default)]
+pub struct TryWish {
+    /// The mod: a folder, or the name or ID of a mod in My mods or in the
+    /// library.
+    pub dir: PathBuf,
+    pub trial: TrialWish,
+    /// Whether the other mods of the active profile are there too.
+    pub in_profile: bool,
+    pub window: Window,
+    /// The folder for the pictures, or `None` for a folder that kjk empties
+    /// by itself.
+    pub out: Option<PathBuf>,
+}
+
+/// The answer of `kjk mod try`.
+#[derive(Debug, Default, Serialize)]
+pub struct TryAnswer {
+    #[serde(rename = "mod")]
+    pub id: String,
+    pub game: &'static str,
+    /// What the trial showed, in a sentence.
+    pub tried: String,
+    /// Every picture, in the order of `shown`.
+    pub pictures: Vec<String>,
+    pub shown: Vec<Picture>,
+    /// The lines of a conversation, or what a script called.
+    pub said: Vec<String>,
+    /// What `kjk mod check` found in the mod.
+    pub issues: Vec<String>,
+    /// The warnings and errors of the game. Those that name something of the
+    /// mod come first.
+    pub log: Vec<LogLine>,
+    /// How many more warnings and errors the log files have.
+    pub log_left_out: usize,
+    /// The whole log of each run.
+    pub log_files: Vec<String>,
+    pub notes: Vec<String>,
+    /// Why the game did not end as it should.
+    pub failure: Option<String>,
+}
+
+/// A warning or an error in the game's log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LogLine {
+    /// `warning` or `error`.
+    pub level: &'static str,
+    /// The part of the game that wrote the line.
+    pub from: String,
+    pub text: String,
+    /// How many times the line is in the log.
+    pub times: usize,
+    /// Whether the line names a file or a record of the mod.
+    pub names_mod: bool,
+}
+
+impl TryAnswer {
+    /// The answer as text.
+    pub fn said(&self) -> String {
+        let mut lines = vec![self.tried.clone()];
+        let pictures = self.shown.iter();
+        lines.extend(pictures.map(|picture| format!("  {}: {}", picture.shows, picture.file)));
+        let mut part = |title: &str, part: Vec<String>| {
+            if !part.is_empty() {
+                lines.push(title.into());
+                lines.extend(part.into_iter().map(|line| format!("  {line}")));
+            }
+        };
+        part("What was said and done:", self.said.clone());
+        part("What kjk mod check found:", self.issues.clone());
+        let mut log: Vec<String> = self.log.iter().map(LogLine::said).collect();
+        if self.log_left_out > 0 {
+            log.push(format!("The log has {} more.", self.log_left_out));
+        }
+        part("Warnings and errors of the game:", log);
+        part("The game's log:", self.log_files.clone());
+        lines.extend(self.notes.iter().cloned());
+        lines.extend(self.failure.iter().cloned());
+        lines.join("\n")
+    }
+
+    /// The exit code of the command: 2 when the game or a script failed.
+    pub fn code(&self) -> ExitCode {
+        match self.failure {
+            Some(_) => ExitCode::from(2),
+            None => ExitCode::SUCCESS,
+        }
+    }
+}
+
+impl LogLine {
+    fn said(&self) -> String {
+        let times = match self.times {
+            1 => String::new(),
+            times => format!(" ({times} times)"),
+        };
+        format!("{}: {}: {}{times}", self.level, self.from, self.text)
+    }
+}
+
+/// Tries a mod in the game, and calls `waiting` several times a second while
+/// it does so.
+pub fn try_mod(
+    service: &Service,
+    wish: &TryWish,
+    who: &Who,
+    waiting: &mut dyn FnMut(),
+) -> Result<TryAnswer> {
+    let found = mod_making::find_mod(service, &wish.dir, who)?;
+    let out = (wish.out.as_ref())
+        .map(|out| mod_making::out_folder(service, out, who))
+        .transpose()?;
+    let mut answer = TryAnswer {
+        id: found.manifest.id.clone(),
+        game: found.manifest.game.key(),
+        ..TryAnswer::default()
+    };
+    let issues = issues_of(&found, service);
+    let checked = issues.is_ok();
+    answer.issues = issues.unwrap_or_else(|errors| errors);
+    if !checked {
+        answer.tried = "kjk did not start the game, because the mod has errors.".into();
+        answer.failure = Some("Correct what kjk mod check found, and try again.".into());
+        return Ok(answer);
+    }
+    let folder = trials::new_folder(&service.paths, &found.manifest.id)?;
+    let profile = mod_making::trial_profile(service, &found, wish.in_profile, &folder)?;
+    let window = wish.window != Window::None;
+    let job = Job {
+        mod_dir: found.dir.clone(),
+        window,
+        wish: wish.trial.clone(),
+    };
+    mod_making::write_json(&folder.join(mod_trial::JOB), &job)?;
+    let game = Trial {
+        folder: &folder,
+        home: trials::home(&service.paths),
+        profile: &profile,
+        window,
+    };
+    if wish.window == Window::LeaveOpen {
+        let plan = game.leave_open(waiting)?;
+        answer.tried = plan.tried;
+        answer.notes = plan.notes;
+        answer
+            .notes
+            .push("The game is open. The trial does not change the player's own saves.".into());
+        return Ok(answer);
+    }
+    let names = names_of(&found);
+    let to = out.unwrap_or_else(|| folder.clone());
+    let mut log = String::new();
+    let (mut run, mut runs) = (0, 1);
+    while run < runs {
+        let ended = game.run(run, waiting)?;
+        let plan = game.plan(&ended)?;
+        if run == 0 {
+            runs = plan.runs.len();
+            answer.tried = plan.tried;
+            answer.said = plan.said;
+            answer.notes = plan.notes;
+            answer.failure = plan.failure;
+        }
+        let run_folder = game.folder_of(run);
+        answer.log_files.push(shown(&run_folder.join(LOG)));
+        if let Some(planned) = plan.runs.get(run) {
+            answer.collect(&planned.pictures, &ended, &to);
+        }
+        log.push_str(&ended.log);
+        if let Some(failure) = failure_of(&ended) {
+            answer.failure = Some(failure);
+            break;
+        }
+        run += 1;
+    }
+    let (lines, music) = read_log(&log, &names);
+    answer.log_left_out = lines.len().saturating_sub(MOST_LINES);
+    answer.log = lines.into_iter().take(MOST_LINES).collect();
+    let played = music.into_iter();
+    answer
+        .said
+        .extend(played.map(|file| format!("The game played the mod's music file {file}.")));
+    Ok(answer)
+}
+
+/// The log file in the folder of a run.
+const LOG: &str = "log.txt";
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+impl TryAnswer {
+    /// Copies the pictures `planned` of a run to the folder `to`. A run that
+    /// stopped early does not have all of them.
+    fn collect(&mut self, planned: &[Picture], ended: &Ended, to: &Path) {
+        let Some(from) = &ended.run_folder else {
+            return;
+        };
+        for picture in planned {
+            let target = to.join(&picture.file);
+            if std::fs::copy(from.join(&picture.file), &target).is_ok() {
+                self.pictures.push(shown(&target));
+                self.shown.push(Picture {
+                    file: shown(&target),
+                    shows: picture.shows.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// The runs of the game for one trial.
+struct Trial<'a> {
+    folder: &'a Path,
+    home: PathBuf,
+    profile: &'a Path,
+    window: bool,
+}
+
+impl Trial<'_> {
+    /// The working folder of the run `run`, with its log.
+    fn folder_of(&self, run: usize) -> PathBuf {
+        match run {
+            0 => self.folder.to_path_buf(),
+            run => self.folder.join(format!("run-{}", run + 1)),
+        }
+    }
+
+    /// Runs `with` with the child process of the run `run`.
+    fn child<T>(
+        &self,
+        run: usize,
+        with: impl FnOnce(&ChildRun) -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        let folder = self.folder_of(run);
+        std::fs::create_dir_all(&folder).map_err(|error| Error::io(folder.display(), error))?;
+        with(&ChildRun {
+            args: vec![
+                "--profile".into(),
+                self.profile.into(),
+                "run-trial".into(),
+                self.folder.into(),
+                run.to_string().into(),
+            ],
+            folder: &folder,
+            home: &self.home,
+            settings: self.settings()?,
+            limit: (!self.window).then_some(LIMIT),
+        })
+        .map_err(Error::bad)
+    }
+
+    /// The settings of the trial. Pictures are made with kjk's own settings.
+    /// A person plays with a copy of their settings.
+    fn settings(&self) -> Result<PathBuf> {
+        if !self.window {
+            return Ok(self.home.join("settings.json"));
+        }
+        let copy = self.folder.join("settings.json");
+        if let Some(own) = kjk_game::settings::file().filter(|own| own.is_file()) {
+            std::fs::copy(&own, &copy).map_err(|error| Error::io(own.display(), error))?;
+        }
+        Ok(copy)
+    }
+
+    fn run(&self, run: usize, waiting: &mut dyn FnMut()) -> Result<Ended> {
+        self.child(run, |child| child.wait(waiting))
+    }
+
+    /// What the child process decided. `ended` says why there is nothing,
+    /// when it is so.
+    fn plan(&self, ended: &Ended) -> Result<Plan> {
+        let made = self.planned().unwrap_or_else(|| {
+            Err(failure_of(ended).unwrap_or_else(|| "The game did not start.".into()))
+        });
+        made.map_err(Error::bad)
+    }
+
+    fn planned(&self) -> Option<std::result::Result<Plan, String>> {
+        let text = std::fs::read(self.folder.join(mod_trial::PLAN)).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    /// Opens the game for a person, and answers when it runs.
+    fn leave_open(&self, waiting: &mut dyn FnMut()) -> Result<Plan> {
+        let open =
+            |child: &ChildRun| child.leave_open(waiting, &|| self.planned().is_some(), OPENS);
+        match self.child(0, open)? {
+            Some(ended) => {
+                self.plan(&ended)?;
+                let why = failure_of(&ended).unwrap_or_else(|| "The game closed at once.".into());
+                Err(Error::bad(why))
+            }
+            None => self
+                .planned()
+                .unwrap_or_else(|| Ok(Plan::default()))
+                .map_err(Error::bad),
+        }
+    }
+}
+
+/// Why the run did not end as it should, with the last thing that the game
+/// printed outside its log.
+fn failure_of(ended: &Ended) -> Option<String> {
+    let failure = ended.failure.as_ref()?;
+    let log = plain(&ended.log);
+    let panic = log.lines().position(|line| line.contains("panicked at"));
+    let words = match panic {
+        // The line after the place of the panic says what went wrong.
+        Some(at) => log.lines().skip(at).take(2).collect::<Vec<_>>().join(" "),
+        None => {
+            let own = |line: &&str| !line.trim().is_empty() && entry(line).is_none();
+            let failed = |line: &&str| line.contains(" ERROR console: failed: ");
+            let mut lines = log.lines().rev();
+            let last = lines.clone().find(failed).or_else(|| lines.find(own));
+            last.unwrap_or("").trim().to_string()
+        }
+    };
+    Some(match words.as_str() {
+        "" => failure.clone(),
+        words => format!("{failure} The last message: {words}"),
+    })
+}
+
+/// What `kjk mod check` finds in the mod: warnings, or errors in `Err`.
+fn issues_of(found: &Found, service: &Service) -> std::result::Result<Vec<String>, Vec<String>> {
+    let discovery = kjk_game::discover();
+    let (_, text) = crate::cli_mod::exec_check_among(
+        &found.dir,
+        OutputFormat::Json,
+        false,
+        &discovery,
+        Some(&service.paths),
+    );
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    let warnings = report["warnings"].as_array().into_iter().flatten();
+    let texts = warnings.filter_map(|text| text.as_str().map(str::to_string));
+    match report["status"].as_str() {
+        Some("ok") => Ok(texts.collect()),
+        _ => Err((report["error"].as_str())
+            .map_or(text.as_str(), |error| error)
+            .lines()
+            .map(str::to_string)
+            .collect()),
+    }
+}
+
+/// The names in the game's log that belong to the mod: its ID, its files and
+/// its records. Short names are left out, because they are in other words
+/// too.
+fn names_of(found: &Found) -> Vec<String> {
+    let index = DirIndex::of_mod_folder(&found.dir).ok();
+    let files = (index.iter().flat_map(DirIndex::iter)).filter_map(|(rel, _)| {
+        let file = rel.rsplit('/').next()?;
+        Some(file.split('.').next()?.to_string())
+    });
+    let patches =
+        mod_checks::patches_of(&found.manifest, &found.dir).unwrap_or_else(|_| Vec::new());
+    let records = patches.iter().filter_map(|(_, patch)| match &patch.record {
+        RecordId::OverrideGff { resref, .. } => Some(resref.clone()),
+        RecordId::TwoDa { label, .. } => Some(label.clone()),
+        _ => None,
+    });
+    files
+        .chain(records)
+        .chain([found.manifest.id.clone()])
+        .filter(|name| name.len() > 4)
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
+/// Messages about the computer, the graphics driver, kjk itself, or a sound of
+/// the test area. Every run has them, also a run without mods.
+const NOISE: [&str; 8] = [
+    "symphonia",
+    "bevy_",
+    "wgpu",
+    "a pipeline compiled after the warm-up",
+    "CompositingSpace",
+    "Steam Workshop items",
+    "sound pl_plastsm_lock not played",
+    "sound *ssf/pc18/",
+];
+
+/// `log` without the colours.
+fn plain(log: &str) -> String {
+    let mut parts = log.split('\u{1b}');
+    let mut text = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        // A colour ends with the letter m.
+        text.push_str(part.split_once('m').map_or("", |(_, rest)| rest));
+    }
+    text
+}
+
+/// A line of the log: its level, the part of the game that wrote it, and the
+/// message.
+fn entry(line: &str) -> Option<(&str, &str, &str)> {
+    let (time, rest) = line.split_once(' ')?;
+    let dated = time.ends_with('Z') && time.starts_with(|c: char| c.is_ascii_digit());
+    let (level, rest) = rest.trim_start().split_once(' ')?;
+    let (from, text) = rest.split_once(": ")?;
+    dated.then_some((level, from, text.trim()))
+}
+
+/// The warnings and errors in `log`, those with one of the names `names`
+/// first, and the music files with such a name that the game played.
+pub fn read_log(log: &str, names: &[String]) -> (Vec<LogLine>, Vec<String>) {
+    let named = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        names.iter().any(|name| text.contains(name.as_str()))
+    };
+    let mut lines: Vec<LogLine> = Vec::new();
+    let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut music = Vec::new();
+    for line in plain(log).lines() {
+        let found = match entry(line) {
+            Some(("WARN", from, text)) => ("warning", from, text),
+            Some(("ERROR", from, text)) => ("error", from, text),
+            Some((_, "sound", text)) => {
+                let file = text.strip_prefix("plays track=music file=");
+                let file = file.and_then(|rest| rest.split(' ').next());
+                if let Some(file) = file.filter(|file| named(file))
+                    && !music.iter().any(|played| played == file)
+                {
+                    music.push(file.to_string());
+                }
+                continue;
+            }
+            None if line.contains("panicked at") => ("error", "kjk", line.trim()),
+            _ => continue,
+        };
+        let (level, from, text) = found;
+        if NOISE.iter().any(|noise| line.contains(noise)) {
+            continue;
+        }
+        let at = *(seen.entry((from.to_string(), text.to_string()))).or_insert(lines.len());
+        match lines.get_mut(at) {
+            Some(line) => line.times += 1,
+            None => lines.push(LogLine {
+                level,
+                from: from.to_string(),
+                text: text.to_string(),
+                times: 1,
+                names_mod: named(text),
+            }),
+        }
+    }
+    lines.sort_by_key(|line| (!line.names_mod, line.level != "error"));
+    (lines, music)
+}

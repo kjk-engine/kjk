@@ -395,6 +395,7 @@ fn net_play_options<'a>(
         guests: sim::Guests::Avatars,
         sim_blades: false,
         globals: &[],
+        quests: &[],
         scripts: &[],
         followers: &[],
         gold: None,
@@ -1134,17 +1135,34 @@ pub fn jedi_academy_here(discovery: &vfs::Discovery) -> JediAcademy {
     JediAcademy::installed(discovery.get(Game::JediAcademy).is_some())
 }
 
-/// The installs, with `default` for a variable that nothing else sets.
-fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
+/// Reads a variable about the installs from the environment, the player's
+/// choice or the `.env` file, in this order.
+fn install_var() -> impl Fn(&str) -> Option<String> {
     let chosen = settings::chosen_installs();
     let env_file = dotenv::load(Path::new(".env"));
-    let mut discovery = vfs::discover(|name| {
+    move |name| {
         std::env::var(name)
             .ok()
             .or_else(|| chosen.get(name).cloned())
             .or_else(|| env_file.get(name).cloned())
-            .or_else(|| default(name))
-    });
+    }
+}
+
+/// The variables with which another process finds the same installs as this
+/// one, whatever its settings and its working folder are.
+pub fn install_vars() -> Vec<(&'static str, String)> {
+    let var = install_var();
+    let names = Game::ALL.into_iter().map(Game::env_var);
+    names
+        .chain([vfs::JA_MOD_VAR, vfs::WORKSHOP_VAR])
+        .filter_map(|name| Some((name, var(name)?)))
+        .collect()
+}
+
+/// The installs, with `default` for a variable that nothing else sets.
+fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
+    let var = install_var();
+    let mut discovery = vfs::discover(|name| var(name).or_else(|| default(name)));
     if no_ja_enabled() {
         discovery
             .installs

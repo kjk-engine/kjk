@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
+use crate::mod_try::{self, TryAnswer, TryWish};
 
 /// The flags that every manager command takes.
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -580,6 +581,19 @@ pub(crate) fn preview(wish: &PreviewWish, actor: Option<String>, json: bool) -> 
     let answer =
         service().and_then(|service| mod_preview::preview(&service, wish, &who(actor), &mut || {}));
     finish(&flags, answer, PreviewAnswer::said)
+}
+
+/// `kjk mod try`.
+pub(crate) fn try_mod(wish: &TryWish, actor: Option<String>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    let answer =
+        service().and_then(|service| mod_try::try_mod(&service, wish, &who(actor), &mut || {}));
+    let code = answer.as_ref().ok().map(TryAnswer::code);
+    let printed = finish(&flags, answer, TryAnswer::said);
+    code.unwrap_or(printed)
 }
 
 /// Whether an AI coding tool runs this command

@@ -104,6 +104,11 @@ pub(crate) struct PlayArgs {
     /// `advanced`, or a registered combat mode id
     #[arg(long)]
     combat_mode: Option<String>,
+    /// The journal entry that a quest has reached before the first step,
+    /// TAG=ENTRY; repeatable. TAG is the quest's tag and ENTRY is the ID of
+    /// the entry
+    #[arg(long = "quest", value_parser = by_hand::parse_global)]
+    quests: Vec<(String, i32)>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -361,6 +366,7 @@ pub(crate) fn run(
         aim,
         saber_rules,
         combat_mode,
+        quests,
     } = args;
     let run_profile = match crate::cli_profile::load_flag_with_file(profile_flag) {
         Ok(loaded) => loaded,
@@ -546,6 +552,7 @@ pub(crate) fn run(
         replay,
         seat,
         globals: &globals,
+        quests: &quests,
         scripts: &scripts,
         followers: &followers,
         gold,

@@ -506,25 +506,34 @@ fn a_test_game_has_the_right_mods() {
     );
 }
 
-/// The second process has its own kjk folder. kjk says how it ended, also
-/// when it ends with an error or does not end at all.
+/// The second process has its own kjk folder and no sound. kjk says how it
+/// ended, also when it ends with an error or does not end at all. Only a game
+/// that a person plays has no time limit, and it has sound.
 #[cfg(unix)]
 #[test]
 fn a_second_process_that_hangs_is_stopped() {
     use kjk::child_run::ChildRun;
     let temp = Temp::new("child-run");
     let home = temp.0.join("home");
-    let run = |script: &str| {
+    let limited = |script: &str, limit| {
         let run = ChildRun {
             args: vec!["-c".into(), script.into()],
             folder: &temp.0,
             home: &home,
-            limit: Duration::from_secs(1),
+            settings: temp.0.join("own.json"),
+            limit,
         };
         let mut waited = 0;
         let ended = run.wait_for(Path::new("/bin/sh"), &mut || waited += 1);
         (ended.expect("starts the program"), waited)
     };
+    let run = |script: &str| limited(script, Some(Duration::from_secs(1)));
+    let says = "echo \"mute $KJK_MUTE, limit $KJK_RUN_LIMIT\"; echo $KJK_SETTINGS";
+    let settings = temp.0.join("own.json").display().to_string();
+    for (limit, sound) in [(Some(5), "mute 1, limit 5"), (None, "mute , limit ")] {
+        let (ended, _) = limited(says, limit.map(Duration::from_secs));
+        assert_eq!(ended.log, format!("{sound}\n{settings}\n"));
+    }
     let (ended, _) = run("echo \"run folder: $KJK_HOME/pictures\"; echo $KJK_SAVES >&2");
     assert_eq!(ended.failure, None);
     assert_eq!(ended.run_folder, Some(home.join("pictures")));

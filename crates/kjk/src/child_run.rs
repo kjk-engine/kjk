@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// The variable with the number of seconds after which a child process ends
@@ -15,14 +15,22 @@ const LIMIT_VAR: &str = "KJK_RUN_LIMIT";
 /// does so only when the parent is gone.
 const GRACE: Duration = Duration::from_secs(10);
 
+/// The time between two looks at a run.
+const TICK: Duration = Duration::from_millis(100);
+
 /// One run of this program.
 pub struct ChildRun<'a> {
     pub args: Vec<OsString>,
     /// The working folder. The run's output goes to `log.txt` in it.
     pub folder: &'a Path,
-    /// The kjk folder of the run, with its settings, saves and logs.
+    /// The kjk folder of the run, with its saves and logs.
     pub home: &'a Path,
-    pub limit: Duration,
+    /// The file with the settings of the run. Without the file, the run has
+    /// kjk's own settings.
+    pub settings: PathBuf,
+    /// How long the run may take, or `None` for a game that a person plays,
+    /// which also has sound.
+    pub limit: Option<Duration>,
 }
 
 /// How a run ended.
@@ -43,48 +51,101 @@ impl ChildRun<'_> {
         self.wait_for(&program, waiting)
     }
 
-    /// The same as [`ChildRun::wait`] for the program `program`.
-    pub fn wait_for(&self, program: &Path, waiting: &mut dyn FnMut()) -> Result<Ended, String> {
+    /// Runs this program and leaves it open. The answer is `None` once
+    /// `ready` says that the run has begun and it goes on for `more`. A run
+    /// that ends before that is answered as [`ChildRun::wait`] does.
+    pub fn leave_open(
+        &self,
+        waiting: &mut dyn FnMut(),
+        ready: &dyn Fn() -> bool,
+        more: Duration,
+    ) -> Result<Option<Ended>, String> {
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut child = self.start(&program)?;
+        let mut since = None;
+        loop {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                return self.ended(Some(status), None).map(Some);
+            }
+            if since.is_none() && ready() {
+                since = Some(Instant::now());
+            }
+            if since.is_some_and(|since| since.elapsed() > more) {
+                // The system keeps an ended process until somebody asks how it
+                // ended.
+                std::thread::spawn(move || child.wait());
+                return Ok(None);
+            }
+            waiting();
+            std::thread::sleep(TICK);
+        }
+    }
+
+    fn log(&self) -> PathBuf {
+        self.folder.join("log.txt")
+    }
+
+    fn start(&self, program: &Path) -> Result<Child, String> {
         let said = |error: std::io::Error| error.to_string();
         std::fs::create_dir_all(self.home).map_err(said)?;
-        let log = self.folder.join("log.txt");
+        let log = self.log();
         let out =
             std::fs::File::create(&log).map_err(|error| format!("{}: {error}", log.display()))?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(&self.args)
             .current_dir(self.folder)
+            .envs(kjk_game::install_vars())
             .env("KJK_HOME", self.home)
-            .env("KJK_SETTINGS", self.home.join("settings.json"))
+            .env("KJK_SETTINGS", &self.settings)
             .env("KJK_SAVES", self.home.join("saves"))
             .env("KJK_STORE", kjk_game::installs::mod_store().root())
-            .env(LIMIT_VAR, self.limit.as_secs().to_string())
             .stdin(Stdio::null())
             .stdout(out.try_clone().map_err(said)?)
             .stderr(out)
-            .spawn()
-            .map_err(said)?;
+            .env(kjk_game::splash::NO_SPLASH, "1");
+        if let Some(limit) = self.limit {
+            command
+                .env(LIMIT_VAR, limit.as_secs().to_string())
+                .env(kjk_game::sound::MUTE, "1");
+        }
+        command.spawn().map_err(said)
+    }
+
+    /// The same as [`ChildRun::wait`] for the program `program`.
+    pub fn wait_for(&self, program: &Path, waiting: &mut dyn FnMut()) -> Result<Ended, String> {
+        let said = |error: std::io::Error| error.to_string();
+        let mut child = self.start(program)?;
         let started = Instant::now();
-        let status = loop {
+        let (status, late) = loop {
             if let Some(status) = child.try_wait().map_err(said)? {
-                break Some(status);
+                break (Some(status), None);
             }
-            if started.elapsed() > self.limit {
+            if let Some(limit) = self.limit.filter(|limit| started.elapsed() > *limit) {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
+                break (None, Some(limit));
             }
             waiting();
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(TICK);
         };
-        let bytes = std::fs::read(&log).map_err(said)?;
+        self.ended(status, late)
+    }
+
+    /// How a run ended, with the status `status` or because it took longer
+    /// than `late`.
+    fn ended(&self, status: Option<ExitStatus>, late: Option<Duration>) -> Result<Ended, String> {
+        let bytes = std::fs::read(self.log()).map_err(|error| error.to_string())?;
         let log = String::from_utf8_lossy(&bytes).into_owned();
-        let failure = match status {
-            None => Some(format!(
+        let failure = match (status, late) {
+            (_, Some(limit)) => Some(format!(
                 "The game did not end after {} seconds, so kjk stopped it.",
-                self.limit.as_secs()
+                limit.as_secs()
             )),
-            Some(status) if status.success() => None,
-            Some(status) => Some(format!("The game ended with an error ({status}).")),
+            (Some(status), _) if !status.success() => {
+                Some(format!("The game ended with an error ({status})."))
+            }
+            _ => None,
         };
         Ok(Ended {
             run_folder: crate::run_folder::run_folder(&log).map(|folder| self.folder.join(folder)),

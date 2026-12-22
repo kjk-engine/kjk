@@ -5,15 +5,18 @@
 //!
 //! These commands exist only in builds with the `editor_tools` feature.
 //! The default features and the `probes` feature both turn `editor_tools`
-//! on. The player's kjk is built without it, so it has none of them.
+//! on. The player's kjk is built without it, so it has none of them. It runs
+//! the conversations of a mod with `kjk mod try --talk`, which uses the same
+//! code (`conversation`).
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "editor_tools")]
 use std::process::ExitCode;
 
 use sim::script::dialogue::Pick;
 use vfs::{Discovery, Game};
 
-use crate::by_hand::{give_items, set_globals, talk_to, with_skills};
+use crate::by_hand::{give_items, set_globals, set_quests, talk_to, with_skills};
 use crate::lifecycle::Installer;
 use kjk_game::transcript::{speakers, transcript};
 
@@ -26,6 +29,8 @@ pub struct Run {
     pub picks: Vec<u8>,
     pub arrive: Option<String>,
     pub globals: Vec<(String, i32)>,
+    /// The journal entries that quests have reached at the start.
+    pub quests: Vec<(String, i32)>,
     /// The object the player uses at the start (`--talk`, `--dialog`).
     pub talk: Option<crate::by_hand::Talk>,
     pub skills: Vec<(usize, u8)>,
@@ -46,6 +51,10 @@ pub struct Run {
     /// A conversation added to the module's library before it runs, by
     /// name, where nothing names it yet (`try_conversation`).
     pub added: Option<(String, fmt_odyssey::dlg::Dlg)>,
+    /// How long (ms) a run of `conversation` goes on after the conversation's
+    /// end, for what its scripts delay. Without it, the run lasts for all of
+    /// `seconds`.
+    pub after_ms: Option<u64>,
 }
 
 /// A run stepped (`play`): its world at the end, the level's library, each
@@ -141,6 +150,7 @@ pub(crate) fn play_watched(
         let _ = crate::by_hand::place(&mut world, crate::by_hand::Spot { soles, facing: yaw });
     }
     set_globals(&mut world, &run.globals);
+    set_quests(&mut world, &run.quests);
     give_items(&mut world, &run.items)?;
     let explicit_spot = run
         .placed_party
@@ -333,6 +343,7 @@ pub(crate) fn dialog_name(given: &str) -> String {
 /// runs out), stepped `seconds`. Prints the transcript: each line, each
 /// offer and each pick, then what the conversation's own scripts called,
 /// and the scripts' faults.
+#[cfg(feature = "editor_tools")]
 pub fn try_conversation(
     discovery: &Discovery,
     game: &str,
@@ -364,6 +375,7 @@ pub fn try_conversation(
     }
 }
 
+#[cfg(feature = "editor_tools")]
 pub(crate) fn try_conversation_lines(
     discovery: &Discovery,
     game: &str,
@@ -373,13 +385,66 @@ pub(crate) fn try_conversation_lines(
     seconds: u64,
     profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> Result<Vec<String>, String> {
+    let run = Run {
+        seconds,
+        picks,
+        ..Run::default()
+    };
+    conversation(discovery, (game, module), (Some(dialog), on), run, profile)
+        .map(|talked| talked.lines)
+}
+
+/// What a conversation that ran without a window did.
+pub(crate) struct Talked {
+    /// The transcript, and what the conversation's scripts did.
+    pub lines: Vec<String>,
+    /// The replies that the player took, each by its place among those
+    /// offered, from 1.
+    pub answers: Vec<u8>,
+    /// Whether a line wrote an entry into the journal.
+    pub journal: bool,
+    /// Whether every script that ran did so without a fault.
+    pub well: bool,
+}
+
+/// Runs a conversation of the module `module`: the player talks to the object
+/// with the tag `on`. The object starts its own conversation, or `dialog` when
+/// it is given. `run` says how the player answers, for how long the module
+/// runs, and what the player has at the start.
+pub(crate) fn conversation(
+    discovery: &Discovery,
+    (game, module): (&str, &str),
+    (dialog, on): (Option<&str>, &str),
+    run: Run,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> Result<Talked, String> {
     let game = Game::from_key(game)
         .filter(|game| *game != Game::JediAcademy)
         .ok_or(format!("{game:?}: use k1 or tsl"))?;
     let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
     let installer = Installer::open_with_profile(discovery, game, anims, true, profile)?;
     // Read through the install's layers.
-    let dialog = dialog_name(dialog);
+    let own = || {
+        let prepared = installer.prepare_one(module, None)?;
+        let data = prepared
+            .plan
+            .level
+            .module()
+            .ok_or("the module did not install")?;
+        let object = data
+            .objects()
+            .find(|object| object.tag.eq_ignore_ascii_case(on))
+            .ok_or(format!("no object of {module} is tagged {on}"))?;
+        if object.conversation.is_empty() {
+            return Err(format!("{on} has no conversation"));
+        }
+        Ok(object.conversation.clone())
+    };
+    let asked = dialog.map(dialog_name);
+    let dialog = match &asked {
+        Some(dialog) => dialog.clone(),
+        None => own()?.to_ascii_lowercase(),
+    };
     let bytes = installer
         .resolver(module)?
         .read(&dialog, fmt_odyssey::ResType::DLG)
@@ -401,25 +466,35 @@ pub(crate) fn try_conversation_lines(
         .map(|script| script.to_ascii_lowercase())
         .collect();
     let run = Run {
-        seconds,
-        picks,
         talk: Some(crate::by_hand::Talk {
             tag: on.to_string(),
-            dialog: Some(dialog.clone()),
+            dialog: asked.clone(),
         }),
         read_ms: 500,
-        added: Some((dialog.clone(), dlg)),
-        ..Run::default()
+        added: asked.is_some().then(|| (dialog.clone(), dlg)),
+        ..run
     };
+    let after_ms = run.after_ms;
+    // When the conversation was last there.
+    let mut last = None;
     let Played {
         world,
         library,
         names,
+        answers,
         ..
-    } = play(&installer, module, &run)?;
+    } = play_watched(&installer, module, &run, &mut |step| {
+        if !step.snapshot.talk.conversations.is_empty() {
+            last = Some(step.now);
+        }
+        let over = last.zip(after_ms);
+        over.is_none_or(|(last, after)| step.now < last + after)
+    })?;
     let report = world.script_report();
     let talk = |strref| installer.text(strref);
     let mut tokens = BTreeMap::new();
+    let journal = (report.talk.iter())
+        .any(|line| matches!(line, sim::script::dialogue::Line::Journal { .. }));
     let mut lines: Vec<String> = report
         .talk
         .iter()
@@ -459,5 +534,10 @@ pub(crate) fn try_conversation_lines(
     for name in report.missing.keys() {
         lines.push(format!("missing script: {name}"));
     }
-    Ok(lines)
+    Ok(Talked {
+        lines,
+        answers: answers.into_iter().map(|(_, reply)| reply).collect(),
+        journal,
+        well: report.faults.is_empty(),
+    })
 }

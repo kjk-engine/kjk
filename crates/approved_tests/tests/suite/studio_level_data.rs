@@ -2510,6 +2510,7 @@ assets = true
             replay,
             seat: 0,
             globals: &[],
+            quests: &[],
             scripts: &[],
             followers: &[],
             gold: None,

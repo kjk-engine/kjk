@@ -61,6 +61,7 @@ The check finds these mistakes in the content of a mod:
 - An item has no icon.
 - Clothes have no picture for one of the bodies that a player can choose.
 - An item's `BaseItem` is no row of `baseitems.2da`.
+- The game cannot play a sound or a piece of music.
 - A model has a number that the game or another mod already uses. The message names a number that is free.
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
@@ -95,3 +96,55 @@ kjk mod preview kylo-saber w_lghtsbr_001
 | `--json` | Prints the answer as one JSON object. |
 
 The pictures are made in a second process with its own settings and saves. A file that crashes the game ends as an error message, and the player's settings and saves stay as they are.
+
+## Trying the mod in the game
+
+```sh
+kjk mod try kylo-saber
+```
+
+`kjk mod try` starts the game with only this mod, plays for a few seconds and takes pictures. It opens no window and makes no sound. The game uses its own settings and saves for this, so the player's saves stay as they are. The game ends by itself. When it hangs, kjk stops it after three minutes.
+
+Without an option kjk tries the first of these things that the mod adds:
+
+1. An item. A character in a test area holds or wears it. With a weapon, the character also fights an enemy, and a lightsaber is lit. The last picture is the equipment screen with the item's name and description.
+2. A Force power. A Jedi in the test area casts it at an enemy.
+3. A character with a conversation. The player talks to this character.
+4. A change to an area. The pictures show the place where the player comes into the area, and each new thing from three sides.
+5. Files for the menus or the music. The pictures show the main menu and five other screens.
+
+Any other mod is tried in a fight in the test area. When the mod has more to try, the answer lists the options for it.
+
+| Option | What it does |
+| --- | --- |
+| `--give <item>` | Gives the item with this template to the player, who holds or wears it. `<item>=3` gives three. Use the option again for more items, which the player has in the inventory. |
+| `--power <label>` | Casts the Force power with this label in `spells.2da`. |
+| `--talk <tag>` | Talks to the character with this tag. |
+| `--picks 1,2` | Says which reply the player chooses each time, counted from 1. Without this option the player takes the first reply. |
+| `--quest <tag>=<entry>` | Starts with the quest at this journal entry. |
+| `--script <script>` | Runs this script and prints each function that it calls. `--on <tag>` runs it for that object. Without `--on` it runs for the player. |
+| `--module <module>` | Uses this module of the game for the conversation, the script or the pictures of an area. |
+| `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
+| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager, which keeps the last 20 runs. |
+| `--window` | Opens the game in a window, so that a person can play. The command ends when the game is closed. |
+| `--json` | Prints the answer as one JSON object. |
+
+The answer has these parts:
+
+- `tried` says in a sentence what the trial showed.
+- `pictures` lists the pictures, and `shown` says what each one shows.
+- `said` has the lines of a conversation with their replies, the journal entries, and the functions that the scripts called.
+- `issues` has what `kjk mod check` finds in the mod.
+- `log` has the warnings and errors of the game. Those with `names_mod` name a file or a record of the mod, and they come first. `log_files` lists the whole logs.
+- `failure` says why the game did not end as it should. The exit code is 2 then, and it is 0 otherwise. kjk does not start the game when the mod has an error, and `failure` says so.
+
+A fight uses Jedi Academy's rules when that game is installed, and otherwise KOTOR's own rules. Without Jedi Academy the pictures cannot show how a character casts a Force power.
+
+### Scripts and conversations
+
+```sh
+kjk mod try my-quest --talk my_quest --picks 1
+kjk mod try my-quest --script my_quest_pay --on my_quest
+```
+
+The first command runs the conversation twice. The first time it prints each line, each offered reply, each journal entry and what the conversation's scripts called. The second time it takes pictures of the same conversation in the game. The second command runs one script and takes no pictures.

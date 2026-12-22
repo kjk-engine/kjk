@@ -133,7 +133,7 @@ pub fn preview(
         name: wish.name.clone(),
         turn: wish.turn,
     };
-    write_json(&folder.join(JOB), &job)?;
+    mod_making::write_json(&folder.join(JOB), &job)?;
     let ended = ChildRun {
         args: vec![
             "--profile".into(),
@@ -143,7 +143,8 @@ pub fn preview(
         ],
         folder: &folder,
         home: &trials::home(&service.paths),
-        limit: LIMIT,
+        settings: trials::home(&service.paths).join("settings.json"),
+        limit: Some(LIMIT),
     }
     .wait(waiting)
     .map_err(Error::bad)?;
@@ -245,11 +246,6 @@ fn open(game: Game, profile: &vfs::profile::Profile) -> Result<Arc<kjk_game::ins
         .map_err(Error::bad)
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(|error| Error::bad(error.to_string()))?;
-    std::fs::write(path, bytes).map_err(|error| Error::io(path.display(), error))
-}
-
 /// The child process: makes the scene of the job in `folder` with the mods of
 /// `profile`, and writes the answer. It returns the scene and the script that
 /// takes the pictures.
@@ -262,7 +258,7 @@ pub fn draw(
         scene_of(&job, profile, &discovery, folder)
     });
     let answer = made.as_ref().map(|(.., preview)| preview);
-    write_json(&folder.join(ANSWER), &answer).map_err(|error| error.message)?;
+    mod_making::write_json(&folder.join(ANSWER), &answer).map_err(|error| error.message)?;
     made.map(|(scene, script, _)| (scene, script))
 }
 

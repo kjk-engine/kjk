@@ -170,6 +170,52 @@ fn names_in<'a>(patch: &'a RecordPatch) -> Vec<Named<'a>> {
     found
 }
 
+/// Something that a mod puts into an area.
+pub(crate) struct Placed {
+    pub(crate) module: String,
+    /// The type of the template, such as `.utc` for a character.
+    pub(crate) kind: ResType,
+    pub(crate) template: String,
+    /// The place, in metres.
+    pub(crate) at: [f32; 3],
+}
+
+/// What `patch` puts into the area of a module.
+pub(crate) fn placed(patch: &RecordPatch) -> Vec<Placed> {
+    let RecordId::ModuleGff { module, .. } = &patch.record else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (list, kind) in &PLACED {
+        for value in patch.fields.get(*list).into_iter().flat_map(values) {
+            each_table(Some(list), value, &mut |_, fields| {
+                let place = |axis: &str| {
+                    let long = format!("{axis}Position");
+                    match fields.get(&long).or_else(|| fields.get(axis)) {
+                        Some(FieldValue::Float(at)) => Some(*at as f32),
+                        Some(FieldValue::Int(at)) => Some(*at as f32),
+                        _ => None,
+                    }
+                };
+                let template = fields
+                    .get("TemplateResRef")
+                    .or_else(|| fields.get("ResRef"));
+                if let (Some(FieldValue::Str(template)), Some(x), Some(y), Some(z)) =
+                    (template, place("X"), place("Y"), place("Z"))
+                {
+                    found.push(Placed {
+                        module: module.clone(),
+                        kind: kind.restype,
+                        template: template.to_ascii_lowercase(),
+                        at: [x, y, z],
+                    });
+                }
+            });
+        }
+    }
+    found
+}
+
 /// The journal entries that a conversation writes, each with the quest's tag
 /// and the entry's number.
 fn entries_in(patch: &RecordPatch) -> Vec<(&str, i64)> {

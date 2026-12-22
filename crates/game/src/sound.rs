@@ -208,6 +208,12 @@ pub fn kotor_music_file(resolver: &Resolver, resref: &str) -> Option<Vec<u8>> {
     resolver.music(resref)?.read().ok()
 }
 
+/// Whether KOTOR's sounds and music can be the file `bytes`. It decodes the
+/// start of the file. The error says why the game cannot play it.
+pub fn check_kotor_file(bytes: &[u8]) -> Result<(), String> {
+    audio::Stream::kotor(bytes).map(drop)
+}
+
 impl Bank {
     /// Merges another loaded sound bank into this one.
     pub fn extend(&mut self, other: Bank) {

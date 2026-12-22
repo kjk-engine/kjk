@@ -113,6 +113,67 @@ pub enum ModCommand {
         #[arg(long)]
         actor: Option<String>,
     },
+    /// Tries a mod in the game without a window, and takes pictures. It puts an
+    /// item of the mod into the hand of a character in a test area, casts a
+    /// Force power, plays a conversation, runs a script, or shows an area or
+    /// the menus. Without an option it tries the first thing that the mod adds.
+    /// The game has only this mod, and it ends by itself.
+    Try {
+        /// The mod: a folder, or the name or ID of a mod in My mods or in the
+        /// library.
+        #[arg(value_name = "MOD")]
+        dir: PathBuf,
+        /// Give the player this item, as TEMPLATE or TEMPLATE=COUNT. The
+        /// character holds or wears the first one. Repeatable.
+        #[arg(long, value_name = "ITEM")]
+        give: Vec<String>,
+        /// Cast this Force power at an enemy. It is a label or a row number of
+        /// spells.2da.
+        #[arg(long)]
+        power: Option<String>,
+        /// Talk to the character or the object with this tag. The answer has
+        /// every line, every script and every journal entry.
+        #[arg(long, value_name = "TAG")]
+        talk: Option<String>,
+        /// The player's replies, by their place among those offered, from 1,
+        /// such as 2,1. The first reply is the default.
+        #[arg(long, value_delimiter = ',', requires = "talk")]
+        picks: Vec<u8>,
+        /// Start with this entry of a quest in the journal, TAG=ENTRY.
+        /// Repeatable.
+        #[arg(long = "quest", value_name = "TAG=ENTRY", requires = "talk")]
+        quests: Vec<String>,
+        /// Run this script once, and print every function that it called.
+        #[arg(long, conflicts_with_all = ["give", "power", "talk"])]
+        script: Option<String>,
+        /// The tag of the object that the script runs for. The default is the
+        /// player.
+        #[arg(long, value_name = "TAG", requires = "script")]
+        on: Option<String>,
+        /// The module for the conversation or the script, such as tar_m02aa.
+        /// Without another option, the pictures show the area of this module.
+        #[arg(long)]
+        module: Option<String>,
+        /// Use the other mods of the active profile too. A mod that needs
+        /// other mods needs this.
+        #[arg(long)]
+        in_profile: bool,
+        /// Open the game in a window, for a person who wants to play. An AI
+        /// uses this only when the player asks for it.
+        #[arg(long)]
+        window: bool,
+        /// The folder for the pictures. Without it, they go to a folder that
+        /// kjk empties by itself.
+        #[arg(long, conflicts_with = "window")]
+        out: Option<PathBuf>,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Who asks. The default is the KJK_ACTOR variable, or "Command
+        /// line".
+        #[arg(long)]
+        actor: Option<String>,
+    },
     /// Converts a mod's models (`models/*.glb`) and pictures
     /// (`textures/*.png`) ahead of time, and builds its WASM modules from the
     /// Rust crates in `wasm/` and `view_wasm/`. kjk also converts models and
@@ -305,6 +366,43 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 out,
             };
             return crate::cli_manager::preview(&wish, actor, json);
+        }
+        ModCommand::Try {
+            dir,
+            give,
+            power,
+            talk,
+            picks,
+            quests,
+            script,
+            on,
+            module,
+            in_profile,
+            window,
+            out,
+            json,
+            actor,
+        } => {
+            let wish = crate::mod_try::TryWish {
+                dir,
+                trial: crate::mod_trial::TrialWish {
+                    give,
+                    power,
+                    talk,
+                    picks,
+                    quests,
+                    script,
+                    on,
+                    module,
+                },
+                in_profile,
+                window: match window {
+                    true => crate::mod_try::Window::UntilClosed,
+                    false => crate::mod_try::Window::None,
+                },
+                out,
+            };
+            return crate::cli_manager::try_mod(&wish, actor, json);
         }
         ModCommand::Check {
             path,

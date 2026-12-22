@@ -544,6 +544,8 @@ pub(crate) fn run(
                         read_ms: 0,
                         added: None,
                         placed_party: Vec::new(),
+                        quests: Vec::new(),
+                        after_ms: None,
                     },
                 )
             }

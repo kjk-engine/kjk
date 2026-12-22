@@ -51,6 +51,8 @@ pub mod mod_preview;
 pub mod mod_scene;
 mod mod_template_art;
 pub mod mod_templates;
+pub mod mod_trial;
+pub mod mod_try;
 pub mod model_numbers;
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -60,10 +62,10 @@ pub mod rig_measure;
 mod room_export;
 mod rules_page;
 mod run_folder;
-#[cfg(feature = "editor_tools")]
+#[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
-#[cfg(feature = "editor_tools")]
+#[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod talk_run;
 mod texture_export;
 
@@ -482,6 +484,15 @@ enum Command {
     DrawPreview {
         /// The folder with the job.
         folder: std::path::PathBuf,
+    },
+    /// Run the game for `kjk mod try`, which starts this command as another
+    /// process.
+    #[command(hide = true)]
+    RunTrial {
+        /// The folder with the job.
+        folder: std::path::PathBuf,
+        /// Which of the trial's runs this is, from 0.
+        run: usize,
     },
     /// Open a model in the viewer (takes --cmds and --headless like a run).
     View {
@@ -1555,6 +1566,30 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     code
 }
 
+/// Goes on as the program with the arguments `args` and the profile
+/// `profile`. The arguments must not be options that `run` turns into
+/// variables, such as `--mute`, because other threads run already.
+fn run_line(profile: &std::path::Path, args: Vec<String>) -> ExitCode {
+    let line = [std::ffi::OsString::from("kjk"), "--profile".into()]
+        .into_iter()
+        .chain([profile.as_os_str().to_owned()])
+        .chain(args.into_iter().map(Into::into))
+        .collect::<Vec<_>>();
+    match on_cli_thread(move || Cli::try_parse_from(line)) {
+        Ok(cli) => {
+            if let Some(game) = cli.game {
+                kjk_game::screens::choose(game);
+            }
+            let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
+            dispatch(cli, size)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
     if let Some(id) = &cli.load
         && (cli.command.is_some() || !saves::valid_id(id))
@@ -1833,6 +1868,24 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                     size,
                     runtime::Scene::Loaded(Box::new(loaded)),
                 ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::RunTrial { folder, run }) => {
+            let Some(path) = cli.profile else {
+                return ExitCode::from(2);
+            };
+            let profile = match cli_profile::load_flag(Some(&path)) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => return ExitCode::from(2),
+                Err(code) => return code,
+            };
+            match mod_trial::arguments(&folder, run, &profile) {
+                Ok(Some(args)) => run_line(&path, args),
+                Ok(None) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
                     ExitCode::FAILURE

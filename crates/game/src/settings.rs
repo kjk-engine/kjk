@@ -1995,7 +1995,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 
 /// The settings' file: the folder's `settings.json`, or the one
 /// `KJK_SETTINGS` names (scripted runs, tests).
-pub(crate) fn file() -> Option<PathBuf> {
+pub fn file() -> Option<PathBuf> {
     std::env::var_os("KJK_SETTINGS")
         .map(PathBuf::from)
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
