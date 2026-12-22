@@ -261,21 +261,13 @@ impl GpuStreamingClass {
     }
 
     /// Effective soft resident VRAM budget for `CellVramLedger` watermark
-    /// checks. With a video memory budget to keep to, it is at most the
-    /// usable limit (`video_memory::usable_limit`).
+    /// checks. The cell streamer reads it only while the video memory
+    /// authority has no budget (`video_memory::active`). With a budget, the
+    /// authority's own room decides.
     pub fn effective_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
         if let Some(forced) = self.soft_budget_override_bytes {
             return forced;
         }
-        let tier = self.tier_soft_vram_budget(budget);
-        match crate::video_memory::usable_limit() {
-            Some(usable) => tier.min(usize::try_from(usable).unwrap_or(usize::MAX)),
-            None => tier,
-        }
-    }
-
-    /// The soft budget from the tier and the card's size alone.
-    fn tier_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
         let base = if self.low_vram || self.device_class != GpuDeviceClass::Discrete {
             512 * MIB as usize
         } else {

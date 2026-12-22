@@ -112,7 +112,9 @@ pub enum Pressure {
     /// Nothing is left. On top of `Tight`, new textures are made smaller.
     Critical = 2,
     /// The driver refused an allocation within the last `EMERGENCY_FRAMES`
-    /// frames. On top of `Critical`, optional large buffers are dropped.
+    /// frames. The main world frees memory as under `Critical`, whatever
+    /// room the last reading showed, because the refusal shows that the
+    /// reading was out of date. No texture is made whole again meanwhile.
     Emergency = 3,
 }
 
