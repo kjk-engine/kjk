@@ -11,11 +11,12 @@
 //!
 //! The swap is refused, and the scene is spawned again, when the new scene
 //! differs from the shown one in more than its light: another area, other
-//! models or textures, other lightmaps, another treatment of the surfaces
-//! with no lightmap (`dark_unlit`), other placeables or room meshes lit by
-//! the bake, or a changed lightmap that is not one of the area's stored
-//! lightmaps, such as a baked prop's or panel's.
+//! models or textures, other lightmaps, lightmaps of another size or format,
+//! another treatment of the surfaces with no lightmap (`dark_unlit`), other
+//! placeables or room meshes lit by the bake, or a changed lightmap that is
+//! not one of the area's stored lightmaps, such as a baked prop's or panel's.
 
+use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use kjk_game::scene::ActiveScenes;
@@ -117,6 +118,20 @@ fn is_lightmap(scene: &LoadedScene, name: &str) -> bool {
     scene.stored_lightmaps.contains_key(base)
 }
 
+/// What a texture must have in common with the one whose place it takes: its
+/// width and height, its encoding, its number of mips and frames, and whether
+/// it is a cube map.
+fn kind(texture: &TextureIr) -> (u32, u32, Encoding, usize, usize, bool) {
+    (
+        texture.width,
+        texture.height,
+        texture.encoding,
+        texture.mips.len(),
+        texture.frames,
+        texture.cube,
+    )
+}
+
 /// The bake's light of part `part` of placeable `model` in `scene`.
 fn part_light(scene: &LoadedScene, model: usize, part: usize) -> Option<&Vec<[f32; 3]>> {
     scene
@@ -209,8 +224,19 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
             .cloned()
             .collect()
     };
-    if names(shown) != names(new) {
+    let lightmaps = names(new);
+    if names(shown) != lightmaps {
         return Err("the new bake has other lightmaps".into());
+    }
+    // The spawned meshes and materials were made for the shown lightmaps'
+    // size and format, so only a picture of the same kind can take a
+    // lightmap's place.
+    if let Some(name) = (lightmaps.iter())
+        .find(|name| kind(&shown.textures[name.as_str()]) != kind(&new.textures[name.as_str()]))
+    {
+        return Err(format!(
+            "the lightmap {name} has another size or format in the new bake"
+        ));
     }
     let lit = |scene: &LoadedScene| -> Vec<(usize, Vec<Option<usize>>)> {
         (scene.probes.placeables.iter())

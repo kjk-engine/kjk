@@ -501,15 +501,27 @@ fn detail_bake(
     }
 }
 
+/// A folder that is removed, with everything in it, when this is dropped.
+struct RemoveDirOnDrop(PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Measures each room's level for `plan` into the levels file `levels`, at
 /// `share` of it, as the measuring run of `tools/light-kinds/rebake.sh`
 /// measures it: a bake of its own with the sun and the measuring run's
 /// flags (`BakeEntry::measure_flags`), and without the placeables. Its
-/// lightmaps and log go beside the bake's, as `<label>-first`.
+/// lightmaps go beside the bake's, in the folder `<label>-first`, which is
+/// removed when the measuring run ends or fails. Its log stays, as
+/// `first-<label>.log`.
 fn measure_levels(plan: &Plan, share: f32, weigh: bool, levels: &Path) -> Result<(), String> {
     let entry = &plan.entry;
     let label = &plan.label;
     let out = plan.folder.join("bake").join(format!("{label}-first"));
+    let _removed = RemoveDirOnDrop(out.clone());
     let log = plan.folder.join(format!("first-{label}.log"));
     let mut command = std::process::Command::new(&plan.program);
     command.arg(crate::child::profile_arg(&plan.profile));
