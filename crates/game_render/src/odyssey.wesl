@@ -3882,7 +3882,7 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
     let far = length(toward);
     let near = far - distance(found, view.world_position);
     let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y) - dot(risen.yz, toward.xz), 0.001);
-    if near < -0.02 || near > most {
+    if near < -0.05 || near > 1.5 * most + 0.05 {
         sand_hidden = true;
         return face;
     }
@@ -3893,7 +3893,9 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
     let off = abs(found.y - floor_y - sand_lit(found.xz));
 @if(NORMAL_PREPASS && !MULTISAMPLED) {
     let mark = textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).a;
-    sand_hidden = abs(mark - SAND_MARK) > 0.1 || off > 0.05;
+    // The pixel is known to be sand, so this only tells one dune from
+    // another. The faces of a crest are flat where the swell bends.
+    sand_hidden = abs(mark - SAND_MARK) > 0.1 || off > 0.05 + 0.1 * abs(near);
 } @else {
     sand_hidden = off > 0.006 + 0.0008 * far;
 }
