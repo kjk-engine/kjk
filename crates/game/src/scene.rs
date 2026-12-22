@@ -1117,6 +1117,14 @@ impl SharedImages {
         true
     }
 
+    /// Uploads `texture` as the stock image of `name` from now on. What was
+    /// spawned with the image before keeps that one until it is given this.
+    pub fn renew(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> Handle<Image> {
+        let handle = images.add(material_image(texture));
+        self.remember((name.to_string(), 0, 0), handle.id());
+        handle
+    }
+
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     pub fn image(

@@ -15,6 +15,17 @@ use serde::Deserialize;
 /// The longest edge of a drawn dune's triangles, in metres.
 const EDGE_M: f32 = 1.6;
 
+/// How high the sand of an area without a `[dunes]` table is raised at `at`,
+/// where the wind blows along the unit way `flow`, far from anything
+/// walkable.
+pub fn plain_rise(flow: Vec2, at: Vec2) -> f32 {
+    let across = flow.perp_dot(at);
+    let run = flow.dot(at) + 3.7 * (across * 0.083).sin() + 1.3 * (at.y * 0.18).cos();
+    let phase = (run / 32.0).rem_euclid(1.0);
+    let ridge = (phase / 0.78).min((1.0 - phase) / 0.22);
+    2.0 * ridge.powi(2)
+}
+
 /// A ground file's `[dunes]` table. Lengths are in metres, and rates are in
 /// radians a metre. "Along" is down the wind and "across" is to its left.
 #[derive(Clone, Debug, Deserialize)]

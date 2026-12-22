@@ -583,7 +583,13 @@ impl Plugin for OdysseyMaterialPlugin {
         app.add_plugins(crate::sand_maps::SandMapsPlugin);
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
         app.add_plugins(kjk_game::surface_bark::SurfaceBarkPlugin);
-        app.add_plugins(kjk_game::surface_metal::SurfaceMetalPlugin);
+        app.add_plugins(kjk_game::surface_built::SurfaceBuiltPlugin);
+        app.add_systems(
+            Update,
+            crate::built_material::follow_places
+                .after(kjk_game::scene::SceneSpawn)
+                .run_if(resource_changed::<kjk_game::surface_built::BuiltPlaces>),
+        );
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
             .add_systems(Last, upload_animated)
@@ -796,10 +802,10 @@ pub struct OdysseyMaterial {
     /// by the rock wall's path with the bark's params and pictures in the
     /// trunk's own frame (`BARK`).
     pub bark: bool,
-    /// The slot of the area's metal or cloth (`kjk_game::surface_metal`)
-    /// that adds its close-ups to this material's own texture, under
-    /// Enhanced lighting only (`METAL_SURFACE`).
-    pub metal: Option<u8>,
+    /// The area's built material (`kjk_game::surface_built`) that adds its
+    /// close-ups to this material's own texture, under Enhanced lighting
+    /// only (`BUILT_SURFACE`).
+    pub built: Option<Box<crate::built_material::BuiltBound>>,
     /// A layer of a fall's sheet (`water_falls`), drawn under Enhanced
     /// lighting by `odyssey_water_fall.wesl`: 0 for none, else its rank
     /// among its fall's layers plus 1 (`FALL_SHEET`, `FALL_LAYER`).
@@ -1624,10 +1630,9 @@ impl OdysseyMaterial {
         })
     }
 
-    /// The metal's bindings, where the material's key draws the metal.
-    fn metal_bound(&self) -> Option<crate::metal_material::MetalBound> {
-        let slot = self.metal.filter(|_| OdysseyKey::from(self).metal)?;
-        Some(crate::metal_material::MetalBound::of_slot(slot))
+    /// The built material's bindings, where the material's key draws them.
+    fn built_bound(&self) -> Option<&crate::built_material::BuiltBound> {
+        self.built.as_deref().filter(|_| OdysseyKey::from(self).built)
     }
 
     fn fall_bound(&self) -> Option<FallBound> {
@@ -1732,7 +1737,7 @@ impl AsBindGroup for OdysseyMaterial {
             || self.maps.is_some()
             || self.weather.is_some()
             || self.ground
-            || self.metal.is_some()
+            || self.built.is_some()
             || self.fall != 0
             || self.fall_feet
         {
@@ -1756,9 +1761,9 @@ impl AsBindGroup for OdysseyMaterial {
         let ground = self.ground_bound();
         let wall = self.wall_bound();
         let falls = self.fall_bound();
-        let metal = self.metal_bound();
-        let metal_layout = (metal.as_ref()).map(|_| crate::metal_material::with_metal(layout_descriptor));
-        let layout_descriptor = metal_layout.as_ref().unwrap_or(layout_descriptor);
+        let built = self.built_bound();
+        let built_layout = built.map(|_| crate::built_material::with_built(layout_descriptor));
+        let layout_descriptor = built_layout.as_ref().unwrap_or(layout_descriptor);
         let layout = if maps.is_some()
             || weather.is_some()
             || ground.is_some()
@@ -1801,8 +1806,8 @@ impl AsBindGroup for OdysseyMaterial {
         if let Some(wall) = wall {
             wall.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
-        if let Some(metal) = metal {
-            metal.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        if let Some(built) = built {
+            built.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         if let Some(falls) = falls {
             falls.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
@@ -2122,10 +2127,10 @@ impl OdysseyMaterial {
         self
     }
 
-    /// Draws it with the close-ups of the area's metal of slot `slot`
-    /// (`surface_metal`), or as before.
-    pub fn metal(mut self, slot: Option<usize>) -> OdysseyMaterial {
-        self.metal = slot.and_then(|slot| u8::try_from(slot).ok());
+    /// Draws it with the close-ups of a built material (`surface_built`), or
+    /// as before.
+    pub fn built(mut self, built: Option<crate::built_material::BuiltBound>) -> OdysseyMaterial {
+        self.built = built.map(Box::new);
         self
     }
 
@@ -2239,8 +2244,14 @@ impl OdysseyMaterial {
                 ambient: colour(lighting.ambient),
                 diffuse: colour(lighting.diffuse),
                 world_ambient: colour(area.ambient),
-                fog_color: fog.map_or(Vec4::ZERO, |fog| colour(fog.color)),
-                fog_range: fog.map_or(Vec4::ZERO, |fog| Vec4::new(fog.near, fog.far, 0.0, 0.0)),
+                fog_color: fog.map_or(Vec4::ZERO, |fog| {
+                    let [r, g, b] = fog.color;
+                    Vec4::new(r, g, b, fog.haze.map_or(1.0, |haze| haze.low_most))
+                }),
+                fog_range: fog.map_or(Vec4::ZERO, |fog| {
+                    let (low, thin) = fog.haze.map_or((0.0, 0.0), |h| (h.low_m, h.thin_m));
+                    Vec4::new(fog.near, fog.far, low, thin)
+                }),
                 uv_offset: Vec2::ZERO,
                 flags,
                 slot: 0,
@@ -2281,7 +2292,7 @@ impl OdysseyMaterial {
             wall: false,
             own_surface: false,
             bark: false,
-            metal: None,
+            built: None,
             fall: 0,
             fall_feet: false,
             water_wet: false,
@@ -2394,7 +2405,7 @@ impl OdysseyMaterial {
         self.wall = false;
         self.own_surface = false;
         self.bark = false;
-        self.metal = None;
+        self.built = None;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -2506,7 +2517,7 @@ impl OdysseyMaterial {
         self.wall = false;
         self.own_surface = false;
         self.bark = false;
-        self.metal = None;
+        self.built = None;
         self.fall = 0;
         self.fall_feet = false;
         self.water_wet = false;
@@ -2592,7 +2603,7 @@ impl OdysseyMaterial {
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
-            metal: self.metal.is_some() && !self.ground,
+            built: self.built.is_some() && !self.ground,
         }
     }
 
@@ -2677,8 +2688,8 @@ impl OdysseyMaterial {
             }));
         }
         mat.slot_tint = spec.slot_tint;
-        if spec.metal {
-            mat.metal = Some(0);
+        if spec.built {
+            mat.built = Some(Box::new(crate::built_material::BuiltBound::stand_in()));
         }
         mat
     }
@@ -3901,8 +3912,8 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
-    /// The material has the close-ups of a metal or a cloth (`METAL_SURFACE`).
-    pub metal: bool,
+    /// The material has the close-ups of a built material (`BUILT_SURFACE`).
+    pub built: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -3994,9 +4005,9 @@ pub struct OdysseyKey {
     /// Its rock is the area's bark, read in the trunk's frame
     /// (`OdysseyMaterial::bark`, `BARK`).
     bark: bool,
-    /// It has the close-ups of a metal (`OdysseyMaterial::metal`,
-    /// `METAL_SURFACE`).
-    metal: bool,
+    /// It has the close-ups of a built material (`OdysseyMaterial::built`,
+    /// `BUILT_SURFACE`).
+    built: bool,
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
@@ -4132,12 +4143,12 @@ impl OdysseyKey {
                 && material.wall
                 && material.own_surface,
             bark: enhanced && !particles && material.ground && material.wall && material.bark,
-            metal: enhanced
+            built: enhanced
                 && !particles
                 && !material.ground
                 && !material.wound_cap
                 && !material.motion_only
-                && material.metal.is_some(),
+                && material.built.is_some(),
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             fall: material.fall,
             fall_feet: material.fall_feet,
@@ -4528,11 +4539,11 @@ impl Material for OdysseyMaterial {
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
         let falls = key.fall != 0 || key.fall_feet;
-        if key.metal
+        if key.built
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = crate::metal_material::with_metal(material);
+            *material = crate::built_material::with_built(material);
         }
         if (key.maps || key.weather || key.ground || key.rock_wall || falls)
             && let Some(material) = descriptor.layout.get_mut(3)
@@ -4766,8 +4777,8 @@ impl Material for OdysseyMaterial {
             if key.bark {
                 fragment.shader_defs.push("BARK".into());
             }
-            if key.metal {
-                fragment.shader_defs.push("METAL_SURFACE".into());
+            if key.built {
+                fragment.shader_defs.push("BUILT_SURFACE".into());
             }
             if key.fall != 0 {
                 fragment.shader_defs.push("FALL_SHEET".into());

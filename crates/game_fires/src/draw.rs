@@ -592,7 +592,7 @@ fn params(
         sun2,
         sky: look.sky.extend(look.detail),
         glow: look.glow.extend(look.detail_m / cell),
-        fog_colour: now.fog_colour.extend(0.0),
+        fog_colour: now.fog_colour.extend(now.haze_most),
         fog: fog_range.extend(now.clock).extend((frame % 4096) as f32),
         ..default()
     }

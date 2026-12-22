@@ -238,6 +238,18 @@ impl MaterialLook {
 /// roughness and metalness map, its glow map and its height map.
 pub const COMPANION_SUFFIXES: [&str; 4] = ["_n", "_rm", "_e", "_h"];
 
+/// The suffix of the wear map of a light picture (`surface_built`).
+pub const WEAR_SUFFIX: &str = "_w";
+
+/// How many wear maps `textures` holds, and their memory in bytes.
+pub fn wear_maps(textures: &BTreeMap<String, TextureIr>) -> (usize, u64) {
+    let suffix = companion_key("", WEAR_SUFFIX);
+    (textures.iter().filter(|(key, _)| key.ends_with(&suffix)))
+        .fold((0, 0), |(count, bytes), (_, map)| {
+            (count + 1, bytes + crate::viewer::texture_byte_size(map) as u64)
+        })
+}
+
 /// The companion maps of `texture` that `viewer::textures` loads with it
 /// when a mod's override folder holds them (`Resolver::mod_only_texture`):
 /// each one's file name, such as `<texture>_h`, and the key it is kept

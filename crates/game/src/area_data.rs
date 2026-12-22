@@ -480,16 +480,16 @@ impl AreaData {
         Ok(materials.barks.first().cloned())
     }
 
-    /// The metals and cloth of the area (`surface_metal`), those of every
+    /// The built materials of the area (`surface_built`), those of every
     /// mod's surface file in load order, without their pictures.
-    pub fn metals(&self) -> Result<Vec<crate::surface_metal::Metal>, String> {
-        let mut metals = Vec::new();
-        for file in &self.walls.metals {
+    pub fn built(&self) -> Result<Vec<crate::surface_built::Built>, String> {
+        let mut built = Vec::new();
+        for file in &self.walls.built {
             let read = crate::surface_walls::Materials::read(file)
                 .map_err(|why| format!("{}: {why}", file.display()))?;
-            metals.extend(read.metals);
+            built.extend(read.built);
         }
-        Ok(metals)
+        Ok(built)
     }
 
     /// The water map and the area's water file (`water_files`), when a mod
@@ -538,6 +538,28 @@ impl AreaData {
             }
         }
         paths
+    }
+
+    /// This data with the mods' model and texture files listed as they are
+    /// on disk now.
+    pub(crate) fn with_files_now(&self) -> AreaData {
+        AreaData {
+            model_files: ModelFilesPart::read(&self.mods, &self.area),
+            ..self.clone()
+        }
+    }
+
+    /// The files of the texture `name` (in lower case) in the mods'
+    /// `override/` folders, with the TXI that goes with it, each with its
+    /// size and time. Empty when no mod folder has one.
+    pub(crate) fn texture_files(&self, name: &str) -> Vec<crate::surface_walls::PictureStamp> {
+        (["tga", "tpc", "txi"].iter())
+            .filter_map(|kind| self.model_files.files.get(&format!("{name}.{kind}")))
+            .map(|file| {
+                let stamp = file.modified.map(|modified| (file.size, modified));
+                (file.path.clone(), stamp)
+            })
+            .collect()
     }
 
     /// `resolver` with a layer that serves the mods' model and texture files
@@ -860,9 +882,9 @@ impl Part for GroundPart {
 #[derive(Clone, Default)]
 struct WallsPart {
     file: Option<PathBuf>,
-    /// The surface files with `[[metal]]` entries (`surface_metal`), one a
-    /// mod at most, in load order.
-    metals: Vec<PathBuf>,
+    /// The surface files with built materials (`surface_built`), one a mod at
+    /// most, in load order.
+    built: Vec<PathBuf>,
     bake: Vec<PathBuf>,
     /// The area's floor shape bake (`floor_bake`).
     floor_bake: Option<PathBuf>,
@@ -892,12 +914,12 @@ impl Part for WallsPart {
                 Some((file, text))
             })
             .collect();
-        // A file of metals alone leaves the rock to the mods before it.
+        // A file of built materials alone leaves the rock to the mods before it.
         let file = (files.iter().rev())
-            .find(|(_, text)| !crate::surface_metal::metals_alone(text))
+            .find(|(_, text)| !crate::surface_built::built_alone(text))
             .map(|(file, _)| file.clone());
-        let metals: Vec<PathBuf> = (files.iter())
-            .filter(|(_, text)| text.contains("[[metal]]"))
+        let built: Vec<PathBuf> = (files.iter())
+            .filter(|(_, text)| crate::surface_built::holds_built(text))
             .map(|(file, _)| file.clone())
             .collect();
         let bake = mods
@@ -949,12 +971,12 @@ impl Part for WallsPart {
                 }
             }
         }
-        for file in &metals {
+        for file in &built {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
             match crate::surface_walls::Materials::read(file) {
                 Ok(read) => {
-                    for path in read.metals.iter().flat_map(|metal| metal.pictures()) {
+                    for path in read.built.iter().flat_map(|built| built.pictures()) {
                         stamp_path(path, &mut hasher);
                     }
                 }
@@ -963,7 +985,7 @@ impl Part for WallsPart {
         }
         WallsPart {
             file,
-            metals,
+            built,
             bake,
             floor_bake,
             print: hasher.finish(),

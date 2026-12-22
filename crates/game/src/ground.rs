@@ -1528,6 +1528,10 @@ pub struct Cover {
 
 impl TextureArray {
     pub(crate) fn image(&self) -> Image {
+        TextureArray { data: self.data.clone(), ..*self }.into_image()
+    }
+
+    pub(crate) fn into_image(self) -> Image {
         let mut image = Image::new_uninit(
             Extent3d {
                 width: self.size,
@@ -1543,7 +1547,7 @@ impl TextureArray {
             RenderAssetUsages::RENDER_WORLD,
         );
         image.texture_descriptor.mip_level_count = self.mips;
-        image.data = Some(self.data.clone());
+        image.data = Some(self.data);
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             ..default()
