@@ -75,6 +75,7 @@ pub mod cast;
 pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
+pub mod cloth_wind;
 pub mod console_view;
 pub mod course;
 pub mod crash;

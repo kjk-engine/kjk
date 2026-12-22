@@ -31,6 +31,20 @@
 //! sculpt. A packed mod also keeps the limit of 32 MiB for each of its
 //! files (`vfs::kjkm`), so a bigger file works only in a mod folder.
 //!
+//! An added mesh may carry how the area's wind moves it (`cloth_wind`), in
+//! two attributes of its own. Only drawing reads them (`cloth_winds`).
+//!
+//! An added mesh may bring lighter versions of itself, which the game draws
+//! where the camera is too far away to tell (`game_render`'s `room_lods`).
+//! Each is a mesh of the same file with `kjk_lod`, such as
+//! `{"of": "hull-a", "error_m": 0.02}`. `of` is the name of the added mesh,
+//! and `error_m` says how far in metres the lighter surface lies from the
+//! full one at most. A lighter version takes the texture and the lightmap of
+//! its full mesh. In place of positions and texture coordinates of its own,
+//! it may give the number of each of its corners among the full mesh's
+//! (`_KJK_OF`), which makes the file much smaller. Only drawing reads it (`lighter_meshes`). Bakes and every
+//! other reader of the room see the full mesh alone.
+//!
 //! An added mesh may name a lightmap that no mesh of the room's own model
 //! names (`new_lightmaps`), such as a ground that had none. The game files
 //! hold no picture of it, so only a bake can light it. A room with such a
@@ -44,6 +58,7 @@ use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
+use crate::cloth_wind::ClothWind;
 
 /// The most triangles one replacement file may hold.
 pub const MOST_TRIANGLES: usize = 2_000_000;
@@ -56,9 +71,39 @@ const MOST_BYTES: u64 = MOST_TRIANGLES as u64 * 160;
 /// changed.
 type Built = (Vec<Option<std::time::SystemTime>>, Option<Drawn>);
 
-/// A replacement's meshes, and the generated trunks among them by the same
-/// index.
-type Drawn = (Arc<Vec<MeshIr>>, Arc<Vec<Option<Trunk>>>);
+/// A replacement's meshes, and by the same index the generated trunks among
+/// them, their lighter versions and how the wind moves them.
+type Drawn = (
+    Arc<Vec<MeshIr>>,
+    Arc<Vec<Option<Trunk>>>,
+    Arc<Vec<Vec<LighterMesh>>>,
+    Arc<Vec<Option<ClothWind>>>,
+);
+
+/// A lighter version of a mesh, drawn in its place from far away.
+#[derive(Clone, Debug)]
+pub struct LighterMesh {
+    pub mesh: MeshIr,
+    /// How far in metres its surface lies from the full mesh's at most.
+    pub error_m: f32,
+    /// How the wind moves it.
+    pub wind: Option<ClothWind>,
+}
+
+/// The name of the mesh that `g` is a lighter version of, and its error in
+/// metres, or `None` when `g` is no lighter version.
+fn lighter_of(g: &crate::model_glb::GlbMesh) -> Result<Option<(String, f32)>, String> {
+    let facts = &g.extras["kjk_lod"];
+    if facts.is_null() {
+        return Ok(None);
+    }
+    let of = facts["of"].as_str().ok_or_else(|| format!("{}: kjk_lod names no mesh (of)", g.name))?;
+    let error_m = facts["error_m"].as_f64().unwrap_or(0.0) as f32;
+    if !error_m.is_finite() || error_m <= 0.0 {
+        return Err(format!("{}: kjk_lod needs an error_m over 0 metres", g.name));
+    }
+    Ok(Some((of.to_string(), error_m)))
+}
 
 /// A tree trunk that a generator made, as its mesh's extras (`kjk_trunk`)
 /// and its corners (`_KJK_RISE_M`) describe it. The bark reads its texture
@@ -187,13 +232,39 @@ impl Trunk {
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// one of its files changes, so the loader thread can build it first.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, true).map(|(meshes, _)| meshes)
+    built(area_data, ir, is_room, true).map(|(meshes, ..)| meshes)
+}
+
+/// How the wind moves the meshes that `draw_meshes` (with `baked`) or
+/// `unbaked_meshes` gives for `ir`, by the same index. `None` when it moves
+/// none of them.
+pub fn cloth_winds(
+    area_data: &AreaData,
+    ir: &ModelIr,
+    is_room: bool,
+    baked: bool,
+) -> Option<Arc<Vec<Option<ClothWind>>>> {
+    let (.., winds) = built(area_data, ir, is_room, baked)?;
+    winds.iter().any(Option::is_some).then_some(winds)
+}
+
+/// The lighter versions of the meshes that `draw_meshes` (with `baked`) or
+/// `unbaked_meshes` gives for `ir`, by the same index, each mesh's from the
+/// closest to the full mesh to the farthest. `None` when it has none.
+pub fn lighter_meshes(
+    area_data: &AreaData,
+    ir: &ModelIr,
+    is_room: bool,
+    baked: bool,
+) -> Option<Arc<Vec<Vec<LighterMesh>>>> {
+    let (_, _, lighter, _) = built(area_data, ir, is_room, baked)?;
+    lighter.iter().any(|levels| !levels.is_empty()).then_some(lighter)
 }
 
 /// The generated trunks among the meshes `draw_meshes` gives for room `ir`,
 /// by the same index, or `None` when it has none.
 pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Option<Trunk>>>> {
-    let (_, trunks) = built(area_data, ir, true, true)?;
+    let (_, trunks, ..) = built(area_data, ir, true, true)?;
     trunks.iter().any(Option::is_some).then_some(trunks)
 }
 
@@ -202,7 +273,7 @@ pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Op
 /// own file alone. A room's parts never apply there, so Classic lighting
 /// draws a room as KOTOR did, or as its own file says.
 pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, false).map(|(meshes, _)| meshes)
+    built(area_data, ir, is_room, false).map(|(meshes, ..)| meshes)
 }
 
 /// The meshes of room or model `ir` from its files, with the room's parts
@@ -239,14 +310,14 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
-    let result = fit.done().map(|(meshes, trunks)| {
+    let result = fit.done().map(|(meshes, trunks, lighter, winds)| {
         info!(
             "replacement: the {kind} {} draws {} meshes from {}",
             ir.name,
             meshes.len(),
             fitted.join(", ")
         );
-        (Arc::new(meshes), Arc::new(trunks))
+        (Arc::new(meshes), Arc::new(trunks), Arc::new(lighter), Arc::new(winds))
     });
     if result.is_none() {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
@@ -335,8 +406,12 @@ struct Fit<'a> {
     own: Vec<MeshIr>,
     /// The meshes the files add.
     added: Vec<MeshIr>,
+    /// The lighter versions of the meshes `added`, by index.
+    lighter: Vec<Vec<LighterMesh>>,
     /// The generated trunks among `own` and among `added`, by index.
     trunks: (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
+    /// How the wind moves the meshes `added`, by index.
+    winds: Vec<Option<ClothWind>>,
     /// The file that replaced or hid each of the model's own meshes.
     by: HashMap<usize, String>,
     /// How many files fitted.
@@ -349,20 +424,29 @@ impl<'a> Fit<'a> {
             ir,
             own: ir.meshes.clone(),
             added: Vec::new(),
+            lighter: Vec::new(),
             trunks: (vec![None; ir.meshes.len()], Vec::new()),
+            winds: Vec::new(),
             by: HashMap::new(),
             fitted: 0,
         }
     }
 
-    /// The meshes drawn and the generated trunks among them, or `None` when
-    /// no file fitted.
-    fn done(self) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>)> {
+    /// The meshes drawn, the generated trunks among them and their lighter
+    /// versions and how the wind moves them, or `None` when no file fitted.
+    #[allow(clippy::type_complexity)]
+    fn done(
+        self,
+    ) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>, Vec<Vec<LighterMesh>>, Vec<Option<ClothWind>>)> {
         let mut out = self.own;
+        let mut lighter = vec![Vec::new(); out.len()];
+        lighter.extend(self.lighter);
+        let mut winds = vec![None; out.len()];
+        winds.extend(self.winds);
         out.extend(self.added);
         let (mut trunks, added) = self.trunks;
         trunks.extend(added);
-        (self.fitted > 0).then_some((out, trunks))
+        (self.fitted > 0).then_some((out, trunks, lighter, winds))
     }
 
     /// The name of the node of mesh `mesh`.
@@ -376,7 +460,10 @@ impl<'a> Fit<'a> {
         let mut own = self.own.clone();
         let mut added = self.added.clone();
         let mut trunks = self.trunks.clone();
-        let slots = fit_file(self.ir, bytes, (&mut own, &mut added), &mut trunks)?;
+        let mut lighter = self.lighter.clone();
+        let mut winds = self.winds.clone();
+        let into = (own.as_mut_slice(), &mut added, &mut lighter);
+        let slots = fit_file(self.ir, bytes, into, &mut trunks, &mut winds)?;
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
         // gives a changed mesh back as it was is not reported either.
@@ -395,7 +482,9 @@ impl<'a> Fit<'a> {
         }
         self.own = own;
         self.added = added;
+        self.lighter = lighter;
         self.trunks = trunks;
+        self.winds = winds;
         self.fitted += 1;
         Ok(())
     }
@@ -418,28 +507,49 @@ fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
 
 /// Fits the meshes of the file `bytes` to the model `ir`: each mesh with
 /// `kjk_index` takes the place of its mesh in `own`, and each with
-/// `kjk_add` goes on the end of `added`. Gives the indices of the meshes
+/// `kjk_add` goes on the end of `added`, with its lighter versions
+/// (`kjk_lod`) at the same place in `lighter`. Gives the indices of the meshes
 /// of `own` it replaced or hid. A generated trunk's facts go in `trunks`,
-/// by the same index as its mesh.
+/// by the same index as its mesh. How the wind moves each mesh of `added`
+/// goes on the end of `winds`.
 fn fit_file(
     ir: &ModelIr,
     bytes: &[u8],
-    (own, added): (&mut [MeshIr], &mut Vec<MeshIr>),
+    (own, added, lighter): (&mut [MeshIr], &mut Vec<MeshIr>, &mut Vec<Vec<LighterMesh>>),
     trunks: &mut (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
+    winds: &mut Vec<Option<ClothWind>>,
 ) -> Result<Vec<usize>, String> {
-    use crate::model_glb::{read_glb, transform_dir, transform_point};
+    use crate::model_glb::{read_fours, read_glb, transform_dir, transform_point};
     use asset_odyssey::model::invert_rigid;
-    let mut glb = read_glb(bytes)?;
-    glb.retain(|g| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
-    let triangles: usize = glb.iter().map(|g| g.indices.len() / 3).sum();
+    let fours = |key| read_fours(bytes, key).map(Vec::into_iter);
+    let blown = fours(crate::cloth_wind::REACH)?.zip(fours(crate::cloth_wind::TILT)?);
+    let mut glb: Vec<_> = read_glb(bytes)?.into_iter().zip(blown).collect();
+    glb.retain(|(g, _)| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
+    let triangles: usize = glb.iter().map(|(g, _)| g.indices.len() / 3).sum();
     if triangles > MOST_TRIANGLES {
         return Err(format!(
             "the file holds {triangles} triangles, and a replacement file may hold at most {MOST_TRIANGLES}"
         ));
     }
+    let mut levels = Vec::new();
+    let mut full = Vec::with_capacity(glb.len());
+    for g in glb {
+        match lighter_of(&g.0)? {
+            Some((of, error_m)) => levels.push((g, of, error_m)),
+            None => full.push(g),
+        }
+    }
+    let glb = full;
+    // The added meshes of this file by name, for their lighter versions.
+    let mut named: HashMap<String, usize> = HashMap::new();
+    // Only the way of a movement is turned, not its length.
+    let turned = |inv: &asset_odyssey::model::Matrix, v: [f32; 3]| {
+        [0, 1, 2].map(|r| (0..3).map(|c| inv[r][c] * v[c]).sum())
+    };
     let mut slots = Vec::new();
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    for g in &glb {
+    for (g, blown) in glb {
+        let g = &g;
         let n = g.positions.len();
         if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
             return Err(format!("{}: bad indices", g.name));
@@ -515,13 +625,229 @@ fn fit_file(
             mesh.lightmap = opt(lightmap);
             mesh.self_illum = [0.0; 3];
             mesh.uv_scroll = None;
+            named.insert(g.name.clone(), added.len());
             added.push(mesh);
+            lighter.push(Vec::new());
             trunks.1.push(Trunk::of(g, &inv)?);
+            winds.push(ClothWind::read(&g.name, n, blown, |v| turned(&inv, v))?);
         } else {
             own[slot] = mesh;
             trunks.0[slot] = Trunk::of(g, &inv)?;
             slots.push(slot);
         }
     }
+    for ((g, blown), of, error_m) in levels {
+        let index = *named
+            .get(&of)
+            .ok_or_else(|| format!("{}: the file adds no mesh {of}", g.name))?;
+        let n = g.positions.len();
+        if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
+            return Err(format!("{}: bad indices", g.name));
+        }
+        let mut mesh = added[index].clone();
+        let whole = |given: usize, used: bool| !used || given == n;
+        if g.normals.len() != n
+            || !whole(g.uv1.len(), !mesh.uv1.is_empty())
+            || !whole(g.uv2.len(), mesh.lightmap.is_some())
+        {
+            return Err(format!("{}: a corner lacks its normal or a texture coordinate", g.name));
+        }
+        let inv = (ir.nodes.get(mesh.node))
+            .map_or(asset_odyssey::model::IDENTITY, |node| invert_rigid(&node.world));
+        mesh.positions = g.positions.iter().map(|p| transform_point(&inv, *p)).collect();
+        mesh.normals = g.normals.iter().map(|v| transform_dir(&inv, *v)).collect();
+        mesh.uv2 = if g.uv2.len() == n { g.uv2 } else { vec![[0.0; 2]; n] };
+        mesh.uv1 = if g.uv1.len() == n { g.uv1 } else { vec![[0.0; 2]; n] };
+        mesh.indices = g.indices;
+        let wind = ClothWind::read(&g.name, n, blown, |v| turned(&inv, v))?;
+        lighter[index].push(LighterMesh { mesh, error_m, wind });
+    }
+    for levels in lighter.iter_mut() {
+        levels.sort_by(|a, b| a.error_m.total_cmp(&b.error_m));
+    }
     Ok(slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_glb::{GlbMesh, write_glb};
+    use asset_odyssey::model::{IDENTITY, NodeIr};
+    use serde_json::{Value, json};
+
+    fn room() -> ModelIr {
+        ModelIr {
+            name: "room".into(),
+            supermodel: None,
+            nodes: vec![NodeIr {
+                name: "hull".into(),
+                parent: None,
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                world: IDENTITY,
+                animated: false,
+            }],
+            meshes: vec![MeshIr {
+                node: 0,
+                positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uv1: vec![[0.0; 2]; 3],
+                uv2: Vec::new(),
+                indices: vec![0, 1, 2],
+                texture: Some("hull".into()),
+                lightmap: None,
+                transparency_hint: 0,
+                skinned: false,
+                shadow: false,
+                self_illum: [0.0; 3],
+                alpha: 1.0,
+                ambient: [1.0; 3],
+                diffuse: [1.0; 3],
+                uv_scroll: None,
+                dangly: None,
+                referenced: false,
+                skin: None,
+            }],
+            lights: Vec::new(),
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: false,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        }
+    }
+
+    /// A mesh of `triangles` triangles.
+    fn mesh(name: &str, extras: Value, triangles: usize) -> GlbMesh {
+        let corners = triangles * 3;
+        GlbMesh {
+            name: name.into(),
+            material: "paint|light".into(),
+            extras,
+            positions: (0..corners).map(|i| [i as f32, (i % 3) as f32, 0.0]).collect(),
+            normals: vec![[0.0, 0.0, 1.0]; corners],
+            uv1: vec![[0.25; 2]; corners],
+            uv2: vec![[0.75; 2]; corners],
+            indices: (0..corners as u32).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn fitted(meshes: &[GlbMesh]) -> Result<Vec<Vec<LighterMesh>>, String> {
+        let ir = room();
+        let mut fit = Fit::new(&ir);
+        fit.apply(&write_glb(meshes, json!({})), "file")?;
+        let (drawn, trunks, lighter, _) = fit.done().expect("the file fits");
+        assert_eq!(drawn.len(), lighter.len());
+        assert_eq!(drawn.len(), trunks.len());
+        Ok(lighter)
+    }
+
+    fn full(name: &str) -> GlbMesh {
+        mesh(name, json!({"kjk_add": true, "template": 0}), 8)
+    }
+
+    fn lighter(name: &str, of: &str, error_m: f32, triangles: usize) -> GlbMesh {
+        mesh(name, json!({"kjk_lod": {"of": of, "error_m": error_m}}), triangles)
+    }
+
+    #[test]
+    fn lighter_versions_go_with_their_mesh_and_are_not_drawn_as_meshes() {
+        let levels = fitted(&[
+            lighter("b-far", "b", 0.2, 1),
+            full("a"),
+            full("b"),
+            lighter("b-near", "b", 0.02, 4),
+        ])
+        .unwrap();
+        assert_eq!(levels.len(), 3, "the room's own mesh, a and b");
+        assert!(levels[0].is_empty() && levels[1].is_empty());
+        let sizes: Vec<usize> = levels[2].iter().map(|l| l.mesh.indices.len() / 3).collect();
+        assert_eq!(sizes, [4, 1], "from the closest to the full mesh to the farthest");
+        assert_eq!(levels[2][0].mesh.texture.as_deref(), Some("paint"));
+        assert_eq!(levels[2][0].mesh.lightmap.as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn a_lighter_version_that_fits_no_mesh_refuses_the_file() {
+        assert!(fitted(&[full("a"), lighter("far", "c", 0.1, 1)]).is_err(), "no mesh c");
+        assert!(fitted(&[full("a"), lighter("far", "a", 0.0, 1)]).is_err(), "no error");
+    }
+
+    /// A file of 16-bit numbers, whose lighter version names its corners
+    /// among the full mesh's.
+    #[test]
+    fn a_packed_file_gives_the_same_corners() {
+        let mut bin: Vec<u8> = Vec::new();
+        for corner in [[-32767i16, 0, 0], [32767, 0, 0], [0, 32767, 0], [0, 0, 32767]] {
+            for value in corner {
+                bin.extend(value.to_le_bytes());
+            }
+            bin.extend([0, 0]);
+        }
+        for _ in 0..4 {
+            for value in [0i16, 0, 32767, 0] {
+                bin.extend(value.to_le_bytes());
+            }
+        }
+        for corner in 0..4u16 {
+            bin.extend((corner * 21845).to_le_bytes());
+            bin.extend(0u16.to_le_bytes());
+        }
+        for value in [0u16, 1, 2, 0, 2, 3, 3, 1, 0, 0] {
+            bin.extend(value.to_le_bytes());
+        }
+        let accessor = |view: usize, kind: &str, of: u32, count: usize, normalized: bool| {
+            json!({"bufferView": view, "componentType": of, "type": kind, "count": count, "normalized": normalized})
+        };
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "nodes": [{"mesh": 0, "scale": [2.0, 4.0, 8.0], "translation": [10.0, 0.0, -1.0]}, {"mesh": 1}],
+            "materials": [{"name": "paint|light"}],
+            "meshes": [
+                {"name": "a", "extras": {"kjk_add": true, "template": 0}, "primitives": [{
+                    "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 2}, "indices": 3, "material": 0}]},
+                {"name": "far", "extras": {"kjk_lod": {"of": "a", "error_m": 0.1}}, "primitives": [{
+                    "attributes": {"_KJK_OF": 4, "NORMAL": 5}, "indices": 6, "material": 0}]},
+            ],
+            "accessors": [
+                accessor(0, "VEC3", 5122, 4, true), accessor(1, "VEC3", 5122, 4, true),
+                accessor(2, "VEC2", 5123, 4, true), accessor(3, "SCALAR", 5123, 6, false),
+                accessor(4, "SCALAR", 5123, 3, false), accessor(1, "VEC3", 5122, 3, true),
+                accessor(5, "SCALAR", 5123, 3, false),
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 32, "byteStride": 8},
+                {"buffer": 0, "byteOffset": 32, "byteLength": 32, "byteStride": 8},
+                {"buffer": 0, "byteOffset": 64, "byteLength": 16},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 92, "byteLength": 6},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 6},
+            ],
+            "buffers": [{"byteLength": bin.len()}],
+        });
+        let mut text = doc.to_string().into_bytes();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut file = Vec::new();
+        for word in [u32::from_le_bytes(*b"glTF"), 2, (28 + text.len() + bin.len()) as u32, text.len() as u32] {
+            file.extend(word.to_le_bytes());
+        }
+        file.extend(b"JSON");
+        file.extend(&text);
+        file.extend((bin.len() as u32).to_le_bytes());
+        file.extend(b"BIN\0");
+        file.extend(&bin);
+
+        let ir = room();
+        let mut fit = Fit::new(&ir);
+        fit.apply(&file, "file").unwrap();
+        let (drawn, _, lighter, _) = fit.done().unwrap();
+        assert_eq!(drawn[1].positions, [[8.0, 0.0, -1.0], [12.0, 0.0, -1.0], [10.0, 4.0, -1.0], [10.0, 0.0, 7.0]]);
+        assert_eq!(drawn[1].normals[0], [0.0, 0.0, 1.0]);
+        let far = &lighter[1][0].mesh;
+        assert_eq!(far.positions, [drawn[1].positions[3], drawn[1].positions[1], drawn[1].positions[0]]);
+        assert_eq!(far.uv1, [drawn[1].uv1[3], drawn[1].uv1[1], drawn[1].uv1[0]]);
+        assert_eq!(far.indices, [0, 1, 2]);
+    }
 }
