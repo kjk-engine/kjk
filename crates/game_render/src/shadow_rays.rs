@@ -179,6 +179,12 @@ impl Plugin for ShadowRaysPlugin {
             return;
         };
         render_app
+            // `ensure_output_buffer` reads the capacity from the first frame.
+            // Without a copy here, extraction adds the resource through
+            // commands, and Bevy applies those commands in the same set as
+            // `ensure_output_buffer`, in no fixed order, so the first frame
+            // could panic. With the copy, extraction updates it in place.
+            .init_resource::<ShadowRaysCapacity>()
             .add_systems(RenderStartup, init)
             .add_systems(
                 Render,
