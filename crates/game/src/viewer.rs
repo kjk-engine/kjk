@@ -1581,6 +1581,14 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     texture_arc_with_key(resolver, name).map(|(arc, _)| arc)
 }
 
+/// Decodes the texture `name` like [`texture_arc`], and returns the files it
+/// came from. It reads the disk when the decoded texture cache does not have
+/// the texture, so only a background thread should call it.
+pub fn decoded_texture(resolver: &Resolver, name: &str) -> Option<(Arc<TextureIr>, TextureKey)> {
+    let (texture, key) = texture_arc_with_key(resolver, name)?;
+    Some((texture, key?))
+}
+
 fn texture_arc_with_key(
     resolver: &Resolver,
     name: &str,

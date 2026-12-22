@@ -18,9 +18,12 @@
 //! corrected in the ledger, and it is kept out of the texture pool, so that
 //! no later area receives the blurred texture as a cache hit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::scene::{ActiveScenes, CellRenderState, RenderCell, TeardownPolicy};
 use kjk_game::sim_host::SceneSwap;
 use kjk_game::video_memory::{self, Pressure};
@@ -28,6 +31,7 @@ use kjk_game::vram_pool::{
     AssetTexturePool, CellVramLedger, ImageBuilder, StreamSlot, TexturePoolKey, TextureProvenance,
     image_vram_bytes,
 };
+use vfs::resolver::{LocationCacheKey, Resolver};
 
 use crate::cell_streamer::CellUploadQueue;
 
@@ -271,7 +275,29 @@ struct Textures<'a> {
     reduced: &'a mut ReducedTextures,
     keys: &'a mut ReducedKeys,
     ledger: &'a mut CellVramLedger,
-    resolver: &'a vfs::resolver::Resolver,
+    resolver: &'a Resolver,
+}
+
+/// The decoded pixels of a texture, and the texture file and TXI file they
+/// came from.
+type Decoded = (Arc<TextureIr>, (LocationCacheKey, Option<LocationCacheKey>));
+
+/// Whether `key` names a plain stock texture at the current settings. Only
+/// such a texture can be made again from its file.
+fn is_stock(key: &TexturePoolKey) -> bool {
+    key.variant == 0
+        && key.frame == 0
+        && key.builder == ImageBuilder::Material
+        && key.fitted_side == kjk_game::scene::texture_side()
+        && key.aniso == kjk_game::scene::current_anisotropy()
+}
+
+/// The whole image of the stock texture `key`, made from its decoded pixels.
+/// `None` when the pixels came from another file than the texture on the
+/// card, for example after a mod was turned on.
+fn image_from(key: &TexturePoolKey, (texture, (tex, txi)): Decoded) -> Option<Image> {
+    (key.provenance == TextureProvenance::Vfs { tex, txi })
+        .then(|| kjk_game::scene::material_image(&texture))
 }
 
 impl Textures<'_> {
@@ -280,19 +306,13 @@ impl Textures<'_> {
     /// from another file, or when the texture is not a plain stock texture
     /// at the current settings.
     fn whole_image(&self, key: &TexturePoolKey) -> Option<Image> {
-        let stock = key.variant == 0
-            && key.frame == 0
-            && key.builder == ImageBuilder::Material
-            && key.fitted_side == kjk_game::scene::texture_side()
-            && key.aniso == kjk_game::scene::current_anisotropy();
-        if !stock {
+        if !is_stock(key) {
             return None;
         }
-        let (texture, (tex, txi)) = kjk_game::viewer::cached_texture(self.resolver, &key.name)?;
-        if key.provenance != (TextureProvenance::Vfs { tex, txi }) {
-            return None;
-        }
-        Some(kjk_game::scene::material_image(&texture))
+        image_from(
+            key,
+            kjk_game::viewer::cached_texture(self.resolver, &key.name)?,
+        )
     }
 
     /// Replaces the image `id` with `image`, and counts its new bytes.
@@ -378,21 +398,82 @@ impl Textures<'_> {
     }
 }
 
+/// Decodes of reduced textures whose whole pixels were no longer in the
+/// decoded texture cache. The decoded texture cache holds at most 384 MiB, so
+/// it can lose the pixels of large textures long before memory on the card
+/// is free again. Each decode reads the disk on a background thread, so the
+/// main thread never waits on it.
+#[derive(Default)]
+pub(crate) struct WholeDecodes {
+    running: Vec<(AssetId<Image>, Task<Option<Decoded>>)>,
+    /// Pixels that are decoded and wait for room on the card.
+    ready: HashMap<AssetId<Image>, Decoded>,
+    /// Textures whose whole pixels cannot be read again. They stay reduced
+    /// until their area loads again.
+    failed: HashSet<AssetId<Image>>,
+}
+
+impl WholeDecodes {
+    /// Moves the finished decodes to `ready` or `failed`, and forgets the
+    /// textures that are no longer reduced.
+    fn collect(&mut self, reduced: &ReducedTextures) {
+        let mut finished = Vec::new();
+        self.running
+            .retain_mut(|(id, task)| match block_on(poll_once(task)) {
+                Some(pixels) => {
+                    finished.push((*id, pixels));
+                    false
+                }
+                None => true,
+            });
+        for (id, pixels) in finished {
+            if let Some(pixels) = pixels {
+                self.ready.insert(id, pixels);
+            } else {
+                self.failed.insert(id);
+            }
+        }
+        self.ready.retain(|id, _| reduced.0.contains_key(id));
+        self.failed.retain(|id| reduced.0.contains_key(id));
+    }
+
+    /// Starts to decode the texture `name` of the image `id`, unless
+    /// `PROMOTE_PER_FRAME` decodes already run or this one already runs.
+    fn start(&mut self, id: AssetId<Image>, resolver: &Arc<Resolver>, name: &str) {
+        if self.running.len() >= PROMOTE_PER_FRAME || self.running.iter().any(|(run, _)| *run == id)
+        {
+            return;
+        }
+        let resolver = Arc::clone(resolver);
+        let name = name.to_owned();
+        let task = AsyncComputeTaskPool::get()
+            .spawn(async move { kjk_game::viewer::decoded_texture(&resolver, &name) });
+        self.running.push((id, task));
+    }
+}
+
 /// Makes reduced textures whole again when memory is free. It waits for
 /// normal pressure, for `PROMOTE_COOLDOWN_FRAMES` frames after the last
 /// refusal or reduction, and for room for the whole texture plus
 /// `PROMOTE_MARGIN`, because the renderer makes the whole texture before it
 /// drops the reduced one. The smallest textures come back first, at most
-/// `PROMOTE_PER_FRAME` in a frame. A texture whose pixels are no longer in
-/// the decoded texture cache stays reduced until its area loads again.
+/// `PROMOTE_PER_FRAME` in a frame. When the decoded texture cache no longer
+/// has a texture's pixels, a background thread decodes them again, and the
+/// texture comes back in a later frame.
 pub(crate) fn promote_reduced(
     mut reduced: ResMut<ReducedTextures>,
     mut keys: ResMut<ReducedKeys>,
     mut images: ResMut<Assets<Image>>,
     mut ledger: ResMut<CellVramLedger>,
     swap: Option<Res<SceneSwap>>,
+    mut decodes: Local<WholeDecodes>,
 ) {
-    if reduced.0.is_empty() || video_memory::pressure() != Pressure::Normal {
+    if reduced.0.is_empty() {
+        *decodes = WholeDecodes::default();
+        return;
+    }
+    decodes.collect(&reduced);
+    if video_memory::pressure() != Pressure::Normal {
         return;
     }
     let now = video_memory::frame();
@@ -406,7 +487,7 @@ pub(crate) fn promote_reduced(
     if now < last + PROMOTE_COOLDOWN_FRAMES {
         return;
     }
-    let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.as_deref()) else {
+    let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.clone()) else {
         return;
     };
     let margin = video_memory::usable_limit()
@@ -422,7 +503,7 @@ pub(crate) fn promote_reduced(
         reduced: &mut reduced,
         keys: &mut keys,
         ledger: &mut ledger,
-        resolver,
+        resolver: &resolver,
     };
     let mut room = video_memory::headroom();
     let mut promoted = 0;
@@ -430,12 +511,20 @@ pub(crate) fn promote_reduced(
         if promoted == PROMOTE_PER_FRAME || room < full_bytes as u64 + margin {
             break;
         }
-        let Some(image) = textures
-            .keys
-            .0
-            .get(&id)
-            .and_then(|key| textures.whole_image(key))
-        else {
+        let Some(key) = textures.keys.0.get(&id).cloned() else {
+            continue;
+        };
+        if !is_stock(&key) || decodes.failed.contains(&id) {
+            continue;
+        }
+        let pixels = (decodes.ready.remove(&id))
+            .or_else(|| kjk_game::viewer::cached_texture(&resolver, &key.name));
+        let Some(pixels) = pixels else {
+            decodes.start(id, &resolver, &key.name);
+            continue;
+        };
+        let Some(image) = image_from(&key, pixels) else {
+            decodes.failed.insert(id);
             continue;
         };
         let bytes = textures.replace(id, image);
