@@ -331,7 +331,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let front = smoothstep(-0.15,0.64,-dot(eye.xz,normalize(vec2<f32>(ground.hex_look.z,-ground.hex_look.w))));
     let range = distance(view.world_position.xz, at);
     let resolved = smoothstep(1.0,3.8,range)*(1.0-smoothstep(17.0,29.0,range));
-    let curvature = clamp(crown*96.0,-0.83,0.40);
+    let curvature = clamp(crown*96.0/s,-0.83,0.34);
     let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature;
     let pocket = smoothstep(0.006, 0.022, rise) * (1.0 - smoothstep(0.006 * s, 0.018 * s, surface));
     let hollow = max(pocket, smoothstep(0.001, 0.013, cut));
