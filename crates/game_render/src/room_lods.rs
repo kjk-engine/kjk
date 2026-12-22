@@ -9,9 +9,9 @@
 //! then moves by less than a pixel when the version changes, so the change
 //! needs no fade.
 //!
-//! The rays that meet the rooms (`ray_structures`) only ever trace one
-//! version, the lightest one within `RAY_ERROR_M` of the full mesh. They
-//! carry blurred light and reflections, where a few centimetres do not show.
+//! The rays that meet the rooms (`ray_structures`) always trace the full mesh.
+//! They cast the suns' shadows on what stands near the camera too, and a
+//! lighter version lets a wider strip of sun through a narrow gap.
 //!
 //! `KJK_ROOM_LODS=off` draws every mesh in full. `KJK_ROOM_LOD_PX` sets
 //! another limit in pixels. The dump's `room_lods` counts the meshes
@@ -31,9 +31,6 @@ const LIMIT_PX: f32 = 0.7;
 /// of the limit, so a camera that sways at the border does not switch back
 /// and forth.
 const EASE: f32 = 0.9;
-
-/// How far the version that rays meet may lie from the full mesh (metres).
-const RAY_ERROR_M: f32 = 0.06;
 
 fn limit_px() -> f32 {
     static LIMIT: OnceLock<f32> = OnceLock::new();
@@ -77,17 +74,15 @@ pub(crate) fn group(commands: &mut Commands, levels: &[(Entity, f32)], positions
         return;
     };
     let corners = || positions.iter().copied().map(Vec3::from_array);
-    let traced = ray_level(levels);
     for (index, (entity, _)) in levels.iter().enumerate() {
-        let mut entity = commands.entity(*entity);
         if index != 0 {
-            entity.insert(Visibility::Hidden);
-        }
-        if index != traced {
-            entity.remove::<(
-                crate::ray_structures::RayRoom,
-                crate::ray_structures::RayTriSurface,
-            )>();
+            commands
+                .entity(*entity)
+                .insert(Visibility::Hidden)
+                .remove::<(
+                    crate::ray_structures::RayRoom,
+                    crate::ray_structures::RayTriSurface,
+                )>();
         }
     }
     commands.entity(full).insert(RoomLods {
@@ -96,14 +91,6 @@ pub(crate) fn group(commands: &mut Commands, levels: &[(Entity, f32)], positions
         high: corners().fold(Vec3::splat(f32::MIN), Vec3::max),
         shown: 0,
     });
-}
-
-/// The version that rays meet.
-fn ray_level(levels: &[(Entity, f32)]) -> usize {
-    levels
-        .iter()
-        .rposition(|(_, error)| *error <= RAY_ERROR_M)
-        .unwrap_or(0)
 }
 
 /// The version to show where a metre at the mesh covers `px_per_m` pixels,
@@ -206,17 +193,5 @@ mod tests {
         assert_eq!(level(65.0, 0), 0);
         assert_eq!(level(65.0, 1), 1);
         assert_eq!(level(71.0, 1), 0);
-    }
-
-    #[test]
-    fn rays_meet_the_lightest_version_near_the_full_mesh() {
-        let versions = |errors: &[f32]| -> Vec<(Entity, f32)> {
-            errors
-                .iter()
-                .map(|error| (Entity::PLACEHOLDER, *error))
-                .collect()
-        };
-        assert_eq!(ray_level(&versions(&[0.0, 0.01, 0.05, 0.2])), 2);
-        assert_eq!(ray_level(&versions(&[0.0, 0.2])), 0);
     }
 }
