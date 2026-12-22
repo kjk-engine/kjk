@@ -46,6 +46,35 @@ fn init_numbers_read_back() {
     assert_eq!(record::MOST_WASM_NUMBERS, MOST_INIT_NUMBERS);
 }
 
+/// A mod may name both KOTOR games, and it then loads in a profile of either
+/// one as a mod of that game. A mod for one game still loads only there, and
+/// Jedi Academy stays alone. (proposed 2026-12-23, awaiting approval)
+#[test]
+fn a_mod_for_both_games_loads_in_each() {
+    use vfs::Game;
+    let manifest = |game: &str| {
+        ModManifest::from_toml(&format!(
+            "[mod]\nid = \"hawk\"\nname = \"Hawk\"\nversion = \"0.1.0\"\ngame = {game}\nengine_api = \"0.4\"\n"
+        ))
+    };
+    let solved = |manifest: &ModManifest, game: Game| {
+        let entry = record::ModEntry { manifest: manifest.clone(), root: PathBuf::from("hawk"), profile_index: Some(0) };
+        record::solve_order(&[entry], Some(game)).map(|order| order.mods[0].manifest.game)
+    };
+    let both = manifest("[\"k1\", \"tsl\"]").expect("both games");
+    assert_eq!(solved(&both, Game::Kotor1), Ok(Game::Kotor1));
+    assert_eq!(solved(&both, Game::Kotor2), Ok(Game::Kotor2));
+    assert!(solved(&both, Game::JediAcademy).is_err());
+    for one in ["\"k1\"", "[\"k1\"]"] {
+        let one = manifest(one).expect("one game");
+        assert_eq!(solved(&one, Game::Kotor1), Ok(Game::Kotor1));
+        assert!(solved(&one, Game::Kotor2).is_err());
+    }
+    for bad in ["[]", "[\"k1\", \"k1\"]", "[\"k1\", \"ja\"]", "[\"k1\", \"xbox\"]", "[\"k1\", 2]", "2"] {
+        assert!(manifest(bad).is_err(), "{bad}");
+    }
+}
+
 /// The start of every `mod.toml` in `WASM_SECTIONS`.
 const HEAD: &str = "[mod]\nid = \"sith-bleed\"\nname = \"Sith Bleed\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n\n";
 
