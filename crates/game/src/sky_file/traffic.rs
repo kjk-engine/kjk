@@ -1,0 +1,375 @@
+//! The ships of a sky file: its `[[ship]]` kinds and its `[[lane]]` paths
+//! (`docs/SKY.md`). They only decorate, so the simulation never sees them.
+
+use bevy::math::{Quat, Vec3};
+use toml_edit::{Item, Table};
+
+use super::{Keys, colour, names, numbers, tables};
+
+/// The most ships one lane may have.
+pub const MOST_SHIPS: usize = 256;
+
+/// The glow that stands for a ship too far away, or too dark, to be seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Streak {
+    /// In metres.
+    pub length: f64,
+    pub width: f64,
+    pub colour: [f64; 3],
+    pub alpha: f64,
+}
+
+/// What flies on a lane: a model, a streak, or a model that turns into a
+/// streak.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kind {
+    pub name: String,
+    /// A model's name in the mod's `ships` folder, or meshes of a room of the
+    /// game as `room/node+node`, placed around the first node.
+    pub model: Option<String>,
+    pub streak: Option<Streak>,
+    /// How far away, in metres, the model has become its streak. 0 keeps the
+    /// model at every distance.
+    pub streak_from_m: f64,
+    /// Whether the streak is shown at night at every distance.
+    pub streak_at_night: bool,
+    pub size: f64,
+}
+
+/// A place of a path, in game space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub at: [f64; 3],
+    /// When a ship is there, in seconds from the path's start.
+    pub time: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Path {
+    /// Straight from stop to stop. `turns` has one turn (x, y, z, w) for each
+    /// stop, or none when the ships face the way they fly.
+    Stops {
+        stops: Vec<Stop>,
+        turns: Vec<[f64; 4]>,
+    },
+    Ellipse {
+        centre: [f64; 3],
+        radius_x: f64,
+        radius_y: f64,
+    },
+}
+
+/// How much one ship of a lane differs from the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Variation {
+    /// As shares: of the gap between two ships, of the ellipse's radius, of
+    /// the speed, and of the size.
+    pub spacing: f64,
+    pub radius: f64,
+    pub speed: f64,
+    pub size: f64,
+    /// In metres, from the lowest ship to the highest.
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane {
+    pub name: String,
+    pub path: Path,
+    /// The kinds that take turns on it, by their place in `Traffic::kinds`.
+    pub kinds: Vec<usize>,
+    pub count: usize,
+    /// In metres a second. Below 0 the ships fly the other way. A path whose
+    /// stops have times of their own takes it as a factor of them.
+    pub speed: f64,
+    /// Whether the path's stops had times of their own.
+    pub timed: bool,
+    /// Added to the path's height, in metres.
+    pub height: f64,
+    pub variation: Variation,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Traffic {
+    pub kinds: Vec<Kind>,
+    pub lanes: Vec<Lane>,
+}
+
+/// Where a ship is, in game space, and how it is turned. A model's front is +Y.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub at: Vec3,
+    pub turn: Quat,
+}
+
+fn vec3(at: [f64; 3]) -> Vec3 {
+    Vec3::from_array(at.map(|part| part as f32))
+}
+
+/// The turn that looks along `way` with its wings level.
+fn facing(way: Vec3) -> Quat {
+    let front = way.normalize_or(Vec3::Y);
+    let right = front.cross(Vec3::Z).normalize_or(Vec3::X);
+    Quat::from_mat3(&bevy::math::Mat3::from_cols(
+        right,
+        front,
+        right.cross(front),
+    ))
+}
+
+impl Lane {
+    /// How long one round of the path takes, in seconds.
+    pub fn round_s(&self) -> f64 {
+        match &self.path {
+            Path::Stops { stops, .. } => {
+                let last = stops.last().map_or(0.0, |stop| stop.time);
+                last / self.speed.abs().max(1e-6)
+            }
+            Path::Ellipse {
+                radius_x, radius_y, ..
+            } => {
+                let mean = 0.5 * (radius_x + radius_y);
+                std::f64::consts::TAU * mean.max(10.0) / self.speed.abs().max(1e-6)
+            }
+        }
+    }
+
+    /// Where the path is at `share` of a round, from 0 to 1.
+    pub fn place(&self, share: f64) -> Placed {
+        let up = Vec3::Z * self.height as f32;
+        let back = self.speed < 0.0;
+        let share = if back { 1.0 - share } else { share };
+        let mut placed = match &self.path {
+            Path::Ellipse {
+                centre,
+                radius_x,
+                radius_y,
+            } => {
+                let (sin, cos) = (share * std::f64::consts::TAU).sin_cos();
+                Placed {
+                    at: vec3(*centre) + vec3([radius_x * cos, radius_y * sin, 0.0]),
+                    turn: facing(vec3([-radius_x * sin, radius_y * cos, 0.0])),
+                }
+            }
+            Path::Stops { stops, turns } => {
+                let time = share * stops.last().map_or(0.0, |stop| stop.time);
+                let next = stops
+                    .partition_point(|stop| stop.time <= time)
+                    .clamp(1, stops.len() - 1);
+                let (a, b) = (stops[next - 1], stops[next]);
+                let part = ((time - a.time) / (b.time - a.time).max(1e-9)).clamp(0.0, 1.0) as f32;
+                let turn = match (turns.get(next - 1), turns.get(next)) {
+                    (Some(a), Some(b)) => {
+                        let quat = |turn: &[f64; 4]| Quat::from_array(turn.map(|v| v as f32));
+                        quat(a).lerp(quat(b), part)
+                    }
+                    _ => facing(vec3(b.at) - vec3(a.at)),
+                };
+                Placed {
+                    at: vec3(a.at).lerp(vec3(b.at), part),
+                    turn,
+                }
+            }
+        };
+        placed.at += up;
+        if back {
+            placed.turn *= Quat::from_rotation_z(std::f32::consts::PI);
+        }
+        placed
+    }
+}
+
+fn list(item: &Item) -> Option<Vec<f64>> {
+    (item.as_array()?.iter())
+        .map(|value| {
+            (value.as_float())
+                .or_else(|| value.as_integer().map(|value| value as f64))
+                .filter(|value| value.is_finite())
+        })
+        .collect()
+}
+
+/// A list of lists of `N` numbers each.
+fn rows<const N: usize>(item: &Item) -> Option<Vec<[f64; N]>> {
+    (item.as_array()?.iter())
+        .map(|row| list(&Item::Value(row.clone()))?.try_into().ok())
+        .collect()
+}
+
+fn kind(table: &Table) -> Result<Kind, String> {
+    let keys = Keys::over(table, "[[ship]]".into());
+    let text = |key: &str| (keys.get(key)).and_then(|item| item.as_str().map(str::to_string));
+    let name = text("name").ok_or("a [[ship]] has no `name`")?;
+    let mut kind = Kind {
+        model: text("model"),
+        name,
+        streak: None,
+        streak_from_m: 0.0,
+        streak_at_night: false,
+        size: 1.0,
+    };
+    let mut streak = Streak {
+        length: 22.0,
+        width: 1.5,
+        colour: [1.0, 0.78, 0.45],
+        alpha: 0.95,
+    };
+    if let Some(item) = keys.get("streak_colour") {
+        streak.colour =
+            colour(item).ok_or("[[ship]] `streak_colour` is not three numbers of 0 or more")?;
+        kind.streak = Some(streak.clone());
+    }
+    keys.number("streak_length", &mut streak.length, 0.1..=500.0)?;
+    keys.number("streak_width", &mut streak.width, 0.01..=50.0)?;
+    keys.number("streak_alpha", &mut streak.alpha, 0.0..=4.0)?;
+    keys.number("streak_from_m", &mut kind.streak_from_m, 0.0..=20_000.0)?;
+    keys.number("size", &mut kind.size, 0.01..=100.0)?;
+    if let Some(item) = keys.get("streak_at_night") {
+        kind.streak_at_night =
+            (item.as_bool()).ok_or("[[ship]] `streak_at_night` is not true or false")?;
+    }
+    keys.done()?;
+    if kind.streak.is_some() {
+        kind.streak = Some(streak);
+    }
+    if kind.model.is_none() && kind.streak.is_none() {
+        return Err(format!(
+            "the ship {} has no `model` and no `streak_colour`, so nothing of it can be drawn",
+            kind.name
+        ));
+    }
+    Ok(kind)
+}
+
+fn lane(table: &Table, kinds: &[Kind]) -> Result<Lane, String> {
+    let keys = Keys::over(table, "[[lane]]".into());
+    let name = (keys.get("name").and_then(Item::as_str)).map_or("lane".into(), str::to_string);
+    let wrong = |what: &str| format!("the lane {name}: {what}");
+    let mut timed = false;
+    let path = match (keys.get("points"), keys.get("centre")) {
+        (Some(points), None) => {
+            let mut points =
+                rows::<3>(points).ok_or_else(|| wrong("`points` is not a list of places"))?;
+            if points.len() < 2 {
+                return Err(wrong("`points` has fewer than 2 places"));
+            }
+            let times = match keys.get("times") {
+                Some(item) => Some(list(item).ok_or_else(|| wrong("`times` is not a list"))?),
+                None => None,
+            };
+            let turns = match keys.get("turns") {
+                Some(item) => rows::<4>(item)
+                    .ok_or_else(|| wrong("`turns` is not a list of four numbers each"))?,
+                None => Vec::new(),
+            };
+            let closed = match keys.get("closed") {
+                Some(item) => {
+                    (item.as_bool()).ok_or_else(|| wrong("`closed` is not true or false"))?
+                }
+                None => false,
+            };
+            if closed && (times.is_some() || !turns.is_empty()) {
+                return Err(wrong(
+                    "a path with `times` or `turns` closes by ending where it starts, not by `closed`",
+                ));
+            }
+            if closed {
+                points.push(points[0]);
+            }
+            timed = times.is_some();
+            let times = times.unwrap_or_else(|| {
+                let mut along = 0.0;
+                let mut times = vec![0.0];
+                for pair in points.windows(2) {
+                    along += f64::from(vec3(pair[0]).distance(vec3(pair[1])));
+                    times.push(along);
+                }
+                times
+            });
+            if times.len() != points.len()
+                || times[0] != 0.0
+                || times.windows(2).any(|t| t[0] >= t[1])
+            {
+                return Err(wrong(
+                    "`times` needs one time for each place, from 0 and each later than the last",
+                ));
+            }
+            if !turns.is_empty() && turns.len() != points.len() {
+                return Err(wrong("`turns` needs one turn for each place"));
+            }
+            let stops = (points.into_iter().zip(times))
+                .map(|(at, time)| Stop { at, time })
+                .collect();
+            Path::Stops { stops, turns }
+        }
+        (None, Some(centre)) => {
+            let centre = numbers(centre).ok_or_else(|| wrong("`centre` is not three numbers"))?;
+            let (mut radius_x, mut radius_y) = (280.0, 280.0);
+            keys.number("radius_x", &mut radius_x, 1.0..=50_000.0)?;
+            keys.number("radius_y", &mut radius_y, 1.0..=50_000.0)?;
+            Path::Ellipse {
+                centre,
+                radius_x,
+                radius_y,
+            }
+        }
+        _ => return Err(wrong("it needs either `points` or `centre`")),
+    };
+    keys.get("ships");
+    let used = names(table, "ships")?;
+    let used: Vec<usize> = used
+        .iter()
+        .map(|used| {
+            (kinds.iter().position(|kind| kind.name == *used))
+                .ok_or_else(|| wrong(&format!("no [[ship]] is named {used}")))
+        })
+        .collect::<Result<_, _>>()?;
+    if used.is_empty() {
+        return Err(wrong("`ships` names no ship"));
+    }
+    let mut count = 1.0;
+    keys.number("count", &mut count, 1.0..=MOST_SHIPS as f64)?;
+    let mut lane = Lane {
+        path,
+        kinds: used,
+        count: count as usize,
+        speed: if timed { 1.0 } else { 55.0 },
+        timed,
+        height: 0.0,
+        variation: Variation {
+            spacing: 0.0,
+            radius: 0.0,
+            speed: 0.0,
+            size: 0.0,
+            height: 0.0,
+        },
+        name: name.clone(),
+    };
+    keys.number("speed", &mut lane.speed, -2000.0..=2000.0)?;
+    keys.number("height", &mut lane.height, -5000.0..=5000.0)?;
+    let vary = &mut lane.variation;
+    keys.number("vary_spacing", &mut vary.spacing, 0.0..=1.0)?;
+    keys.number("vary_radius", &mut vary.radius, 0.0..=1.0)?;
+    keys.number("vary_speed", &mut vary.speed, 0.0..=1.0)?;
+    keys.number("vary_size", &mut vary.size, 0.0..=1.0)?;
+    keys.number("vary_height", &mut vary.height, 0.0..=1000.0)?;
+    keys.done()?;
+    Ok(lane)
+}
+
+impl Traffic {
+    pub(super) fn of(table: &Table) -> Result<Traffic, String> {
+        let mut kinds: Vec<Kind> = Vec::new();
+        for entry in tables(table, "ship")? {
+            let kind = kind(entry)?;
+            if kinds.iter().any(|other| other.name == kind.name) {
+                return Err(format!("two [[ship]] are named {}", kind.name));
+            }
+            kinds.push(kind);
+        }
+        let lanes = (tables(table, "lane")?.into_iter())
+            .map(|entry| lane(entry, &kinds))
+            .collect::<Result<_, _>>()?;
+        Ok(Traffic { kinds, lanes })
+    }
+}

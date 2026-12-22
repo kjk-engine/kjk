@@ -12,6 +12,8 @@
 use bevy::math::Vec3;
 use toml_edit::{DocumentMut, Item, Table};
 
+pub mod traffic;
+
 /// The shader and the bake have room for two lights with shadows.
 pub const MOST_LIGHTS: usize = 2;
 
@@ -158,6 +160,8 @@ pub struct Sky {
     /// The sky just over the horizon, and how high its pull reaches.
     pub horizon: Pull,
     pub horizon_height_deg: f64,
+    /// The ships that fly over the area.
+    pub traffic: traffic::Traffic,
 }
 
 impl Default for Sky {
@@ -178,6 +182,7 @@ impl Default for Sky {
             zenith_full_deg: 60.0,
             horizon: Pull::default(),
             horizon_height_deg: 6.0,
+            traffic: traffic::Traffic::default(),
         }
     }
 }
@@ -206,6 +211,8 @@ impl Sky {
             "top",
             "zenith",
             "horizon",
+            "ship",
+            "lane",
         ];
         known(table, "", &top_keys)?;
         let mut lights = Vec::new();
@@ -245,6 +252,7 @@ impl Sky {
             shadow_width,
             calculated,
             replaces: names(table, "replaces")?,
+            traffic: traffic::Traffic::of(table)?,
             ..Default::default()
         };
         if let Some(air) = Keys::of(table, "air")? {

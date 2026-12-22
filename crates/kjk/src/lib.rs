@@ -61,6 +61,7 @@ mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
 mod impostor_bake_cli;
+mod sky_ships_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -727,6 +728,22 @@ enum Command {
         #[arg(long, default_value = "tsl")]
         game: String,
         /// The mod folder to write `impostors/` into
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Read the ships that a game's own sky flies over a module, and write
+    /// them as `[[ship]]` and `[[lane]]` tables for its sky file
+    /// (`docs/SKY.md`), each on its exact path. Opens no window.
+    SkyShips {
+        /// Module, e.g. tat_m18aa
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// Only these rooms, with commas between them
+        #[arg(long, value_delimiter = ',')]
+        rooms: Vec<String>,
+        /// The file to write. Without it the tables are printed.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -2224,6 +2241,33 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 profile.as_deref(),
                 out.as_deref(),
             )
+        }
+        Some(Command::SkyShips {
+            module,
+            game,
+            rooms,
+            out,
+        }) => {
+            let made = sky_ships_cli::made(&discover(), &game, &module, &rooms)
+                .and_then(|(text, about)| match &out {
+                    None => {
+                        println!("{text}");
+                        Ok(about)
+                    }
+                    Some(path) => std::fs::write(path, &text)
+                        .map(|()| format!("wrote {}: {about}", path.display()))
+                        .map_err(|error| format!("{}: {error}", path.display())),
+                });
+            match made {
+                Ok(about) => {
+                    eprintln!("sky-ships: {about}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("sky-ships: {why}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some(Command::RockSeams {
             module,
