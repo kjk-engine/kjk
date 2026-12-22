@@ -146,7 +146,7 @@ fn speck_vertex(@builtin(vertex_index) n: u32, @builtin(instance_index) id: u32)
     let point = embers.motion.z * (0.5 + first.z) * 0.5;
     let pixel = 0.9 * max(distance(view.world_position, head), 0.1) / (view.clip_from_view[1][1] * embers.half.y);
     let glows = max(embers.colour.r, max(embers.colour.g, embers.colour.b)) > 1.0;
-    let streak = select(0.0, 1.0 - smoothstep(0.8, 2.0, pixel / point), glows);
+    let streak = select(0.0, 1.0 - smoothstep(0.35, 0.8, pixel / point), glows);
     let trail = (head - speck_at(max(age - TRAIL, 0.0), first, r)) * streak;
     let world = head - trail * 0.5;
     let to_eye = view.world_position - world;
@@ -173,7 +173,10 @@ fn speck_vertex(@builtin(vertex_index) n: u32, @builtin(instance_index) id: u32)
     // Most streaks have dimmed long before their life is over.
     let dims = mix(0.45, 0.1 + 0.5 * r.y * r.y, streak);
     let fade = smoothstep(0.0, 0.06, share) * (1.0 - smoothstep(dims, mix(1.0, dims + 0.4, streak), share));
-    out.colour = vec4<f32>(embers.colour.rgb * cooled * glimmer, embers.colour.w) * (fade * faint);
+    // Temporal anti-aliasing takes most of the light of a thin thing that
+    // moves, so a streak is drawn that much brighter.
+    let kept = 1.0 + 3.0 * streak;
+    out.colour = vec4<f32>(embers.colour.rgb * cooled * (glimmer * kept), embers.colour.w) * (fade * faint);
     out.clip = view.clip_from_world * vec4<f32>(world + right * out.corner.x * wide + up * out.corner.y * (wide + 0.5 * length(across) + 0.02 * streak), 1.0);
     out.depth = out.clip.w;
     return out;
