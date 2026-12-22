@@ -3,12 +3,16 @@
 //! meshes after the room's own file in the order of their names, the later
 //! of two files that replace one mesh wins, a part that does not fit is left
 //! out, no part applies where no bake lights the area, as under Classic
-//! lighting, and a generated trunk keeps the facts its file gives.
+//! lighting, a generated trunk keeps the facts its file gives, and two loads
+//! of one room share its replacement.
 //!
-//! Proposed 2026-12-18, awaiting approval. Built only with `--features
-//! rig`, as it reads the game's library.
+//! Proposed 2026-12-18, approved 2026-12-21, but for
+//! `two_loads_of_a_room_share_its_replacement`, proposed 2026-12-22,
+//! awaiting approval. Built only with `--features rig`, as it reads the
+//! game's library.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use kjk_game::area_data::AreaData;
@@ -308,6 +312,31 @@ fn parts_never_apply_without_a_bake() {
         unbaked_meshes(&only_part.area_data(), &ir, true).is_none(),
         "a room with only parts is drawn as KOTOR's with no bake"
     );
+}
+
+/// Each load gives a room another identity (`ModelIr::id`). Two loads of the
+/// same room share one built replacement. A room of the same name with one
+/// other fact in a mesh gets a replacement of its own.
+#[test]
+fn two_loads_of_a_room_share_its_replacement() {
+    let folder = Folder::new("shared");
+    folder.put("rooms/room_h.glb", &floor_file());
+    let area_data = folder.area_data();
+    let drawn = |ir: &ModelIr| draw_meshes(&area_data, ir, true).expect("the room's file fits");
+    let load = |id: u64| ModelIr {
+        id,
+        ..room("room_h")
+    };
+    let first = drawn(&load(1));
+    assert!(
+        Arc::ptr_eq(&first, &drawn(&load(2))),
+        "the second load built the replacement again"
+    );
+    let mut other = load(3);
+    other.meshes[1].shadow = true;
+    let other = drawn(&other);
+    assert!(other[1].shadow, "the tree keeps its own shadow");
+    assert!(!first[1].shadow);
 }
 
 /// A part that puts a generated trunk with its facts in place of the tree.

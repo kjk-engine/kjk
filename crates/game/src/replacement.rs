@@ -36,22 +36,30 @@
 //! bakes it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use asset_odyssey::model::{MeshIr, ModelIr};
+use asset_odyssey::model::{DanglyIr, MeshIr, ModelIr, SkinIr};
 use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
 use crate::level_data::FileRevision;
+use crate::viewer::LruCache;
 
 /// A built replacement, by the revision of each of the files it was built
 /// from.
 type Built = (Vec<FileRevision>, Option<Drawn>);
 
-/// How many built replacements the cache keeps. A cache that grows past it
-/// is emptied, so a long session that visits many areas does not keep every
-/// area's replacements.
-const CACHE_MOST: usize = 512;
+/// The most built replacements that the cache keeps, and the most bytes that
+/// their meshes take. The replacement used longest ago leaves first, so a
+/// long session that visits many areas does not keep every area's
+/// replacements.
+const CACHE_MOST: (usize, usize) = (4096, 128 << 20);
+
+/// The replacements built so far, by their files' names, their model's name
+/// and the print of its meshes (`model_print`).
+static CACHE: LazyLock<Mutex<LruCache<String, Built>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(CACHE_MOST.0, CACHE_MOST.1)));
 
 /// A replacement's meshes, and the generated trunks among them by the same
 /// index.
@@ -213,7 +221,8 @@ impl Trunk {
 /// The meshes the room or model `ir` is drawn with, when a mod replaces it:
 /// its own meshes with the files' in their place, and the files' added
 /// meshes after them. `None` draws the model's own. A result is kept until
-/// one of its files changes, so the loader thread can build it first.
+/// one of its files changes, so the loader thread can build it first. Two
+/// loads of the same model share it.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
     built(area_data, ir, is_room, true).map(|(meshes, _)| meshes)
 }
@@ -251,23 +260,21 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     if files.is_empty() {
         return None;
     }
-    static CACHE: OnceLock<Mutex<HashMap<String, Built>>> = OnceLock::new();
     let labels: Vec<String> = files.iter().map(|file| file.label()).collect();
     // Two models of the same name, such as a game's own and a mod's
-    // override, fit a file differently, so the key holds the loaded model's
-    // identity and its print. A model made in code has no identity, shares
-    // no cache (`ModelIr::id`), and is fitted each time.
+    // override, fit a file differently, so the key holds the print of the
+    // model's meshes. Each load gives a model another `ModelIr::id`, so the
+    // key leaves that out. A model made in code has no identity, shares no
+    // cache, and is fitted each time.
     let key = format!(
-        "{}|{}|{}|{:016x}",
+        "{}|{}|{:016x}",
         labels.join(";"),
         ir.name.to_ascii_lowercase(),
-        ir.id,
         model_print(ir)
     );
     let stamps: Vec<FileRevision> = files.iter().map(|file| file.revision()).collect();
-    let cache = CACHE.get_or_init(Default::default);
     if ir.id != 0
-        && let Ok(cache) = cache.lock()
+        && let Ok(mut cache) = CACHE.lock()
         && let Some((when, hit)) = cache.get(&key)
         && *when == stamps
     {
@@ -298,14 +305,21 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         );
     }
     if ir.id != 0
-        && let Ok(mut cache) = cache.lock()
+        && let Ok(mut cache) = CACHE.lock()
     {
-        if cache.len() >= CACHE_MOST {
-            cache.clear();
-        }
-        cache.insert(key, (stamps, result.clone()));
+        let bytes = result.as_ref().map_or(0, drawn_byte_size);
+        cache.insert(key, (stamps, result.clone()), bytes);
     }
     result
+}
+
+/// About how many bytes the meshes and the trunks of a replacement take.
+fn drawn_byte_size((meshes, trunks): &Drawn) -> usize {
+    let meshes: usize = meshes.iter().map(crate::viewer::mesh_byte_size).sum();
+    let trunks: usize = (trunks.iter().flatten())
+        .map(|trunk| size_of_val(trunk.rise_m.as_slice()) + size_of_val(trunk.root_tips.as_slice()))
+        .sum();
+    meshes + trunks
 }
 
 /// The most triangles a replacement of room (`is_room`) or model `ir` may
@@ -320,33 +334,93 @@ pub fn triangle_cap(ir: &ModelIr, is_room: bool) -> usize {
     }
 }
 
-/// A print of the meshes of model `ir` that a file fits to: their nodes and
-/// where those stand, whether a mesh may be replaced (`Fit::apply`), their
-/// maps, corners and triangles.
+/// A print of the meshes of model `ir` and of where their nodes stand. A
+/// replacement copies what it does not replace from the model, so every part
+/// of a mesh counts.
 fn model_print(ir: &ModelIr) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
+    let mut hasher = DefaultHasher::new();
     for mesh in &ir.meshes {
-        mesh.node.hash(&mut hasher);
         if let Some(node) = ir.nodes.get(mesh.node) {
-            node.world
-                .iter()
-                .flatten()
-                .map(|value| value.to_bits())
-                .for_each(|bits| bits.hash(&mut hasher));
+            print_numbers(&mut hasher, node.world.as_flattened());
         }
-        (mesh.skin.is_some(), mesh.dangly.is_some(), mesh.referenced).hash(&mut hasher);
-        mesh.texture.hash(&mut hasher);
-        mesh.lightmap.hash(&mut hasher);
-        mesh.indices.hash(&mut hasher);
-        for corner in mesh.positions.iter().chain(&mesh.normals) {
-            corner.map(f32::to_bits).hash(&mut hasher);
-        }
-        for uv in mesh.uv1.iter().chain(&mesh.uv2) {
-            uv.map(f32::to_bits).hash(&mut hasher);
-        }
+        print_mesh(&mut hasher, mesh);
     }
     hasher.finish()
+}
+
+/// Adds the bits of `numbers`, and how many they are, to a print.
+fn print_numbers(hasher: &mut DefaultHasher, numbers: &[f32]) {
+    numbers.len().hash(hasher);
+    for number in numbers {
+        hasher.write_u32(number.to_bits());
+    }
+}
+
+/// Adds every part of `mesh` to a print. It names each field, so that a new
+/// field of a mesh does not compile until it is added here.
+fn print_mesh(hasher: &mut DefaultHasher, mesh: &MeshIr) {
+    let MeshIr {
+        node,
+        positions,
+        normals,
+        uv1,
+        uv2,
+        indices,
+        texture,
+        lightmap,
+        transparency_hint,
+        skinned,
+        shadow,
+        self_illum,
+        alpha,
+        ambient,
+        diffuse,
+        uv_scroll,
+        skin,
+        dangly,
+        referenced,
+    } = mesh;
+    (node, indices, texture, lightmap, transparency_hint).hash(hasher);
+    (skinned, shadow, referenced).hash(hasher);
+    (uv_scroll.is_some(), skin.is_some(), dangly.is_some()).hash(hasher);
+    for numbers in [
+        positions.as_flattened(),
+        normals.as_flattened(),
+        uv1.as_flattened(),
+        uv2.as_flattened(),
+        &[*alpha],
+        self_illum,
+        ambient,
+        diffuse,
+        uv_scroll.as_ref().map_or(&[], |scroll| scroll.as_slice()),
+    ] {
+        print_numbers(hasher, numbers);
+    }
+    if let Some(SkinIr {
+        joints,
+        inverse_binds,
+        rest_inverse_binds,
+        vertex_joints,
+        vertex_weights,
+    }) = skin
+    {
+        (joints, vertex_joints).hash(hasher);
+        print_numbers(hasher, inverse_binds.as_flattened().as_flattened());
+        print_numbers(hasher, rest_inverse_binds.as_flattened().as_flattened());
+        print_numbers(hasher, vertex_weights.as_flattened());
+    }
+    if let Some(DanglyIr {
+        displacement,
+        tightness,
+        period,
+        constraints,
+        rest,
+    }) = dangly
+    {
+        print_numbers(hasher, &[*displacement, *tightness, *period]);
+        print_numbers(hasher, constraints);
+        print_numbers(hasher, rest.as_flattened());
+    }
 }
 
 /// Whether `name` can name a texture or a lightmap that a replacement adds.

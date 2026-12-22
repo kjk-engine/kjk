@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::creature;
 use asset_odyssey::hooks;
-use asset_odyssey::model::{Matrix, ModelIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use asset_odyssey::module::{AreaGrass, AreaWeather, Kind, Missing, ModuleIr, Source};
 use asset_odyssey::texture::TextureIr;
 use asset_odyssey::weather::Fall;
@@ -743,7 +743,7 @@ pub struct BladeSpec {
     /// their own textures (`weapons::kotor_blades`). It grows and shrinks
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
-    pub meshes: Vec<asset_odyssey::model::MeshIr>,
+    pub meshes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -938,7 +938,7 @@ struct LruNode<K, V> {
 
 /// O(1) lookup, promotion, insertion and eviction LRU cache with optional byte
 /// cap and non-reordering `peek()` for speculative background reads.
-struct LruCache<K, V> {
+pub(crate) struct LruCache<K, V> {
     index: HashMap<K, usize>,
     slots: Vec<Option<LruNode<K, V>>>,
     free: Vec<usize>,
@@ -996,7 +996,7 @@ impl ViewerCacheStats {
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    fn new(max_entries: usize, max_bytes: usize) -> Self {
+    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             index: HashMap::new(),
             slots: Vec::new(),
@@ -1080,7 +1080,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         Some(node)
     }
 
-    fn get(&mut self, key: &K) -> Option<&V> {
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
         let Some(&idx) = self.index.get(key) else {
             self.misses += 1;
             return None;
@@ -1120,7 +1120,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.total_bytes = 0;
     }
 
-    fn insert(&mut self, key: K, value: V, bytes: usize) {
+    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(&idx) = self.index.get(&key) {
             self.detach(idx);
             if let Some(node) = self.slots[idx].as_mut() {
@@ -1519,21 +1519,19 @@ pub fn strip_texture_pixels(tex: &mut TextureIr) {
     tex.frame_mips.shrink_to_fit();
 }
 
+/// Approximate heap byte footprint of a [`MeshIr`] for LRU budgeting.
+pub(crate) fn mesh_byte_size(mesh: &MeshIr) -> usize {
+    mesh.positions.len() * 12
+        + mesh.normals.len() * 12
+        + mesh.uv1.len() * 8
+        + mesh.uv2.len() * 8
+        + mesh.indices.len() * 4
+        + 256
+}
+
 /// Approximate heap byte footprint of a [`ModelIr`] for LRU budgeting.
 fn model_ir_byte_size(ir: &ModelIr) -> usize {
-    let mesh_bytes: usize = ir
-        .meshes
-        .iter()
-        .chain(&ir.folded)
-        .map(|m| {
-            m.positions.len() * 12
-                + m.normals.len() * 12
-                + m.uv1.len() * 8
-                + m.uv2.len() * 8
-                + m.indices.len() * 4
-                + 256
-        })
-        .sum();
+    let mesh_bytes: usize = ir.meshes.iter().chain(&ir.folded).map(mesh_byte_size).sum();
     let anim_bytes: usize = ir
         .animations
         .iter()
@@ -4336,18 +4334,19 @@ fn new_room_lightmaps(
     out
 }
 
-/// The textures that the replacements of `models` draw with and the models'
-/// own meshes do not name (`replacement::draw_meshes`), such as the texture
-/// of a mesh a replacement adds. `rooms` say which models are rooms.
-fn replacement_textures(
-    area_data: &crate::area_data::AreaData,
-    rooms: &[RoomView],
-    models: &[Placed],
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// Adds the textures to `textures` that the replacements of `models` draw
+/// with and the models' own meshes do not name (`replacement::draw_meshes`),
+/// such as the texture of a mesh a replacement adds. `rooms` say which models
+/// are rooms.
+fn add_replacement_textures(
+    resolver: &Resolver,
+    (area_data, rooms, models): (&crate::area_data::AreaData, &[RoomView], &[Placed]),
+    textures: &mut BTreeMap<String, TextureIr>,
+) {
     if !area_data.has_replacements() {
-        return out;
+        return;
     }
+    let mut names = BTreeSet::new();
     let room_models: BTreeSet<usize> = rooms.iter().filter_map(|room| room.model).collect();
     for (index, placed) in models.iter().enumerate() {
         let is_room = room_models.contains(&index);
@@ -4357,14 +4356,33 @@ fn replacement_textures(
         let own: BTreeSet<&str> = (placed.ir.meshes.iter())
             .filter_map(|mesh| mesh.texture.as_deref())
             .collect();
-        out.extend(
+        names.extend(
             (drawn.iter())
                 .filter_map(|mesh| mesh.texture.as_deref())
-                .filter(|name| !own.contains(name))
+                .filter(|name| !own.contains(name) && !textures.contains_key(*name))
                 .map(str::to_string),
         );
     }
-    out
+    for name in names {
+        if let Some(texture) = texture(resolver, &name) {
+            textures.insert(name, texture);
+        }
+    }
+}
+
+/// The textures that `models`, none of them a room, are drawn with, by name,
+/// and the names of the models' own textures that are missing. The
+/// replacements that the mods of `area_data` have for `models` are built
+/// here, in the loading task, so that the frame that spawns the models finds
+/// them built.
+pub(crate) fn drawn_textures(
+    resolver: &Resolver,
+    area_data: &crate::area_data::AreaData,
+    models: &[Placed],
+) -> (BTreeMap<String, TextureIr>, Vec<String>) {
+    let (mut found, missing) = textures(resolver, models);
+    add_replacement_textures(resolver, (area_data, &[], models), &mut found);
+    (found, missing)
 }
 
 /// The stored picture of a new lightmap (`new_room_lightmaps`), in its
@@ -5067,13 +5085,7 @@ pub fn module_scene_with(
             textures.insert(name.clone(), texture);
         }
     }
-    for name in replacement_textures(&area_data, &rooms, &models) {
-        if !textures.contains_key(&name)
-            && let Some(texture) = texture(resolver, &name)
-        {
-            textures.insert(name, texture);
-        }
-    }
+    add_replacement_textures(resolver, (&area_data, &rooms, &models), &mut textures);
     let mut lm_names = room_lightmaps(&rooms, &models);
     for new in new_room_lightmaps(&area_data, &rooms, &models) {
         if !textures.contains_key(&new.name) {
