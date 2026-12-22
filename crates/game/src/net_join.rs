@@ -1161,6 +1161,12 @@ pub(crate) fn advance(
             Ok(prepared) => {
                 joined.level = prepared.plan.level.clone();
                 log_built(&joined.level);
+                // The creatures that play may make in the new area, as the
+                // host's area change sets them (`sim_host`).
+                commands.insert_resource(crate::made::Forecast::new(
+                    joined.level.name(),
+                    prepared.plan.facts.made.clone(),
+                ));
                 let mut client = joined.joining.client();
                 // Held back until the new area is drawn (`unseen` above).
                 client.hold_loaded(picture.is_some());

@@ -254,6 +254,29 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     only for pipelines that a shader reload is creating again on a worker
     thread.
 
+12. `bevy_render/src/render_resource/pipeline_cache.rs`
+    (`PipelineCache::set_background`, `is_background` and `process_queue`):
+    two lanes for creating pipelines. A program names the render pipelines
+    of the background lane with `set_background`, and every other pipeline
+    is urgent. `process_queue` starts every queued urgent pipeline first. A
+    queued background pipeline starts only while fewer than 1 or 2
+    background pipelines are being created: half of the async compute
+    threads, at least 1 and at most 2. On the render thread (macOS, or
+    synchronous creation) 1 background pipeline starts in each frame.
+    Upstream hands every queued pipeline to the async compute threads in
+    the order of a hash set. kjk warms the pairs a module's creatures may
+    need later in the background lane (`crates/game_render/src/lanes.rs`).
+    On a cold driver cache each of those pipelines compiles for seconds,
+    and a pipeline that a creature on screen waits for would otherwise
+    come after all of them. A pipeline left out of a later call moves back
+    to the urgent lane, and a background pipeline that is already being
+    created finishes as it is. Each frame, `process_queue` first drops
+    from its set of background pipelines being created every pipeline that
+    is not being created any more. A shader reload (`set_shader`,
+    `remove_shader`) queues a pipeline that is being created again.
+    Without this, that pipeline kept its place in the set for good, and no
+    background pipeline started again.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -270,7 +293,8 @@ The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
 level and layer of a replaced image. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
-be removed once upstream Bevy waits for its pipeline tasks at exit.
+be removed once upstream Bevy waits for its pipeline tasks at exit. The two
+lanes have no upstream counterpart and are carried as they are.
 
 ## wgpu-core 30.0.1
 
