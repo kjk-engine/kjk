@@ -650,7 +650,7 @@ impl Duel {
             let entity = start
                 .entities
                 .iter_mut()
-                .find(|e| e.kind == Kind::Avatar(Seat(seat as u8)))
+                .find(|e| e.kind == Kind::Avatar(crate::PcSlot(seat as u8)))
                 .ok_or("begin: a seat missing")?;
             entity.player = Some(MotionState::standing(setup.origin, setup.yaw));
             entity.sheet = Some(setup.sheet);
@@ -663,7 +663,7 @@ impl Duel {
             let fighter = start
                 .entities
                 .iter_mut()
-                .find(|e| e.kind == Kind::Avatar(Seat(seat)))
+                .find(|e| e.kind == Kind::Avatar(crate::PcSlot(seat)))
                 .and_then(|e| e.fighter.as_mut())
                 .ok_or("begin: a seat missing")?;
             fighter.stance_set = set;
@@ -725,7 +725,7 @@ impl Duel {
         let entity = start
             .entities
             .iter_mut()
-            .find(|e| e.kind == Kind::Avatar(Seat(seat)))
+            .find(|e| e.kind == Kind::Avatar(crate::PcSlot(seat)))
             .ok_or_else(|| format!("no seat {seat}"))?;
         change(entity)?;
         let world = SimWorld::from_snapshot(&start, level.clone()).map_err(|e| e.to_string())?;
@@ -917,7 +917,7 @@ impl Duel {
         let find = |s: &Snapshot, seat: u8| {
             s.entities
                 .iter()
-                .position(|e| e.kind == Kind::Avatar(Seat(seat)))
+                .position(|e| e.kind == Kind::Avatar(crate::PcSlot(seat)))
                 .ok_or_else(|| format!("no seat {seat}"))
         };
         let (ia, id) = (find(&start, att)?, find(&start, def)?);
@@ -1141,7 +1141,7 @@ impl Duel {
 fn who_kind(who: &str) -> Result<Kind, String> {
     Ok(match who.strip_prefix('c') {
         Some(n) => Kind::Object(crate::module::ObjectKind::Creature, int(n)?),
-        None => Kind::Avatar(Seat(int(who)?)),
+        None => Kind::Avatar(crate::PcSlot(int(who)?)),
     })
 }
 

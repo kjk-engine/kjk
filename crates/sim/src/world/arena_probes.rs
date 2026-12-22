@@ -698,7 +698,7 @@ fn pit_and_respawn() -> Result<String, String> {
     let at = start
         .entities
         .iter()
-        .position(|entity| entity.kind == Kind::Avatar(Seat(0)))
+        .position(|entity| entity.kind == Kind::Avatar(crate::PcSlot(0)))
         .ok_or("no player")?;
     if let Some(player) = start.entities[at].player.as_mut() {
         player.origin[2] = (rules.pit - 1.0) / collision::UNIT;

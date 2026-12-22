@@ -323,7 +323,7 @@ fn heal() -> Result<String, String> {
     let (mut world, _) = ground(1, false)?;
     let mut start = world.snapshot();
     let at = (start.entities.iter())
-        .position(|entity| entity.kind == Kind::Avatar(Seat(0)))
+        .position(|entity| entity.kind == Kind::Avatar(crate::PcSlot(0)))
         .ok_or("no player")?;
     if let Some(fighter) = start.entities[at].fighter.as_mut() {
         fighter.hp /= 3;

@@ -627,7 +627,7 @@ fn ja_rules_ignore_sets() -> Result<String, String> {
         let seat = unset
             .entities
             .iter_mut()
-            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == Kind::Avatar(crate::PcSlot(0)))
             .and_then(|entity| entity.fighter.as_mut())
             .ok_or("Seat 0 has no fighter.")?;
         seat.stance_set = 0;

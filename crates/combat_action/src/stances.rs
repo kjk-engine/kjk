@@ -7,8 +7,8 @@ use bevy_ecs::prelude::*;
 
 use sim_world::stances::{InstanceNames, SEAT, playing};
 use sim_world::{
-    Avatar, Benched, CombatAction, CombatLevel, Fighting, Id, LEADER_SEAT, Object, Rules,
-    SeatActions, Stage, StageSet, in_party,
+    Avatar, Benched, CombatAction, CombatLevel, Fighting, Id, LEADER_SEAT, Object, PcSeats, PcSlot,
+    Rules, SeatActions, Stage, StageSet, in_party, own_seat,
 };
 
 /// Registers `pre.stances` and `pre.feat_styles` into `schedule`.
@@ -25,10 +25,12 @@ pub(crate) fn picks(
     rules: Res<Rules>,
     level: Res<CombatLevel>,
     names: Res<InstanceNames>,
+    pc_seats: Res<PcSeats>,
     mut fighters: Query<(
         &Id,
         Option<&Avatar>,
         Option<&Benched>,
+        Option<&PcSlot>,
         Option<&Object>,
         &mut Fighting,
     )>,
@@ -43,21 +45,22 @@ pub(crate) fn picks(
         if usize::from(set) > sets.len() {
             continue;
         }
-        let Some((_, avatar, benched, object, mut fighting)) =
+        let Some((_, avatar, benched, slot, object, mut fighting)) =
             fighters.iter_mut().find(|(id, ..)| id.0 == whom)
         else {
             continue;
         };
-        let own = avatar
-            .map(|avatar| avatar.0)
-            .or(benched.map(|benched| benched.0));
+        let own = own_seat(&pc_seats, avatar, benched, slot);
         let allowed = own == Some(*seat) || (*seat == LEADER_SEAT && in_party(avatar, &fighting.0));
         if !allowed {
             continue;
         }
         let picked = match set {
             0 => {
-                let (template, tag, player) = match (own.is_some(), object) {
+                // Every player character (`PcSlot`) uses the player's
+                // stance row. That includes a guest's character that no
+                // seat is bound to, which follows the party.
+                let (template, tag, player) = match (own.is_some() || slot.is_some(), object) {
                     (true, _) => SEAT,
                     (false, Some(object)) => names.object_named(object),
                     (false, None) => sim_world::stances::NOBODY,

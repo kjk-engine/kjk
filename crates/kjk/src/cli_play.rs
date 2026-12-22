@@ -567,6 +567,7 @@ pub(crate) fn run(
         bake,
         combat_modes: crate::builtin_combat_modes(),
         force_stand_in: false,
+        pcs: None,
     };
     kjk_game::screens::open_screens(installs::game_of_module_for(
         &discover(),

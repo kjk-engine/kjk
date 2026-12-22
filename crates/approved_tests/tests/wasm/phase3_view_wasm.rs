@@ -1874,7 +1874,7 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
     snap.entities = vec![
         EntityState {
             id: SimId(1),
-            kind: Kind::Avatar(Seat(0)),
+            kind: Kind::Avatar(sim::PcSlot(0)),
             position: [0.0, 0.0, 0.61],
             velocity: [0.0; 3],
             player: Some(player_motion),

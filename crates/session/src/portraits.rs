@@ -9,7 +9,7 @@
 use asset_odyssey::module::Source;
 use fmt_odyssey::ResType;
 use fmt_odyssey::twoda::TwoDa;
-use sim::Seat;
+use sim::PcSlot;
 use sim::persona::{FEMALE, MALE, Persona};
 
 /// The `portraits.2da` columns of the bodies, in build order. The large
@@ -94,12 +94,12 @@ impl Portraits {
 
     /// The persona of the player portrait whose texture is `texture`,
     /// wearing the body that `class` takes.
-    pub fn persona(&self, seat: Seat, texture: &str, class: u8, name: &str) -> Option<Persona> {
+    pub fn persona(&self, slot: PcSlot, texture: &str, class: u8, name: &str) -> Option<Persona> {
         let portrait = self
             .0
             .iter()
             .find(|portrait| portrait.texture.eq_ignore_ascii_case(texture))?;
-        dressed(portrait, build(class), seat, name).ok()
+        dressed(portrait, build(class), slot, name).ok()
     }
 
     /// `persona` with player portrait `row`'s head and the body it gives
@@ -121,21 +121,21 @@ impl Portraits {
                 })
                 .ok_or(Refusal::UnknownBuild)?,
         };
-        let worn = dressed(portrait, build, persona.seat, &persona.name)?;
+        let worn = dressed(portrait, build, persona.slot, &persona.name)?;
         Ok(Persona {
             gender: persona.gender,
             ..worn
         })
     }
 
-    /// A seat's default persona. It is of the sex given, or else male and
-    /// female in turn by seat. Each sex's portraits are taken in order, and
+    /// A slot's default persona. It is of the sex given, or else male and
+    /// female in turn by slot. Each sex's portraits are taken in order, and
     /// the body is a soldier's.
-    pub fn default(&self, seat: Seat, female: Option<bool>) -> Option<Persona> {
-        let female = female.unwrap_or(seat.0 % 2 == 1);
+    pub fn default(&self, slot: PcSlot, female: Option<bool>) -> Option<Persona> {
+        let female = female.unwrap_or(slot.0 % 2 == 1);
         let of_sex: Vec<&Portrait> = self.of_gender(female).collect();
-        let portrait = of_sex.get(usize::from(seat.0 / 2) % of_sex.len().max(1))?;
-        dressed(portrait, build(DEFAULT_CLASS), seat, "").ok()
+        let portrait = of_sex.get(usize::from(slot.0 / 2) % of_sex.len().max(1))?;
+        dressed(portrait, build(DEFAULT_CLASS), slot, "").ok()
     }
 
     /// Whether body model `body` is a woman's. It is the sex of every
@@ -155,9 +155,14 @@ impl Portraits {
     }
 }
 
-fn dressed(portrait: &Portrait, build: usize, seat: Seat, name: &str) -> Result<Persona, Refusal> {
+fn dressed(
+    portrait: &Portrait,
+    build: usize,
+    slot: PcSlot,
+    name: &str,
+) -> Result<Persona, Refusal> {
     Ok(Persona {
-        seat,
+        slot,
         appearance: portrait.bodies[build].ok_or(Refusal::NoBody)?,
         gender: if portrait.female { FEMALE } else { MALE },
         portrait: portrait.row,

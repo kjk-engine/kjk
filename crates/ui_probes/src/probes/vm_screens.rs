@@ -12,8 +12,8 @@ use crate::intent::{Fitting, GameAction, GuiSound, Intent};
 use crate::screen::Stack;
 use crate::vm::{
     BreakdownView, CharacterView, Entry, ItemKind, ItemText, LevelUpView, LostView, MemberView,
-    RecipeView, StoreView, UpgradeChoice, UpgradeItem, UpgradeKind, UpgradePart, UpgradeSlot,
-    ViewModel, Ware, WorkbenchView,
+    PicksView, RecipeView, StoreView, UpgradeChoice, UpgradeItem, UpgradeKind, UpgradePart,
+    UpgradeSlot, ViewModel, Ware, WorkbenchView,
 };
 
 pub(super) fn list(tag: &str, top: i32) -> Control {
@@ -594,6 +594,62 @@ fn upgrade_wearer(assets: &mut Fake) -> Check {
     )
 }
 
+/// A second class chosen on the level-up screen, in a session where every
+/// player has their own character. The Soldier's level offers a feat and no
+/// power. The Jedi class chosen instead offers a power and no feat, and the
+/// screen shows the powers' step once the game says so.
+fn second_class_offers(assets: &mut Fake) -> Check {
+    let offering = |picks: PicksView, pending_tier| ViewModel {
+        levelup: Some(LevelUpView {
+            level: 2,
+            pending_tier,
+            multiclass_options: vec![(3, b"Jedi Guardian".to_vec())],
+            picks,
+            ..LevelUpView::default()
+        }),
+        ..chargen_vm()
+    };
+    let pick = || vec![(1, Entry::default())];
+    let soldier = offering(
+        PicksView {
+            feats: pick(),
+            feat_count: 1,
+            ..PicksView::default()
+        },
+        1,
+    );
+    let jedi = offering(
+        PicksView {
+            powers: pick(),
+            power_count: 1,
+            ..PicksView::default()
+        },
+        0,
+    );
+    let mut levelup = opened("levelup", assets, &soldier);
+    let chosen = presses(&mut levelup, assets, &soldier, &["BTN_SEL1"]);
+    let mut without = |vm: &ViewModel| {
+        levelup.step(assets, vm, &keys(&[]));
+        ["BTN_STEPNAME3", "BTN_STEPNAME4"].map(|tag| levelup.hidden(tag, vm))
+    };
+    let (before, after) = (without(&soldier), without(&jedi));
+    check(
+        "second_class_offers",
+        expect(
+            &format!(
+                "chosen {chosen:?}; the feats' and the powers' steps left out before \
+                 {before:?} and after {after:?}"
+            ),
+            chosen.contains(&Intent::Game(GameAction::PickMulticlass {
+                who: 0,
+                class: 3,
+            })) && before == [false, true]
+                && after == [true, false],
+        )
+        .map(|()| "the level's steps are those of the second class chosen".into()),
+    )
+}
+
 /// An upgrade slot chosen and its list's row `row` (by the cursor, from
 /// the list's top): what was raised.
 fn pick(
@@ -930,6 +986,7 @@ pub(super) fn all() -> Vec<Check> {
         upgrade_tells(&mut assets),
         upgrade_back(&mut assets),
         upgrade_wearer(&mut assets),
+        second_class_offers(&mut assets),
         unbraced,
         check("script_screens", {
             expect(

@@ -37,9 +37,26 @@ impl Campaign {
     }
 }
 
-/// The intents that begin a new game of `campaign` for `then`: the screens
-/// on its data, then its character creation.
+/// The intents that begin a new game of `campaign` for `then`: for host lobbies,
+/// open the lobby directly with `campaign` so players can create characters in
+/// parallel; otherwise open character creation (`chargen:<then>:<key>`).
 pub fn begin(campaign: vfs::Game, then: &str) -> [Intent; 2] {
+    if let Some((seats, port)) = then
+        .strip_prefix("host:")
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(s, p)| Some((s.parse().ok()?, p.parse().ok()?)))
+    {
+        return [
+            Intent::Campaign(campaign),
+            Intent::Session(crate::intent::SessionIntent::Host {
+                save: None,
+                seats,
+                port,
+                character: None,
+                campaign: Some(campaign),
+            }),
+        ];
+    }
     [
         Intent::Campaign(campaign),
         Intent::OpenFor("chargen", format!("{then}:{}", campaign.key())),

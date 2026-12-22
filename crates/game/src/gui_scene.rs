@@ -801,7 +801,7 @@ fn persona_of(
     let portraits = Portraits::read(&crate::modules::ResolverSource(resolver))
         .ok_or("portraits.2da: not read")?;
     portraits
-        .persona(sim::Seat(0), portrait, class, "")
+        .persona(sim::PcSlot::PROTAGONIST, portrait, class, "")
         .ok_or(format!("{portrait}: not a player portrait"))
 }
 
@@ -1271,8 +1271,8 @@ fn stand_in_figure(
         let portraits = Portraits::read(&crate::modules::ResolverSource(&resolver))
             .ok_or("portraits.2da: not read")?;
         let persona = portrait
-            .and_then(|texture| portraits.persona(sim::Seat(0), &texture, class, ""))
-            .or_else(|| portraits.default(sim::Seat(0), Some(false)))
+            .and_then(|texture| portraits.persona(sim::PcSlot::PROTAGONIST, &texture, class, ""))
+            .or_else(|| portraits.default(sim::PcSlot::PROTAGONIST, Some(false)))
             .ok_or("portraits.2da: no player portrait")?;
         let mut models = Vec::new();
         clothed(

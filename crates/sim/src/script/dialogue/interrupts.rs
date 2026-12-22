@@ -185,6 +185,7 @@ impl Step<'_> {
         };
         c.listener = body;
         c.asker = body;
+        c.initiator = body;
         self.out.lift_fade(view);
     }
 

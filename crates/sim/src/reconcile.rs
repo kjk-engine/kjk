@@ -339,7 +339,7 @@ pub fn onto_ground(
     let mut grounding = Grounding::default();
     for entity in entities {
         let (who, recovered) = match entity.kind {
-            Kind::Avatar(seat) => (format!("avatar {}", seat.0), true),
+            Kind::Avatar(slot) => (format!("avatar {}", slot.0), true),
             Kind::Object(ObjectKind::Creature, number) => (
                 format!("creature {number}"),
                 members.iter().any(|(member, _)| *member == entity.id.0),

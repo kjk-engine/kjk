@@ -38,7 +38,7 @@ pub fn probes() -> sim::probe::Checks {
         let mine = snapshot
             .entities
             .iter()
-            .position(|e| e.kind == sim::Kind::Avatar(Seat(0)))?;
+            .position(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))?;
         snapshot.entities[mine].sheet = Some(sheet);
         let me = snapshot.entities[mine];
         let player = me.player?;
@@ -248,7 +248,7 @@ pub(super) fn hidden_foes(base: &Snapshot) -> sim::probe::Checks {
     let Some(me) = base
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .copied()
     else {
         return unready("no player on the arena");
@@ -455,7 +455,7 @@ pub(super) fn goal_held(base: &Snapshot) -> sim::probe::Checks {
     let Some(me) = base
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .copied()
     else {
         return vec![(name, Err("no player on the arena".into()))];
@@ -597,7 +597,7 @@ pub(super) fn hovering(world: &sim::SimWorld, base: &Snapshot) -> sim::probe::Ch
     let Some(me) = snapshot
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .copied()
     else {
         return vec![("chase_shoots_a_hovering_droid", Err("no player on the arena".into()))];
@@ -844,7 +844,7 @@ pub(super) fn shut_doors(base: &Snapshot, level: &sim::Level) -> sim::probe::Che
     let Some(me) = snapshot
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .copied()
     else {
         return vec![("door_refused_not_pressed", Err("no player on the arena".into()))];
@@ -1457,6 +1457,137 @@ pub fn quiet_probes() -> sim::probe::Checks {
         (name, if coming == want { Ok(detail) } else { Err(detail) })
     })
     .chain(nearer_probes())
+    .chain(charge_probes())
+    .chain(mover_probes())
+    .chain(turn_probes())
+    .chain(handover_probes())
+    .collect()
+}
+
+/// In co-op, a goal that a seat could not do goes to the next seat in turn
+/// that can do it (`TurnTracker::hand_over_to`). Each case names the seats
+/// that can do the goal, and the seats that try it in order, from seat 2 on.
+/// Every seat tries once, and the next goal starts afresh.
+fn handover_probes() -> sim::probe::Checks {
+    [
+        ("goal_passed_on_to_each_seat_once", [0, 1, 2, 3].as_slice(), [2, 1, 3, 0].as_slice()),
+        ("goal_passed_on_only_to_seats_that_can", &[0, 2], &[2, 0]),
+        ("goal_not_passed_on_with_nobody_else", &[2], &[2]),
+    ]
+    .into_iter()
+    .map(|(name, can, want)| {
+        let mut turns = super::coop::TurnTracker::new(4);
+        let mut rounds = Vec::new();
+        for _ in 0..2 {
+            turns.switch_to(Seat(2));
+            let mut seats = vec![2];
+            while let Some(next) = turns.hand_over_to(|seat| can.contains(&seat.0)) {
+                seats.push(next.0);
+                turns.switch_to(next);
+            }
+            turns.finish_goal(&Goal::To(Target::Place([0.0, 0.0])), false);
+            rounds.push(seats);
+        }
+        let detail = format!("the seats that tried each goal: {rounds:?}");
+        let right = rounds.iter().all(|seats| seats == want);
+        (name, if right { Ok(detail) } else { Err(detail) })
+    })
+    .collect()
+}
+
+/// In co-op, a goal goes to the first seat in turn that can do it and has a
+/// way to it (`seat_for`). The cases have four seats, and a guest is asked
+/// first. Each case names the seats that can do the goal and those that have a
+/// way to it.
+fn turn_probes() -> sim::probe::Checks {
+    let turns = super::coop::TurnTracker::new(4);
+    [
+        ("turn_of_the_preferred_guest", [0, 1, 2, 3].as_slice(), [0, 1, 2, 3].as_slice(), 1),
+        ("turn_passes_a_guest_who_cannot_do_it", &[0, 2, 3], &[0, 1, 2, 3], 2),
+        ("turn_passes_a_guest_shut_outside", &[0, 1, 2, 3], &[0, 3], 3),
+        ("turn_of_the_protagonist_shut_inside", &[0, 1, 2, 3], &[0], 0),
+        ("turn_kept_when_no_way_leads_there_yet", &[0, 1, 2, 3], &[], 1),
+    ]
+    .into_iter()
+    .map(|(name, able, reaches, want)| {
+        let seat = super::coop::seat_for(
+            turns.in_turn(),
+            |seat| able.contains(&seat.0),
+            |seat| reaches.contains(&seat.0),
+        );
+        let detail = format!("seat {} does it", seat.0);
+        (name, if seat == Seat(want) { Ok(detail) } else { Err(detail) })
+    })
+    .collect()
+}
+
+/// In co-op, a heal, a power, equipping and using an item leave the body
+/// where it stands. They keep the seat of the walk before them, so a
+/// `disarm` after them goes to the guest beside the mine
+/// (`TurnTracker::finish_goal`). A new walk takes the seat that did it. The
+/// guest also stays in place while the protagonist does one of those goals
+/// (`TurnTracker::keeps_place`).
+fn mover_probes() -> sim::probe::Checks {
+    let walk = Goal::To(Target::Place([0.0, 0.0]));
+    [
+        ("mover_kept_across_a_heal", Goal::Heal(8), Seat(2)),
+        ("mover_kept_across_a_power", Goal::Cast(8), Seat(2)),
+        ("mover_kept_across_an_equip", Goal::Equip(None), Seat(2)),
+        ("mover_kept_across_an_item", Goal::UseItem(String::new()), Seat(2)),
+        ("mover_taken_by_a_new_walk", walk.clone(), Seat(0)),
+    ]
+    .into_iter()
+    .map(|(name, between, want)| {
+        let mut turns = super::coop::TurnTracker::new(4);
+        turns.switch_to(Seat(2));
+        turns.finish_goal(&walk, true);
+        turns.switch_to(Seat(0));
+        let kept = turns.keeps_place(Seat(2), &between);
+        turns.finish_goal(&between, true);
+        let mover = turns.last_mover();
+        let detail = format!("the last mover {mover:?}, the guest kept in place {kept}");
+        let right = mover == Some(want) && kept == (want == Seat(2));
+        (name, if right { Ok(detail) } else { Err(detail) })
+    })
+    .collect()
+}
+
+/// A fight in multi-PC co-op keeps as a foe a hostile creature with an attack
+/// on a party body queued (`charging`). A creature attacking someone else, a
+/// passive attack, a creature that is not hostile, and a plot creature are
+/// not taken.
+fn charge_probes() -> sim::probe::Checks {
+    use sim::script::actions::{Action, Queued};
+    let creature = |hostile: bool, plot: bool| Creature {
+        id: sim::SimId(7),
+        index: 7,
+        at: [0.0; 3],
+        hostile,
+        plot,
+        target: None,
+    };
+    let attack = |target: u32, passive: bool| {
+        BTreeMap::from([(
+            7,
+            vec![Queued {
+                action: Action::Attack { target: ObjectId(target), passive },
+                started_ms: None,
+            }],
+        )])
+    };
+    [
+        ("fight_takes_a_charger", creature(true, false), attack(1, false), true),
+        ("fight_skips_an_attack_on_others", creature(true, false), attack(9, false), false),
+        ("fight_skips_a_passive_attack", creature(true, false), attack(1, true), false),
+        ("fight_skips_a_friendly_charger", creature(false, false), attack(1, false), false),
+        ("fight_skips_a_plot_charger", creature(true, true), attack(1, false), false),
+    ]
+    .into_iter()
+    .map(|(name, creature, actions, want)| {
+        let taken = !charging(&[creature], &actions, &[0, 1]).is_empty();
+        let detail = format!("a charger taken {taken}");
+        (name, if taken == want { Ok(detail) } else { Err(detail) })
+    })
     .collect()
 }
 
@@ -1544,7 +1675,7 @@ pub fn fallen_probes() -> sim::probe::Checks {
     let Some(me) = base
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .copied()
     else {
         return vec![("fallen arena", Err("no player on the arena".into()))];

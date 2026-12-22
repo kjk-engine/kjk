@@ -31,9 +31,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use script_ncs::vm::ObjectId;
 
-use super::{
-    Avatar, Benched, Bolt, Clock, Fighting, Id, Inputs, Lifetime, Object, Player, PlayerSheet,
-};
+use super::{Avatar, Bolt, Clock, Fighting, Id, Inputs, Lifetime, Object, Player, PlayerSheet};
 use crate::action::Action;
 use crate::combat::Sheet;
 use crate::hooks::{Hooks, ModeCaps, SimModeSpec};
@@ -801,14 +799,14 @@ pub(super) fn paused_actions(world: &mut World) {
             &Id,
             Option<&Avatar>,
             Option<&Object>,
-            Option<&Benched>,
+            Option<&super::PcSlot>,
             Option<&Player>,
             Option<&Fighting>,
             Option<&PlayerSheet>,
         ), bevy_ecs::query::Allow<super::Away>>()
         .iter(world)
         .map(
-            |(entity, id, avatar, object, benched, player, fighting, sheet)| {
+            |(entity, id, avatar, object, slot, player, fighting, sheet)| {
                 let facts = object.and_then(|object| object.facts.clone());
                 let is_container = facts.as_ref().is_some_and(|facts| facts.container);
                 let open_container =
@@ -818,7 +816,7 @@ pub(super) fn paused_actions(world: &mut World) {
                     id: id.0,
                     avatar: avatar.map(|avatar| avatar.0),
                     is_object: object.is_some(),
-                    benched: benched.map(|benched| benched.0),
+                    slot: slot.copied(),
                     view: player.map(|player| player.0.view),
                     fighter: fighting.map(|fighting| fighting.0),
                     worn: (fighting.is_some() || player.is_some())
@@ -842,14 +840,11 @@ pub(super) fn paused_actions(world: &mut World) {
                     && matches!(action, Action::Lead(_) | Action::Solo(_)))
         })
     {
-        // The first seat's own character, as the scripts' step finds it: its
-        // player, or the character it left on the bench.
+        // The protagonist, whether the first seat plays them now or plays
+        // another body.
         let leader_own = rows
             .iter()
-            .find(|row| {
-                (row.avatar == Some(super::LEADER_SEAT) && !row.is_object)
-                    || row.benched == Some(super::LEADER_SEAT)
-            })
+            .find(|row| row.slot == Some(super::PcSlot::PROTAGONIST))
             .map(|row| row.id.0);
         let fighters: BTreeMap<u32, &crate::combat::Fighter> = rows
             .iter()
@@ -917,7 +912,7 @@ struct PausedRow {
     id: SimId,
     avatar: Option<Seat>,
     is_object: bool,
-    benched: Option<Seat>,
+    slot: Option<super::PcSlot>,
     view: Option<crate::math::Vec3>,
     fighter: Option<crate::combat::Fighter>,
     worn: Option<Sheet>,
@@ -969,14 +964,13 @@ fn paused_equip(
         .in_scripts(crate::script::Holder::Area, &module.area_scripts)
         .map(str::to_string);
 
-    // The seats' own characters (benched too), sorted by seat, for `is_pc`
+    // The player characters (benched too), sorted by slot, for `is_pc`
     // and `host`, matching `View::main_characters` and `View::host`.
-    let mut own: Vec<(Seat, ObjectId)> = rows
+    let mut own: Vec<(super::PcSlot, ObjectId)> = rows
         .iter()
-        .filter(|row| !row.is_object)
-        .filter_map(|row| Some((row.avatar.or(row.benched)?, ObjectId(row.id.0))))
+        .filter_map(|row| Some((row.slot?, ObjectId(row.id.0))))
         .collect();
-    own.sort_by_key(|(seat, _)| *seat);
+    own.sort_by_key(|(slot, _)| *slot);
     let party_pcs: Vec<ObjectId> = own.iter().map(|&(_, id)| id).collect();
 
     let by_id = |who: ObjectId| -> Option<&PausedRow> {
@@ -1056,9 +1050,8 @@ fn paused_equip(
                 });
                 let data = row.and_then(|row| row.facts.as_deref());
                 let persona = row
-                    .filter(|row| !row.is_object)
-                    .and_then(|row| row.avatar.or(row.benched))
-                    .and_then(|seat| crate::persona::of(&personas, seat));
+                    .and_then(|row| row.slot)
+                    .and_then(|slot| crate::persona::of(&personas, slot));
                 let classes = std::array::from_fn(|at| {
                     let template = data.map_or(&[][..], |data| &data.classes[..]);
                     match state.careers.get(&who.0) {

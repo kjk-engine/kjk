@@ -15,11 +15,12 @@ pub fn setting(who: &str) -> String {
     format!("headgear.hidden.{who}")
 }
 
-/// The name the choice is kept by for a character: a seat's by its seat
-/// (whoever plays it), any other by its tag; none for one without a tag.
+/// The name the choice is kept by for a character: a player character's by
+/// its slot (whoever plays it), any other by its tag; none for one without
+/// a tag.
 pub fn who(objects: Option<&Instances>, entity: &EntityState) -> Option<String> {
     match entity.kind {
-        Kind::Avatar(seat) => Some(seat_name(seat)),
+        Kind::Avatar(slot) => Some(slot_name(slot)),
         _ => objects?
             .of_entity(entity)
             .map(|facts| facts.tag.clone())
@@ -27,9 +28,10 @@ pub fn who(objects: Option<&Instances>, entity: &EntityState) -> Option<String> 
     }
 }
 
-/// A seat's character's name in `who`.
-pub fn seat_name(seat: sim::Seat) -> String {
-    format!("seat{}", seat.0)
+/// The name of the player character in `slot` in `who`. The word is "seat"
+/// because the settings files of earlier versions say so.
+pub fn slot_name(slot: sim::PcSlot) -> String {
+    format!("seat{}", slot.0)
 }
 
 /// A seat's look: its persona's `appearance.2da` row, what it wears on its
@@ -42,21 +44,19 @@ pub type SeatLook = (
     asset_odyssey::creature::Aligned,
 );
 
-/// Seat `seat`'s look in `snapshot` (`sim::persona::dressed`), its headgear
+/// The look in `snapshot` of the player character in `slot`
+/// (`sim::persona::dressed_slot`), its headgear
 /// none while `hidden` says its choice is set, dressed for its character's
 /// alignment in KOTOR 2 (`tsl`) or KOTOR.
 pub fn seat_look(
     snapshot: &sim::Snapshot,
-    (seat, tsl): (sim::Seat, bool),
+    (slot, tsl): (sim::PcSlot, bool),
     hidden: Hidden,
 ) -> Option<SeatLook> {
-    let (appearance, armour) = sim::persona::dressed(snapshot, seat)?;
-    let own = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.kind == Kind::Avatar(seat));
+    let (appearance, armour) = sim::persona::dressed_slot(snapshot, slot)?;
+    let own = snapshot.avatar(slot);
     let headgear = own
-        .and_then(|entity| drawn(snapshot, entity, || hidden(&seat_name(seat))))
+        .and_then(|entity| drawn(snapshot, entity, || hidden(&slot_name(slot))))
         .map(str::to_ascii_lowercase);
     let good_evil = own
         .and_then(|entity| entity.sheet)

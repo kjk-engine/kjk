@@ -526,11 +526,11 @@ fn seats(after: &Snapshot) -> Vec<Vec3> {
         .entities
         .iter()
         .filter_map(|entity| match entity.kind {
-            Kind::Avatar(seat) => Some((seat, entity.player?.origin)),
+            Kind::Avatar(slot) => Some((slot, entity.player?.origin)),
             _ => None,
         })
         .collect();
-    avatars.sort_by_key(|(seat, _)| *seat);
+    avatars.sort_by_key(|(slot, _)| *slot);
     avatars.into_iter().map(|(_, origin)| origin).collect()
 }
 

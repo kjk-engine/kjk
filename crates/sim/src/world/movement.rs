@@ -217,6 +217,7 @@ pub(crate) use sim_world::combat::items::stow_grenade;
 /// Readying a grenade holsters the weapon drawn, as the holster key does
 /// (`Pack::redraw`). The firing step puts the grenade away after its throw
 /// and when the body has no grenade left (`firing::fire`).
+#[allow(clippy::type_complexity)]
 pub(super) fn ready_grenades(
     (module, clock): (Res<Module>, Res<Clock>),
     (mut inputs, mut seat_inputs, mut holster_keys): (
@@ -230,7 +231,13 @@ pub(super) fn ready_grenades(
         Res<remote::Remotes>,
         Res<super::modes::ActiveSimModes>,
     ),
-    mut bodies: Query<(&Id, Option<&Avatar>, Option<&Object>, &mut Fighting)>,
+    mut bodies: Query<(
+        &Id,
+        Option<&Avatar>,
+        Option<&PcSlot>,
+        Option<&Object>,
+        &mut Fighting,
+    )>,
 ) {
     use crate::action::GrenadeOrder;
     use crate::combat::items::Readied;
@@ -243,7 +250,7 @@ pub(super) fn ready_grenades(
     let blacked_out = screen_blacked_out(&module, clock.time_ms);
     // A seat flying the remote droid steers the droid, not its body.
     let flying = |seat: Seat| remotes.0.iter().any(|remote| remote.seat == seat);
-    for (id, avatar, object, mut fighting) in &mut bodies {
+    for (id, avatar, slot, object, mut fighting) in &mut bodies {
         let fighter = &mut fighting.0;
         let seat = keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
         let Some((seat, mut command)) = seat
@@ -257,7 +264,7 @@ pub(super) fn ready_grenades(
             library.map(|v| &**v),
             fighter.look,
             object.and_then(|object| object.facts.as_deref()),
-            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0)),
+            slot.and_then(|slot| crate::persona::of(&personas.0, *slot)),
         );
         let raw = command.buttons;
         let pressed = raw & !fighter.last_command.buttons;
@@ -401,9 +408,10 @@ pub(super) fn move_actors(
         Res<super::Rules>,
         Res<super::RuleBookRes>,
     ),
-    (objects, made): (
+    (objects, made, slots): (
         Query<&Object>,
         Query<(&Id, &Object, &Placed), Without<Player>>,
+        Query<(&Id, &PcSlot)>,
     ),
     mut actors: Query<(
         &Id,
@@ -823,9 +831,7 @@ pub(super) fn move_actors(
             .and_then(|object| object.facts.as_ref())
             .and_then(|facts| facts.body.as_ref());
         let appearance = own_body.map(|body| body.appearance).or_else(|| {
-            avatar
-                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
-                .map(|persona| persona.appearance)
+            super::co_pcs::persona_of(&personas, &slots, id.0).map(|persona| persona.appearance)
         });
         let rates = || {
             if disguise.is_some() {
@@ -1476,7 +1482,9 @@ pub(super) fn move_actors(
                 && (!arms.fighter.weapon_away(clock.time_ms) || (party && fight.0));
             let leader_walk = (seat.is_none() && mind.task == crate::combat::ai::Task::Follow)
                 .then(|| mind.leader.unwrap_or(super::LEADER_SEAT))
-                .and_then(|seat| crate::persona::of(&personas.0, seat))
+                // A party of guests' own characters follows the first seat
+                // only, and elsewhere a seat's number is its slot.
+                .and_then(|seat| crate::persona::of(&personas.0, PcSlot(seat.0)))
                 .and_then(|persona| drive_walk(&level.0, persona.appearance));
             let combat_pace = rulebook.walking.pace.in_combat;
             let rates = (scripted_move || combat_pace || (as_players && !fights))

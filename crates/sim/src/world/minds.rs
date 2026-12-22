@@ -459,7 +459,7 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas, slots): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -469,6 +469,7 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Query<(&Id, &super::PcSlot)>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -631,8 +632,7 @@ pub(super) fn think(
                         .and_then(|object| object.facts.as_ref())
                         .and_then(|facts| facts.body.as_ref());
                     let appearance = own_body.map(|body| body.appearance).or_else(|| {
-                        avatar
-                            .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
+                        super::co_pcs::persona_of(&personas, &slots, id.0)
                             .map(|persona| persona.appearance)
                     });
                     let rates = crate::walk::rates(
@@ -941,9 +941,7 @@ pub(super) fn think(
             .and_then(|object| object.facts.as_ref())
             .and_then(|facts| facts.body.as_ref());
         let appearance = own_body.map(|body| body.appearance).or_else(|| {
-            avatar
-                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
-                .map(|persona| persona.appearance)
+            super::co_pcs::persona_of(&personas, &slots, id).map(|persona| persona.appearance)
         });
         let disguise = fighter
             .effects

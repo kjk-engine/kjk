@@ -495,10 +495,12 @@ pub struct ShotTaken {
 fn own_body(
     view: Res<View>,
     own: Option<Res<crate::sim_host::OwnSeat>>,
+    presented: Res<PresentedSnapshot>,
     mut body: ResMut<OwnBody>,
 ) {
     let seat = own.map_or(sim::Seat(0), |own| own.0);
-    let now = view.cast.body_of(seat);
+    let slot = presented.0.current().slot_for_seat(seat);
+    let now = slot.and_then(|slot| view.cast.body_of(slot));
     if body.0 != now {
         body.0 = now;
     }
@@ -2893,10 +2895,10 @@ fn draw(
         .partition(|redress| models.get(redress.body).is_some_and(Option::is_some));
     wardrobe.done = waiting;
     for redress in ready {
-        let seat = sim::Seat(redress.seat);
+        let slot = redress.slot;
         if let Some((old, _)) = view
             .cast
-            .body_of(seat)
+            .body_of(slot)
             .and_then(|old| view.models.get(old)?.clone())
             && let Ok(mut shown) = visibility.get_mut(old)
         {
@@ -2910,10 +2912,10 @@ fn draw(
             .with_head_arc_v(redress.head_arc_v)
             .holding_head(redress.head_rigid);
         let rig = Arc::new(rig);
-        let id = newest.own(seat).map(|entity| entity.id);
+        let id = newest.avatar(slot).map(|entity| entity.id);
         retired.0.extend(
             view.cast
-                .redress((seat, id), redress.body, rig, &mut commands),
+                .redress((slot, id), redress.body, rig, &mut commands),
         );
     }
     view.cast.cast(
@@ -2981,6 +2983,8 @@ fn draw(
         retired.0.extend(blades);
     }
     let seat_bodies = view.cast.show_seats(newest, &view.models, &mut visibility);
+    view.cast
+        .hide_cutscene_guests(newest, &view.level, &view.models, &mut visibility);
     guns.0 = view.cast.guns();
     roots.0 = view.cast.roots();
     heights.0 = view.cast.heights();

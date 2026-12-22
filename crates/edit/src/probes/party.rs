@@ -2,9 +2,9 @@
 //! sink without an install, and with K1's, on a save made in the Endar
 //! Spire's first module, whose queued changes run as it loads.
 
+use sim::Save;
 use sim::inventory::{Catalog, PARTY};
 use sim::script::calls;
-use sim::{Save, Seat};
 
 use crate::{Checked, Editor, PartyChange, Who};
 
@@ -217,7 +217,7 @@ pub(super) fn checked_k1() -> Result<String, String> {
         edit.set_credits(777)?;
         let saber = edit.add_item(PARTY, SABER, 1)?;
         edit.equip(
-            &Who::Player(Seat(0)),
+            &Who::Player(sim::PcSlot(0)),
             saber,
             sim::inventory::slots::RIGHT_WEAPON,
         )?;

@@ -68,7 +68,7 @@ fn talks_from_all_round(module: &str, tag: &str) -> Result<String, String> {
                 off = last
                     .entities
                     .iter()
-                    .find(|entity| entity.kind == sim::Kind::Avatar(sim::Seat(0)))
+                    .find(|entity| entity.kind == sim::Kind::Avatar(sim::PcSlot(0)))
                     .map(|entity| sim::math::flat_distance(entity.position, speaker));
             }
             asked

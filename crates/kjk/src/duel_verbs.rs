@@ -170,7 +170,7 @@ impl Bout {
             let entity = start
                 .entities
                 .iter_mut()
-                .find(|e| e.kind == Kind::Avatar(Seat(seat as u8)))
+                .find(|e| e.kind == Kind::Avatar(sim::PcSlot(seat as u8)))
                 .expect("a seat");
             let origin = [xs[seat], 0.0, 0.125 - motion::SOLE_Z];
             let yaw = if seat == 0 { 0.0 } else { 180.0 };
@@ -316,7 +316,7 @@ impl Bout {
         let entity = start
             .entities
             .iter_mut()
-            .find(|e| e.kind == Kind::Avatar(Seat(seat)))
+            .find(|e| e.kind == Kind::Avatar(sim::PcSlot(seat)))
             .expect("a seat");
         if let Some(fighter) = entity.fighter.as_mut() {
             fighter.hp = hp;

@@ -95,7 +95,9 @@ pub struct Stepped {
     split: Arc<Split>,
 }
 
-/// Per-entity `(id, avatar_seat, position)` extracted for `seats > 4` interest culling.
+/// Per-entity `(id, seat, position)` extracted for `seats > 4` interest
+/// culling: the seat is the one that plays the entity now
+/// (`Snapshot::seat_of`).
 pub type EntityPosition = (u32, Option<u8>, [f32; 3]);
 pub(crate) type EntityPositions = Arc<[EntityPosition]>;
 
@@ -109,10 +111,7 @@ fn extract_positions(snapshot: &Snapshot) -> Option<EntityPositions> {
             .entities
             .iter()
             .map(|entity| {
-                let seat = match entity.kind {
-                    sim::Kind::Avatar(seat) => Some(seat.0),
-                    _ => None,
-                };
+                let seat = snapshot.seat_of(entity).map(|seat| seat.0);
                 (entity.id.0, seat, entity.position)
             })
             .collect::<Vec<_>>()

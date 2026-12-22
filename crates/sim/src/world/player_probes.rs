@@ -58,9 +58,9 @@ fn classes() -> Classes {
     }
 }
 
-fn persona(seat: Seat) -> Persona {
+fn persona(slot: crate::PcSlot) -> Persona {
     Persona {
-        seat,
+        slot,
         appearance: APPEARANCE,
         gender: FEMALE,
         portrait: PORTRAIT,
@@ -74,7 +74,7 @@ fn made(feats: Vec<u16>) -> Creation {
     let mut skills = [0; SKILLS];
     skills[..2].fill(4);
     Creation {
-        persona: persona(Seat(0)),
+        persona: persona(crate::PcSlot(0)),
         abilities: [10, 14, 14, 12, 10, 10],
         choices: Choices {
             class: 0,
@@ -290,12 +290,13 @@ pub fn creation() -> Checks {
                     .and_then(|entity| entity.fighter)
                     .is_some_and(|fighter| fighter.whole_hp() == 10)
                 && career == Some(&vec![(0, 1)])
-                && persona::of(&after.personas, Seat(0)) == Some(&persona(Seat(0))),
+                && persona::of(&after.personas, crate::PcSlot(0))
+                    == Some(&persona(crate::PcSlot(0))),
             format!("{made_world:?}, sheet {sheet:?}, career {career:?}"),
         ),
     ));
     let mut nobody = made(Vec::new());
-    nobody.persona.seat = Seat(3);
+    nobody.persona.slot = crate::PcSlot(3);
     let refused = world.create(&nobody);
     checks.push((
         "refused for a seat with no character",
@@ -801,7 +802,7 @@ pub fn persona_scripts() -> Checks {
     let mut checks: Checks = Vec::new();
     let (scripts, catalog) = persona_script();
     let mut given = world(scripts.clone(), catalog, Catalog::default());
-    given.set_persona(persona(Seat(0)));
+    given.set_persona(persona(crate::PcSlot(0)));
     let seen = told(&mut given);
     checks.push((
         "GetGender, GetName, GetAppearanceType of a player read its persona",
@@ -813,7 +814,7 @@ pub fn persona_scripts() -> Checks {
     let mut man = world(scripts.clone(), catalog, Catalog::default());
     man.set_persona(Persona {
         gender: MALE,
-        ..persona(Seat(0))
+        ..persona(crate::PcSlot(0))
     });
     let seen = told(&mut man);
     checks.push((
@@ -857,7 +858,7 @@ pub fn dressing() -> Checks {
         ..super::containers::plain("robe")
     };
     let mut world = world(Vec::new(), "", Catalog::new([robe.clone()]));
-    world.set_persona(persona(Seat(0)));
+    world.set_persona(persona(crate::PcSlot(0)));
     let mut state = world.script_state().clone();
     let item = state.make_item(&Catalog::new([robe]), "robe", PARTY, 1, None);
     world.set_script_state(state);

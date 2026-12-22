@@ -54,19 +54,11 @@ impl HeldExt for Held {
         let seat_0 = snapshot
             .entities
             .iter()
-            .find(|e| e.kind == crate::Kind::Avatar(super::LEADER_SEAT))
+            .find(|e| e.kind == crate::Kind::Avatar(crate::PcSlot::PROTAGONIST))
             .map(|e| e.id);
         let host = super::host_bodies(seat_0, lent);
-        let world = !snapshot.talk.conversations.is_empty() && {
-            let avatars = snapshot.entities.iter().filter_map(|e| match e.kind {
-                crate::Kind::Avatar(seat) => Some((seat, e.id)),
-                _ => None,
-            });
-            let seats = seat_bodies(avatars, lent);
-            snapshot.talk.holds_world(&seats)
-        };
         SceneHeld {
-            world,
+            world: snapshot.holds_world(),
             world_conversations: snapshot.world_conversations,
             host: from_object_host(host),
         }

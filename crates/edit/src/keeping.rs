@@ -47,15 +47,15 @@ impl Editor<'_> {
             })
         };
         match *who {
-            Who::Player(seat) => {
+            Who::Player(slot) => {
                 let entity = self
                     .save
                     .snapshot
                     .entities
                     .iter()
-                    .find(|e| e.kind == Kind::Avatar(seat));
+                    .find(|e| e.kind == Kind::Avatar(slot));
                 at(
-                    entity.ok_or(format!("no player in seat {}", seat.0))?.id,
+                    entity.ok_or(format!("no player in slot {}", slot.0))?.id,
                     None,
                     true,
                 )

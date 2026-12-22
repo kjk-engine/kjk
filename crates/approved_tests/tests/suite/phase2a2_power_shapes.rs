@@ -26,6 +26,58 @@ fn knowing(rows: &[u16]) -> Powers {
         .fold(Powers::default(), |powers, row| powers.with(*row))
 }
 
+/// The rows a set lists are the rows it has, lowest first, and the best row
+/// of a power is the one a search of every row of the table finds. Each case
+/// is the rows a character knows. They cover both ends of the set's words
+/// and the two chains that share a button (proposed 2026-12-22, not yet
+/// approved).
+#[test]
+fn a_set_lists_the_rows_it_has() {
+    approved_tests::init_stage_plugins();
+    let every: Vec<u16> = (0..Powers::ROWS).collect();
+    let cases: [(&str, Vec<u16>); 5] = [
+        ("no rows", Vec::new()),
+        ("the ends of the words", vec![0, 63, 64, 127, 128, 511]),
+        (
+            "a few powers",
+            vec![
+                FORCE_POWER_LIGHTNING,
+                FORCE_POWER_DRAIN_LIFE,
+                FORCE_POWER_DEATH_FIELD,
+                FORCE_POWER_FORCE_PUSH,
+                FORCE_POWER_FORCE_WAVE,
+            ],
+        ),
+        ("a row past the end is dropped", vec![7, Powers::ROWS]),
+        ("every row", every.clone()),
+    ];
+    let shapes = Shapes::from_rows(vec![(MOD_ROW, Power::Lightning, 3)]);
+    for (what, rows) in cases {
+        let known = knowing(&rows);
+        let had: Vec<u16> = (every.iter().copied())
+            .filter(|row| known.has(*row))
+            .collect();
+        assert_eq!(known.rows().collect::<Vec<_>>(), had, "{what}");
+        for power in [Power::Lightning, Power::Drain, Power::Push, Power::Pull] {
+            let chain = if power == Power::Pull {
+                Power::Push
+            } else {
+                power
+            };
+            let want = (had.iter())
+                .filter_map(|&row| shapes.of_row(row).map(|(cast, level)| (row, cast, level)))
+                .filter(|(_, cast, _)| *cast == chain)
+                .max_by_key(|(.., level)| *level)
+                .map(|(row, _, level)| (row, level));
+            assert_eq!(
+                force::best(&known, power, &shapes),
+                want,
+                "{what}, {power:?}"
+            );
+        }
+    }
+}
+
 /// Every check of a probe group passes, and the group has `count` checks.
 fn passes(group: &str, checks: &sim::probe::Checks, count: usize) {
     let failed: Vec<String> = checks

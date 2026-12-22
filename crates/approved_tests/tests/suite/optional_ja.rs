@@ -422,7 +422,13 @@ fn lobby_and_welcome_protocol_v22_roundtrip() {
     let mut lobby = Lobby::new("Host".into(), "advanced".into(), Collision::Limited);
     lobby.ja_assets = false;
     lobby.slots[0].as_mut().unwrap().has_ja = true;
-    assert!(lobby.join_at_with_peer(1, "GuestNoJa".into(), Vec::new(), false));
+    assert!(lobby.join_at_with_peer(
+        1,
+        "GuestNoJa".into(),
+        sim::PlayerId::NONE,
+        Vec::new(),
+        false,
+    ));
     assert_eq!(lobby.missing_ja_players(), vec!["GuestNoJa".to_string()]);
 
     let lobby_bytes = Message::Lobby {

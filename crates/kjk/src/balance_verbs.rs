@@ -373,13 +373,13 @@ fn set_side(ground: &Ground, snapshot: &mut Snapshot, side: usize, id: SimId, or
     // fights with JA's blades, as the game's Jedi companions do; two
     // creatures outside the party fight KOTOR's choreographed rounds
     // (`combat::rounds`) instead.
-    if side == 0 && entity.kind != Kind::Avatar(Seat(0)) {
+    if side == 0 && entity.kind != Kind::Avatar(sim::PcSlot(0)) {
         fighter.mind.leader = Some(Seat(0));
     }
     if fighting.style.is_some() {
         fighter.saber.style = fighting.style;
     }
-    if ground.no_powers && entity.kind != Kind::Avatar(Seat(0)) {
+    if ground.no_powers && entity.kind != Kind::Avatar(sim::PcSlot(0)) {
         fighter.mind.cast_after = u64::MAX;
     }
     if side == 1 {

@@ -310,7 +310,7 @@ impl App {
             .into_iter()
             .map(|character| {
                 let (name, portrait) = match character.who {
-                    Who::Player(seat) => {
+                    Who::Player(slot) => {
                         // The head the save holds now, which an edit may
                         // have changed since the character was made.
                         let current = catalog
@@ -319,11 +319,11 @@ impl App {
                                 catalog.portrait_texture(persona.portrait)
                             })
                             .map(str::to_string);
-                        match (seat.0, player) {
+                        match (slot.0, player) {
                             (0, Some(desc)) if !desc.name.is_empty() => {
                                 (desc.name.clone(), current.or(Some(desc.portrait.clone())))
                             }
-                            _ => (format!("Player {}", seat.0 + 1), current),
+                            _ => (format!("Player {}", slot.0 + 1), current),
                         }
                     }
                     Who::Companion { npc, .. } | Who::Away { npc } => {

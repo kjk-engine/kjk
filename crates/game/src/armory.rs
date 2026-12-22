@@ -369,7 +369,7 @@ fn arm_with(
             continue;
         };
         let owner = match entity.kind {
-            Kind::Avatar(seat) => Owner::Seat(seat.0),
+            Kind::Avatar(slot) => Owner::Seat(slot.0),
             Kind::Object(_, index) => Owner::Creature(index),
             _ => continue,
         };

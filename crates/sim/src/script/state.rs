@@ -381,6 +381,12 @@ pub struct State {
     /// run. A save keeps it, because a restored world can be saved before
     /// its first step.
     pub load_from_save: bool,
+    /// Whether the guests' characters of a multi-PC session were given
+    /// copies of the first lightsaber and Jedi robe the protagonist got
+    /// that are no plot items (saved under `FEAT_MULTI_PC_COOP`). A
+    /// character made later starts with those copies.
+    pub pc_saber_mirrored: bool,
+    pub pc_robe_mirrored: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -1228,6 +1234,8 @@ impl State {
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
         out.u8(u8::from(self.load_from_save));
+        let pc_flags = u8::from(self.pc_saber_mirrored) | (u8::from(self.pc_robe_mirrored) << 1);
+        out.u8(pc_flags);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1596,6 +1604,11 @@ impl State {
         }
         if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
             state.load_from_save = input.u8()? != 0;
+        }
+        if input.since(crate::since::save::FEAT_MULTI_PC_COOP) {
+            let pc_flags = input.u8()?;
+            state.pc_saber_mirrored = pc_flags & 1 != 0;
+            state.pc_robe_mirrored = pc_flags & 2 != 0;
         }
         Ok(state)
     }

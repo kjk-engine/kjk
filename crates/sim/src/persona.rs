@@ -9,6 +9,7 @@
 //! draws every seat as its host does and a save keeps it; it changes only
 //! where the session starts or a seat is given one (`SimWorld::set_persona`).
 
+use crate::PcSlot;
 use crate::input::Seat;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -18,10 +19,10 @@ pub const FEMALE: u8 = 1;
 /// The last `gender.2da` row (`GENDER_NONE`).
 const GENDERS: u8 = 4;
 
-/// One seat's player.
+/// One player character's looks and name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Persona {
-    pub seat: Seat,
+    pub slot: PcSlot,
     /// `appearance.2da` row: the body and head (a player portrait's body
     /// for its class's build, `portraits.2da`).
     pub appearance: u16,
@@ -38,16 +39,37 @@ impl Persona {
         self.gender == FEMALE
     }
 
-    fn encode(&self, out: &mut Writer) {
-        out.u8(self.seat.0);
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.u8(self.slot.0);
         out.u16(self.appearance);
         out.u8(self.gender);
         out.u16(self.portrait);
         out.string(&self.name);
     }
+
+    pub(crate) fn decode_one(input: &mut Reader) -> Result<Persona, DecodeError> {
+        let at = input.at();
+        let slot = PcSlot(input.u8()?);
+        if slot.0 >= crate::MAX_SEATS {
+            return Err(input.invalid("persona seat", at));
+        }
+        let appearance = input.u16()?;
+        let at = input.at();
+        let gender = input.u8()?;
+        if gender > GENDERS {
+            return Err(input.invalid("persona gender", at));
+        }
+        Ok(Persona {
+            slot,
+            appearance,
+            gender,
+            portrait: input.u16()?,
+            name: input.string()?,
+        })
+    }
 }
 
-/// The personas by seat, one each, below `MAX_SEATS`: one state, one
+/// The personas by slot, one each, below `MAX_SEATS`: one state, one
 /// encoding.
 pub(crate) fn encode(personas: &[Persona], out: &mut Writer) {
     out.u8(u8::try_from(personas.len()).expect("fewer personas than seats"));
@@ -60,8 +82,8 @@ pub(crate) fn decode(input: &mut Reader) -> Result<Vec<Persona>, DecodeError> {
     let mut personas: Vec<Persona> = Vec::new();
     for _ in 0..input.u8()? {
         let at = input.at();
-        let seat = Seat(input.u8()?);
-        if seat.0 >= crate::MAX_SEATS || personas.last().is_some_and(|last| last.seat >= seat) {
+        let slot = PcSlot(input.u8()?);
+        if slot.0 >= crate::MAX_SEATS || personas.last().is_some_and(|last| last.slot >= slot) {
             return Err(input.invalid("persona seat", at));
         }
         let appearance = input.u16()?;
@@ -71,7 +93,7 @@ pub(crate) fn decode(input: &mut Reader) -> Result<Vec<Persona>, DecodeError> {
             return Err(input.invalid("persona gender", at));
         }
         personas.push(Persona {
-            seat,
+            slot,
             appearance,
             gender,
             portrait: input.u16()?,
@@ -81,32 +103,42 @@ pub(crate) fn decode(input: &mut Reader) -> Result<Vec<Persona>, DecodeError> {
     Ok(personas)
 }
 
-/// `personas` with `persona` in its seat's place, kept in seat order.
+/// `personas` with `persona` in its slot's place, kept in slot order.
 pub(crate) fn put(personas: &mut Vec<Persona>, persona: Persona) {
-    match personas.binary_search_by_key(&persona.seat, |held| held.seat) {
+    match personas.binary_search_by_key(&persona.slot, |held| held.slot) {
         Ok(at) => personas[at] = persona,
         Err(at) => personas.insert(at, persona),
     }
 }
 
-/// Seat `seat`'s persona, if it has one.
-pub fn of(personas: &[Persona], seat: Seat) -> Option<&Persona> {
+/// The persona of the player character in `slot`, if it has one.
+pub fn of(personas: &[Persona], slot: PcSlot) -> Option<&Persona> {
     personas
-        .binary_search_by_key(&seat, |held| held.seat)
+        .binary_search_by_key(&slot, |held| held.slot)
         .ok()
         .map(|at| &personas[at])
+}
+
+/// The persona of `seat`'s own character in `snapshot`: in a multi-PC
+/// session a guest's is kept under its character's slot
+/// (`Snapshot::slot_for_seat`), not under its seat.
+pub fn of_seat(snapshot: &crate::Snapshot, seat: Seat) -> Option<&Persona> {
+    of(&snapshot.personas, snapshot.slot_for_seat(seat)?)
 }
 
 /// What seat `seat`'s body is dressed as in `snapshot`: its persona's
 /// appearance and the template of the body armour its own character wears
 /// (none: its underclothes), if it has a persona and a character.
 pub fn dressed(snapshot: &crate::Snapshot, seat: Seat) -> Option<(u16, Option<String>)> {
-    let persona = of(&snapshot.personas, seat)?;
-    let own = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.kind == crate::Kind::Avatar(seat))?
-        .id;
-    let armour = snapshot.worn(own.0, crate::inventory::slots::BODY);
+    dressed_slot(snapshot, snapshot.slot_for_seat(seat)?)
+}
+
+/// `dressed` for the player character in `slot` (`Kind::Avatar(slot)`,
+/// whatever seat plays it): its persona's appearance and the template of
+/// the body armour it wears.
+pub fn dressed_slot(snapshot: &crate::Snapshot, slot: PcSlot) -> Option<(u16, Option<String>)> {
+    let own = snapshot.avatar(slot)?;
+    let persona = of(&snapshot.personas, slot)?;
+    let armour = snapshot.worn(own.id.0, crate::inventory::slots::BODY);
     Some((persona.appearance, armour.map(str::to_string)))
 }

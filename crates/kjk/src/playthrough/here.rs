@@ -1378,6 +1378,32 @@ pub(super) fn sighted_stand(
         .map(|(_, walker)| walker)
 }
 
+/// A nearby walkable stand outside `trigger`, used in co-op when Seat 0
+/// begins a `to <trigger>` goal already occupying a `ScriptOnEnter` trigger
+/// so it steps out and re-enters to fire the script.
+pub(super) fn outside_trigger_stand(
+    here: &Here,
+    player: &sim::motion::MotionState,
+    trigger: &ObjectData,
+) -> Option<Walker> {
+    let me = player.origin.map(|v| v * UNIT);
+    [1.5f32, 2.5, 4.0, 6.0]
+        .into_iter()
+        .flat_map(|far| {
+            (0..12).map(move |k| {
+                let angle = k as f32 * (std::f32::consts::TAU / 12.0);
+                [me[0] + far * angle.cos(), me[1] + far * angle.sin(), me[2]]
+            })
+        })
+        .map(|spot| (spot, walker_to(here.level, player, spot)))
+        .filter(|(_, walker)| {
+            let pos = walker.goal.map(|v| v * UNIT);
+            !here.level.in_trigger(trigger, pos) && here.leads(player.origin, walker.goal)
+        })
+        .min_by(|a, b| flat(a.0, me).total_cmp(&flat(b.0, me)))
+        .map(|(_, walker)| walker)
+}
+
 /// Where the player sees foe `id` from (units): the nearest floor round the
 /// player (the sim gunners' rings of sixteen, `minds::spot_for`) within
 /// `GUN_M` of the foe at `at` (metres, on the flat), from whose eye its chest
@@ -1491,6 +1517,74 @@ pub(super) fn fight_foes(
     foes.into_iter()
         .filter(|(id, at)| around.iter().any(|place| flat(*at, *place) <= radius) || keeping.contains(id))
         .collect()
+}
+
+/// The hostile creatures, not plot, that have an attack on one of `bodies`
+/// queued. A scene sends a boss at the party this way, from beyond a fight's
+/// radius. On Malachor, `a_902boss_cs` sends the Greater Storm Beast at the
+/// Exile from 68 m away. With four players, the beast sees all four bodies in
+/// the same step. The generic AI then runs its combat round at once for the
+/// second body seen, and drops the fight at more than 30 m (`CancelCombat`),
+/// which also drops the charge. A `fight` goal keeps such a creature as a
+/// foe wherever it stops.
+pub(super) fn charging(
+    creatures: &[Creature],
+    actions: &BTreeMap<u32, Vec<sim::script::actions::Queued>>,
+    bodies: &[u32],
+) -> Vec<sim::SimId> {
+    creatures
+        .iter()
+        .filter(|creature| creature.hostile && !creature.plot)
+        .filter(|creature| {
+            actions.get(&creature.id.0).is_some_and(|queue| {
+                queue.iter().any(|queued| {
+                    matches!(
+                        queued.action,
+                        sim::script::actions::Action::Attack { target, passive: false }
+                            if bodies.contains(&target.0)
+                    )
+                })
+            })
+        })
+        .map(|creature| creature.id)
+        .collect()
+}
+
+/// The story triggers of this area that a later `to` goal of the route walks
+/// into, before the route's next `module`. A story trigger has an enter
+/// script and is neither a way out nor a trap.
+pub(super) fn triggers_ahead(here: &Here, later: &[(String, Goal)]) -> Vec<Arc<ObjectData>> {
+    later
+        .iter()
+        .take_while(|(_, goal)| !matches!(goal, Goal::Module(_)))
+        .filter_map(|(_, goal)| match goal {
+            Goal::To(Target::Tag(tag, nth)) => find(here, tag, *nth),
+            _ => None,
+        })
+        .filter_map(|(index, _)| here.facts(index))
+        .filter(|data| {
+            data.kind == ObjectKind::Trigger
+                && data.exit().is_none()
+                && data.trap.is_none()
+                && data
+                    .scripts
+                    .iter()
+                    .any(|(hook, script)| hook.eq_ignore_ascii_case("ScriptOnEnter") && !script.is_empty())
+        })
+        .collect()
+}
+
+/// Whether the straight way from `from` to `to`, checked every half metre,
+/// enters one of `triggers` that `from` is not in.
+pub(super) fn enters_any(here: &Here, triggers: &[Arc<ObjectData>], from: [f32; 3], to: [f32; 3]) -> bool {
+    let steps = (flat(from, to) * 2.0).ceil().max(1.0) as u32;
+    triggers.iter().filter(|data| !here.level.in_trigger(data, from)).any(|data| {
+        (1..=steps).any(|step| {
+            let part = step as f32 / steps as f32;
+            let at = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * part);
+            here.level.in_trigger(data, at)
+        })
+    })
 }
 
 /// A living creature of the area, as the harness weighs it: its body,

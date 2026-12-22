@@ -131,7 +131,7 @@ pub(crate) fn with_bar_of<R>(
     let fighter = body.fighter.as_ref()?;
     let library = level.scripts().map(|library| &**library);
     let persona = match body.kind {
-        sim::Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
+        sim::Kind::Avatar(slot) => sim::persona::of(&snapshot.personas, slot),
         _ => None,
     };
     let instances = sim::Instances::in_snapshot(level, snapshot);

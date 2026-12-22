@@ -250,7 +250,7 @@ pub fn meta_follows_player_k1() -> Result<String, String> {
         session::portraits::Portraits::read(&source).ok_or("portraits.2da does not read")?;
     let root = scratch("write-meta");
     let mut save = sim::fixtures::kitchen_sink().1;
-    let player = edit::Who::Player(sim::Seat(0));
+    let player = edit::Who::Player(sim::PcSlot(0));
     let holder = edit::holder_of(&save, &player).ok_or("the player has no holder")?;
     save.script.careers.insert(holder, vec![(2, 8)]);
     let character = serde_json::json!({

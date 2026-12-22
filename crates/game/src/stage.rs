@@ -837,7 +837,7 @@ fn face_off(world: &mut SimWorld, apart: f32) -> Result<SimWorld, String> {
         start
             .entities
             .iter()
-            .position(|entity| entity.kind == sim::Kind::Avatar(sim::Seat(seat)))
+            .position(|entity| entity.kind == sim::Kind::Avatar(sim::PcSlot(seat)))
     };
     if let (Some(first), Some(second)) = (ps(0), ps(1))
         && let Some(me) = start.entities[first].player

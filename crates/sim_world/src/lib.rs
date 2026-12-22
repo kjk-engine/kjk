@@ -83,9 +83,9 @@ pub use stages::{
 };
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
-    SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
-    humanoid_space_with_rules,
+    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, MAX_PARTY_PCS, NextId, PcSeats,
+    PcSlot, Placed, RuleBookRes, SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent,
+    humanoid_space, humanoid_space_with_rules, own_seat,
 };
 pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,

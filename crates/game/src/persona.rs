@@ -6,14 +6,17 @@
 use session::portraits::Portraits;
 use sim::creation::Creation;
 use sim::levels::Choices;
-use sim::{Seat, SimWorld};
+use sim::{PcSlot, Seat, SimWorld};
 use ui::intent::CharacterDesc;
 use vfs::resolver::Resolver;
 
-/// What `made` asks the sim to make of `seat`'s player.
-pub fn creation(portraits: &Portraits, seat: Seat, made: &CharacterDesc) -> Option<Creation> {
+/// What `made` asks the sim to make: the protagonist, or a guest's
+/// character, which the sim gives a slot of its own
+/// (`SimWorld::spawn_guest_pc`).
+pub fn creation(portraits: &Portraits, made: &CharacterDesc) -> Option<Creation> {
+    let slot = PcSlot::PROTAGONIST;
     Some(Creation {
-        persona: portraits.persona(seat, &made.portrait, made.class, &made.name)?,
+        persona: portraits.persona(slot, &made.portrait, made.class, &made.name)?,
         abilities: made.abilities,
         choices: Choices {
             class: made.class,
@@ -76,7 +79,7 @@ fn kit(world: &mut SimWorld, portraits: &Portraits, face: bool) -> Vec<String> {
     let mut notes = Vec::new();
     if face {
         let class = session::portraits::DEFAULT_CLASS;
-        match portraits.persona(Seat(0), KIT_FACE[game], class, "") {
+        match portraits.persona(PcSlot::PROTAGONIST, KIT_FACE[game], class, "") {
             Some(persona) => {
                 notes.push(format!(
                     "seat 0: the test character (appearance {})",
@@ -153,7 +156,7 @@ pub fn start(
             .get(usize::from(seat.0))
             .zip(appearances.as_ref())
             .and_then(|((body, _), table)| portraits.female_body(table, body));
-        if let Some(persona) = portraits.default(seat, female) {
+        if let Some(persona) = portraits.default(PcSlot(seat.0), female) {
             notes.push(format!(
                 "seat {}: appearance {}",
                 seat.0, persona.appearance
@@ -187,7 +190,7 @@ pub fn start(
         None => None,
     };
     if let Some(made) = made {
-        let creation = creation(&portraits, Seat(0), made)
+        let creation = creation(&portraits, made)
             .ok_or(format!("portrait {}: not a player's", made.portrait))?;
         notes.push(format!(
             "seat 0 made: {} (class {}, appearance {})",
@@ -213,8 +216,8 @@ pub fn remake(
 ) -> Result<(), String> {
     let portraits = Portraits::read(&crate::modules::ResolverSource(resolver))
         .ok_or("portraits.2da: not read")?;
-    let creation = creation(&portraits, Seat(0), made)
-        .ok_or(format!("portrait {}: not a player's", made.portrait))?;
+    let creation =
+        creation(&portraits, made).ok_or(format!("portrait {}: not a player's", made.portrait))?;
     world.remake(&creation, gear)
 }
 

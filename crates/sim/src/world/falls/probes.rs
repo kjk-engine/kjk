@@ -170,7 +170,7 @@ impl Run {
         if driven {
             start
                 .entities
-                .retain(|entity| entity.kind != Kind::Avatar(Seat(1)));
+                .retain(|entity| entity.kind != Kind::Avatar(crate::PcSlot(1)));
         }
         let guest = start.body(Seat(1)).map(|body| body.id);
         for entity in &mut start.entities {
