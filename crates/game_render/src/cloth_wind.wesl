@@ -56,7 +56,7 @@ const FADE_FAR_M: f32 = 160.0;
 // One beat of a free edge: it lifts, shakes, and falls back within it.
 const BEAT_S: f32 = 2.7;
 // The share of the beats that pass with hardly any movement.
-const STILL_BEATS: f32 = 0.48;
+const STILL_BEATS: f32 = 0.16;
 // How fast the edge shakes while it is up, in turns a second.
 const SHAKE_HZ: f32 = 2.3;
 // A gust's length and its speed over the area.
@@ -95,9 +95,11 @@ fn flap(time: f32, gust: f32) -> f32 {
     let bounce = 0.14 * smoothstep(0.70, 0.80, u) * (1.0 - smoothstep(0.80, 0.98, u));
     let shake = 0.5 + 0.5 * cos(6.2831853 * (time * SHAKE_HZ + chance * 5.0));
     let body = up * down;
-    // Between the gusts the edge still breathes a little.
-    let rest = 0.04 * (0.5 + 0.5 * sin(time * 1.7 + 2.0 * sin(time * 0.61)));
-    return clamp((body * (1.0 - 0.30 * shake) + bounce) * force * mix(0.45, 1.0, gust) + rest, 0.0, 1.0);
+    let lift = (body * (1.0 - 0.30 * shake) + bounce) * force * mix(0.45, 1.0, gust);
+    // Between the gusts a loose edge is never quite still. It breathes by a
+    // few centimetres, and a gust takes over from that.
+    let breath = 0.03 + 0.09 * (0.5 + 0.5 * sin(time * 1.7 + 2.0 * sin(time * 0.61)));
+    return clamp(lift + breath * (1.0 - lift), 0.0, 1.0);
 }
 
 struct Moved {
