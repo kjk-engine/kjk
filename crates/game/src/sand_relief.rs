@@ -471,7 +471,7 @@ impl SandFloor<'_> {
         if f < 0.76 {
             let up = f / 0.76;
             let keep =
-                1.0 - size * (0.30 * (1.0 - smooth(0.04, 0.24, f)) + 0.12 * smooth(0.62, 0.76, f));
+                1.0 - size * (0.16 * (1.0 - smooth(0.04, 0.24, f)) + 0.06 * smooth(0.62, 0.76, f));
             return (size * up * up * (1.35 - 0.35 * up), keep);
         }
         let down = (1.0 - f) / 0.24;
@@ -479,7 +479,7 @@ impl SandFloor<'_> {
         let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
         (
             size * down * down * (0.70 + 0.30 * down),
-            (1.0 - size * (0.12 + 0.18 * fall)) * (1.0 - 0.62 * bare),
+            (1.0 - size * (0.06 + 0.10 * fall)) * (1.0 - 0.70 * bare),
         )
     }
 

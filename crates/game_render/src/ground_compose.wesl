@@ -426,7 +426,7 @@ fn sand_train(run: f32, spacing: f32, size: f32) -> vec3<f32> {
     let f = fract(run / spacing);
     if f < 0.76 {
         let up = f / 0.76;
-        let keep = 1.0 - size * (0.30 * (1.0 - smoothstep(0.04, 0.24, f)) + 0.12 * smoothstep(0.62, 0.76, f));
+        let keep = 1.0 - size * (0.16 * (1.0 - smoothstep(0.04, 0.24, f)) + 0.06 * smoothstep(0.62, 0.76, f));
         return vec3<f32>(size * up * up * (1.35 - 0.35 * up), keep, 0.0);
     }
     let down = (1.0 - f) / 0.24;
@@ -435,9 +435,9 @@ fn sand_train(run: f32, spacing: f32, size: f32) -> vec3<f32> {
     // The steep side keeps low ripples, fainter on a high swell. Their
     // strength meets the long side's at the edge and at the foot, or the sand
     // would step up and down there.
-    let slip = size * smoothstep(0.0, 0.04, fall) * (1.0 - smoothstep(0.35, 0.90, fall));
+    let slip = size * smoothstep(0.0, 0.04, fall) * (1.0 - smoothstep(0.05, 0.92, fall));
     return vec3<f32>(size * down * down * (0.70 + 0.30 * down),
-        (1.0 - size * mix(0.12, 0.30, fall)) * (1.0 - 0.62 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
+        (1.0 - size * mix(0.06, 0.16, fall)) * (1.0 - 0.70 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
 }
 
 // Where the swells stand along and across the wind.
@@ -568,16 +568,11 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let ch = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
     let nr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
     let mean = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), layer, 16.0).rgb;
-    // Keep only the picture's grains. Its blotches a centimetre or more wide
-    // read as felt, so most of what survives a 1 cm blur is taken out.
-    let blur = f32(textureNumLevels(ground_surfaces)) - 6.6;
-    let blotch = textureSampleLevel(ground_surfaces, ground_surface_sampler, uv, layer, blur).rgb;
-    let crisp = max(vec3<f32>(0.0), ch.rgb - 0.85 * (blotch - mean));
-    var grain = mix(mean, crisp, ground.sand_grain.x) * ground.sand_colour.rgb;
+    var grain = mix(mean, ch.rgb, ground.sand_grain.x) * ground.sand_colour.rgb;
     let ground_tone = mean * ground.sand_colour.rgb;
     // One dry grain of its own tone and its own tilt to the light a pixel.
     let grains_at = sand_speckle(game, dx, dy);
-    grain *= 1.0 + 0.85 * grains_at.x;
+    grain *= 1.0 + 0.95 * grains_at.x;
     if ground.sand_spill.y > 0.0 && lifted > 0.0 {
         let span = sqrt(max(abs(dx.x * dy.y - dx.y * dy.x), 0.000000001));
         let turn = mat2x2<f32>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.6, 0.8));
@@ -630,7 +625,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.034,0.090,span))*floor_share;
+    let resolve = (1.0 - smoothstep(0.026,0.068,span))*floor_share;
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -679,7 +674,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let hollow = smoothstep(0.0,0.010,0.0205-deposit.x)*resolve*kept;
     // Grains in shade lose their contrast, so the shade keeps a clean edge.
     grain = mix(grain, ground_tone, 0.60*slipped);
-    grain *= (1.0 - vec3<f32>(0.36,0.43,0.51)*slipped)*(1.0 - vec3<f32>(0.09,0.11,0.14)*hollow);
+    grain *= (1.0 - vec3<f32>(0.36,0.43,0.51)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
     // A boot turns up the darker, coarser sand under the pale skin.
     grain *= 1.0 - vec3<f32>(0.13,0.17,0.22)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
@@ -698,7 +693,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(0.30*sorted_field+0.28*afar);
 
     let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve;
-    let sorted = vec3<f32>(0.010,0.024,0.038)*peak - vec3<f32>(0.055,0.080,0.100)*lag;
+    let sorted = vec3<f32>(0.010,0.024,0.038)*peak - vec3<f32>(0.030,0.040,0.048)*lag;
     grain *= 1.0 + ground.sand_colour.w*sorted;
     // Distant dunes keep elongated tongues of pale drift and narrow
     // wind-cut changes of grade when the individual ripples are subpixel.
@@ -714,15 +709,18 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let tongue = sand_noise(p*vec2<f32>(0.075,0.31)+0.4*bend);
     let reach = smoothstep(0.004,0.023,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
     // The low swells (`sand_form`) stand at most ten centimetres high. They
-    // are lit as slopes ten times as steep, by the suns' true directions. They
+    // are lit as slopes ten to twenty-five times as steep, the high ones the
+    // steepest, by the suns' true directions. They
     // lie down on steep ground and behind the wrecks.
     let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
     let swell_share = select(0.0,1.0,ground.sand_shape.w > 0.0)*basin*(1.0-smoothstep(0.9,2.6,span));
     let reach_m = clamp(0.5*span,0.03,0.6);
-    let swell_grade = swell_share*1.05/(2.0*reach_m)*vec2<f32>(
+    let swell_grade = swell_share*(1.15+1.30*form.z)/(2.0*reach_m)*vec2<f32>(
         sand_form(local+vec2<f32>(reach_m,0.0)).x-sand_form(local-vec2<f32>(reach_m,0.0)).x,
         sand_form(local+vec2<f32>(0.0,reach_m)).x-sand_form(local-vec2<f32>(0.0,reach_m)).x);
     sand_shelter = swell_share*form.z;
+    // The light that reaches a turned face comes off the warm sand around it.
+    grain *= 1.0 - vec3<f32>(0.02,0.08,0.17)*sand_shelter;
     let drift_tone = 0.19*wake.x+0.030*reach*(tongue-0.5);
     grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
     let strata = sand_deposit((p + 0.45*vec2<f32>(bend,streaks)) * 0.105)/tall;
@@ -770,10 +768,8 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let grade = dune * mix(0.24,1.13,hill) + 0.21*wind_cut*strata.yz
         + 0.55*drift*broad.yz + deposit.yz*(1.0-traced)*resolve*0.69;
     let slope = wind * (grade.x+swell_grade.x) + side * (grade.y+swell_grade.y+wake.y) + uphill_grade;
-    // The normals' own slopes a centimetre wide would shade the same felt.
-    let hump = textureSampleLevel(ground_surfaces_pbr, ground_surface_sampler, uv, layer, blur).rg;
-    let facet = 2.0 * (nr.rg - 0.85 * (hump - 0.5)) - 1.0;
-    let n = normalize(vec3<f32>(facet * ground.sand_grain.y + 1.5 * grains_at.yz - slope, 1.0));
+    let facet = nr.rg * 2.0 - 1.0;
+    let n = normalize(vec3<f32>(facet * ground.sand_grain.y + 1.7 * (1.0 - slipped) * grains_at.yz - slope, 1.0));
     // Dry sand stays matte: a crest may be lighter than the ground around it
     // but its colour never washes out to cream.
     let bare = max(mean * ground.sand_colour.rgb, vec3<f32>(0.001));

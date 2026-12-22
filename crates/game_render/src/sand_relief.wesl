@@ -262,7 +262,7 @@ fn sand_resolved(p: vec2<f32>) -> f32 {
     let high = max(view.world_position.y - sand_eye_floor, 0.15);
     let run = pixel * length(vec2<f32>(range, high)) / high;
     let across = max(run * abs(dot(away, wind)) / range, pixel);
-    return 1.0 - smoothstep(0.030, 0.085, across);
+    return 1.0 - smoothstep(0.022, 0.062, across);
 }
 
 // The sand's normal at a world point seen from above, over the face `n`.
