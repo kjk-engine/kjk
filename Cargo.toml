@@ -47,6 +47,7 @@ script_ncs = { path = "crates/script_ncs" }
 script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
 fonts = { path = "crates/fonts" }
+distance = { path = "crates/distance" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 level_data = { path = "crates/level_data" }

@@ -1088,6 +1088,7 @@ pub(crate) fn redraw(
             Err(why) => state.say(why),
         }
     }
+    crate::distance::poll(&mut state);
     // A try that ended is shown.
     let tried = state
         .script_try

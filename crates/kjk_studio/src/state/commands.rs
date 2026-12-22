@@ -2020,6 +2020,11 @@ pub(super) fn command_words(
             state.audit_job = Some((std::time::Instant::now(), result));
             state.say("the audit started");
         }
+        ["distance", what @ ("inspect" | "check")] => {
+            command(state, &["save"], cameras)?;
+            let what = if *what == "check" { "check" } else { "inspect" };
+            crate::distance::start(state, what)?;
+        }
         _ => return Err("Unknown edit command.".into()),
     }
     Ok(())

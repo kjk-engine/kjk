@@ -548,6 +548,7 @@ pub struct EditorState {
     /// An audit running (`edit audit`): when it started, and where its
     /// output arrives.
     pub(crate) audit_job: Option<(std::time::Instant, AuditResult)>,
+    pub(crate) distance: crate::distance::Distance,
     pub(crate) redraws: u32,
     /// The frames since the drawn scene was let go of for a drawing that
     /// is about to be made (`scene_build::redraw`), or `None`.
@@ -722,6 +723,7 @@ impl EditorState {
             names: Default::default(),
             keys: crate::keys::Keys::standard(),
             audit_job: None,
+            distance: crate::distance::Distance::default(),
             redraws: 0,
             released: None,
             talks_stale: false,
@@ -799,6 +801,7 @@ impl EditorState {
             || self.bake_job.is_some()
             || self.script_try.is_some()
             || self.audit_job.is_some()
+            || self.distance.running().is_some()
             || !self.pending_commands.is_empty()
             || !self.pending_ui.is_empty()
             || !self.pictures_asked.is_empty()

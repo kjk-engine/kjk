@@ -16,6 +16,7 @@ mod child;
 mod choose;
 mod conversations;
 mod details;
+mod distance;
 mod elsewhere;
 mod file;
 mod gizmos;
