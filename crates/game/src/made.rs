@@ -135,6 +135,11 @@ pub struct Departure {
 /// read is spawned out of sight under a `Foreseen` entity (`foresee`). The
 /// render host takes the pairs its meshes draw with, warms them, and
 /// despawns it (`warmup`).
+///
+/// A read starts only while the loading screen is up. Once it is gone, the
+/// reads stop for the visit (`stopped`), so they never slow down play or a
+/// real creature's load. The render host remembers how many templates were
+/// read, and a later visit goes on from there (`start_at`).
 #[derive(Resource, Default)]
 pub struct Forecast {
     /// The module the templates are for, in lower case.
@@ -161,6 +166,9 @@ pub struct Forecast {
     spawned: usize,
     /// The read under way.
     reading: Option<Task<Result<Ready, String>>>,
+    /// Whether the reads stopped for this visit because the loading screen
+    /// is gone (`foresee`).
+    stopped: bool,
 }
 
 impl Forecast {
@@ -173,18 +181,46 @@ impl Forecast {
         }
     }
 
+    /// Starts the reads at template `read`, as far as an earlier visit
+    /// read them.
+    pub fn start_at(&mut self, read: usize) {
+        self.read = read.min(self.templates.len());
+    }
+
+    /// How many of `templates` have been read or refused.
+    pub fn read(&self) -> usize {
+        self.read
+    }
+
+    /// Stops the reads for this visit. The read under way still ends.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
     /// Whether every template has been read or refused, and the render host
     /// has taken every creature read.
     pub fn done(&self) -> bool {
         self.read >= self.templates.len() && self.taken >= self.spawned
     }
+
+    /// Whether the reads are over for this visit, because every template
+    /// was read or because the loading screen is gone, and the render host
+    /// has taken every creature read.
+    pub fn over(&self) -> bool {
+        (self.read >= self.templates.len() || self.stopped)
+            && self.reading.is_none()
+            && self.taken >= self.spawned
+    }
 }
 
 /// The hidden entity that a foreseen creature (`Forecast`) is spawned
-/// under, and how many frames it has stood (`warmup`).
+/// under, the module it was foreseen for, and how many frames it has stood
+/// (`warmup`).
 #[derive(Component, Default)]
 pub struct Foreseen {
     pub frames: u32,
+    /// `Forecast::module` of the forecast that read it.
+    pub module: String,
 }
 
 /// What a disguised character's body is.
@@ -904,14 +940,18 @@ pub fn track<H: RenderHub>(
         Res<crate::headgear::TalkHides>,
     ),
     transforms: Query<&mut Transform>,
-    (compiled, forecast): (
+    (compiled, forecast, loading): (
         Option<Res<crate::pipelines::Compiled>>,
         Option<ResMut<Forecast>>,
+        Option<Res<crate::sim_host::Loading>>,
     ),
 ) {
     let models = H::Models::models(&mut models);
     let at = (roots, lives, domes);
     let hold = Hold(compiled.is_some());
+    // Without a loading screen at all, as in a tool that plays without a
+    // window, the reads are not held to one.
+    let loading = loading.as_deref().is_none_or(|loading| loading.active);
     track_with(
         made,
         presented,
@@ -922,7 +962,7 @@ pub fn track<H: RenderHub>(
         dump,
         hides,
         transforms,
-        (hold, forecast),
+        (hold, forecast, loading),
     );
 }
 
@@ -963,7 +1003,7 @@ fn track_with(
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
-    (hold, mut forecast): (Hold, Option<ResMut<Forecast>>),
+    (hold, mut forecast, loading): (Hold, Option<ResMut<Forecast>>, bool),
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -1107,7 +1147,7 @@ fn track_with(
     if let (Some(root), Some(forecast)) = (root, forecast.as_deref_mut()) {
         foresee(
             made,
-            (forecast, level),
+            (forecast, level, loading),
             (&*scene, root),
             (&mut *models, &mut commands),
         );
@@ -1302,10 +1342,11 @@ fn spawned(
 
 /// Reads the next foreseen creature (`Forecast`) once the one before it is
 /// read, and spawns each creature read out of sight under the scene's
-/// `root` (`spawn_foreseen`).
+/// `root` (`spawn_foreseen`). A read starts only while the loading screen
+/// is up (`loading`). Once it is gone, no read starts again in this visit.
 fn foresee(
     made: &Made,
-    (forecast, level): (&mut Forecast, &sim::Level),
+    (forecast, level, loading): (&mut Forecast, &sim::Level, bool),
     (scene, root): (&LoadedScene, Entity),
     (models, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
@@ -1316,7 +1357,7 @@ fn foresee(
         forecast.read += 1;
         match block_on(poll_once(task)) {
             Some(Ok(ready)) => {
-                spawn_foreseen(ready, (scene, root), (models, commands));
+                spawn_foreseen(ready, &forecast.module, (scene, root), (models, commands));
                 forecast.spawned += 1;
             }
             Some(Err(error)) => {
@@ -1325,7 +1366,18 @@ fn foresee(
             None => {}
         }
     }
-    if forecast.reading.is_some() {
+    if forecast.reading.is_some() || forecast.stopped {
+        return;
+    }
+    if !loading {
+        forecast.stop();
+        info!(
+            target: "pipelines",
+            module = %forecast.module,
+            read = forecast.read,
+            templates = forecast.templates.len(),
+            "the foreseen creatures' reads stop with the loading screen"
+        );
         return;
     }
     let Some(template) = forecast.templates.get(forecast.read).cloned() else {
@@ -1342,12 +1394,13 @@ fn foresee(
     ));
 }
 
-/// Spawns foreseen creature `ready` under a new hidden `Foreseen` entity
-/// under the scene's `root`. Its meshes get the same materials that
-/// `spawned` gives a creature made in play. It stays outside the scene's
-/// models, so no view places, animates or draws it.
+/// Spawns foreseen creature `ready` of `module` under a new hidden
+/// `Foreseen` entity under the scene's `root`. Its meshes get the same
+/// materials that `spawned` gives a creature made in play. It stays
+/// outside the scene's models, so no view places, animates or draws it.
 fn spawn_foreseen(
     ready: Ready,
+    module: &str,
     (scene, root): (&LoadedScene, Entity),
     (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
@@ -1355,7 +1408,10 @@ fn spawn_foreseen(
         .spawn((
             Transform::IDENTITY,
             Visibility::Hidden,
-            Foreseen::default(),
+            Foreseen {
+                frames: 0,
+                module: module.to_string(),
+            },
             Name::new("foreseen creature"),
         ))
         .id();

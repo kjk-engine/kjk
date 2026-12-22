@@ -1372,52 +1372,69 @@ fn remember(key: &store::Key, new: &[String]) {
     }
 }
 
-/// The key of the note that the pairs of the creatures play may make in a
-/// module (`Forecast`) are remembered for it. The key names the module and
-/// its creature templates, so that a mod that names other creatures in the
-/// module has them foreseen again.
+/// The key of the note of how many of the creatures play may make in a
+/// module (`Forecast`) have their pairs remembered for it, in the order of
+/// `Forecast::templates`. The key names the module and its creature
+/// templates, so that a mod that names other creatures in the module has
+/// them foreseen again.
 fn forecast_key(forecast: &Forecast) -> store::Key {
     let templates = forecast.templates.join(",");
     store::Key::of(
-        "warmup-forecast-v13",
+        "warmup-forecast-v14",
         &[forecast.module.as_bytes(), templates.as_bytes()],
     )
 }
 
+/// How many templates the note under `forecast_key` says were read: a
+/// number written as text.
+fn forecast_read(note: &[u8]) -> usize {
+    std::str::from_utf8(note)
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// Asks for the creatures that play may make in the module just entered
-/// (`Forecast`), unless an earlier visit remembered their pairs for it.
-/// Each forecast set is looked up once (`Forecast::checked`): the first
-/// area of a session, every area entered later, a save loaded in place and
-/// a second session. Once every one of them is read and its pairs taken
-/// (`show_when_compiled`), the store notes that the module's pairs hold
-/// them, and later visits skip the reads.
+/// (`Forecast`) that earlier visits have not read. Each forecast set is
+/// looked up once (`Forecast::checked`): the first area of a session,
+/// every area entered later, a save loaded in place and a second session.
+/// The reads start at the first template not read before
+/// (`Forecast::start_at`). Once the reads are over for the visit, because
+/// every template was read or because the loading screen is gone, and the
+/// pairs of every creature read are taken (`show_when_compiled`), the
+/// store notes how many templates were read. A later visit goes on from
+/// there, and one after all were read skips the reads.
 fn forecast(mut forecast: ResMut<Forecast>) {
     if !forecast.checked {
         forecast.checked = true;
-        let store = store::Store::open();
-        let remembered = store
-            .as_ref()
-            .is_some_and(|store| store.get(PAIRS, &forecast_key(&forecast)).is_some());
-        forecast.wanted = !forecast.templates.is_empty() && !remembered;
+        let before = store::Store::open()
+            .and_then(|store| store.get(PAIRS, &forecast_key(&forecast)))
+            .map_or(0, |note| forecast_read(&note));
+        forecast.start_at(before);
+        forecast.wanted = forecast.read() < forecast.templates.len();
         info!(
             target: "pipelines",
             module = %forecast.module,
             templates = forecast.templates.len(),
+            read_before = before,
             wanted = forecast.wanted,
             "the creatures play may make in the module"
         );
         return;
     }
-    if !forecast.wanted || forecast.noted || !forecast.done() {
+    if !forecast.wanted || forecast.noted || !forecast.over() {
         return;
     }
     forecast.noted = true;
     if let Some(store) = store::Store::open() {
-        let _ = store.put(PAIRS, &forecast_key(&forecast), b"1");
+        let read = forecast.read().to_string();
+        let _ = store.put(PAIRS, &forecast_key(&forecast), read.as_bytes());
     }
     info!(
         target: "pipelines",
         module = %forecast.module,
+        read = forecast.read(),
+        templates = forecast.templates.len(),
         foreseen = forecast.taken,
         "the pairs of the creatures play may make in the module are remembered"
     );
@@ -1892,7 +1909,7 @@ fn show_when_compiled(
         OdysseyEntity<Without<StandIn>>,
         Query<MarkedData, Without<StandIn>>,
     ),
-    (over, module): (Option<Res<OverCharactersList>>, Option<Res<WarmupModule>>),
+    over: Option<Res<OverCharactersList>>,
     (mut foreseen, mut forecast): (Query<(Entity, &mut Foreseen)>, Option<ResMut<Forecast>>),
 ) {
     let Some(shapes) = shapes else {
@@ -1996,11 +2013,19 @@ fn show_when_compiled(
     }
     // A creature foreseen out of sight (`Forecast`) stands for two frames,
     // so that its meshes and materials are made and the scene's warm-up has
-    // seen them. Its pairs are then remembered for the module. Those not
-    // compiled yet go in the background lane, unless the scene's warm-up
-    // draws them already (`extend`).
-    let module = module.as_deref().and_then(|module| module.0.as_deref());
+    // seen them. Its pairs are then remembered for the module it was
+    // foreseen for. Those not compiled yet go in the background lane,
+    // unless the scene's warm-up draws them already (`extend`). One
+    // foreseen for another module than the forecast's now, such as the
+    // area left, is despawned without a count.
     for (staging, mut stood) in &mut foreseen {
+        let Some(forecast) = forecast
+            .as_deref_mut()
+            .filter(|forecast| forecast.module == stood.module)
+        else {
+            commands.entity(staging).try_despawn();
+            continue;
+        };
         stood.frames = stood.frames.saturating_add(1);
         if stood.frames < 2 {
             continue;
@@ -2013,16 +2038,12 @@ fn show_when_compiled(
             odyssey.iter_many(members.iter().copied()).flatten(),
             marked.iter_many(members.iter().copied()).flatten(),
         );
-        if let Some(module) = module {
-            remember_pairs(module, &pairs);
-        }
+        remember_pairs(&stood.module, &pairs);
         if !scene_warming {
             add_missing(&mut later, pairs.into_iter().filter(wanted).collect());
         }
         commands.entity(staging).try_despawn();
-        if let Some(forecast) = forecast.as_deref_mut() {
-            forecast.taken += 1;
-        }
+        forecast.taken += 1;
     }
     // On macOS a pipeline compiled during play stops the picture, so only
     // the pairs a creature on screen waits for are drawn. The others are
@@ -2884,4 +2905,47 @@ pub(crate) fn forecast_probe() -> Result<String, String> {
         }
     }
     Ok(seen.join("; "))
+}
+
+/// A forecast whose reads stop with the loading screen notes how many
+/// templates were read, and the next visit goes on from there. Once every
+/// template is read, a later visit does not want the reads.
+#[cfg(feature = "probes")]
+pub(crate) fn forecast_partial_probe() -> Result<String, String> {
+    let module = "kjk-probe-partial";
+    let templates = vec!["kjk_probe_first".to_string(), "kjk_probe_second".into()];
+    let Some(store) = store::Store::open() else {
+        return Ok("no store here, so nothing is noted".into());
+    };
+    let note = store.path(
+        PAIRS,
+        &forecast_key(&Forecast::new(module, templates.clone())),
+    );
+    let _ = std::fs::remove_file(&note);
+    let mut app = App::new();
+    app.add_systems(Update, forecast.run_if(resource_exists::<Forecast>));
+    // Each visit: the forecast is looked up, then `read` templates are read
+    // and, when `stop`, the loading screen goes before the rest are.
+    let mut visit = |read: usize, stop: bool| {
+        app.insert_resource(Forecast::new(module, templates.clone()));
+        app.update();
+        let looked_up = app.world().resource::<Forecast>();
+        let seen = (looked_up.wanted, looked_up.read());
+        let mut forecast = app.world_mut().resource_mut::<Forecast>();
+        forecast.start_at(read);
+        if stop {
+            forecast.stop();
+        }
+        app.update();
+        seen
+    };
+    let visits = [visit(1, true), visit(2, false), visit(2, false)];
+    let _ = std::fs::remove_file(&note);
+    let want = [(true, 0), (true, 1), (false, 2)];
+    if visits != want {
+        return Err(format!(
+            "the visits wanted the reads and started at {visits:?}, not {want:?}"
+        ));
+    }
+    Ok("the second visit goes on at the second template, and the third reads none".into())
 }

@@ -452,6 +452,10 @@ pub fn probes() -> sim::probe::Checks {
             crate::warmup::forecast_probe(),
         ),
         (
+            "a forecast whose reads stop with the loading screen goes on where it stopped on the next visit",
+            crate::warmup::forecast_partial_probe(),
+        ),
+        (
             "a keyed alpha leaves a substitute alone while the look wanted is the material's own",
             crate::substitute::keyed_look_probe(),
         ),
