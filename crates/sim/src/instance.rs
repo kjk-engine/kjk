@@ -14,11 +14,11 @@
 //!
 //! An object's number in the table is what `Kind::Object` names, and
 //! numbers are never reused while the area lasts (its stay in the stash
-//! included), except for the number of an object that left for another cell. The table is not state of its own: the placements are the
-//! level's, what play made is the snapshot's (`Snapshot::spawned`, by
-//! template), and the world, a client, a save and a view all build the
-//! same table from the two (`Instances::of`), at the cost of looking up
-//! what play made.
+//! included), except for the number of an object that left for another
+//! cell. The table is not state of its own: the placements are the level's,
+//! what play made is the snapshot's (`Snapshot::spawned`, by template), and
+//! the world, a client, a save and a view all build the same table from the
+//! two (`Instances::of`), at the cost of looking up what play made.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

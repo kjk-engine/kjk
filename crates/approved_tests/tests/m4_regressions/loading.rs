@@ -7,9 +7,11 @@ use asset_odyssey::module::{Source, StyleRow};
 use fmt_odyssey::ResType;
 use rules::task_budget::TaskBudget;
 use session::{AreaCache, Overrides, Request, plan_with_additions_cancellable};
-use sim::CellId;
 use sim::action::Action;
 use sim::motion::AnimTable;
+use sim::{CellId, CellWorld, Save, SimWorld, StepReason, TickInput, TickRate, WorldConfig};
+
+use crate::{A, scripted};
 
 /// An action for a cell in an action for a cell is refused, however deep it
 /// goes. A peer could once send enough of them to overflow the host's stack.
@@ -141,4 +143,40 @@ fn a_cancelled_load_does_not_change_the_next_one() {
         let (next, _) = load(&files, &cache, usize::MAX);
         assert_eq!(next, Some(whole), "after a stop at read {stop} of {reads}");
     }
+}
+
+/// A save names a Force power that the game has no more. The world that loaded
+/// it still reports the power after a tick is taken back.
+#[test]
+fn a_report_of_the_load_outlives_a_tick_done_again() {
+    let level = |row: u16, power: &str| {
+        let powers = vec![(row, power.to_string())];
+        approved_tests::arena().with_scripts(scripted([]).with_row_labels(powers, Vec::new()))
+    };
+    let had = level(290, "gone");
+    let mut world = SimWorld::new(WorldConfig::one_seat(), had.clone()).expect("the arena");
+    let mut snapshot = world.snapshot();
+    let sheet = snapshot.entities[0].sheet.as_mut().expect("the player");
+    sheet.powers.insert(290);
+    let save = Save {
+        hz: TickRate::default().hz(),
+        level: had.id(),
+        snapshot,
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    let loaded = save.world(&level(0, "push"), 1, None).expect("the save");
+    let gone = ["gone".to_string()];
+    assert_eq!(loaded.powers_gone(), &gone);
+
+    let mut cell = CellWorld::from_sim(A, loaded);
+    let campaign = cell.extract_campaign();
+    let tick = cell.snapshot().tick + 1;
+    let point = cell.rewind_point(tick);
+    cell.step(tick, &TickInput::default(), 8, StepReason::Authority);
+    cell.rewind(point, &campaign, &campaign);
+    assert_eq!(cell.sim().powers_gone(), &gone);
 }
