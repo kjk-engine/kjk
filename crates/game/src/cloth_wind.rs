@@ -238,9 +238,9 @@ fn tick(
 
 fn extract(clock: Extract<Option<Res<WindClock>>>, mut commands: Commands, held: Option<Res<WindClock>>) {
     if let Some(clock) = clock.as_deref()
-        && held.is_none_or(|held| *held != **clock)
+        && held.is_none_or(|held| *held != *clock)
     {
-        commands.insert_resource(**clock);
+        commands.insert_resource(*clock);
     }
 }
 
