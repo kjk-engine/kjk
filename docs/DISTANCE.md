@@ -51,6 +51,17 @@ The original is drawn with Classic lighting and the profile's side with Enhanced
 
 Check does not measure the cost of the far view yet. Measure it with the perf server, with the far view on and off.
 
+## Moving air
+
+Two parts of the far view's file (`distance/<area>.toml`) move the air over the far land. Both are off without their numbers.
+
+- `[haze.drift]` sends veils of dust over the plain and along the feet of the rock. `strength` is from 0 to 1 and says how uneven the veils make the haze. `speed` is a multiple of the wind in the area's look file.
+- `[haze.shimmer]` is hot air, in which far things low on the horizon waver. `strength` is how far they move at most, in pixels of a screen 1080 pixels high. `speed` is how fast they waver. `mirage`, from 0 to 1, is how bright the strip under a far thing gets now and then.
+
+The hot air moves the vertices of the far land and its landmarks. Nothing else in the picture can bend. A landmark's model needs edges of about 10 m, or only its corners waver.
+
+In kjk Studio, Distance > Far haze opens a window with these numbers and the haze on far rock. The scene shows each change at once. `distance set drift.strength 0.5`, `distance show`, `distance save` and `distance revert` do the same from the agent link and `--cmds`.
+
 ## The code
 
 `crates/distance` holds the tools. `area` reads the level, `ground` finds the edge and what can be seen, `inspect` and `map` write the report, `places` chooses the places, and `check` runs the game and makes the sheets with `panorama`. `crates/kjk/src/distance_cli.rs` is the command, and `crates/kjk_studio/src/distance.rs` is the menu and its window.
