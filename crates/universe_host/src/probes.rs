@@ -3,6 +3,7 @@
 
 mod changes;
 mod limits;
+mod places;
 mod rig;
 mod sessions;
 mod times;
@@ -11,6 +12,7 @@ use std::thread;
 
 use net::probes::{Group, Probes};
 
+pub use places::{Plan, places};
 pub use times::{HostTime, PLAYERS, host_time};
 
 /// One session: its name, and what plays and checks it.

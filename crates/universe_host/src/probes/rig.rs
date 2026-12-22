@@ -52,6 +52,8 @@ const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
 
 /// The place of a cell in the universe: `APART` units along x for each.
 pub const APART: i32 = 200;
+/// The same for cells with modules, which are larger.
+const MODULES_APART: i32 = 40_000;
 
 /// One cell of a session's universe.
 #[derive(Clone)]
@@ -163,7 +165,11 @@ fn place(id: CellId, level: &Level) -> CellFrame {
         true => CellKind::Space,
         false => CellKind::Module,
     };
-    CellFrame::at_units(id, [APART * id.0 as i32, 0, 0]).of_kind(kind)
+    let apart = match level.module() {
+        Some(_) => MODULES_APART,
+        None => APART,
+    };
+    CellFrame::at_units(id, [apart * id.0 as i32, 0, 0]).of_kind(kind)
 }
 
 /// Open space, in which nothing is built.
@@ -351,7 +357,7 @@ impl Guest {
             self.waited += u32::from(age > 0);
             self.oldest = self.oldest.max(age);
             let from = match world.newest.as_ref() {
-                Some((_, newest)) if newest.seats() > 4 => {
+                Some(newest) if newest.seats() > 4 => {
                     (self.client.newest_classic()).map_or(0, |last| last.tick + 1)
                 }
                 _ => 0,
@@ -424,7 +430,8 @@ pub fn change_world(universe: &mut Universe, cell: CellId, change: impl FnOnce(&
 #[derive(Default)]
 struct World {
     past: Past,
-    newest: Option<(CellState, Arc<Snapshot>)>,
+    state: Option<CellState>,
+    newest: Option<Arc<Snapshot>>,
 }
 
 /// A second server that gets the same packets and the same ticks, but each tick
@@ -453,6 +460,10 @@ pub struct Rig {
     /// Only a session with one cell has it.
     pub mirror: Option<Mirror>,
     past: BTreeMap<CellId, World>,
+    /// Whether the clients' snapshots are compared with the host's worlds. It
+    /// takes longer than the host's own work, so a session that is timed at
+    /// real speed turns it off before anybody joins.
+    pub compares: bool,
     /// Where the cells are.
     frames: BTreeMap<CellId, CellFrame>,
     /// One for each universe of the session, with its levels.
@@ -499,6 +510,7 @@ impl Rig {
             link: setup.link,
             mirror,
             past: BTreeMap::new(),
+            compares: true,
             frames: BTreeMap::new(),
             recordings: vec![(recording, levels)],
             took: Vec::new(),
@@ -527,7 +539,11 @@ impl Rig {
             classic_at: None,
             frame_at: self.now,
             made: 0,
-            compares_every: if self.server.seats() > 16 { 8 } else { 1 },
+            compares_every: match self.server.seats() {
+                _ if !self.compares => u32::MAX,
+                0..=16 => 1,
+                _ => 8,
+            },
             compared: 0,
             waited: 0,
             oldest: 0,
@@ -663,17 +679,20 @@ impl Rig {
             }
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
+                world.newest = Some(snapshot.clone());
+                if !self.compares {
+                    continue;
+                }
                 let level = &self.recordings.last().expect("a universe").1[cell];
                 let frame = self.frames.entry(*cell);
                 let frame = frame.or_insert_with(|| place(*cell, level));
                 let bytes = sim::cell_frame_bytes(frame).into();
-                let before = world.newest.as_ref().map(|(state, _)| state);
-                let state = CellState::stepped(snapshot, bytes, before);
+                let state = CellState::stepped(snapshot, bytes, world.state.as_ref());
                 world.past.add(state.clone(), (**snapshot).clone());
                 if tick.tick.is_multiple_of(PAST / 4) {
                     world.past.forget(tick.tick.saturating_sub(PAST), tick.tick);
                 }
-                world.newest = Some((state, snapshot.clone()));
+                world.state = Some(state);
             }
             let players = self.server.stats().connections.len();
             for entry in &stepped.step.crossings {
@@ -700,7 +719,7 @@ impl Rig {
 
     /// Runs the session until `is_so`, but not longer than `seconds`. Returns
     /// after how many seconds it was so.
-    pub fn until(&mut self, seconds: f64, is_so: impl Fn(&Rig) -> bool) -> Option<f64> {
+    pub fn until(&mut self, seconds: f64, mut is_so: impl FnMut(&Rig) -> bool) -> Option<f64> {
         let begun = self.now;
         while self.now.since(begun) < (seconds * 1e6) as u64 {
             self.turn();
@@ -801,7 +820,7 @@ impl Rig {
 
     /// The newest world of `cell` on the host.
     pub fn world(&self, cell: CellId) -> Option<&Arc<Snapshot>> {
-        Some(&self.past.get(&cell)?.newest.as_ref()?.1)
+        self.past.get(&cell)?.newest.as_ref()
     }
 
     /// What the server knows of the connection of `seat`.
@@ -827,7 +846,7 @@ impl Rig {
     pub fn home(&self, seat: u8) -> Option<CellId> {
         let tick = self.host.tick();
         let mut worlds = self.past.iter().filter_map(|(cell, world)| {
-            let (_, newest) = world.newest.as_ref()?;
+            let newest = world.newest.as_ref()?;
             (newest.tick == tick && newest.body(Seat(seat)).is_some()).then_some(*cell)
         });
         worlds.next()
