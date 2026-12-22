@@ -3165,8 +3165,8 @@ pub fn probes() -> sim::probe::Checks {
     // `odyssey_fitted_lights.wesl`). All of it is kept up to full light. Above
     // that, more light never makes the character darker and never passes the
     // most. The numbers and the formula are read from the shaders themselves.
-    let source =
-        |file: &str| std::fs::read_to_string(format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR")));
+    let folder = ui::catalogue::root().join("crates/game_render/src");
+    let source = |file: &str| std::fs::read_to_string(folder.join(file));
     let (bindings, shader) = match (
         source("odyssey_bindings.wesl"),
         source("odyssey_fitted_lights.wesl"),
