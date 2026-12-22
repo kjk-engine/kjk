@@ -241,9 +241,9 @@ type FastMap<K, V> = bevy::platform::collections::HashMap<K, V>;
 /// the bake reads the print of what it was opened from (`OpenedFrom`): the
 /// profile's file, `profile_path`, and every file of the profile's mods.
 /// When the print changed, such as after kjk Studio saved a moved panel, it
-/// opens the install, the module and its mods again, and keeps nothing. It
-/// keeps nothing after a request that failed either, so a lost graphics card
-/// is opened again for the next request.
+/// opens the install, the module and its mods again (`open_settled`), and
+/// keeps nothing. It keeps nothing after a request that failed either, so a
+/// lost graphics card is opened again for the next request.
 pub fn serve(
     discovery: &Discovery,
     module: &str,
@@ -260,19 +260,23 @@ pub fn serve(
     };
     let mut lines = std::io::stdin().lock().lines();
     let mut print = OpenedFrom::default();
+    let mut mods = None;
     // A request read before the bake found that it must open again.
     let mut pending: Option<Request> = None;
     let mut ready = false;
     'open: loop {
-        let opened = open_module(discovery, &module, (game, profile_path));
-        let (install, resolver, built) = match opened {
+        let opened = open_settled((&mut print, &mut mods), profile_path, || {
+            let opened = open_module(discovery, &module, (game, profile_path))?;
+            let mods = opened.0.level_data().mods.clone();
+            Ok((opened, mods))
+        });
+        let ((install, resolver, built), seen) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 answer(Answer::Failed(error));
                 return ExitCode::FAILURE;
             }
         };
-        let seen = print.of(profile_path, &install.level_data().mods);
         let mut reader = Reader::new(&resolver, &module);
         let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
         if !ready {
@@ -358,6 +362,70 @@ pub fn serve(
     }
 }
 
+/// The digest of each file that a bake was opened from, by its path.
+type Print = BTreeMap<PathBuf, blake3::Hash>;
+
+/// How many times in a row `open_settled` opens a module whose files change
+/// while it opens, before it gives up.
+const OPENINGS_MOST: usize = 5;
+
+/// Opens a module with `open`, which also returns the profile's mods, and
+/// prints the files it was opened from (`OpenedFrom`). A file that is saved
+/// while the module opens may have been read before the save or after it.
+/// The files are therefore printed before and after the opening, and the
+/// module is opened again until both prints are the same. `mods` are the
+/// profile's mods at the last opening, or `None` before the first.
+fn open_settled<T>(
+    (print, mods): (&mut OpenedFrom, &mut Option<Vec<record::ModSource>>),
+    profile_path: Option<&Path>,
+    mut open: impl FnMut() -> Result<(T, Vec<record::ModSource>), String>,
+) -> Result<(T, Print), String> {
+    let mut known = match mods.take() {
+        Some(mods) => mods,
+        None => profile_mods(profile_path)?,
+    };
+    let mut changed = PathBuf::new();
+    for _ in 0..OPENINGS_MOST {
+        let before = print.of(profile_path, &known);
+        let opened = open().map(|(opened, mods)| {
+            known = mods;
+            opened
+        });
+        let after = print.of(profile_path, &known);
+        match first_changed(&before, &after) {
+            Some(file) => changed = file.to_path_buf(),
+            None => {
+                *mods = Some(known);
+                return opened.map(|opened| (opened, after));
+            }
+        }
+    }
+    Err(format!(
+        "{} and the other files of the profile's mods changed each time the module was opened, {OPENINGS_MOST} times in a row",
+        changed.display()
+    ))
+}
+
+/// The profile at `path`, or `None` without a path.
+fn read_profile(path: Option<&Path>) -> Result<Option<LoadedProfile>, String> {
+    path.map(|path| {
+        LoadedProfile::from_file(path)
+            .map_err(|error| format!("the profile {}: {error}", path.display()))
+    })
+    .transpose()
+}
+
+/// The mods of the profile at `path`, in load order, as the install opened
+/// with it lists them (`LevelData::mods`).
+fn profile_mods(path: Option<&Path>) -> Result<Vec<record::ModSource>, String> {
+    let Some(loaded) = read_profile(path)? else {
+        return Ok(Vec::new());
+    };
+    (loaded.solved_mods.iter())
+        .map(|solved| loaded.sources.get(&solved.root))
+        .collect()
+}
+
 /// The install of `module`, its resolver and the module, as a bake of its
 /// own opens them, with the profile read from `profile_path`.
 fn open_module(
@@ -365,13 +433,7 @@ fn open_module(
     module: &str,
     (game, profile_path): (Option<&str>, Option<&Path>),
 ) -> Result<(Arc<Install>, Resolver, ModuleIr), String> {
-    let profile = match profile_path {
-        Some(path) => Some(
-            LoadedProfile::from_file(path)
-                .map_err(|error| format!("the profile {}: {error}", path.display()))?,
-        ),
-        None => None,
-    };
+    let profile = read_profile(profile_path)?;
     let (_game, install) = install_with(discovery, module, game, profile.as_ref())?;
     let resolver = install.resolver(Some(module))?;
     let built = ModuleIr::build(module, &ResolverSource(&resolver))
@@ -382,27 +444,36 @@ fn open_module(
 /// The print of what a bake that stays open was opened from, besides the
 /// game's own files: the profile's file and each file of the profile's
 /// mods, by their bytes. kjk Studio writes every file of its project when it
-/// saves, so a file's time alone would change at each bake. A file of at
-/// most `READ_EACH_TIME` bytes is read again for each request. A larger
-/// file, such as a model, a texture or a packed mod, keeps the digest it
-/// had while its revision (`FileStamp`) is the same. An area file is
-/// printed without its placed lights, which come with each request's dump
-/// of the lights. Files and folders whose names start with a dot, such as
-/// kjk Studio's own `.kjk-studio`, are left out.
+/// saves, so a file's time alone would change at each bake. A file is read
+/// again when its revision (`FileStamp`) changed, or when it was last read
+/// within `SETTLED` of a change. An area file is printed without its placed
+/// lights, which come with each request's dump of the lights. Files and
+/// folders whose names start with a dot, such as kjk Studio's own
+/// `.kjk-studio`, are left out. So are the kept bakes in a mod's `bakes/`,
+/// which a bake never reads.
 #[derive(Default)]
 struct OpenedFrom {
-    known: HashMap<PathBuf, (FileStamp, Option<blake3::Hash>)>,
+    known: HashMap<PathBuf, KnownFile>,
 }
 
-/// The largest file that `OpenedFrom` reads again for each request: the
-/// profile, the mods' manifests, their area and light files and other
-/// small text files.
-const READ_EACH_TIME: u64 = 1 << 20;
+/// A file as `OpenedFrom` last read it.
+#[derive(Clone, Copy)]
+struct KnownFile {
+    stamp: FileStamp,
+    /// Whether the file had not changed for `SETTLED` when it was read.
+    settled: bool,
+    digest: Option<blake3::Hash>,
+}
 
-/// What tells that a large file changed without reading it: its size, its
-/// time of change, and on Unix its inode and the time its entry last
-/// changed. A tool that writes a file and then sets its time of change back
-/// still changes the entry's time.
+/// How long a file must have been left alone before its digest is used again
+/// for the same `FileStamp`. Some file systems store times in steps of two
+/// seconds, so two saves in one step can have the same stamp.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What tells that a file changed without reading it: its size, its time of
+/// change, and on Unix its inode and the time its entry last changed. A tool
+/// that writes a file and then sets its time of change back still changes
+/// the entry's time.
 #[derive(Clone, Copy, PartialEq)]
 struct FileStamp {
     size: u64,
@@ -425,6 +496,16 @@ impl FileStamp {
             entry,
         }
     }
+
+    /// Whether the file had not changed for `SETTLED` at `now`.
+    fn settled(&self, now: std::time::SystemTime) -> bool {
+        let (_, seconds, nanoseconds) = self.entry;
+        let entry = std::time::UNIX_EPOCH
+            + std::time::Duration::new(seconds.max(0) as u64, nanoseconds.max(0) as u32);
+        (self.modified)
+            .and_then(|modified| now.duration_since(modified.max(entry)).ok())
+            .is_some_and(|age| age >= SETTLED)
+    }
 }
 
 impl OpenedFrom {
@@ -432,7 +513,7 @@ impl OpenedFrom {
     /// `mods` now, by its path. An area file that holds nothing the bake
     /// reads counts as no file. A mod's `mod.toml` is compared without its
     /// capabilities (`studio_core::bake_print::manifest_print`).
-    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> BTreeMap<PathBuf, blake3::Hash> {
+    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> Print {
         let mut files: Vec<PathBuf> = profile.map(Path::to_path_buf).into_iter().collect();
         let mut manifests: Vec<PathBuf> = Vec::new();
         let mut area_folders: Vec<PathBuf> = Vec::new();
@@ -455,10 +536,12 @@ impl OpenedFrom {
                 && file.parent().is_some_and(|folder| area_folders.iter().any(|areas| areas == folder))
         };
         for file in files {
+            let now = std::time::SystemTime::now();
             let stamp = FileStamp::of(std::fs::metadata(&file).ok().as_ref());
-            let digest = match self.known.get(&file) {
-                Some((was, digest)) if *was == stamp && stamp.size > READ_EACH_TIME => *digest,
-                _ => match std::fs::read(&file) {
+            let known_file = (self.known.get(&file)).filter(|known| known.settled && known.stamp == stamp);
+            let digest = match known_file {
+                Some(known) => known.digest,
+                None => match std::fs::read(&file) {
                     Ok(bytes) if manifests.contains(&file) => {
                         let text = String::from_utf8_lossy(&bytes);
                         match studio_core::bake_print::manifest_print(&text) {
@@ -481,7 +564,8 @@ impl OpenedFrom {
             if let Some(digest) = digest {
                 digests.insert(file.clone(), digest);
             }
-            known.insert(file, (stamp, digest));
+            let settled = stamp.settled(now);
+            known.insert(file, KnownFile { stamp, settled, digest });
         }
         self.known = known;
         digests
@@ -490,20 +574,23 @@ impl OpenedFrom {
 
 /// The first file whose digest differs between `before` and `now`, or that
 /// only one of them has (`OpenedFrom::of`).
-fn first_changed<'a>(before: &'a BTreeMap<PathBuf, blake3::Hash>, now: &'a BTreeMap<PathBuf, blake3::Hash>) -> Option<&'a Path> {
+fn first_changed<'a>(before: &'a Print, now: &'a Print) -> Option<&'a Path> {
     let gone = before.iter().find(|(file, digest)| now.get(*file) != Some(*digest));
     let new = now.keys().find(|file| !before.contains_key(*file));
     gone.map(|(file, _)| file.as_path()).or(new.map(PathBuf::as_path))
 }
 
-/// Every file under the folder `folder`, into `files`, but for those whose
-/// names start with a dot. It goes at most 16 folders deep.
+/// Every file under the folder `folder` of a mod, into `files`, but for those
+/// whose names start with a dot and those in the `bakes` folder of the mod's
+/// root, where `depth` is 0. It goes at most 16 folders deep.
 fn files_under(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        let kept_bakes = depth == 0 && name.eq_ignore_ascii_case("bakes");
+        if kept_bakes || name.to_string_lossy().starts_with('.') {
             continue;
         }
         let path = entry.path();
@@ -965,23 +1052,41 @@ const TRUNK_TEXEL_M: f32 = 0.16;
 const NEW_SIDE_LEAST: usize = 32;
 const NEW_SIDE_MOST: usize = 512;
 
-/// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
-/// mip (`0.0..=1.0`). Matches `game_render::material`: textures with an envmap or
-/// bumpmap repurpose their alpha channel as a reflectivity mask rather than
-/// transparency, so they stay solid (`1.0`). Non-alpha formats are also solid,
-/// whereas additive, decal, and translucent water (`wateralpha < 1.0`) surfaces
-/// are non-occluding (`0.0`).
+/// Whether light passes a texture with `facts` everywhere, whatever its alpha
+/// is. That is a texture the game adds to what lies behind it, and translucent
+/// water (`wateralpha < 1.0`).
+fn passes_light(facts: &TextureFacts) -> bool {
+    facts.blending == Blending::Additive || facts.water_alpha.is_some_and(|a| a < 1.0)
+}
+
+/// Whether the alpha of a texture with `facts` says how much it covers. As in
+/// `game_render::material`, a texture with an envmap or a bumpmap uses its
+/// alpha as a reflectivity mask instead, so it is solid, and so is a texture
+/// with no alpha.
+fn alpha_covers(facts: &TextureFacts) -> bool {
+    facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none()
+}
+
+/// How opaque a texture with `facts` is for lightmap occlusion, given the raw
+/// mean alpha of its mip (`0.0..=1.0`). It is 0 for a texture that light
+/// passes (`passes_light`) and for a decal, the mean alpha where the alpha
+/// says how much the texture covers (`alpha_covers`), and 1 otherwise.
 fn effective_coverage(facts: &TextureFacts, mean_alpha: f32) -> f32 {
-    if facts.blending == Blending::Additive
-        || facts.decal
-        || facts.water_alpha.is_some_and(|a| a < 1.0)
-    {
+    if passes_light(facts) || facts.decal {
         0.0
-    } else if facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none() {
+    } else if alpha_covers(facts) {
         mean_alpha
     } else {
         1.0
     }
+}
+
+/// Whether a pixel of alpha `alpha` stops light on a mesh with no lightmap
+/// whose texture has `facts`. A decal is judged by its own alpha here. The
+/// light panels of The Sith Lords are such meshes. Their textures are decals
+/// with no alpha, the game draws them solid, and they stop light everywhere.
+fn stops_light(facts: &TextureFacts, alpha: u8) -> bool {
+    !passes_light(facts) && (!alpha_covers(facts) || alpha >= 128)
 }
 
 /// A texture's facts and the pixels of its largest level with at most
@@ -1038,8 +1143,8 @@ const MASK_SIDE: usize = 11;
 /// The most pixels to a side of the texture level a mask is made from.
 const MASK_TEXTURE: usize = 128;
 
-/// Where a texture is solid: its alpha, where the game's alpha test keeps
-/// a pixel (`solid_mask`).
+/// The pixels where a texture is solid (`stops_light`), which `solid_mask`
+/// reads.
 struct Solid {
     width: usize,
     height: usize,
@@ -1047,14 +1152,15 @@ struct Solid {
 }
 
 impl Solid {
-    /// The solid pixels of texture `name`. A texture the game adds on, or
-    /// draws as a decal or as water, is solid nowhere: its alpha is not
-    /// how much it covers (`effective_coverage`).
+    /// The solid pixels of texture `name`. `None` when every pixel is solid,
+    /// so that its triangles need no mask, and when the texture does not
+    /// read.
     fn read(resolver: &Resolver, name: &str) -> Option<Solid> {
         let (texture, width, height, rgba) = texture_level(resolver, name, MASK_TEXTURE)?;
-        let covers = effective_coverage(&texture.facts, 1.0) > 0.0;
-        let kept = (rgba.as_chunks::<4>().0.iter().take(width * height)).map(|[.., a]| covers && *a >= 128).collect();
-        Some(Solid { width, height, kept })
+        let kept: Vec<bool> = (rgba.as_chunks::<4>().0.iter().take(width * height))
+            .map(|[.., a]| stops_light(&texture.facts, *a))
+            .collect();
+        (kept.contains(&false)).then_some(Solid { width, height, kept })
     }
 
     fn at(&self, uv: Vec2) -> bool {
@@ -1126,10 +1232,10 @@ struct Facts {
     /// Whether it is a placeable's that blocks rays (`occluders`).
     placeable: bool,
     /// The cells where its texture is solid (`solid_mask`), for a room
-    /// mesh with no lightmap whose texture is mostly see-through
-    /// (`LAYER_ALPHA`), such as a shrub's leaves. A ray toward a light, the
-    /// sun or the sky passes it elsewhere. `None` for a triangle that is
-    /// solid all over.
+    /// mesh with no lightmap whose texture has see-through pixels and an
+    /// effective coverage under `LAYER_ALPHA`, such as a shrub's leaves. A
+    /// ray toward a light, the sun or the sky passes it elsewhere. `None`
+    /// for a triangle that is solid all over.
     solid: Option<[u32; 4]>,
 }
 
@@ -2664,6 +2770,106 @@ fn write_sets(
     Ok(())
 }
 
+/// Whether each case, given as its name, what it got and what it must get,
+/// got what it must.
+#[cfg(feature = "probes")]
+fn all_as_wanted<T: PartialEq + std::fmt::Debug>(cases: &[(&str, T, T)]) -> Result<String, String> {
+    sim::probe::check(
+        cases.iter().all(|(_, got, want)| got == want),
+        (cases.iter())
+            .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// A mod's folder made for a probe, removed when dropped.
+#[cfg(feature = "probes")]
+struct ProbeMod(PathBuf);
+
+#[cfg(feature = "probes")]
+impl ProbeMod {
+    /// The folder of the probe `name`, with one file `override/a.txt`.
+    fn new(name: &str) -> Result<ProbeMod, String> {
+        let folder = std::env::temp_dir().join(format!("kjk-open-bake-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let made = ProbeMod(folder);
+        made.save("override/a.txt", "one")?;
+        Ok(made)
+    }
+
+    fn save(&self, file: &str, text: &str) -> Result<(), String> {
+        let path = self.0.join(file);
+        (path.parent().map_or(Ok(()), std::fs::create_dir_all))
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    fn mods(&self) -> Vec<record::ModSource> {
+        vec![record::ModSource::Dir(self.0.clone())]
+    }
+}
+
+#[cfg(feature = "probes")]
+impl Drop for ProbeMod {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The print of a mod's files (`OpenedFrom`) changes when a file that a bake
+/// reads changes, also when its size stays the same right after it was
+/// read. It stays the same when a file is saved again with the same bytes,
+/// and for the kept bakes and kjk Studio's own files.
+#[cfg(feature = "probes")]
+fn an_open_bake_sees_each_file_it_reads_change() -> Result<String, String> {
+    let folder = ProbeMod::new("print")?;
+    let mods = folder.mods();
+    let mut print = OpenedFrom::default();
+    let mut before = print.of(None, &mods);
+    let mut cases = Vec::new();
+    for (name, file, text, must_change) in [
+        ("the same bytes again", "override/a.txt", "one", false),
+        ("other bytes of the same size", "override/a.txt", "two", true),
+        ("a new file", "override/b.txt", "new", true),
+        ("a kept bake", "Bakes/danm13/lm0.klm", "new", false),
+        ("a folder named bakes deeper in the mod", "override/bakes/a.txt", "new", true),
+        ("a file of kjk Studio's own", ".kjk-studio/project.toml", "new", false),
+    ] {
+        folder.save(file, text)?;
+        let now = print.of(None, &mods);
+        cases.push((name, first_changed(&before, &now).is_some(), must_change));
+        before = now;
+    }
+    all_as_wanted(&cases)
+}
+
+/// A module whose files change while it opens is opened again
+/// (`open_settled`), until they stay the same or it was opened
+/// `OPENINGS_MOST` times. Each case is whether it opened, and how often.
+#[cfg(feature = "probes")]
+fn a_module_is_opened_again_until_its_files_are_settled() -> Result<String, String> {
+    let folder = ProbeMod::new("settled")?;
+    // Opens the module while a file is saved in each of its first `saves`
+    // openings.
+    let opened = |saves: usize| {
+        let mut openings = 0;
+        let result = open_settled((&mut OpenedFrom::default(), &mut Some(folder.mods())), None, || {
+            openings += 1;
+            if openings <= saves {
+                folder.save("override/a.txt", &format!("save {openings} of {saves}"))?;
+            }
+            Ok(((), folder.mods()))
+        });
+        (result.is_ok(), openings)
+    };
+    all_as_wanted(&[
+        ("no file saved", opened(0), (true, 1)),
+        ("a file saved during the first opening", opened(1), (true, 2)),
+        ("a file saved during every opening", opened(usize::MAX), (false, OPENINGS_MOST)),
+    ])
+}
+
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
     use asset_odyssey::texture::{Blending, TextureFacts};
@@ -2710,6 +2916,10 @@ pub fn probes() -> sim::probe::Checks {
         blending: Blending::Additive,
         ..Default::default()
     };
+    let light_panel = TextureFacts {
+        decal: true,
+        ..Default::default()
+    };
 
     let c1 = effective_coverage(&envmap, 0.25);
     let c2 = effective_coverage(&bumpmap, 0.30);
@@ -2719,6 +2929,19 @@ pub fn probes() -> sim::probe::Checks {
     let c6 = effective_coverage(&ocean, 0.4);
     let c7 = effective_coverage(&decal, 0.95);
     let c8 = effective_coverage(&additive, 0.95);
+
+    // Each case's name, whether the pixel stops light, and whether it must.
+    let stopped = [
+        ("a light panel, a decal with no alpha", stops_light(&light_panel, 0), true),
+        ("a solid pixel of a decal with alpha", stops_light(&decal, 255), true),
+        ("a clear pixel of a decal with alpha", stops_light(&decal, 0), false),
+        ("a solid pixel of a layer", stops_light(&layer, 255), true),
+        ("a clear pixel of a layer", stops_light(&layer, 0), false),
+        ("a dull pixel of an envmapped wall", stops_light(&envmap, 0), true),
+        ("an added glow", stops_light(&additive, 255), false),
+        ("translucent water", stops_light(&water, 255), false),
+        ("an opaque ocean", stops_light(&ocean, 0), true),
+    ];
 
     // The scales `fit_field` leaves to square lightmaps given as (side,
     // scale), with `middles` triangles, on a card that binds at most `most`
@@ -2822,13 +3045,19 @@ pub fn probes() -> sim::probe::Checks {
         ),
         (
             "fit_field_counts_every_place_against_the_cards_limit",
-            check(
-                fitted.iter().all(|(_, got, want)| got == want),
-                (fitted.iter())
-                    .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ),
+            all_as_wanted(&fitted),
+        ),
+        (
+            "light_stops_at_the_pixels_the_game_draws_solid",
+            all_as_wanted(&stopped),
+        ),
+        (
+            "an_open_bake_sees_each_file_it_reads_change",
+            an_open_bake_sees_each_file_it_reads_change(),
+        ),
+        (
+            "a_module_is_opened_again_until_its_files_are_settled",
+            a_module_is_opened_again_until_its_files_are_settled(),
         ),
         (
             "texture_mean_only_weights_diffuse_by_opacity_alpha",
