@@ -15,6 +15,11 @@ use wgpu::{
 
 use super::IntoBinding;
 
+// kjk: every buffer here is made with `RenderDevice::create_buffer_freeing`
+// or `create_buffer_with_data_freeing`, which free the spare buffer and try
+// again when the driver refuses it, so that a buffer is never smaller than
+// its users count on (issue 1310).
+
 /// Stores data to be transferred to the GPU and made accessible to shaders as a uniform buffer.
 ///
 /// Uniform buffers are available to shaders on a read-only basis. Uniform buffers are commonly used to make available to shaders
@@ -130,19 +135,14 @@ impl<T: ShaderType + WriteInto> UniformBuffer<T> {
         self.scratch.write(&self.value).unwrap();
 
         if self.changed || self.buffer.is_none() {
-            // kjk: when the graphics card has no memory for the new buffer, the
-            // old one stays and gets what fits of the data (issue 1310).
-            if let Some(buffer) = device.try_create_buffer_with_data(&BufferInitDescriptor {
-                label: make_buffer_label::<Self>(&self.label),
-                usage: self.buffer_usage,
-                contents: self.scratch.as_ref(),
-            }) {
-                self.buffer = Some(buffer);
-                self.changed = false;
-            } else if let Some(buffer) = &self.buffer {
-                let fits = (buffer.size() as usize).min(self.scratch.as_ref().len());
-                queue.write_buffer(buffer, 0, &self.scratch.as_ref()[..fits]);
-            }
+            self.buffer = Some(
+                device.create_buffer_with_data_freeing(&BufferInitDescriptor {
+                    label: make_buffer_label::<Self>(&self.label),
+                    usage: self.buffer_usage,
+                    contents: self.scratch.as_ref(),
+                }),
+            );
+            self.changed = false;
         } else if let Some(buffer) = &self.buffer {
             queue.write_buffer(buffer, 0, self.scratch.as_ref());
         }
@@ -296,15 +296,12 @@ impl<T: ShaderType> DynamicUniformBuffer<T> {
             .unwrap();
 
         if capacity < size || (self.changed && size > 0) {
-            // kjk: when the graphics card has no memory for the larger
-            // buffer, the old one stays and nothing is written this frame,
-            // since the writer would not fit (issue 1310).
-            let buffer = device.try_create_buffer(&BufferDescriptor {
+            let buffer = device.create_buffer_freeing(&BufferDescriptor {
                 label: make_buffer_label::<Self>(&self.label),
                 usage: self.buffer_usage,
                 size,
                 mapped_at_creation: false,
-            })?;
+            });
             capacity = buffer.size();
             self.buffer = Some(buffer);
             self.changed = false;
@@ -339,19 +336,14 @@ impl<T: ShaderType> DynamicUniformBuffer<T> {
         let size = self.scratch.as_ref().len() as u64;
 
         if capacity < size || (self.changed && size > 0) {
-            // kjk: when the graphics card has no memory for the new buffer, the
-            // old one stays and gets what fits of the data (issue 1310).
-            if let Some(buffer) = device.try_create_buffer_with_data(&BufferInitDescriptor {
-                label: self.label.as_deref(),
-                usage: self.buffer_usage,
-                contents: self.scratch.as_ref(),
-            }) {
-                self.buffer = Some(buffer);
-                self.changed = false;
-            } else if let Some(buffer) = &self.buffer {
-                let fits = (buffer.size() as usize).min(self.scratch.as_ref().len());
-                queue.write_buffer(buffer, 0, &self.scratch.as_ref()[..fits]);
-            }
+            self.buffer = Some(
+                device.create_buffer_with_data_freeing(&BufferInitDescriptor {
+                    label: self.label.as_deref(),
+                    usage: self.buffer_usage,
+                    contents: self.scratch.as_ref(),
+                }),
+            );
+            self.changed = false;
         } else if let Some(buffer) = &self.buffer {
             queue.write_buffer(buffer, 0, self.scratch.as_ref());
         }

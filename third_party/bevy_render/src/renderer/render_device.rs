@@ -44,6 +44,27 @@ pub fn note_refusal() {
     }
 }
 
+/// kjk: the spare buffer (`RenderDevice::keep_spare`), and its size.
+static SPARE: Mutex<Option<wgpu::Buffer>> = Mutex::new(None);
+const SPARE_BYTES: u64 = 32 << 20;
+
+/// kjk: frees the spare buffer, so that its memory can take a buffer the
+/// driver refused. The graphics card never used the buffer, so its memory
+/// is free at once.
+pub fn free_spare() {
+    if let Some(spare) = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        spare.destroy();
+    }
+}
+
+/// kjk: whether the spare buffer is kept (`RenderDevice::keep_spare`).
+pub fn has_spare() -> bool {
+    SPARE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
 /// kjk: true when the error scope caught an error, which for an
 /// out-of-memory scope means the driver refused what was asked in it.
 pub fn refused(scope: wgpu::ErrorScopeGuard) -> bool {
@@ -268,21 +289,27 @@ impl RenderDevice {
     /// it. `make` runs inside an out-of-memory error scope, so a refusal
     /// never reaches the program as an error, and the invalid object a
     /// refusal leaves is never handed out. After a refusal the program is
-    /// told (`set_allocation_refused`), the graphics card finishes the frames
-    /// it was given so that resources dropped meanwhile are freed
+    /// told once (`set_allocation_refused`), the graphics card finishes the
+    /// frames it was given so that resources dropped meanwhile are freed
     /// (`settle`), and `make` is tried once more.
-    pub fn try_make<T>(&self, mut make: impl FnMut() -> T) -> Option<T> {
-        for _ in 0..2 {
+    pub fn try_make<T>(&self, make: impl FnMut() -> T) -> Option<T> {
+        self.try_make_freeing(make, || {})
+    }
+
+    /// kjk: [`Self::try_make`], with `free` called before the second try.
+    fn try_make_freeing<T>(&self, mut make: impl FnMut() -> T, free: impl FnOnce()) -> Option<T> {
+        let mut attempt = || {
             let scope = self.device.push_error_scope(ErrorFilter::OutOfMemory);
             let made = make();
-            if !refused(scope) {
-                return Some(made);
-            }
-            drop(made);
-            note_refusal();
-            self.settle();
+            (!refused(scope)).then_some(made)
+        };
+        if let Some(made) = attempt() {
+            return Some(made);
         }
-        None
+        note_refusal();
+        free();
+        self.settle();
+        attempt()
     }
 
     /// kjk: [`Self::create_buffer`], or `None` when the driver has no memory
@@ -290,6 +317,52 @@ impl RenderDevice {
     pub fn try_create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Option<Buffer> {
         self.try_make(|| self.device.create_buffer(desc))
             .map(Buffer::from)
+    }
+
+    /// kjk: [`Self::create_buffer`] for a buffer whose users count on its
+    /// whole size, such as the buffers that Bevy's buffer vectors grow. When
+    /// the driver refuses it, the spare buffer is freed (`keep_spare`) and
+    /// the buffer is tried once more. When that is refused too, the buffer is
+    /// made as Bevy makes it, and the refusal reaches the render error
+    /// handler, as it does on an unchanged renderer. A buffer smaller than
+    /// its users count on is never handed out, so no draw or copy can reach
+    /// past its end (issue 1310).
+    pub fn create_buffer_freeing(&self, desc: &wgpu::BufferDescriptor) -> Buffer {
+        self.try_make_freeing(|| self.device.create_buffer(desc), free_spare)
+            .map(Buffer::from)
+            .unwrap_or_else(|| self.create_buffer(desc))
+    }
+
+    /// kjk: [`Self::create_buffer_with_data`], with the spare buffer freed
+    /// on a refusal, as [`Self::create_buffer_freeing`] does.
+    pub fn create_buffer_with_data_freeing(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+    ) -> Buffer {
+        self.buffer_with_data(desc, free_spare)
+            .unwrap_or_else(|| self.create_buffer_with_data(desc))
+    }
+
+    /// kjk: makes the spare buffer when there is none. Its 32 MiB are kept
+    /// only so that they can be freed at once when the driver refuses a
+    /// buffer that must be made at its size (`create_buffer_freeing`). The
+    /// program calls this while memory is not short. A refusal of the spare
+    /// buffer itself is not counted.
+    pub fn keep_spare(&self) {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.is_some() {
+            return;
+        }
+        let scope = self.device.push_error_scope(ErrorFilter::OutOfMemory);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kjk spare memory"),
+            size: SPARE_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !refused(scope) {
+            *spare = Some(buffer);
+        }
     }
 
     /// kjk: [`Self::create_texture`], or `None` when the driver has no
@@ -307,9 +380,19 @@ impl RenderDevice {
         &self,
         desc: &wgpu::util::BufferInitDescriptor,
     ) -> Option<Buffer> {
+        self.buffer_with_data(desc, || {})
+    }
+
+    /// kjk: [`Self::try_create_buffer_with_data`], with `free` called before
+    /// the second try.
+    fn buffer_with_data(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+        free: impl FnOnce(),
+    ) -> Option<Buffer> {
         let len = desc.contents.len() as u64;
         let align = wgpu::COPY_BUFFER_ALIGNMENT;
-        let buffer = self.try_create_buffer(&wgpu::BufferDescriptor {
+        let mapped = wgpu::BufferDescriptor {
             label: desc.label,
             size: if len == 0 {
                 0
@@ -318,7 +401,9 @@ impl RenderDevice {
             },
             usage: desc.usage,
             mapped_at_creation: len > 0,
-        })?;
+        };
+        let buffer =
+            Buffer::from(self.try_make_freeing(|| self.device.create_buffer(&mapped), free)?);
         if len > 0 {
             let Ok(mut view) = buffer.slice(..).get_mapped_range_mut() else {
                 return None;

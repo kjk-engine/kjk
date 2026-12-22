@@ -821,8 +821,31 @@ fn start(device: Res<RenderDevice>, info: Res<RenderAdapterInfo>) {
     bevy::render::texture::set_texture_room(Some(room));
 }
 
+/// The frames between two tries to make the spare buffer again when the
+/// driver refused it.
+const SPARE_EVERY: u32 = 60;
+
+/// Keeps the renderer's spare buffer (`RenderDevice::keep_spare`) while the
+/// pressure is normal. A buffer the driver refused frees it, and it is made
+/// again once the main world has freed memory. When the driver refuses the
+/// spare buffer too, the next try waits `SPARE_EVERY` frames.
+fn keep_spare(device: Res<RenderDevice>, mut wait: Local<u32>) {
+    if *wait > 0 {
+        *wait -= 1;
+        return;
+    }
+    if pressure() != Pressure::Normal || bevy::render::renderer::has_spare() {
+        return;
+    }
+    device.keep_spare();
+    if !bevy::render::renderer::has_spare() {
+        *wait = SPARE_EVERY;
+    }
+}
+
 /// Makes this module the video memory authority: the renderer's checks
-/// (`start`) and the main world's pressure (`track`).
+/// (`start`), the spare buffer (`keep_spare`) and the main world's pressure
+/// (`track`).
 pub struct VideoMemoryPlugin;
 
 impl Plugin for VideoMemoryPlugin {
@@ -832,7 +855,12 @@ impl Plugin for VideoMemoryPlugin {
 
     fn finish(&self, app: &mut App) {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            render_app.add_systems(bevy::render::RenderStartup, start);
+            render_app
+                .add_systems(bevy::render::RenderStartup, start)
+                .add_systems(
+                    bevy::render::Render,
+                    keep_spare.in_set(bevy::render::RenderSystems::Cleanup),
+                );
         }
     }
 }
@@ -922,6 +950,14 @@ pub fn authority_probes() -> sim::probe::Checks {
             allowance_probe(),
         ),
         ("a refused buffer is caught", refused_buffer_probe()),
+        (
+            "a refused buffer vector keeps its whole size",
+            grown_buffer_probe(),
+        ),
+        (
+            "a refused buffer takes the spare buffer's memory",
+            spare_probe(),
+        ),
         ("a short run of refusals is forgiven", forgive_probe()),
     ]
 }
@@ -1058,7 +1094,13 @@ impl Tight {
 /// note is returned instead when this machine cannot make one.
 #[cfg(feature = "probes")]
 fn tight_device() -> Result<Tight, String> {
-    let first = match ProbeDevice::open(None) {
+    tight_device_with(wgpu::MemoryHints::Performance)
+}
+
+/// `tight_device`, with wgpu's memory blocks sized by `memory_hints`.
+#[cfg(feature = "probes")]
+fn tight_device_with(memory_hints: wgpu::MemoryHints) -> Result<Tight, String> {
+    let first = match ProbeDevice::open_with(None, memory_hints.clone()) {
         Ok(first) => first,
         Err(why) => return Ok(Tight::Note(format!("{why}, so there is nothing to see"))),
     };
@@ -1078,7 +1120,7 @@ fn tight_device() -> Result<Tight, String> {
             PROBE_HEADROOM / MIB
         )));
     };
-    let probe = ProbeDevice::open(Some(percent))?;
+    let probe = ProbeDevice::open_with(Some(percent), memory_hints)?;
     let (budget, used) = probe_budget(&probe).ok_or("the budget no longer reads")?;
     let room = (budget / 100 * u64::from(percent)).saturating_sub(used);
     Ok(Tight::Device(TightDevice {
@@ -1154,6 +1196,123 @@ fn refused_buffer_probe() -> Result<String, String> {
     )
 }
 
+/// On a device that refuses allocations past the room left, a buffer vector
+/// of 1 MiB grows to the room plus 8 MiB. The driver refuses the larger
+/// buffer, and the vector's buffer is still as large as its data, so that no
+/// draw or copy can reach past its end. The refusal reaches the render error
+/// handler, as on an unchanged renderer, and so does the validation error of
+/// the write into the refused buffer.
+#[cfg(feature = "probes")]
+fn grown_buffer_probe() -> Result<String, String> {
+    use bevy::render::render_resource::{BufferUsages, RawBufferVec};
+    use bevy::render::renderer::RenderQueue;
+    let TightDevice { probe, room, .. } = match tight_device()?.device() {
+        Ok(device) => device,
+        Err(note) => return Ok(note),
+    };
+    let device = RenderDevice::new(probe.device.clone());
+    let queue = RenderQueue::new(probe.queue.clone());
+    let large = room + 8 * MIB;
+    if large > probe.device.limits().max_buffer_size {
+        return Ok(format!(
+            "{}: a buffer of {} MiB is over the largest buffer the card makes, so there is nothing to see",
+            probe.name,
+            large / MIB
+        ));
+    }
+    let mut vector = RawBufferVec::<u32>::new(BufferUsages::STORAGE);
+    *vector.values_mut() = vec![0; (MIB / 4) as usize];
+    vector.write_buffer(&device, &queue);
+    let first = vector.buffer().map(|buffer| buffer.size());
+    // The room need not be a multiple of 4 bytes, so the data is the whole
+    // values that fit in `large`.
+    let values = large / 4;
+    *vector.values_mut() = vec![0; values as usize];
+    vector.write_buffer(&device, &queue);
+    let grown = vector.buffer().map(|buffer| buffer.size());
+    drop(vector);
+    let _ = probe.device.poll(wgpu::PollType::wait_indefinitely());
+    let errors = probe
+        .errors
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    sim::probe::check(
+        first == Some(MIB) && grown.is_some_and(|size| size >= values * 4),
+        format!(
+            "{}: {} MiB of room, a vector's buffer of {:?} MiB grown for {} MiB of data is {:?} MiB, \
+             errors that reached the error handler {errors:?}",
+            probe.name,
+            room / MIB,
+            first.map(|size| size / MIB),
+            large / MIB,
+            grown.map(|size| size / MIB),
+        ),
+    )
+}
+
+/// On a device that refuses allocations past the room left, with wgpu's
+/// memory blocks no larger than 4 MiB, the renderer keeps its spare buffer of
+/// 32 MiB. A buffer 16 MiB larger than the room left is then asked for at its
+/// whole size. The driver refuses it at first, the spare buffer is freed,
+/// and the second try makes the buffer. No error reaches the program.
+#[cfg(feature = "probes")]
+fn spare_probe() -> Result<String, String> {
+    use bevy::render::renderer::{free_spare, has_spare};
+    let small_blocks = wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 4 * MIB..4 * MIB,
+    };
+    let TightDevice { probe, percent, .. } = match tight_device_with(small_blocks)?.device() {
+        Ok(device) => device,
+        Err(note) => return Ok(note),
+    };
+    let device = RenderDevice::new(probe.device.clone());
+    free_spare();
+    let (_, before) = probe_budget(&probe).ok_or("the budget no longer reads")?;
+    device.keep_spare();
+    let (budget, with_spare) = probe_budget(&probe).ok_or("the budget no longer reads")?;
+    if !has_spare() || with_spare < before + 16 * MIB {
+        free_spare();
+        return Ok(format!(
+            "{}: the driver counts {} MiB more in use with the spare buffer, so freeing it shows nothing here",
+            probe.name,
+            with_spare.saturating_sub(before) / MIB
+        ));
+    }
+    // wgpu refuses an allocation that would take the use to this limit.
+    let limit = (budget / 100 * u64::from(percent)).max(with_spare);
+    let size = limit - with_spare + 16 * MIB;
+    let before_refusals = REFUSALS.load(Ordering::Relaxed);
+    bevy::render::renderer::set_allocation_refused(Some(record_refusal));
+    let buffer = device.create_buffer_freeing(&wgpu::BufferDescriptor {
+        label: Some("spare buffer probe"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    bevy::render::renderer::set_allocation_refused(None);
+    REFUSED_AT.store(0, Ordering::Relaxed);
+    TRIM.store(false, Ordering::Relaxed);
+    let refused = REFUSALS.load(Ordering::Relaxed) - before_refusals;
+    let spare_left = has_spare();
+    drop(buffer);
+    let _ = probe.device.poll(wgpu::PollType::wait_indefinitely());
+    let errors = probe
+        .errors
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    sim::probe::check(
+        refused == 1 && !spare_left && errors.is_empty(),
+        format!(
+            "{}: a {} MiB buffer refused {refused} time(s), spare buffer left {spare_left}, errors \
+             that reached the program {errors:?}",
+            probe.name,
+            size / MIB
+        ),
+    )
+}
+
 /// The render error handler forgives out-of-memory errors in up to 8 frames
 /// in a row, counts errors of one frame once, and starts again after a
 /// frame without one.
@@ -1193,6 +1352,14 @@ impl ProbeDevice {
     /// makes wgpu refuse any allocation that would take the program past
     /// that percent of the card's budget, as a card with less memory would.
     fn open(refuse_over: Option<u8>) -> Result<ProbeDevice, String> {
+        ProbeDevice::open_with(refuse_over, wgpu::MemoryHints::Performance)
+    }
+
+    /// `open`, with wgpu's memory blocks sized by `memory_hints`.
+    fn open_with(
+        refuse_over: Option<u8>,
+        memory_hints: wgpu::MemoryHints,
+    ) -> Result<ProbeDevice, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL,
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds {
@@ -1216,7 +1383,7 @@ impl ProbeDevice {
                 required_features: wgpu::Features::empty(),
                 required_limits: adapter.limits(),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints,
                 trace: wgpu::Trace::Off,
             }))
             .map_err(|error| format!("{name}: {error}"))?;

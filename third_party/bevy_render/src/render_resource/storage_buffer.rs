@@ -13,6 +13,11 @@ use wgpu::{util::BufferInitDescriptor, BindingResource, BufferBinding, BufferSiz
 
 use super::IntoBinding;
 
+// kjk: every buffer here is made with
+// `RenderDevice::create_buffer_with_data_freeing`, which frees the spare
+// buffer and tries again when the driver refuses it, so that a buffer is
+// never smaller than its users count on (issue 1310).
+
 /// Stores data to be transferred to the GPU and made accessible to shaders as a storage buffer.
 ///
 /// Storage buffers can be made available to shaders in some combination of read/write mode, and can store large amounts of data.
@@ -135,19 +140,14 @@ impl<T: ShaderType + WriteInto> StorageBuffer<T> {
         let size = self.scratch.as_ref().len() as u64;
 
         if capacity < size || self.changed {
-            // kjk: when the graphics card has no memory for the new buffer, the
-            // old one stays and gets what fits of the data (issue 1310).
-            if let Some(buffer) = device.try_create_buffer_with_data(&BufferInitDescriptor {
-                label: make_buffer_label::<Self>(&self.label),
-                usage: self.buffer_usage,
-                contents: self.scratch.as_ref(),
-            }) {
-                self.buffer = Some(buffer);
-                self.changed = false;
-            } else if let Some(buffer) = &self.buffer {
-                let fits = (buffer.size() as usize).min(self.scratch.as_ref().len());
-                queue.write_buffer(buffer, 0, &self.scratch.as_ref()[..fits]);
-            }
+            self.buffer = Some(
+                device.create_buffer_with_data_freeing(&BufferInitDescriptor {
+                    label: make_buffer_label::<Self>(&self.label),
+                    usage: self.buffer_usage,
+                    contents: self.scratch.as_ref(),
+                }),
+            );
+            self.changed = false;
         } else if let Some(buffer) = &self.buffer {
             queue.write_buffer(buffer, 0, self.scratch.as_ref());
         }
@@ -267,19 +267,14 @@ impl<T: ShaderType + WriteInto> DynamicStorageBuffer<T> {
         let size = self.scratch.as_ref().len() as u64;
 
         if capacity < size || (self.changed && size > 0) {
-            // kjk: when the graphics card has no memory for the new buffer, the
-            // old one stays and gets what fits of the data (issue 1310).
-            if let Some(buffer) = device.try_create_buffer_with_data(&BufferInitDescriptor {
-                label: make_buffer_label::<Self>(&self.label),
-                usage: self.buffer_usage,
-                contents: self.scratch.as_ref(),
-            }) {
-                self.buffer = Some(buffer);
-                self.changed = false;
-            } else if let Some(buffer) = &self.buffer {
-                let fits = (buffer.size() as usize).min(self.scratch.as_ref().len());
-                queue.write_buffer(buffer, 0, &self.scratch.as_ref()[..fits]);
-            }
+            self.buffer = Some(
+                device.create_buffer_with_data_freeing(&BufferInitDescriptor {
+                    label: make_buffer_label::<Self>(&self.label),
+                    usage: self.buffer_usage,
+                    contents: self.scratch.as_ref(),
+                }),
+            );
+            self.changed = false;
         } else if let Some(buffer) = &self.buffer {
             queue.write_buffer(buffer, 0, self.scratch.as_ref());
         }

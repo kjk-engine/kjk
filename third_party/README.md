@@ -319,13 +319,21 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       `try_create_buffer`, `try_create_texture`,
       `try_create_buffer_with_data` and `try_make`. Each makes the resource
       inside an out-of-memory error scope and returns `None` when the driver
-      refuses it. Before it gives up, it lets the graphics card finish the
-      frames it was given (`settle`, at most 500 ms, at most once every
+      refuses it. After the first refusal, it lets the graphics card finish
+      the frames it was given (`settle`, at most 500 ms, at most once every
       8 ms) and tries once more. `try_create_buffer_with_data` maps the
       buffer only after the driver made it, because wgpu panics when a
       refused buffer is mapped. `set_allocation_refused` sets a callback
-      that the copy calls for every refusal. kjk's `video_memory` module
-      uses it to free memory at once.
+      that the copy calls once for every resource the driver refused. kjk's
+      `video_memory` module uses it to free memory at once.
+    - The same file keeps a spare buffer of 32 MiB (`keep_spare`,
+      `free_spare`, `has_spare`). kjk makes it while memory is not short.
+      `create_buffer_freeing` and `create_buffer_with_data_freeing` make a
+      buffer at its whole size. When the driver refuses it, they free the
+      spare buffer, let the card finish its frames, and try once more. When
+      that is refused too, they make the buffer as upstream does, so that
+      the refusal reaches the render error handler as before. No buffer is
+      ever made smaller than its users expect.
     - `bevy_render/src/slab_allocator.rs`: a mesh slab that has to grow
       keeps its old buffer and its old size when the larger buffer is
       refused (`reallocate_slab`). `copy_element_data` returns false when
@@ -342,15 +350,18 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       and index while the mesh had none.
     - `bevy_render/src/render_resource/buffer_vec.rs`,
       `storage_buffer.rs` and `uniform_buffer.rs`: a buffer vector, a
-      storage buffer or a uniform buffer that has to grow keeps its old
-      buffer and its old capacity when the larger buffer is refused. It
-      writes only the data that fits in the old buffer (`fitting`), and it
-      tries to grow again at the next write. A dynamic uniform buffer then
-      gives no writer for that frame. The sparse buffer vectors, the
-      texture cache and the render targets of optional passes still make
-      their resources the upstream way. A refusal there reaches kjk's render
-      error handler, which logs up to 8 frames in a row of such errors
-      before it ends the program.
+      storage buffer or a uniform buffer makes its buffers with
+      `create_buffer_freeing` or `create_buffer_with_data_freeing`. Their
+      users bind the whole length of the data they wrote, so a buffer
+      smaller than that data would hand the graphics card a range outside
+      the buffer. The sparse buffer vectors, the texture cache and the
+      render targets of optional passes still make their resources the
+      upstream way. A refusal there reaches kjk's render error handler. That
+      handler forgives such errors in up to 8 frames close together before
+      it ends the program.
+    - `bevy_render/src/error_handler.rs`: a validation or internal error
+      replaces an out-of-memory error of the same frame, so that kjk never
+      forgives a program error that came after an out-of-memory error.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -367,9 +378,9 @@ init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
 level and layer of a replaced image, and lets a program recover from a
 texture that the graphics card has no memory for. The `render_device.rs`,
-`slab_allocator.rs` and `mesh/allocator.rs` parts of item 13 can be removed
-once upstream Bevy lets a program recover from a buffer that the graphics
-card has no memory for. The reload report, the
+`slab_allocator.rs`, `mesh/allocator.rs`, buffer and `error_handler.rs`
+parts of item 13 can be removed once upstream Bevy lets a program recover
+from a buffer that the graphics card has no memory for. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two
