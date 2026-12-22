@@ -47,7 +47,8 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
 @if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_rise, dune_direction};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_swell, sand_floor, sand_raised, sand_rise_slope, sand_trace};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_rise_slope, sand_found, sand_eye_floor, sand_gather, sand_lit, sand_lit_swell};
+@if(SAND_RELIEF) import kjk::sand_switches::{FIND_ONCE};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
@@ -3009,8 +3010,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun2_vis = 1.0;
             }
 @if(SAND_RELIEF) {
-            rt_sun1_vis *= sand_sun(in.world_position.xz, probe_list.sun_way.xyz, sand_base);
-            rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base);
+            rt_sun1_vis *= sand_sun(in.world_position.xz, probe_list.sun_way.xyz, sand_base, 0u);
+            rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base, 1u);
 }
             var rt_sun_irrad = vec3<f32>(0.0);
             if probe_list.sun_way.w > 0.5 && raw_has_normal {
@@ -3157,13 +3158,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The same centimetre-scale undulation that displaces the
             // ray and boots. Compare its two facing slopes to the bed,
             // and account for sky obscured by neighbouring shoulders.
-            let xy = in.world_position.xz*vec2<f32>(1.0,-1.0);
+            let xy = in.world_position.xz;
             let d = vec2<f32>(0.245,0.0);
-            let w = sand_swell(xy-d);
-            let e = sand_swell(xy+d);
-            let s = sand_swell(xy-d.yx);
-            let north = sand_swell(xy+d.yx);
-            let z = sand_swell(xy);
+            let w = sand_lit_swell(xy-d);
+            let e = sand_lit_swell(xy+d);
+            let s = sand_lit_swell(xy+d.yx);
+            let north = sand_lit_swell(xy-d.yx);
+            let z = sand_lit_swell(xy);
             let bank_n = normalize(sand_base+vec3<f32>(w-e,0.0,north-s)/0.49);
             let axis = 0.63*probe_list.sun_way.xyz*rt_sun1_vis
                 + 0.37*probe_list.sun2_way.xyz*rt_sun2_vis;
@@ -3857,6 +3858,40 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
 }
 @if(SAND_RELIEF) {
+// Set where the depth prepass found something else in front of this sand.
+var<private> sand_hidden: bool;
+
+@if(DEPTH_PREPASS && !MULTISAMPLED) {
+// The point on the sand that the depth prepass found at this pixel, for the
+// face's point in `in`. `sand_hidden` is set where the depth there belongs to
+// something nearer: a boot, a rock or another dune.
+fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
+    sand_eye_floor = in.world_position.y;
+    let face = in.world_position.xyz;
+    if distance(view.world_position.xz, face.xz) >= ground.sand_reach.w {
+        sand_hidden = depth > in.position.z * 1.0002;
+        return face;
+    }
+    let ndc = (in.position.xy - view.viewport.xy) / view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let clip = view.world_from_clip * vec4<f32>(ndc, depth, 1.0);
+    let found = clip.xyz / clip.w;
+    let toward = view.world_position - face;
+    let far = length(toward);
+    let near = far - distance(found, view.world_position);
+    let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y), 0.001);
+    if near < -0.02 || near > most {
+        sand_hidden = true;
+        return face;
+    }
+    sand_gather(found.xz, found.xz);
+    let flip = vec2<f32>(1.0, -1.0);
+    let floor_y = face.y - dot(found.xz - face.xz, bed.xz) / max(bed.y, 0.2)
+        + sand_rise(found.xz * flip) - sand_rise(face.xz * flip);
+    sand_hidden = abs(found.y - floor_y - sand_lit(found.xz)) > 0.003 + 0.0008 * far;
+    return select(found, face, sand_hidden);
+}
+}
+
 // The sand is drawn where the trace through the face meets it
 // (`sand_relief.wesl`), at that point's depth, as the prepass wrote it.
 fn sand_seen(in: VertexOutput) -> VertexOutput {
@@ -3871,7 +3906,30 @@ fn sand_seen(in: VertexOutput) -> VertexOutput {
     let terrain = safe_normalize(in.world_normal,bed);
     let land = select(bed,terrain,terrain.y>0.1);
     sand_land = vec4<f32>(land,in.world_position.y-sand_rise(in.world_position.xz*vec2<f32>(1.0,-1.0)));
-    let point = sand_trace(in.world_position.xyz, bed);
+    var point: vec3<f32>;
+    var depth: f32;
+@if(DEPTH_PREPASS && !MULTISAMPLED) {
+    if FIND_ONCE {
+        depth = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0i);
+        point = sand_kept_point(in, bed, depth);
+        if sand_hidden {
+            discard;
+        }
+        // A quad with a visible pixel goes on, so that its slopes over the
+        // screen stay right.
+        let edge = fwidth(select(0.0, 1.0, sand_hidden));
+        sand_hidden = sand_hidden && edge == 0.0;
+        if sand_hidden {
+            return in;
+        }
+    } else {
+        point = sand_found(in.world_position.xyz, bed);
+        depth = sand_depth(point);
+    }
+} @else {
+    point = sand_found(in.world_position.xyz, bed);
+    depth = sand_depth(point);
+}
     quartz_at = point.xz*vec2<f32>(1.0,-1.0);
     quartz_normal = sand_normal(point.xz,bed);
     quartz_dx = dpdx(quartz_at);
@@ -3889,7 +3947,7 @@ fn sand_seen(in: VertexOutput) -> VertexOutput {
     quartz_normal = sand_normal(quartz_at*vec2<f32>(1.0,-1.0),bed);
     quartz_dx = dpdx(quartz_at);
     quartz_dy = dpdy(quartz_at);
-    hit.position.z = sand_depth(point);
+    hit.position.z = depth;
     return hit;
 }
 @if(DETAIL_NORMAL) {
@@ -3901,6 +3959,9 @@ struct SandOut {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
     let hit = sand_seen(in);
+    if sand_hidden {
+        return SandOut(vec4<f32>(0.0), vec2<f32>(0.0), 0.0);
+    }
     return SandOut(with_ground_map(hit, shade(hit, is_front)), encode_detail_normal(), hit.position.z);
 }
 } @else {
@@ -3911,6 +3972,9 @@ struct SandOut {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
     let hit = sand_seen(in);
+    if sand_hidden {
+        return SandOut(vec4<f32>(0.0), 0.0);
+    }
     return SandOut(with_ground_map(hit, shade(hit, is_front)), hit.position.z);
 }
 }

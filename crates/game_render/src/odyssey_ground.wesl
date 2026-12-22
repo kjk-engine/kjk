@@ -14,7 +14,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
-@if(SAND_RELIEF) import kjk::sand_relief::sand_pressed;
+@if(SAND_RELIEF) import kjk::sand_relief::sand_crest;
 @if(SAND_RELIEF) import kjk::odyssey_sand::quartz_cluster;
 @if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain, sand_divide, sand_summit, sand_shelter, local_wind, sand_land};
 
@@ -166,7 +166,7 @@ fn ground_surface_at(
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
 @if(SAND_RELIEF) {
-            let crest = smoothstep(0.006, 0.038, sand_pressed(flat_game) / max(ground.sand_shape.x, 0.001));
+            let crest = smoothstep(0.006, 0.038, sand_crest(world.xz) / max(ground.sand_shape.x, 0.001));
             let both = sand_grain(flat_game, across, along, i, lifted, crest);
             grain_facet = both.pbr;
             grain_crown = both.colour.a;

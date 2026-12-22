@@ -1682,6 +1682,7 @@ impl AreaGround {
                 params.sand_print,
                 params.sand_spill,
             ] = sand.params();
+            params.sand_layer = sand.layer();
         }
         if let Some(turn) = self.ground.dunes.as_ref().and_then(|d| d.turn) {
             params.dune_turn = turn.rows();
@@ -1812,6 +1813,9 @@ pub struct GroundParams {
     /// x the highest crest in metres, y and z where they fade out; then two
     /// rows for each flat place. All 0 without a `[sand_rise]` table.
     pub sand_rise: [Vec4; 1 + 2 * crate::sand_rise::MAX_CLEAR],
+    /// Where the sand's maps lie and how high they reach
+    /// (`sand_relief::Sand::layer`).
+    pub sand_layer: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
@@ -2142,6 +2146,9 @@ fn update_ground(
             &crate::sand_relief::SAND_RIPPLES,
             ripples.map_or_else(crate::sand_relief::no_ripples, |s| s.field.image()),
         );
+        for (handle, image) in crate::sand_relief::maps(ripples.map(|s| s.field.width)) {
+            let _ = images.insert(&handle, image);
+        }
         if let Some(mut buffer) = buffers.get_mut(&crate::ground_stamps::GROUND_STAMPS) {
             let bytes = stamps.map_or_else(crate::ground_stamps::no_stamps, |s| s.buffer());
             let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
@@ -2192,6 +2199,12 @@ impl Plugin for GroundPlugin {
             &crate::sand_relief::SAND_RIPPLES,
             crate::sand_relief::no_ripples(),
         );
+        for (handle, image) in crate::sand_relief::maps(None) {
+            let _ = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .insert(&handle, image);
+        }
         for handle in [
             &GROUND_COVER,
             &GROUND_COVER_DATA,

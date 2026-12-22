@@ -12,7 +12,8 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, sand_ripples, sand_form, sand_rise};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_skies, sand_suns, sand_tops};
+import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
 // Bevy's clock, which the prints' ages are counted on: binding 11 of the
@@ -40,6 +41,12 @@ const SOLE_WIND_M: f32 = 0.055;
 // metres.
 const SLOPE_M: f32 = 0.004;
 
+// How deep a point lies in a ripple's shadow, at most, either way from 0, in
+// the suns' map (`sand_maps.wesl`).
+const SUN_RANGE: f32 = 2.0;
+// The floor's two tilts, as a rise over a run, that the suns' map is drawn for.
+const SUN_TILT: f32 = 0.12;
+
 // The face of the floor under the pixel before the trace, as the main
 // pass found it (`sand_bed`): the light reads the ripples' tilt from it.
 var<private> sand_base: vec3<f32>;
@@ -57,19 +64,11 @@ fn sand_soft_min(a: f32, b: f32, width: f32) -> f32 {
     return min(a, b) - 0.25 * t * t / width;
 }
 
-// The ripples' height at `game` (game X and Y) with no print in them, in
-// metres over the floor's face. The field's height is read along the wind
-// and across it, bent so its lee faces stand steep under a rounded lip,
-// with smaller waves on its windward backs. It fades out at the field's
-// edges and far from the camera.
-fn sand_rest(game: vec2<f32>) -> f32 {
-    let flow = normalize(ground.hex_look.zw);
-    let rel = game - ground.sand_field.xy;
-    let p = vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)));
-    let edge = max(abs(p.x), abs(p.y));
-    if edge >= ground.sand_reach.y {
-        return 0.0;
-    }
+// The ripples' height at `p` (metres along and across the wind from the
+// field's centre) before the swells weaken it. The field's height is read
+// bent, so its lee faces stand steep under a rounded lip, with smaller waves
+// on its windward backs.
+fn sand_ripple(p: vec2<f32>) -> f32 {
     let size = vec2<i32>(textureDimensions(sand_ripples));
     let q = p * ground.sand_field.z + 0.5 * vec2<f32>(size);
     let c = round(q);
@@ -96,6 +95,22 @@ fn sand_rest(game: vec2<f32>) -> f32 {
     let phase = 84.0 * p.x + 2.4 * sin(5.1 * p.y + 7.0 * p.x) + 0.76 * sin(14.0 * p.y - 4.0 * p.x);
     let back = smoothstep(0.015, 0.14, grade) * (1.0 - smoothstep(0.68, 0.97, z));
     height += back * 0.5 * ground.sand_shape.z * sin(phase - 0.26 * cos(phase)) * (0.78 + 0.22 * sin(17.0 * p.x + 8.0 * p.y));
+    return height;
+}
+
+// The ripples' height at `game` (game X and Y) with no print in them, in
+// metres over the floor's face. It fades out at the field's edges and far
+// from the camera.
+fn sand_rest(game: vec2<f32>) -> f32 {
+    let flow = normalize(ground.hex_look.zw);
+    let rel = game - ground.sand_field.xy;
+    let p = vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)));
+    let edge = max(abs(p.x), abs(p.y));
+    if edge >= ground.sand_reach.y {
+        return 0.0;
+    }
+    var height = sand_ripple(p);
+    let s = ground.sand_shape.x;
     // The ripples obey the swells: strong on the long side, none on the steep
     // one, where the loose sand lies flat.
     if ground.sand_shape.w > 0.0 {
@@ -318,6 +333,227 @@ fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     return w + ray * max(behind, 0.0);
 }
 
+// The boots' prints near the pixel (`sand_gather`), by record number. Every
+// stored height of the pixel then looks at these alone.
+var<private> near_prints: array<u32, 8>;
+var<private> near_count: u32;
+
+// Where the world point `at` seen from above lies on the sand's maps, from 0
+// to 1.
+fn sand_uv(at: vec2<f32>) -> vec2<f32> {
+    let flow = normalize(ground.hex_look.zw);
+    let rel = vec2<f32>(at.x, -at.y) - ground.sand_field.xy;
+    return vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x))) * ground.sand_layer.z + 0.5;
+}
+
+// How much of the ripples and swells stands at the world point `at`, whose
+// place on the maps is `uv`: they fade at the field's edges and far from the
+// camera.
+fn sand_kept(at: vec2<f32>, uv: vec2<f32>) -> f32 {
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) / ground.sand_layer.z;
+    return (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, edge))
+        * (1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(at, view.world_position.xz)));
+}
+
+// The stored ripple at `uv` as its swell's strength `keep` leaves it.
+fn sand_top(uv: vec2<f32>, keep: f32) -> f32 {
+    return mix(0.0099 * ground.sand_shape.x, textureSampleLevel(sand_tops, ground_surface_sampler, uv + ground.sand_layer.w, 0.0).x, keep);
+}
+
+// `sand_rest` from the maps: x with no swell under it, y the swell alone.
+fn sand_stored(at: vec2<f32>) -> vec2<f32> {
+    let uv = sand_uv(at);
+    let form = textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0);
+    return vec2<f32>(sand_top(uv, form.y), ground.sand_shape.w * form.x) * sand_kept(at, uv);
+}
+
+// `sand_pressed` over the resting height `h`, for the gathered prints alone.
+fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
+    let game = vec2<f32>(at.x, -at.y);
+    let wind = normalize(ground.hex_look.zw);
+    let back = vec2<f32>(wind.x, -wind.y) * SOLE_WIND_M;
+    var cut = 0.0;
+    var bank = 0.0;
+    for (var i = 0u; i < near_count; i++) {
+        let s = boot_record(near_prints[i]);
+        let sole_at = vec2<f32>(stamp_f(s), stamp_f(s + 1u));
+        let delta = game - sole_at;
+        if dot(delta, delta) > SOLE_REACH_M * SOLE_REACH_M {
+            continue;
+        }
+        let across = unpack2x16float(stamps[s + 2u]);
+        let along = unpack2x16float(stamps[s + 3u]);
+        let sole = vec2<f32>(dot(across, delta), dot(along, delta)) * BOOT_PRINT_HALF_M;
+        let scale = inverseSqrt(dot(along, along)) / BOOT_PRINT_HALF_M;
+        let place = vec2<f32>(sole_at.x, -sole_at.y);
+        let rest = vec3<f32>(sand_stored(place - back).x, sand_stored(place).x, sand_stored(place + back).x);
+        let change = sand_sole(sole, scale, delta, wind, h, rest, boot_age(stamps[s + 7u], globals.time));
+        bank = max(bank, change);
+        cut = max(cut, -change);
+    }
+    return select(h + bank, max(0.0, h - cut), cut > 0.0);
+}
+
+// `sand_at` from the maps and the gathered prints.
+fn sand_quick(at: vec2<f32>) -> f32 {
+    let h = sand_stored(at);
+    if near_count == 0u || h.x <= 0.0 {
+        return h.x + h.y;
+    }
+    return sand_trodden(at, h.x) + h.y;
+}
+
+// Gathers the prints within a sole's reach of the way from `a` to `b` (world
+// X and Z), and of all that the light reads around it.
+fn sand_gather(a: vec2<f32>, b: vec2<f32>) {
+    near_count = 0u;
+    if stamps[12] == 0u {
+        return;
+    }
+    let from_game = vec2<f32>(a.x, -a.y);
+    let way = vec2<f32>(b.x, -b.y) - from_game;
+    let reach = SOLE_REACH_M + 0.17;
+    let low = vec2<i32>(floor((min(from_game, from_game + way) - reach) * 2.0));
+    let high = min(vec2<i32>(floor((max(from_game, from_game + way) + reach) * 2.0)), low + 4);
+    for (var y = low.y; y <= high.y; y++) {
+        for (var x = low.x; x <= high.x; x++) {
+            let row = boot_row(vec2<i32>(x, y));
+            for (var j = 0u; j < 16u; j++) {
+                let number = boot_number(row, j);
+                if number == 0u || near_count >= 8u {
+                    break;
+                }
+                let s = boot_record(number);
+                let delta = vec2<f32>(stamp_f(s), stamp_f(s + 1u)) - from_game;
+                let off = delta - way * clamp(dot(delta, way) / max(dot(way, way), 1.0e-6), 0.0, 1.0);
+                if dot(off, off) > reach * reach {
+                    continue;
+                }
+                var known = false;
+                for (var k = 0u; k < near_count; k++) {
+                    known = known || near_prints[k] == number;
+                }
+                if !known {
+                    near_prints[near_count] = number;
+                    near_count += 1u;
+                }
+            }
+        }
+    }
+}
+
+// The steps down through the ripples' layer, and how often the last of them is
+// halved.
+const LAYER_STEPS: i32 = 16;
+const LAYER_HALVINGS: i32 = 3;
+
+// `sand_trace` with one stored height a step. The swells bend slowly, so the
+// ray first finds where it enters the layer that the ripples can fill over
+// them and where it would reach the swell itself. Only the way between the two
+// is searched.
+fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
+    sand_eye_floor = w.y;
+    near_count = 0u;
+    let far = distance(view.world_position.xz, w.xz);
+    let home = sand_uv(w.xz);
+    if far >= ground.sand_reach.w || max(abs(home.x - 0.5), abs(home.y - 0.5)) > ground.sand_reach.y * ground.sand_layer.z + 0.03 {
+        return w;
+    }
+    let toward = view.world_position.xyz - w;
+    let len = max(length(toward), 0.001);
+    let ray = toward / len;
+    let rate = max(dot(bed, ray) / max(0.2, bed.y), 0.001);
+    let top = min(min(SLAB_M / rate, len * 0.999), ground.sand_reach.w);
+    let uv_ray = sand_uv(w.xz + ray.xz) - home;
+    let raised = textureSampleLevel(sand_forms, ground_surface_sampler, home, 0.0).w;
+    let layer = ground.sand_layer.x + select(0.0, 0.012, stamps[12] != 0u);
+    var high = top;
+    var low = 0.0;
+    var swell = vec2<f32>(0.0);
+    var keep = vec2<f32>(1.0);
+    var kept = vec2<f32>(1.0);
+    for (var i = 0; i < 3; i++) {
+        let a = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * high, 0.0);
+        let b = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * low, 0.0);
+        kept = vec2<f32>(sand_kept(w.xz + ray.xz * high, home + uv_ray * high), sand_kept(w.xz + ray.xz * low, home + uv_ray * low));
+        keep = vec2<f32>(a.y, b.y);
+        swell = ground.sand_shape.w * vec2<f32>(a.x, b.x) * kept + vec2<f32>(a.w, b.w) - raised;
+        if i < 2 {
+            high = clamp((swell.x + layer * kept.x) / rate, 0.0, top);
+            low = clamp(swell.y / rate, 0.0, high);
+        }
+    }
+    sand_gather(w.xz + ray.xz * low, w.xz + ray.xz * high);
+    // The shares are of the way from the swell up to the layer's top.
+    var front = 1.0;
+    var behind = 0.0;
+    var over_front = max(rate * high - swell.x, 1.0e-6);
+    var over_behind = 0.0;
+    var found = false;
+    for (var i = 1; i <= LAYER_STEPS + LAYER_HALVINGS; i++) {
+        if i > LAYER_STEPS && !found {
+            break;
+        }
+        let share = select(1.0 - f32(i) / f32(LAYER_STEPS), 0.5 * (front + behind), found);
+        let t = mix(low, high, share);
+        let at = w.xz + ray.xz * t;
+        var h = sand_top(home + uv_ray * t, mix(keep.y, keep.x, share)) * mix(kept.y, kept.x, share);
+        if near_count > 0u {
+            h = sand_trodden(at, h);
+        }
+        let over = rate * t - h - mix(swell.y, swell.x, share);
+        if over <= 0.0 {
+            behind = share;
+            over_behind = over;
+            if !found {
+                found = true;
+                i = LAYER_STEPS;
+            }
+        } else {
+            front = share;
+            over_front = over;
+        }
+    }
+    let cross = select(0.0, mix(front, behind, over_front / max(over_front - over_behind, 1.0e-7)), found);
+    return w + ray * max(mix(low, high, cross), 0.0);
+}
+
+// The point on the sand that the camera sees through the face's point `w`.
+fn sand_found(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
+    if SHORT_SEARCH {
+        return sand_search(w, bed);
+    }
+    return sand_trace(w, bed);
+}
+
+// `sand_pressed` at the world point `at`, for the pixel's grain.
+fn sand_crest(at: vec2<f32>) -> f32 {
+    if !STORED_HEIGHTS {
+        return sand_pressed(vec2<f32>(at.x, -at.y));
+    }
+    let h = sand_stored(at).x;
+    if near_count == 0u || h <= 0.0 {
+        return h;
+    }
+    return sand_trodden(at, h);
+}
+
+// The height that the light and the normals read at a world point seen from
+// above.
+fn sand_lit(at: vec2<f32>) -> f32 {
+    if STORED_HEIGHTS {
+        return sand_quick(at);
+    }
+    return sand_at(at);
+}
+
+fn sand_lit_swell(at: vec2<f32>) -> f32 {
+    if STORED_HEIGHTS {
+        return sand_stored(at).y;
+    }
+    return sand_swell(vec2<f32>(at.x, -at.y));
+}
+
 // How much of the ripples a pixel can still tell apart at the world point
 // `p` seen from above: 1 near the camera, 0 where one pixel covers most of
 // the way from crest to crest. Looking along the crests keeps them longer.
@@ -355,13 +591,12 @@ fn sand_normal(p: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
     let aside = vec2<f32>(-ahead.y, ahead.x);
     let da = clamp(0.5 * run, SLOPE_M, 0.030);
     let ds = clamp(0.5 * pixel, SLOPE_M, 0.030);
-    let ga = (sand_at(p - ahead * da) - sand_at(p + ahead * da)) / (2.0 * da);
-    let gs = (sand_at(p - aside * ds) - sand_at(p + aside * ds)) / (2.0 * ds);
+    let ga = (sand_lit(p - ahead * da) - sand_lit(p + ahead * da)) / (2.0 * da);
+    let gs = (sand_lit(p - aside * ds) - sand_lit(p + aside * ds)) / (2.0 * ds);
     let slope = vec3<f32>(ga * ahead.x + gs * aside.x, 0.0, ga * ahead.y + gs * aside.y);
     let wide = vec2<f32>(0.16, 0.0);
-    let game = vec2<f32>(p.x, -p.y);
-    let broad = vec3<f32>(sand_swell(game - wide) - sand_swell(game + wide), 0.0,
-        sand_swell(game + wide.yx) - sand_swell(game - wide.yx)) / 0.32;
+    let broad = vec3<f32>(sand_lit_swell(p - wide) - sand_lit_swell(p + wide), 0.0,
+        sand_lit_swell(p - wide.yx) - sand_lit_swell(p + wide.yx)) / 0.32;
     return normalize(n + mix(broad, slope, sand_resolved(p)) * n.y);
 }
 
@@ -373,8 +608,18 @@ fn sand_depth(p: vec3<f32>) -> f32 {
 
 // How much of the sun along `sun` reaches the sand at the world point `p`
 // seen from above, past the ripples and the prints' walls.
-fn sand_sun(p: vec2<f32>, sun: vec3<f32>, bed: vec3<f32>) -> f32 {
-    let start = sand_at(p);
+// `which` is 0 for the first sun and 1 for the second.
+fn sand_sun(p: vec2<f32>, sun: vec3<f32>, bed: vec3<f32>, which: u32) -> f32 {
+    if STORED_SHADE && near_count == 0u {
+        let far = distance(p, view.world_position.xz);
+        let deep = textureSampleLevel(sand_suns, ground_surface_sampler, sand_uv(p), 0.0);
+        let pair = select(deep.xy, deep.zw, which == 1u) * (2.0 * SUN_RANGE) - SUN_RANGE;
+        let tilt = dot(sun.xz, bed.xz) / max(bed.y, 0.2);
+        let shadow = smoothstep(0.0, 1.0, mix(pair.x, pair.y, 0.5 + 0.5 * tilt / SUN_TILT));
+        let near = 1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, far);
+        return mix(0.95, 1.0 - shadow * near, sand_resolved(p));
+    }
+    let start = sand_lit(p);
     let rise = dot(sun, bed) / max(bed.y, 0.2);
     var visibility = 1.0;
     for (var i = 1; i <= 14; i++) {
@@ -383,7 +628,7 @@ fn sand_sun(p: vec2<f32>, sun: vec3<f32>, bed: vec3<f32>) -> f32 {
         if h > SLAB_M {
             break;
         }
-        let block = sand_at(p + sun.xz * t) - h;
+        let block = sand_lit(p + sun.xz * t) - h;
         visibility = min(visibility, 1.0 - smoothstep(0.001, 0.004 + 0.012 * t, block));
     }
     // Past the size of a pixel only the ripples' average shadow is left.
@@ -400,7 +645,10 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
     if range > SKY_REACH_M.y {
         return 1.0;
     }
-    let h = sand_at(p);
+    if STORED_SHADE && near_count == 0u {
+        return mix(textureSampleLevel(sand_skies, ground_surface_sampler, sand_uv(p), 0.0).x, 1.0, smoothstep(SKY_REACH_M.x, SKY_REACH_M.y, range));
+    }
+    let h = sand_lit(p);
     let slope = bed.xz / max(bed.y, 0.2) - n.xz / max(n.y, 0.2);
     var open_sky = 0.0;
     var dir = vec2<f32>(0.9238795, 0.3826834);
@@ -408,7 +656,7 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
         var horizon = 0.0;
         var radius = 0.023;
         for (var j = 0; j < 4; j++) {
-            let rise = (sand_at(p + radius * dir) - h) / radius;
+            let rise = (sand_lit(p + radius * dir) - h) / radius;
             let tilt = dot(slope, dir);
             horizon = max(horizon, (rise - tilt) / max(0.35, 1.0 + rise * tilt));
             radius *= 1.97;
@@ -426,8 +674,19 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
 // hollows of the troughs and of the prints are darker.
 fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let s = ground.sand_shape.x;
-    let surface = sand_pressed(vec2<f32>(at.x, -at.y));
-    let cut = max(0.0, sand_rest(vec2<f32>(at.x, -at.y)) - surface);
+    var surface: f32;
+    var rested: f32;
+    if STORED_HEIGHTS {
+        rested = sand_stored(at).x;
+        surface = rested;
+        if near_count > 0u && rested > 0.0 {
+            surface = sand_trodden(at, rested);
+        }
+    } else {
+        surface = sand_pressed(vec2<f32>(at.x, -at.y));
+        rested = sand_rest(vec2<f32>(at.x, -at.y));
+    }
+    let cut = max(0.0, rested - surface);
     let tilt = sand_base.xz / max(sand_base.y, 0.2) - normal.xz / max(normal.y, 0.2);
     let grade = dot(tilt, normalize(vec2<f32>(ground.hex_look.z, -ground.hex_look.w)));
     let shoulder = smoothstep(0.012 * s, 0.041 * s, surface);
@@ -436,9 +695,9 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     // Ripples on both sides, along either axis, close a sole crossing a
     // trough in as well.
     let step_x = vec2<f32>(0.060, 0.0);
-    let across = sand_at(at + step_x) + sand_at(at - step_x);
-    let along = sand_at(at + step_x.yx) + sand_at(at - step_x.yx);
-    let height = surface + sand_swell(vec2<f32>(at.x,-at.y));
+    let across = sand_lit(at + step_x) + sand_lit(at - step_x);
+    let along = sand_lit(at + step_x.yx) + sand_lit(at - step_x.yx);
+    let height = surface + sand_lit_swell(at);
     let rise = 0.5 * max(across, along) - height;
     // Signed curvature across a ripple rejects broad swells and changes
     // in the base elevation. Front-lit hollows lack grazing highlights
@@ -465,7 +724,15 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     // No sun reaches the lee of a ripple that lies in a swell's own shade.
     let rel = vec2<f32>(at.x, -at.y) - ground.sand_field.xy;
     let flow = normalize(ground.hex_look.zw);
-    let sheltered_by = select(0.0, sand_form(vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)))).z, ground.sand_shape.w > 0.0);
+    var sheltered_by = 0.0;
+    if ground.sand_shape.w > 0.0 {
+        let place = vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)));
+        if STORED_HEIGHTS && max(abs(place.x), abs(place.y)) * ground.sand_layer.z < 0.49 {
+            sheltered_by = textureSampleLevel(sand_forms, ground_surface_sampler, place * ground.sand_layer.z + 0.5, 0.0).z;
+        } else {
+            sheltered_by = sand_form(place).z;
+        }
+    }
     let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face * (1.0 - 0.4 * sheltered_by);
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
@@ -476,6 +743,6 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let seen = sand_resolved(at);
     // The rim and the walls of a print in a swell's shade catch no sun either,
     // or they glow there like an outline.
-    let broken = sheltered_by * smoothstep(0.0004, 0.004, abs(sand_rest(vec2<f32>(at.x, -at.y)) - surface));
+    let broken = sheltered_by * smoothstep(0.0004, 0.004, abs(rested - surface));
     return vec2<f32>(mix(0.93, lit, seen) * (1.0 - 0.25 * broken), mix(0.80, specular, seen) * (1.0 - 0.9 * broken));
 }
