@@ -81,7 +81,11 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `Lobby::ja_assets`, and per-slot `Slot::has_ja`).
 /// 23: peer platform target (`PeerTarget`) in `Credentials::target` and
 /// `Welcome::host_target` for cross-platform refusal diagnostics.
-pub const PROTOCOL_VERSION: u16 = 23;
+/// 24: a snapshot of more than 16 KiB, and a difference of more than 16
+/// fragments, goes in parts (`Message::CellSnapshot`, tag 29).
+/// `Message::Installed` says whether the host sends the keyframe of the
+/// install's result.
+pub const PROTOCOL_VERSION: u16 = 24;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;

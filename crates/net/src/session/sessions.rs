@@ -559,14 +559,17 @@ fn client_checks(
         check(
             &format!("client {index} installs"),
             binding,
-            client.installs + report.reloads == report.installs
-                && stats.installs_differed == report.reloads,
+            client.installs == report.installs
+                && stats.installs_differed == 0
+                && report.differed == 0,
             format!(
-                "committed {} of the host's {} install(s), each check_after equal to the announcement ({} differed: {} reload(s), taken whole); a late loader {} time(s)",
+                "committed {} of the host's {} install(s) with the host's result, {} of them from the host's keyframe ({} were reloads), {} differed; the host heard of {} differences from all clients; a late loader {} time(s)",
                 client.installs,
                 report.installs,
-                stats.installs_differed,
+                stats.installs_sent,
                 report.reloads,
+                stats.installs_differed,
+                report.differed,
                 client.late_loads
             ),
         );

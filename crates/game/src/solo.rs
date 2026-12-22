@@ -1254,13 +1254,26 @@ impl Solo {
     /// The host committed `level`'s install (`after`): the client commits
     /// the same level itself, and once it has loaded the world resumes.
     /// The client is given the level once it has heard of the install,
-    /// in this pump or a later one (`level_owed`).
-    pub fn installed(&mut self, announcement: Announcement, after: &Snapshot, level: &Level) {
+    /// in this pump or a later one (`level_owed`). With `reload`, `after`
+    /// is the state of a save loaded in place, which no guest can compute:
+    /// each of them is sent it.
+    pub fn installed(
+        &mut self,
+        announcement: Announcement,
+        after: &Snapshot,
+        level: &Level,
+        reload: bool,
+    ) {
         let now = self.now();
         self.level = level.clone();
-        lock(&self.hosted)
-            .server
-            .installed(now, announcement, after);
+        {
+            let server = &mut lock(&self.hosted).server;
+            if reload {
+                server.reloaded(now, announcement, after);
+            } else {
+                server.installed(now, announcement, after);
+            }
+        }
         self.log_hash(after);
         self.level_owed = true;
         self.pump();
@@ -1562,7 +1575,8 @@ impl Alone {
         }
         let announcement = Announcement::new(&self.ground, None, &after)
             .ok_or("the proving ground is not a module")?;
-        self.solo.installed(announcement, &after, &self.ground);
+        self.solo
+            .installed(announcement, &after, &self.ground, reload);
         Ok(())
     }
 }

@@ -29,11 +29,11 @@ use super::msg::{
     ClockReport, Commands, CopyAssembly, Fragment, InstallRequest, LevelRequest, MAX_SAVE_PARTS,
     Message, Payload, SAVE_PART, SavePart,
 };
+use super::parts::{CellPart, PART, Part};
 use super::server::{
     CopyRefusal, CopySent, EncodeJob, Server, ServerConfig, ServerEvent, ServerStats,
     TAKEOVER_QUIET_US,
 };
-use crate::codec::FrameHeader;
 use crate::handshake::{self, Credentials, Refusal};
 use crate::io::SimNet;
 use crate::link::{self, Config, Link};
@@ -280,6 +280,9 @@ pub struct Report {
     pub saves: Vec<Vec<u8>>,
     /// Of `installs`, the reloads (`Scenario::restored`).
     pub reloads: u64,
+    /// How often a client told the host it has another state after an
+    /// install.
+    pub differed: u64,
     /// How the cut client came back, if one was cut.
     pub comeback: Option<Comeback>,
     /// The session is the same each time, so its packet digests can be
@@ -498,7 +501,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
     // each with the level it starts in, and its end.
     let mut recordings: Vec<(sim::Recording, Level)> = Vec::new();
     let mut recording_level = start_level.clone();
-    let mut reloads = 0;
+    let (mut reloads, mut differed) = (0, 0);
     let mut level_now = start_level.clone();
     let mut installed_levels: Vec<Level> = Vec::new();
     let mut epoch = 0u16;
@@ -747,18 +750,22 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 let restored = scenario.restored(&request);
                 let reload = restored.is_some();
                 let committed = scenario.plan(&request).and_then(|level| {
-                    let after = match restored {
+                    let (made, after) = match restored {
                         Some(mut snapshot) => {
                             snapshot.tick = last.tick;
                             world = SimWorld::from_snapshot(&snapshot, level.clone())
                                 .map_err(|error| error.to_string())?;
-                            world.snapshot()
+                            let after = world.snapshot();
+                            (after.clone(), after)
                         }
-                        None => world
-                            .install(level.clone(), request.arrival())
-                            .map_err(|error| error.to_string())?,
+                        None => {
+                            let made = world
+                                .install(level.clone(), request.arrival())
+                                .map_err(|error| error.to_string())?;
+                            (made, world.snapshot())
+                        }
                     };
-                    let announcement = sim::Announcement::new(&level, request.arrival(), &after)
+                    let announcement = sim::Announcement::new(&level, request.arrival(), &made)
                         .ok_or("the plan has no module")?;
                     Ok((level, after, announcement))
                 });
@@ -782,7 +789,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         }
                         epoch = epoch.wrapping_add(1);
                         hashes.insert((epoch, after.tick), after.hash());
-                        server.installed(now, announcement, &after);
+                        if reload {
+                            server.reloaded(now, announcement, &after);
+                        } else {
+                            server.installed(now, announcement, &after);
+                        }
                         installed_levels.push(level.clone());
                         level_now = level;
                         last = after;
@@ -819,10 +830,13 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 ServerEvent::Joined { peer, seat, .. } => {
                     events.push(format!("{:.0} ms: {peer:?} took seat {}", ms(now), seat.0));
                 }
-                ServerEvent::InstallDiffers { peer, epoch } => events.push(format!(
-                    "{:.0} ms: {peer:?}'s install of epoch {epoch} differs",
-                    ms(now)
-                )),
+                ServerEvent::InstallDiffers { peer, epoch } => {
+                    differed += 1;
+                    events.push(format!(
+                        "{:.0} ms: {peer:?}'s install of epoch {epoch} differs",
+                        ms(now)
+                    ));
+                }
                 ServerEvent::Left { peer, why, .. } => {
                     events.push(format!("{:.0} ms: {peer:?} left: {why}", ms(now)));
                     for player in &mut players {
@@ -1193,6 +1207,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
             .collect(),
         saves,
         reloads,
+        differed,
         comeback: cut.map(|cut| cut.comeback),
         repeats: setup.rewinds.on == RebaseOn::Caller,
         filtered: setup.filtered,
@@ -1326,8 +1341,11 @@ pub fn decoder_mutations(count: u64, seed: u64) -> Mutations {
             }
             Decoder::Clock => ClockReport::decode(&bytes).is_ok(),
             Decoder::Payload => Payload::read(&bytes)
+                .and_then(|payload| payload.read_seats(&base))
+                .is_ok(),
+            Decoder::Cell => Payload::read_cell(0, 1, &bytes)
                 .and_then(|payload| {
-                    let _ = FrameHeader::read(payload.frame);
+                    let _ = payload.form.rebuild(&payload.header, payload.packed, None);
                     payload.read_seats(&base)
                 })
                 .is_ok(),
@@ -1380,6 +1398,8 @@ enum Decoder {
     Commands,
     Clock,
     Payload,
+    /// The joined parts of a large snapshot of tick 1.
+    Cell,
     Fragment,
 }
 
@@ -1490,11 +1510,27 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
     ];
     if let Some(announcement) = &announcement {
         messages.push(Message::Level(LevelRequest::Module(announcement.clone())));
-        messages.push(Message::Installed {
+        messages.extend([false, true].map(|keyframe| Message::Installed {
             epoch: 1,
+            keyframe,
             announcement: announcement.clone(),
-        });
+        }));
     }
+    let cells = [None, Some((a.tick, a.parts()))].map(|base| {
+        let mut bytes = Vec::new();
+        crate::codec::encode_cell(b.tick, b.parts(), base, &mut bytes);
+        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None);
+        bytes
+    });
+    let large = vec![7; PART + 10];
+    messages.extend((0..).map_while(|part| Part::of(&large, part)).map(|part| {
+        Message::CellSnapshot(CellPart {
+            cell: 0,
+            epoch: 1,
+            tick: 300,
+            part,
+        })
+    }));
     let mut corpus: Vec<(Decoder, Vec<u8>)> = messages
         .iter()
         .map(|message| (Decoder::Message, message.to_bytes()))
@@ -1519,6 +1555,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
     }
     .encode(&mut bytes);
     corpus.push((Decoder::Clock, bytes));
+    corpus.extend(cells.map(|cell| (Decoder::Cell, cell)));
     for payload in &payloads {
         corpus.push((Decoder::Payload, payload.clone()));
         let chunk = &payload[..payload.len().min(super::msg::FRAGMENT)];

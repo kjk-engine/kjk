@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use sim::Parts;
 
-use super::{Check, CodecError, FrameHeader, Rebuilt, SERVER_RING, Stepped, encode_frame, rebuild};
+use super::{Check, CodecError, Form, FrameHeader, Rebuilt, SERVER_RING, Stepped, encode_frame};
 
 /// The host's last `SERVER_RING` stepped snapshots of the current epoch,
 /// oldest first, shared by every client's frames.
@@ -208,14 +208,25 @@ impl ClientRing {
     /// it. A tick already held is returned as it is (a duplicate datagram),
     /// unless the frame is a keyframe of another state (`holds`).
     pub fn receive(&mut self, frame: &[u8]) -> Result<&Rebuilt, CodecError> {
-        match self.begin(frame)? {
+        let (header, delta) = FrameHeader::read(frame)?;
+        self.receive_read(header, Form::Classic, delta)
+    }
+
+    /// `receive` for a snapshot whose header was read already.
+    pub fn receive_read(
+        &mut self,
+        header: FrameHeader,
+        form: Form,
+        delta: &[u8],
+    ) -> Result<&Rebuilt, CodecError> {
+        match self.begin(header, delta)? {
             Begun::Held(at) => Ok(&self.held[at]),
             Begun::New {
                 header,
                 delta,
                 base,
             } => {
-                let rebuilt = rebuild(&header, delta, base.as_deref())?;
+                let rebuilt = form.rebuild(&header, delta, base.as_deref())?;
                 self.keep(rebuilt)
             }
         }
@@ -224,8 +235,7 @@ impl ClientRing {
     /// What `receive` does before the rebuild. The caller then rebuilds
     /// the frame, on a thread of its own if it wants, and hands the result
     /// to `keep`. Nothing may be kept in between.
-    pub fn begin<'f>(&self, frame: &'f [u8]) -> Result<Begun<'f>, CodecError> {
-        let (header, delta) = FrameHeader::read(frame)?;
+    pub fn begin<'f>(&self, header: FrameHeader, delta: &'f [u8]) -> Result<Begun<'f>, CodecError> {
         if header.epoch != self.epoch {
             return Err(CodecError::Epoch {
                 frame: header.epoch,

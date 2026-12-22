@@ -89,8 +89,9 @@
 //! epoch: a module install starts one, and its first baseline is the
 //! install's own result, which a client computes itself.
 //!
-//! Here: the delta. `frame`: frames, checks and rebuilds. `ring`:
-//! baselines. Evidence: `probes` (run by `kjk net codec`).
+//! Here: the delta. `frame`: frames, checks and rebuilds. `cell`: the form
+//! large snapshots are sent in. `ring`: baselines. Evidence: `probes` (run
+//! by `kjk net codec`).
 
 use std::fmt;
 use std::sync::Arc;
@@ -99,14 +100,16 @@ use sim::{DecodeError, EntityPart, Parts, SimId, Stash};
 
 use crate::wire::{self, put_varint, varint_len};
 
+mod cell;
 mod frame;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod ring;
 
+pub use cell::{Form, encode_cell};
 pub use frame::{
-    Check, FrameHeader, Rebuilt, Stepped, decode_frame, encode_frame, encode_parts_frame, pack,
-    rebuild, unpack,
+    Check, FrameHeader, MAX_DELTA, Rebuilt, Stepped, decode_frame, encode_frame,
+    encode_parts_frame, pack, rebuild, unpack,
 };
 pub use ring::{Begun, ClientRing, Confirmed, ServerRing};
 

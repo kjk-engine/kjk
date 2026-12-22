@@ -1,0 +1,120 @@
+//! A snapshot in the cell form, which a large snapshot is sent in
+//! (`session::parts`). A cell is one of the places a universe simulates at
+//! once, and its frame says where it is. A classic session has one cell, at
+//! the root.
+//!
+//! ```text
+//! cell form = varint back      ticks back to the baseline; 0 for a keyframe
+//!             check 8 bytes    of the snapshot and its cell's frame
+//!             varint(len) exact
+//! exact     = pack(blob(frame) delta)
+//! ```
+//!
+//! `blob`, `delta` and `pack` are the ones of a classic frame. The check is
+//! the first 8 bytes of the BLAKE3 of the snapshot's hash followed by the
+//! frame's bytes.
+
+use sim::Parts;
+
+use super::frame::rebuilt;
+use super::{
+    Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode, encode_blob,
+    pack, put_varint, rebuild, unpack,
+};
+
+/// The frame of a classic session's only cell: cell 0, no parent, a static
+/// area at the origin without rotation (an identity quaternion whose parts
+/// are 2^30 for 1), without motion, never rebased.
+///
+/// ```text
+/// id u32, parent u8 (0 none), kind u8, origin 3 x i64, rotation 4 x i32,
+/// motion u8, rebases u32      (little-endian)
+/// ```
+const ROOT_FRAME: [u8; 51] = {
+    let mut frame = [0; 51];
+    let one = (1u32 << 30).to_le_bytes();
+    let w = 4 + 1 + 1 + 3 * 8 + 3 * 4;
+    let mut at = 0;
+    while at < one.len() {
+        frame[w + at] = one[at];
+        at += 1;
+    }
+    frame
+};
+
+/// How a received snapshot's packed delta is coded, and what its check
+/// covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A classic frame (`encode_frame`): the snapshot alone.
+    Classic,
+    /// The cell form: the snapshot after its cell's frame.
+    Cell,
+}
+
+impl Form {
+    /// Rebuilds the snapshot of `header` from its packed delta against
+    /// `base`, and checks it (`rebuild`).
+    pub fn rebuild(
+        self,
+        header: &FrameHeader,
+        packed: &[u8],
+        base: Option<&Parts>,
+    ) -> Result<Rebuilt, CodecError> {
+        match self {
+            Form::Classic => rebuild(header, packed, base),
+            Form::Cell => rebuild_cell(header, packed, base),
+        }
+    }
+}
+
+/// Appends `now`, the snapshot of `tick`, in the cell form against `base`
+/// (`(tick, parts)`, or `None` for a keyframe). Returns the length of the
+/// delta before it was packed, which a client takes up to `MAX_DELTA`.
+pub fn encode_cell(
+    tick: u64,
+    now: &Parts,
+    base: Option<(u64, &Parts)>,
+    out: &mut Vec<u8>,
+) -> usize {
+    let base = base.filter(|(at, _)| *at < tick);
+    put_varint(out, base.map_or(0, |(at, _)| tick - at));
+    out.extend_from_slice(&check(now, &ROOT_FRAME).0);
+    let mut exact = Vec::new();
+    encode_blob(base.map(|_| &ROOT_FRAME[..]), &ROOT_FRAME, &mut exact);
+    encode(base.map(|(_, parts)| parts), now, &mut exact);
+    let packed = pack(&exact);
+    put_varint(out, packed.len() as u64);
+    out.extend_from_slice(&packed);
+    exact.len()
+}
+
+fn check(parts: &Parts, frame: &[u8]) -> Check {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&parts.hash().0);
+    hasher.update(frame);
+    Check::first_of(hasher.finalize().as_bytes())
+}
+
+fn rebuild_cell(
+    header: &FrameHeader,
+    packed: &[u8],
+    base: Option<&Parts>,
+) -> Result<Rebuilt, CodecError> {
+    let base = header.base(base)?;
+    let exact = unpack(packed)?;
+    let mut input = Reader {
+        bytes: &exact,
+        at: 0,
+    };
+    let frame = decode_blob(&mut input, base.map(|_| &ROOT_FRAME[..]), "cell frame")?;
+    if frame != ROOT_FRAME {
+        return Err(CodecError::Invalid {
+            what: "cell frame",
+            at: 0,
+        });
+    }
+    let parts = decode(base, &exact[input.at..])?;
+    let made = check(&parts, &frame);
+    rebuilt(header, parts, made)
+}

@@ -28,7 +28,10 @@
 //! against a pinned one it will surely have (the keyframe sent to it, or
 //! an install's result, which it computes itself). A connection with
 //! neither gets a keyframe over the reliable channel. Frames too large
-//! for one datagram go in up to `MAX_FRAGMENTS`; larger still, reliably.
+//! for one datagram go in up to `MAX_FRAGMENTS`; larger still, reliably,
+//! and a keyframe or such a frame of more than one part goes in parts
+//! (`parts`). A connection gets no delta before it has the snapshot the
+//! delta is made against.
 //! A connection whose loss passes 10% for 2 s, or whose round trip
 //! doubles its least, gets snapshots half as often (to every fourth
 //! tick); after 5 s clean, twice as often again. Frames against one
@@ -38,7 +41,10 @@
 //! sends every client that tick's snapshot with the request; `installed`
 //! starts the new epoch with the install's result and sends the
 //! announcement; `can_step` holds the world until every client has
-//! loaded or `load_wait_us` has passed, then resumes it. A client still
+//! loaded or `load_wait_us` has passed, then resumes it. A client that
+//! cannot compute the result gets its keyframe right after the
+//! announcement, while it builds the level. The others wait for that
+//! keyframe at most `KEYFRAME_WAIT_US`. A client still
 //! loading is a late loader; a client joining meanwhile waits for the
 //! resume, then joins as any other. Players' actions name objects by their
 //! index in the module, so those waiting are dropped when an install
@@ -61,11 +67,12 @@ use sim::{Announcement, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 use super::msg::{
     ClockReport, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest, MAX_FRAGMENTS,
     MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart, Welcome,
-    put_payload_body_for, put_payload_head,
+    put_cell_seats, put_payload_body_for, put_payload_head,
 };
+use super::parts::{Kind, Large, MAX_PARTS, PART, Sender, whole_limit};
 use crate::codec::{
-    Check, Confirmed, FrameHeader, SERVER_RING, ServerRing, Stepped, encode_frame,
-    encode_parts_frame,
+    Check, Confirmed, FrameHeader, MAX_DELTA, SERVER_RING, ServerRing, Stepped, encode_cell,
+    encode_frame, encode_parts_frame,
 };
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::{self, Link};
@@ -195,6 +202,9 @@ pub const MAX_CONTROL_QUEUE: usize = 64;
 pub const CONTROL_STALL_US: u64 = 4_000_000;
 /// The shortest time between two keyframes a player asks for.
 const KEYFRAME_EVERY_US: u64 = 2_000_000;
+/// How long after an install the players who loaded wait for one who still
+/// downloads the install's keyframe.
+const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
 const MAX_WAITING_ACTIONS: usize = 320;
 /// Maximum in-flight reliable messages on a connection below which mod notices
@@ -395,6 +405,8 @@ pub struct EncodeJob {
     applied_now: Arc<TickInput>,
     since_us: u64,
     every: u8,
+    /// The player runs in the host's process.
+    own: bool,
 }
 
 impl EncodeJob {
@@ -437,19 +449,12 @@ impl EncodeJob {
                     .then(|| Arc::clone(self.newest.shared_parts()));
                 (view, Vec::new(), Vec::new())
             };
-        let empty = TickInput::default();
-        let base_commands = self
-            .base
-            .as_ref()
-            .map_or(&empty, |base| base.commands.as_ref());
-        let mut body_bytes = Vec::new();
-        put_payload_body_for(
-            &mut body_bytes,
-            &frame,
-            &self.applied_now,
-            base_commands,
-            self.only_seat,
-        );
+        let payload = self.payload(&frame);
+        let payload = if payload.len() > whole_limit(self.own, self.is_keyframe()) && !self.own {
+            self.cell(filtered_view.as_deref())
+        } else {
+            Encoded::Whole(payload)
+        };
         EncodedJob {
             peer: self.peer,
             conn_id: self.conn_id,
@@ -462,12 +467,54 @@ impl EncodeJob {
             selected_entities,
             skipped_entities,
             applied_now: self.applied_now,
-            since_us: self.since_us,
-            every: self.every,
             frame_bytes: frame,
-            body_bytes,
+            payload,
         }
     }
+
+    /// The seats' commands that the player has with the baseline.
+    fn base_commands(&self) -> TickInput {
+        (self.base.as_ref()).map_or_else(TickInput::default, |base| (*base.commands).clone())
+    }
+
+    /// The classic payload of `frame`.
+    fn payload(&self, frame: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_payload_head(&mut out, self.since_us, self.every);
+        let base = self.base_commands();
+        put_payload_body_for(&mut out, frame, &self.applied_now, &base, self.only_seat);
+        out
+    }
+
+    /// The snapshot in the cell form, which goes in parts. `view` is what
+    /// the player is sent of it, when that is not the whole.
+    fn cell(&self, view: Option<&Parts>) -> Encoded {
+        let base = match (&self.base_view, &self.base) {
+            (Some((tick, view)), _) => Some((*tick, view.as_ref())),
+            (None, Some(base)) => Some((base.stepped.tick, base.stepped.parts())),
+            (None, None) => None,
+        };
+        let now = view.unwrap_or_else(|| self.newest.parts());
+        let mut out = Vec::new();
+        let unpacked = encode_cell(self.newest.tick, now, base, &mut out);
+        let base = self.base_commands();
+        put_cell_seats(&mut out, &self.applied_now, &base, self.only_seat);
+        if out.len() > MAX_PARTS * PART || unpacked > MAX_DELTA {
+            return Encoded::TooLarge(out.len().max(unpacked));
+        }
+        Encoded::Parts(out)
+    }
+}
+
+/// How an encoded snapshot goes to its player.
+#[derive(Debug)]
+enum Encoded {
+    /// A classic payload, in one message or in fragments.
+    Whole(Vec<u8>),
+    /// The cell form with the seats' commands, in parts.
+    Parts(Vec<u8>),
+    /// Not at all: its bytes are over the limit a client takes.
+    TooLarge(usize),
 }
 
 /// The finished bytes of an `EncodeJob`, ready for `Server::finish_encode`.
@@ -484,10 +531,8 @@ pub struct EncodedJob {
     selected_entities: Vec<u32>,
     skipped_entities: Vec<u32>,
     applied_now: Arc<TickInput>,
-    since_us: u64,
-    every: u8,
     frame_bytes: Vec<u8>,
-    body_bytes: Vec<u8>,
+    payload: Encoded,
 }
 
 /// A connection's counts and measures.
@@ -500,6 +545,8 @@ pub struct ConnectionStats {
     /// Snapshots sent reliably: keyframes, and deltas too large.
     pub keyframes: u64,
     pub reliable_deltas: u64,
+    /// Parts of large snapshots sent (`parts`).
+    pub snapshot_parts: u64,
     /// Commands taken, and the sum of their slack (µs).
     pub commands: u64,
     pub slack_sum_us: i64,
@@ -555,6 +602,9 @@ struct Connection {
     clean_since: NetTime,
     report: ClockReport,
     report_due: bool,
+    /// The report of the snapshot that is due went ahead of it, because the
+    /// snapshot waits for the player.
+    reported_ahead: bool,
     stats: ConnectionStats,
     /// Save copies waiting for this player, the oldest first.
     copies: VecDeque<Outbound>,
@@ -588,6 +638,13 @@ struct Connection {
     keyframe_owed: bool,
     /// When the last keyframe of this epoch started (`keyframe_waits`).
     keyframe_at: Option<NetTime>,
+    /// The large snapshots on their way to the player, and what waits for
+    /// them.
+    large: Large,
+    /// The player knows only the digest of the modules left before (their
+    /// `Stash`), because it was sent a keyframe: it cannot compute an
+    /// install's result.
+    stash_unknown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -679,6 +736,9 @@ pub struct Server {
     phase: Phase,
     /// The last step: its tick and when.
     last: Option<(u64, NetTime)>,
+    /// Since when only players who still download the install's keyframe
+    /// hold the world back (`can_step`).
+    downloads_since: Option<NetTime>,
     /// This tick's encoded snapshot frames by baseline tick.
     cache: Vec<(Option<u64>, Vec<u8>)>,
     events: VecDeque<ServerEvent>,
@@ -739,6 +799,7 @@ impl Server {
             level,
             phase: Phase::Running,
             last: None,
+            downloads_since: None,
             cache: Vec::new(),
             events: VecDeque::new(),
             strays: 0,
@@ -1488,6 +1549,7 @@ impl Server {
             clean_since: now,
             report: ClockReport::default(),
             report_due: false,
+            reported_ahead: false,
 
             stats: ConnectionStats::default(),
             copies: VecDeque::new(),
@@ -1504,6 +1566,8 @@ impl Server {
             client_mods: Vec::new(),
             keyframe_owed: false,
             keyframe_at: None,
+            large: Large::default(),
+            stash_unknown: false,
         };
         // In the lobby the welcome waits for `begin`. A player who joins
         // after Start is told at once that the game is starting.
@@ -1588,6 +1652,7 @@ impl Server {
             return;
         }
         if let Some(connection) = self.connection_mut(from) {
+            connection.large.heard(&connection.link);
             flush_control(connection, now);
         }
         if let Some(commands) = commands {
@@ -1643,6 +1708,7 @@ impl Server {
                         .push_back(ServerEvent::InstallDiffers { peer: from, epoch });
                 } else if known.is_some() {
                     self.ring.confirm(&mut connection.confirmed, epoch, tick);
+                    connection.large.base_arrived();
                 } else if !newer_confirmed {
                     // The host no longer has the snapshot, so nobody can say
                     // whether the player's world is right.
@@ -1650,12 +1716,20 @@ impl Server {
                     connection.due = true;
                 }
                 connection.loaded = Some(epoch);
+                connection.large.committed();
                 self.events
                     .push_back(ServerEvent::Loaded { peer: from, epoch });
             }
+            // The player asked before it had the keyframe on its way.
+            Message::Resync if connection.large.brings_keyframe() => {}
             Message::Resync => {
+                // What waits behind a difference in parts is made against
+                // it, so the keyframe then follows both.
+                if connection.large.behind.is_empty() {
+                    connection.large.cancel();
+                }
                 owe_keyframe(connection);
-                connection.encoding = None;
+                connection.due = true;
             }
             Message::Choose { pick, swap } if lobby == Some(Lobby::Gathering) => {
                 let slot = usize::from(connection.seat.0);
@@ -1708,6 +1782,11 @@ impl Server {
             let advanced = self.ring.confirm(&mut connection.confirmed, epoch, tick);
             if advanced || connection.confirmed == Confirmed(Some((epoch, tick))) {
                 connection.confirmed_mask = commands.confirmed_mask;
+            }
+            // By the pin's own tick: a keyframe that took seconds is older
+            // than the ring.
+            if (connection.pinned.as_ref()).is_some_and(|pin| tick >= pin.stepped.tick) {
+                connection.large.base_arrived();
             }
             if connection
                 .pinned
@@ -1965,6 +2044,13 @@ impl Server {
                     || (tick + stagger).is_multiple_of(u64::from(effective)))
             {
                 connection.due = true;
+                // No delta goes while the player waits for a large
+                // snapshot, so the report goes by itself.
+                if !connection.large.base_ready() && connection.paced_fragments.is_empty() {
+                    connection.reported_ahead = false;
+                    attach_clock_report(connection, &mut self.scratch);
+                    connection.reported_ahead = true;
+                }
             }
         }
     }
@@ -2035,9 +2121,17 @@ impl Server {
     /// keyframe for it), emit a minimal header-only stub (~13 B) so
     /// `Client::take_payload` matches `ClientRing::holds` without re-sending
     /// a full keyframe.
+    ///
+    /// A guest who has nothing the payload could be made against is sent a
+    /// keyframe first when the world holds, and the message after it. When
+    /// a module comes in, that guest gets the message at once, without a
+    /// payload, and then the keyframe of the install's result
+    /// (`installed`). So does a guest who waits for a large snapshot still.
     fn stop_clients(&mut self, newest: &Stepped, wrap: impl Fn(&[u8]) -> Vec<u8>) {
         let ring = &self.ring;
         let applied = &self.applied;
+        let in_process = &self.in_process;
+        let holds = matches!(self.phase, Phase::Held { .. });
         let epoch = self.epoch;
         let single_seat = self.config.seats > 4;
         let newest_filtered = single_seat || newest.positions().is_some();
@@ -2060,10 +2154,21 @@ impl Server {
                     .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install))
                 && lookup_view(connection, newest.tick)
                     .is_none_or(|v| Check::of(&v.hash()) == newest.check());
+            let base =
+                baseline(ring, applied, connection).filter(|base| base.stepped.tick < newest.tick);
+            let own = in_process.contains(&slot.peer);
+            let nothing = !own && !already_holds && base.is_none();
+            let busy = connection.large.sending() || !connection.large.behind.is_empty();
+            if !own && !holds && (nothing || busy || connection.large.uncommitted()) {
+                connection.large.cancel();
+                keyframe_next(connection);
+                send_control(connection, None, wrap(&[]));
+                continue;
+            }
             let mut payload = Vec::new();
             put_payload_head(&mut payload, 0, connection.every);
             let only_seat = single_seat.then_some(connection.seat);
-            if already_holds {
+            if already_holds || nothing {
                 let mut header = Vec::new();
                 FrameHeader {
                     epoch,
@@ -2075,11 +2180,9 @@ impl Server {
                 let empty = TickInput::default();
                 put_payload_body_for(&mut payload, &header, &empty, &empty, only_seat);
             } else if filter_view {
-                let base_view = baseline(ring, applied, connection)
-                    .filter(|base| base.stepped.tick < newest.tick)
-                    .and_then(|base| {
-                        lookup_view_for_base(connection, &base.stepped).map(|parts| (base, parts))
-                    });
+                let base_view = base.and_then(|base| {
+                    lookup_view_for_base(connection, &base.stepped).map(|parts| (base, parts))
+                });
                 let full = Arc::clone(newest.shared_parts());
                 let mut frame = Vec::new();
                 let empty = TickInput::default();
@@ -2095,8 +2198,6 @@ impl Server {
                 put_payload_body_for(&mut payload, &frame, commands, base_commands, only_seat);
                 record_view(connection, ring, newest.tick, full);
             } else {
-                let base = baseline(ring, applied, connection)
-                    .filter(|base| base.stepped.tick < newest.tick);
                 body(
                     newest,
                     base.as_ref(),
@@ -2106,7 +2207,14 @@ impl Server {
                     &mut payload,
                 );
             }
-            send_control(connection, None, wrap(&payload));
+            if nothing {
+                keyframe_next(connection);
+            }
+            if nothing || busy {
+                connection.large.behind.push_back(wrap(&payload));
+            } else {
+                send_control(connection, None, wrap(&payload));
+            }
         }
     }
 
@@ -2117,7 +2225,15 @@ impl Server {
         self.idle_ticks = 0;
         let resume = Message::Resume { tick }.to_bytes();
         for slot in self.connections.iter_mut().flatten() {
-            if slot.conn.joined {
+            if !slot.conn.joined {
+                continue;
+            }
+            if slot.conn.large.sending() {
+                slot.conn.large.behind.push_back(resume.clone());
+            } else {
+                // A hold whose keyframe has not started never reached the
+                // player.
+                slot.conn.large.behind.clear();
                 send_control(&mut slot.conn, Some(now), resume.clone());
             }
         }
@@ -2143,6 +2259,23 @@ impl Server {
     /// The host committed the install: `after` (its result) starts the
     /// next epoch; every client gets the announcement.
     pub fn installed(&mut self, now: NetTime, announcement: Announcement, after: &Snapshot) {
+        self.begin_install(now, announcement, after, false);
+    }
+
+    /// `installed` for a load in place (a save of the module the players
+    /// are in). `after` is the save's state, which no guest can compute, so
+    /// every guest gets its keyframe.
+    pub fn reloaded(&mut self, now: NetTime, announcement: Announcement, after: &Snapshot) {
+        self.begin_install(now, announcement, after, true);
+    }
+
+    fn begin_install(
+        &mut self,
+        now: NetTime,
+        announcement: Announcement,
+        after: &Snapshot,
+        reload: bool,
+    ) {
         let tick = after.tick;
         self.epoch = self.epoch.wrapping_add(1);
         self.encode_gen = self.encode_gen.wrapping_add(1);
@@ -2156,44 +2289,58 @@ impl Server {
         let commands = applied_at(&self.applied, tick)
             .cloned()
             .unwrap_or_else(|| Arc::new(TickInput::default()));
-        let message = Message::Installed {
-            epoch: self.epoch,
-            announcement: announcement.clone(),
-        }
-        .to_bytes();
+        let message = |keyframe| {
+            Message::Installed {
+                epoch: self.epoch,
+                keyframe,
+                announcement: announcement.clone(),
+            }
+            .to_bytes()
+        };
+        let messages = [message(false), message(true)];
         let filter_view = self.config.seats > 4 || first.positions().is_some();
+        let in_process = &self.in_process;
         for slot in self.connections.iter_mut().flatten() {
-            if slot.conn.joined {
-                slot.conn.pinned = Some(Base {
+            let connection = &mut slot.conn;
+            if !connection.joined {
+                continue;
+            }
+            // The host's own client keeps what it was told: it starts from
+            // a keyframe once the world runs, as fast as ever.
+            let own = in_process.contains(&slot.peer);
+            let whole = !own && (reload || connection.stash_unknown || connection.keyframe_owed);
+            if !own {
+                connection.large.installed(whole);
+            }
+            // The first keyframe of an epoch waits for none before it.
+            keyframe_next(connection);
+            if !whole {
+                connection.keyframe_owed = false;
+                connection.due = false;
+                connection.pinned = Some(Base {
                     stepped: first.clone(),
                     commands: commands.clone(),
                     from_install: true,
                 });
-                slot.conn.sent_views.clear();
-                slot.conn.pinned_view = filter_view.then(|| {
+                connection.pinned_view = filter_view.then(|| {
                     let parts = Arc::clone(first.shared_parts());
-                    slot.conn.sent_views.push_back((tick, Arc::clone(&parts)));
+                    connection.sent_views.push_back((tick, Arc::clone(&parts)));
                     (tick, parts)
                 });
-                slot.conn.confirmed = Confirmed::default();
-                slot.conn.confirmed_mask = 0;
-                slot.conn.paced_fragments.clear();
-                slot.conn.entity_skips.clear();
-                slot.conn.due = false;
-                slot.conn.encoding = None;
-                // The first keyframe of an epoch waits for none before it.
-                slot.conn.keyframe_owed = false;
-                slot.conn.keyframe_at = None;
-                send_control(&mut slot.conn, Some(now), message.clone());
             }
+            let message = messages[usize::from(whole)].clone();
+            send_control(connection, Some(now), message);
         }
         self.level = LevelRequest::Module(announcement);
         self.phase = Phase::Waiting { tick, since: now };
+        self.downloads_since = None;
     }
 
     /// Whether the world may step now. After an install it waits until
     /// every joined client has loaded, or `load_wait_us`; then it resumes
-    /// (telling every client) and joins those who came meanwhile.
+    /// (telling every client) and joins those who came meanwhile. Once it
+    /// waits only for guests who still download the install's keyframe, it
+    /// waits `KEYFRAME_WAIT_US` more at the most.
     pub fn can_step(&mut self, now: NetTime) -> bool {
         let (tick, since) = match self.phase {
             Phase::Running => return true,
@@ -2202,6 +2349,7 @@ impl Server {
         };
         let epoch = self.epoch;
         let mut total = 0usize;
+        let mut downloading = 0usize;
         let mut late = Vec::new();
         for slot in self.connections.iter().flatten() {
             if !slot.conn.joined {
@@ -2210,6 +2358,7 @@ impl Server {
             total += 1;
             if slot.conn.loaded != Some(epoch) {
                 late.push(slot.peer);
+                downloading += usize::from(slot.conn.large.awaits_install());
             }
         }
         let loaded = total.saturating_sub(late.len());
@@ -2219,7 +2368,11 @@ impl Server {
             100
         };
         let quorum_met = total == 0 || loaded * 100 >= total * min_pct;
-        if !quorum_met && now.since(since) < self.config.load_wait_us {
+        self.downloads_since =
+            (downloading == late.len()).then(|| self.downloads_since.unwrap_or(now));
+        let waited = now.since(since) >= self.config.load_wait_us
+            || (self.downloads_since).is_some_and(|began| now.since(began) >= KEYFRAME_WAIT_US);
+        if !quorum_met && !waited {
             return false;
         }
         self.resume(now, tick, late);
@@ -2244,115 +2397,110 @@ impl Server {
         now: NetTime,
         exclude: Option<Peer>,
     ) -> Option<EncodeJob> {
-        if self.phase != Phase::Running {
-            return None;
-        }
-        let newest = self.ring.newest()?.clone();
         let len = self.connections.len();
-        let since_us = self.last.map_or(0, |(_, at)| now.since(at));
         for turn in 0..len {
             let idx = (self.poll_cursor + turn) % len;
             let Some(slot) = self.connections[idx].as_mut() else {
                 continue;
             };
             flush_paced(&mut slot.conn, now);
-            if Some(slot.peer) == exclude
-                || !slot.conn.due
-                || slot.conn.encoding.is_some()
-                || !slot.conn.paced_fragments.is_empty()
+            if Some(slot.peer) != exclude
+                && let Some(job) = self.encode_job(now, idx, false)
             {
-                continue;
+                return Some(job);
             }
-            let single_seat = self.config.seats > 4;
-            let filter_view = single_seat || newest.positions().is_some();
-            let seat = slot.conn.seat;
-            let only_seat = single_seat.then_some(seat);
-            let base = baseline(&self.ring, &self.applied, &slot.conn);
-            if base
-                .as_ref()
-                .is_some_and(|base| base.stepped.tick >= newest.tick)
-            {
-                slot.conn.due = false;
-                continue;
-            }
-            let (base, base_view) = with_view(&mut slot.conn, base, filter_view);
-            if base.is_none() && keyframe_waits(&slot.conn, now) {
-                continue;
-            }
-            slot.conn.due = false;
-            let base_view = base_view
-                .zip(base.as_ref())
-                .map(|(parts, base)| (base.stepped.tick, parts));
-            if !filter_view
-                && let Some(base) = &base
-                && let Some((_, cached_frame)) = self
-                    .cache
-                    .iter()
-                    .find(|(at, _)| *at == Some(base.stepped.tick))
-            {
-                let every = effective_every(
-                    slot.conn.every,
-                    self.in_process.contains(&slot.peer),
-                    self.idle_ticks,
-                );
-                let empty = TickInput::default();
-                let applied_now =
-                    applied_at(&self.applied, newest.tick).map_or(&empty, Arc::as_ref);
-                let mut body_bytes = Vec::new();
-                put_payload_body_for(
-                    &mut body_bytes,
-                    cached_frame,
-                    applied_now,
-                    &base.commands,
-                    only_seat,
-                );
-                let mut payload = std::mem::take(&mut self.scratch);
-                enqueue_delta(
-                    &mut slot.conn,
-                    now,
-                    newest.tick,
-                    since_us,
-                    every,
-                    &body_bytes,
-                    &mut payload,
-                );
-                self.scratch = payload;
-                attach_clock_report(&mut slot.conn, &mut self.scratch);
-                continue;
-            }
-            self.next_encode_id += 1;
-            let job_id = self.next_encode_id;
-            slot.conn.encoding = Some(job_id);
-            let conn_id = slot.conn.id;
-            let peer = slot.peer;
-            let entity_skips = slot.conn.entity_skips.clone();
-            let every = effective_every(
-                slot.conn.every,
-                self.in_process.contains(&peer),
-                self.idle_ticks,
-            );
-            let applied_now = applied_at(&self.applied, newest.tick)
-                .cloned()
-                .unwrap_or_else(|| Arc::new(TickInput::default()));
-            return Some(EncodeJob {
-                peer,
-                conn_id,
-                job_id,
-                seat,
-                only_seat,
-                filter_view,
-                base_view,
-                entity_skips,
-                epoch: self.epoch,
-                encode_gen: self.encode_gen,
-                newest,
-                base,
-                applied_now,
-                since_us,
-                every,
-            });
         }
         None
+    }
+
+    /// The encode job of the snapshot due for connection `idx`, if it can
+    /// start now. A delta that was encoded for another player already goes
+    /// out at once and makes no job. With `cached`, only such a delta is
+    /// taken.
+    ///
+    /// While the world waits after an install or holds, only a guest's
+    /// keyframe starts. While a module comes in, nothing does.
+    fn encode_job(&mut self, now: NetTime, idx: usize, cached: bool) -> Option<EncodeJob> {
+        if matches!(self.phase, Phase::Installing { .. }) {
+            return None;
+        }
+        let slot = self.connections[idx].as_mut()?;
+        let conn = &mut slot.conn;
+        if !conn.due
+            || conn.encoding.is_some()
+            || !conn.paced_fragments.is_empty()
+            || conn.large.sending()
+        {
+            return None;
+        }
+        let own = self.in_process.contains(&slot.peer);
+        let running = self.phase == Phase::Running;
+        let newest = self.ring.newest()?.clone();
+        let single_seat = self.config.seats > 4;
+        let filter_view = single_seat || newest.positions().is_some();
+        let seat = conn.seat;
+        let only_seat = single_seat.then_some(seat);
+        let base = baseline(&self.ring, &self.applied, conn);
+        if running
+            && base
+                .as_ref()
+                .is_some_and(|base| base.stepped.tick >= newest.tick)
+        {
+            conn.due = false;
+            return None;
+        }
+        let (base, base_view) = with_view(conn, base, filter_view);
+        let waits = match &base {
+            None => cached || (own && !running) || keyframe_waits(conn, now),
+            Some(_) => !running || !conn.large.base_ready(),
+        };
+        if waits {
+            return None;
+        }
+        let every = effective_every(conn.every, own, self.idle_ticks);
+        let mut job = EncodeJob {
+            peer: slot.peer,
+            conn_id: conn.id,
+            job_id: 0,
+            seat,
+            only_seat,
+            filter_view,
+            base_view: base_view
+                .zip(base.as_ref())
+                .map(|(parts, base)| (base.stepped.tick, parts)),
+            entity_skips: BTreeMap::new(),
+            epoch: self.epoch,
+            encode_gen: self.encode_gen,
+            newest,
+            base,
+            applied_now: applied_at(&self.applied, self.ring.newest()?.tick)
+                .map_or_else(|| Arc::new(TickInput::default()), Arc::clone),
+            since_us: self.last.map_or(0, |(_, at)| now.since(at)),
+            every,
+            own,
+        };
+        if !filter_view
+            && let Some(base) = &job.base
+            && let Some((_, frame)) =
+                (self.cache.iter()).find(|(at, _)| *at == Some(base.stepped.tick))
+        {
+            let payload = job.payload(frame);
+            if own || payload.len() <= whole_limit(own, false) {
+                conn.due = false;
+                enqueue_delta(conn, now, job.newest.tick, &payload);
+                attach_clock_report(conn, &mut self.scratch);
+                return None;
+            }
+        }
+        if cached {
+            return None;
+        }
+        conn.due = false;
+        self.next_encode_id += 1;
+        job.job_id = self.next_encode_id;
+        job.entity_skips = conn.entity_skips.clone();
+        conn.encoding = Some(job.job_id);
+        Some(job)
     }
 
     /// Commits a finished `EncodedJob` back into `Server`, caching deltas
@@ -2368,86 +2516,49 @@ impl Server {
             return;
         }
         slot.conn.encoding = None;
-        if done.epoch != self.epoch
-            || done.encode_gen != self.encode_gen
-            || self.phase != Phase::Running
-        {
+        if done.epoch != self.epoch || done.encode_gen != self.encode_gen {
             return;
         }
-        match done.base_tick {
-            None => {
-                flush_control(&mut slot.conn, now);
-                let mut payload = std::mem::take(&mut self.scratch);
-                payload.clear();
-                put_payload_head(&mut payload, done.since_us, done.every);
-                payload.extend_from_slice(&done.body_bytes);
-                let sent_ok = slot.conn.control_queue.is_empty()
-                    && slot
-                        .conn
-                        .link
-                        .send_reliable(&Message::Snapshot(&payload).to_bytes())
-                        .is_ok();
-                self.scratch = payload;
-                if sent_ok {
-                    keyframe_started(&mut slot.conn, now);
-                    let should_pin = slot.conn.confirmed
-                        != Confirmed(Some((self.epoch, done.newest.tick)))
-                        && slot
-                            .conn
-                            .pinned
-                            .as_ref()
-                            .is_none_or(|pin| pin.stepped.tick < done.newest.tick);
-                    if let Some(view) = done.filtered_view {
-                        let existing = lookup_view(&slot.conn, done.newest.tick);
-                        if existing.is_none() {
-                            let view = Arc::clone(&view);
-                            record_view(&mut slot.conn, &self.ring, done.newest.tick, view);
-                        }
-                        if should_pin {
-                            slot.conn.pinned_view =
-                                Some((done.newest.tick, existing.unwrap_or(view)));
-                        }
-                    }
-                    if should_pin {
-                        slot.conn.pinned = Some(Base {
-                            stepped: done.newest,
-                            commands: done.applied_now,
-                            from_install: false,
-                        });
-                    }
-                } else {
-                    slot.conn.due = true;
-                }
+        let conn = &mut slot.conn;
+        let Some(base_tick) = done.base_tick else {
+            start_keyframe(conn, &self.ring, now, done);
+            return;
+        };
+        let tick = done.newest.tick;
+        match done.payload {
+            Encoded::Whole(payload) => enqueue_delta(conn, now, tick, &payload),
+            Encoded::Parts(bytes) => {
+                conn.stats.reliable_deltas += 1;
+                conn.large.start(Sender {
+                    epoch: self.epoch,
+                    tick,
+                    bytes,
+                    kind: Kind::Difference,
+                });
+                conn.pinned_view = (done.filtered_view.as_ref()).map(|view| (tick, view.clone()));
+                conn.pinned = Some(Base {
+                    stepped: done.newest,
+                    commands: done.applied_now,
+                    from_install: false,
+                });
             }
-            Some(base_tick) => {
-                let mut payload = std::mem::take(&mut self.scratch);
-                enqueue_delta(
-                    &mut slot.conn,
-                    now,
-                    done.newest.tick,
-                    done.since_us,
-                    done.every,
-                    &done.body_bytes,
-                    &mut payload,
-                );
-                self.scratch = payload;
-                attach_clock_report(&mut slot.conn, &mut self.scratch);
-                if let Some(view) = done.filtered_view {
-                    record_view(&mut slot.conn, &self.ring, done.newest.tick, view);
-                    apply_entity_skips(
-                        &mut slot.conn.entity_skips,
-                        &done.selected_entities,
-                        &done.skipped_entities,
-                    );
-                } else if self
-                    .ring
-                    .newest()
-                    .is_some_and(|newest| newest.tick == done.newest.tick)
-                    && !self.cache.iter().any(|(at, _)| *at == Some(base_tick))
-                {
-                    self.cache.push((Some(base_tick), done.frame_bytes));
-                }
+            Encoded::TooLarge(len) => {
+                too_large(conn, len);
+                return;
             }
+        }
+        attach_clock_report(conn, &mut self.scratch);
+        if let Some(view) = done.filtered_view {
+            record_view(conn, &self.ring, tick, view);
+            apply_entity_skips(
+                &mut conn.entity_skips,
+                &done.selected_entities,
+                &done.skipped_entities,
+            );
+        } else if (self.ring.newest()).is_some_and(|newest| newest.tick == tick)
+            && !self.cache.iter().any(|(at, _)| *at == Some(base_tick))
+        {
+            self.cache.push((Some(base_tick), done.frame_bytes));
         }
     }
 
@@ -2475,17 +2586,7 @@ impl Server {
         }
         self.expire(now);
         let slot_idx = *self.peer_to_slot.get(&target)?;
-        if let Some(slot) = self.connections[slot_idx].as_mut() {
-            flush_control(&mut slot.conn, now);
-            flush_paced(&mut slot.conn, now);
-        }
-        let sent = self.send_snapshot_slot(now, slot_idx, true);
-        let slot = self.connections[slot_idx].as_mut()?;
-        if sent {
-            attach_clock_report(&mut slot.conn, &mut self.scratch);
-        }
-        feed_copy(&mut slot.conn);
-        slot.conn.link.poll_transmit(now)
+        self.transmit_slot(now, slot_idx, true)
     }
 
     fn poll_transmit_inner(
@@ -2516,19 +2617,7 @@ impl Server {
             if Some(peer) == exclude {
                 continue;
             }
-            if let Some(slot) = self.connections[idx].as_mut() {
-                flush_control(&mut slot.conn, now);
-                flush_paced(&mut slot.conn, now);
-            }
-            let sent = self.send_snapshot_slot(now, idx, sync_encode);
-            let Some(slot) = self.connections[idx].as_mut() else {
-                continue;
-            };
-            if sent {
-                attach_clock_report(&mut slot.conn, &mut self.scratch);
-            }
-            feed_copy(&mut slot.conn);
-            if let Some(bytes) = slot.conn.link.poll_transmit(now) {
+            if let Some(bytes) = self.transmit_slot(now, idx, sync_encode) {
                 self.poll_cursor = (idx + 1) % len;
                 return Some((peer, bytes));
             }
@@ -2536,209 +2625,63 @@ impl Server {
         None
     }
 
-    /// Queues the newest snapshot for `connections[slot_idx]` if one is
-    /// due; returns whether a delta was queued (a clock report may go with
-    /// it).
-    fn send_snapshot_slot(&mut self, now: NetTime, slot_idx: usize, sync_encode: bool) -> bool {
-        let Some(slot) = self.connections[slot_idx].as_mut() else {
-            return false;
-        };
-        if !slot.conn.due
-            || slot.conn.encoding.is_some()
-            || !slot.conn.paced_fragments.is_empty()
-            || self.phase != Phase::Running
-        {
-            return false;
+    /// The next datagram for connection `idx`, after what waits for it
+    /// moved on: its control messages, its fragments, the snapshot due for
+    /// it, the parts of a large one and its save copy.
+    fn transmit_slot(&mut self, now: NetTime, idx: usize, sync_encode: bool) -> Option<Vec<u8>> {
+        let slot = self.connections[idx].as_mut()?;
+        flush_control(&mut slot.conn, now);
+        flush_paced(&mut slot.conn, now);
+        if let Some(job) = self.encode_job(now, idx, !sync_encode) {
+            self.warn_mod_components(&job);
+            self.finish_encode(now, job.run());
         }
-        let Some(newest) = self.ring.newest() else {
-            slot.conn.due = false;
-            return false;
+        let conn = &mut self.connections[idx].as_mut()?.conn;
+        send_large(conn, now);
+        feed_copy(conn);
+        conn.link.poll_transmit(now)
+    }
+
+    /// Reports the mods whose components changed more than
+    /// `MOD_COMPONENT_FRAME_WARN_BYTES` in `job`'s delta, once per tick.
+    fn warn_mod_components(&mut self, job: &EncodeJob) {
+        let Some(base) = &job.base else {
+            return;
         };
-        let single_seat = self.config.seats > 4;
-        let filter_view = single_seat || newest.positions().is_some();
-        let seat = slot.conn.seat;
-        let only_seat = single_seat.then_some(seat);
-        let base = baseline(&self.ring, &self.applied, &slot.conn);
-        let (base, base_view) = with_view(&mut slot.conn, base, filter_view);
-        let since = self.last.map_or(0, |(_, at)| now.since(at));
-        let Some(base) = base else {
-            if !sync_encode {
-                return false;
-            }
-            if keyframe_waits(&slot.conn, now) {
-                return false;
-            }
-            slot.conn.due = false;
-            // Nothing it holds: a keyframe, pinned as its baseline.
-            let mut payload = Vec::new();
-            put_payload_head(&mut payload, since, slot.conn.every);
-            body(
-                newest,
-                None,
-                &self.applied,
-                self.epoch,
-                only_seat,
-                &mut payload,
-            );
-            if slot
-                .conn
-                .link
-                .send_reliable(&Message::Snapshot(&payload).to_bytes())
-                .is_ok()
-            {
-                keyframe_started(&mut slot.conn, now);
-                if filter_view {
-                    let view = Arc::clone(newest.shared_parts());
-                    let existing = lookup_view(&slot.conn, newest.tick);
-                    if existing.is_none() {
-                        let view = Arc::clone(&view);
-                        record_view(&mut slot.conn, &self.ring, newest.tick, view);
-                    }
-                    slot.conn.pinned_view = Some((newest.tick, existing.unwrap_or(view)));
-                }
-                slot.conn.pinned = Some(Base {
-                    stepped: newest.clone(),
-                    commands: applied_at(&self.applied, newest.tick)
-                        .cloned()
-                        .unwrap_or_else(|| Arc::new(TickInput::default())),
-                    from_install: false,
-                });
-            } else {
-                slot.conn.due = true;
-            }
-            return false;
-        };
-        if base.stepped.tick >= newest.tick {
-            slot.conn.due = false;
-            return false;
+        if job.newest.tick == self.last_comp_warn_tick {
+            return;
         }
-        if sync_encode && newest.tick != self.last_comp_warn_tick {
-            self.last_comp_warn_tick = newest.tick;
-            let base_parts_full = base.stepped.parts();
-            let now_parts_full = newest.parts();
-            let base_blob = &base_parts_full.mod_components;
-            let mod_blob = &now_parts_full.mod_components;
-            if (sim::components::has_mod_sections(mod_blob)
+        self.last_comp_warn_tick = job.newest.tick;
+        let (base, now) = (base.stepped.parts(), job.newest.parts());
+        let (base_blob, now_blob) = (&base.mod_components, &now.mod_components);
+        if Arc::ptr_eq(base_blob, now_blob)
+            || base_blob == now_blob
+            || !(sim::components::has_mod_sections(now_blob)
                 || sim::components::has_mod_sections(base_blob))
-                && !Arc::ptr_eq(base_blob, mod_blob)
-                && base_blob != mod_blob
-            {
-                for (mod_id, bytes) in sim::components::parts_changed_mod_bytes(
-                    base_blob,
-                    &base_parts_full.entities,
-                    mod_blob,
-                    &now_parts_full.entities,
-                ) {
-                    if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
-                        let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
-                        *count += 1;
-                        let c = *count;
-                        if is_power_of_ten(c) {
-                            self.events.push_back(ServerEvent::ModComponentBudget {
-                                mod_id,
-                                bytes,
-                                limit: MOD_COMPONENT_FRAME_WARN_BYTES,
-                                count: c,
-                            });
-                        }
-                    }
-                }
+        {
+            return;
+        }
+        for (mod_id, bytes) in sim::components::parts_changed_mod_bytes(
+            base_blob,
+            &base.entities,
+            now_blob,
+            &now.entities,
+        ) {
+            if bytes <= MOD_COMPONENT_FRAME_WARN_BYTES {
+                continue;
+            }
+            let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
+            *count += 1;
+            let count = *count;
+            if is_power_of_ten(count) {
+                self.events.push_back(ServerEvent::ModComponentBudget {
+                    mod_id,
+                    bytes,
+                    limit: MOD_COMPONENT_FRAME_WARN_BYTES,
+                    count,
+                });
             }
         }
-        if filter_view {
-            if !sync_encode {
-                return false;
-            }
-            let Some(base_parts) = base_view else {
-                return false;
-            };
-            slot.conn.due = false;
-            let every = effective_every(
-                slot.conn.every,
-                self.in_process.contains(&slot.peer),
-                self.idle_ticks,
-            );
-            let (filtered, selected_ids, skipped_ids) = filter_parts_for_seat(
-                seat,
-                newest.tick,
-                every,
-                newest,
-                &base_parts,
-                &slot.conn.entity_skips,
-            );
-            let filtered = Arc::new(filtered);
-            let mut frame = Vec::new();
-            encode_parts_frame(
-                self.epoch,
-                newest.tick,
-                &filtered,
-                Some((base.stepped.tick, base_parts.as_ref())),
-                &mut frame,
-            );
-            let empty = TickInput::default();
-            let applied_now = applied_at(&self.applied, newest.tick).map_or(&empty, Arc::as_ref);
-            let mut body_bytes = Vec::new();
-            put_payload_body_for(
-                &mut body_bytes,
-                &frame,
-                applied_now,
-                &base.commands,
-                only_seat,
-            );
-            let mut payload = std::mem::take(&mut self.scratch);
-            enqueue_delta(
-                &mut slot.conn,
-                now,
-                newest.tick,
-                since,
-                every,
-                &body_bytes,
-                &mut payload,
-            );
-            self.scratch = payload;
-            record_view(&mut slot.conn, &self.ring, newest.tick, filtered);
-            apply_entity_skips(&mut slot.conn.entity_skips, &selected_ids, &skipped_ids);
-            return true;
-        }
-        let key = Some(base.stepped.tick);
-        let cached = match self.cache.iter().position(|(at, _)| *at == key) {
-            Some(at) => at,
-            None if sync_encode => {
-                let mut frame = Vec::new();
-                encode_frame(self.epoch, newest, Some(&base.stepped), &mut frame);
-                self.cache.push((key, frame));
-                self.cache.len() - 1
-            }
-            None => return false,
-        };
-        slot.conn.due = false;
-        let every = effective_every(
-            slot.conn.every,
-            self.in_process.contains(&slot.peer),
-            self.idle_ticks,
-        );
-        let empty = TickInput::default();
-        let applied_now = applied_at(&self.applied, newest.tick).map_or(&empty, Arc::as_ref);
-        let mut body_bytes = Vec::new();
-        put_payload_body_for(
-            &mut body_bytes,
-            &self.cache[cached].1,
-            applied_now,
-            &base.commands,
-            only_seat,
-        );
-        let mut payload = std::mem::take(&mut self.scratch);
-        enqueue_delta(
-            &mut slot.conn,
-            now,
-            newest.tick,
-            since,
-            every,
-            &body_bytes,
-            &mut payload,
-        );
-        self.scratch = payload;
-        true
     }
 
     /// Ends connections that broke the protocol (their seats free at once),
@@ -2885,22 +2828,23 @@ impl Server {
         if !self.outbox.is_empty() {
             return Some(NetTime(0));
         }
-        let running = self.phase == Phase::Running;
         self.connections
             .iter()
             .flatten()
             .filter_map(|slot| {
                 let queued = slot.conn.control_queue.front();
-                if queued.is_some_and(|message| slot.conn.link.has_room(message.len()))
-                    || slot.conn.control_failed.is_some()
+                if queued.map_or_else(
+                    || slot.conn.large.can_send(&slot.conn.link),
+                    |message| slot.conn.link.has_room(message.len()),
+                ) || slot.conn.control_failed.is_some()
                 {
                     return Some(NetTime(0));
                 }
                 let due = slot.conn.due
                     && slot.conn.encoding.is_none()
                     && slot.conn.paced_fragments.is_empty()
-                    && running;
-                let starts = due.then(|| self.starts_at(&slot.conn)).flatten();
+                    && !slot.conn.large.sending();
+                let starts = due.then(|| self.starts_at(slot)).flatten();
                 if starts == Some(NetTime(0)) {
                     return starts;
                 }
@@ -2917,19 +2861,25 @@ impl Server {
             .min()
     }
 
-    /// When the snapshot due for `connection` can start: at once, unless it
-    /// is a keyframe that waits. A keyframe behind queued control messages
-    /// starts once the player's acks make room for them, which the net
-    /// thread hears, so it has no time of its own.
-    fn starts_at(&self, connection: &Connection) -> Option<NetTime> {
-        let queued = !connection.control_queue.is_empty();
-        let allowed = keyframe_allowed_at(connection);
-        if (queued || allowed.is_some())
-            && baseline(&self.ring, &self.applied, connection).is_none()
-        {
-            return if queued { None } else { allowed };
+    /// When the snapshot due for `slot` can start (`encode_job`): none when
+    /// it waits for the player's acks, for the player's confirmation or for
+    /// the world to run. The net thread hears of each of these.
+    fn starts_at(&self, slot: &Slot) -> Option<NetTime> {
+        let connection = &slot.conn;
+        let running = self.phase == Phase::Running;
+        let keyframe = baseline(&self.ring, &self.applied, connection).is_none();
+        let waits = match self.phase {
+            Phase::Installing { .. } => true,
+            _ if keyframe => {
+                keyframe_blocked(connection) || (!running && self.in_process.contains(&slot.peer))
+            }
+            _ => !running || !connection.large.base_ready(),
+        };
+        if waits {
+            return None;
         }
-        Some(NetTime(0))
+        let allowed = keyframe_allowed_at(connection).filter(|_| keyframe);
+        Some(allowed.unwrap_or(NetTime(0)))
     }
 
     /// Counts and measures.
@@ -2975,8 +2925,10 @@ impl Server {
     }
 }
 
+/// Sends the player's clock report when one is due, once for each snapshot.
 fn attach_clock_report(connection: &mut Connection, scratch: &mut Vec<u8>) {
-    if connection.report_due {
+    let ahead = std::mem::take(&mut connection.reported_ahead);
+    if connection.report_due && !ahead {
         connection.report_due = false;
         scratch.clear();
         connection.report.encode(scratch);
@@ -2998,43 +2950,13 @@ fn flush_paced(connection: &mut Connection, now: NetTime) {
     }
 }
 
-fn enqueue_delta(
-    connection: &mut Connection,
-    now: NetTime,
-    tick: u64,
-    since_us: u64,
-    every: u8,
-    body_bytes: &[u8],
-    payload: &mut Vec<u8>,
-) {
-    payload.clear();
-    put_payload_head(payload, since_us, every);
-    payload.extend_from_slice(body_bytes);
+/// Queues the delta to `tick` for the player: in fragments, or to a player
+/// in this process in one reliable message when it needs too many
+/// (`whole_limit`).
+fn enqueue_delta(connection: &mut Connection, now: NetTime, tick: u64, payload: &[u8]) {
+    connection.paced_fragments.clear();
     let count = payload.len().div_ceil(FRAGMENT);
-    if count <= MAX_FRAGMENTS {
-        connection.paced_fragments.clear();
-        let mut out = Vec::with_capacity(FRAGMENT + 16);
-        for (index, bytes) in payload.chunks(FRAGMENT).enumerate() {
-            out.clear();
-            Fragment {
-                tick,
-                index,
-                count,
-                bytes,
-            }
-            .encode(&mut out);
-            if index == 0 {
-                let _ = connection.link.queue_unreliable(frame::SNAPSHOT, &out);
-            } else {
-                connection.paced_fragments.push_back(out.clone());
-            }
-        }
-        if !connection.paced_fragments.is_empty() {
-            connection.paced_at = now.plus(FRAGMENT_PACE_US);
-        }
-        connection.stats.snapshots += 1;
-    } else {
-        connection.paced_fragments.clear();
+    if count > MAX_FRAGMENTS {
         if connection.control_queue.is_empty()
             && connection
                 .link
@@ -3043,6 +2965,117 @@ fn enqueue_delta(
         {
             connection.stats.reliable_deltas += 1;
         }
+        return;
+    }
+    for (index, bytes) in payload.chunks(FRAGMENT).enumerate() {
+        let mut out = Vec::with_capacity(FRAGMENT + 16);
+        Fragment {
+            tick,
+            index,
+            count,
+            bytes,
+        }
+        .encode(&mut out);
+        if index == 0 {
+            let _ = connection.link.queue_unreliable(frame::SNAPSHOT, &out);
+        } else {
+            connection.paced_fragments.push_back(out);
+        }
+    }
+    if !connection.paced_fragments.is_empty() {
+        connection.paced_at = now.plus(FRAGMENT_PACE_US);
+    }
+    connection.stats.snapshots += 1;
+}
+
+/// Starts the keyframe `done` for the player and makes it the baseline of
+/// the next delta. One that the link does not take is tried again after
+/// `KEYFRAME_EVERY_US`.
+fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, done: EncodedJob) {
+    flush_control(connection, now);
+    if !connection.control_queue.is_empty() {
+        connection.due = true;
+        return;
+    }
+    let tick = done.newest.tick;
+    let kind = if connection.large.awaits_install() {
+        Kind::Install
+    } else {
+        Kind::Keyframe
+    };
+    let sent = match done.payload {
+        Encoded::Whole(payload) => {
+            let message = Message::Snapshot(&payload).to_bytes();
+            let sent = connection.link.send_reliable(&message);
+            if let Ok(id) = sent {
+                connection.large.sent_whole(id, kind);
+            }
+            sent.is_ok()
+        }
+        Encoded::Parts(bytes) => {
+            connection.large.start(Sender {
+                epoch: done.epoch,
+                tick,
+                bytes,
+                kind,
+            });
+            true
+        }
+        Encoded::TooLarge(len) => {
+            too_large(connection, len);
+            return;
+        }
+    };
+    if !sent {
+        owe_keyframe(connection);
+        connection.keyframe_at = Some(now);
+        connection.due = true;
+        return;
+    }
+    connection.stats.keyframes += 1;
+    connection.entity_skips.clear();
+    connection.keyframe_owed = false;
+    connection.keyframe_at = Some(now);
+    connection.stash_unknown = done.newest.parts().stash != sim::Stash::default();
+    let should_pin = connection.confirmed != Confirmed(Some((done.epoch, tick)))
+        && (connection.pinned.as_ref()).is_none_or(|pin| pin.stepped.tick < tick);
+    if let Some(view) = done.filtered_view {
+        let view = lookup_view(connection, tick).unwrap_or(view);
+        record_view(connection, ring, tick, Arc::clone(&view));
+        if should_pin {
+            connection.pinned_view = Some((tick, view));
+        }
+    }
+    if should_pin {
+        connection.pinned = Some(Base {
+            stepped: done.newest,
+            commands: done.applied_now,
+            from_install: false,
+        });
+    }
+}
+
+/// Ends the connection of a player whose snapshot of `len` bytes is larger
+/// than a client takes.
+fn too_large(connection: &mut Connection, len: usize) {
+    connection.control_failed = Some(format!(
+        "the world's snapshot exceeded the {} byte limit ({len} bytes)",
+        MAX_PARTS * PART
+    ));
+}
+
+/// Sends the next parts of the player's large snapshot (`Large::send`),
+/// and after its last part the messages that wait behind it.
+fn send_large(connection: &mut Connection, now: NetTime) {
+    if !connection.control_queue.is_empty() {
+        return;
+    }
+    connection.stats.snapshot_parts += connection.large.send(&mut connection.link);
+    while !connection.large.sending()
+        && !connection.keyframe_owed
+        && let Some(message) = connection.large.behind.pop_front()
+    {
+        send_control(connection, Some(now), message);
     }
 }
 
@@ -3124,6 +3157,7 @@ fn with_view(
 /// a baseline until that keyframe starts.
 fn owe_keyframe(connection: &mut Connection) {
     connection.keyframe_owed = true;
+    connection.encoding = None;
     connection.pinned = None;
     connection.pinned_view = None;
     connection.sent_views.clear();
@@ -3133,12 +3167,11 @@ fn owe_keyframe(connection: &mut Connection) {
     connection.entity_skips.clear();
 }
 
-/// A keyframe for the player started at `now`.
-fn keyframe_started(connection: &mut Connection, now: NetTime) {
-    connection.stats.keyframes += 1;
-    connection.entity_skips.clear();
-    connection.keyframe_owed = false;
-    connection.keyframe_at = Some(now);
+/// The player's next frame is a keyframe, which starts as soon as it can.
+fn keyframe_next(connection: &mut Connection) {
+    owe_keyframe(connection);
+    connection.keyframe_at = None;
+    connection.due = true;
 }
 
 /// When a keyframe the player is owed may start: `KEYFRAME_EVERY_US` after
@@ -3151,11 +3184,16 @@ fn keyframe_allowed_at(connection: &Connection) -> Option<NetTime> {
     Some(last.plus(KEYFRAME_EVERY_US))
 }
 
-/// Whether a keyframe for the player must wait at `now`: for the control
-/// messages queued before it, or for `keyframe_allowed_at`.
+/// Whether a keyframe for the player waits for the player's acks: behind
+/// queued control messages, or for room in the link's window.
+fn keyframe_blocked(connection: &Connection) -> bool {
+    !connection.control_queue.is_empty() || !connection.link.has_room(PART + Large::HEAD)
+}
+
+/// Whether a keyframe for the player must wait at `now`: for the player's
+/// acks, or for `keyframe_allowed_at`.
 fn keyframe_waits(connection: &Connection, now: NetTime) -> bool {
-    !connection.control_queue.is_empty()
-        || keyframe_allowed_at(connection).is_some_and(|at| now < at)
+    keyframe_blocked(connection) || keyframe_allowed_at(connection).is_some_and(|at| now < at)
 }
 
 /// Appends a payload's body: the frame of `now` against `base`, and the
@@ -3666,7 +3704,10 @@ fn record_notice_drop(
 /// window is empty: a part never holds up the session's own messages by
 /// more than itself.
 fn feed_copy(connection: &mut Connection) {
-    if !connection.control_queue.is_empty() || connection.link.reliable_in_flight() > 0 {
+    if !connection.control_queue.is_empty()
+        || connection.large.sending()
+        || connection.link.reliable_in_flight() > 0
+    {
         return;
     }
     let Some(outbound) = connection.copies.front_mut() else {

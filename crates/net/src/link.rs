@@ -586,7 +586,9 @@ pub struct Link {
     held_bytes: usize,
     held_slices: usize,
     delivered: VecDeque<Vec<u8>>,
-    /// Bytes of our messages the peer has acked, each byte counted once.
+    /// Bytes of all our messages so far, and of those the peer has acked,
+    /// each byte counted once.
+    queued_bytes: u64,
     acked_bytes: u64,
 
     acked: VecDeque<u16>,
@@ -636,6 +638,7 @@ impl Link {
             held_bytes: 0,
             held_slices: 0,
             delivered: VecDeque::new(),
+            queued_bytes: 0,
             acked_bytes: 0,
             acked: VecDeque::new(),
             broken: None,
@@ -711,6 +714,30 @@ impl Link {
         self.acked_bytes
     }
 
+    /// Bytes of our messages the peer has not acked.
+    pub fn unacked_bytes(&self) -> usize {
+        (self.queued_bytes - self.acked_bytes) as usize
+    }
+
+    /// Bytes of messages the link sends in one round trip at its rate.
+    pub fn round_trip_bytes(&self) -> usize {
+        let Some(rate) = self.budget.rate else {
+            return usize::MAX;
+        };
+        let rtt = if self.rtt.samples == 0 {
+            INITIAL_RTT_US
+        } else {
+            self.rtt.srtt()
+        };
+        usize::try_from(rate.saturating_mul(rtt) / SECOND_US).unwrap_or(usize::MAX)
+    }
+
+    /// Whether the peer has not yet acked all of our message `id` and of
+    /// those before it (`send_reliable`).
+    pub fn awaits_ack(&self, id: u16) -> bool {
+        self.index(id).is_some()
+    }
+
     /// Whether the window has room for a message of `len` bytes now.
     pub fn has_room(&self, len: usize) -> bool {
         self.window.len() < MAX_IN_FLIGHT && self.window_bytes + len <= MAX_WINDOW_BYTES
@@ -740,6 +767,7 @@ impl Link {
             acked: 0,
         });
         self.window_bytes += data.len();
+        self.queued_bytes += data.len() as u64;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         self.stats.messages_sent += 1;

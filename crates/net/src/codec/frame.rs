@@ -19,8 +19,13 @@ pub struct Check(pub [u8; 8]);
 
 impl Check {
     pub fn of(hash: &SnapshotHash) -> Check {
+        Check::first_of(&hash.0)
+    }
+
+    /// The first 8 bytes of `hash`.
+    pub(super) fn first_of(hash: &[u8; 32]) -> Check {
         let mut check = [0; 8];
-        check.copy_from_slice(&hash.0[..8]);
+        check.copy_from_slice(&hash[..8]);
         Check(check)
     }
 }
@@ -82,6 +87,19 @@ impl FrameHeader {
             check,
         };
         Ok((header, &frame[input.at..]))
+    }
+
+    /// The baseline a delta is decoded against: `base`, which must be there
+    /// unless this is a keyframe's header.
+    pub(super) fn base<'p>(
+        &self,
+        base: Option<&'p Parts>,
+    ) -> Result<Option<&'p Parts>, CodecError> {
+        match (self.baseline, base) {
+            (Some(tick), None) => Err(CodecError::NoBaseline { tick }),
+            (Some(_), base) => Ok(base),
+            (None, _) => Ok(None),
+        }
     }
 }
 
@@ -453,12 +471,19 @@ pub fn rebuild(
     packed: &[u8],
     base: Option<&Parts>,
 ) -> Result<Rebuilt, CodecError> {
-    if let (Some(tick), None) = (header.baseline, base) {
-        return Err(CodecError::NoBaseline { tick });
-    }
-    let base = base.filter(|_| header.baseline.is_some());
-    let parts = decode(base, &unpack(packed)?)?;
-    if Check::of(&parts.hash()) != header.check {
+    let parts = decode(header.base(base)?, &unpack(packed)?)?;
+    let made = Check::of(&parts.hash());
+    rebuilt(header, parts, made)
+}
+
+/// The snapshot of `parts`, whose check is `made`, once it is proved to be
+/// the one `header` names (`rebuild`).
+pub(super) fn rebuilt(
+    header: &FrameHeader,
+    parts: Parts,
+    made: Check,
+) -> Result<Rebuilt, CodecError> {
+    if made != header.check {
         let corrupt_components =
             sim::components::verify_parts_components(&parts.mod_components, &parts.entities);
         return Err(CodecError::Check {

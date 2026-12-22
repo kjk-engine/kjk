@@ -3865,9 +3865,8 @@ fn advance(
         match committed {
             Ok((prepared, announcement, commit_ms)) => {
                 let after = authority.world.snapshot();
-                authority
-                    .solo
-                    .installed(announcement.clone(), &after, authority.world.level());
+                let level = authority.world.level();
+                (authority.solo).installed(announcement.clone(), &after, level, was_reload);
                 if was_reload {
                     // A reload does not replay.
                     authority.record_anew(&after, &folder.0);

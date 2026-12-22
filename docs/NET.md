@@ -55,10 +55,20 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   command, so it sends the commands not acked yet). After 16 frames in a
   row against a baseline it no longer holds, it asks for a keyframe. A
   frame against a baseline newer than every snapshot it holds is not
-  counted: that is the keyframe the host pinned, still on its way over the
-  reliable channel. A keyframe of a big module takes over a second at the
-  link's 256 KB/s, and asking again each time pinned a newer one, so the
-  client never held the keyframe its frames named.
+  counted: that is a keyframe of at most 16 KiB, still on its way over the
+  reliable channel. After a larger one the host sends no difference before
+  the client has it.
+- Large snapshots (`session::parts`, protocol 24): a keyframe of more than
+  16 KiB, and a difference that needs more than 16 fragments, go in parts of
+  16 KiB over the reliable channel. At most one round trip of data and one
+  part are on their way at a time. A notice, a screen or a save's end is sent
+  between two parts, so it does not wait for the whole snapshot. The host
+  sends a player no difference until the player has the large snapshot, so
+  two of them are never on their way to one player. The player's clock
+  reports go by themselves meanwhile, one for each snapshot interval. A
+  snapshot may have up to 32 MiB (2,048 parts). A player who needs a larger
+  one is removed, and is told its size and the limit. The host's own player
+  gets a large snapshot in one message of at most 4 MiB.
 - The link keeps a record of its last 256 packets. A packet still in
   flight when its slot is taken is declared lost then, and the walks over
   the records (resend, loss, the oldest in flight) skip a slot that holds
@@ -89,9 +99,18 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   so the animation the host started shows as far in as the host has it
   (QUIRKS.md Q-0072); its place is corrected
   as before (50 ms half-life, a snap past 64 units).
-- Installs: clients plan in parallel, commit locally, `check_after`;
-  the world resumes when all loaded or after 30 s (a late loader catches
-  up). Each `Installer` keeps built areas (`session::AreaCache`). A
+- Installs: clients plan in parallel, commit locally, `check_after`, and
+  go on from the state after the party entered the module, as the host
+  does. The world resumes when all loaded or after 30 s (a late loader
+  catches up). A guest cannot compute the result when the host loads a save
+  in place. It cannot either when it was sent a keyframe and the world keeps
+  modules it left before, because a keyframe has only the digest of those.
+  `Installed` tells such a guest that the result's keyframe follows, and the
+  host sends it at once, while the guest builds the level. The guest starts
+  from that keyframe, so it plays at the resume. When the world waits only
+  for such downloads, it waits at most 6 s more (`KEYFRAME_WAIT_US`). Then
+  it goes on, and the guest plays when its keyframe has arrived. Each
+  `Installer` keeps built areas (`session::AreaCache`). A
   player still building the level it joined in when an install starts
   hands that level over first, then the install's (`provide_level`). A
   world made from a snapshot alone, as a guest's is, takes back what the

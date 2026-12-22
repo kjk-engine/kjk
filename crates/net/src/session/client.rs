@@ -32,7 +32,10 @@
 //! announcement, it checks the plan, installs over the stopped snapshot
 //! and compares the result with the announced one: equal, the result is
 //! the new epoch's first baseline, computed, not sent; different, it says
-//! so and gets a keyframe. It plays again at `Resume`.
+//! so and gets a keyframe. A client that cannot compute the result is told
+//! so with the announcement (`Message::Installed`), and the host sends the
+//! result's keyframe while the client builds the level. The client starts
+//! from that keyframe. It plays again at `Resume`.
 //!
 //! **Rejoining.** A session that times out with a seat token, when
 //! `ClientConfig::rejoin_us` allows, joins again (`ClientEvent::Rejoining`):
@@ -43,6 +46,7 @@
 //! whose accept was lost leaves the next one the same token); from the
 //! welcome it is a join like the first.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -56,11 +60,10 @@ use super::msg::{
     ClockReport, Commands, CopyAssembly, Fragment, InstallRequest, LevelRequest, MAX_COMMANDS,
     Message, Payload, Welcome,
 };
+use super::parts::{Assembly, CellPart};
 pub use super::rebase::RebaseOn;
 use super::rebase::{self, Beside, Bolts, Done, Job, Rebaser, Steps};
-use crate::codec::{
-    Begun, CLIENT_RING, Check, ClientRing, CodecError, FrameHeader, Rebuilt, rebuild,
-};
+use crate::codec::{Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Rebuilt};
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::{self, Link};
 use crate::wire::{self, Class, Header, WireError, frame};
@@ -200,7 +203,8 @@ pub enum ClientEvent {
     /// The host is installing a module: plan it, then `provide_level`.
     Installing(InstallRequest),
     /// The install is committed here; `agreed` if its result is the
-    /// host's (else a keyframe follows).
+    /// host's, computed here or taken from the host's keyframe (else a
+    /// keyframe follows).
     Installed {
         epoch: u16,
         agreed: bool,
@@ -370,8 +374,10 @@ pub struct ClientStats {
     /// What the host reported of this seat's commands.
     pub host_late: u64,
     pub host_substituted: u64,
-    /// Installs whose result was the host's, and those that differed.
+    /// Installs whose result was the host's, those of them that started
+    /// from the host's keyframe, and those that differed.
     pub installs_agreed: u64,
+    pub installs_sent: u64,
     pub installs_differed: u64,
     /// Mod component sections that failed their per-section BLAKE3 digest on
     /// a failed snapshot frame rebuild (Phase 2B.3).
@@ -444,12 +450,40 @@ struct Reassembly {
     parts: Vec<Option<Vec<u8>>>,
 }
 
+/// A snapshot that came over the reliable channel, not read yet.
+struct Arrived<'a> {
+    /// The epoch and tick of one that came in parts, in the cell form.
+    cell: Option<(u16, u64)>,
+    bytes: Cow<'a, [u8]>,
+}
+
+impl Arrived<'_> {
+    fn read(&self) -> Result<Payload<'_>, WireError> {
+        match self.cell {
+            None => Payload::read(&self.bytes),
+            Some((epoch, tick)) => Payload::read_cell(epoch, tick, &self.bytes),
+        }
+    }
+
+    fn into_owned(self) -> Arrived<'static> {
+        Arrived {
+            cell: self.cell,
+            bytes: Cow::Owned(self.bytes.into_owned()),
+        }
+    }
+}
+
 /// An install in progress here.
 struct Install {
     /// The snapshot the host stopped at, rebuilt.
     before: Option<Snapshot>,
     announced: Option<(u16, sim::Announcement)>,
     level: Option<Level>,
+    /// The host sends the result's keyframe, which this client starts from.
+    sent: bool,
+    /// The newest keyframe of the announced epoch, kept until the level is
+    /// here.
+    keyframe: Option<Arrived<'static>>,
     /// Whether the host had heard this client loaded the world the install
     /// leaves. That world goes on if the host abandons the install. A new
     /// level sent while the install runs (`Message::Level`) replaces that
@@ -584,6 +618,8 @@ struct Session {
     /// Seat commands of rebuilt snapshots, by tick.
     seat_commands: VecDeque<(u64, TickInput)>,
     reassembly: VecDeque<Reassembly>,
+    /// The large snapshot coming in parts, by its epoch and tick.
+    large: Assembly<(u16, u64)>,
     /// The level this side's authority copy is in.
     level: Option<Level>,
     /// The level asked for, not yet provided.
@@ -1048,6 +1084,7 @@ impl Client {
             ring: ClientRing::new(0, self.ring_size()),
             seat_commands: VecDeque::new(),
             reassembly: VecDeque::new(),
+            large: Assembly::default(),
             level: None,
             wanted: None,
             install: None,
@@ -1147,7 +1184,7 @@ impl Client {
             return;
         };
         if fragment.count == 1 {
-            self.take_payload(now, fragment.bytes, false, true);
+            self.take_payload(now, Payload::read(fragment.bytes), false, true);
             return;
         }
         let rebuilding =
@@ -1190,7 +1227,29 @@ impl Client {
                 return;
             };
             let whole: Vec<u8> = held.parts.into_iter().flatten().flatten().collect();
-            self.take_payload(now, &whole, false, true);
+            self.take_payload(now, Payload::read(&whole), false, true);
+        }
+    }
+
+    /// Takes a snapshot that came over the reliable channel. A keyframe of
+    /// the epoch an install announced waits there for the level
+    /// (`try_commit`).
+    fn take_snapshot(&mut self, now: NetTime, arrived: Arrived<'_>) {
+        let State::Connected(session) = &mut self.state else {
+            return;
+        };
+        let payload = arrived.read();
+        if let Some(install) = &mut session.install
+            && let Some((epoch, _)) = &install.announced
+            && let Ok(payload) = &payload
+            && payload.header.epoch == *epoch
+            && payload.header.baseline.is_none()
+        {
+            install.keyframe = Some(arrived.into_owned());
+            self.land_rebuild(true);
+            self.try_commit(now);
+        } else if self.take_payload(now, payload, true, true).is_some() {
+            self.try_start(now);
         }
     }
 
@@ -1199,7 +1258,7 @@ impl Client {
     fn take_payload(
         &mut self,
         now: NetTime,
-        bytes: &[u8],
+        payload: Result<Payload<'_>, WireError>,
         reliable: bool,
         allow_beside: bool,
     ) -> Option<u64> {
@@ -1217,16 +1276,11 @@ impl Client {
             return None;
         };
         let stats = &mut session.stats;
-        let (payload, header) = match Payload::read(bytes)
-            .ok()
-            .and_then(|payload| Some((payload, FrameHeader::read(payload.frame).ok()?.0)))
-        {
-            Some(read) => read,
-            None => {
-                stats.malformed += 1;
-                return None;
-            }
+        let Ok(payload) = payload else {
+            stats.malformed += 1;
+            return None;
         };
+        let header = payload.header;
         if header.epoch != session.ring.epoch() {
             stats.other_epoch += 1;
             return None;
@@ -1260,18 +1314,19 @@ impl Client {
             newest: session.ring.newest().map(|newest| newest.tick),
         };
         if allow_beside && self.config.rebuild_beside {
-            match session.ring.begin(payload.frame) {
-                Ok(Begun::New {
-                    header: _, base, ..
-                }) => {
-                    let frame: Arc<[u8]> = payload.frame.into();
-                    let (given, given_base) = (frame.clone(), base.clone());
-                    let thread = REBUILDS.run(move || rebuild_frame(&given, given_base.as_deref()));
-                    if let Some(thread) = thread {
+            match session.ring.begin(header, payload.packed) {
+                Ok(Begun::New { base, .. }) => {
+                    let frame = Packed {
+                        header,
+                        form: payload.form,
+                        delta: payload.packed.into(),
+                        base,
+                    };
+                    let given = frame.clone();
+                    if let Some(thread) = REBUILDS.run(move || given.rebuild()) {
                         session.rebuilding = Some(Rebuilding {
                             thread,
                             frame,
-                            base,
                             after,
                         });
                         return None;
@@ -1284,7 +1339,7 @@ impl Client {
                 }
             }
         }
-        match session.ring.receive(payload.frame) {
+        match (session.ring).receive_read(header, payload.form, payload.packed) {
             Ok(rebuilt) => counted(
                 &mut session.stats,
                 &mut session.kept,
@@ -1319,12 +1374,9 @@ impl Client {
         let Rebuilding {
             thread,
             frame,
-            base,
             after,
         } = rebuilding;
-        let result = thread
-            .wait()
-            .unwrap_or_else(|| rebuild_frame(&frame, base.as_deref()));
+        let result = thread.wait().unwrap_or_else(|| frame.rebuild());
         match result.and_then(|rebuilt| session.ring.keep(rebuilt)) {
             Ok(rebuilt) => counted(
                 &mut session.stats,
@@ -1396,6 +1448,7 @@ impl Client {
         let needs_settled_ring = !matches!(
             message,
             Message::Snapshot(_)
+                | Message::CellSnapshot(_)
                 | Message::Notice(_)
                 | Message::Screen(_)
                 | Message::Sound(_)
@@ -1439,12 +1492,29 @@ impl Client {
                 self.events.push_back(ClientEvent::NeedLevel(request));
             }
             Message::Snapshot(payload) => {
-                if self.take_payload(now, payload, true, true).is_some() {
-                    self.try_start(now);
+                let bytes = payload.into();
+                self.take_snapshot(now, Arrived { cell: None, bytes });
+            }
+            Message::CellSnapshot(CellPart {
+                cell,
+                epoch,
+                tick,
+                part,
+            }) => {
+                if cell != 0 {
+                    session.stats.malformed += 1;
+                } else if let Some(bytes) = session.large.take((epoch, tick), &part) {
+                    let cell = Some((epoch, tick));
+                    let bytes = bytes.into();
+                    self.take_snapshot(now, Arrived { cell, bytes });
                 }
             }
             Message::Installing { request, payload } => {
-                let tick = self.take_payload(now, payload, true, false);
+                // An empty payload: the host has nothing this client could
+                // build the snapshot on, and sends the result's keyframe.
+                let tick = (!payload.is_empty())
+                    .then(|| self.take_payload(now, Payload::read(payload), true, false))
+                    .flatten();
                 let State::Connected(session) = &mut self.state else {
                     return;
                 };
@@ -1465,6 +1535,8 @@ impl Client {
                     before,
                     announced: None,
                     level: None,
+                    sent: false,
+                    keyframe: None,
                     told_loaded,
                 });
                 // The actions held name the world this install leaves.
@@ -1475,7 +1547,7 @@ impl Client {
                 self.events.push_back(ClientEvent::Installing(request));
             }
             Message::Hold { payload } => {
-                let tick = self.take_payload(now, payload, true, false);
+                let tick = self.take_payload(now, Payload::read(payload), true, false);
                 let State::Connected(session) = &mut self.state else {
                     return;
                 };
@@ -1500,11 +1572,13 @@ impl Client {
             }
             Message::Installed {
                 epoch,
+                keyframe,
                 announcement,
             } => {
                 match &mut session.install {
                     Some(install) => {
                         install.announced = Some((epoch, announcement));
+                        install.sent = keyframe;
                         drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
                     }
                     // Joined while the host was installing: nothing to
@@ -1715,8 +1789,25 @@ impl Client {
         if session.play.is_some() || session.install.is_some() || session.wanted.is_some() {
             return;
         }
-        let (Some(level), Some(newest)) = (&session.level, session.ring.newest()) else {
+        let epoch = session.epoch;
+        let Some(loaded) = self.play_newest(now) else {
             return;
+        };
+        if let State::Connected(session) = &mut self.state {
+            tell_loaded(session, &loaded, &mut self.unsent);
+        }
+        self.events.push_back(ClientEvent::Loaded { epoch });
+    }
+
+    /// Plays from the newest snapshot, if the level and one are here.
+    /// Returns what tells the host so (an encoded `Message::Loaded`). The
+    /// session ends if no world can be made of the snapshot.
+    fn play_newest(&mut self, now: NetTime) -> Option<Vec<u8>> {
+        let State::Connected(session) = &mut self.state else {
+            return None;
+        };
+        let (Some(level), Some(newest)) = (&session.level, session.ring.newest()) else {
+            return None;
         };
         let snapshot = newest.snapshot.clone();
         let world = match SimWorld::from_snapshot_with_rules(
@@ -1727,36 +1818,36 @@ impl Client {
             Ok(world) => world,
             Err(error) => {
                 self.leave(now, Refusal::Level(other_world(&error)));
-                return;
+                return None;
             }
         };
-        let check = Check::of(&snapshot.hash());
         let loaded = Message::Loaded {
             epoch: session.epoch,
             tick: snapshot.tick,
-            check,
+            check: Check::of(&snapshot.hash()),
         };
-        tell_loaded(session, &loaded.to_bytes(), &mut self.unsent);
         session.play = Some(Play::new(world, &snapshot, session.seat));
         session.fresh = false;
-        self.events.push_back(ClientEvent::Loaded {
-            epoch: session.epoch,
-        });
+        Some(loaded.to_bytes())
     }
 
     /// Commits an install here once the plan and the announcement are both
-    /// in: see the module docs.
+    /// in, and the result's keyframe too when the host sends it: see the
+    /// module docs.
     fn try_commit(&mut self, now: NetTime) {
         let State::Connected(session) = &mut self.state else {
             return;
         };
-        let Some(install) = &session.install else {
+        let Some(install) = &mut session.install else {
             return;
         };
         let (Some((epoch, announcement)), Some(level)) = (&install.announced, &install.level)
         else {
             return;
         };
+        if install.sent && install.keyframe.is_none() {
+            return;
+        }
         let host_target = session.host_target;
         let (epoch, announcement, level) = (
             *epoch,
@@ -1775,11 +1866,12 @@ impl Client {
             return;
         }
         let tick = announcement.tick;
+        let keyframe = install.keyframe.take();
         let digest_only_stash = install
             .before
             .as_ref()
             .is_some_and(|before| before.stash.is_digest_only());
-        let committed = (!digest_only_stash)
+        let committed = (keyframe.is_none() && !digest_only_stash)
             .then(|| {
                 install
                     .before
@@ -1798,6 +1890,12 @@ impl Client {
                         Some((world, after))
                     })
                     .filter(|(_, after)| announcement.check_after(after).is_ok())
+                    // The announcement tells of the state before the party
+                    // enters. The host goes on from the one after that.
+                    .map(|(mut world, _)| {
+                        let entered = world.snapshot();
+                        (world, entered)
+                    })
             })
             .flatten();
         session.install = None;
@@ -1809,32 +1907,39 @@ impl Client {
         session.seat_commands.retain(|(kept, _)| *kept == tick);
         session.level = Some(level);
         session.reassembly.clear();
-        let agreed = committed.is_some();
-        let check = match committed {
-            Some((world, after)) => {
+        let old = session.play.take();
+        let loaded = |check| Message::Loaded { epoch, tick, check }.to_bytes();
+        let started = match (committed, keyframe) {
+            (Some((world, after)), _) => {
                 let check = Check::of(&after.hash());
-                session.stats.installs_agreed += 1;
                 session
                     .ring
                     .begin_epoch(epoch, Some(Rebuilt::of(after.clone())));
-                let mut play = Play::new(world, &after, session.seat);
-                if let Some(old) = &session.play {
-                    play.correction = old.correction;
-                }
-                session.play = Some(play);
+                session.play = Some(Play::new(world, &after, session.seat));
                 session.fresh = false;
-                check
+                Some(loaded(check))
             }
-            None => {
-                if !digest_only_stash {
-                    session.stats.installs_differed += 1;
-                }
+            (None, Some(keyframe)) => {
+                session.stats.installs_sent += 1;
                 session.ring.begin_epoch(epoch, None);
-                session.play = None;
-                Check([0; 8])
+                self.take_payload(now, keyframe.read(), true, false);
+                self.play_newest(now)
+            }
+            (None, None) => {
+                session.ring.begin_epoch(epoch, None);
+                None
             }
         };
-        let loaded = Message::Loaded { epoch, tick, check }.to_bytes();
+        let State::Connected(session) = &mut self.state else {
+            return;
+        };
+        let agreed = started.is_some();
+        session.stats.installs_agreed += u64::from(agreed);
+        session.stats.installs_differed += u64::from(!agreed && !digest_only_stash);
+        if let (Some(play), Some(old)) = (&mut session.play, old) {
+            play.correction = old.correction;
+        }
+        let loaded = started.unwrap_or_else(|| loaded(Check([0; 8])));
         if self.hold_loaded {
             self.withheld = Some(loaded);
         } else {
@@ -2517,23 +2622,30 @@ struct AfterRebuild {
 }
 
 /// A payload's frame being rebuilt on the net rebuild thread
-/// (`ClientConfig::rebuild_beside`). It keeps the frame and its baseline's
-/// parts, which the caller rebuilds it from if the job fails, and what
-/// the payload brought with the frame.
+/// (`ClientConfig::rebuild_beside`). It keeps the frame, which the caller
+/// rebuilds if the job fails, and what the payload brought with it.
 #[derive(Debug)]
 struct Rebuilding {
     thread: Queued<Result<Rebuilt, CodecError>>,
-    frame: Arc<[u8]>,
-    base: Option<Arc<Parts>>,
+    frame: Packed,
     after: AfterRebuild,
 }
 
 static REBUILDS: Worker = Worker::new("net rebuild");
 
-/// Reads a frame's header and rebuilds the frame against `base`.
-fn rebuild_frame(frame: &[u8], base: Option<&Parts>) -> Result<Rebuilt, CodecError> {
-    let (header, delta) = FrameHeader::read(frame)?;
-    rebuild(&header, delta, base)
+/// A payload's packed delta and the parts of its baseline.
+#[derive(Debug, Clone)]
+struct Packed {
+    header: FrameHeader,
+    form: Form,
+    delta: Arc<[u8]>,
+    base: Option<Arc<Parts>>,
+}
+
+impl Packed {
+    fn rebuild(&self) -> Result<Rebuilt, CodecError> {
+        (self.form).rebuild(&self.header, &self.delta, self.base.as_deref())
+    }
 }
 
 /// Takes what a payload brought once its frame is rebuilt and kept, and

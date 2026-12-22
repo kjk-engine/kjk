@@ -10,8 +10,10 @@
 //!   2 Level      0 name text, digest 32   (a stage: arena, course)
 //!                1 announcement (KJKA)     (a module)
 //!   3 Snapshot   payload                   (a keyframe, or a delta too large)
-//!   4 Installing request, payload          (the pre-install snapshot)
-//!   5 Installed  epoch u16, announcement
+//!   4 Installing request, payload          (the pre-install snapshot; empty
+//!                when the client has none that the host can build on)
+//!   5 Installed  epoch u16, keyframe u8 (1: the result's keyframe follows,
+//!                and the client starts from it), announcement
 //!   6 Resume     tick varint
 //!   7 Action     a player's action (`sim::action`)   (client to host)
 
@@ -43,6 +45,9 @@
 //!                all discrete mod notices for one seat on one tick)
 //!  25 ClientMods count varint, (mod_id text)*  (client to host: active
 //!                client-only mod IDs for lobby display)
+//!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
+//!                parts varint, bytes   (host to client: a snapshot too
+//!                large for 3, in parts: `parts`)
 //! request   = game text, module text, arrival text, seats u8, players u8
 //! payload   = since varint, every u8, varint(len) codec frame,
 //!             seats varint, (seat u8, command)*    seats rising
@@ -67,7 +72,8 @@
 
 use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
 
-use crate::codec::Check;
+use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
+use crate::codec::{Check, Form, FrameHeader};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
 
 /// The most commands one commands frame carries (256 ms at 125 Hz).
@@ -102,6 +108,7 @@ const CLOSED: u8 = 20;
 // Tags 21..=23 are reserved for PR #883 (Multi-PC co-op lobby messages).
 const MOD_NOTICES: u8 = 24;
 const CLIENT_MODS: u8 = 25;
+const CELL_SNAPSHOT: u8 = 29;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -112,9 +119,9 @@ pub const MAX_MOD_NOTICES_PER_BATCH: usize = 16;
 /// part only when nothing else of its reliable channel is in flight, so a
 /// message after it (an install, a notice) waits for one part at most:
 /// ~62 ms at the default budget.
-pub const SAVE_PART: usize = 16 * 1024;
+pub const SAVE_PART: usize = PART;
 /// The most parts of one save copy: 32 MiB.
-pub const MAX_SAVE_PARTS: usize = 2048;
+pub const MAX_SAVE_PARTS: usize = MAX_PARTS;
 
 /// One part of a save copy (I30 P17): copy `copy`'s part `part` of
 /// `parts`; every part but the last carries `SAVE_PART` bytes. The bytes
@@ -140,42 +147,31 @@ impl<'a> SavePart<'a> {
                 bytes,
             })
     }
+
+    fn part(&self) -> Part<'a> {
+        Part {
+            part: self.part,
+            parts: self.parts,
+            bytes: self.bytes,
+        }
+    }
 }
 
 /// A save copy coming in part by part, in order (the reliable channel's).
 /// A copy is kept whole or not at all.
 #[derive(Debug, Default)]
-pub struct CopyAssembly {
-    /// The copy being joined, the part expected next and its count.
-    next: Option<(u32, usize, usize)>,
-    bytes: Vec<u8>,
-}
+pub struct CopyAssembly(Assembly<u32>);
 
 impl CopyAssembly {
-    /// Takes `part`, and returns the copy when it was the last. A part that
-    /// does not follow the one before starts over: a first part (another
-    /// copy after a cut) begins anew, any other is dropped. Either way,
-    /// what was held is dropped.
+    /// Takes `part`, and returns the copy when it was the last
+    /// (`Assembly::take`).
     pub fn take(&mut self, part: &SavePart<'_>) -> Option<Vec<u8>> {
-        if self.next != Some((part.copy, part.part, part.parts)) {
-            self.next = None;
-            self.bytes.clear();
-            if part.part != 0 {
-                return None;
-            }
-        }
-        self.bytes.extend_from_slice(part.bytes);
-        if part.part + 1 == part.parts {
-            self.next = None;
-            return Some(std::mem::take(&mut self.bytes));
-        }
-        self.next = Some((part.copy, part.part + 1, part.parts));
-        None
+        self.0.take(part.copy, &part.part())
     }
 
     /// Bytes held for a copy not yet whole.
     pub fn held(&self) -> usize {
-        self.bytes.len()
+        self.0.held()
     }
 }
 
@@ -272,9 +268,12 @@ pub enum Message<'a> {
         request: InstallRequest,
         payload: &'a [u8],
     },
-    /// The host installed; `epoch` starts with the install's result.
+    /// The host installed; `epoch` starts with the install's result. With
+    /// `keyframe`, the result's keyframe follows, and the client starts
+    /// from it instead of installing by itself.
     Installed {
         epoch: u16,
+        keyframe: bool,
         announcement: Announcement,
     },
     /// The world steps again after `tick`.
@@ -336,6 +335,8 @@ pub enum Message<'a> {
     },
     /// Client-only mod display IDs sent reliably after join for the lobby.
     ClientMods(Vec<String>),
+    /// A part of a snapshot too large for `Snapshot`.
+    CellSnapshot(CellPart<'a>),
 }
 
 impl Message<'_> {
@@ -382,10 +383,12 @@ impl Message<'_> {
             }
             Message::Installed {
                 epoch,
+                keyframe,
                 announcement,
             } => {
                 out.push(INSTALLED);
                 put_u16(out, *epoch);
+                out.push(u8::from(*keyframe));
                 out.extend_from_slice(&announcement.encode());
             }
             Message::Resume { tick } => {
@@ -423,9 +426,7 @@ impl Message<'_> {
             Message::SaveCopy(part) => {
                 out.push(SAVE_COPY);
                 put_varint(out, u64::from(part.copy));
-                put_varint(out, part.part as u64);
-                put_varint(out, part.parts as u64);
-                out.extend_from_slice(part.bytes);
+                part.part().put(out);
             }
             Message::Hold { payload } => {
                 out.push(HOLD);
@@ -475,6 +476,13 @@ impl Message<'_> {
                 for id in items {
                     put_text(out, id);
                 }
+            }
+            Message::CellSnapshot(part) => {
+                out.push(CELL_SNAPSHOT);
+                put_varint(out, u64::from(part.cell));
+                put_u16(out, part.epoch);
+                put_varint(out, part.tick);
+                part.part.put(out);
             }
         }
     }
@@ -550,6 +558,11 @@ impl Message<'_> {
             },
             INSTALLED => Message::Installed {
                 epoch: input.u16("epoch")?,
+                keyframe: match input.u8("keyframe")? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::Invalid { what: "keyframe" }),
+                },
                 announcement: announcement(input.rest())?,
             },
             RESUME => Message::Resume {
@@ -582,17 +595,7 @@ impl Message<'_> {
             SAVE_COPY => {
                 let copy = u32::try_from(input.varint("copy")?)
                     .map_err(|_| WireError::Invalid { what: "copy" })?;
-                let part = input.count("save part", MAX_SAVE_PARTS)?;
-                let parts = input.count("save parts", MAX_SAVE_PARTS)?;
-                let bytes = input.rest();
-                let last = part + 1 == parts;
-                if part >= parts
-                    || bytes.is_empty()
-                    || bytes.len() > SAVE_PART
-                    || (!last && bytes.len() != SAVE_PART)
-                {
-                    return Err(WireError::Invalid { what: "save part" });
-                }
+                let Part { part, parts, bytes } = Part::read(&mut input, "save part")?;
                 Message::SaveCopy(SavePart {
                     copy,
                     part,
@@ -648,6 +651,13 @@ impl Message<'_> {
                 }
                 Message::ClientMods(mods)
             }
+            CELL_SNAPSHOT => Message::CellSnapshot(CellPart {
+                cell: u32::try_from(input.varint("cell")?)
+                    .map_err(|_| WireError::Invalid { what: "cell" })?,
+                epoch: input.u16("epoch")?,
+                tick: input.varint("tick")?,
+                part: Part::read(&mut input, "snapshot part")?,
+            }),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -1035,27 +1045,65 @@ impl ClockReport {
 /// baseline's to decode: `read_seats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Payload<'a> {
-    /// Microseconds from the tick's step to the send.
+    /// Microseconds from the tick's step to the send. Only an unreliable
+    /// payload's is read.
     pub since_us: u64,
-    /// The host's snapshot interval for this client, in ticks.
+    /// The host's snapshot interval for this client, in ticks. Only an
+    /// unreliable payload's is read.
     pub every: u8,
-    /// The codec frame (`codec::FrameHeader` and delta).
-    pub frame: &'a [u8],
+    /// Which snapshot this is, and what its delta is made against.
+    pub header: FrameHeader,
+    /// How `packed` is coded.
+    pub form: Form,
+    /// The packed delta (`codec::pack`).
+    pub packed: &'a [u8],
     seats: &'a [u8],
 }
 
 impl<'a> Payload<'a> {
-    /// Reads the parts of a payload.
+    /// Reads a classic payload.
     pub fn read(bytes: &'a [u8]) -> Result<Payload<'a>, WireError> {
         let mut input = Reader::new(bytes);
         let since_us = input.varint("since")?;
         let every = input.u8("every")?;
         let len = input.count("frame", wire::MAX_MESSAGE)?;
         let frame = input.take(len, "frame")?;
+        let (header, packed) =
+            FrameHeader::read(frame).map_err(|_| WireError::Invalid { what: "frame" })?;
         Ok(Payload {
             since_us,
             every,
-            frame,
+            header,
+            form: Form::Classic,
+            packed,
+            seats: input.rest(),
+        })
+    }
+
+    /// Reads the joined bytes of the snapshot of `tick` that came in parts
+    /// (`parts`).
+    pub fn read_cell(epoch: u16, tick: u64, bytes: &'a [u8]) -> Result<Payload<'a>, WireError> {
+        let mut input = Reader::new(bytes);
+        let baseline = match input.varint("baseline")? {
+            0 => None,
+            back => Some(
+                tick.checked_sub(back)
+                    .ok_or(WireError::Invalid { what: "baseline" })?,
+            ),
+        };
+        let check = Check(input.array("check")?);
+        let len = input.count("exact", MAX_PARTS * PART)?;
+        Ok(Payload {
+            since_us: 0,
+            every: 1,
+            header: FrameHeader {
+                epoch,
+                tick,
+                baseline,
+                check,
+            },
+            form: Form::Cell,
+            packed: input.take(len, "exact")?,
             seats: input.rest(),
         })
     }
@@ -1075,6 +1123,14 @@ impl<'a> Payload<'a> {
             last = Some(seat);
             let before = base.get(Seat(seat)).copied().unwrap_or(Command::default());
             commands.insert(Seat(seat), read_command(&mut input, &before)?);
+        }
+        if self.form == Form::Cell {
+            // What the player only sees, and what only the player knows. A
+            // later host may send some, which this build does not read.
+            for what in ["view only", "private"] {
+                let len = input.count(what, MAX_PARTS * PART)?;
+                input.take(len, what)?;
+            }
         }
         input.finish()?;
         Ok(commands)
@@ -1098,6 +1154,23 @@ pub fn put_payload_body_for(
 ) {
     put_varint(out, frame.len() as u64);
     out.extend_from_slice(frame);
+    put_seats(out, commands, base, only_seat);
+}
+
+/// Appends what follows the cell form of a snapshot sent in parts
+/// (`parts`): the seat commands, and the two sections that are always empty
+/// yet.
+pub fn put_cell_seats(
+    out: &mut Vec<u8>,
+    commands: &TickInput,
+    base: &TickInput,
+    only_seat: Option<Seat>,
+) {
+    put_seats(out, commands, base, only_seat);
+    out.extend_from_slice(&[0, 0]);
+}
+
+fn put_seats(out: &mut Vec<u8>, commands: &TickInput, base: &TickInput, only_seat: Option<Seat>) {
     if let Some(seat) = only_seat {
         if let Some(command) = commands.get(seat) {
             put_varint(out, 1);

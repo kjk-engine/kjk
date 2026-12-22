@@ -28,6 +28,14 @@ pub(super) fn run(probes: &mut Probes) {
     filtered_join_agrees(probes);
     action_flood(probes);
     reports_with_large_snapshots(probes);
+    one_large_snapshot_in_flight(probes);
+    notice_passes_keyframe(probes);
+    install_after_midgame_join(probes);
+    entering_changes_the_state(probes);
+    slow_download_holds_the_world(probes);
+    install_abandoned_in_a_keyframe(probes);
+    movie_after_a_join(probes);
+    large_worlds(probes);
 }
 
 // ---------------------------------------------------------------------------
@@ -61,6 +69,9 @@ struct Table {
     steps_at: Option<NetTime>,
     /// When the host has built the level it installs.
     built_at: Option<NetTime>,
+    /// Whether entering the last module changed the state that its install
+    /// made.
+    entering_changed: bool,
     happened: Vec<(NetTime, ServerEvent)>,
     /// The players' actions the host took.
     actions: Vec<(Seat, sim::action::Action)>,
@@ -105,6 +116,7 @@ impl Table {
             level: 0,
             steps_at: Some(NetTime(TICK_US)),
             built_at: None,
+            entering_changed: false,
             happened: Vec::new(),
             actions: Vec::new(),
         }
@@ -144,6 +156,22 @@ impl Table {
         };
         self.net.set_path(at, self.host_at, of(up));
         self.net.set_path(self.host_at, at, of(down));
+    }
+
+    /// The world keeps about `bytes` bytes that no codec makes smaller
+    /// (`explored`).
+    fn explore(&mut self, bytes: usize, seed: u64) {
+        self.change(|state| state.explored = explored(bytes, seed));
+    }
+
+    /// Changes the host's world between two ticks.
+    fn change(&mut self, change: impl FnOnce(&mut Snapshot)) {
+        let mut snapshot = self.world.snapshot();
+        change(&mut snapshot);
+        let level = &self.levels[self.level];
+        if let Err(error) = self.world.restore_from(&snapshot, level) {
+            panic!("the probe's world: {error}");
+        }
     }
 
     /// The host stops its world and starts on the next of `levels`.
@@ -198,7 +226,9 @@ impl Table {
             let after = (self.world.install(level.clone(), None))
                 .unwrap_or_else(|error| panic!("the probe's install: {error}"));
             if let Some(announcement) = sim::Announcement::new(&level, None, &after) {
-                self.server.installed(self.now, announcement, &after);
+                let entered = self.world.snapshot();
+                self.entering_changed = entered.hash() != after.hash();
+                self.server.installed(self.now, announcement, &entered);
             }
         } else if self.built_at.is_none()
             && self.steps_at.is_none()
@@ -268,9 +298,55 @@ impl Table {
         (self.server.stats().connections.into_iter()).find(|connection| connection.peer == at)
     }
 
+    /// When `guest` first heard an event that `is` tells, after `from`.
+    fn heard_at(
+        &self,
+        guest: usize,
+        from: NetTime,
+        is: impl Fn(&ClientEvent) -> bool,
+    ) -> Option<NetTime> {
+        (self.guests[guest].heard.iter())
+            .find(|(at, event)| *at >= from && is(event))
+            .map(|(at, _)| *at)
+    }
+
+    /// Plays until the host has let `guest` in, and stops before the host
+    /// sends it anything more than its welcome. The world does not step.
+    fn let_in(&mut self, guest: usize) {
+        for _ in 0..3_000 {
+            self.now = self.now.plus(TURN_US);
+            self.receive();
+            if self.connection(guest).is_some() {
+                return;
+            }
+            self.play();
+            self.send();
+        }
+    }
+
+    /// Plays until `done`, a turn at a time and at most `us`. Returns when
+    /// that was.
+    fn run_until(&mut self, us: u64, done: impl Fn(&Table) -> bool) -> Option<NetTime> {
+        let end = self.now.plus(us);
+        while self.now < end {
+            if done(self) {
+                return Some(self.now);
+            }
+            self.run(TURN_US, |_| {});
+        }
+        None
+    }
+
     /// The keyframes the host sent `guest`.
     fn keyframes(&self, guest: usize) -> u64 {
         (self.connection(guest)).map_or(0, |connection| connection.stats.keyframes)
+    }
+
+    /// How often a guest told the host it has another state after an install.
+    fn differed(&self) -> usize {
+        (self.happened.iter())
+            .filter(|(_, event)| matches!(event, ServerEvent::InstallDiffers { .. }))
+            .count()
     }
 
     /// Why guests left, in order.
@@ -298,6 +374,19 @@ fn arena_then_ground() -> Vec<Level> {
 /// A link that delays each packet `delay_ms`, and nothing else.
 fn delayed(delay_ms: u64) -> Conditions {
     conditions(delay_ms, 0, 0, 1)
+}
+
+/// A link of `kbps` that delays each packet `delay_ms`.
+fn narrow(delay_ms: u64, kbps: u64) -> Conditions {
+    Conditions {
+        rate_bps: Some(kbps * 1_000),
+        ..delayed(delay_ms)
+    }
+}
+
+/// How long after `from` it was at `to`, in milliseconds.
+fn ms_since(from: Option<NetTime>, to: Option<NetTime>) -> Option<u64> {
+    Some(to?.since(from?) / 1_000)
 }
 
 /// `bytes` bytes of explored map that no codec makes smaller. Two calls
@@ -614,7 +703,7 @@ fn midgame(seats: u8, wanderers: u16) -> Table {
         Ok(world)
     });
     let world = world.unwrap_or_else(|error| panic!("the probe's world: {error}"));
-    Table::of(world, seats, 5_000_000, vec![second, first])
+    Table::of(world, seats, 30_000_000, vec![second, first])
 }
 
 /// D10. A guest of a session of five seats is not heard for 1.5 s. The host
@@ -704,10 +793,7 @@ fn filtered_join_agrees(probes: &mut Probes) {
     let mut table = Table::new(6, 48, 1_000_000, arena_then_ground());
     let guest = table.join(delayed(20), 300_000);
     table.run(3_000_000, |_| {});
-    let differs = (table.happened.iter())
-        .filter(|(_, event)| matches!(event, ServerEvent::InstallDiffers { .. }))
-        .count();
-    let sent = table.keyframes(guest);
+    let (differs, sent) = (table.differed(), table.keyframes(guest));
     probes.check(
         "a guest agrees in a session of six seats",
         "one keyframe for the whole join, and no difference reported",
@@ -794,5 +880,256 @@ fn reports_with_large_snapshots(probes: &mut Probes) {
         "at least 10 reports in a second of snapshots over 16 fragments, and at most one for each of its 62 snapshots",
         (10..=63).contains(&heard),
         format!("{heard} reports, {whole:?} snapshots in fragments"),
+    );
+}
+
+/// D2 (a). Every difference is over 24 KB, on a link of 1 Mbps, which moves
+/// five of them in a second.
+fn one_large_snapshot_in_flight(probes: &mut Probes) {
+    const BYTES: usize = 24_000;
+    let mut table = Table::new(1, 0, 1_000_000, arena_then_ground());
+    let guest = table.join(narrow(50, 1_000), 0);
+    table.run(2_000_000, |_| {});
+    let joined = table.plays(guest);
+    let rebuilt = |table: &Table| table.guests[guest].client.stats().rebuilt;
+    let before = rebuilt(&table);
+    let mut most = 0;
+    table.run(8_000_000, |table| {
+        table.explore(BYTES, table.tick);
+        most = most.max(table.connection(guest).map_or(0, |c| c.window_bytes));
+    });
+    let arrived = rebuilt(&table) - before;
+    probes.check(
+        "one large snapshot at a time",
+        "with every difference over 24 KB on a link of 1 Mbps the window never has two of them, and at least 16 arrive in 8 s",
+        joined && table.left().is_empty() && most < 2 * BYTES && arrived >= 16,
+        format!(
+            "joined: {joined}, at most {most} bytes in the window, {arrived} snapshots rebuilt, left: {:?}",
+            table.left()
+        ),
+    );
+}
+
+/// D2 (b) and D4. A guest needs a keyframe of 300 KiB on a link of 1 Mbps
+/// with a round trip of 200 ms. The host tells it something 200 ms after
+/// the keyframe started.
+fn notice_passes_keyframe(probes: &mut Probes) {
+    let mut table = Table::new(1, 8, 1_000_000, arena_then_ground());
+    table.explore(300 << 10, 1);
+    let guest = table.join(narrow(100, 1_000), 0);
+    let started = table.run_until(3_000_000, |table| table.keyframes(guest) > 0);
+    table.run(200_000, |_| {});
+    let told = table.now;
+    table.server.notice(Seat(0), "over here");
+    let rebuilt = |table: &Table| table.guests[guest].client.stats().rebuilt > 0;
+    let arrived = table.run_until(12_000_000, rebuilt);
+    let early =
+        (table.connection(guest)).map_or(0, |c| c.stats.snapshots + c.stats.reliable_deltas);
+    table.run(2_000_000, |_| {});
+    let heard = table.heard_at(guest, told, |event| matches!(event, ClientEvent::Notice(_)));
+    let (keyframe, notice) = (ms_since(started, arrived), ms_since(Some(told), heard));
+    probes.check(
+        "a notice passes a keyframe",
+        "at 1 Mbps a keyframe of 300 KiB arrives within 6 s, a notice sent meanwhile within 1.5 s, and no difference is sent before the guest has the keyframe",
+        keyframe.is_some_and(|ms| ms <= 6_000)
+            && notice.is_some_and(|ms| ms <= 1_500)
+            && early == 0
+            && table.plays(guest),
+        format!(
+            "keyframe after {keyframe:?} ms, notice after {notice:?} ms, {early} differences before the keyframe arrived, left: {:?}",
+            table.left()
+        ),
+    );
+}
+
+/// D5. A guest joins a world that keeps a module it left, on a link of
+/// 1.5 Mbps. Then the host changes the module. The guest builds the level
+/// for 2.5 s, and its first own frame must follow the resume at once.
+fn install_after_midgame_join(probes: &mut Probes) {
+    let mut table = midgame(1, 8);
+    table.explore(300 << 10, 1);
+    let guest = table.join(narrow(20, 1_500), 2_500_000);
+    let joined = table.run_until(8_000_000, |table| table.plays(guest));
+    table.run(1_000_000, |_| {});
+    let from = table.now;
+    table.install();
+    table.run(500_000, |_| {});
+    let resumed = table.run_until(10_000_000, |table| {
+        (table.heard_at(guest, from, |event| {
+            matches!(event, ClientEvent::Resumed { .. })
+        }))
+        .is_some()
+    });
+    let played = table.run_until(10_000_000, |table| table.plays(guest));
+    let stands = ms_since(resumed, played);
+    probes.check(
+        "a guest that joined later plays at the resume",
+        "after a module change its first own frame comes within 100 ms of the resume",
+        joined.is_some() && stands.is_some_and(|ms| ms < 100),
+        format!(
+            "joined: {}, resumed {:?} ms after the change began, stood still for {stands:?} ms",
+            joined.is_some(),
+            ms_since(Some(from), resumed)
+        ),
+    );
+}
+
+/// D5. The players play an animation, which stops as they enter the next
+/// module. That is after the state that the host announces. The guest must go
+/// on from the state after it, as the host does.
+fn entering_changes_the_state(probes: &mut Probes) {
+    let mut table = Table::new(1, 8, 1_000_000, arena_then_ground());
+    let guest = table.join(delayed(20), 0);
+    table.run(1_000_000, |_| {});
+    let (joined, before) = (table.plays(guest), table.keyframes(guest));
+    table.change(|state| {
+        let acting = sim::combat::idle::Acting {
+            animation: 1,
+            since: state.time_ms,
+            ms: 60_000,
+            ..Default::default()
+        };
+        for fighter in (state.entities.iter_mut()).filter_map(|entity| entity.fighter.as_mut()) {
+            fighter.acting = Some(acting);
+        }
+    });
+    table.run(100_000, |_| {});
+    table.install();
+    table.run(2_000_000, |_| {});
+    let (differed, more) = (table.differed(), table.keyframes(guest) - before);
+    let changed = table.entering_changed;
+    probes.check(
+        "a guest enters a module as the host does",
+        "after a module change that stops the players' animations the guest has the host's state, and gets no keyframe",
+        joined && changed && table.plays(guest) && differed == 0 && more == 0,
+        format!(
+            "joined: {joined}, entering changed the state: {changed}, plays: {}, {differed} differences, {more} new keyframes",
+            table.plays(guest)
+        ),
+    );
+}
+
+/// D5, the wait. Of two guests one needs 20 s for the keyframe of an
+/// install's result. The world waits for it 6 s, and it plays later.
+fn slow_download_holds_the_world(probes: &mut Probes) {
+    let mut table = midgame(2, 8);
+    let first = table.join(delayed(10), 200_000);
+    let second = table.join(narrow(20, 250), 200_000);
+    table.run_until(20_000_000, |table| {
+        table.plays(first) && table.plays(second)
+    });
+    let joined = table.plays(first) && table.plays(second);
+    table.explore(600 << 10, 1);
+    let from = table.now;
+    table.install();
+    table.run(HOST_BUILDS_US * 2, |_| {});
+    let resumed = table.run_until(25_000_000, |table| table.steps_at.is_some());
+    let played = table.run_until(40_000_000, |table| {
+        table.plays(first) && table.plays(second)
+    });
+    let (waited, whole) = (ms_since(Some(from), resumed), ms_since(Some(from), played));
+    probes.check(
+        "the world waits 6 s for a download",
+        "with a guest whose keyframe takes 20 s the world goes on 6 to 7 s after the module change began, and that guest plays in the end",
+        joined
+            && waited.is_some_and(|ms| (6_000..=7_000).contains(&ms))
+            && whole.is_some()
+            && table.left().is_empty(),
+        format!(
+            "joined: {joined}, the world went on after {waited:?} ms, both played after {whole:?} ms, left: {:?}",
+            table.left()
+        ),
+    );
+}
+
+/// 2.3. The host starts on a module while a guest's keyframe is on its way,
+/// and then gives it up. The guest must still get into the world.
+fn install_abandoned_in_a_keyframe(probes: &mut Probes) {
+    let mut table = Table::new(1, 8, 1_000_000, arena_then_ground());
+    table.explore(300 << 10, 1);
+    let guest = table.join(narrow(50, 1_000), 0);
+    let started = table.run_until(3_000_000, |table| table.keyframes(guest) > 0);
+    table.run(500_000, |_| {});
+    table.install();
+    table.run(HOST_BUILDS_US / 2, |_| {});
+    let now = table.now;
+    table.server.abandon_install(now);
+    table.built_at = None;
+    table.level -= 1;
+    let played = table.run_until(12_000_000, |table| table.plays(guest));
+    probes.check(
+        "an install given up while a keyframe is on its way",
+        "the guest plays in the world that goes on, within 8 s",
+        started.is_some() && ms_since(Some(now), played).is_some_and(|ms| ms <= 8_000),
+        format!(
+            "played after {:?} ms, left: {:?}",
+            ms_since(Some(now), played),
+            table.left()
+        ),
+    );
+}
+
+/// 2.3. A movie begins as a guest joins: before its keyframe, and while the
+/// keyframe is on its way. The guest must see the world held behind the
+/// movie, and play when the movie ends.
+fn movie_after_a_join(probes: &mut Probes) {
+    for (when, sending) in [("directly", false), ("half a second", true)] {
+        let mut table = Table::new(1, 8, 1_000_000, arena_then_ground());
+        table.explore(300 << 10, 1);
+        let guest = table.join(narrow(50, 1_000), 0);
+        table.let_in(guest);
+        if sending {
+            table.run(500_000, |_| {});
+        }
+        let from = table.now;
+        table.server.hold();
+        table.steps_at = None;
+        // The movie lasts 6 s: `build` starts the world again only once the
+        // server lets it.
+        table.run(6_000_000, |_| {});
+        let is_held = |event: &ClientEvent| matches!(event, ClientEvent::Held { tick: Some(_) });
+        let held = table.heard_at(guest, from, is_held);
+        let shown = table.guests[guest].client.stats().rebuilt > 0;
+        let now = table.now;
+        table.server.release(now);
+        let played = table.run_until(2_000_000, |table| table.plays(guest));
+        probes.check(
+            &format!("a movie begins {when} after a join"),
+            "the guest hears of the hold with the snapshot it stopped at, and plays within 500 ms of the movie's end",
+            held.is_some()
+                && shown
+                && ms_since(Some(now), played).is_some_and(|ms| ms <= 500)
+                && table.left().is_empty(),
+            format!(
+                "held after {:?} ms, played after {:?} ms, left: {:?}",
+                ms_since(Some(from), held),
+                ms_since(Some(now), played),
+                table.left()
+            ),
+        );
+    }
+}
+
+/// D7. A world of 6 MiB, more than one message has room for, and one of
+/// 40 MiB, more than a client unpacks.
+fn large_worlds(probes: &mut Probes) {
+    let run = |bytes: usize, us: u64| {
+        let mut table = Table::new(1, 0, 1_000_000, arena_then_ground());
+        table.explore(bytes, 1);
+        let guest = table.join(narrow(5, 100_000), 0);
+        table.run_until(us, |table| table.plays(guest) || !table.left().is_empty());
+        let keyframes = table.keyframes(guest);
+        (table.plays(guest), keyframes, table.left())
+    };
+    let ((plays, keyframes, left), (huge_plays, _, refused)) =
+        (run(6 << 20, 40_000_000), run(40 << 20, 3_000_000));
+    probes.check(
+        "worlds of 6 MiB and of 40 MiB",
+        "a guest gets the first with one keyframe, and is told the size and the limit of the second",
+        plays
+            && keyframes == 1
+            && !huge_plays
+            && refused.iter().any(|why| why.contains("33554432 byte limit")),
+        format!("6 MiB: plays {plays}, {keyframes} keyframes, left {left:?}; 40 MiB: plays {huge_plays}, left {refused:?}"),
     );
 }

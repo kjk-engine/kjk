@@ -34,6 +34,7 @@ pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
 pub mod msg;
+pub mod parts;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rebase;
