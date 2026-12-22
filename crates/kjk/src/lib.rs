@@ -173,6 +173,7 @@ probes!(
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
+    net_cells_verb,
     net_codec_verb,
     net_feel_verb,
     net_margins_verb,

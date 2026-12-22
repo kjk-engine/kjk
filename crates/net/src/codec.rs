@@ -339,22 +339,35 @@ fn put_masked(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
     let groups = now.len().div_ceil(8);
     let mask_at = out.len();
     out.resize(mask_at + groups.div_ceil(8), 0);
-    for (group, (before, after)) in base.chunks(8).zip(now.chunks(8)).enumerate() {
-        if before == after {
-            continue;
+    // Eight bytes as one number, the last group filled up with zeros.
+    let number = |bytes: &[u8]| {
+        let mut whole = [0; 8];
+        whole[..bytes.len()].copy_from_slice(bytes);
+        u64::from_le_bytes(whole)
+    };
+    let mut put = |group: usize, mut change: u64| {
+        if change == 0 {
+            return;
         }
         out[mask_at + group / 8] |= 1 << (group % 8);
         let bytes_at = out.len();
         out.push(0);
-        let mut bytes = 0u8;
-        for (bit, (a, b)) in before.iter().zip(after).enumerate() {
-            if a != b {
-                bytes |= 1 << bit;
-                out.push(a ^ b);
-            }
+        while change != 0 {
+            let byte = change.trailing_zeros() / 8;
+            out[bytes_at] |= 1 << byte;
+            out.push((change >> (byte * 8)) as u8);
+            change &= !(0xff << (byte * 8));
         }
-        out[bytes_at] = bytes;
+    };
+    let (before, before_rest) = base.as_chunks::<8>();
+    let (after, after_rest) = now.as_chunks::<8>();
+    for (group, (before, after)) in before.iter().zip(after).enumerate() {
+        put(
+            group,
+            u64::from_le_bytes(*before) ^ u64::from_le_bytes(*after),
+        );
     }
+    put(after.len(), number(before_rest) ^ number(after_rest));
 }
 
 /// The entity list's walk: both lists by id, runs of one op kind written

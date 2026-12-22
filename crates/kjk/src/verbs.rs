@@ -898,6 +898,23 @@ pub(crate) fn run(
                 back,
                 sample,
             } => net_bandwidth_verb::bandwidth(&discover(), &recording, (every, &back, sample)),
+            NetVerb::Crafts {
+                ships,
+                loss,
+                seconds,
+                seed,
+            } => net_cells_verb::crafts(&ships, &loss, seconds, seed),
+            NetVerb::Pilot {
+                space,
+                interior,
+                ping,
+                count,
+            } => net_cells_verb::pilot(&discover(), &space, &interior, ping, count),
+            NetVerb::SnapshotTime {
+                recording,
+                entities,
+                rounds,
+            } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
             NetVerb::Session { only, soak_minutes } => {
                 net_session_verb::session(&discover(), only.as_deref(), soak_minutes)
             }
@@ -1497,6 +1514,43 @@ pub(crate) enum NetVerb {
     Feel {
         host: std::path::PathBuf,
         player: std::path::PathBuf,
+    },
+    /// The bytes that a battle with many ships takes, for one player
+    Crafts {
+        /// How many ships
+        #[arg(long, value_delimiter = ',', default_value = "64,300")]
+        ships: Vec<usize>,
+        /// How many datagrams are lost
+        #[arg(long, default_value = "5%")]
+        loss: String,
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
+    /// How long a client's correction takes when it predicts in one cell and
+    /// a second cell is active
+    Pilot {
+        /// A recording that stands for the cell round the ship
+        space: std::path::PathBuf,
+        /// A recording that stands for the ship's interior
+        interior: std::path::PathBuf,
+        /// Round trip, ms
+        #[arg(long, default_value_t = 250)]
+        ping: u64,
+        /// How many corrections
+        #[arg(long, default_value_t = 1000)]
+        count: usize,
+    },
+    /// How long each step takes from a world's snapshot to the world that a
+    /// client restores, by the number of entities
+    SnapshotTime {
+        /// A recording with creatures
+        recording: std::path::PathBuf,
+        #[arg(long, value_delimiter = ',', default_value = "100,500,1000,5000")]
+        entities: Vec<usize>,
+        #[arg(long, default_value_t = 200)]
+        rounds: usize,
     },
     /// What a host's snapshots cost a client, from one of its recordings:
     /// KB/s by baseline age, by entity kind and by record field group
