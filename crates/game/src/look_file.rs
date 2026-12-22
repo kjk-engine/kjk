@@ -314,6 +314,14 @@ impl TrafficLane {
                 size: 0.44,
                 height: 14.0,
             },
+            flight: None,
+            bank_deg: 30.0,
+            rest_s: 0.0,
+            delay_s: 0.0,
+            fade_m: 0.0,
+            fade_end_m: 0.0,
+            wing: 1,
+            wing_gap_m: 0.0,
         };
         (ship, lane)
     }

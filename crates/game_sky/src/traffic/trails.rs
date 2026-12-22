@@ -26,7 +26,7 @@ use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
 use kjk_game::sky_file::traffic::{Lane, Trail};
 use kjk_game::sky_now::{Reader, SkyNow, Suns};
 
-use super::{Drawn, Light, light, place};
+use super::{Drawn, Light, Spot, light, place};
 use crate::{SHADERS, SKY_TABLE};
 
 /// The points along a trail (`STEPS` in `sky_trail.wesl`).
@@ -165,15 +165,21 @@ fn points(
     into: &mut Vec<Point>,
 ) {
     let metres = lane.metres();
-    let speed = (metres / lane.round_s()).max(0.1);
+    let speed = (metres / lane.flight_s()).max(0.1);
     let closes = lane.closes();
-    let (at, turn, size, rounds) = place(lane, index, ship, seconds);
+    let Spot {
+        at,
+        turn,
+        size,
+        rounds,
+        there,
+    } = place(lane, index, ship, seconds);
     let round = rounds.floor();
     let before = place(lane, index, ship, seconds - 0.05);
-    let way = (at - before.0).normalize_or_zero();
+    let way = (at - before.at).normalize_or_zero();
     // The ship may fly faster or slower here than on the whole path.
-    let here = if before.3.floor() == round {
-        f64::from(at.distance(before.0) / 0.05).max(0.1)
+    let here = if before.rounds.floor() == round {
+        f64::from(at.distance(before.at) / 0.05).max(0.1)
     } else {
         speed
     };
@@ -182,24 +188,28 @@ fn points(
     let blown = Vec3::new(wind.x, wind.y, 0.0) * trail.waver as f32;
     let across = Vec3::new(-blown.y, blown.x, 0.4 * blown.length());
     let along = |step: usize| (step as f64 / (STEPS - 1) as f64).powf(1.4);
-    let left = |step: usize| seconds - start - along(step) * trail.length / speed;
+    let left = |step: usize| seconds - start - along(step) * trail.length / here;
     let mut places = [Vec3::ZERO; STEPS];
     let mut began = [0.0f32; STEPS];
     let mut last = at;
     for step in 0..STEPS {
-        let (at, _, _, then) = place(lane, index, ship, left(step));
+        let was = place(lane, index, ship, left(step));
+        let then = was.rounds;
         // Where an open path starts, the ship has come out of nowhere.
         let since = match (closes, then.floor() == round, lane.speed < 0.0) {
             (true, ..) => 1.0,
             (_, false, _) => 0.0,
             (_, _, false) => then - round,
+            (_, _, true) if lane.flight.is_some() => then - round,
             (_, _, true) => round + 1.0 - then,
         };
         if since > 0.0 {
-            last = at;
+            last = was.at;
         }
         places[step] = last;
-        began[step] = (since * metres / (0.2 * trail.length)).clamp(0.0, 1.0) as f32;
+        began[step] = (since * lane.round_s() * speed / (0.2 * trail.length)).clamp(0.0, 1.0)
+            as f32
+            * was.there.min(there);
     }
     stir(&mut places);
     for step in 0..STEPS {
@@ -287,10 +297,16 @@ pub(super) fn draw(
             let Some(faces) = shapes.faces.get(number).filter(|_| kind.glint > 0.0) else {
                 continue;
             };
-            let (at, turn, size, _) = place(lane, index, ship, seconds);
+            let Spot {
+                at,
+                turn,
+                size,
+                there,
+                ..
+            } = place(lane, index, ship, seconds);
             let (at, turn) = (game_to_bevy() * at, (game_to_bevy() * turn).normalize());
             let size = size * kind.size as f32;
-            let light = mirrored(faces, (at, turn), eye, &suns) * size * size;
+            let light = mirrored(faces, (at, turn), eye, &suns) * size * size * there;
             all.push(Point {
                 at: at.extend(0.0),
                 look: (light * kind.glint as f32).extend(0.0),

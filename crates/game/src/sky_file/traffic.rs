@@ -4,6 +4,7 @@
 use bevy::math::{Quat, Vec3};
 use toml_edit::{Item, Table};
 
+use super::flight::Flight;
 use super::{Keys, colour, names, numbers, tables};
 
 /// The most ships one lane may have.
@@ -75,7 +76,8 @@ pub struct Stop {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Path {
-    /// Straight from stop to stop. `turns` has one turn (x, y, z, w) for each
+    /// With times of their own, straight from stop to stop. Otherwise the stops
+    /// are the corners of a flight (`Lane::flight`). `turns` has one turn (x, y, z, w) for each
     /// stop, or none when the ships face the way they fly.
     Stops {
         stops: Vec<Stop>,
@@ -116,6 +118,21 @@ pub struct Lane {
     /// Added to the path's height, in metres.
     pub height: f64,
     pub variation: Variation,
+    /// The flight over the stops of a path without times and turns.
+    pub flight: Option<Flight>,
+    /// How far a ship may lean into a turn, in degrees.
+    pub bank_deg: f64,
+    /// How long no ship of the lane is in the air after each flight, and how
+    /// late its first one starts, in seconds.
+    pub rest_s: f64,
+    pub delay_s: f64,
+    /// Over how many metres a ship comes out of the haze at the start of an
+    /// open flight, and goes into it at the end.
+    pub fade_m: f64,
+    pub fade_end_m: f64,
+    /// How many ships fly together, and how far apart, in metres.
+    pub wing: usize,
+    pub wing_gap_m: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,6 +146,8 @@ pub struct Traffic {
 pub struct Placed {
     pub at: Vec3,
     pub turn: Quat,
+    /// How much of it is there, from 0 to 1.
+    pub there: f32,
 }
 
 fn vec3(at: [f64; 3]) -> Vec3 {
@@ -147,8 +166,22 @@ fn facing(way: Vec3) -> Quat {
 }
 
 impl Lane {
-    /// How long one round of the path takes, in seconds.
+    /// How many ships it has, with those of every group.
+    pub fn ships(&self) -> usize {
+        self.count * self.wing
+    }
+
+    /// How long a ship is in the air on one round, in seconds.
+    pub fn flight_s(&self) -> f64 {
+        (self.flight.as_ref()).map_or_else(|| self.round_s(), |flight| flight.seconds().into())
+    }
+
+    /// How long one round of the path takes, in seconds, with the rest after
+    /// it.
     pub fn round_s(&self) -> f64 {
+        if let Some(flight) = &self.flight {
+            return f64::from(flight.seconds()) + self.rest_s;
+        }
         match &self.path {
             Path::Stops { stops, .. } => {
                 let last = stops.last().map_or(0.0, |stop| stop.time);
@@ -165,6 +198,9 @@ impl Lane {
 
     /// How long the path is, in metres.
     pub fn metres(&self) -> f64 {
+        if let Some(flight) = &self.flight {
+            return flight.length().into();
+        }
         match &self.path {
             Path::Stops { stops, .. } => (stops.windows(2))
                 .map(|pair| f64::from(vec3(pair[0].at).distance(vec3(pair[1].at))))
@@ -190,6 +226,26 @@ impl Lane {
     /// there is turned.
     pub fn place(&self, share: f64) -> Placed {
         let up = Vec3::Z * self.height as f32;
+        if let Some(flight) = &self.flight {
+            let seconds = (share * self.round_s()) as f32;
+            let flown = flight.at(seconds);
+            let there = match (seconds > flight.seconds(), self.closes()) {
+                (true, _) => 0.0,
+                (_, true) => 1.0,
+                (_, false) => {
+                    let share = |metres: f32, over: f64| metres / (over as f32).max(1.0);
+                    let part = share(flown.along, self.fade_m)
+                        .min(share(flight.length() - flown.along, self.fade_end_m))
+                        .min(1.0);
+                    part * part * (3.0 - 2.0 * part)
+                }
+            };
+            return Placed {
+                at: flown.at + up,
+                turn: flown.turn,
+                there,
+            };
+        }
         let back = self.speed < 0.0;
         let mut placed = match &self.path {
             Path::Ellipse {
@@ -201,6 +257,7 @@ impl Lane {
                 Placed {
                     at: vec3(*centre) + vec3([radius_x * cos, radius_y * sin, 0.0]),
                     turn: facing(vec3([-radius_x * sin, radius_y * cos, 0.0])),
+                    there: 1.0,
                 }
             }
             Path::Stops { stops, turns } => {
@@ -220,6 +277,7 @@ impl Lane {
                 Placed {
                     at: vec3(a.at).lerp(vec3(b.at), part),
                     turn,
+                    there: 1.0,
                 }
             }
         };
@@ -420,6 +478,14 @@ fn lane(table: &Table, kinds: &[Kind]) -> Result<Lane, String> {
             height: 0.0,
         },
         name: name.clone(),
+        flight: None,
+        bank_deg: 30.0,
+        rest_s: 0.0,
+        delay_s: 0.0,
+        fade_m: 0.0,
+        fade_end_m: 0.0,
+        wing: 1,
+        wing_gap_m: 40.0,
     };
     keys.number("speed", &mut lane.speed, -2000.0..=2000.0)?;
     keys.number("height", &mut lane.height, -5000.0..=5000.0)?;
@@ -429,7 +495,31 @@ fn lane(table: &Table, kinds: &[Kind]) -> Result<Lane, String> {
     keys.number("vary_speed", &mut vary.speed, 0.0..=1.0)?;
     keys.number("vary_size", &mut vary.size, 0.0..=1.0)?;
     keys.number("vary_height", &mut vary.height, 0.0..=1000.0)?;
+    let mut end_speed = lane.speed.abs();
+    let mut wing = 1.0;
+    keys.number("end_speed", &mut end_speed, 1.0..=20_000.0)?;
+    keys.number("bank_deg", &mut lane.bank_deg, 1.0..=80.0)?;
+    keys.number("rest_s", &mut lane.rest_s, 0.0..=3600.0)?;
+    keys.number("delay_s", &mut lane.delay_s, 0.0..=3600.0)?;
+    keys.number("wing", &mut wing, 1.0..=16.0)?;
+    keys.number("wing_gap_m", &mut lane.wing_gap_m, 1.0..=2000.0)?;
+    keys.number("fade_m", &mut lane.fade_m, 0.0..=50_000.0)?;
+    lane.fade_end_m = lane.fade_m;
+    keys.number("fade_end_m", &mut lane.fade_end_m, 0.0..=50_000.0)?;
     keys.done()?;
+    lane.wing = wing as usize;
+    if let Path::Stops { stops, turns } = &lane.path
+        && !timed
+        && turns.is_empty()
+    {
+        let mut points: Vec<Vec3> = stops.iter().map(|stop| vec3(stop.at)).collect();
+        if lane.speed < 0.0 {
+            points.reverse();
+        }
+        let speeds = (lane.speed.abs().max(1.0) as f32, end_speed as f32);
+        let bank = (lane.bank_deg as f32).to_radians();
+        lane.flight = Some(Flight::new(&points, speeds, bank, lane.closes()));
+    }
     Ok(lane)
 }
 

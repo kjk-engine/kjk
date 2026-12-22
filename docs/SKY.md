@@ -101,17 +101,32 @@ glint = 1.0                          # how strongly its metal reflects the sky a
 [[lane]]
 name = "to the port"
 ships = ["freighter"]                # the kinds that take turns
-points = [[-400, 100, 150], [100, 300, 160], [500, 900, 150]]
-closed = false                       # with true the last point leads back to the first
-count = 4                            # how many ships, evenly spaced
-speed = 40.0                         # metres a second; below 0 they fly the other way
+points = [[15000, 7000, 1500], [3200, 2300, 420], [-500, 900, 45]]
+speed = 190.0                        # metres a second; below 0 they fly the other way
+end_speed = 70.0                     # what it slows down or speeds up to, evenly
+rest_s = 40.0                        # how long none is in the air after each flight
+fade_m = 2500.0                      # over how many metres it comes out of the haze
+fade_end_m = 40.0                    # and goes into it at its end
 ```
 
 **The path of a lane** is either a list of `points` or an ellipse. An ellipse has a `centre`, a `radius_x` and a `radius_y`.
 
+**A lane with `points` alone is a real flight.** The points are the corners of a flight plan: straight legs, joined by turns. A turn is as wide as the speed asks for at the largest bank, so a ship passes inside the point and not through it. The nose always points along the path, and the ship leans into each turn.
+
+- `bank_deg` is the largest bank, 30 degrees by default. At 30 degrees a turn at 70 m/s has a radius of 870 m, and at 190 m/s one of 6.4 km. kjk Studio says so when a turn has no room.
+- `closed = true` leads from the last point back to the first. `count` puts that many ships on the lane, evenly spaced.
+- `delay_s` starts the lane later, so that several lanes do not start together.
+- `wing` puts that many ships into each flight, in a loose formation, `wing_gap_m` metres apart.
+- An open lane should start and end where no player can see it: far away, with a fade, or behind something.
+
+**A lane with `times` follows its points exactly**, straight from one to the next. `kjk sky-ships` writes such lanes.
+
 - `times` gives each point the second at which a ship is there, from 0. `speed` is then a factor of those times, and 1 by default.
 - `turns` gives each point the ship's turn as a quaternion (x, y, z, w). Without it a ship faces the way it flies.
-- A path with `times` or `turns` is closed when its last point is its first. A ship on an open path starts again at its first point.
+- The path is closed when its last point is its first. A ship on an open path starts again at its first point.
+
+For every lane:
+
 - `height` is added to every point, in metres.
 - `vary_spacing`, `vary_speed`, `vary_size` and `vary_radius` make the ships of a lane uneven, each as a share from 0 to 1. `vary_height` does so in metres. All are 0 by default.
 

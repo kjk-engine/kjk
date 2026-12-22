@@ -12,6 +12,7 @@
 use bevy::math::Vec3;
 use toml_edit::{DocumentMut, Item, Table};
 
+pub mod flight;
 pub mod traffic;
 
 /// The shader and the bake have room for two lights with shadows.

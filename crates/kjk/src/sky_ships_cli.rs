@@ -32,7 +32,11 @@ struct Ship {
 fn placed(ir: &ModelIr, clip: &AnimationIr, frame: Mat4, node: usize, time: f32) -> Placed {
     let world = frame * kjk_game::scene::to_mat4(&pose(ir, clip, 1.0, time)[node]);
     let (_, turn, at) = world.to_scale_rotation_translation();
-    Placed { at, turn }
+    Placed {
+        at,
+        turn,
+        there: 1.0,
+    }
 }
 
 fn between(a: &(f32, Placed), b: &(f32, Placed), time: f32) -> Placed {
@@ -40,6 +44,7 @@ fn between(a: &(f32, Placed), b: &(f32, Placed), time: f32) -> Placed {
     Placed {
         at: a.1.at.lerp(b.1.at, part),
         turn: a.1.turn.lerp(b.1.turn, part),
+        there: 1.0,
     }
 }
 
@@ -54,7 +59,11 @@ fn fixed(ir: &ModelIr, clip: &AnimationIr, lead: usize, other: usize) -> bool {
         let pose = pose(ir, clip, 1.0, time);
         let world = |node: usize| kjk_game::scene::to_mat4(&pose[node]);
         let (_, turn, at) = (world(lead).inverse() * world(other)).to_scale_rotation_translation();
-        Placed { at, turn }
+        Placed {
+            at,
+            turn,
+            there: 1.0,
+        }
     };
     let first = beside(0.0);
     first.at.length() <= ONE_SHIP_M

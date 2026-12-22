@@ -14,7 +14,8 @@ struct Ship {
     // w 1 when it was there a frame ago too.
     was_at: vec4<f32>,
     was_turn: vec4<f32>,
-    // x its glint, y the farthest corner from its middle (metres).
+    // x its glint, y the farthest corner from its middle (metres), z how much
+    // of it is there.
     more: vec4<f32>,
 }
 
@@ -44,8 +45,8 @@ struct Varyings {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) was_world: vec3<f32>,
-    // How much it is metal.
-    @location(4) @interpolate(flat) metal: f32,
+    // How much it is metal, and how much of it is there.
+    @location(4) @interpolate(flat) metal: vec2<f32>,
 }
 
 // The shortest a ship is drawn, in pixels, so that the raster does not lose
@@ -72,7 +73,7 @@ fn vertex(
     let size = ship.at.w * select(1.0, grown, long > 0.0);
     out.world = ship.at.xyz + turned(ship.turn, at * size);
     out.was_world = ship.was_at.xyz + turned(ship.was_turn, at * size);
-    out.metal = 0.75 * min(ship.more.x, 1.0);
+    out.metal = vec2<f32>(0.75 * min(ship.more.x, 1.0), ship.more.z);
     out.normal = turned(ship.turn, normal);
     out.uv = uv;
     out.position = position_world_to_clip(out.world);
@@ -117,10 +118,10 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     if light.air.w > 0.5 {
         around = textureSampleLevel(sky_tex, sky_sampler, view_uv(mirrored), 0.0).rgb;
     }
-    var colour = mix(own * lit, bare * around, in.metal);
+    var colour = mix(own * lit, bare * around, in.metal.x);
     if light.air.w > 0.5 {
         let behind = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
-        colour = mix(behind, colour, exp(-light.air.rgb * far));
+        colour = mix(behind, colour, exp(-light.air.rgb * far) * in.metal.y);
     }
     if light.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));

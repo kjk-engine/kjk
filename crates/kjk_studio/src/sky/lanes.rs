@@ -267,6 +267,12 @@ pub(crate) fn in_view(
         };
         let up = Vec3::Z * lane.height as f32;
         let along: Vec<Vec3> = match &lane.path {
+            _ if lane.flight.is_some() => (0..=240)
+                .map(|step| {
+                    let flown = f64::from(step) / 240.0 * lane.flight_s() / lane.round_s();
+                    lane.place(flown.min(0.999_999)).at
+                })
+                .collect(),
             Path::Stops { stops, .. } => stops.iter().map(|stop| vec3(stop.at) + up).collect(),
             Path::Ellipse { .. } => (0..=96)
                 .map(|step| lane.place(f64::from(step) / 96.0).at)
@@ -494,6 +500,66 @@ fn one_lane(
             "How much larger the largest ship is than the smallest.",
         ),
     ];
+    if let Some(flight) = &lane.flight {
+        rows.extend([
+            (
+                "end_speed",
+                "End speed",
+                f64::from(flight.end_speed()),
+                1.0..=600.0,
+                "What the ship slows down or speeds up to, in meters a second.",
+            ),
+            (
+                "bank_deg",
+                "Largest bank",
+                lane.bank_deg,
+                5.0..=70.0,
+                "How far a ship may lean into a turn, in degrees. More makes tighter turns.",
+            ),
+            (
+                "rest_s",
+                "Rest",
+                lane.rest_s,
+                0.0..=600.0,
+                "How long no ship is in the air after each flight, in seconds.",
+            ),
+            (
+                "delay_s",
+                "Delay",
+                lane.delay_s,
+                0.0..=600.0,
+                "How much later the lane starts, in seconds.",
+            ),
+            (
+                "wing",
+                "Group",
+                lane.wing as f64,
+                1.0..=9.0,
+                "How many ships fly together.",
+            ),
+            (
+                "wing_gap_m",
+                "Group spacing",
+                lane.wing_gap_m,
+                5.0..=300.0,
+                "How far apart the ships of a group are, in meters.",
+            ),
+            (
+                "fade_m",
+                "Fade in",
+                lane.fade_m,
+                0.0..=8000.0,
+                "Over how many meters a ship comes out of the haze at the start.",
+            ),
+            (
+                "fade_end_m",
+                "Fade out",
+                lane.fade_end_m,
+                0.0..=8000.0,
+                "Over how many meters a ship goes into the haze at the end.",
+            ),
+        ]);
+    }
     if let Path::Ellipse {
         radius_x, radius_y, ..
     } = &lane.path
@@ -535,7 +601,7 @@ fn one_lane(
                     log: false,
                 },
             );
-            if key == "count" {
+            if key == "count" || key == "wing" {
                 // A slider gives parts of a ship too.
                 for change in &mut own {
                     if let Change::Set(_, item) = change
@@ -548,6 +614,17 @@ fn one_lane(
             changes.append(&mut own);
         }
     });
+    for tight in lane.flight.iter().flat_map(|flight| &flight.tight) {
+        ui.colored_label(
+            egui::Color32::from_rgb(255, 190, 90),
+            format!(
+                "The turn at point {} has a radius of {:.0} m. The speed asks for {:.0} m.",
+                tight.point + 1,
+                tight.got_m,
+                tight.wanted_m
+            ),
+        );
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label("Kinds")
             .on_hover_text("The ships that take turns on the lane.");

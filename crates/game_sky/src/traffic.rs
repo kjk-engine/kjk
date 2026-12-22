@@ -57,7 +57,8 @@ struct ShipNow {
     /// w 1 when it was there a frame ago too, and not at the path's end.
     was_at: Vec4,
     was_turn: Vec4,
-    /// x its glint, y the farthest corner from its middle (metres).
+    /// x its glint, y the farthest corner from its middle (metres), z how much
+    /// of it is there.
     more: Vec4,
 }
 
@@ -300,8 +301,9 @@ impl Drawn {
         let own = self.sky.as_ref().map(|sky| &sky.traffic);
         own.into_iter().chain([&self.old]).flat_map(|traffic| {
             (traffic.lanes.iter().enumerate()).flat_map(move |(index, lane)| {
-                (0..lane.count).map(move |ship| {
-                    let kind = &traffic.kinds[lane.kinds[ship % lane.kinds.len()]];
+                (0..lane.ships()).map(move |ship| {
+                    let flight = ship / lane.wing;
+                    let kind = &traffic.kinds[lane.kinds[flight % lane.kinds.len()]];
                     (lane, index, ship, kind)
                 })
             })
@@ -519,13 +521,19 @@ fn dice(lane: usize, ship: usize) -> (f64, f64) {
 
 /// Where ship `ship` of `lane` is, `seconds` into the animations' clock, and
 /// how many rounds of its path it has flown.
-fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f32, f64) {
+fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> Spot {
+    let (ship, member) = (ship / lane.wing, ship % lane.wing);
     let vary = &lane.variation;
     let (one, two) = dice(index, ship);
     let gap = 1.0 / lane.count as f64;
     let start = ship as f64 * gap + (one - 0.5) * gap * vary.spacing;
     let speed = (1.0 + (two - 0.5) * vary.speed) * lane.speed.signum();
-    let rounds = start + seconds / lane.round_s() * speed;
+    let speed = if lane.flight.is_some() {
+        speed.abs()
+    } else {
+        speed
+    };
+    let rounds = start + (seconds - lane.delay_s) / lane.round_s() * speed;
     let mut placed = lane.place(rounds.rem_euclid(1.0));
     if let Path::Ellipse { centre, .. } = &lane.path {
         let middle = Vec3::new(centre[0] as f32, centre[1] as f32, placed.at.z);
@@ -533,7 +541,39 @@ fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f
     }
     placed.at.z += ((one - 0.5) * vary.height) as f32;
     let size = 1.0 + (one - 0.5) * vary.size;
-    (placed.at, placed.turn, size as f32, rounds)
+    if member > 0 {
+        // Beside and behind the first of the group, each a little off, and
+        // level whatever the bank.
+        let way = placed.turn * Vec3::Y;
+        let right = way.cross(Vec3::Z).normalize_or(Vec3::X);
+        let row = member.div_ceil(2) as f32;
+        let side = if member % 2 == 1 { 1.0 } else { -1.0 };
+        let (off, more) = dice(index + 31, member + 7 * ship);
+        let loose = Vec3::new(off as f32, more as f32, (off - more) as f32) * 0.35;
+        let gap = lane.wing_gap_m as f32;
+        placed.at += (right * (side * row + loose.x) - way * (0.8 * row + loose.y)
+            + Vec3::Z * (0.3 * loose.z))
+            * gap;
+    }
+    Spot {
+        at: placed.at,
+        turn: placed.turn,
+        size: size as f32,
+        rounds,
+        there: placed.there,
+    }
+}
+
+/// A ship's place in game space.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    at: Vec3,
+    turn: Quat,
+    size: f32,
+    /// How many rounds of its path it has flown.
+    rounds: f64,
+    /// How much of it is there, from 0 to 1.
+    there: f32,
 }
 
 /// What the suns, the soft light and the air give a ship.
@@ -625,7 +665,13 @@ fn fly(
     let mut ships = Vec::with_capacity(last.len());
     let mut cards = Vec::with_capacity(last.len());
     for (lane, index, ship, kind) in drawn.ships() {
-        let (at, turn, size, rounds) = place(lane, index, ship, seconds);
+        let Spot {
+            at,
+            turn,
+            size,
+            rounds,
+            there,
+        } = place(lane, index, ship, seconds);
         let round = rounds.floor() as i64;
         let (at, turn) = (to_bevy * at, (to_bevy * turn).normalize());
         let glow = as_streak(kind, at.distance(eye), night);
@@ -635,11 +681,11 @@ fn fly(
             let wide = 1.0 + (two - 0.5) * lane.variation.size * (0.30 / 0.44);
             let size = Vec2::new(
                 streak.length as f32 * size,
-                (streak.width * wide) as f32 * glow,
+                (streak.width * wide) as f32 * glow * there,
             );
             card(at, turn * Vec3::Y, eye, size)
         }));
-        let model = if glow < 1.0 {
+        let model = if glow < 1.0 && there > 0.0 {
             size * kind.size as f32
         } else {
             0.0
@@ -658,7 +704,7 @@ fn fly(
                 more: Vec4::new(
                     kind.glint as f32,
                     shapes.reach.get(ships.len()).copied().unwrap_or(0.0),
-                    0.0,
+                    there,
                     0.0,
                 ),
             },

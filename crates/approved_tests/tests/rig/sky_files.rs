@@ -421,19 +421,63 @@ fn a_lane_puts_its_ships_where_its_points_times_and_turns_say() {
     assert!(lane.place(0.25).at.distance(Vec3::new(100.0, 0.0, 100.0)) < 1e-3);
     assert!(lane.place(0.625).at.distance(Vec3::new(100.0, 50.0, 120.0)) < 1e-3);
     assert!(lane.place(0.1).turn.angle_between(Quat::IDENTITY) < 1e-3);
+}
 
-    // Without times the speed is even, and a ship faces the way it flies.
-    let closed = with_lane(
-        "ships = [\"freighter\", \"glow\"]\npoints = [[0, 0, 50], [30, 0, 50], [30, 40, 50]]\n\
-         closed = true\nspeed = 12\ncount = 5\nheight = 7\n",
+#[test]
+fn a_ship_flies_nose_first_in_turns_as_wide_as_its_speed_asks_for() {
+    let sky = with_lane(
+        "ships = [\"freighter\"]\npoints = [[0, 0, 500], [8000, 0, 500], [8000, 9000, 900]]\n\
+         speed = 150\nend_speed = 100\nbank_deg = 30\nrest_s = 40\nfade_m = 1000\nfade_end_m = 0\n",
     )
     .unwrap();
-    let lane = &closed.traffic.lanes[0];
-    assert!((lane.round_s() - 10.0).abs() < 1e-6 && lane.closes());
-    let placed = lane.place(0.125);
-    assert!(placed.at.distance(Vec3::new(15.0, 0.0, 57.0)) < 1e-3);
-    assert!((placed.turn * Vec3::Y).distance(Vec3::X) < 1e-3);
-    assert_eq!((lane.kinds.as_slice(), lane.count), (&[0, 1][..], 5));
+    let lane = &sky.traffic.lanes[0];
+    let flight = lane.flight.as_ref().unwrap();
+    assert!(flight.tight.is_empty());
+    let step = 0.25f32;
+    let mut most_bank = 0.0f32;
+    let mut at = 0.0f32;
+    while at + step < flight.seconds() {
+        let (a, b) = (flight.at(at), flight.at(at + step));
+        let way = (b.at - a.at).normalize();
+        assert!((a.turn * Vec3::Y).dot(way) > 0.999, "the nose at {at} s");
+        let speed = a.at.distance(b.at) / step;
+        assert!((99.0..=151.0).contains(&speed), "{speed} m/s at {at} s");
+        let up = a.turn * Vec3::Z;
+        most_bank = most_bank.max(up.z.acos().to_degrees());
+        // It leans into the turn, which goes to the left, north.
+        assert!(up.y > -1e-3 || way.y > 0.5);
+        at += step;
+    }
+    assert!((25.0..=32.0).contains(&most_bank), "{most_bank} degrees");
+    // It comes out of the haze, is whole up to its end, and then rests.
+    assert_eq!(lane.place(0.0).there, 0.0);
+    let round = lane.round_s();
+    assert!((round - f64::from(flight.seconds()) - 40.0).abs() < 1e-3);
+    assert_eq!(lane.place((lane.flight_s() - 1.0) / round).there, 1.0);
+    assert_eq!(lane.place((lane.flight_s() + 1.0) / round).there, 0.0);
+
+    // A turn that does not fit says so.
+    let short = with_lane(
+        "ships = [\"freighter\"]\npoints = [[0, 0, 0], [500, 0, 0], [500, 500, 0]]\nspeed = 200\n",
+    )
+    .unwrap();
+    let tight = &short.traffic.lanes[0].flight.as_ref().unwrap().tight;
+    assert_eq!((tight.len(), tight[0].point), (1, 1));
+    assert!(tight[0].got_m < 500.0 && tight[0].wanted_m > 7000.0);
+}
+
+#[test]
+fn a_closed_flight_goes_on_at_its_end_without_a_jump() {
+    let sky = with_lane(
+        "ships = [\"glow\"]\nclosed = true\nspeed = 60\ncount = 2\nwing = 3\n\
+         points = [[0, 0, 100], [6000, 0, 100], [6000, 6000, 100], [0, 6000, 100]]\n",
+    )
+    .unwrap();
+    let lane = &sky.traffic.lanes[0];
+    assert_eq!((lane.ships(), lane.closes()), (6, true));
+    let (end, start) = (lane.place(0.99999), lane.place(0.0));
+    assert!(end.at.distance(start.at) < 2.0 && end.there == 1.0);
+    assert!(end.turn.angle_between(start.turn) < 1e-2);
 }
 
 #[test]
