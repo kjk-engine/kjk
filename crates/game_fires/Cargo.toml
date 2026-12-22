@@ -1,0 +1,30 @@
+[package]
+name = "game_fires"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The fires and the smoke of KOTOR's areas, played back as lit volumes above the game."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`), so that an edit here compiles this crate and the
+# programs, not the game or the programs' libraries.
+
+[dependencies]
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+console.workspace = true
+record.workspace = true
+vfs.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+
+[features]
+probes = ["game_render/probes"]
+# The shader read from its file and compiled again when it changes.
+disk-shaders = ["game_render/disk-shaders"]
+
+[lints]
+workspace = true
