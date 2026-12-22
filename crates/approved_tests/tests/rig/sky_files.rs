@@ -281,9 +281,8 @@ fn on_surfaces(app: &App, sun: Sun) -> bool {
         return false;
     };
     // `ProbeList`: two numbers and their padding, then the first sun.
-    let held = bytes[16..]
-        .chunks_exact(4)
-        .map(|number| f32::from_le_bytes(number.try_into().unwrap()));
+    let (numbers, _) = bytes[16..].as_chunks::<4>();
+    let held = numbers.iter().map(|number| f32::from_le_bytes(*number));
     let wanted = (sun.way.to_array().into_iter())
         .chain([1.0])
         .chain(sun.colour.to_array());
