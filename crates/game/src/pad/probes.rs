@@ -369,8 +369,8 @@ fn dpad_others(world: &PadWorld) -> (bool, bool) {
 /// two (Previous and Next interaction in the wheel) and step nothing. LB
 /// pressed while the wheel is open steps it back (Previous power, `PAD_MORE`)
 /// and does not block, and the wheel's key stays held. It is no layer there, so A pressed with it jumps
-/// and does not use the first bar slot. The wheel's badges show the D-pad's
-/// up beside the back arrow and its down beside the on arrow. With the
+/// and does not use the first bar slot. The wheel's badges show LB (`PAD_MORE`)
+/// beside the back arrow and LT beside the on arrow. With the
 /// wheel shut, the D-pad's up tapped switches weapons and its down tapped
 /// changes the saber style, as they are let go, and its left and right
 /// swap; none steps.
@@ -419,7 +419,7 @@ fn wheel_steps() -> Result<String, String> {
         world.wait(16.0);
     }
     let texture = |button: &str| ui::icons::pad_texture(PadKind::Xbox.key(), button);
-    let wanted = [texture("DPadUp"), texture("DPadDown")];
+    let wanted = [texture("LeftTrigger"), texture("LeftTrigger2")];
     let none = (0, false, false);
     let swapped = [(0, true, false), none, none];
     check(
@@ -1449,9 +1449,13 @@ fn without_more(map: PadMap) -> PadMap {
 /// The power wheel's step badges (`wheel_badges`, `wheel_badges_held`),
 /// which the wheel draws beyond its arc's ends: Previous power's, then
 /// Next power's, as the pad that plays draws them, following the bindings.
-/// - The defaults on an Xbox pad: the D-pad's up and down, clicked.
-/// - Next power on Y, on LB with the D-pad's up (both buttons in one
-///   badge), and on LB alone; Previous power held on RT ("Hold").
+/// Of an action on several buttons the badge is its first off the D-pad,
+/// the D-pad's only when it has no other.
+/// - The defaults on an Xbox pad: LB and LT, clicked, not the D-pad's up
+///   and down they have too; without LB and LT, the D-pad's.
+/// - Without LB and LT: Next power on Y, on LB with the D-pad's up (both
+///   buttons in one badge), and on LB alone; Previous power held on RT
+///   ("Hold").
 /// - Previous power unbound: its badge empty; both unbound: both empty.
 /// - A PlayStation pad: its own glyphs. The keys: no badges.
 fn wheel_end_badges() -> Result<String, String> {
@@ -1468,48 +1472,61 @@ fn wheel_end_badges() -> Result<String, String> {
     };
     // A case's name, bindings and pad, and the badges and holds wanted.
     type Case = (&'static str, PadMap, PadKind, [&'static str; 2], [bool; 2]);
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         (
             "defaults",
             PadMap::default(),
+            PadKind::Xbox,
+            ["LeftTrigger", "LeftTrigger2"],
+            [false; 2],
+        ),
+        (
+            "defaults without LB and LT",
+            without_more(PadMap::default()),
             PadKind::Xbox,
             ["DPadUp", "DPadDown"],
             [false; 2],
         ),
         (
             "Next power on Y",
-            PadMap::with([(Action::NextPower, Chord::named("North"))]),
+            without_more(PadMap::with([(Action::NextPower, Chord::named("North"))])),
             PadKind::Xbox,
             ["DPadUp", "North"],
             [false; 2],
         ),
         (
             "Next power on LB + D-pad up",
-            PadMap::with([(Action::NextPower, Chord::named("LB+DPadUp"))]),
+            without_more(PadMap::with([(
+                Action::NextPower,
+                Chord::named("LB+DPadUp"),
+            )])),
             PadKind::Xbox,
             ["DPadUp", "LB+DPadUp"],
             [false; 2],
         ),
         (
             "Next power on LB alone, Previous power held on RT",
-            PadMap::with([
+            without_more(PadMap::with([
                 (Action::NextPower, Chord::named("LeftTrigger")),
                 (Action::PreviousPower, Chord::named("RightTrigger2:Hold")),
-            ]),
+            ])),
             PadKind::Xbox,
             ["RightTrigger2", "LeftTrigger"],
             [true, false],
         ),
         (
             "Previous power unbound",
-            PadMap::with([(Action::PreviousPower, None)]),
+            without_more(PadMap::with([(Action::PreviousPower, None)])),
             PadKind::Xbox,
             ["", "DPadDown"],
             [false; 2],
         ),
         (
             "both unbound",
-            PadMap::with([(Action::PreviousPower, None), (Action::NextPower, None)]),
+            without_more(PadMap::with([
+                (Action::PreviousPower, None),
+                (Action::NextPower, None),
+            ])),
             PadKind::Xbox,
             ["", ""],
             [false; 2],
@@ -1518,12 +1535,15 @@ fn wheel_end_badges() -> Result<String, String> {
             "PlayStation",
             PadMap::default(),
             PadKind::PlayStation,
-            ["DPadUp", "DPadDown"],
+            ["LeftTrigger", "LeftTrigger2"],
             [false; 2],
         ),
         (
             "PlayStation, Next power on L1 + D-pad up",
-            PadMap::with([(Action::NextPower, Chord::named("LB+DPadUp"))]),
+            without_more(PadMap::with([(
+                Action::NextPower,
+                Chord::named("LB+DPadUp"),
+            )])),
             PadKind::PlayStation,
             ["DPadUp", "LB+DPadUp"],
             [false; 2],
@@ -1970,8 +1990,8 @@ fn pad_names() -> Result<String, String> {
 /// gun alone, so moves to LB with guns) and attacks, LT+DPadRight swaps to the
 /// next interaction (it comes through the block, `THROUGH_BLOCK`, as
 /// nothing is on LT with it),
-/// wheel badges show the D-pad's down and up (Previous and Next power
-/// stay there, LT stepping nothing), and LT+Start in play triggers QuickSave without
+/// wheel badges show LT and LB (Previous and Next power's other buttons,
+/// swapped as Block is, not the D-pad), and LT+Start in play triggers QuickSave without
 /// opening the menu.
 fn remapped_modifier() -> Result<String, String> {
     use GamepadButton::{
@@ -2041,7 +2061,7 @@ fn remapped_modifier() -> Result<String, String> {
     world.button(pad, Lb, false);
 
     // 5. LT+DPadRight cycles the target, through the block (nothing is on
-    // LT with it); wheel badges show the D-pad, not LT.
+    // LT with it); wheel badges show LT and LB, swapped as Block is.
     world.button(pad, Lt, true);
     world.button(pad, DPadRight, true);
     let cycled = cycled(&world.actions());
@@ -2049,8 +2069,8 @@ fn remapped_modifier() -> Result<String, String> {
     world.button(pad, Lt, false);
     let badges = wheel_badges(Some(&world.actions()), Some(&pad_map));
     let wanted_badges = [
-        "kjkpad_xbox_dpadup".to_string(),
-        "kjkpad_xbox_dpaddown".into(),
+        "kjkpad_xbox_lefttrigger2".to_string(),
+        "kjkpad_xbox_lefttrigger".into(),
     ];
 
     // 6. ui_input::gather: LT+Start in play does not open menu; Start alone does.

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d78408ff5e70d68c`.
+Edition `32f6d2a15e2ffd64`.
 
 ## Contents
 
@@ -734,7 +734,10 @@ target's action (or switch the lock-on), by the wheel's own Previous interaction
 and there those buttons do nothing else. The usual Swap to previous and next
 interaction do nothing on a controller while the wheel is open, so the wheel's two
 may be bound anywhere. LB steps the ring back while the wheel is open, and does not
-block there; it blocks there once Previous power is moved off it. The ring turns only
+block there; it blocks there once Previous power is moved off it. Beside its
+arrows the wheel shows the buttons that turn it: LB and LT, as they are the
+easier to reach, and the D-pad's up and down only when those are all Previous
+and Next power have. The ring turns only
 while the wheel points at no item kind with an outer arc, because the same
 controls step through that arc.
 

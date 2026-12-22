@@ -535,26 +535,40 @@ pub(crate) fn cycle_badges(
 
 /// The power wheel's step badges as the wheel shows them beside its two
 /// arrows: back, then on, the chords of Previous and Next power
-/// (`WHEEL_POWER`) drawn as the buttons of the pad that plays. An action
-/// with no chord has an empty name, which draws nothing. None while the
-/// keys play (the mouse wheel has no hint).
+/// (`WHEEL_POWER`) drawn as the buttons of the pad that plays. Of an action
+/// on several buttons the badge is one off the D-pad (`wheel_chord`): by default LB
+/// and LT (`PAD_MORE`), not the D-pad's up and down. An action with no
+/// chord has an empty name, which draws nothing. None while the keys play
+/// (the mouse wheel has no hint).
 pub fn wheel_badges(actions: Option<&Actions>, pad_map: Option<&PadMap>) -> Option<[String; 2]> {
     let Device::Pad(kind) = actions?.device else {
         return None;
     };
     let map = pad_map.unwrap_or_else(|| PadMap::defaults());
     Some(WHEEL_POWER.map(|action| {
-        map.chord(action).map_or_else(String::new, |chord| {
+        wheel_chord(map, action).map_or_else(String::new, |chord| {
             ui::icons::pad_texture(kind.key(), &chord.button_names())
         })
     }))
+}
+
+/// The chord a power wheel step badge shows for `action`: its first off
+/// the D-pad, as the bumpers and triggers are the easier to reach, and
+/// the D-pad's only when it has no other (none while it has none).
+fn wheel_chord(map: &PadMap, action: Action) -> Option<Chord> {
+    use GamepadButton::{DPadDown, DPadLeft, DPadRight, DPadUp};
+    let chords = map.chords(action);
+    let on_dpad = |chord: &Chord| matches!(chord.button, DPadUp | DPadDown | DPadLeft | DPadRight);
+    (chords.iter().find(|chord| !on_dpad(chord)))
+        .or(chords.first())
+        .copied()
 }
 
 /// Whether each of the power wheel's step badges (`wheel_badges`) is a
 /// held chord, which the wheel marks "Hold".
 pub fn wheel_badges_held(pad_map: Option<&PadMap>) -> [bool; 2] {
     let map = pad_map.unwrap_or_else(|| PadMap::defaults());
-    WHEEL_POWER.map(|action| map.chord(action).is_some_and(|chord| chord.held))
+    WHEEL_POWER.map(|action| wheel_chord(map, action).is_some_and(|chord| chord.held))
 }
 
 /// A button's name as the settings file keeps it (`South`, `DPadUp`).
