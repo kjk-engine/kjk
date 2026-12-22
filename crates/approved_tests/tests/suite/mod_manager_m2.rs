@@ -78,7 +78,7 @@ fn waiting(reply: &Reply) -> &pending::Waiting {
     reply.pending.as_ref().expect("the change waits")
 }
 
-fn plan_status(kjk: &Kjk, id: &str) -> Status {
+pub(crate) fn plan_status(kjk: &Kjk, id: &str) -> Status {
     pending::view(kjk.paths(), id)
         .expect("reads the plan")
         .status
@@ -93,7 +93,7 @@ fn live_json(kjk: &Kjk) -> Value {
 }
 
 /// A request from the player about the profile `slug`.
-fn on_profile(kjk: &Kjk, slug: &str, commands: Vec<ModCommand>) -> Request {
+pub(crate) fn on_profile(kjk: &Kjk, slug: &str, commands: Vec<ModCommand>) -> Request {
     Request {
         target: Target {
             profile: Some(slug.into()),
@@ -104,7 +104,7 @@ fn on_profile(kjk: &Kjk, slug: &str, commands: Vec<ModCommand>) -> Request {
 }
 
 /// Reads the JSON file `file`, changes it with `edit` and writes it back.
-fn edit_json(file: &Path, edit: impl FnOnce(&mut Value)) {
+pub(crate) fn edit_json(file: &Path, edit: impl FnOnce(&mut Value)) {
     let mut value: Value = serde_json::from_slice(&fs::read(file).expect("reads")).expect("JSON");
     edit(&mut value);
     fs::write(file, value.to_string()).expect("writes");

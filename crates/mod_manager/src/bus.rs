@@ -585,6 +585,9 @@ impl Service {
             .union(&active_slugs(&work.settings))
             .cloned()
             .collect();
+        // The library is the same for every profile, so its new files can
+        // bring back a mod in a profile that the change does not touch.
+        let brought_back = self.brought_back(&staged);
         let mut reply = Reply {
             ok: true,
             changed: !profiles.is_empty()
@@ -594,9 +597,8 @@ impl Service {
             rev: state.rev,
             applies_on_next_start: running
                 && (!settings.is_empty()
-                    || profiles.keys().any(|slug| active.contains(slug))
-                    || (!restored.is_empty()
-                        && target.as_ref().is_some_and(|slug| active.contains(slug)))),
+                    || (profiles.keys().chain(brought_back.keys()))
+                        .any(|slug| active.contains(slug))),
             dry_run: request.dry_run,
             health,
             profile: target,
@@ -611,9 +613,6 @@ impl Service {
             downloads: None,
             archives: Vec::new(),
         };
-        // The library is the same for every profile, so its new files can
-        // bring back a mod in a profile that the change does not touch.
-        let brought_back = self.brought_back(&staged);
         // Only the player outside an AI coding tool may change or unlock a
         // locked profile, or bring back a mod in it.
         if request.caller != Caller::Person {
@@ -668,11 +667,14 @@ impl Service {
                     profile: reply.profile.clone(),
                     expect_rev: state.rev,
                     summary: summary(&commands),
-                    // Every profile that the change read, and every
-                    // settings key that named its profile, so that a later
-                    // change to any of them makes the plan stale.
+                    // Every profile that the change read or that gets a mod
+                    // back, and every settings key that named its profile, so
+                    // that a later change to any of them makes the plan
+                    // stale.
                     touches: Touches {
-                        profiles: (work.disk.keys().chain(profiles.keys()))
+                        profiles: (work.disk.keys())
+                            .chain(profiles.keys())
+                            .chain(brought_back.keys())
                             .cloned()
                             .collect::<BTreeSet<_>>()
                             .into_iter()
@@ -1488,7 +1490,7 @@ impl<'a> Work<'a> {
             return Look::default();
         };
         let profile = with_staged(&profile, staged);
-        let offline = issues::offline(&profile, self.paths);
+        let offline = issues::read_offline(&profile, self.paths);
         let (issues, health) = scan::merged(self.paths, slug, &profile, offline);
         Look::of(&profile, issues, health)
     }

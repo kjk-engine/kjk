@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use mod_manager::bus::CLASSIC_MODE;
 use mod_manager::issues::{self, InstallCheck, Issue};
-use mod_manager::pending::Reason;
+use mod_manager::pending::{Reason, Status};
 use mod_manager::store::{self, Revision};
 use mod_manager::{
-    Caller, Computer, ErrorCode, Games, ModCommand, Place, Request, bus::Part, folders, query, text,
+    Caller, Computer, ErrorCode, Games, ModCommand, Place, Request, bus::Part, folders, live,
+    query, text,
 };
 use record::{EngineInterfaces, ModEntry, ModManifest, SolveError, engine};
 use serde_json::{Value, json};
@@ -19,8 +20,8 @@ use vfs::{DirIndex, Game, Install};
 
 use super::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
 use super::mod_manager_m2::{
-    Found, Mcp, SaveMods, by_ai, change_folders, delete_from_library, install_check, move_to,
-    serve_with, set_access, write_save,
+    Found, Mcp, SaveMods, by_ai, change_folders, delete_from_library, edit_json, install_check,
+    move_to, on_profile, plan_status, serve_with, set_access, write_save,
 };
 
 /// The `mod.toml` of a mod with the sections `rest`. `id` is the mod's ID,
@@ -395,6 +396,46 @@ fn a_returning_mod_that_pauses_another_one_waits_for_the_player() {
     assert_eq!(paused(), conflict);
 }
 
+/// The library is the same for every profile, so files that come back through
+/// another profile change the active profile too. A plan that waits goes stale
+/// when the player edits the active profile. While kjk runs, the reply says
+/// that the change applies at the next start.
+#[test]
+fn files_that_come_back_through_another_profile_change_the_active_one() {
+    let mods = [
+        ("alpha", ""),
+        ("beta", "[requires]\nconflicts = [\"alpha\"]"),
+    ];
+    let kjk = with_mods("returns-elsewhere", &mods, JediAcademy::On);
+    kjk.run(vec![ModCommand::ProfileNew {
+        name: "Spare".into(),
+        game: "tsl".into(),
+        from: None,
+    }]);
+    set_access(&kjk, "allow");
+    let layers = SaveMods::Layers;
+    write_save(kjk.paths(), "000001", "tsl", 10, layers, &[("beta", "f1")]);
+    delete_from_library(&kjk, "alpha");
+    let again = |caller| {
+        let request = on_profile(&kjk, "spare", vec![add(kjk.download("alpha"))]);
+        kjk.apply(Request { caller, ..request }).expect("answers")
+    };
+    let plan = again(Caller::Ai).pending;
+    let id = plan.expect("the change waits for the player").plan_id;
+    assert_eq!(plan_status(&kjk, &id), Status::Waiting);
+    kjk.run(vec![foundation(Part::Ja, false)]);
+    assert_eq!(plan_status(&kjk, &id), Status::Stale);
+    let _running = live::Running::hold(kjk.paths()).expect("takes the running lock");
+    assert!(again(Caller::Person).applies_on_next_start);
+}
+
+/// Runs a full check that finds nothing. It counts for the profile as it is.
+fn full_check(kjk: &Kjk) {
+    let target = kjk.request(Vec::new()).target;
+    query::issues(&kjk.service, &target, Some(&Found(Vec::new()))).expect("checks");
+    assert_eq!(install_check(kjk).0, InstallCheck::Current);
+}
+
 /// The stored full check counts only while Jedi Academy is in the state that
 /// it had at the check, because other mods load in another state. For a
 /// profile without a mod that needs Jedi Academy, the state changes nothing.
@@ -402,28 +443,49 @@ fn a_returning_mod_that_pauses_another_one_waits_for_the_player() {
 fn a_full_check_counts_for_one_state_of_jedi_academy() {
     for (mods, depends) in [([("sabers", NEEDS_JA)], true), ([("plain", "")], false)] {
         let mut kjk = with_mods("ja-check", &mods, JediAcademy::On);
-        let check = |kjk: &Kjk| {
-            let target = kjk.request(Vec::new()).target;
-            query::issues(&kjk.service, &target, Some(&Found(Vec::new()))).expect("checks");
-            assert_eq!(install_check(kjk).0, InstallCheck::Current);
-        };
         let changed = if depends {
             InstallCheck::Missing
         } else {
             InstallCheck::Current
         };
-        check(&kjk);
+        full_check(&kjk);
         kjk.run(vec![foundation(Part::Ja, false)]);
         assert_eq!(install_check(&kjk).0, changed, "off, {mods:?}");
-        check(&kjk);
+        full_check(&kjk);
         kjk.run(vec![foundation(Part::Ja, true)]);
         assert_eq!(install_check(&kjk).0, changed, "on again, {mods:?}");
-        check(&kjk);
+        full_check(&kjk);
         kjk.service.paths.games = Games::Fixed(Computer {
             installs: Vec::new(),
             jedi_academy: JediAcademy::Missing,
         });
         assert_eq!(install_check(&kjk).0, changed, "missing, {mods:?}");
+    }
+}
+
+/// A stored full check without a state of Jedi Academy did not read a mod
+/// that needs it. The check counts as missing when the profile has such a mod
+/// now: the files of the mod came back after the check, or an older version
+/// of kjk stored the check.
+#[test]
+fn a_check_without_a_state_of_jedi_academy_counts_as_missing() {
+    for older in [false, true] {
+        let kjk = with_mods("ja-no-state", &[("sabers", NEEDS_JA)], JediAcademy::On);
+        if older {
+            full_check(&kjk);
+            edit_json(&kjk.paths().scan("default-tsl"), |scan| {
+                let state = (scan.as_object_mut().expect("an object")).remove("jedi_academy");
+                assert_eq!(state, Some(json!("on")));
+            });
+        } else {
+            delete_from_library(&kjk, "sabers");
+            full_check(&kjk);
+            let back = kjk.run(vec![add(kjk.download("sabers"))]);
+            assert_eq!(back.restored, ["sabers"]);
+        }
+        let check = install_check(&kjk).0;
+        assert_eq!(check, InstallCheck::Missing, "older: {older}");
+        full_check(&kjk);
     }
 }
 

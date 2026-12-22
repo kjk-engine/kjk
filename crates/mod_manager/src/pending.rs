@@ -70,7 +70,8 @@ pub enum Reason {
 /// makes the plan stale.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Touches {
-    /// The profiles that the change writes, by slug.
+    /// The profiles that the change reads or writes, and the profiles in
+    /// which it brings back a mod whose files were missing, by slug.
     pub profiles: Vec<String>,
     /// The `settings.json` keys that the change writes.
     pub settings: Vec<String>,

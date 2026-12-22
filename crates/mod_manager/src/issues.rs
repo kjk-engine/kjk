@@ -505,9 +505,28 @@ pub fn wait_for_jedi_academy(profile: &Profile, base_dir: &Path) -> Vec<String> 
 /// is on needs it. Without such a mod it changes nothing in the profile, and
 /// the answer is `None`. kjk then does not look for Jedi Academy.
 pub(crate) fn jedi_academy_for(profile: &Profile, paths: &Paths) -> Option<JediAcademy> {
-    (read_mods(profile, &paths.profiles()).entries.iter())
-        .any(|(_, entry)| entry.manifest.needs_jedi_academy())
+    let mods = read_mods(profile, &paths.profiles()).entries;
+    let entries: Vec<record::ModEntry> = mods.into_iter().map(|(_, entry)| entry).collect();
+    jedi_academy_of(&entries, profile, paths)
+}
+
+/// [`jedi_academy_for`] with `entries`, the mods of `profile` that are on.
+fn jedi_academy_of(
+    entries: &[record::ModEntry],
+    profile: &Profile,
+    paths: &Paths,
+) -> Option<JediAcademy> {
+    (entries.iter())
+        .any(|entry| entry.manifest.needs_jedi_academy())
         .then(|| profile.jedi_academy(paths.games.now().jedi_academy))
+}
+
+/// What kjk finds from the profile and the mods' files alone.
+pub struct Offline {
+    pub issues: Vec<Issue>,
+    /// Whether Jedi Academy is on, off or missing, as in
+    /// [`jedi_academy_for`].
+    pub jedi_academy: Option<JediAcademy>,
 }
 
 /// The issues that kjk finds from the profile and the mods' files alone,
@@ -516,6 +535,11 @@ pub(crate) fn jedi_academy_for(profile: &Profile, paths: &Paths) -> Option<JediA
 /// client-only mods (`M206`). It leaves out the warnings that the player
 /// ignored. kjk looks for Jedi Academy only when a mod needs it.
 pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
+    read_offline(profile, paths).issues
+}
+
+/// [`offline`], with the state of Jedi Academy that it read.
+pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
     let ReadMods {
         mut issues,
         entries,
@@ -533,17 +557,11 @@ pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
     };
     let mod_entries: Vec<record::ModEntry> =
         entries.iter().map(|(_, entry)| entry.clone()).collect();
-    let needs_jedi_academy = (mod_entries.iter()).any(|e| e.manifest.needs_jedi_academy());
-    let jedi_academy = if needs_jedi_academy {
-        profile.jedi_academy(paths.games.now().jedi_academy)
-    } else {
-        JediAcademy::On
-    };
-    let (solved, pauses) = record::solve_order_pausing(
-        &mod_entries,
-        Some(profile.game),
-        &record::EngineInterfaces::new(profile.game, jedi_academy),
-    );
+    let jedi_academy = jedi_academy_of(&mod_entries, profile, paths);
+    let interfaces =
+        record::EngineInterfaces::new(profile.game, jedi_academy.unwrap_or(JediAcademy::On));
+    let (solved, pauses) =
+        record::solve_order_pausing(&mod_entries, Some(profile.game), &interfaces);
     for pause in pauses {
         issues.push(solve_issue(&pause, &mod_entries, &named, profile));
     }
@@ -601,7 +619,10 @@ pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
         }
     }
     drop_ignored(profile, &mut issues);
-    issues
+    Offline {
+        issues,
+        jedi_academy,
+    }
 }
 
 /// The values and files that a later mod changes after an earlier mod

@@ -58,8 +58,9 @@ pub struct Scan {
     #[serde(default)]
     pub started: u64,
     /// Whether Jedi Academy was on, off or missing at the check
-    /// (`JediAcademy::key`). It is absent when no mod of the profile needs
-    /// Jedi Academy.
+    /// (`JediAcademy::key`). It is absent when the check read no mod that
+    /// needs Jedi Academy, and in the checks that older versions of kjk
+    /// stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jedi_academy: Option<String>,
     /// The stamp of each enabled mod layer ([`stamp`]).
@@ -229,21 +230,22 @@ fn still_holds(profile: &Profile, stamps: &BTreeMap<String, String>, issue: &Iss
     unchanged && ordered
 }
 
-/// The issues of the profile `slug` and their health. `offline` are the
-/// issues that kjk finds from the profile and the mods' files alone
-/// ([`issues::offline`]). The issues of the stored check join them. When the
-/// profile changed after the check, a stored issue counts only while each of
-/// its mods is on and unchanged. A check from when Jedi Academy was in
-/// another state counts as missing.
+/// The issues of the profile `slug` and their health. `offline` is what kjk
+/// finds from the profile and the mods' files alone
+/// ([`issues::read_offline`]). The issues of the stored check join it. When
+/// the profile changed after the check, a stored issue counts only while each
+/// of its mods is on and unchanged. While a mod that is on needs Jedi
+/// Academy, a check from when Jedi Academy was in another state counts as
+/// missing. So does a check that stored no state, because it did not read
+/// that mod.
 pub fn merged(
     paths: &Paths,
     slug: &str,
     profile: &Profile,
-    offline: Vec<Issue>,
+    offline: issues::Offline,
 ) -> (Vec<Issue>, Health) {
     let same_state = |scan: &Scan| {
-        (scan.jedi_academy.as_deref())
-            .is_none_or(|then| profile.jedi_academy(paths.games.now().jedi_academy).key() == then)
+        (offline.jedi_academy).is_none_or(|now| scan.jedi_academy.as_deref() == Some(now.key()))
     };
     let (check, rev, mut stored) = match load(paths, slug).filter(same_state) {
         None if has_mods(profile) => (InstallCheck::Missing, None, Vec::new()),
@@ -262,7 +264,7 @@ pub fn merged(
         }
     };
     issues::drop_ignored(profile, &mut stored);
-    let mut all = offline;
+    let mut all = offline.issues;
     let mut seen: BTreeSet<String> = all.iter().map(Issue::key).collect();
     all.extend(stored.into_iter().filter(|issue| seen.insert(issue.key())));
     let health = Health::checked(&all, false, check, rev);
@@ -282,5 +284,5 @@ pub trait Checks {
 
 /// The issues and the health of the profile `slug` as it is on disk.
 pub fn check(paths: &Paths, slug: &str, profile: &Profile) -> (Vec<Issue>, Health) {
-    merged(paths, slug, profile, issues::offline(profile, paths))
+    merged(paths, slug, profile, issues::read_offline(profile, paths))
 }
