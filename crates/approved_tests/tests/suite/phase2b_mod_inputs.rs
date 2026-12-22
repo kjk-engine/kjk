@@ -355,11 +355,14 @@ fn controls_screen_lists_and_rebinds_mod_keys() {
     let mut page = KeyMapping::new(&vm);
     let mut out = Vec::new();
     page.press("BTN_Filter_Game", &vm, &mut out);
-    // Activating the section heading row (index 1) does nothing.
-    page.row("LST_EventList", 1, &vm, &mut out);
-    assert!(out.is_empty(), "section header must not open KeyEntry");
-    // Activating the mod key row (index 2) opens KeyEntry for `modkey.sith-bleed.cast_bleed`.
+    // The list is sectioned: the game's own section heading (index 0),
+    // Use, the mod's heading (index 2), then its key. Activating either
+    // heading does nothing.
+    page.row("LST_EventList", 0, &vm, &mut out);
     page.row("LST_EventList", 2, &vm, &mut out);
+    assert!(out.is_empty(), "section header must not open KeyEntry");
+    // Activating the mod key row (index 3) opens KeyEntry for `modkey.sith-bleed.cast_bleed`.
+    page.row("LST_EventList", 3, &vm, &mut out);
     assert_eq!(
         out,
         vec![Intent::OpenFor(
