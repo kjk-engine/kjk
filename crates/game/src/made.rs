@@ -926,7 +926,7 @@ impl Made {
 /// snapshot has that the scene does not start loading, those loaded are
 /// spawned, and those it no longer has go (see the module documentation).
 /// Their facts, for a dump only.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn track<H: RenderHub>(
     made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
