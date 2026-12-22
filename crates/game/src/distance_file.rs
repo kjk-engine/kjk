@@ -1,0 +1,258 @@
+//! An area's far view (`docs/DISTANCE.md`): the file `distance/<area>.toml`
+//! in a mod folder. It describes the land beyond the area, the landmarks on
+//! it, and the one haze over both. `game_distance` draws the land. Without
+//! the file an area looks as before.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const FOLDER: &str = "distance";
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Distance {
+    #[serde(default)]
+    pub edge: Edge,
+    pub land: Option<Land>,
+    #[serde(default, rename = "landmark")]
+    pub landmarks: Vec<Landmark>,
+    #[serde(default)]
+    pub keep: Vec<Keep>,
+    pub haze: Option<Haze>,
+}
+
+/// How the land joins the area's own ground.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Edge {
+    /// The metres over which the ground's heights turn into the land's.
+    pub blend_m: f32,
+    /// How far the land runs on under the area's ground.
+    pub overlap_m: f32,
+}
+
+impl Default for Edge {
+    fn default() -> Edge {
+        Edge {
+            blend_m: 150.0,
+            overlap_m: 20.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Land {
+    pub reach_m: f32,
+    /// The height of the plain that the shapes stand on.
+    pub base_m: f32,
+    /// Stored levels, as every colour of the file.
+    pub colour: [f32; 3],
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub shapes: Vec<Shape>,
+    #[serde(default)]
+    pub ripples: Ripples,
+    #[serde(default)]
+    pub layers: Layers,
+}
+
+/// The broad ripples and the wind's streaks on the land's sand. They are
+/// drawn, and move no ground.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Ripples {
+    /// From one ripple to the next, for the small and the large ones.
+    pub length_m: [f32; 2],
+    /// How steep their sides are, as rise over run. 0 draws none.
+    pub steep: f32,
+    /// The way the wind blows, which lies across them.
+    pub wind: [f32; 2],
+    /// How much lighter and darker the wind's streaks are, from 0 to 1.
+    pub streaks: f32,
+}
+
+impl Default for Ripples {
+    fn default() -> Ripples {
+        Ripples {
+            length_m: [7.0, 23.0],
+            steep: 0.0,
+            wind: [1.0, 0.0],
+            streaks: 0.15,
+        }
+    }
+}
+
+/// The beds of the land's rock. Each lies at one height over the plain, on
+/// every block of rock and every landmark with `layers`. Over the highest one
+/// they begin again.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Layers {
+    /// From the lowest bed up, at most `MOST_BEDS`.
+    pub beds: Vec<Bed>,
+}
+
+pub const MOST_BEDS: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bed {
+    /// The height of its upper end over the plain.
+    pub to_m: f32,
+    pub colour: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind {
+    Dunes,
+    /// A flat-topped wall of rock. `length_m` is how far its canyons lie apart.
+    Ridges,
+    /// Single blocks and towers of the same rock. `length_m` is their width.
+    Buttes,
+    /// Open level ground in its own colour, such as gravel or salt.
+    Flats,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// Where it starts and ends, in metres from the area's edge.
+    pub from_m: [f32; 2],
+    pub height_m: [f32; 2],
+    /// From one crest to the next.
+    pub length_m: [f32; 2],
+    #[serde(default)]
+    pub wind: [f32; 2],
+    /// The part of the land that has it, from 0 to 1. The rest lies open.
+    #[serde(default = "whole")]
+    pub cover: f32,
+    /// The part of the way round that has it, in degrees counterclockwise
+    /// from east, from the middle of the area. All of it without this.
+    pub arc: Option<[f32; 2]>,
+    /// The colour of its sand, rock or ground. The land's own without it.
+    pub colour: Option<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Landmark {
+    pub name: String,
+    /// A `.glb` in the file's folder, 1 m high, standing on 0.
+    pub model: String,
+    /// Degrees counterclockwise from east, from the middle of the area.
+    pub bearing: f32,
+    pub distance_m: f32,
+    pub height_m: f32,
+    #[serde(default)]
+    pub turn: f32,
+    pub colour: [f32; 3],
+    /// Whether it shows the layers of the land's rock.
+    #[serde(default)]
+    pub layers: bool,
+    /// The height and the width of a flat hill of rock that it stands on.
+    pub hill_m: Option<[f32; 2]>,
+}
+
+fn sky_from() -> [f32; 2] {
+    [300.0, 2500.0]
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+/// A room whose models beyond the edge stay, with land under them.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Keep {
+    pub room: String,
+    /// The height of the ground under its models.
+    pub ground_m: f32,
+}
+
+/// One haze over the area and the land beyond it. It is the sum of a low
+/// haze that is soon complete and a thin one that goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Haze {
+    /// How much the low haze covers at most.
+    pub low_most: f32,
+    /// The metres over which it reaches two thirds of that.
+    pub low_m: f32,
+    /// The same for the thin haze, which covers the rest.
+    pub thin_m: f32,
+    /// How much of the haze the land's rock takes, from 0 to 1, over what lies
+    /// on the horizon.
+    #[serde(default = "whole")]
+    pub rock: f32,
+    /// The metres from the eye over which the haze goes from the area's own
+    /// colour to the sky's.
+    #[serde(default = "sky_from")]
+    pub sky_m: [f32; 2],
+    /// The haze that lies on the horizon, in which the foot of a very far
+    /// thing gets lost. Only the land has it.
+    #[serde(default)]
+    pub horizon: Horizon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Horizon {
+    /// How much it covers at most, from 0 to 1.
+    pub most: f32,
+    /// Where it begins, and where it is complete.
+    pub from_m: [f32; 2],
+    /// The height over the plain at which a third of it is left.
+    pub high_m: f32,
+}
+
+impl Distance {
+    pub fn parse(text: &str) -> Result<Distance, String> {
+        let file: Distance = toml::from_str(text).map_err(|error| error.to_string())?;
+        if let Some(land) = &file.land
+            && !(500.0..=20_000.0).contains(&land.reach_m)
+        {
+            return Err("reach_m must be from 500 to 20000".into());
+        }
+        if let Some(haze) = &file.haze
+            && !((0.0..1.0).contains(&haze.low_most) && haze.low_m > 1.0 && haze.thin_m > 1.0)
+        {
+            return Err("[haze] needs low_most from 0 to 1, and low_m and thin_m over 1".into());
+        }
+        if (file.land.iter()).any(|land| {
+            let beds = &land.layers.beds;
+            beds.len() > MOST_BEDS || !beds.is_sorted_by(|a, b| a.to_m < b.to_m)
+        }) {
+            return Err(format!(
+                "[land.layers] has at most {MOST_BEDS} beds, from the lowest up"
+            ));
+        }
+        if (file.land.iter().flat_map(|land| &land.shapes)).any(|s| s.length_m[0] < 5.0) {
+            return Err("a shape's length_m must be at least 5".into());
+        }
+        Ok(file)
+    }
+}
+
+/// The far view of `area` from the last of `mods` that has one, with the
+/// folder of its file.
+pub fn find<'a>(
+    mods: impl DoubleEndedIterator<Item = &'a Path>,
+    area: &str,
+) -> Option<Result<(PathBuf, Distance), String>> {
+    mods.rev().find_map(|root| {
+        let folder = root.join(FOLDER);
+        let file = folder.join(format!("{}.toml", area.to_ascii_lowercase()));
+        let text = std::fs::read_to_string(&file).ok()?;
+        Some(
+            Distance::parse(&text)
+                .map(|distance| (folder, distance))
+                .map_err(|why| format!("{}: {why}", file.display())),
+        )
+    })
+}

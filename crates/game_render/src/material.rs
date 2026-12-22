@@ -2208,8 +2208,14 @@ impl OdysseyMaterial {
                 ambient: colour(lighting.ambient),
                 diffuse: colour(lighting.diffuse),
                 world_ambient: colour(area.ambient),
-                fog_color: fog.map_or(Vec4::ZERO, |fog| colour(fog.color)),
-                fog_range: fog.map_or(Vec4::ZERO, |fog| Vec4::new(fog.near, fog.far, 0.0, 0.0)),
+                fog_color: fog.map_or(Vec4::ZERO, |fog| {
+                    let [r, g, b] = fog.color;
+                    Vec4::new(r, g, b, fog.haze.map_or(1.0, |haze| haze.low_most))
+                }),
+                fog_range: fog.map_or(Vec4::ZERO, |fog| {
+                    let (low, thin) = fog.haze.map_or((0.0, 0.0), |h| (h.low_m, h.thin_m));
+                    Vec4::new(fog.near, fog.far, low, thin)
+                }),
                 uv_offset: Vec2::ZERO,
                 flags,
                 slot: 0,

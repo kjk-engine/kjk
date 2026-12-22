@@ -562,6 +562,13 @@ impl SceneGrass {
     }
 }
 
+/// The haze of the area's far view (`distance_file`). `game_distance` says
+/// why a file does not read.
+fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_file::Haze> {
+    let mods: Vec<&std::path::Path> = area_data.mod_dirs().collect();
+    crate::distance_file::find(mods.into_iter(), area_data.area())?.ok()?.1.haze
+}
+
 impl LoadedScene {
     /// The area's light, with its fog as its look file sets it
     /// (`look_file::look_fog`).
@@ -5452,6 +5459,7 @@ pub fn module_scene_with(
             color: unpack_colour(fog.color),
             near: fog.near,
             far: fog.far,
+            haze: far_haze(&area_data),
         }),
         cameras: area.cameras.clone(),
         pull_backs: pull_backs(resolver),

@@ -13,6 +13,18 @@ fn flash(world_position: vec3<f32>, at: vec4<f32>, colour: vec3<f32>) -> vec3<f3
     return colour * falloff * step(1e-3, radius);
 }
 
+/// How much of the fog's colour covers a surface at `distance`. With
+/// `range.z` it is the haze that the area shares with the land beyond it
+/// (`distance_file::Haze`): a low haze that covers `low_most` at most, and a
+/// thin one over the rest.
+fn fog_share(range: vec4<f32>, low_most: f32, distance: f32) -> f32 {
+    if range.z > 0.0 {
+        let low = low_most * (1.0 - exp(-distance / range.z));
+        return low + (1.0 - low_most) * (1.0 - exp(-distance / max(range.w, 1.0)));
+    }
+    return 1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0);
+}
+
 // The area's linear fog (the ARE's `SunFogNear` and `SunFogFar`,
 // `docs/GRASS-WEATHER.md`), by the straight-line distance from the eye:
 // none nearer than `range.x`, all of `fog_colour` from `range.y` on, in

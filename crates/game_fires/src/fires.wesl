@@ -7,6 +7,7 @@
 // takes each half-size pixel only as far as its depth fits.
 
 import bevy_render::view::View;
+import kjk::lighting::fog_share;
 
 // Glowing specks or soot that the hot air carries off.
 struct Embers {
@@ -49,7 +50,8 @@ struct Fire {
     // rgb the fire's light, w the size of the finer billows in cells.
     glow: vec4<f32>,
     fog_colour: vec4<f32>,
-    // x where the fog starts, y where it is whole, z the clock, w the frame's number.
+    // x where the fog starts, y where it is whole, or with fog_colour.w the
+    // haze's low_m and thin_m (`kjk::lighting::fog_share`), z the clock, w the frame's number.
     fog: vec4<f32>,
     // The way toward each sun (Bevy space) and the light its shafts gather on
     // a metre (`VolumetricState::shafts_before_sky`), w how far they reach.
@@ -428,7 +430,9 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // The last of the smoke counts as whole, where the walk stopped early.
     through = saturate((through - 0.015) / 0.985);
     if fire.fog.y > fire.fog.x {
-        let fog = saturate((depth / weight - fire.fog.x) / (fire.fog.y - fire.fog.x));
+        let hazy = fire.fog_colour.w > 0.0;
+        let range = select(vec4<f32>(fire.fog.xy, 0.0, 0.0), vec4<f32>(0.0, 0.0, fire.fog.xy), hazy);
+        let fog = fog_share(range, fire.fog_colour.w, depth / weight);
         // The main shader mixes its fog in the display's curve, not in light.
         let whole = max(1.0 - through, 1e-3);
         let own = pow(clamp(sum / whole, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));

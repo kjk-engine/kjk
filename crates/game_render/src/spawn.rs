@@ -1621,11 +1621,7 @@ impl<'t> Spawner<'t> {
                 }
             }
             let t = ((distance - 2.5) / 3.5).clamp(0.0, 1.0);
-            let across = flow.perp_dot(p);
-            let run = flow.dot(p) + 3.7 * (across * 0.083).sin() + 1.3 * (p.y * 0.18).cos();
-            let phase = (run / 32.0).rem_euclid(1.0);
-            let ridge = (phase / 0.78).min((1.0 - phase) / 0.22);
-            2.0 * ridge.powi(2) * t * t * (3.0 - 2.0 * t)
+            kjk_game::dunes::plain_rise(flow, p) * t * t * (3.0 - 2.0 * t)
         };
         let mut mesh = kjk_game::placeable_light::subdivide_to(part, 1.6, 9, |_, _| true);
         let inv = to_game.inverse();

@@ -440,6 +440,9 @@ pub struct Fog {
     pub color: [f32; 3],
     pub near: f32,
     pub far: f32,
+    /// The haze that the area shares with the land beyond it, which takes
+    /// the place of `near` and `far` under Enhanced lighting.
+    pub haze: Option<crate::distance_file::Haze>,
 }
 
 /// What the area lights every mesh with: its ambient colour for objects

@@ -115,6 +115,8 @@ pub enum Reader {
     FarTrees,
     /// The calculated sky, with its suns' discs.
     Sky,
+    /// The land beyond the area.
+    FarLand,
     /// The ships of the sky file's lanes.
     Ships,
     /// kjk Studio's Sky window.
@@ -122,7 +124,7 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub const ALL: [Reader; 15] = [
+    pub const ALL: [Reader; 16] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -136,6 +138,7 @@ impl Reader {
         Reader::Grass,
         Reader::FarTrees,
         Reader::Sky,
+        Reader::FarLand,
         Reader::Ships,
         Reader::Editor,
     ];

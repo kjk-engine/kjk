@@ -71,6 +71,9 @@ struct FiresNow {
     fog_colour: Vec3,
     /// Where the distance fog starts and where it is whole, or zero.
     fog_range: Vec2,
+    /// `low_most` of the haze that the area shares with the land beyond it
+    /// (`distance_file::Haze`). `fog_range` then holds its other two numbers.
+    haze_most: f32,
 }
 
 /// Whether a camera can draw the fires. One with multisampling cannot, and
@@ -145,6 +148,10 @@ fn follow(
         if let Some(fog) = scene.fog.as_ref() {
             next.fog_colour = Vec3::from_array(fog.color);
             next.fog_range = Vec2::new(fog.near, fog.far);
+            if let Some(haze) = fog.haze {
+                next.haze_most = haze.low_most;
+                next.fog_range = Vec2::new(haze.low_m, haze.thin_m);
+            }
         }
         info!(
             "fires: {} places of {} volumes",
