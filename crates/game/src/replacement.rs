@@ -37,7 +37,9 @@
 //! `{"of": "hull-a", "error_m": 0.02}`. `of` is the name of the added mesh,
 //! and `error_m` says how far in metres the lighter surface lies from the
 //! full one at most. A lighter version takes the texture and the lightmap of
-//! its full mesh. Only drawing reads it (`lighter_meshes`). Bakes and every
+//! its full mesh. In place of positions and texture coordinates of its own,
+//! it may give the number of each of its corners among the full mesh's
+//! (`_KJK_OF`), which makes the file much smaller. Only drawing reads it (`lighter_meshes`). Bakes and every
 //! other reader of the room see the full mesh alone.
 //!
 //! An added mesh may name a lightmap that no mesh of the room's own model
@@ -727,5 +729,81 @@ mod tests {
     fn a_lighter_version_that_fits_no_mesh_refuses_the_file() {
         assert!(fitted(&[full("a"), lighter("far", "c", 0.1, 1)]).is_err(), "no mesh c");
         assert!(fitted(&[full("a"), lighter("far", "a", 0.0, 1)]).is_err(), "no error");
+    }
+
+    /// A file of 16-bit numbers, whose lighter version names its corners
+    /// among the full mesh's.
+    #[test]
+    fn a_packed_file_gives_the_same_corners() {
+        let mut bin: Vec<u8> = Vec::new();
+        for corner in [[-32767i16, 0, 0], [32767, 0, 0], [0, 32767, 0], [0, 0, 32767]] {
+            for value in corner {
+                bin.extend(value.to_le_bytes());
+            }
+            bin.extend([0, 0]);
+        }
+        for _ in 0..4 {
+            for value in [0i16, 0, 32767, 0] {
+                bin.extend(value.to_le_bytes());
+            }
+        }
+        for corner in 0..4u16 {
+            bin.extend((corner * 21845).to_le_bytes());
+            bin.extend(0u16.to_le_bytes());
+        }
+        for value in [0u16, 1, 2, 0, 2, 3, 3, 1, 0, 0] {
+            bin.extend(value.to_le_bytes());
+        }
+        let accessor = |view: usize, kind: &str, of: u32, count: usize, normalized: bool| {
+            json!({"bufferView": view, "componentType": of, "type": kind, "count": count, "normalized": normalized})
+        };
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "nodes": [{"mesh": 0, "scale": [2.0, 4.0, 8.0], "translation": [10.0, 0.0, -1.0]}, {"mesh": 1}],
+            "materials": [{"name": "paint|light"}],
+            "meshes": [
+                {"name": "a", "extras": {"kjk_add": true, "template": 0}, "primitives": [{
+                    "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 2}, "indices": 3, "material": 0}]},
+                {"name": "far", "extras": {"kjk_lod": {"of": "a", "error_m": 0.1}}, "primitives": [{
+                    "attributes": {"_KJK_OF": 4, "NORMAL": 5}, "indices": 6, "material": 0}]},
+            ],
+            "accessors": [
+                accessor(0, "VEC3", 5122, 4, true), accessor(1, "VEC3", 5122, 4, true),
+                accessor(2, "VEC2", 5123, 4, true), accessor(3, "SCALAR", 5123, 6, false),
+                accessor(4, "SCALAR", 5123, 3, false), accessor(1, "VEC3", 5122, 3, true),
+                accessor(5, "SCALAR", 5123, 3, false),
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 32, "byteStride": 8},
+                {"buffer": 0, "byteOffset": 32, "byteLength": 32, "byteStride": 8},
+                {"buffer": 0, "byteOffset": 64, "byteLength": 16},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 92, "byteLength": 6},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 6},
+            ],
+            "buffers": [{"byteLength": bin.len()}],
+        });
+        let mut text = doc.to_string().into_bytes();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut file = Vec::new();
+        for word in [u32::from_le_bytes(*b"glTF"), 2, (28 + text.len() + bin.len()) as u32, text.len() as u32] {
+            file.extend(word.to_le_bytes());
+        }
+        file.extend(b"JSON");
+        file.extend(&text);
+        file.extend((bin.len() as u32).to_le_bytes());
+        file.extend(b"BIN\0");
+        file.extend(&bin);
+
+        let ir = room();
+        let mut fit = Fit::new(&ir);
+        fit.apply(&file, "file").unwrap();
+        let (drawn, _, lighter) = fit.done().unwrap();
+        assert_eq!(drawn[1].positions, [[8.0, 0.0, -1.0], [12.0, 0.0, -1.0], [10.0, 4.0, -1.0], [10.0, 0.0, 7.0]]);
+        assert_eq!(drawn[1].normals[0], [0.0, 0.0, 1.0]);
+        let far = &lighter[1][0].mesh;
+        assert_eq!(far.positions, [drawn[1].positions[3], drawn[1].positions[1], drawn[1].positions[0]]);
+        assert_eq!(far.uv1, [drawn[1].uv1[3], drawn[1].uv1[1], drawn[1].uv1[0]]);
+        assert_eq!(far.indices, [0, 1, 2]);
     }
 }

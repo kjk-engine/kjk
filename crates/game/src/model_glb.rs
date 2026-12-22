@@ -10,6 +10,9 @@
 //! corner's height over the ground (`_KJK_RISE_M`). Positions are in model space (rest pose,
 //! raw KOTOR Z-up); a root node `KJK_ZUP_ROOT` rotates the scene upright for
 //! ordinary glTF viewers, and our own readers ignore node transforms.
+//! A file may also hold its positions, normals and texture coordinates as
+//! 16-bit numbers (`KHR_mesh_quantization`), which halves its size. The
+//! mesh's node then places the positions (`dequantize`).
 //! Materials are named `texture|lightmap`; mesh extras carry `kjk_index`.
 
 use asset_odyssey::model::{Matrix, ModelIr};
@@ -212,6 +215,16 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
     let stride = view["byteStride"]
         .as_u64()
         .map_or(size * width, |s| s as usize);
+    // The value that stands for 1 in an accessor of whole numbers that hold
+    // fractions (`KHR_mesh_quantization`).
+    let whole = match ctype {
+        _ if acc["normalized"].as_bool() != Some(true) => None,
+        5123 => Some(65535.0),
+        5122 => Some(32767.0),
+        5121 => Some(255.0),
+        5120 => Some(127.0),
+        _ => None,
+    };
     let mut out = Vec::with_capacity(count * width);
     for row in 0..count {
         for k in 0..width {
@@ -219,13 +232,17 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
             let b = bin
                 .get(at..at + size)
                 .ok_or("glb: accessor out of buffer")?;
-            out.push(match ctype {
+            let value = match ctype {
                 5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5123 => u16::from_le_bytes([b[0], b[1]]) as f64,
                 5122 => i16::from_le_bytes([b[0], b[1]]) as f64,
                 5121 => b[0] as f64,
                 _ => b[0] as i8 as f64,
+            };
+            out.push(match whole {
+                Some(whole) => (value / whole).max(-1.0),
+                None => value,
             });
         }
     }
@@ -242,7 +259,45 @@ pub fn asset_extras(bytes: &[u8]) -> Option<Value> {
     Some(doc["asset"]["extras"].clone())
 }
 
-/// Reads every mesh primitive of a `.glb` (node transforms ignored).
+/// Where a node puts the quantized positions of its mesh: its scale and its
+/// translation (`KHR_mesh_quantization`).
+fn dequantize(node: &Value) -> ([f64; 3], [f64; 3]) {
+    let part = |key: &str, missing: f64| {
+        [0, 1, 2].map(|axis| node[key][axis].as_f64().unwrap_or(missing))
+    };
+    (part("scale", 1.0), part("translation", 0.0))
+}
+
+/// Gives each lighter version (`kjk_lod`) that names its corners among those
+/// of its full mesh (`_KJK_OF`) their positions and texture coordinates. The
+/// file then holds only its normals and its triangles.
+fn take_corners(meshes: &mut [GlbMesh], of: Vec<(usize, Vec<usize>)>) -> Result<(), String> {
+    for (lighter, corners) in of {
+        let name = &meshes[lighter].name;
+        let full = meshes[lighter].extras["kjk_lod"]["of"]
+            .as_str()
+            .and_then(|full| meshes.iter().position(|mesh| mesh.name == full))
+            .filter(|full| *full != lighter)
+            .ok_or_else(|| format!("glb: {name} names corners of no mesh"))?;
+        let full = &meshes[full];
+        if corners.iter().any(|&corner| corner >= full.positions.len()) {
+            return Err(format!("glb: {name} names a corner that {} lacks", full.name));
+        }
+        fn pick<T: Copy>(values: &[T], corners: &[usize]) -> Vec<T> {
+            corners.iter().filter_map(|&corner| values.get(corner).copied()).collect()
+        }
+        let positions = pick(&full.positions, &corners);
+        let (uv1, uv2) = (pick(&full.uv1, &corners), pick(&full.uv2, &corners));
+        let mesh = &mut meshes[lighter];
+        mesh.positions = positions;
+        mesh.uv1 = uv1;
+        mesh.uv2 = uv2;
+    }
+    Ok(())
+}
+
+/// Reads every mesh primitive of a `.glb`. Node transforms are ignored,
+/// except where they place quantized positions.
 pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     if u32_at(bytes, 0)? != GLB_MAGIC {
         return Err("glb: bad magic".into());
@@ -264,12 +319,15 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     };
     // Extras may sit on the node rather than the mesh (stock exporters).
     let mut node_extras = std::collections::HashMap::new();
+    let mut node_places = std::collections::HashMap::new();
     for node in doc["nodes"].as_array().into_iter().flatten() {
         if let Some(m) = node["mesh"].as_u64() {
             node_extras.insert(m as usize, (node["extras"].clone(), node["name"].clone()));
+            node_places.insert(m as usize, dequantize(node));
         }
     }
     let mut out = Vec::new();
+    let mut named_corners = Vec::new();
     for (mi, mesh) in doc["meshes"].as_array().into_iter().flatten().enumerate() {
         let mut extras = mesh["extras"].clone();
         if !extras.is_object()
@@ -291,8 +349,26 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
                 return Err(format!("glb: {name}: not a triangle list"));
             }
             let attrs = &prim["attributes"];
-            let pos_i = attrs["POSITION"].as_u64().ok_or("glb: no POSITION")? as usize;
-            let pos = read_accessor(&doc, bin, pos_i, 3)?;
+            // A lighter version may name its corners among its full mesh's
+            // (`take_corners`), and then has no positions of its own.
+            let corners = attrs["_KJK_OF"].as_u64().map(|i| read_accessor(&doc, bin, i as usize, 1));
+            let mut pos = match (attrs["POSITION"].as_u64(), &corners) {
+                (Some(i), _) => read_accessor(&doc, bin, i as usize, 3)?,
+                (None, Some(_)) => Vec::new(),
+                (None, None) => return Err("glb: no POSITION".into()),
+            };
+            if let Some(i) = attrs["POSITION"].as_u64()
+                && doc["accessors"][i as usize]["normalized"].as_bool() == Some(true)
+                && let Some((scale, translation)) = node_places.get(&mi)
+            {
+                for (at, value) in pos.iter_mut().enumerate() {
+                    *value = *value * scale[at % 3] + translation[at % 3];
+                }
+            }
+            if let Some(corners) = corners {
+                let corners = corners?.into_iter().map(|corner| corner as usize).collect();
+                named_corners.push((out.len(), corners));
+            }
             let n = pos.len() / 3;
             let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
                 v.as_chunks::<3>()
@@ -339,6 +415,7 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             });
         }
     }
+    take_corners(&mut out, named_corners)?;
     Ok(out)
 }
 
