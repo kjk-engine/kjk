@@ -237,29 +237,36 @@ fn metal_pbr(pbr: PbrProps, base_rgb: vec3<f32>, normal: vec3<f32>) -> PbrProps 
 }
 
 // The light the ground bounces onto a face without baked light, linear, as
-// the rock takes it (`ground_bounce` in `odyssey.wesl`).
-fn metal_bounce(normal: vec3<f32>) -> vec3<f32> {
-    return metal.bounce.rgb * clamp(0.74 - 0.26 * normal.y, 0.48, 1.0);
+// the rock takes it (`ground_bounce` in `odyssey.wesl`). Metal mirrors it
+// instead (`metal_mirror`).
+fn metal_bounce(normal: vec3<f32>, metalness: f32) -> vec3<f32> {
+    return metal.bounce.rgb * (clamp(0.74 - 0.26 * normal.y, 0.48, 1.0) * (1.0 - metalness));
 }
 
 // What bare metal mirrors of the sky and the ground, linear. `light` is the
-// light the face takes, linear, and `sky` the fog's colour, linear, or black
-// without fog. `unbaked` faces take the ground's bounced light.
-fn metal_mirror(normal: vec3<f32>, eye: vec3<f32>, pbr: PbrProps, light: vec3<f32>, sky: vec3<f32>, unbaked: bool) -> vec3<f32> {
+// light the face takes and `open` how open it lies, both linear. `sky` is
+// the fog's colour, linear, or black without fog: the sky has it at the
+// horizon and is darker overhead. `unbaked` faces mirror the ground's
+// bounced light.
+fn metal_mirror(normal: vec3<f32>, eye: vec3<f32>, pbr: PbrProps, light: vec3<f32>, open: f32, sky: vec3<f32>, unbaked: bool) -> vec3<f32> {
     let strength = metal.info.w * pbr.metalness;
     if strength <= 0.001 {
         return vec3<f32>(0.0);
     }
     let level = dot(light, LUMA);
     let has_bounce = unbaked && dot(metal.bounce.rgb, vec3<f32>(1.0)) > 0.0;
-    let below = select(vec3<f32>(level), metal.bounce.rgb, has_bounce);
-    let above = select(vec3<f32>(level), sky, dot(sky, LUMA) > 0.001);
     let seen = select(clamp(level * 1.15 + 0.015, 0.015, 1.15), 1.0, has_bounce);
+    let below = select(vec3<f32>(level), metal.bounce.rgb, has_bounce);
+    let above = select(vec3<f32>(level), sky * seen, dot(sky, LUMA) > 0.001);
     let way = reflect(-eye, normal).y;
-    let spread = 0.2 + 0.7 * pbr.roughness;
-    let around = mix(below, above * seen, smoothstep(-spread, spread, way));
+    let rough = pbr.roughness * pbr.roughness;
+    let spread = 0.06 + 0.9 * rough;
+    // The ground under a face lies in its shade, so it darkens straight below.
+    let ground = below * mix(1.0, 0.35, smoothstep(0.1, 0.9 + rough, -way));
+    let high = above * mix(1.0, 0.22, smoothstep(0.0, 0.7 + rough, way));
+    let around = mix(ground, high, smoothstep(-spread, spread, way));
     let facing = pow(1.0 - clamp(dot(normal, eye), 0.0, 1.0), 5.0);
     let mirror = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * facing;
-    return around * mirror * (strength * pbr.cavity);
+    return around * mirror * (strength * pbr.cavity * open * open);
 }
 }
