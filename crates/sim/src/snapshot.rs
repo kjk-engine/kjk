@@ -1741,7 +1741,8 @@ pub struct Snapshot {
     pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
-    pub(crate) next_id: u32,
+    /// Numbers the entities the world makes.
+    pub(crate) ids: sim_world::NextId,
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
@@ -2066,10 +2067,9 @@ impl Snapshot {
     /// A new id, the next the world would give, taken: for what is put
     /// into a snapshot by hand before a world is made of it (a story
     /// restore's companions, and the holders of what companions away keep).
-    pub fn take_id(&mut self) -> SimId {
-        let id = SimId(self.next_id);
-        self.next_id += 1;
-        id
+    /// `None` when none is left.
+    pub fn take_id(&mut self) -> Option<SimId> {
+        self.ids.take()
     }
 
     /// The body `seat`'s player moves, as the sim's `acting_body` has it:
@@ -2751,7 +2751,7 @@ impl Snapshot {
         out.u64(self.time_ms);
         self.shared.encode(out);
         self.authority.encode(out);
-        out.u32(self.next_id);
+        self.ids.encode(out);
         if !first_party {
             out.u32(self.next_cell);
             out.u16(self.active_sim_modes.len() as u16);
@@ -2943,7 +2943,7 @@ impl Snapshot {
         let time_ms = input.u64()?;
         let shared = SimRng::decode(&mut input)?;
         let authority = SimRng::decode(&mut input)?;
-        let next_id = input.u32()?;
+        let ids = sim_world::NextId::decode(&mut input)?;
         let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
         let mut next_cell = if has_cells { input.u32()? } else { 0 };
         let mut active_sim_modes = Vec::new();
@@ -2988,7 +2988,7 @@ impl Snapshot {
         let fade = read_fixed(&mut input, &Fade::BLANK, Fade::decode, "fade flag")?;
         let world_fade_in = WorldFadeIn::decode(&mut input)?;
         let video_effect = read_fixed(&mut input, &0, |input| input.u16(), "video effect flag")?;
-        let entities = decode_entities(&mut input, next_id)?;
+        let entities = decode_entities(&mut input, ids.end())?;
         let current = input.since(crate::since::snapshot::FEAT_COOP_NET_OVERHAUL);
         let transition = decode_transition(&mut input)?;
         let digest_at = input.at();
@@ -3046,7 +3046,7 @@ impl Snapshot {
             let minigame = decode_minigame(&mut input)?;
             let pazaak = crate::pazaak::decode_tables(&mut input)?;
             let visuals = crate::visuals::decode(&mut input)?;
-            let departing = decode_departing(&mut input, next_id)?;
+            let departing = decode_departing(&mut input, ids.end())?;
             let screens = Screens::decode(&mut input)?;
             let remotes = crate::remote::decode(&mut input)?;
             let puppets = decode_sim_id_list_u8(&mut input)?;
@@ -3174,7 +3174,7 @@ impl Snapshot {
             let pazaak = crate::pazaak::decode_tables(&mut input)?;
             let explored = Arc::new(crate::fog::decode(&mut input)?);
             let visuals = crate::visuals::decode(&mut input)?;
-            let departing = decode_departing(&mut input, next_id)?;
+            let departing = decode_departing(&mut input, ids.end())?;
             let screens = Screens::decode(&mut input)?;
             let remotes = if input.since(crate::since::snapshot::REMOTE_DROID) {
                 crate::remote::decode(&mut input)?
@@ -3287,7 +3287,7 @@ impl Snapshot {
         if stash.digest() != digest && version == VERSION {
             return Err(input.invalid("stash digest", digest_at));
         }
-        if stash.ids_end() > next_id {
+        if stash.ids_end() > ids.end() {
             return Err(input.invalid("stashed entity id", digest_at));
         }
         if !has_cells {
@@ -3353,7 +3353,7 @@ impl Snapshot {
             link_crossings,
             shared,
             authority,
-            next_id,
+            ids,
             next_cell,
             active_sim_modes,
             mode_epoch,
@@ -4051,11 +4051,11 @@ fn decode_minigame(input: &mut Reader) -> Result<Option<crate::minigame::Course>
     }
 }
 
-fn decode_departing(input: &mut Reader, next_id: u32) -> Result<Vec<Departing>, DecodeError> {
+fn decode_departing(input: &mut Reader, ids_end: u32) -> Result<Vec<Departing>, DecodeError> {
     let mut departing: Vec<Departing> = Vec::new();
     for _ in 0..input.u32()? {
         let at = input.at();
-        let entity = decode_entity(input, departing.last().map(|d| &d.entity), next_id)?;
+        let entity = decode_entity(input, departing.last().map(|d| &d.entity), ids_end)?;
         let (left_ms, fade_ms) = (input.u32()?, input.u32()?);
         if left_ms == 0 || entity.life_ms.is_some() {
             return Err(input.invalid("departing", at));
@@ -4410,11 +4410,11 @@ fn encode_entity_cold(entity: &EntityState, out: &mut Writer) {
     }
 }
 
-fn decode_entities(input: &mut Reader, next_id: u32) -> Result<Vec<EntityState>, DecodeError> {
+fn decode_entities(input: &mut Reader, ids_end: u32) -> Result<Vec<EntityState>, DecodeError> {
     let count = input.u32()?;
     let mut entities: Vec<EntityState> = Vec::new();
     for _ in 0..count {
-        let entity = decode_entity(input, entities.last(), next_id)?;
+        let entity = decode_entity(input, entities.last(), ids_end)?;
         entities.push(entity);
     }
     Ok(entities)
@@ -4487,15 +4487,15 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     Ok(sheet)
 }
 
-/// One entity, its id after `last`'s and below `next_id`.
+/// One entity, its id after `last`'s and below `ids_end`.
 fn decode_entity(
     input: &mut Reader,
     last: Option<&EntityState>,
-    next_id: u32,
+    ids_end: u32,
 ) -> Result<EntityState, DecodeError> {
     let at = input.at();
     let id = SimId(input.u32()?);
-    if last.is_some_and(|last| last.id >= id) || id.0 >= next_id {
+    if last.is_some_and(|last| last.id >= id) || id.0 >= ids_end {
         return Err(input.invalid("entity id order", at));
     }
     let at = input.at();

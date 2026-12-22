@@ -1544,8 +1544,9 @@ impl Engine<'_> {
             1 => carried.remove(0),
             _ => Effect::Linked(carried),
         };
-        let id = self.state.next_effect;
-        self.state.next_effect = self.state.next_effect.wrapping_add(1);
+        let Some(id) = self.state.next_effect.take() else {
+            return;
+        };
         let holds = effect
             .leaves()
             .iter()
@@ -5183,15 +5184,9 @@ impl Engine<'_> {
                     .then(|| self.place(args, 2))
                     .flatten()
                     .and_then(|(at, yaw)| match placed {
-                        Some(facts) => Some(super::make_placed(
-                            self.library,
-                            self.view,
-                            self.state,
-                            self.out,
-                            facts,
-                            at,
-                            yaw,
-                        )),
+                        Some(facts) => {
+                            super::make_placed(self.library, self.state, self.out, facts, at, yaw)
+                        }
                         None => self.make(&template, at, yaw),
                     });
                 if made.is_none() {
@@ -5413,8 +5408,7 @@ impl Engine<'_> {
                 let best = (!super::grappled(view, caller))
                     .then(|| self.most_damaging(caller, ranged, slot))
                     .flatten();
-                if let Some(best) = best {
-                    let best = self.state.one_of(best);
+                if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
                     let back = items::holder(view, &self.state.party, caller);
                     let catalog = self.library.items();
                     self.state
@@ -5428,8 +5422,8 @@ impl Engine<'_> {
             // base's and its properties'), worn if better than what it wears.
             ActionEquipMostEffectiveArmor => {
                 use crate::inventory::slots;
-                if let Some(best) = self.most_effective_armour(caller) {
-                    let best = self.state.one_of(best);
+                let best = self.most_effective_armour(caller);
+                if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
                     let back = items::holder(view, &self.state.party, caller);
                     let catalog = self.library.items();
                     self.state
@@ -6535,8 +6529,9 @@ impl Engine<'_> {
                 let slot = u8::try_from(int(args, 1))
                     .ok()
                     .filter(|&slot| !(in_hand(slot) && super::grappled(view, caller)));
-                if let Some(slot) = slot {
-                    let item = self.state.one_of(item);
+                if let Some(slot) = slot
+                    && let Some(item) = self.state.one_of(item)
+                {
                     let back = items::holder(view, &self.state.party, caller);
                     self.state
                         .equip(catalog, self.out, item, caller.0, slot, back);
@@ -6814,15 +6809,7 @@ impl Engine<'_> {
     /// items: in the world from the end of the step (its spawn script runs
     /// the next), its id the step's next.
     fn make(&mut self, template: &str, at: [f32; 3], yaw: f32) -> Option<ObjectId> {
-        super::make(
-            self.library,
-            self.view,
-            self.state,
-            self.out,
-            template,
-            at,
-            yaw,
-        )
+        super::make(self.library, self.state, self.out, template, at, yaw)
     }
 
     /// The main characters `GetFirstPC` and `GetNextPC` walk (`View::main_characters`):
@@ -7016,6 +7003,7 @@ impl Engine<'_> {
         });
         let place = match here {
             Some(_) => None,
+            None if !self.out.ids.any_left() => return false,
             None => match self.npc_place(npc) {
                 Some(place) => Some(place),
                 None => return false,

@@ -31,6 +31,7 @@ use std::cmp::Reverse;
 
 use bevy_ecs::prelude::Resource;
 use script_ncs::vm::ObjectId;
+use sim_core::EffectIds;
 
 use crate::combat::Fighter;
 use crate::combat::choose;
@@ -556,12 +557,13 @@ pub fn mod_lasting(modifies: u8, amount: i32, duration_ms: u32) -> Option<(Modif
 /// Puts the status a damage hook asked for on `fighter`, applied by `by`
 /// at `now`. Its ID is the next of the scripts' effect IDs (`next_effect`),
 /// so a script can find and remove it. A request that `mod_lasting` refuses,
-/// or whose spell row is a first-party Force toggle, is dropped.
+/// whose spell row is a first-party Force toggle, or for which no ID is left,
+/// is dropped.
 pub fn put_status(
     fighter: &mut Fighter,
     status: StatusRequest,
     by: SimId,
-    next_effect: &mut u32,
+    next_effect: &mut EffectIds,
     now: u64,
 ) {
     if effects::toggled(status.spell).is_some() {
@@ -574,8 +576,9 @@ pub fn put_status(
     ) else {
         return;
     };
-    let id = *next_effect;
-    *next_effect = next_effect.wrapping_add(1);
+    let Some(id) = next_effect.take() else {
+        return;
+    };
     effects::add_temporary_points(fighter, modifies, amount);
     let lasting = Lasting {
         modifies,
@@ -849,8 +852,9 @@ pub fn run_power(
                 let Some((effect, until)) = cmd_effect(cmd, now) else {
                     continue;
                 };
-                let id = state.next_effect;
-                state.next_effect = state.next_effect.wrapping_add(1);
+                let Some(id) = state.next_effect.take() else {
+                    continue;
+                };
                 state.applied.push(Applied {
                     target: ObjectId(cmd.who),
                     by: cast.caster,
@@ -1109,8 +1113,9 @@ pub fn run_mod_action(
             let Some((effect, until)) = cmd_effect(cmd, now) else {
                 continue;
             };
-            let id = state.next_effect;
-            state.next_effect = state.next_effect.wrapping_add(1);
+            let Some(id) = state.next_effect.take() else {
+                continue;
+            };
             state.applied.push(Applied {
                 target: ObjectId(cmd.who),
                 by: actor,
@@ -1137,7 +1142,7 @@ pub(crate) fn run_one_mod_action_v7(
     slice: &[u8],
     actor: ObjectId,
     target_id: u32,
-    next_effect: &mut u32,
+    next_effect: &mut EffectIds,
     applied_out: &mut Vec<Applied>,
     removed_out: &mut Vec<(u32, Option<u32>, u32)>,
     host: &mut dyn SimV7Host,
@@ -1193,8 +1198,9 @@ pub(crate) fn run_one_mod_action_v7(
         let Some((effect, until)) = cmd_effect(cmd, now) else {
             continue;
         };
-        let id = *next_effect;
-        *next_effect = next_effect.wrapping_add(1);
+        let Some(id) = next_effect.take() else {
+            continue;
+        };
         applied_out.push(Applied {
             target: ObjectId(cmd.who),
             by: actor,
@@ -1222,7 +1228,7 @@ pub fn run_mod_action_v7(
     actor: ObjectId,
     target: Option<ObjectId>,
     extra: u64,
-    next_effect: &mut u32,
+    next_effect: &mut EffectIds,
     applied_out: &mut Vec<Applied>,
     removed_out: &mut Vec<(u32, Option<u32>, u32)>,
     host: &mut dyn SimV7Host,

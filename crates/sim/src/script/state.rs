@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
+use sim_core::{EffectIds, ItemIds};
 
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
@@ -212,21 +213,21 @@ pub struct State {
     /// Effects applied, for the next step's damage pipeline, and lasting
     /// effects to take off (an object, one id or all of them, and how many
     /// applied effects came before: they are carried out in the scripts'
-    /// order); the next lasting effect's id.
+    /// order); the counter of the lasting effects' ids.
     pub applied: Vec<Applied>,
     pub removed: Vec<(u32, Option<u32>, u32)>,
     /// Scripts' bashes struck this step (`Action::Bash`: the door, the
     /// striker), for the next step's blows on objects (`world::objects`).
     pub bashes: Vec<(u32, u32)>,
-    pub next_effect: u32,
+    pub next_effect: EffectIds,
     /// Who listens to shouts (`SetListening`), and the patterns each
     /// hears with their numbers (`SetListenPattern`).
     pub listening: BTreeSet<u32>,
     pub patterns: BTreeMap<u32, Vec<(String, i32)>>,
-    /// The items in play by object id (`inventory::Item`, I19), the next
-    /// one's number (`inventory::FIRST_ITEM` + it), and the party's gold.
+    /// The items in play by object id (`inventory::Item`, I19), the counter
+    /// of their numbers (`State::take_item_id`), and the party's gold.
     pub items: crate::inventory::Items,
-    pub next_item: u32,
+    pub next_item: ItemIds,
     pub gold: i32,
     /// The gold of creatures outside the party, by id
     /// (`GiveGoldToCreature`): left with their remains (`world::remains`).
@@ -411,9 +412,9 @@ pub struct CampaignScriptState {
     pub left: BTreeMap<String, Left>,
     pub next: u64,
     pub spawned: BTreeSet<String>,
-    pub next_effect: u32,
+    pub next_effect: EffectIds,
     pub items: crate::inventory::Items,
-    pub next_item: u32,
+    pub next_item: ItemIds,
     pub gold: i32,
     pub party: Party,
     pub talk: super::dialogue::TalkCampaign,
@@ -502,11 +503,11 @@ pub struct CellScriptState {
     /// Active cell currently stepping this cell script state (`B2`; not saved).
     pub current_cell: crate::CellId,
     /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
-    /// several cells each counts through the block it leased, so what is kept
-    /// of a cell must keep them too.
+    /// several cells each counts through its own numbers, so what is kept of a
+    /// cell must keep them too.
     pub next: u64,
-    pub next_item: u32,
-    pub next_effect: u32,
+    pub next_item: ItemIds,
+    pub next_effect: EffectIds,
 }
 
 impl CellScriptState {
@@ -1633,7 +1634,7 @@ impl State {
             out.u32(*door);
             out.u32(*by);
         }
-        out.u32(self.next_effect);
+        out.u32(self.next_effect.peek());
         out.u32(self.listening.len() as u32);
         for id in &self.listening {
             out.u32(*id);
@@ -1652,7 +1653,7 @@ impl State {
             out.u32(*id);
             item.encode(out);
         }
-        out.u32(self.next_item);
+        out.u32(self.next_item.peek());
         out.u32(self.gold as u32);
         self.party.encode(out);
         self.talk.encode(out);
@@ -2010,7 +2011,7 @@ impl State {
         for _ in 0..input.u32()? {
             state.bashes.push((input.u32()?, input.u32()?));
         }
-        state.next_effect = input.u32()?;
+        state.next_effect = EffectIds::alone(input.u32()?);
         for _ in 0..input.u32()? {
             state.listening.insert(input.u32()?);
         }
@@ -2025,7 +2026,7 @@ impl State {
             let id = input.u32()?;
             state.items.insert(id, Item::decode(input)?);
         }
-        state.next_item = input.u32()?;
+        state.next_item = ItemIds::alone(input.u32()?);
         state.gold = input.u32()? as i32;
         state.party = Party::decode(input)?;
         state.talk = Talk::decode(input)?;

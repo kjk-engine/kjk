@@ -215,7 +215,7 @@ pub(super) fn rules<'a>(level: &'a Level, scripts: &'a super::scripts::Scripts) 
 
 /// The party members a fight is near (`embattled`), by id, as the step's
 /// in-combat test leaves them: not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Embattled(pub(super) Vec<SimId>);
 
 /// The in-combat test, after the step's hurts, every step (prediction
@@ -457,26 +457,27 @@ pub fn kept(
 /// The seats whose ready this step leaves the unlocked conversation or the
 /// store their bodies are in (R11), with those bodies: the scripts' step
 /// leaves them (`world::scripts`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Leaving(pub(super) Vec<(Seat, SimId)>);
 
 /// A walk into an exit this step (`interact`, in seat order): the move it
 /// asks for, and the exit's object index when entering made the seat its
 /// tenant (a trigger, an open doorway), so it can be undone; none for a
 /// door run into or used.
+#[derive(Clone)]
 pub(super) struct Ask {
     pub(super) transition: crate::snapshot::Transition,
     pub(super) entered: Option<u32>,
 }
 
 /// The step's walks into exits. Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Asked(pub(super) Vec<Ask>);
 
 /// The seats told this stay that an exit is refused in combat: told once
 /// while they keep walking into it. Not state: a restore tells again at
 /// worst.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Refused(u64);
 
 /// Seat `seat`'s bit in a set of seats (none past `MAX_SEATS`: a garbage

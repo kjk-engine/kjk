@@ -9,6 +9,7 @@ pub mod events;
 mod hash;
 pub mod hooks;
 mod id;
+mod id_counter;
 pub mod math;
 pub mod rng;
 mod row;
@@ -18,11 +19,15 @@ pub mod wire;
 
 pub use hash::SnapshotHash;
 pub use id::{CellId, LocalOwnerKey, SimId, id_space};
+pub use id_counter::{
+    CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdSpan,
+    IdsExhausted, ItemIds, UniverseId,
+};
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use universe::{
-    CampaignIdAllocator, CellFrame, CellKind, CrossingEntry, FRAME_UNIT_SCALE, IdLeaseBlock,
-    LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, MAX_ACTIVE_CELLS_M4, PortalSpec,
-    RigidXform, UniverseMode, derive_cell_rng_streams, frame_xform, world_origin_units_256,
+    CellFrame, CellKind, CrossingEntry, FRAME_STEP_MM, FrameMotion, MAX_ACTIVE_CELLS_M4,
+    PortalSpec, RigidXform, TimeRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+    world_origin_mm,
 };
 pub use wire::DecodeError;

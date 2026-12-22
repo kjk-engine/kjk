@@ -1437,7 +1437,6 @@ crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a w
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
 crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
 crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
-crates/sim/src/universe.rs LOW_WATERMARK  # remaining lease-block threshold for refilling a cell SimId lease
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
@@ -1454,6 +1453,11 @@ crates/sim_core/src/id.rs SCRIPT_SENTINEL_BASE  # start of reserved NWScript sen
 crates/sim_core/src/id.rs SPELL_EVENT_BIT  # high bit tagging synthetic spell event handles
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_BASE  # start of reserved SimId band for synthetic probe entities
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_MAX  # end of reserved SimId band for synthetic probe entities
-crates/sim_core/src/universe.rs FRAME_UNIT_SCALE  # fixed-point 1/256 sim-unit scale factor for exact CellFrame origins
-crates/sim_core/src/universe.rs LEASE_BLOCK_SIZE  # number of SimIds granted per deterministic cell lease block
+crates/sim_core/src/id_counter.rs ALL  # the list of the kinds of ids
+crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
+crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
+crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
+crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS_M4  # maximum simultaneously active cells supported in Milestone 4
+crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
+crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells

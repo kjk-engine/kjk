@@ -2538,15 +2538,12 @@ fn spawn_classic_grenade(
         world.get::<Object>(caster_ent),
     )
     .main_weapon();
+    let Some(bolt_id) = world.resource_mut::<super::NextId>().take() else {
+        return;
+    };
     if let Some(mut f) = world.entity_mut(caster_ent).get_mut::<Fighting>() {
         f.0.pack.last = (spell_row, now);
     }
-    let bolt_id = {
-        let mut next = world.resource_mut::<super::NextId>();
-        let id = next.0;
-        next.0 += 1;
-        SimId(id)
-    };
     world.spawn((
         Id(bolt_id),
         super::Bolt(crate::combat::missiles::Missile {
@@ -2831,7 +2828,8 @@ fn exec_lob_grenade(
     let can_throw = world.get::<Fighting>(actor_ent).is_some_and(|f| {
         f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some())
     });
-    if !can_throw {
+    // A grenade that could not be numbered stays with its holder.
+    if !can_throw || !world.resource::<super::NextId>().any_left() {
         return;
     }
     let Some(spell_row) = deduct_consumable_item(world, actor, item_id, false, spell_row) else {
@@ -2978,6 +2976,11 @@ fn exec_use_consumable(
         .get::<Fighting>(actor_ent)
         .is_some_and(|f| f.0.alive())
     {
+        return;
+    }
+    // It may be a grenade, and one that could not be numbered stays with its
+    // holder.
+    if !world.resource::<super::NextId>().any_left() {
         return;
     }
     let free = c.flags & consumable_flags::FREE_ACTION != 0;
@@ -3436,11 +3439,8 @@ fn exec_lay_mine(
         ids
     };
 
-    let mine_id = {
-        let mut next = world.resource_mut::<super::NextId>();
-        let id = next.0;
-        next.0 += 1;
-        id
+    let Some(mine_id) = world.resource_mut::<super::NextId>().take() else {
+        return;
     };
     let index = world.resource_mut::<super::Module>().instances.make(
         &level,
@@ -3456,7 +3456,7 @@ fn exec_lay_mine(
         scripts.state.use_kit_telling_module(module, c.item_id);
         scripts.invalidate_goods();
         scripts.state.traps.insert(
-            mine_id,
+            mine_id.0,
             crate::script::TrapState {
                 detected_by: party_ids,
                 creator: Some(c.actor),
@@ -3468,7 +3468,7 @@ fn exec_lay_mine(
         );
     }
     world.spawn((
-        Id(SimId(mine_id)),
+        Id(mine_id),
         Object {
             kind: crate::module::ObjectKind::Trigger,
             index,
@@ -3654,11 +3654,8 @@ fn exec_apply_temp_round_mod(
     .filter(|&(_, _, delta, _)| delta != 0)
     .map(|(modifies, of, delta, most)| (modifies, of, delta.clamp(-most, most)))
     .collect();
-    let first_id = {
-        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-        let id = scripts.state.next_effect;
-        scripts.state.next_effect = id.wrapping_add(changes.len() as u32);
-        id
+    let Some(first_id) = classic_alloc_effect_ids(world, changes.len() as u32) else {
+        return;
     };
     let Some(mut fighting) = world.get_mut::<Fighting>(actor_ent) else {
         return;
@@ -3672,7 +3669,7 @@ fn exec_apply_temp_round_mod(
             until,
             spell: MOD_ROUND_SPELL,
             by: c.actor,
-            id: first_id.wrapping_add(n as u32),
+            id: first_id + n as u32,
             at: now,
             third: mod_index,
         };
@@ -4306,11 +4303,9 @@ fn classic_exec_script_cmd(
     }
 }
 
-fn classic_alloc_effect_ids(world: &mut World, count: u32) -> u32 {
+fn classic_alloc_effect_ids(world: &mut World, count: u32) -> Option<u32> {
     let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-    let first_id = scripts.state.next_effect;
-    scripts.state.next_effect = first_id.wrapping_add(count);
-    first_id
+    scripts.state.next_effect.take_many(count)
 }
 
 fn classic_push_feedback(world: &mut World, feedback: Vec<sim_world::Feedback>) {

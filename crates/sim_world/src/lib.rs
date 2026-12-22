@@ -52,7 +52,7 @@ pub use ground_nav::{
     MAX_REPLICATED_EXCHANGES, ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle,
     classify_exchange_kind, creature_model, opt_sim_id, walks_or_runs_motion,
 };
-pub use history::{Fence, HISTORY, History, REWIND_MS, RehomedHistory, Stand};
+pub use history::{Fence, HISTORY, History, REWIND_MS, RehomedHistory, Stand, Undo};
 pub use hooks::{
     ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
 };

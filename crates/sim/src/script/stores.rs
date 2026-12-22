@@ -88,15 +88,17 @@ impl State {
             .map(|facts| self.value(facts))
             .ok_or(Notice::NotForSale)?;
         let paid = price(value, percent);
-        if buying {
-            if self.gold < paid {
-                return Err(Notice::CannotAfford);
-            }
-            self.gold -= paid;
-        } else {
-            self.gold = self.gold.saturating_add(paid);
+        if buying && self.gold < paid {
+            return Err(Notice::CannotAfford);
         }
-        self.hand_over(catalog, item, to);
+        if !self.hand_over(catalog, item, to) {
+            return Err(Notice::NotForSale);
+        }
+        self.gold = if buying {
+            self.gold - paid
+        } else {
+            self.gold.saturating_add(paid)
+        };
         Ok(self.pool_carried(library, PARTY))
     }
 
