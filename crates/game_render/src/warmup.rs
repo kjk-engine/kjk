@@ -1399,18 +1399,24 @@ fn forecast_read(note: &[u8]) -> usize {
 /// looked up once (`Forecast::checked`): the first area of a session,
 /// every area entered later, a save loaded in place and a second session.
 /// The reads start at the first template not read before
-/// (`Forecast::start_at`). Once the reads are over for the visit, because
-/// every template was read or because the loading screen is gone, and the
-/// pairs of every creature read are taken (`show_when_compiled`), the
-/// store notes how many templates were read. A later visit goes on from
-/// there, and one after all were read skips the reads.
-fn forecast(mut forecast: ResMut<Forecast>) {
+/// (`Forecast::start_at`). Each time the pairs of every creature read so
+/// far are taken (`show_when_compiled`), the store notes how many
+/// templates were read. A later visit goes on from there, and one after
+/// all were read skips the reads. During play, a read may start only while
+/// the gates of World Streaming's own work during play are open
+/// (`PlayGates`), and never on macOS (`LIVE_BACKGROUND`).
+fn forecast(mut forecast: ResMut<Forecast>, gates: PlayGates) {
+    let in_play = LIVE_BACKGROUND && gates.open();
+    if forecast.in_play != in_play {
+        forecast.in_play = in_play;
+    }
     if !forecast.checked {
         forecast.checked = true;
         let before = store::Store::open()
             .and_then(|store| store.get(PAIRS, &forecast_key(&forecast)))
             .map_or(0, |note| forecast_read(&note));
         forecast.start_at(before);
+        forecast.noted = before;
         forecast.wanted = forecast.read() < forecast.templates.len();
         info!(
             target: "pipelines",
@@ -1422,22 +1428,23 @@ fn forecast(mut forecast: ResMut<Forecast>) {
         );
         return;
     }
-    if !forecast.wanted || forecast.noted || !forecast.over() {
+    if !forecast.wanted || !forecast.settled() || forecast.read() <= forecast.noted {
         return;
     }
-    forecast.noted = true;
+    forecast.noted = forecast.read();
     if let Some(store) = store::Store::open() {
         let read = forecast.read().to_string();
         let _ = store.put(PAIRS, &forecast_key(&forecast), read.as_bytes());
     }
-    info!(
-        target: "pipelines",
-        module = %forecast.module,
-        read = forecast.read(),
-        templates = forecast.templates.len(),
-        foreseen = forecast.taken,
-        "the pairs of the creatures play may make in the module are remembered"
-    );
+    if forecast.read() >= forecast.templates.len() {
+        info!(
+            target: "pipelines",
+            module = %forecast.module,
+            templates = forecast.templates.len(),
+            foreseen = forecast.taken,
+            "the pairs of the creatures play may make in the module are remembered"
+        );
+    }
 }
 
 /// Spawns stand-ins for any dynamic scene entities added while a scene warm-up
@@ -2958,9 +2965,10 @@ pub(crate) fn forecast_probe() -> Result<String, String> {
     Ok(seen.join("; "))
 }
 
-/// A forecast whose reads stop with the loading screen notes how many
-/// templates were read, and the next visit goes on from there. Once every
-/// template is read, a later visit does not want the reads.
+/// A forecast notes how many templates were read after each read, so a
+/// visit that ends before every template is read is followed by one that
+/// goes on from there. Once every template is read, a later visit does not
+/// want the reads.
 #[cfg(feature = "probes")]
 pub(crate) fn forecast_partial_probe() -> Result<String, String> {
     let module = "kjk-probe-partial";
@@ -2975,22 +2983,18 @@ pub(crate) fn forecast_partial_probe() -> Result<String, String> {
     let _ = std::fs::remove_file(&note);
     let mut app = App::new();
     app.add_systems(Update, forecast.run_if(resource_exists::<Forecast>));
-    // Each visit: the forecast is looked up, then `read` templates are read
-    // and, when `stop`, the loading screen goes before the rest are.
-    let mut visit = |read: usize, stop: bool| {
+    // Each visit: the forecast is looked up, then the first `read`
+    // templates are read, and the visit ends.
+    let mut visit = |read: usize| {
         app.insert_resource(Forecast::new(module, templates.clone()));
         app.update();
         let looked_up = app.world().resource::<Forecast>();
         let seen = (looked_up.wanted, looked_up.read());
-        let mut forecast = app.world_mut().resource_mut::<Forecast>();
-        forecast.start_at(read);
-        if stop {
-            forecast.stop();
-        }
+        app.world_mut().resource_mut::<Forecast>().start_at(read);
         app.update();
         seen
     };
-    let visits = [visit(1, true), visit(2, false), visit(2, false)];
+    let visits = [visit(1), visit(2), visit(2)];
     let _ = std::fs::remove_file(&note);
     let want = [(true, 0), (true, 1), (false, 2)];
     if visits != want {

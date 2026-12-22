@@ -136,10 +136,12 @@ pub struct Departure {
 /// render host takes the pairs its meshes draw with, warms them, and
 /// despawns it (`warmup`).
 ///
-/// A read starts only while the loading screen is up. Once it is gone, the
-/// reads stop for the visit (`stopped`), so they never slow down play or a
-/// real creature's load. The render host remembers how many templates were
-/// read, and a later visit goes on from there (`start_at`).
+/// A read starts while the loading screen is up. During play, a read starts
+/// only while the render host allows it (`in_play`) and no creature of the
+/// scene is being loaded, so the reads never hold up a real creature's load
+/// for more than the one read under way. The render host notes how many
+/// templates were read after each read, and a later visit goes on from
+/// there (`start_at`).
 #[derive(Resource, Default)]
 pub struct Forecast {
     /// The module the templates are for, in lower case.
@@ -154,9 +156,13 @@ pub struct Forecast {
     /// resource inserted over one of the same type keeps the old one's
     /// added tick.
     pub checked: bool,
-    /// Whether the render host has noted in its store that the module's
-    /// pairs hold these creatures.
-    pub noted: bool,
+    /// Set by the render host each frame: whether a read may start during
+    /// play. It may not on macOS, nor while a fight goes on, the window is
+    /// minimized, the graphics card is busy or the memory has no room.
+    pub in_play: bool,
+    /// How many of `templates` the render host has noted in its store as
+    /// read.
+    pub noted: usize,
     /// How many `Foreseen` entities the render host has taken the pairs of
     /// and despawned.
     pub taken: usize,
@@ -166,9 +172,6 @@ pub struct Forecast {
     spawned: usize,
     /// The read under way.
     reading: Option<Task<Result<Ready, String>>>,
-    /// Whether the reads stopped for this visit because the loading screen
-    /// is gone (`foresee`).
-    stopped: bool,
 }
 
 impl Forecast {
@@ -192,24 +195,11 @@ impl Forecast {
         self.read
     }
 
-    /// Stops the reads for this visit. The read under way still ends.
-    pub fn stop(&mut self) {
-        self.stopped = true;
-    }
-
-    /// Whether every template has been read or refused, and the render host
-    /// has taken every creature read.
-    pub fn done(&self) -> bool {
-        self.read >= self.templates.len() && self.taken >= self.spawned
-    }
-
-    /// Whether the reads are over for this visit, because every template
-    /// was read or because the loading screen is gone, and the render host
-    /// has taken every creature read.
-    pub fn over(&self) -> bool {
-        (self.read >= self.templates.len() || self.stopped)
-            && self.reading.is_none()
-            && self.taken >= self.spawned
+    /// Whether no read is under way and the render host has taken every
+    /// creature read, so that the pairs of the first `read` templates are
+    /// remembered.
+    pub fn settled(&self) -> bool {
+        self.reading.is_none() && self.taken >= self.spawned
     }
 }
 
@@ -1342,8 +1332,8 @@ fn spawned(
 
 /// Reads the next foreseen creature (`Forecast`) once the one before it is
 /// read, and spawns each creature read out of sight under the scene's
-/// `root` (`spawn_foreseen`). A read starts only while the loading screen
-/// is up (`loading`). Once it is gone, no read starts again in this visit.
+/// `root` (`spawn_foreseen`). A read starts while the loading screen is up
+/// (`loading`), and during play only as `Forecast` says.
 fn foresee(
     made: &Made,
     (forecast, level, loading): (&mut Forecast, &sim::Level, bool),
@@ -1366,18 +1356,13 @@ fn foresee(
             None => {}
         }
     }
-    if forecast.reading.is_some() || forecast.stopped {
+    if forecast.reading.is_some() {
         return;
     }
-    if !loading {
-        forecast.stop();
-        info!(
-            target: "pipelines",
-            module = %forecast.module,
-            read = forecast.read,
-            templates = forecast.templates.len(),
-            "the foreseen creatures' reads stop with the loading screen"
-        );
+    // A creature of the scene being loaded would wait for the read, which
+    // holds the module's creature load while it places the creature
+    // (`Made::read`).
+    if !loading && !(forecast.in_play && made.loading.is_empty()) {
         return;
     }
     let Some(template) = forecast.templates.get(forecast.read).cloned() else {

@@ -452,7 +452,7 @@ pub fn probes() -> sim::probe::Checks {
             crate::warmup::forecast_probe(),
         ),
         (
-            "a forecast whose reads stop with the loading screen goes on where it stopped on the next visit",
+            "a forecast notes its reads as they go, and the next visit goes on where the last one ended",
             crate::warmup::forecast_partial_probe(),
         ),
         (
