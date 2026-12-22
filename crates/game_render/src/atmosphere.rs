@@ -501,10 +501,7 @@ fn animate_atmosphere(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<&GlobalTransform, SceneCamera>,
     mut puffs: Query<(&SteamPuff, &mut Transform), Without<LightBeam>>,
-    mut beams: Query<
-        (&LightBeam, &mut Transform, &mut Visibility),
-        Without<SteamPuff>,
-    >,
+    mut beams: Query<(&LightBeam, &mut Transform, &mut Visibility), Without<SteamPuff>>,
     (mut materials, mut animated): (
         ResMut<Assets<OdysseyMaterial>>,
         ResMut<crate::material::Animated>,

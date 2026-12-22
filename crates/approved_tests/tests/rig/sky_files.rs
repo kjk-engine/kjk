@@ -3,7 +3,9 @@
 //! a light file's `[bake.sun]` gave with the same numbers, an area without a
 //! sky file keeps its bake's suns, a sky file overrules them, a moved sun
 //! reaches the surfaces' list, no other code reads the suns an area was
-//! loaded with, and a bake says when it no longer fits.
+//! loaded with, and a bake says when it no longer fits. A lane puts its
+//! ships where its points, times and turns say, and a look file's old
+//! `[[traffic]]` entry is a lane on the same ellipse.
 //!
 //! Proposed 2026-12-22, awaiting approval. Built only with `--features
 //! rig`, as it reads the game's library.
@@ -16,8 +18,10 @@ use bevy::prelude::*;
 use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use kjk_game::area_data::{AreaData, System};
 use kjk_game::level_data::LevelData;
+use kjk_game::look_file::TrafficLane;
 use kjk_game::scene::SceneContent;
 use kjk_game::sky_file::Sky;
+use kjk_game::sky_file::traffic::Path as Way;
 use kjk_game::sky_now::{Reader, Record, SceneSky, SkyNow, Sun, Suns, has_moved};
 use record::ModSource;
 
@@ -388,4 +392,103 @@ fn every_other_reader_takes_the_suns_from_their_owner() {
             );
         }
     }
+}
+
+const SHIPS: &str = r#"
+[[ship]]
+name = "freighter"
+model = "m18aa_05a/ship1+ship2"
+trail_length = 45.0
+[[ship]]
+name = "glow"
+streak_colour = [1.0, 0.8, 0.5]
+"#;
+
+fn with_lane(lane: &str) -> Result<Sky, String> {
+    Sky::parse(&format!("{SHIPS}[[lane]]\n{lane}"), None)
+}
+
+#[test]
+fn a_lane_puts_its_ships_where_its_points_times_and_turns_say() {
+    let sky = with_lane(
+        "ships = [\"freighter\"]\npoints = [[0, 0, 100], [100, 0, 100], [100, 100, 140]]\n\
+         times = [0, 10, 40]\nturns = [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 1, 0]]\n",
+    )
+    .unwrap();
+    let lane = &sky.traffic.lanes[0];
+    assert_eq!((lane.round_s(), lane.closes()), (40.0, false));
+    // A quarter of the time is the second point, though not of the length.
+    assert!(lane.place(0.25).at.distance(Vec3::new(100.0, 0.0, 100.0)) < 1e-3);
+    assert!(lane.place(0.625).at.distance(Vec3::new(100.0, 50.0, 120.0)) < 1e-3);
+    assert!(lane.place(0.1).turn.angle_between(Quat::IDENTITY) < 1e-3);
+
+    // Without times the speed is even, and a ship faces the way it flies.
+    let closed = with_lane(
+        "ships = [\"freighter\", \"glow\"]\npoints = [[0, 0, 50], [30, 0, 50], [30, 40, 50]]\n\
+         closed = true\nspeed = 12\ncount = 5\nheight = 7\n",
+    )
+    .unwrap();
+    let lane = &closed.traffic.lanes[0];
+    assert!((lane.round_s() - 10.0).abs() < 1e-6 && lane.closes());
+    let placed = lane.place(0.125);
+    assert!(placed.at.distance(Vec3::new(15.0, 0.0, 57.0)) < 1e-3);
+    assert!((placed.turn * Vec3::Y).distance(Vec3::X) < 1e-3);
+    assert_eq!((lane.kinds.as_slice(), lane.count), (&[0, 1][..], 5));
+}
+
+#[test]
+fn a_wrong_lane_is_refused_with_what_is_wrong() {
+    let ships = "ships = [\"freighter\"]\n";
+    for (lane, said) in [
+        (
+            "ships = [\"tug\"]\npoints = [[0,0,0],[1,0,0]]\n".to_string(),
+            "tug",
+        ),
+        (format!("{ships}points = [[0,0,0]]\n"), "fewer than 2"),
+        (
+            format!("{ships}points = [[0,0,0],[1,0,0]]\ntimes = [0, 0]\n"),
+            "times",
+        ),
+        (
+            format!("{ships}points = [[0,0,0],[1,0,0]]\nturns = [[0,0,0,1]]\n"),
+            "turns",
+        ),
+        (
+            format!("{ships}centre = [0,0,0]\npoints = [[0,0,0],[1,0,0]]\n"),
+            "either",
+        ),
+        (format!("{ships}centre = [0,0,0]\nspeeed = 4\n"), "speeed"),
+        ("points = [[0,0,0],[1,0,0]]\n".to_string(), "names no ship"),
+    ] {
+        let why = with_lane(&lane).unwrap_err();
+        assert!(why.contains(said), "{lane}: {why}");
+    }
+    let nothing = Sky::parse("[[ship]]\nname = \"x\"\n", None).unwrap_err();
+    assert!(nothing.contains("nothing of it can be drawn"), "{nothing}");
+}
+
+#[test]
+fn an_old_traffic_entry_is_a_lane_on_the_same_ellipse() {
+    let entry = TrafficLane {
+        center: [-30.0, 20.0, 28.0],
+        radius_x: 240.0,
+        radius_y: 215.0,
+        count: 14,
+        speed: 62.0,
+        length: 22.0,
+        width: 1.45,
+        tint: [1.0, 0.82, 0.48],
+        alpha: 1.35,
+    };
+    let (ship, lane) = entry.as_lane(3);
+    let streak = ship.streak.unwrap();
+    assert!(ship.model.is_none() && (streak.length, streak.alpha) == (22.0, f64::from(1.35f32)));
+    assert_eq!((lane.kinds.as_slice(), lane.count), (&[3][..], 14));
+    assert!(matches!(lane.path, Way::Ellipse { .. }));
+    // The entries circled clockwise, seen from above, at their speed on the
+    // mean radius.
+    let quarter = lane.place(0.25).at;
+    assert!(quarter.distance(Vec3::new(-30.0, 20.0 - 215.0, 28.0)) < 1e-2);
+    let round = std::f64::consts::TAU * 227.5 / 62.0;
+    assert!((lane.round_s() - round).abs() < 1e-6);
 }

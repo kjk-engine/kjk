@@ -130,59 +130,88 @@ fn mesh(trails: usize, glints: usize) -> Mesh {
 
 /// How far the wind has bent the part of a trail that its ship left after
 /// `metres` of flight, from -1 to 1. A part keeps its bend while it grows. The
-/// waves are at least six points of a trail `length` metres long.
+/// waves are long against the points of a trail `length` metres long.
 fn bend(metres: f64, length: f64, ship: usize) -> f32 {
-    let wave = std::f64::consts::TAU / (0.3 * length).max(60.0);
+    let wave = std::f64::consts::TAU / (0.55 * length).max(60.0);
     let at = metres * wave + 7.31 * ship as f64;
-    (0.65 * at.sin() + 0.35 * (at * 2.3 + 1.1).sin()) as f32
+    (0.65 * at.sin() + 0.35 * (at * 1.7 + 1.1).sin()) as f32
 }
 
-/// The points of the trail behind ship `ship` of `lane`, from the ship on.
+/// How far the hull in the box from `low` to `high`, turned by `turn`, reaches
+/// against the way it flies.
+fn tail((low, high): (Vec3, Vec3), turn: Quat, way: Vec3) -> f32 {
+    let back = turn.inverse() * -way;
+    (back * low).max(back * high).element_sum()
+}
+
+/// Rounds the corners of a trail off, more the older it is. The first point
+/// stays at the ship.
+fn stir(places: &mut [Vec3; STEPS]) {
+    for apart in [6, 4, 3, 2, 1, 1] {
+        let was = *places;
+        for (step, place) in places.iter_mut().enumerate().skip(1) {
+            let apart = apart.min(step).min(STEPS - 1 - step);
+            let middle = 0.5 * (was[step - apart] + was[step + apart]);
+            *place = place.lerp(middle, 0.6 * (step as f32 / 8.0).min(1.0));
+        }
+    }
+}
+
+/// The points of the trail behind ship `ship` of `lane`, from its tail on.
 fn points(
     (lane, index, ship): (&Lane, usize, usize),
-    trail: &Trail,
+    (trail, hull): (&Trail, (Vec3, Vec3)),
     (seconds, wind): (f64, Vec2),
     into: &mut Vec<Point>,
 ) {
-    let closes = lane.closes();
     let metres = lane.metres();
     let speed = (metres / lane.round_s()).max(0.1);
-    let round = place(lane, index, ship, seconds).3.floor();
+    let closes = lane.closes();
+    let (at, turn, size, rounds) = place(lane, index, ship, seconds);
+    let round = rounds.floor();
+    let before = place(lane, index, ship, seconds - 0.05);
+    let way = (at - before.0).normalize_or_zero();
+    // The ship may fly faster or slower here than on the whole path.
+    let here = if before.3.floor() == round {
+        f64::from(at.distance(before.0) / 0.05).max(0.1)
+    } else {
+        speed
+    };
+    let start = (f64::from(tail(hull, turn, way) * size) + trail.gap) / here;
     let colour = Vec3::from_array(trail.colour.map(|part| part as f32));
     let blown = Vec3::new(wind.x, wind.y, 0.0) * trail.waver as f32;
     let across = Vec3::new(-blown.y, blown.x, 0.4 * blown.length());
-    let mut last = Vec3::ZERO;
+    let along = |step: usize| (step as f64 / (STEPS - 1) as f64).powf(1.4);
+    let left = |step: usize| seconds - start - along(step) * trail.length / speed;
+    let mut places = [Vec3::ZERO; STEPS];
+    let mut began = [0.0f32; STEPS];
+    let mut last = at;
     for step in 0..STEPS {
-        // Closer together near the ship, where the trail changes most.
-        let along = (step as f64 / (STEPS - 1) as f64).powf(1.4);
-        let left = seconds - along * trail.length / speed;
-        // The air rounds a corner off while it stirs.
-        let stirred = (0.02 * (6.0 * along).min(1.0) + 0.09 * along) * trail.length / speed;
-        let was = [-stirred, 0.0, stirred].map(|by| place(lane, index, ship, left + by));
-        let there = closes || was.iter().all(|(.., then)| then.floor() == round);
-        let middle = 0.25 * was[0].0 + 0.5 * was[1].0 + 0.25 * was[2].0;
-        let mut at = if there { middle } else { last };
-        last = at;
+        let (at, _, _, then) = place(lane, index, ship, left(step));
         // Where an open path starts, the ship has come out of nowhere.
-        let since = match (closes, lane.speed < 0.0) {
-            (true, _) => 1.0,
-            (_, false) => was[1].3 - round,
-            (_, true) => round + 1.0 - was[1].3,
+        let since = match (closes, then.floor() == round, lane.speed < 0.0) {
+            (true, ..) => 1.0,
+            (_, false, _) => 0.0,
+            (_, _, false) => then - round,
+            (_, _, true) => round + 1.0 - then,
         };
-        let began = (since * metres / (0.2 * trail.length)).clamp(0.0, 1.0);
-        let grown = along as f32;
-        at += (blown + across * bend(left * speed, trail.length, ship)) * grown;
+        if since > 0.0 {
+            last = at;
+        }
+        places[step] = last;
+        began[step] = (since * metres / (0.2 * trail.length)).clamp(0.0, 1.0) as f32;
+    }
+    stir(&mut places);
+    for step in 0..STEPS {
+        let (along, grown) = (along(step), along(step) as f32);
+        let bent = across * bend(left(step) * speed, trail.length, ship);
+        let at = places[step] + (blown + bent) * grown;
         let width = trail.width + (trail.end_width - trail.width) * along.powf(trail.spread);
         // What left the ship stays the same, so a wider part is thinner.
         let thin = (trail.width / width) * (1.0 - along).powf(trail.fade);
-        let density = if there {
-            trail.density * thin * began
-        } else {
-            0.0
-        };
         into.push(Point {
             at: (game_to_bevy() * at).extend(width as f32),
-            look: colour.extend(density as f32),
+            look: colour.extend((trail.density * thin) as f32 * began[step]),
         });
     }
 }
@@ -236,9 +265,18 @@ pub(super) fn draw(
     let seconds = f64::from(animation_seconds(&time, &held));
     let wind = profile.wind_game().unwrap_or(Vec2::ZERO);
     let mut all = Vec::new();
-    for (lane, index, ship, kind) in drawn.ships() {
+    for (number, (lane, index, ship, kind)) in drawn.ships().enumerate() {
         if let Some(trail) = &kind.trail {
-            points((lane, index, ship), trail, (seconds, wind), &mut all);
+            let hull = shapes.boxes.get(number).copied();
+            let hull = hull.unwrap_or((Vec3::ZERO, Vec3::ZERO));
+            let size = kind.size as f32;
+            let hull = (hull.0 * size, hull.1 * size);
+            points(
+                (lane, index, ship),
+                (trail, hull),
+                (seconds, wind),
+                &mut all,
+            );
         }
     }
     let trails = all.len() / STEPS;

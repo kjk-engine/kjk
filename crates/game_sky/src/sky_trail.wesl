@@ -35,7 +35,12 @@ struct Light {
 
 const STEPS: u32 = 48u;
 // The narrowest a ribbon is drawn, in pixels. It is thinner in return.
-const LEAST_PX: f32 = 2.0;
+const LEAST_PX: f32 = 3.0;
+// The widest, as a share of the picture's height, so that a trail overhead
+// does not cross the picture as a beam.
+const MOST: f32 = 0.014;
+// How much more a dark colour's light is swallowed than scattered.
+const SWALLOWS: f32 = 2.5;
 // The share of the suns' light that comes out to every side, after going from
 // grain to grain.
 const PASSED_ON: f32 = 0.35;
@@ -86,16 +91,16 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let turned = cross(way, to_eye / far);
     let open = length(turned);
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
-    let width = max(here.at.w, LEAST_PX * pixel);
+    let width = clamp(here.at.w, LEAST_PX * pixel, MOST * view.viewport.w * pixel);
     var out: Varyings;
     out.world = here.at.xyz + turned / max(open, 1e-4) * (0.5 * width * corner.y);
     out.side = corner.y;
     out.spot = vec2<f32>(2.0);
     out.look = here.look;
     // Seen from its end a flat ribbon would show its edge.
-    out.look.w *= here.at.w / width * smoothstep(0.03, 0.25, open);
+    out.look.w *= min(here.at.w / width, 1.0) * smoothstep(0.03, 0.25, open);
     // Soft at the ship and at the end.
-    out.look.w *= smoothstep(0.0, 2.0, f32(step)) * smoothstep(0.0, 16.0, f32(STEPS - 1u - step));
+    out.look.w *= smoothstep(0.0, 6.0, f32(step)) * smoothstep(0.0, 16.0, f32(STEPS - 1u - step));
     out.position = position_world_to_clip(out.world);
     return out;
 }
@@ -114,7 +119,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         return vec4<f32>(flash, 0.0);
     }
     let across = 1.0 - in.side * in.side;
-    let cover = 1.0 - exp(-in.look.w * across * across);
+    let thick = in.look.w * across * across;
+    let cover = 1.0 - exp(-thick);
     let from_eye = in.world - view.world_position;
     let far = length(from_eye);
     let way = from_eye / far;
@@ -123,12 +129,19 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var colour = in.look.rgb * (PI * (light.sun1.rgb * onward1 + light.sun2.rgb * onward2)
         + PASSED_ON * (light.sun1.rgb + light.sun2.rgb)
         + 0.5 * (light.soft.rgb + light.ground.rgb));
+    var swallowed = vec3<f32>(0.0);
     if light.air.w > 0.5 {
         let behind = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
-        colour = mix(behind, colour, exp(-light.air.rgb * far));
+        let seen = exp(-light.air.rgb * far);
+        colour = mix(behind, colour, seen);
+        // Coloured dust takes more of the sky's light behind it in the
+        // colours that it does not scatter.
+        let through = exp(-thick * (1.0 + SWALLOWS * (1.0 - in.look.rgb)));
+        swallowed = behind * (1.0 - cover - through) * seen;
     }
     if light.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
+        swallowed = vec3<f32>(0.0);
     }
-    return vec4<f32>(colour * cover, cover);
+    return vec4<f32>(colour * cover - swallowed, cover);
 }

@@ -665,6 +665,13 @@ fn one_kind(
                 "At the trail's end, in meters.",
             );
             row(
+                "trail_gap",
+                "Trail gap",
+                trail.gap,
+                0.0..=100.0,
+                "How far behind the hull the trail starts, in meters.",
+            );
+            row(
                 "trail_spread",
                 "Trail spread",
                 trail.spread,

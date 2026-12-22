@@ -2255,8 +2255,8 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             rooms,
             out,
         }) => {
-            let made = sky_ships_cli::made(&discover(), &game, &module, &rooms)
-                .and_then(|(text, about)| match &out {
+            let made = sky_ships_cli::made(&discover(), &game, &module, &rooms).and_then(
+                |(text, about)| match &out {
                     None => {
                         println!("{text}");
                         Ok(about)
@@ -2264,7 +2264,8 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                     Some(path) => std::fs::write(path, &text)
                         .map(|()| format!("wrote {}: {about}", path.display()))
                         .map_err(|error| format!("{}: {error}", path.display())),
-                });
+                },
+            );
             match made {
                 Ok(about) => {
                     eprintln!("sky-ships: {about}");

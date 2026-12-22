@@ -140,6 +140,8 @@ struct Fleet;
 struct Shapes {
     /// How far the farthest corner is from the middle.
     reach: Vec<f32>,
+    /// The box around the hull.
+    boxes: Vec<(Vec3, Vec3)>,
     /// The ways the hull faces, and how many square metres face each.
     faces: Vec<Vec<(Vec3, f32)>>,
 }
@@ -151,6 +153,9 @@ impl Shapes {
             let ship = corners.ship[a as usize] as usize;
             let far = at(a).length().max(at(b).length()).max(at(c).length());
             self.reach[ship] = self.reach[ship].max(far);
+            let (low, high) = &mut self.boxes[ship];
+            *low = low.min(at(a)).min(at(b)).min(at(c));
+            *high = high.max(at(a)).max(at(b)).max(at(c));
             let (way, twice) = (at(b) - at(a)).cross(at(c) - at(a)).normalize_and_length();
             if twice <= 0.0 {
                 continue;
@@ -461,6 +466,7 @@ fn build(
     }
     *shapes = Shapes {
         reach: vec![0.0; wanted.len()],
+        boxes: vec![(Vec3::ZERO, Vec3::ZERO); wanted.len()],
         faces: vec![Vec::new(); wanted.len()],
     };
     for corners in made.values() {

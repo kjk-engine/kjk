@@ -28,6 +28,8 @@ pub struct Trail {
     pub length: f64,
     pub width: f64,
     pub end_width: f64,
+    /// How far behind the hull it starts, in metres.
+    pub gap: f64,
     /// How early it widens and how early it fades, as powers of the way to
     /// its end. 1 is even. A small `spread` widens it at once, and a large
     /// `fade` takes it away at once.
@@ -264,6 +266,7 @@ fn kind(table: &Table) -> Result<Kind, String> {
         length: 0.0,
         width: 0.6,
         end_width: 4.0,
+        gap: 0.0,
         spread: 0.7,
         fade: 1.5,
         waver: 0.3,
@@ -290,6 +293,7 @@ fn kind(table: &Table) -> Result<Kind, String> {
     keys.number("trail_length", &mut trail.length, 0.0..=20_000.0)?;
     keys.number("trail_width", &mut trail.width, 0.01..=200.0)?;
     keys.number("trail_end_width", &mut trail.end_width, 0.01..=1000.0)?;
+    keys.number("trail_gap", &mut trail.gap, 0.0..=1000.0)?;
     keys.number("trail_spread", &mut trail.spread, 0.1..=8.0)?;
     keys.number("trail_fade", &mut trail.fade, 0.1..=8.0)?;
     keys.number("trail_waver", &mut trail.waver, 0.0..=100.0)?;
