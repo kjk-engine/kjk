@@ -103,7 +103,7 @@ fn require_installs() -> bool {
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
 }
 
-fn make_rgba_tex(width: u32, height: u32, fill: [u8; 4], clamp: bool) -> TextureIr {
+pub(crate) fn make_rgba_tex(width: u32, height: u32, fill: [u8; 4], clamp: bool) -> TextureIr {
     let mut mip0 = Vec::with_capacity((width * height * 4) as usize);
     for _ in 0..(width * height) {
         mip0.extend_from_slice(&fill);

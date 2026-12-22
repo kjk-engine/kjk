@@ -479,6 +479,19 @@ fn disruptor_beams() {
     probed("disruptor beams", &kjk_game::shot_fx::probes(), 1);
 }
 
+/// A texture the graphics card has no memory for (`kjk_game::video_memory::probes`).
+/// The renderer makes the texture smaller and the refusal never reaches the
+/// program, which used to end the game (#1310). Needs `--features rig` and a
+/// graphics card; no installs (proposed 2026-12-20, approved 2026-12-21).
+#[test]
+fn texture_memory() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("texture_memory skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("video memory", &kjk_game::video_memory::probes(), 3);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a

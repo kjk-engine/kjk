@@ -1121,6 +1121,29 @@ impl OdysseyMaterial {
         };
         Some((self.base.clone()?, cut))
     }
+
+    /// Whether this material samples any of the images `ids`.
+    pub fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        let maps = self.maps.as_deref();
+        [
+            &self.base,
+            &self.lightmap,
+            &self.envmap,
+            &self.sphere_envmap,
+            &self.shadow_tiles,
+            &self.bump_normal,
+            &self.pbr_rm,
+            &self.dir_lightmap,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(maps.into_iter().flat_map(|maps| {
+            [&maps.emissive, &maps.height, &maps.height_aux]
+                .into_iter()
+                .flatten()
+        }))
+        .any(|image| ids.contains(&image.id()))
+    }
 }
 
 impl OdysseyMaterial {

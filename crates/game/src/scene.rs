@@ -1172,9 +1172,21 @@ impl SharedImages {
         if let Some(handle) = self.loaded(&key, images) {
             return handle;
         }
-        let handle = images.add(material_image(&build()));
+        let texture = build();
+        let handle = images.add(material_image(&texture));
         self.remember(key, handle.id());
+        self.note_unpooled(name, &texture, variant, handle.id());
         handle
+    }
+
+    /// Records the pool key of the image `id` of texture `name`, which was
+    /// made or handed out without the texture pool
+    /// (`vram_pool::record_unpooled_image`).
+    fn note_unpooled(&self, name: &str, texture: &TextureIr, variant: u8, id: AssetId<Image>) {
+        let builder = crate::vram_pool::ImageBuilder::Material;
+        if let Some(key) = self.pool_key(name, texture, variant, 0, builder) {
+            crate::vram_pool::record_unpooled_image(id, key);
+        }
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, AssetId<Image>>> {
@@ -1312,6 +1324,14 @@ impl SharedImages {
                     )
                 })
                 .flatten();
+            // The image may have been made outside the pool (`image`), so
+            // the pool may not know it. Its key is kept only then.
+            let known = pool
+                .as_deref()
+                .is_some_and(|pool| pool.key_of(handle.id()).is_some());
+            if let Some(pkey) = pkey.as_ref().filter(|_| !known) {
+                crate::vram_pool::record_unpooled_image(handle.id(), pkey.clone());
+            }
             return (handle, bytes, pkey);
         }
         let pool_key = if bypass_pool {
@@ -1347,6 +1367,9 @@ impl SharedImages {
         let bytes = crate::vram_pool::image_vram_bytes(&img);
         let handle = images.add(img);
         self.remember(key, handle.id());
+        if !bypass_pool {
+            self.note_unpooled(name, texture, 0, handle.id());
+        }
         (handle, bytes, None)
     }
 

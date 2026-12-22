@@ -286,9 +286,9 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
 }
 
 /// The console with the run's commands (`commands`), the launch's
-/// timings, the lost device's report, the render facts, the perf server,
-/// the frames in flight and the pictures. A headless run with commands
-/// exits when they are done.
+/// timings, the lost device's report, the render facts, the video memory
+/// budget, the perf server, the frames in flight and the pictures. A
+/// headless run with commands exits when they are done.
 pub fn tools(app: &mut App, commands: Vec<console::Command>, headless: bool) {
     app.insert_resource(crate::console_view::Scripted(!commands.is_empty()));
     let exit_when_done = headless && !commands.is_empty();
@@ -300,6 +300,7 @@ pub fn tools(app: &mut App, commands: Vec<console::Command>, headless: bool) {
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
         crate::render_facts::RenderFactsPlugin,
+        crate::video_memory::VideoMemoryPlugin,
         crate::perf_server::PerfServerPlugin,
         crate::frames_in_flight::FramesInFlightPlugin { headless },
         crate::picture::PicturePlugin,
