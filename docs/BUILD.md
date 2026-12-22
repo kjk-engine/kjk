@@ -231,6 +231,25 @@ Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
 
+### Compiled crates that worktrees use together
+
+A compiler cache such as `sccache` can take a crate that one worktree
+compiled and use it in another worktree. This works only when the compiled
+crate does not hold the path of its checkout. When it does, the crate and
+every crate that depends on it are compiled again in each worktree.
+
+So a library crate must not build in `env!("CARGO_MANIFEST_DIR")`:
+
+- To find a file of the checkout while the program runs, use
+  `ui::catalogue::root()`.
+- `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` is fine. It
+  builds in the file's text and not its path.
+- A build script that writes Rust source writes the text of a data file
+  into it, and not the file's path.
+
+Programs, build scripts and tests may build in the path, because no other
+crate depends on them.
+
 ### A build for look work
 
 While you work on the look of the game, build with these two aliases:
