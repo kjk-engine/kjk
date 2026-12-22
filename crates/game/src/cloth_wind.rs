@@ -198,8 +198,8 @@ impl WindClock {
     fn bytes(&self) -> [u8; SLOT_BYTES] {
         let mut out = [0; SLOT_BYTES];
         let numbers = [self.now, self.was, self.force, self.wind.x, self.wind.y, self.wind.z];
-        for (to, value) in out.chunks_exact_mut(4).zip(numbers) {
-            to.copy_from_slice(&value.to_ne_bytes());
+        for (to, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+            *to = value.to_ne_bytes();
         }
         out
     }
