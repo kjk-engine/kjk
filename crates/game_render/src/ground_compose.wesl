@@ -126,6 +126,9 @@ struct GroundParams {
     // sample over `sand_shape.x`, in metres, z 1 over the field's side in
     // metres, w half a texel of the ripples' map.
     sand_layer: vec4<f32>,
+    // x the sine of the height under which a sun's shadows on the ripples come
+    // from their map (`sand_suns`).
+    sand_sun: vec4<f32>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -150,16 +153,15 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 @group(constants::MATERIAL_BIND_GROUP) @binding(77) var sand_ripples: texture_2d<u32>;
 // The sand's maps over the same field (`sand_maps.wesl`): the ripples'
 // finished height in metres; the swells as `sand_form` has them, with the
-// metres of `sand_rise` in w; the field's own height and slopes; each sun's
-// shadow for two tilts of the floor; and the open sky.
+// metres of `sand_rise` in w; the field's own height and slopes; and each
+// sun's shadow for two tilts of the floor.
 @group(constants::MATERIAL_BIND_GROUP) @binding(78) var sand_tops: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(79) var sand_forms: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(80) var sand_slopes: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(81) var sand_suns: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(82) var sand_skies: texture_2d<f32>;
 // The raised swells (`sand_rise`) over the whole ground that they reach, in
 // game X and Y: their height in metres, then `sand_rise_slope`.
-@group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_rises: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(82) var sand_rises: texture_2d<f32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {

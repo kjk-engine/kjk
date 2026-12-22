@@ -12,8 +12,8 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_skies, sand_suns, sand_tops};
-import kjk::sand_switches::{SHORT_SEARCH, SIMPLE_SHADE, STORED_HEIGHTS, STORED_SHADE};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops};
+import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
 // Bevy's clock, which the prints' ages are counted on: binding 11 of the
@@ -647,7 +647,8 @@ fn sand_depth(p: vec3<f32>) -> f32 {
 // seen from above, past the ripples and the prints' walls.
 // `which` is 0 for the first sun and 1 for the second.
 fn sand_sun(p: vec2<f32>, sun: vec3<f32>, bed: vec3<f32>, which: u32) -> f32 {
-    if SIMPLE_SHADE && near_count == 0u {
+    // A high sun's shadows are too short and too soft to be told from their mean.
+    if STORED_SHADE && near_count == 0u && sun.y >= ground.sand_sun.x {
         return mix(0.95, 0.98, sand_resolved(p));
     }
     if STORED_SHADE && near_count == 0u {
@@ -685,11 +686,9 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
     if range > SKY_REACH_M.y {
         return 1.0;
     }
-    if SIMPLE_SHADE && near_count == 0u {
-        return mix(0.96, 1.0, smoothstep(SKY_REACH_M.x, SKY_REACH_M.y, range));
-    }
+    // Away from prints the troughs' share of the sky is their mean.
     if STORED_SHADE && near_count == 0u {
-        return mix(textureSampleLevel(sand_skies, ground_surface_sampler, sand_uv(p), 0.0).x, 1.0, smoothstep(SKY_REACH_M.x, SKY_REACH_M.y, range));
+        return mix(0.96, 1.0, smoothstep(SKY_REACH_M.x, SKY_REACH_M.y, range));
     }
     let h = sand_lit(p);
     let slope = bed.xz / max(bed.y, 0.2) - n.xz / max(n.y, 0.2);

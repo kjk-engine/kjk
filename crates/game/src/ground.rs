@@ -255,6 +255,8 @@ struct FileToml {
     variation_large_m: f32,
     #[serde(default)]
     sand_wind: [f32; 2],
+    #[serde(default = "sand_low_sun_deg")]
+    sand_low_sun_deg: f32,
     #[serde(default)]
     specular_aa: f32,
     sand: Option<crate::sand_relief::SandToml>,
@@ -472,6 +474,11 @@ pub struct Ground {
     /// The sand's ripples with real height and its look
     /// (`sand_relief`), from the file's `[sand]` table, or none.
     pub sand: Option<crate::sand_relief::Sand>,
+    /// How high over the horizon a sun stands, in degrees, when the sand's
+    /// ripples start to throw their own shadows from a map
+    /// (`sand_relief::SAND_SUNS`). Over it their shadows are one mean value.
+    /// 0 never uses the map, 90 always.
+    pub sand_low_sun_deg: f32,
     /// The drawn shape of its dunes (`dunes`), from the file's `[dunes]`
     /// table, or none.
     pub dunes: Option<crate::dunes::Dunes>,
@@ -718,6 +725,9 @@ impl Ground {
         if !parsed.sand_wind.iter().all(|v| v.is_finite()) {
             return Err("`sand_wind` needs two finite speeds".into());
         }
+        if !(0.0..=90.0).contains(&parsed.sand_low_sun_deg) {
+            return Err("`sand_low_sun_deg` is from 0 to 90".into());
+        }
         let sand = parsed
             .sand
             .map(|table| crate::sand_relief::Sand::read(table, folder, parsed.sand_wind))
@@ -772,6 +782,7 @@ impl Ground {
             variation_large: parsed.variation_large.clamp(0.0, 0.5),
             variation_large_m: parsed.variation_large_m,
             sand_wind: parsed.sand_wind,
+            sand_low_sun_deg: parsed.sand_low_sun_deg,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             sand,
             dunes: parsed.dunes,
@@ -780,6 +791,11 @@ impl Ground {
             shape: parsed.shape,
             prints,
         })
+    }
+
+    /// The Y of the way toward a sun that stands `sand_low_sun_deg` high.
+    pub fn sand_low_sun(&self) -> f32 {
+        self.sand_low_sun_deg.to_radians().sin()
     }
 
     /// The pictures of the surface layers, one slice per layer in the
@@ -1683,6 +1699,7 @@ impl AreaGround {
                 params.sand_spill,
             ] = sand.params();
             params.sand_layer = sand.layer();
+            params.sand_sun = Vec4::new(self.ground.sand_low_sun(), 0.0, 0.0, 0.0);
         }
         if let Some(turn) = self.ground.dunes.as_ref().and_then(|d| d.turn) {
             params.dune_turn = turn.rows();
@@ -1695,6 +1712,10 @@ impl AreaGround {
         }
         params
     }
+}
+
+fn sand_low_sun_deg() -> f32 {
+    35.0
 }
 
 /// What the main surface shader reads of the ground (`GroundParams` in
@@ -1816,6 +1837,8 @@ pub struct GroundParams {
     /// Where the sand's maps lie and how high they reach
     /// (`sand_relief::Sand::layer`).
     pub sand_layer: Vec4,
+    /// x `Ground::sand_low_sun`.
+    pub sand_sun: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

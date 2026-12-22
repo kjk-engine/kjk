@@ -8,10 +8,9 @@ const FIND_ONCE: bool = true;
 const SHORT_SEARCH: bool = true;
 // The normals and the ripples' shade read the stored heights.
 const STORED_HEIGHTS: bool = true;
-// The ripples' shadows and the sky over their troughs are one mean value each.
-// Boot prints keep their own.
-const SIMPLE_SHADE: bool = false;
-// The suns' shadows and the sky over the troughs come from their maps.
+// The suns' shadows on the ripples and the sky over their troughs are mean
+// values, and a low sun's shadows come from their map. Boot prints keep their
+// own.
 const STORED_SHADE: bool = true;
 // The grain reads the ripples' slopes from their map.
 const STORED_SLOPES: bool = true;

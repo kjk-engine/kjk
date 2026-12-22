@@ -15,10 +15,10 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BindingResource, Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, CommandEncoder, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, StoreOp, TextureId, TextureSampleType,
-    TextureView, TextureViewDescriptor,
+    ColorTargetState, ColorWrites, CommandEncoder, FilterMode, FragmentState, LoadOp, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    StoreOp, TextureId, TextureSampleType, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -28,8 +28,11 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
-use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES};
-use kjk_game::scene::SceneContent;
+use kjk_game::light_probes::fallback_suns;
+use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
+use kjk_game::rolloff::LightingMode;
+use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
+use kjk_game::scene::{SceneContent, SceneLights};
 
 /// The material group the ground's own bindings sit in, the last of a map's
 /// four groups.
@@ -40,8 +43,7 @@ const TOPS: usize = 0;
 const FORMS: usize = 1;
 const SLOPES: usize = 2;
 const SUNS: usize = 3;
-const SKIES: usize = 4;
-const RISES: usize = 5;
+const RISES: usize = 4;
 
 /// The two suns' ways in world space, w 1 where there is one.
 #[derive(Resource, ExtractResource, Clone, Default, PartialEq)]
@@ -57,7 +59,8 @@ impl Plugin for SandMapsPlugin {
             .add_systems(
                 PostUpdate,
                 find_suns.run_if(resource_exists::<SceneContent>),
-            );
+            )
+            .add_systems(Last, need_depth.in_set(DeclarePrepassNeeds));
         crate::shaders::SAND_MAPS.load(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -73,20 +76,69 @@ impl Plugin for SandMapsPlugin {
     }
 }
 
-fn find_suns(scene: Res<SceneContent>, mut suns: ResMut<SandSuns>) {
+/// The suns as the shader's probe list has them, and the map of their shadows,
+/// which takes its memory only while one of them is low.
+fn find_suns(
+    scene: Res<SceneContent>,
+    lights: Option<Res<SceneLights>>,
+    mut suns: ResMut<SandSuns>,
+    mut images: ResMut<Assets<Image>>,
+    mut held: Local<Option<u32>>,
+) {
     let probes = &scene.0.probes;
-    let way = |way: Vec3| way.normalize_or_zero().extend(1.0);
-    suns.set_if_neq(SandSuns([
-        probes.sun.map_or(Vec4::ZERO, |sun| way(sun.way)),
-        probes.sun2.map_or(Vec4::ZERO, |(sun, _)| way(sun)),
-    ]));
+    let (sun, sun2) = match (probes.sun, lights) {
+        (Some(sun), _) => (Some(sun.way), probes.sun2.map(|(way, _)| way)),
+        (None, Some(lights)) => {
+            let (sun, sun2) = fallback_suns(&lights.all);
+            (sun.map(|(way, _)| way), sun2.map(|(way, _)| way))
+        }
+        (None, None) => (None, None),
+    };
+    let way = |way: Option<Vec3>| way.map_or(Vec4::ZERO, |way| way.normalize_or_zero().extend(1.0));
+    suns.set_if_neq(SandSuns([way(sun), way(sun2)]));
+    let side = scene.0.ground.as_ref().and_then(|g| {
+        let low = g.ground.sand_low_sun();
+        let suns = suns.0.iter().any(|sun| sun.w > 0.5 && sun.y < low);
+        let sand = g.ground.sand.as_ref()?;
+        suns.then_some(sand.field.width)
+    });
+    if scene.is_changed() || *held != side {
+        *held = side;
+        let _ = images.insert(&SAND_SUNS, kjk_game::sand_relief::map(&SAND_SUNS, side));
+    }
+}
+
+/// The main pass takes the sand's points from the depth prepass
+/// (`odyssey.wesl`), so that prepass has to be drawn.
+fn need_depth(
+    lighting: Option<Res<LightingMode>>,
+    scene: Option<Res<SceneContent>>,
+    mut needs: ResMut<PrepassNeeds>,
+) {
+    let sand = scene.is_some_and(|scene| {
+        scene
+            .0
+            .ground
+            .as_ref()
+            .is_some_and(|g| g.ground.sand.is_some())
+    });
+    if sand && lighting.is_some_and(|mode| mode.enhanced()) {
+        needs.declare(
+            "traced sand",
+            Need {
+                depth: DepthCoverage::Full,
+                ..Need::default()
+            },
+        );
+    }
 }
 
 /// What the maps were last drawn from.
 #[derive(Resource, Default)]
 struct Drawn {
     shape: Option<(TextureId, TextureId, u32)>,
-    suns: Option<SandSuns>,
+    /// The suns' map and the suns it was drawn for.
+    suns: Option<(TextureId, SandSuns)>,
 }
 
 #[derive(Resource)]
@@ -95,7 +147,7 @@ struct Pipelines {
     empty: BindGroupLayoutDescriptor,
     heights: BindGroupLayoutDescriptor,
     larger: BindGroupLayoutDescriptor,
-    draw: [CachedRenderPipelineId; 6],
+    draw: [CachedRenderPipelineId; 5],
     smaller: CachedRenderPipelineId,
     smooth: Sampler,
     suns: Buffer,
@@ -154,13 +206,19 @@ fn init(
         })
     };
     let from_field = || vec![empty.clone(), empty.clone(), empty.clone(), ground.clone()];
-    let from_heights = || vec![heights.clone(), empty.clone(), empty.clone(), ground.clone()];
+    let from_heights = || {
+        vec![
+            heights.clone(),
+            empty.clone(),
+            empty.clone(),
+            ground.clone(),
+        ]
+    };
     let draw = [
         pipeline("draw_tops", TOPS, from_field()),
         pipeline("draw_forms", FORMS, from_field()),
         pipeline("draw_slopes", SLOPES, from_field()),
         pipeline("draw_suns", SUNS, from_heights()),
-        pipeline("draw_sky", SKIES, from_heights()),
         pipeline("draw_rises", RISES, from_field()),
     ];
     let smaller = pipeline("smaller", SLOPES, vec![larger.clone()]);
@@ -226,7 +284,10 @@ fn draw(
     let fits = SAND_MAPS
         .iter()
         .zip(&maps)
-        .all(|((_, _, share, _), map)| map.texture.width() == (side / share).max(1));
+        .all(|((handle, _, share, _), map)| {
+            let width = map.texture.width();
+            width == (side / share).max(1) || (*handle == SAND_SUNS && width == 1)
+        });
     if side < 3 || !fits {
         return;
     }
@@ -236,7 +297,8 @@ fn draw(
         frame.generation,
     ));
     let again = drawn.shape != shape;
-    if !again && drawn.suns.as_ref() == Some(&*suns) {
+    let from = Some((maps[SUNS].texture.id(), suns.clone()));
+    if !again && drawn.suns == from {
         return;
     }
     let ready: Option<Vec<_>> = pipelines
@@ -285,15 +347,18 @@ fn draw(
         )),
     );
     let encoder = ctx.command_encoder();
-    let wanted: &[usize] = if again {
-        &[TOPS, FORMS, SLOPES, RISES, SUNS, SKIES]
-    } else {
-        &[SUNS]
-    };
-    for &map in wanted {
+    // The suns' map is one texel while no sun is low.
+    let low = maps[SUNS].texture.width() > 1;
+    let shapes = [TOPS, FORMS, SLOPES, RISES].into_iter().filter(|_| again);
+    for map in shapes.chain([SUNS].into_iter().filter(|_| low)) {
         let target = level(maps[map], 0);
-        let first = if [SUNS, SKIES].contains(&map) { &heights } else { &empty };
-        fill(encoder, &target, ready[map], &[first, &empty, &empty, &ground]);
+        let first = if map == SUNS { &heights } else { &empty };
+        fill(
+            encoder,
+            &target,
+            ready[map],
+            &[first, &empty, &empty, &ground],
+        );
         if !SAND_MAPS[map].3 {
             continue;
         }
@@ -308,7 +373,7 @@ fn draw(
         }
     }
     drawn.shape = shape;
-    drawn.suns = Some(suns.clone());
+    drawn.suns = from;
 }
 
 /// Draws the whole of `target` with `pipeline` and `groups`.

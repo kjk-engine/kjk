@@ -107,31 +107,6 @@ fn draw_suns(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return depth / SUN_RANGE * 0.5 + 0.5;
 }
 
-// How much of the sky a point sees past the ripples, as `sand_sky` has it.
-@fragment
-fn draw_sky(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let p = place(in.uv);
-    let h = still(p);
-    let d = 0.008;
-    let grade = vec2<f32>(still(p + vec2<f32>(d, 0.0)) - still(p - vec2<f32>(d, 0.0)),
-        still(p + vec2<f32>(0.0, d)) - still(p - vec2<f32>(0.0, d))) / (2.0 * d);
-    var open_sky = 0.0;
-    var dir = field_way(vec2<f32>(0.9238795, 0.3826834));
-    for (var k = 0; k < 8; k++) {
-        var horizon = 0.0;
-        var radius = 0.023;
-        for (var j = 0; j < 4; j++) {
-            let rise = (still(p + radius * dir) - h) / radius;
-            let tilt = dot(grade, dir);
-            horizon = max(horizon, (rise - tilt) / max(0.35, 1.0 + rise * tilt));
-            radius *= 1.97;
-        }
-        open_sky += 1.0 / (1.0 + horizon * horizon);
-        dir = vec2<f32>(dir.x - dir.y, dir.x + dir.y) * 0.70710678;
-    }
-    return vec4<f32>(open_sky * 0.125, 0.0, 0.0, 1.0);
-}
-
 // A map's next mip level.
 @fragment
 fn smaller(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
