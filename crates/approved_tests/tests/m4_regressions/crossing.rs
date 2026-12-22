@@ -4,11 +4,9 @@ use collision::UNIT;
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
 use sim::script::actions::{Action, Queued, Target};
 use sim::script::{Delayed, State};
-use sim::{Seat, SimId, Universe};
+use sim::{Seat, Universe};
 
 use crate::{A, APART, B, arenas, avatar, commoner, edit, step, universe};
-
-const WALKER: SimId = SimId(7777);
 
 /// A point of cell A, in metres, as cell B measures it.
 fn from_b([x, y, z]: [f32; 3]) -> [f32; 3] {
@@ -45,18 +43,13 @@ fn place(state: &State, deferred: &Deferred) -> [f32; 3] {
     state.locations[*number as usize - 1].0
 }
 
-fn crossed(universe: &mut Universe) -> &State {
-    assert!(universe.rehome_entity(WALKER, A, B));
-    universe.cell_script_state(B).expect("cell B")
-}
-
 /// The places a character still has to walk to, and those its waiting code
 /// refers to, are the same places after it crossed.
 #[test]
 fn queued_places_stay_where_they_are() {
     let mut universe = universe(&arenas(&[A, B]), 1);
     step(&mut universe, 1);
-    commoner(&mut universe, A, WALKER);
+    let walker = commoner(&mut universe, A);
     let (walk, act, wait) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]);
     universe.with_cell_script_state_mut(B, |state| new_place(state, [50.0; 3]));
     universe.with_cell_script_state_mut(A, |state| {
@@ -80,12 +73,12 @@ fn queued_places_stay_where_they_are() {
             action,
             started_ms: None,
         };
-        state.actions.insert(WALKER.0, queue.map(queued).into());
+        state.actions.insert(walker.0, queue.map(queued).into());
         let deferred = code(new_place(state, wait));
         state.delayed.push(Delayed {
             due_ms: 60_000,
             order: 1,
-            caller: ObjectId(WALKER.0),
+            caller: ObjectId(walker.0),
             script: "k_walk".into(),
             deferred,
             spell: None,
@@ -99,8 +92,9 @@ fn queued_places_stay_where_they_are() {
         });
     });
 
-    let state = crossed(&mut universe);
-    let [goes, acts] = &state.actions[&WALKER.0][..] else {
+    assert!(universe.rehome_entity(walker, A, B));
+    let state = universe.cell_script_state(B).expect("cell B");
+    let [goes, acts] = &state.actions[&walker.0][..] else {
         panic!("two actions: {:?}", state.actions);
     };
     let Action::Move {

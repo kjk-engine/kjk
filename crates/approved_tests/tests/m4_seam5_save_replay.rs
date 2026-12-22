@@ -236,7 +236,7 @@ fn s8_incremental_stash_45_cells_and_50_demote_repromote_cycles() {
     // Seed 45 stashed cells directly into IncrementalStash (`S8`)!
     let base_snap = u.cell_mut(CellId(1)).unwrap().snapshot();
     let (_, base_cs) = u.cell_mut(CellId(1)).unwrap().split_script_state();
-    let (s_rng, a_rng) = u.cell_streams(CellId(1)).unwrap();
+    let sources = u.cell(CellId(1)).unwrap().sources();
     for i in 10..55u32 {
         let cid = CellId(i);
         let entry = StashedCellEntry::compress(
@@ -245,8 +245,7 @@ fn s8_incremental_stash_45_cells_and_50_demote_repromote_cycles() {
             format!("mod_{i:02}"),
             &base_snap,
             &base_cs,
-            s_rng,
-            a_rng,
+            sources,
         );
         u.incremental_stash_mut().insert(entry);
     }

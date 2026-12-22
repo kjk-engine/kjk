@@ -1891,8 +1891,11 @@ fn spawn_wanderers(
         let rng = &mut streams.authority;
         let position = [rng.range(-ARENA, ARENA), rng.range(-ARENA, ARENA), 0.0];
         let life = LIFE_MS.0 + rng.below(LIFE_MS.1 - LIFE_MS.0);
+        let Some(id) = next_id.take() else {
+            return;
+        };
         commands.spawn((
-            Id(SimId(next_id.0)),
+            Id(id),
             Motion {
                 position,
                 velocity: [0.0; 3],
@@ -1903,7 +1906,6 @@ fn spawn_wanderers(
                 going: None,
             },
         ));
-        next_id.0 += 1;
     }
 }
 

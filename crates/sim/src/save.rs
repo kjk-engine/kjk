@@ -1533,7 +1533,7 @@ impl Save {
                 roster: &mut roster,
                 // Only a module left lists creatures to make.
                 awaited: &mut Vec::new(),
-                next_id: &mut snapshot.next_id,
+                ids: &mut snapshot.ids,
                 snap: restamp.is_some(),
             };
             let report = reconcile(held, &level, &party);

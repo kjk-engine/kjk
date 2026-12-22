@@ -1565,11 +1565,8 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
     let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
     for step_offset in 0..2u16 {
-        let id = {
-            let mut next = world.world.resource_mut::<crate::world::NextId>();
-            next.0 += 1;
-            next.0 - 1
-        };
+        let mut ids = world.world.resource_mut::<crate::world::NextId>();
+        let id = ids.take().ok_or("no entity ids left")?;
         let dist = 1.5 / unit + f32::from(step_offset) * (0.4 / unit);
         let base = [
             target_units[0] - (dx / len) * dist,
@@ -1578,7 +1575,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         ];
         let speed = 25.0 / unit;
         world.world.spawn((
-            Id(SimId(id)),
+            Id(id),
             Bolt(Missile {
                 owner: player,
                 weapon,

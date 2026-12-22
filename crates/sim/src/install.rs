@@ -476,7 +476,7 @@ pub(crate) fn assemble(
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
     let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
-    let mut next_id = before.next_id;
+    let mut ids = before.ids;
     let mut next_cell = before.next_cell;
     let mut active_all = Vec::new();
     let mut game_all = Vec::new();
@@ -616,7 +616,7 @@ pub(crate) fn assemble(
                 spawned: &mut stashed.spawned,
                 roster: &mut stashed.roster,
                 awaited: &mut stashed.awaited,
-                next_id: &mut next_id,
+                ids: &mut ids,
                 snap: Restamp::of(&stashed.place, &place).is_some(),
             };
             reconcile(held, level, &party)
@@ -638,7 +638,7 @@ pub(crate) fn assemble(
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut next_id, &[])
+            anew(level, &instances, &numbers, &mut ids, &[])
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -1018,7 +1018,7 @@ pub(crate) fn assemble(
         roster,
         shared: before.shared,
         authority: before.authority,
-        next_id,
+        ids,
         next_cell,
         // A switchable `[sim]` mode, its counter, and any pending switch stay
         // across area installation so a switch requested during an area change
@@ -1156,14 +1156,15 @@ fn onto_walkmesh(level: &Level, spot: Spot) -> Spot {
 }
 
 /// Placements `numbers` of `instances` as a module's first install makes
-/// them, as entities from `next_id` on: each where the module puts it
+/// them, as entities numbered by `ids`: each where the module puts it
 /// (`placed`), the creatures settled one after another (`settle`) with the
-/// doors as they and `others` leave them.
+/// doors as they and `others` leave them. When no number is left, the rest of
+/// the placements are not made.
 pub(crate) fn anew(
     level: &Level,
     instances: &Instances,
     numbers: &[u32],
-    next_id: &mut u32,
+    ids: &mut sim_world::NextId,
     others: &[EntityState],
 ) -> Vec<EntityState> {
     let entities: Vec<EntityState> = numbers
@@ -1173,9 +1174,7 @@ pub(crate) fn anew(
             if level.skips_creatures() && object.kind == ObjectKind::Creature {
                 return None;
             }
-            let id = SimId(*next_id);
-            *next_id += 1;
-            Some(placed(id, index, object))
+            Some(placed(ids.take()?, index, object))
         })
         .collect();
     settled(level, instances, entities, others)

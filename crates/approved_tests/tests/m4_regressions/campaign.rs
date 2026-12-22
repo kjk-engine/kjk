@@ -6,7 +6,7 @@ use sim::inventory::{Item, PARTY};
 use sim::rng::SimRng;
 use sim::script::State;
 use sim::{
-    CampaignIntent, CellId, Level, Seat, SimId, StepReason, TickInput, Universe, UniverseHead,
+    CampaignIntent, CellId, Level, Seat, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy,
 };
 
@@ -116,13 +116,13 @@ fn deeds(rng: &mut SimRng, universes: &mut [&mut Universe], one_world: &mut Stat
     for cell in universes[0].active_cell_ids() {
         for _ in 0..rng.below(4) {
             let state = universes[0].cell_script_state(cell).expect("active cell");
-            let deed = Deed::pick(rng, state, state.next_item);
+            let deed = Deed::pick(rng, state, state.next_item.peek());
             let before = ledger(state);
             for universe in universes.iter_mut() {
                 universe.with_cell_script_state_mut(cell, |state| {
                     deed.happen(state);
                     if let Deed::Gain(id, _) = deed {
-                        state.next_item = id + 1;
+                        assert_eq!(state.next_item.take(), Some(id));
                     }
                 });
             }
@@ -193,7 +193,8 @@ fn a_cell_that_returns_has_the_campaign_of_now() {
     universe.demote_cell(B).expect("nobody is in it");
     assert!(universe.queue_cell_intent(A, CampaignIntent::GoldDelta(75)));
     universe.with_cell_script_state_mut(A, |state| {
-        state.items.insert(state.next_item, held_by_party(2));
+        let id = state.next_item.take().expect("cell A has item ids left");
+        state.items.insert(id, held_by_party(2));
     });
     step(&mut universe, 2);
     let config = sim::WorldConfig::one_seat();
@@ -206,41 +207,6 @@ fn a_cell_that_returns_has_the_campaign_of_now() {
     step(&mut universe, 3);
     let gold = [A, B].map(|cell| snapshot(&mut universe, cell).goods.gold);
     assert_eq!(gold, [75, 75], "what the screens show");
-}
-
-/// The ids that the cells give out next, of each kind.
-fn next_ids(universe: &Universe, cells: &[CellId]) -> [Vec<u64>; 3] {
-    let of = |next: fn(&State) -> u64| {
-        let state = |cell: &CellId| universe.cell_script_state(*cell).expect("cell");
-        cells.iter().map(|cell| next(state(cell))).collect()
-    };
-    [
-        of(|state| state.next),
-        of(|state| u64::from(state.next_item)),
-        of(|state| u64::from(state.next_effect)),
-    ]
-}
-
-/// No two cells give out the same id after a load, nor one that was given out
-/// before it.
-#[test]
-fn ids_stay_unique_after_a_load() {
-    let mut before = universe(&arenas(&[A, B]), 1);
-    step(&mut before, 1);
-    let policy = UniverseLoadPolicy::default();
-    let mut after = Universe::from_head(&before.to_head(), |_| Level::arena(), policy)
-        .expect("it loads")
-        .universe;
-    let config = sim::WorldConfig::one_seat();
-    (after.activate_cell(C, crate::frame(C, 2), Level::arena(), config)).expect("room for it");
-    let old = next_ids(&before, &[A, B]);
-    let new = next_ids(&after, &[A, B, C]);
-    for (old, mut new) in old.into_iter().zip(new) {
-        assert_eq!(new[..2], old[..], "the cells that were saved count on");
-        new.sort_unstable();
-        let apart = new.windows(2).all(|next| next[1] - next[0] >= 256);
-        assert!(apart, "each cell has a block of its own: {new:?}");
-    }
 }
 
 /// A row of a component that lasts the game is in every cell, any other only
@@ -340,7 +306,6 @@ fn resuming_ends_the_pause_of_a_mod() {
 #[test]
 fn a_shot_from_another_cell_can_kill() {
     use sim::combat::fighter::Life;
-    let stranger = SimId(7777);
     for (player, expected) in [(false, Life::Dead), (true, Life::Downed)] {
         let mut universe = universe(&arenas(&[A, B]), 2);
         step(&mut universe, 1);
@@ -349,7 +314,7 @@ fn a_shot_from_another_cell_can_kill() {
             avatar(&mut universe, Seat(1)),
         );
         assert!(universe.rehome_entity(seated, A, B));
-        crate::commoner(&mut universe, B, stranger);
+        let stranger = crate::commoner(&mut universe, B);
         let target = if player { seated } else { stranger };
         assert!(universe.queue_cell_intent(
             A,

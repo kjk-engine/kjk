@@ -5,15 +5,18 @@
 
 mod campaign;
 mod crossing;
+mod ids;
 mod loading;
 mod scripts;
 
 use std::sync::Arc;
 
+use sim::combat::missiles::Missile;
+use sim::combat::sheet::Weapon;
 use sim::script::Library;
 use sim::{
-    CellFrame, CellId, Level, Seat, SimId, Snapshot, StepReason, TickInput, Universe, UniverseStep,
-    WorldConfig,
+    CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
+    UniverseStep, WorldConfig,
 };
 
 const A: CellId = CellId(0);
@@ -76,8 +79,44 @@ fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
 }
 
 /// Puts a commoner of faction 1 into `cell`, close to its origin.
-fn commoner(universe: &mut Universe, cell: CellId, id: SimId) {
-    assert!(universe.spawn_npc_in_cell(cell, id, "COMMONER", "n_common", [8.0, 8.0, 40.0], 500, 1));
+fn commoner(universe: &mut Universe, cell: CellId) -> SimId {
+    (universe.spawn_npc_in_cell(cell, "COMMONER", "n_common", [8.0, 8.0, 40.0], 500, 1))
+        .expect("the cell has ids left")
+}
+
+/// An open doorway from A to B, half way between their origins.
+fn portal() -> PortalSpec {
+    PortalSpec {
+        id: 1,
+        cell_a: A,
+        cell_b: B,
+        a_to_b_min_units: [105.0, -120.0, -64.0],
+        a_to_b_max_units: [140.0, 120.0, 256.0],
+        b_to_a_min_units: [-140.0, -120.0, -129.0],
+        b_to_a_max_units: [-105.0, 120.0, 191.0],
+        band_half_depth_units: 160.0,
+        open: true,
+    }
+}
+
+/// A blaster shot of `owner` at `base` that flies for 5 seconds.
+fn shot(owner: SimId, base: [f32; 3], velocity: [f32; 3]) -> Missile {
+    Missile {
+        owner,
+        weapon: Weapon::plain(12, 1, 6, (20, 2), 1, [0, 0, 0]),
+        cadence_ms: 400,
+        share: 0,
+        base,
+        from_ms: 0,
+        velocity,
+        half_size: 2.0,
+        blockable: true,
+        until_ms: 5_000,
+        lob: None,
+        held: None,
+        scripted: false,
+        power: false,
+    }
 }
 
 /// A script library with nothing in it, with which a cell runs its scripts' step.

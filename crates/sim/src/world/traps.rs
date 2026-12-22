@@ -831,6 +831,10 @@ fn lay(
     else {
         return;
     };
+    // A mine that could not be numbered is not laid, and its kit is kept.
+    if !out.ids.any_left() {
+        return;
+    }
     let row = state
         .items
         .get(&item)
@@ -891,7 +895,7 @@ fn make_mine(
     )?;
     let mut facts = (*template).clone();
     facts.position = feet;
-    let id = ObjectId(view.next_id + out.made.len() as u32);
+    let id = out.number()?;
     out.made.push(Made {
         id,
         facts: std::sync::Arc::new(facts),
@@ -1031,7 +1035,7 @@ fn mine_door(
     else {
         return false;
     };
-    if state.door_mines.contains_key(&door.id.0) {
+    if state.door_mines.contains_key(&door.id.0) || !out.ids.any_left() {
         return false;
     }
     let ranks = character.worn.skills[skills::DEMOLITIONS];

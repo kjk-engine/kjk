@@ -5,14 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::universe::{
-    CampaignIdAllocator, CellFrame, CrossingEntry, IdLeaseBlock, LeaseCounterKind, PortalSpec,
-    UniverseMode,
-};
-use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
-use sim_world::Streams;
+use sim_core::universe::{CellFrame, CrossingEntry, PortalSpec, UniverseMode};
+use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
 
-use crate::cell_world::CellWorld;
+use crate::cell_world::{CellSources, CellWorld};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
@@ -35,15 +31,14 @@ pub const UNIVERSE_REC_FORMAT: u32 = 1;
 
 /// Standalone per-cell checkpoint/save unit (`Seam 5` / `M4-13`).
 ///
-/// Carries its own format version, BLAKE3 integrity digest, persisted `Streams`
-/// (`S14`), ECS [`Snapshot`], and [`CellScriptState`], so any single cell can be
-/// checkpointed, dropped, and restored independently.
+/// Carries its own format version, BLAKE3 integrity digest, random streams and
+/// counters ([`CellSources`], `S14`), ECS [`Snapshot`], and [`CellScriptState`],
+/// so any single cell can be checkpointed, dropped, and restored independently.
 #[derive(Clone, Debug)]
 pub struct CellParts {
     pub cell_id: CellId,
     pub frame: CellFrame,
-    pub shared_rng: SimRng,
-    pub authority_rng: SimRng,
+    pub sources: CellSources,
     pub snapshot_bytes: Vec<u8>,
     pub cell_scripts_bytes: Vec<u8>,
     pub digest: [u8; 32],
@@ -63,21 +58,18 @@ impl CellParts {
         let mut sw = Writer::default();
         full_scripts.encode(&mut sw);
         let cell_scripts_bytes = sw.0;
-        let streams = cell.sim().world.resource::<Streams>();
-        let (shared_rng, authority_rng) = (streams.shared, streams.authority);
+        let sources = cell.sources();
         let digest = Self::compute_digest(
             cell_id,
             &frame,
-            &shared_rng,
-            &authority_rng,
+            &sources,
             &snapshot_bytes,
             &cell_scripts_bytes,
         );
         Self {
             cell_id,
             frame,
-            shared_rng,
-            authority_rng,
+            sources,
             snapshot_bytes,
             cell_scripts_bytes,
             digest,
@@ -87,16 +79,14 @@ impl CellParts {
     fn compute_digest(
         cell_id: CellId,
         frame: &CellFrame,
-        shared_rng: &SimRng,
-        authority_rng: &SimRng,
+        sources: &CellSources,
         snapshot_bytes: &[u8],
         cell_scripts_bytes: &[u8],
     ) -> [u8; 32] {
         let mut w = Writer::default();
         w.u32(cell_id.0);
         encode_cell_frame(frame, &mut w);
-        shared_rng.encode(&mut w);
-        authority_rng.encode(&mut w);
+        sources.encode(&mut w);
         w.section(snapshot_bytes);
         w.section(cell_scripts_bytes);
         *blake3::hash(&w.0).as_bytes()
@@ -114,8 +104,7 @@ impl CellParts {
     pub(crate) fn encode_body(&self, out: &mut Writer) {
         out.u32(self.cell_id.0);
         encode_cell_frame(&self.frame, out);
-        self.shared_rng.encode(out);
-        self.authority_rng.encode(out);
+        self.sources.encode(out);
         out.bytes(&self.digest);
         out.section(&self.snapshot_bytes);
         out.section(&self.cell_scripts_bytes);
@@ -133,8 +122,7 @@ impl CellParts {
     pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let cell_id = CellId(r.u32()?);
         let frame = decode_cell_frame(r)?;
-        let shared_rng = SimRng::decode(r)?;
-        let authority_rng = SimRng::decode(r)?;
+        let sources = CellSources::decode(r)?;
         let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
         let snap_len = r.u32()? as usize;
         let snapshot_bytes = r.take(snap_len)?.to_vec();
@@ -143,8 +131,7 @@ impl CellParts {
         let expected = Self::compute_digest(
             cell_id,
             &frame,
-            &shared_rng,
-            &authority_rng,
+            &sources,
             &snapshot_bytes,
             &cell_scripts_bytes,
         );
@@ -158,8 +145,7 @@ impl CellParts {
         Ok(Self {
             cell_id,
             frame,
-            shared_rng,
-            authority_rng,
+            sources,
             snapshot_bytes,
             cell_scripts_bytes,
             digest,
@@ -187,7 +173,7 @@ impl CellParts {
         CellWorld::restore(
             self.cell_id,
             (&snapshot, scripts),
-            (self.shared_rng, self.authority_rng),
+            &self.sources,
             campaign,
             level,
             rules,
@@ -208,11 +194,9 @@ pub struct UniverseHead {
     pub time_ms: u64,
     pub paused_by: Option<Seat>,
     pub lost: Option<u64>,
-    pub next_entity_id: u32,
-    pub next_item_id: u32,
-    pub next_effect_id: u32,
-    pub next_deferred_order: u64,
-    pub lease_log: Vec<IdLeaseBlock>,
+    pub id_allocator: CampaignIdAllocator,
+    /// Until which tick each entity that crossed a portal stays where it is.
+    pub crossing_cooldown: BTreeMap<SimId, u64>,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<PortalSpec>,
     pub campaign_scripts_bytes: Vec<u8>,
@@ -266,16 +250,11 @@ impl UniverseHead {
             }
             None => out.u8(0),
         }
-        out.u32(self.next_entity_id);
-        out.u32(self.next_item_id);
-        out.u32(self.next_effect_id);
-        out.u64(self.next_deferred_order);
-        out.u32(self.lease_log.len() as u32);
-        for blk in &self.lease_log {
-            out.u32(blk.cell.0);
-            out.u8(blk.kind as u8);
-            out.u64(blk.start);
-            out.u64(blk.end_exclusive);
+        self.id_allocator.encode(out);
+        out.u32(self.crossing_cooldown.len() as u32);
+        for (id, until) in &self.crossing_cooldown {
+            out.u32(id.0);
+            out.u64(*until);
         }
 
         out.u32(self.frames.len() as u32);
@@ -346,43 +325,10 @@ impl UniverseHead {
                 });
             }
         };
-        let next_entity_id = r.u32()?;
-        let next_item_id = r.u32()?;
-        let next_effect_id = r.u32()?;
-        let next_deferred_order = r.u64()?;
-        let lease_count = r.u32()? as usize;
-        // M5 (Opus review): bound allocation count by remaining wire bytes (21 bytes/entry).
-        if lease_count > r.remaining() / 21 {
-            return Err(DecodeError::Invalid {
-                format: "UniverseHead",
-                what: "lease_count exceeds remaining bytes",
-                at: r.at(),
-            });
-        }
-        let mut lease_log = Vec::with_capacity(lease_count);
-        for _ in 0..lease_count {
-            let cell = CellId(r.u32()?);
-            let kind = match r.u8()? {
-                0 => LeaseCounterKind::EntityId,
-                1 => LeaseCounterKind::ItemId,
-                2 => LeaseCounterKind::EffectId,
-                3 => LeaseCounterKind::DeferredOrder,
-                _ => {
-                    return Err(DecodeError::Invalid {
-                        format: "UniverseHead",
-                        what: "LeaseCounterKind",
-                        at: r.at(),
-                    });
-                }
-            };
-            let start = r.u64()?;
-            let end_exclusive = r.u64()?;
-            lease_log.push(IdLeaseBlock {
-                cell,
-                kind,
-                start,
-                end_exclusive,
-            });
+        let id_allocator = CampaignIdAllocator::decode(r)?;
+        let mut crossing_cooldown = BTreeMap::new();
+        for _ in 0..r.u32()? {
+            crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
         }
 
         let frame_count = r.u32()? as usize;
@@ -424,11 +370,8 @@ impl UniverseHead {
             time_ms,
             paused_by,
             lost,
-            next_entity_id,
-            next_item_id,
-            next_effect_id,
-            next_deferred_order,
-            lease_log,
+            id_allocator,
+            crossing_cooldown,
             frames,
             portals,
             campaign_scripts_bytes,
@@ -506,6 +449,10 @@ pub enum RecordedCellLifecycle {
         cell: CellId,
         digest: [u8; 32],
     },
+    /// A stored cell is thrown away (`Universe::discard_stored_cell`).
+    DiscardCell {
+        cell: CellId,
+    },
 }
 
 /// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
@@ -526,6 +473,8 @@ pub struct UniverseRecordedTick {
     pub input: TickInput,
     pub lifecycle: Vec<RecordedCellLifecycle>,
     pub step3_deltas: BTreeMap<CellId, CellStep3Delta>,
+    /// Whether a cell leased ids in this tick (`UniverseStep::leased`).
+    pub leased: bool,
     pub universe_hash: SnapshotHash,
 }
 
@@ -585,6 +534,7 @@ impl UniverseRecording {
             input,
             lifecycle,
             step3_deltas,
+            leased: step.leased,
             universe_hash: step.universe_hash,
         });
     }
@@ -617,6 +567,10 @@ impl UniverseRecording {
                         out.u32(cell.0);
                         out.bytes(digest);
                     }
+                    RecordedCellLifecycle::DiscardCell { cell } => {
+                        out.u8(3);
+                        out.u32(cell.0);
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -632,6 +586,7 @@ impl UniverseRecording {
                     encode_crossing(c, &mut out);
                 }
             }
+            out.u8(u8::from(t.leased));
             out.bytes(&t.universe_hash.0);
         }
         out.0
@@ -667,6 +622,9 @@ impl UniverseRecording {
                         let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
                         lifecycle.push(RecordedCellLifecycle::DemoteCell { cell, digest });
                     }
+                    3 => lifecycle.push(RecordedCellLifecycle::DiscardCell {
+                        cell: CellId(r.u32()?),
+                    }),
                     _ => {
                         return Err(DecodeError::Invalid {
                             format: "UniverseRecording",
@@ -701,6 +659,7 @@ impl UniverseRecording {
                     },
                 );
             }
+            let leased = r.u8()? != 0;
             let universe_hash = SnapshotHash(r.take(32)?.try_into().expect("32 bytes"));
             ticks.push(UniverseRecordedTick {
                 tick,
@@ -708,6 +667,7 @@ impl UniverseRecording {
                 input,
                 lifecycle,
                 step3_deltas,
+                leased,
                 universe_hash,
             });
         }
@@ -741,6 +701,9 @@ impl UniverseRecording {
                     }
                     RecordedCellLifecycle::DemoteCell { cell, .. } => {
                         universe.demote_cell(*cell)?;
+                    }
+                    RecordedCellLifecycle::DiscardCell { cell } => {
+                        universe.discard_stored_cell(*cell)?;
                     }
                 }
             }
@@ -788,6 +751,10 @@ impl UniverseRecording {
                 // Stop isolated crossing-free check at crossing boundaries (full replay verifies crossings).
                 break;
             }
+            // The universe leases the ids, so a cell alone cannot go on past that.
+            if rec.leased {
+                break;
+            }
             let snap = cell.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
             if snap.hash() != delta.cell_hash {
                 return Err(format!(
@@ -814,16 +781,22 @@ impl Universe {
     }
 
     /// Restores a standalone [`CellParts`] checkpoint directly into this universe (`M4-13`).
+    /// The cell goes on with the counters it has here, because it may have given
+    /// out ids since the checkpoint. A cell that this universe does not have
+    /// leases new blocks, because the checkpoint's own may be in use.
     pub fn restore_cell_checkpoint(
         &mut self,
         parts: &CellParts,
         level: Level,
     ) -> Result<(), String> {
         let state = parts.decode_state().map_err(|e| e.to_string())?;
-        let cell = parts
+        let mut cell = parts
             .restore(state, self.campaign().scripts.clone(), level, self.rules())
             .map_err(|e| e.to_string())?;
+        let ids = self.cell_ids(parts.cell_id).unwrap_or(CellIds::EMPTY);
+        cell.sim_mut().set_cell_ids(ids);
         self.insert_restored_cell(parts.cell_id, parts.frame, cell);
+        self.refill_leases();
         Ok(())
     }
 
@@ -842,7 +815,6 @@ impl Universe {
         );
         let mut cw = Writer::default();
         full_camp.encode(&mut cw);
-        let alloc = self.id_allocator();
         UniverseHead {
             mode: self.mode(),
             universe_seed: self.universe_seed(),
@@ -851,11 +823,8 @@ impl Universe {
             time_ms: self.campaign().clock.time_ms,
             paused_by: self.campaign().paused_by,
             lost: self.campaign().lost,
-            next_entity_id: alloc.highest_leased_entity_id(),
-            next_item_id: alloc.next_item_id(),
-            next_effect_id: alloc.next_effect_id(),
-            next_deferred_order: alloc.next_deferred_order(),
-            lease_log: alloc.lease_log.clone(),
+            id_allocator: self.id_allocator().clone(),
+            crossing_cooldown: self.crossing_cooldown().clone(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             campaign_scripts_bytes: cw.0,
@@ -943,26 +912,10 @@ impl Universe {
         let primary_cell = restore(primary_parts, (primary_snap, primary_cs))?;
 
         let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
-        universe.set_mode(if needs_downgrade {
-            UniverseMode::SingleCell
-        } else {
-            head.mode
-        });
-        universe.campaign_mut().clock.tick = head.tick;
-        universe.campaign_mut().clock.time_ms = head.time_ms;
-        universe.campaign_mut().paused_by = head.paused_by;
-        universe.campaign_mut().lost = head.lost;
-        universe.campaign_mut().scripts = camp_scripts.clone();
-        let mut alloc = CampaignIdAllocator::new(
-            head.next_entity_id,
-            head.next_item_id,
-            head.next_effect_id,
-            head.next_deferred_order,
-        );
-        alloc.lease_log = head.lease_log.clone();
-        universe.replace_allocator(alloc);
-        universe.replace_frames_and_portals(head.frames.clone(), head.portals.clone());
-        universe.replace_incremental_stash(head.stashed.clone());
+        universe.resume(head, camp_scripts.clone());
+        if needs_downgrade {
+            universe.set_mode(UniverseMode::SingleCell);
+        }
 
         // Restore remaining active cells, or collapse/gather them on `M9`/`S13` downgrade!
         let mut downgraded_notice = None;
@@ -993,8 +946,7 @@ impl Universe {
                         String::new(),
                         &snap,
                         &cs,
-                        parts.shared_rng,
-                        parts.authority_rng,
+                        parts.sources,
                     );
                     universe.incremental_stash_mut().insert(entry);
                 }

@@ -1,6 +1,5 @@
 //! Milestone 4 PR 4.1a battle-test spikes:
 //! - `M7`: Frame origins in millimetres, the error of a round trip, and what a save and the hash keep
-//! - `B3`: Campaign Block Leasing across all 4 shared counters with zero collisions
 //! - `S10`: Simultaneous head-on reciprocal avatar crossing in 1 tick (0 lost/duplicate SimIds)
 //! - `S11`: Split-party defeat semantics (defeat ONLY when ALL seats across all active cells are down)
 //! - `S12`: Universe clock & pause authority (1x time increment, lockstep pause across all cells)
@@ -12,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
 use sim::{
-    CampaignIdAllocator, CampaignIntent, CampaignOverlay, CellFrame, CellId, CellKind, FrameMotion,
-    LeaseCounterKind, Level, PortalSpec, Seat, SimId, SimRng, StepReason, TickInput, TimeRule,
-    Universe, UniverseHead, WorldConfig, derive_cell_rng_streams, frame_xform,
+    CampaignIntent, CampaignOverlay, CellFrame, CellId, CellKind, FrameMotion, Level, PortalSpec,
+    Seat, SimId, SimRng, StepReason, TickInput, TimeRule, Universe, UniverseHead, WorldConfig,
+    derive_cell_rng_streams, frame_xform,
 };
 
 fn init_plugins() {
@@ -116,26 +115,6 @@ fn every_field_of_a_frame_is_saved_and_hashed() {
             "the hash misses a change in {frame:?}"
         );
     }
-}
-
-#[test]
-fn b3_campaign_block_leasing_all_four_counters_disjoint() {
-    let mut alloc = CampaignIdAllocator::new(10, 5, 2, 1);
-    for kind in [
-        LeaseCounterKind::EntityId,
-        LeaseCounterKind::ItemId,
-        LeaseCounterKind::EffectId,
-        LeaseCounterKind::DeferredOrder,
-    ] {
-        let a = alloc.lease(CellId(1), kind).expect("lease cell 1");
-        let b = alloc.lease(CellId(2), kind).expect("lease cell 2");
-        assert!(
-            a.end_exclusive <= b.start,
-            "blocks for {kind:?} must be strictly disjoint"
-        );
-        assert_eq!(a.end_exclusive - a.start, u64::from(sim::LEASE_BLOCK_SIZE));
-    }
-    assert!(alloc.highest_leased_entity_id() < sim::id_space::ENTITY_ID_LIMIT);
 }
 
 #[test]

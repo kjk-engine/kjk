@@ -12,14 +12,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use bevy_ecs::prelude::World;
 use collision::UNIT;
 use sim_core::hooks::{ComponentLifetime, ComponentSync};
 use sim_core::universe::{
-    CampaignIdAllocator, CellFrame, CrossingEntry, IdLeaseBlock, LeaseCounterKind, PortalSpec,
-    RigidXform, UniverseMode, derive_cell_rng_streams, frame_xform,
+    CellFrame, CrossingEntry, FrameMotion, PortalSpec, RigidXform, UniverseMode,
+    derive_cell_rng_streams, frame_xform,
 };
-use sim_core::{CellId, SimId, SimRng, SnapshotHash};
+use sim_core::{CampaignIdAllocator, CellId, CellIds, IdKind, SimId, SimRng, SnapshotHash};
 use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
@@ -44,9 +43,10 @@ use crate::components::ModComponentTables;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
-use crate::script::{CellScriptState, Pending};
+use crate::script::{CampaignScriptState, CellScriptState, Pending};
 use crate::snapshot::{Kind, Snapshot};
 use crate::universe_crossing::{Baggage, Crossing};
+use crate::universe_io::UniverseHead;
 use crate::universe_stash::encode_cell_frame;
 use crate::wire::Writer;
 use crate::world::falls::Lost;
@@ -74,6 +74,9 @@ pub struct UniverseStep {
     pub primary_cell: CellId,
     pub snapshots: BTreeMap<CellId, Snapshot>,
     pub crossings: Vec<CrossingEntry>,
+    /// Whether a cell leased ids at the start of this tick. Every cell's
+    /// snapshot then has a new end of the leased ids.
+    pub leased: bool,
     pub universe_hash: SnapshotHash,
 }
 
@@ -99,54 +102,6 @@ pub struct Universe {
     applied: Option<CampaignState>,
     /// Per-entity tick deadline preventing immediate portal bounce-back (`M7`).
     crossing_cooldown: BTreeMap<SimId, u64>,
-}
-
-/// The next id of each of a cell's counters. Each counts through a block leased
-/// to the cell (`CampaignIdAllocator`), so no two cells give out the same id.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct NextIds([(LeaseCounterKind, u64); 4]);
-
-impl Default for NextIds {
-    fn default() -> Self {
-        Self::new(0, 0, 0, 0)
-    }
-}
-
-impl NextIds {
-    fn new(entity: u32, item: u32, effect: u32, order: u64) -> Self {
-        Self([
-            (LeaseCounterKind::EntityId, u64::from(entity)),
-            (LeaseCounterKind::ItemId, u64::from(item)),
-            (LeaseCounterKind::EffectId, u64::from(effect)),
-            (LeaseCounterKind::DeferredOrder, order),
-        ])
-    }
-
-    fn of(world: &World) -> Self {
-        let state = &world.resource::<Scripts>().state;
-        let entity = world.resource::<NextId>().0;
-        Self::new(entity, state.next_item, state.next_effect, state.next)
-    }
-
-    pub fn put(self, world: &mut World) {
-        let [entity, item, effect, order] = self.0.map(|(_, next)| next);
-        world.resource_mut::<NextId>().0 = entity as u32;
-        let state = &mut world.resource_mut::<Scripts>().state;
-        state.next_item = item as u32;
-        state.next_effect = effect as u32;
-        state.next = order;
-    }
-
-    pub fn entity(&self) -> u32 {
-        self.0[0].1 as u32
-    }
-
-    /// These, but with `world`'s own next entity id.
-    pub fn after_entities(self, world: &World) -> Self {
-        let mut next = self;
-        next.0[0] = Self::of(world).0[0];
-        next
-    }
 }
 
 /// Steps one cell. A script that an event queued names no cell, so it gets the
@@ -259,12 +214,6 @@ impl Universe {
     pub fn from_single_cell(cell: CellWorld, universe_seed: u64) -> Self {
         let cell_id = cell.cell_id();
         let campaign = cell.extract_campaign();
-        let id_allocator = CampaignIdAllocator::new(
-            campaign.next_id,
-            campaign.scripts.next_item,
-            campaign.scripts.next_effect,
-            campaign.scripts.next,
-        );
         let mut frames = BTreeMap::new();
         frames.insert(cell_id, CellFrame::root(cell_id));
         let mut cells = BTreeMap::new();
@@ -273,7 +222,7 @@ impl Universe {
             mode: UniverseMode::SingleCell,
             universe_seed,
             campaign,
-            id_allocator,
+            id_allocator: CampaignIdAllocator::default(),
             frames,
             portals: Vec::new(),
             cells,
@@ -309,8 +258,6 @@ impl Universe {
         let mut u = Self::from_single_cell(cell, config.seed);
         u.set_mode(UniverseMode::multi_cell(max_active_cells));
         u.frames.insert(root_id, root_frame);
-        // Lease the initial ID block for the root cell (`B3`).
-        u.lease_initial_blocks_for_cell(root_id);
         Ok(u)
     }
 
@@ -318,9 +265,13 @@ impl Universe {
         self.mode
     }
 
+    /// Switches between one cell and several. A universe that goes back to one
+    /// cell stores its other cells first.
     pub fn set_mode(&mut self, mode: UniverseMode) {
-        if mode.is_multi_cell() && !self.mode.is_multi_cell() {
-            self.begin_sharing();
+        match (self.mode.is_multi_cell(), mode.is_multi_cell()) {
+            (false, true) => self.begin_sharing(),
+            (true, false) => self.end_sharing(),
+            _ => {}
         }
         self.mode = mode;
     }
@@ -342,12 +293,12 @@ impl Universe {
         &self.campaign
     }
 
-    pub(crate) fn campaign_mut(&mut self) -> &mut CampaignState {
-        &mut self.campaign
-    }
-
     pub fn id_allocator(&self) -> &CampaignIdAllocator {
         &self.id_allocator
+    }
+
+    pub(crate) fn crossing_cooldown(&self) -> &BTreeMap<SimId, u64> {
+        &self.crossing_cooldown
     }
 
     pub fn frames(&self) -> &BTreeMap<CellId, CellFrame> {
@@ -390,24 +341,23 @@ impl Universe {
         self.universe_seed
     }
 
-    pub(crate) fn replace_allocator(&mut self, alloc: CampaignIdAllocator) {
-        self.id_allocator = alloc;
-    }
-
-    pub(crate) fn replace_frames_and_portals(
-        &mut self,
-        frames: BTreeMap<CellId, CellFrame>,
-        portals: Vec<PortalSpec>,
-    ) {
-        self.frames = frames;
-        self.portals = portals;
-    }
-
-    pub(crate) fn replace_incremental_stash(
-        &mut self,
-        stash: crate::universe_stash::IncrementalStash,
-    ) {
-        self.stashed_cells = stash;
+    /// Goes on as the universe that `head` was saved from. The primary cell is
+    /// back already, and the other cells follow (`insert_restored_cell`).
+    pub(crate) fn resume(&mut self, head: &UniverseHead, scripts: CampaignScriptState) {
+        self.mode = head.mode;
+        self.id_allocator = head.id_allocator.clone();
+        self.crossing_cooldown = head.crossing_cooldown.clone();
+        self.frames = head.frames.clone();
+        self.portals = head.portals.clone();
+        self.stashed_cells = head.stashed.clone();
+        self.campaign.clock.tick = head.tick;
+        self.campaign.clock.time_ms = head.time_ms;
+        self.campaign.paused_by = head.paused_by;
+        self.campaign.lost = head.lost;
+        self.campaign.scripts = scripts;
+        if head.mode.is_multi_cell() {
+            self.leave_cells_their_own();
+        }
     }
 
     pub(crate) fn insert_restored_cell(
@@ -420,7 +370,39 @@ impl Universe {
         self.stashed_cells.remove(&cell_id);
         self.frames.insert(cell_id, frame);
         self.cells.insert(cell_id, cell);
+        self.tell_leased_end();
         self.rebuild_entity_index();
+    }
+
+    /// The ids that `cell_id` still has to give out. `None` when this universe
+    /// has no such cell.
+    pub(crate) fn cell_ids(&self, cell_id: CellId) -> Option<CellIds> {
+        let active = self.cells.get(&cell_id).map(|cell| cell.sim().cell_ids());
+        active.or_else(|| Some(self.stashed_cells.get(&cell_id)?.sources.ids))
+    }
+
+    /// Throws away the stored cell `cell_id` for good. Its frame and its portals
+    /// go too, and other cells can lease the ids it never gave out. A cell on
+    /// which another cell's frame depends stays.
+    pub fn discard_stored_cell(&mut self, cell_id: CellId) -> Result<(), String> {
+        let depends = |frame: &&CellFrame| {
+            frame.parent == Some(cell_id)
+                || matches!(frame.motion, FrameMotion::Anchored { cell, .. } if cell == cell_id)
+        };
+        if let Some(other) = (self.frames.values()).find(|f| f.id != cell_id && depends(f)) {
+            return Err(format!(
+                "cannot discard cell {cell_id:?}: the frame of cell {:?} depends on it",
+                other.id
+            ));
+        }
+        let entry = (self.stashed_cells.remove(&cell_id))
+            .ok_or_else(|| format!("cannot discard cell {cell_id:?}: it is not stored"))?;
+        self.id_allocator.give_back(&entry.sources.ids);
+        self.frames.remove(&cell_id);
+        self.portals
+            .retain(|portal| ![portal.cell_a, portal.cell_b].contains(&cell_id));
+        self.tell_leased_end();
+        Ok(())
     }
 
     pub fn seat_cell(&self, seat: Seat) -> Option<CellId> {
@@ -489,7 +471,8 @@ impl Universe {
         Some((streams.shared, streams.authority))
     }
 
-    /// Spawns a `Bolt(Missile)` inside an active cell using its leased `NextId` counter.
+    /// Spawns a `Bolt(Missile)` inside an active cell, numbered by the cell.
+    /// `None` when there is no such cell, or when it has no ids left.
     pub fn spawn_bolt_in_cell(
         &mut self,
         cell_id: CellId,
@@ -497,9 +480,7 @@ impl Universe {
     ) -> Option<SimId> {
         let cell = self.cells.get_mut(&cell_id)?;
         let world = &mut cell.sim_mut().world;
-        let next = world.resource::<NextId>().0;
-        world.resource_mut::<NextId>().0 = next.saturating_add(1);
-        let sim_id = SimId(next);
+        let sim_id = world.resource_mut::<NextId>().take()?;
         world.spawn((Id(sim_id), Bolt(missile)));
         self.entity_cells.insert(sim_id, cell_id);
         Some(sim_id)
@@ -507,21 +488,20 @@ impl Universe {
 
     /// Spawns a non-party NPC creature (`Object` + `Player` + `Fighting`) in `cell_id`
     /// and registers its `ObjectData` in `Module::instances` (`S2` / multi-cell fixtures).
-    #[allow(clippy::too_many_arguments)]
+    /// The cell numbers it. `None` when there is no such cell, or when it has no
+    /// ids left.
     pub fn spawn_npc_in_cell(
         &mut self,
         cell_id: CellId,
-        sim_id: SimId,
         tag: &str,
         template: &str,
         origin_units: [f32; 3],
         hp: i32,
         faction: u8,
-    ) -> bool {
-        let Some(cell) = self.cells.get_mut(&cell_id) else {
-            return false;
-        };
+    ) -> Option<SimId> {
+        let cell = self.cells.get_mut(&cell_id)?;
         let world = &mut cell.sim_mut().world;
+        let sim_id = world.resource_mut::<NextId>().take()?;
         let pos_m = [
             origin_units[0] * UNIT,
             origin_units[1] * UNIT,
@@ -555,20 +535,8 @@ impl Universe {
             Player(ps),
             Fighting(fighter),
         ));
-        if let Some(blk) = self
-            .id_allocator
-            .latest_lease(cell_id, LeaseCounterKind::EntityId)
-        {
-            let sid = u64::from(sim_id.0);
-            if sid >= blk.start && sid < blk.end_exclusive {
-                let next_id_res = world.resource::<NextId>().0;
-                if sim_id.0 >= next_id_res {
-                    world.resource_mut::<NextId>().0 = sim_id.0.saturating_add(1);
-                }
-            }
-        }
         self.entity_cells.insert(sim_id, cell_id);
-        true
+        Some(sim_id)
     }
 
     /// Queues a [`CampaignIntent`] into `cell_id`'s [`CampaignOverlay`].
@@ -584,11 +552,9 @@ impl Universe {
     }
 
     /// Flushes all pending per-cell [`CampaignOverlay`] intents through canonical
-    /// Step 3 `(CellId, seq)` merge.
+    /// Step 3 `(CellId, seq)` merge. A universe of one cell has none, because its
+    /// cell writes to the campaign itself.
     pub fn flush_pending_intents(&mut self) {
-        if !self.mode.is_multi_cell() {
-            self.begin_sharing();
-        }
         self.merge_cells();
     }
 
@@ -656,62 +622,31 @@ impl Universe {
         true
     }
 
-    /// Leases a block to `cell_id` for each counter in `next` where `needs`
-    /// says so of the block it has and the counter's next id. Tells whether any
-    /// was leased. A counter that has no blocks left goes on in its old block, so
-    /// its ids can repeat. A released build must refuse the activation instead
-    /// before it steps several cells.
-    fn lease_where(
-        &mut self,
-        cell_id: CellId,
-        next: &mut NextIds,
-        needs: impl Fn(Option<IdLeaseBlock>, u64) -> bool,
-    ) -> bool {
+    /// Leases blocks of ids to the active cells, in ascending `CellId` order,
+    /// until each has its reserve again (`B3`). Tells whether any got one. When
+    /// the campaign has none left, a cell goes on with what it has, and says so
+    /// in the log when it has nothing left either.
+    pub(crate) fn refill_leases(&mut self) -> bool {
         let mut leased = false;
-        for (kind, next) in &mut next.0 {
-            if needs(self.id_allocator.latest_lease(cell_id, *kind), *next)
-                && let Ok(block) = self.id_allocator.lease(cell_id, *kind)
-            {
-                *next = (*next).max(block.start);
+        for cell in self.cells.values_mut() {
+            let before = cell.sim().cell_ids();
+            let mut ids = before;
+            let _none_left = self.id_allocator.refill(&mut ids).is_err();
+            if ids != before {
+                cell.sim_mut().set_cell_ids(ids);
                 leased = true;
             }
         }
-        self.campaign.next_id = self.id_allocator.highest_leased_entity_id();
+        self.tell_leased_end();
         leased
     }
 
-    /// Leases deterministic ID blocks for all 4 shared counters (`B3`) and applies
-    /// them to `cell_id`.
-    fn lease_initial_blocks_for_cell(&mut self, cell_id: CellId) {
-        self.lease_for_cell(cell_id, |_, _| true);
-    }
-
-    fn lease_for_cell(
-        &mut self,
-        cell_id: CellId,
-        needs: impl Fn(Option<IdLeaseBlock>, u64) -> bool,
-    ) -> bool {
-        let Some(cell) = self.cells.get(&cell_id) else {
-            return false;
-        };
-        let mut next = NextIds::of(&cell.sim().world);
-        let leased = self.lease_where(cell_id, &mut next, needs);
-        if leased && let Some(cell) = self.cells.get_mut(&cell_id) {
-            next.put(&mut cell.sim_mut().world);
-        }
-        leased
-    }
-
-    /// Step 1 low-watermark lease refill (`B3`): if any active cell is within
-    /// `256` IDs of exhausting its current leased block for any of the 4 shared
-    /// monotonic counters, deterministically lease a fresh disjoint block in
-    /// ascending `CellId` order so counters can never collide across cells.
-    fn refill_exhausted_leases(&mut self) {
-        const LOW_WATERMARK: u64 = 256;
-        for cell_id in self.active_cell_ids() {
-            self.lease_for_cell(cell_id, |block, next| {
-                block.is_none_or(|block| block.remaining(next) < LOW_WATERMARK)
-            });
+    /// Tells every active cell the highest entity id leased so far. An entity
+    /// that comes from another cell has an id below it.
+    fn tell_leased_end(&mut self) {
+        let end = (self.mode.is_multi_cell()).then(|| self.id_allocator.leased_end(IdKind::Entity));
+        for cell in self.cells.values_mut() {
+            cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
         }
     }
 
@@ -758,37 +693,46 @@ impl Universe {
             let cell = CellWorld::restore(
                 cell_id,
                 (&snapshot, scripts),
-                (stashed.shared_rng, stashed.authority_rng),
+                &stashed.sources,
                 self.campaign.scripts.clone(),
                 level,
                 rules,
             )
             .map_err(|e| e.to_string())?;
             self.insert_restored_cell(cell_id, frame, cell);
-            self.lease_initial_blocks_for_cell(cell_id);
+            self.refill_leases();
             return Ok(());
         }
 
-        // A cell visited for the first time. The seats live in other cells.
+        // A cell visited for the first time. The seats live in other cells. The
+        // campaign keeps its ids until the cell has come alive with all that its
+        // module makes.
         let config = WorldConfig { seats: 0, ..config };
-        let mut next = NextIds::default();
-        self.lease_where(cell_id, &mut next, |_, _| true);
+        let none_left =
+            |what: &dyn std::fmt::Display| format!("cannot activate cell {cell_id:?}: {what}");
+        let mut id_allocator = self.id_allocator.clone();
+        let first_order = (id_allocator.open_orders())
+            .ok_or_else(|| none_left(&"no numbers for its deferred commands are left"))?;
         let underway = Underway {
             cell: cell_id,
             campaign: &self.campaign,
-            next,
+            ids: id_allocator.open(),
+            first_order,
             streams: derive_cell_rng_streams(self.universe_seed, cell_id),
         };
-        let sim =
+        let mut sim =
             SimWorld::make(config, level, rules, Some(underway)).map_err(|e| e.to_string())?;
+        let mut ids = sim.cell_ids();
+        if ids.has_refused() {
+            return Err(none_left(&"its module needs more ids than are left"));
+        }
+        (id_allocator.settle(&mut ids)).map_err(|exhausted| none_left(&exhausted))?;
+        sim.set_cell_ids(ids);
+        self.id_allocator = id_allocator;
         self.frames.insert(cell_id, frame);
         self.cells
             .insert(cell_id, CellWorld::from_sim(cell_id, sim));
-        // Its module may have used more ids than a block has. The next block
-        // starts where that one ends, so what went past the end is in it.
-        while self.lease_for_cell(cell_id, |block, next| {
-            block.is_none_or(|block| next > block.end_exclusive)
-        }) {}
+        self.tell_leased_end();
         // What its module did as it came alive reaches the other cells.
         self.merge_cells();
         self.rebuild_entity_index();
@@ -818,8 +762,6 @@ impl Universe {
             .ok_or_else(|| format!("cell {:?} is not active", cell_id))?;
         let snapshot = cell.snapshot();
         let (_, cell_scripts) = cell.split_script_state();
-        let streams = cell.sim().world.resource::<Streams>();
-        let (shared_rng, authority_rng) = (streams.shared, streams.authority);
         let frame = self
             .frames
             .get(&cell_id)
@@ -832,8 +774,7 @@ impl Universe {
             module_name,
             &snapshot,
             &cell_scripts,
-            shared_rng,
-            authority_rng,
+            cell.sources(),
         );
         self.stashed_cells.insert(entry);
         if self.primary_cell == cell_id
@@ -921,6 +862,7 @@ impl Universe {
                 primary_cell: cell_id,
                 snapshots,
                 crossings: Vec::new(),
+                leased: false,
                 universe_hash: hash,
             };
         }
@@ -928,7 +870,7 @@ impl Universe {
         // =====================================================================
         // STEP 1: Universe Authority — Leases, Band Rule, Clock, Pause, Routing
         // =====================================================================
-        self.refill_exhausted_leases();
+        let leased = self.refill_leases();
         self.rebuild_entity_index();
         // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
         // saber-lock / grapple / Force-Grip fighters (or hostile fighters within
@@ -1201,6 +1143,7 @@ impl Universe {
             primary_cell: self.primary_cell,
             snapshots,
             crossings: self.last_crossings.clone(),
+            leased,
             universe_hash,
         }
     }
@@ -1344,23 +1287,46 @@ impl Universe {
         views
     }
 
-    /// Starts sharing the campaign of the primary cell, as it is now.
+    /// Starts sharing the campaign of the primary cell, as it is now, and the
+    /// ids that this cell has not given out.
     fn begin_sharing(&mut self) {
-        let Some(cell) = self.cells.get(&self.primary_cell) else {
+        let Some(cell) = self.cells.get_mut(&self.primary_cell) else {
             return;
         };
         self.campaign = cell.extract_campaign();
-        // Each cell keeps its own of these.
+        let mut ids = cell.sim().cell_ids();
+        let next_order = self.campaign.scripts.next;
+        if let Err(exhausted) = self.id_allocator.begin_sharing(&mut ids, next_order) {
+            eprintln!("universe: {exhausted}");
+        }
+        cell.sim_mut().set_cell_ids(ids);
+        let end = Some(self.id_allocator.leased_end(IdKind::Entity));
+        cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+        self.leave_cells_their_own();
+        self.applied = Some(self.campaign.clone());
+    }
+
+    /// The primary cell becomes a world alone, which keeps the campaign and
+    /// numbers what it makes after everything any cell has made.
+    fn end_sharing(&mut self) {
+        self.merge_cells();
+        self.applied = None;
+        let first_order = self.id_allocator.open_orders();
+        let ids = self.id_allocator.end_sharing();
+        let Some(cell) = self.cells.get_mut(&self.primary_cell) else {
+            return;
+        };
+        cell.sim_mut().set_cell_ids(ids);
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<NextId>().shared_end = None;
+        let next = &mut world.resource_mut::<Scripts>().state.next;
+        *next = first_order.unwrap_or(*next);
+    }
+
+    /// Takes out of the campaign what each cell keeps to itself.
+    fn leave_cells_their_own(&mut self) {
         self.campaign.deferred_mod_events.clear();
         self.campaign.zero_dt = false;
-        // The cell counted on by itself.
-        let ids = &mut self.id_allocator;
-        let scripts = &self.campaign.scripts;
-        ids.next_entity_id = ids.next_entity_id.max(self.campaign.next_id);
-        ids.next_item_id = ids.next_item_id.max(scripts.next_item);
-        ids.next_effect_id = ids.next_effect_id.max(scripts.next_effect);
-        ids.next_deferred_order = ids.next_deferred_order.max(scripts.next);
-        self.applied = Some(self.campaign.clone());
     }
 
     /// Puts the campaign into every cell.
@@ -1919,9 +1885,8 @@ impl Universe {
 
         let dst = self.cells.get_mut(&dst_id).unwrap();
         let dst_world = &mut dst.sim_mut().world;
-        // Never bump `dst_world`'s `NextId` to `state.id.0 + 1`: each cell allocates
-        // strictly from its own disjoint leased `IdLeaseBlock` (`B3`), so jumping
-        // `NextId` to an arriving entity's birth-cell ID would collide with that cell!
+        // The arrival keeps its id. The cell's own counter stays where it is,
+        // because each cell numbers only from what it leased (`B3`).
 
         let reindexed_object = src_object.map(|mut obj| {
             let tpl = obj
@@ -2078,14 +2043,11 @@ impl Universe {
         crossings.sort();
 
         let cur_tick = self.campaign.clock.tick;
+        self.crossing_cooldown.retain(|_, until| cur_tick < *until);
         let mut applied = Vec::with_capacity(crossings.len());
         for entry in crossings {
             // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!
-            if self
-                .crossing_cooldown
-                .get(&entry.sim_id)
-                .is_some_and(|&until| cur_tick < until)
-            {
+            if self.crossing_cooldown.contains_key(&entry.sim_id) {
                 continue;
             }
             if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
@@ -2099,24 +2061,30 @@ impl Universe {
 
     fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Snapshot>) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v3\0");
+        hasher.update(b"kjk-universe-hash-v4\0");
         hasher.update(&self.campaign.clock.tick.to_le_bytes());
         hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
         hasher.update(&self.campaign.scripts.gold.to_le_bytes());
         hasher.update(&u8::from(self.campaign.paused_by.is_some()).to_le_bytes());
-        // M12 (Opus review): fold stash digest, ID allocator watermarks, and active frames
-        // into the universe hash so co-op peers detect any stash/lease/frame divergence immediately!
+        // M12 (Opus review): fold the stash digest, the ids leased and left, and the
+        // active frames into the universe hash, so co-op peers see at once when one of
+        // them differs.
         hasher.update(&self.stashed_cells.universe_digest());
-        hasher.update(&self.id_allocator.highest_leased_entity_id().to_le_bytes());
-        hasher.update(&self.id_allocator.next_item_id().to_le_bytes());
-        hasher.update(&self.id_allocator.next_effect_id().to_le_bytes());
-        hasher.update(&self.id_allocator.next_deferred_order().to_le_bytes());
-        hasher.update(&(self.frames.len() as u32).to_le_bytes());
-        let mut frames = Writer::default();
-        for frame in self.frames.values() {
-            encode_cell_frame(frame, &mut frames);
+        let mut facts = Writer::default();
+        self.id_allocator.encode(&mut facts);
+        for cell in self.cells.values() {
+            cell.sim().cell_ids().encode(&mut facts);
         }
-        hasher.update(&frames.0);
+        facts.u32(self.crossing_cooldown.len() as u32);
+        for (id, until) in &self.crossing_cooldown {
+            facts.u32(id.0);
+            facts.u64(*until);
+        }
+        facts.u32(self.frames.len() as u32);
+        for frame in self.frames.values() {
+            encode_cell_frame(frame, &mut facts);
+        }
+        hasher.update(&facts.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());
         for (&cid, snap) in snapshots {
             hasher.update(&cid.0.to_le_bytes());

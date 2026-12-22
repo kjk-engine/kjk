@@ -1291,7 +1291,6 @@ pub(super) fn scripts(
         seats: &seat_bodies,
         module,
         instances: &area.instances,
-        next_id: next_id.0,
         now_ms: now,
         intents: &intents,
         picks: &picks,
@@ -1324,7 +1323,10 @@ pub(super) fn scripts(
     }
     // What players did with items: taken from containers (before the
     // containers' scripts hear of it), traded, worn.
-    let mut out = Out::default();
+    let mut out = Out {
+        ids: *next_id,
+        ..Out::default()
+    };
     // Components and chemicals taken are the party's counts, told to all.
     let mut acquired = Vec::new();
     // How each container's inventory was disturbed, for its disturbed
@@ -2106,7 +2108,7 @@ pub(super) fn scripts(
     }
     // The ids the made objects took are taken (scripts', and mines the
     // engine laid); their spawn scripts run once they stand in the world.
-    next_id.0 += out.made.len() as u32;
+    *next_id = out.ids;
     for made in &out.made {
         if let Some(script) = Hook::Spawn.of(&made.facts) {
             scripts.state.pending.push(Pending::new(script, made.id));

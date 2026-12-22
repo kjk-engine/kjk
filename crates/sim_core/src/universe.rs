@@ -1,19 +1,16 @@
-//! Multi-cell universe coordinate frames, block ID leasing, portals, and per-cell RNG (`PR 4.1a`).
+//! Multi-cell universe coordinate frames, portals, and per-cell RNG (`PR 4.1a`).
 //!
 //! Placed in `sim_core` (`H12`) so `sim_world`, `combat_action`, `combat_rtwp`,
-//! `sim`, and `game` all share one canonical coordinate & lease definition with
+//! `sim`, and `game` all share one canonical coordinate definition with
 //! zero dependency cycles.
 
 use std::collections::BTreeMap;
 
-use crate::{CellId, SimId, SimRng, id_space};
+use crate::{CellId, SimId, SimRng};
 
 /// Hard M4 ceiling on simultaneously active simulation cells (`Potato <= 1` default
 /// or `2` explicit multi-cell test profile; `Standard`/`High <= 3`).
 pub const MAX_ACTIVE_CELLS_M4: u8 = 3;
-
-/// Default deterministic block size for campaign counter leasing (`B3`).
-pub const LEASE_BLOCK_SIZE: u32 = 4_096;
 
 /// The step by which a frame's origin moves (`Universe::rebase_frame`). It is
 /// 1,016 m, which is exactly 40,000 sim units (inches).
@@ -357,157 +354,6 @@ pub struct CrossingEntry {
     pub source_cell: CellId,
     pub sim_id: SimId,
     pub portal_id: u32,
-}
-
-/// Which of the 4 campaign-global monotonic counters a block lease covers (`B3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum LeaseCounterKind {
-    EntityId = 0,
-    ItemId = 1,
-    EffectId = 2,
-    DeferredOrder = 3,
-}
-
-/// Deterministic contiguous ID range leased to a single [`CellId`] (`B3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IdLeaseBlock {
-    pub cell: CellId,
-    pub kind: LeaseCounterKind,
-    pub start: u64,
-    pub end_exclusive: u64,
-}
-
-impl IdLeaseBlock {
-    pub const fn remaining(&self, cursor: u64) -> u64 {
-        self.end_exclusive.saturating_sub(cursor)
-    }
-}
-
-/// Error returned if a campaign counter exhausts its reserved namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LeaseExhausted(pub LeaseCounterKind);
-
-/// Canonical campaign block allocator for all 4 shared monotonic counters (`B3`).
-///
-/// Guarantees globally unique `SimId`s (`< ENTITY_ID_LIMIT`), item IDs, effect
-/// handles, and deferred-order tie-breakers across simultaneously active cells
-/// regardless of parallel stepping order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CampaignIdAllocator {
-    pub block_size: u32,
-    pub next_entity_id: u32,
-    pub next_item_id: u32,
-    pub next_effect_id: u32,
-    pub next_deferred_order: u64,
-    pub lease_log: Vec<IdLeaseBlock>,
-}
-
-impl Default for CampaignIdAllocator {
-    fn default() -> Self {
-        Self::new(0, 0, 0, 0)
-    }
-}
-
-impl CampaignIdAllocator {
-    pub fn new(
-        next_entity_id: u32,
-        next_item_id: u32,
-        next_effect_id: u32,
-        next_deferred_order: u64,
-    ) -> Self {
-        Self {
-            block_size: LEASE_BLOCK_SIZE,
-            next_entity_id,
-            next_item_id,
-            next_effect_id,
-            next_deferred_order,
-            lease_log: Vec::new(),
-        }
-    }
-
-    /// Leases the next deterministic block of `block_size` IDs for `cell` and `kind`.
-    pub fn lease(
-        &mut self,
-        cell: CellId,
-        kind: LeaseCounterKind,
-    ) -> Result<IdLeaseBlock, LeaseExhausted> {
-        let size = u64::from(self.block_size.max(1));
-        let (start, end_exclusive) = match kind {
-            LeaseCounterKind::EntityId => {
-                let start = u64::from(self.next_entity_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                if end > u64::from(id_space::ENTITY_ID_LIMIT) {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_entity_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::ItemId => {
-                let start = u64::from(self.next_item_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                let max_items = u64::from(id_space::ITEM_ID_MAX - id_space::FIRST_ITEM);
-                if end > max_items {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_item_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::EffectId => {
-                let start = u64::from(self.next_effect_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                if end > u64::from(u32::MAX) {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_effect_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::DeferredOrder => {
-                let start = self.next_deferred_order;
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                self.next_deferred_order = end;
-                (start, end)
-            }
-        };
-        let block = IdLeaseBlock {
-            cell,
-            kind,
-            start,
-            end_exclusive,
-        };
-        // L2 (Opus review): keep only the latest active lease block per `(cell, kind)`
-        // so `lease_log` stays O(active_cells * 4) bounded rather than growing unboundedly.
-        self.lease_log
-            .retain(|b| !(b.cell == cell && b.kind == kind));
-        self.lease_log.push(block);
-        Ok(block)
-    }
-
-    /// Returns the most recently leased block for `(cell, kind)`, if any.
-    pub fn latest_lease(&self, cell: CellId, kind: LeaseCounterKind) -> Option<IdLeaseBlock> {
-        self.lease_log
-            .iter()
-            .rev()
-            .find(|b| b.cell == cell && b.kind == kind)
-            .copied()
-    }
-
-    /// Highest entity `SimId` watermark leased so far (`id.0 < highest_leased_entity_id()`).
-    pub const fn highest_leased_entity_id(&self) -> u32 {
-        self.next_entity_id
-    }
-
-    pub const fn next_item_id(&self) -> u32 {
-        self.next_item_id
-    }
-
-    pub const fn next_effect_id(&self) -> u32 {
-        self.next_effect_id
-    }
-
-    pub const fn next_deferred_order(&self) -> u64 {
-        self.next_deferred_order
-    }
 }
 
 /// Derives deterministic independent `(shared, authority)` [`SimRng`] streams for a

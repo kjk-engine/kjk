@@ -633,8 +633,6 @@ impl Fold {
             clock: _,
             zero_dt: _,
             lost: _,
-            // Leased to each cell.
-            next_id: _,
             // A mod event waits in the cell it happened in.
             deferred_mod_events: _,
             game_components_all,

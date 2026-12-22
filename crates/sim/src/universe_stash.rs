@@ -8,14 +8,16 @@
 //! `(cell_id, entry.digest)` in ascending `CellId` order.
 //!
 //! Each `StashedCellEntry` unifies both entity snapshot state AND
-//! `CellScriptState` (`M13`) plus the cell's persisted `Streams` (`M8` / `S14`).
+//! `CellScriptState` (`M13`) plus the cell's random streams and counters
+//! ([`CellSources`], `M8` / `S14`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sim_core::universe::{CellFrame, CellKind, FrameMotion, TimeRule};
-use sim_core::{CellId, DecodeError, SimId, SimRng};
+use sim_core::{CellId, DecodeError, SimId};
 
+use crate::cell_world::CellSources;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
 use crate::snapshot::Snapshot;
 use crate::wire::{Reader, Versions, Writer};
@@ -26,8 +28,9 @@ pub struct StashedCellEntry {
     pub cell_id: CellId,
     pub frame: CellFrame,
     pub module_name: String,
-    pub shared_rng: SimRng,
-    pub authority_rng: SimRng,
+    /// The numbers it never gave out stay with it, so it can come back when the
+    /// campaign has none left to lease.
+    pub sources: CellSources,
     /// LZ4-compressed `(Snapshot || CellScriptState)` bytes (size-prepended).
     pub compressed_bytes: Arc<[u8]>,
     /// BLAKE3 digest of the uncompressed payload (computed once on demotion!).
@@ -44,8 +47,7 @@ impl StashedCellEntry {
         module_name: String,
         snapshot: &Snapshot,
         cell_scripts: &CellScriptState,
-        shared_rng: SimRng,
-        authority_rng: SimRng,
+        sources: CellSources,
     ) -> Self {
         let mut payload = Writer::default();
         // M5 (Opus review): record the wire format versions inside every stashed
@@ -80,8 +82,7 @@ impl StashedCellEntry {
             cell_id,
             frame,
             module_name,
-            shared_rng,
-            authority_rng,
+            sources,
             compressed_bytes: Arc::from(compressed.into_boxed_slice()),
             digest,
             ids_end,
@@ -132,8 +133,7 @@ impl StashedCellEntry {
         out.u32(self.cell_id.0);
         encode_cell_frame(&self.frame, out);
         out.string(&self.module_name);
-        self.shared_rng.encode(out);
-        self.authority_rng.encode(out);
+        self.sources.encode(out);
         out.bytes(&self.digest);
         out.u32(self.ids_end);
         out.section(&self.compressed_bytes);
@@ -143,8 +143,7 @@ impl StashedCellEntry {
         let cell_id = CellId(input.u32()?);
         let frame = decode_cell_frame(input)?;
         let module_name = input.string()?;
-        let shared_rng = SimRng::decode(input)?;
-        let authority_rng = SimRng::decode(input)?;
+        let sources = CellSources::decode(input)?;
         let digest: [u8; 32] = input.take(32)?.try_into().expect("32 bytes");
         let ids_end = input.u32()?;
         let len = input.u32()? as usize;
@@ -153,8 +152,7 @@ impl StashedCellEntry {
             cell_id,
             frame,
             module_name,
-            shared_rng,
-            authority_rng,
+            sources,
             compressed_bytes,
             digest,
             ids_end,
@@ -201,13 +199,16 @@ impl IncrementalStash {
     /// NEVER re-encoding or decompressing any stashed cell (`S8`)!
     pub fn universe_digest(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
-        h.update(b"kjk-inc-stash-v1\0");
+        h.update(b"kjk-inc-stash-v2\0");
         h.update(&(self.entries.len() as u32).to_le_bytes());
+        let mut sources = Writer::default();
         for (&cid, entry) in &self.entries {
             h.update(&cid.0.to_le_bytes());
             h.update(&entry.digest);
             h.update(&entry.ids_end.to_le_bytes());
+            entry.sources.encode(&mut sources);
         }
+        h.update(&sources.0);
         *h.finalize().as_bytes()
     }
 

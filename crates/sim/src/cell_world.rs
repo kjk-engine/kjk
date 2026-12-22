@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use sim_core::{CellId, SimRng};
+use sim_core::{CellId, CellIds, DecodeError, SimRng};
 use sim_world::Streams;
 
 use crate::campaign::CampaignState;
@@ -18,7 +18,34 @@ use crate::input::TickInput;
 use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State};
 use crate::snapshot::Snapshot;
+use crate::wire::{Reader, Writer};
 use crate::world::{Level, SimWorld, StepReason, WorldConfig};
+
+/// Where a cell gets its random numbers and its ids from. What a stash, a save
+/// or a checkpoint keeps of a cell has them beside its snapshot, because the
+/// snapshot has neither the runs of ids nor the streams the cell started with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellSources {
+    pub shared: SimRng,
+    pub authority: SimRng,
+    pub ids: CellIds,
+}
+
+impl CellSources {
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        self.shared.encode(out);
+        self.authority.encode(out);
+        self.ids.encode(out);
+    }
+
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            shared: SimRng::decode(input)?,
+            authority: SimRng::decode(input)?,
+            ids: CellIds::decode(input)?,
+        })
+    }
+}
 
 /// One self-contained simulated cell owned by [`crate::SimWorld`] or
 /// (in PR 4.1a+) a multi-cell `Universe`.
@@ -62,12 +89,12 @@ impl CellWorld {
     }
 
     /// Restores a cell of a universe from what a stash, a save or a checkpoint
-    /// kept of it: its snapshot, its scripts and its `(shared, authority)`
-    /// random streams. The scripts' campaign half is the universe's.
+    /// kept of it: its snapshot, its scripts and its sources. The scripts'
+    /// campaign half is the universe's.
     pub(crate) fn restore(
         cell_id: CellId,
         (snapshot, scripts): (&Snapshot, CellScriptState),
-        (shared, authority): (SimRng, SimRng),
+        sources: &CellSources,
         campaign: CampaignScriptState,
         level: Level,
         rules: Arc<rules::RuleBook>,
@@ -76,10 +103,21 @@ impl CellWorld {
         sim.set_cell_id(cell_id);
         {
             let mut streams = sim.world.resource_mut::<Streams>();
-            (streams.shared, streams.authority) = (shared, authority);
+            (streams.shared, streams.authority) = (sources.shared, sources.authority);
         }
         sim.set_script_state(State::join_campaign_cell(campaign, scripts));
+        sim.set_cell_ids(sources.ids);
         Ok(Self { cell_id, sim })
+    }
+
+    /// This cell's random streams and counters as they are now.
+    pub fn sources(&self) -> CellSources {
+        let streams = self.sim.world.resource::<Streams>();
+        CellSources {
+            shared: streams.shared,
+            authority: streams.authority,
+            ids: self.sim.cell_ids(),
+        }
     }
 
     /// Wraps an existing [`SimWorld`] as a [`CellWorld`] with the given `cell_id`.

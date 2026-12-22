@@ -117,16 +117,16 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let mut u = two_cell_universe(1);
     let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
 
-    let npc_id = SimId(7777);
-    assert!(u.spawn_npc_in_cell(
-        CellId(0),
-        npc_id,
-        "SITH_DUELIST",
-        "n_sith_001",
-        [112.0, 8.0, 40.0],
-        8500,
-        1,
-    ));
+    let npc_id = u
+        .spawn_npc_in_cell(
+            CellId(0),
+            "SITH_DUELIST",
+            "n_sith_001",
+            [112.0, 8.0, 40.0],
+            8500,
+            1,
+        )
+        .expect("cell 0 has ids left");
     u.with_cell_script_state_mut(CellId(0), |st| {
         st.locals
             .insert((LocalOwnerKey::Entity(npc_id.0), 1, 3), 42);
@@ -463,17 +463,16 @@ fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
     let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
 
     // B1: record each cell's leased script ID counters before an intent tick.
-    let (c0_item_before, c0_eff_before, c0_ord_before) = {
-        let s = u.cell(CellId(0)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
+    let counters = |u: &Universe| {
+        [CellId(0), CellId(1)].map(|cell| {
+            let s = u.cell(cell).unwrap().sim().script_state();
+            (s.next_item, s.next_effect, s.next)
+        })
     };
-    let (c1_item_before, c1_eff_before, c1_ord_before) = {
-        let s = u.cell(CellId(1)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
-    assert_ne!(c0_item_before, c1_item_before);
-    assert_ne!(c0_eff_before, c1_eff_before);
-    assert_ne!(c0_ord_before, c1_ord_before);
+    let before = counters(&u);
+    assert_ne!(before[0].0, before[1].0);
+    assert_ne!(before[0].1, before[1].1);
+    assert_ne!(before[0].2, before[1].2);
 
     // Cell 0 directly gains +50 gold while Cell 1 writes a global + tests M13 -128..=127 clamp!
     assert!(
@@ -506,23 +505,10 @@ fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
         Some(127),
         "M13: AddGlobalNumber must clamp to NWScript signed byte max (127)"
     );
-    let (c0_item_after, c0_eff_after, c0_ord_after) = {
-        let s = u.cell(CellId(0)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
-    let (c1_item_after, c1_eff_after, c1_ord_after) = {
-        let s = u.cell(CellId(1)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
     assert_eq!(
-        (c0_item_after, c0_eff_after, c0_ord_after),
-        (c0_item_before, c0_eff_before, c0_ord_before),
-        "B1: Cell 0 leased script ID counters must not be clobbered by apply_campaign"
-    );
-    assert_eq!(
-        (c1_item_after, c1_eff_after, c1_ord_after),
-        (c1_item_before, c1_eff_before, c1_ord_before),
-        "B1: Cell 1 leased script ID counters must not be clobbered by apply_campaign"
+        counters(&u),
+        before,
+        "B1: a cell's leased script ID counters must not be clobbered by apply_campaign"
     );
 
     // B2: `State::current_cell` must equal CellId(1) inside Cell 1 so deferred closures

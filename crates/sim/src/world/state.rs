@@ -4,6 +4,7 @@
 use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
+use sim_core::CellIds;
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -104,7 +105,11 @@ pub(crate) fn spawn_offset_m(seat: u8, total_seats: u8) -> [f32; 2] {
 pub(crate) struct Underway<'a> {
     pub cell: crate::CellId,
     pub campaign: &'a crate::CampaignState,
-    pub next: crate::universe::NextIds,
+    /// Everything the campaign has not leased yet
+    /// (`CampaignIdAllocator::open`).
+    pub ids: CellIds,
+    /// Where its deferred orders begin.
+    pub first_order: u64,
     /// Its shared and its authority stream.
     pub streams: (SimRng, SimRng),
 }
@@ -145,7 +150,10 @@ impl SimWorld {
         let campaign = underway.as_ref().map(|underway| underway.campaign);
         let clock = campaign.map(|campaign| campaign.clock);
         let mut entities = Vec::new();
-        let mut next_id = (underway.as_ref()).map_or(0, |underway| underway.next.entity());
+        let mut ids = NextId {
+            own: (underway.as_ref()).map_or_else(Default::default, |underway| underway.ids.entity),
+            shared_end: None,
+        };
         // Under `Guests::Companions` only seat 0 has a player of its own.
         let players = match config.guests {
             Guests::Avatars => config.seats,
@@ -166,8 +174,11 @@ impl SimWorld {
             player.run_speed = rules.movement.ground.base_speed;
             player.gravity = rules.movement.air.gravity;
             let sheet = config.sheet;
+            let Some(id) = ids.take() else {
+                break;
+            };
             entities.push(EntityState {
-                id: SimId(next_id),
+                id,
                 kind: Kind::Avatar(Seat(seat)),
                 position: scale(player.origin, UNIT),
                 velocity: [0.0; 3],
@@ -180,11 +191,13 @@ impl SimWorld {
                 sheet: Some(sheet),
                 missile: None,
             });
-            next_id += 1;
         }
         for _ in 0..config.wanderers {
+            let Some(id) = ids.take() else {
+                break;
+            };
             entities.push(EntityState {
-                id: SimId(next_id),
+                id,
                 kind: Kind::Wanderer,
                 position: [
                     authority.range(-ARENA, ARENA),
@@ -201,7 +214,6 @@ impl SimWorld {
                 sheet: None,
                 missile: None,
             });
-            next_id += 1;
         }
         let start = Snapshot {
             tick: clock.map_or(0, |clock| clock.tick),
@@ -251,7 +263,7 @@ impl SimWorld {
             link_crossings: Vec::new(),
             shared,
             authority,
-            next_id,
+            ids,
             next_cell: 0,
             active_sim_modes: campaign
                 .map_or_else(Vec::new, |campaign| campaign.active_sim_modes.clone()),
@@ -281,10 +293,10 @@ impl SimWorld {
         };
         let mut world = SimWorld::from_snapshot_with_rules(&start, level, rules)?;
         if let Some(underway) = &underway {
-            underway
-                .next
-                .after_entities(&world.world)
-                .put(&mut world.world);
+            let state = &mut world.world.resource_mut::<scripts::Scripts>().state;
+            state.next_item = underway.ids.item;
+            state.next_effect = underway.ids.effect;
+            state.next = underway.first_order;
             underway.campaign.apply_to_world(&mut world.world);
             // Those wait in the cells they happened in.
             world
@@ -305,6 +317,23 @@ impl SimWorld {
             state.party.restrict = party.restrict;
         }
         Ok(world)
+    }
+
+    /// The counters of what this world makes.
+    pub(crate) fn cell_ids(&self) -> CellIds {
+        let state = &self.world.resource::<scripts::Scripts>().state;
+        CellIds {
+            entity: self.world.resource::<NextId>().own,
+            item: state.next_item,
+            effect: state.next_effect,
+        }
+    }
+
+    pub(crate) fn set_cell_ids(&mut self, ids: CellIds) {
+        self.world.resource_mut::<NextId>().own = ids.entity;
+        let state = &mut self.world.resource_mut::<scripts::Scripts>().state;
+        state.next_item = ids.item;
+        state.next_effect = ids.effect;
     }
 
     /// Makes this new world the cell `cell`: all its scripts that wait to run
@@ -1002,7 +1031,7 @@ impl SimWorld {
         let (tick, time_ms) = (clock.tick, clock.time_ms);
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
-        let next_id = self.world.resource::<NextId>().0;
+        let ids = *self.world.resource::<NextId>();
         let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
@@ -1163,7 +1192,7 @@ impl SimWorld {
                 .to_snapshot(),
             shared,
             authority,
-            next_id,
+            ids,
             next_cell,
             active_sim_modes: self
                 .world
@@ -1312,7 +1341,7 @@ fn populate_resources(
         shared: snapshot.shared,
         authority: snapshot.authority,
     });
-    world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(snapshot.ids);
     world.insert_resource(NextCell(snapshot.next_cell));
     let sim_modes = &world.resource::<crate::hooks::Hooks>().sim_modes;
     let mut active_indices = snapshot.active_sim_modes.clone();
