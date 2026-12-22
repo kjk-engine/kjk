@@ -13,10 +13,10 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    BindGroup, BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BindingResource, Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, CommandEncoder, FilterMode, FragmentState, LoadOp, Operations, PipelineCache, RenderPass,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    ColorTargetState, ColorWrites, CommandEncoder, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderStages, StoreOp, TextureId, TextureSampleType,
     TextureView, TextureViewDescriptor,
 };
@@ -31,7 +31,8 @@ use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES};
 use kjk_game::scene::SceneContent;
 
-/// The material group the ground's own bindings sit in.
+/// The material group the ground's own bindings sit in, the last of a map's
+/// four groups.
 const GROUND_GROUP: u32 = 3;
 
 /// Each map's place in `SAND_MAPS`.
@@ -289,15 +290,8 @@ fn draw(
     };
     for &map in wanted {
         let target = level(maps[map], 0);
-        let mut pass = pass_onto(encoder, &target);
-        pass.set_pipeline(ready[map]);
         let first = if map < SUNS { &empty } else { &heights };
-        pass.set_bind_group(0, first, &[]);
-        pass.set_bind_group(1, &empty, &[]);
-        pass.set_bind_group(2, &empty, &[]);
-        pass.set_bind_group(GROUND_GROUP, &ground, &[]);
-        pass.draw(0..3, 0..1);
-        drop(pass);
+        fill(encoder, &target, ready[map], &[first, &empty, &empty, &ground]);
         if !SAND_MAPS[map].3 {
             continue;
         }
@@ -308,19 +302,21 @@ fn draw(
                 &BindGroupEntries::single(&level(maps[map], smaller - 1)),
             );
             let target = level(maps[map], smaller);
-            let mut pass = pass_onto(encoder, &target);
-            pass.set_pipeline(ready[SAND_MAPS.len()]);
-            pass.set_bind_group(0, &from, &[]);
-            pass.draw(0..3, 0..1);
+            fill(encoder, &target, ready[SAND_MAPS.len()], &[&from]);
         }
     }
     drawn.shape = shape;
     drawn.suns = Some(suns.clone());
 }
 
-/// A pass that draws the whole of `target`.
-fn pass_onto<'a>(encoder: &'a mut CommandEncoder, target: &TextureView) -> RenderPass<'a> {
-    encoder.begin_render_pass(&RenderPassDescriptor {
+/// Draws the whole of `target` with `pipeline` and `groups`.
+fn fill(
+    encoder: &mut CommandEncoder,
+    target: &TextureView,
+    pipeline: &RenderPipeline,
+    groups: &[&BindGroup],
+) {
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("sand_maps"),
         color_attachments: &[Some(RenderPassColorAttachment {
             view: target,
@@ -335,5 +331,10 @@ fn pass_onto<'a>(encoder: &'a mut CommandEncoder, target: &TextureView) -> Rende
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
-    })
+    });
+    pass.set_pipeline(pipeline);
+    for (index, group) in groups.iter().enumerate() {
+        pass.set_bind_group(index as u32, *group, &[]);
+    }
+    pass.draw(0..3, 0..1);
 }
