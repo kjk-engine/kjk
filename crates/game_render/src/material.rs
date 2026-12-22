@@ -1124,6 +1124,7 @@ impl OdysseyMaterial {
 
     /// Whether this material samples any of the images `ids`.
     pub fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        let maps = self.maps.as_deref();
         [
             &self.base,
             &self.lightmap,
@@ -1136,6 +1137,11 @@ impl OdysseyMaterial {
         ]
         .into_iter()
         .flatten()
+        .chain(maps.into_iter().flat_map(|maps| {
+            [&maps.emissive, &maps.height, &maps.height_aux]
+                .into_iter()
+                .flatten()
+        }))
         .any(|image| ids.contains(&image.id()))
     }
 }

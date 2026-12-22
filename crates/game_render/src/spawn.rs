@@ -175,6 +175,8 @@ impl Plugin for ScenePlugin {
                     crate::cell_streamer::tick_cell_teardown_queue,
                     crate::vram_pressure::promote_reduced,
                     crate::vram_pressure::rebind_replaced,
+                    crate::vram_pressure::rebind_material::<OdysseyMaterial>,
+                    crate::vram_pressure::rebind_material::<crate::shell::ShellMaterial>,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
                         .run_if(primary_scene_changed),
@@ -191,6 +193,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<TeardownPolicy>()
             .init_resource::<crate::vram_pressure::ReducedTextures>()
             .init_resource::<crate::vram_pressure::ReducedKeys>()
+            .init_resource::<crate::vram_pressure::ReplacedImages>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
             .init_resource::<ControlledRoom>()

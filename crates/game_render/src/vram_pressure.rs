@@ -593,20 +593,60 @@ pub(crate) fn promote_reduced(
 /// alive. The renderer frees the old bindings when it prepares the material
 /// again (`material::free_rebound`). The material waits for the new texture,
 /// because a material prepared before it would bind the old texture again.
-pub(crate) fn rebind_replaced(
-    images: Res<Assets<Image>>,
-    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
+///
+/// The images whose new texture was made this frame are kept in
+/// `ReplacedImages`, so that every other kind of material that samples
+/// images is prepared again too (`rebind_material`).
+pub fn rebind_replaced(images: Res<Assets<Image>>, mut replaced: ResMut<ReplacedImages>) {
+    replaced.0 = video_memory::take_made(|id| images.contains(id));
+}
+
+/// The images whose new texture the renderer made this frame, after
+/// `demote_largest` or `promote_reduced` replaced them (`rebind_replaced`).
+#[derive(Resource, Default)]
+pub struct ReplacedImages(pub Vec<AssetId<Image>>);
+
+/// A material that can say whether it samples one of a list of images.
+pub trait SamplesImages {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool;
+}
+
+impl SamplesImages for crate::material::OdysseyMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        crate::material::OdysseyMaterial::samples_any(self, ids)
+    }
+}
+
+impl SamplesImages for crate::shell::ShellMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        self.texture
+            .as_ref()
+            .is_some_and(|image| ids.contains(&image.id()))
+    }
+}
+
+/// Prepares again every material of kind `M` that samples an image in
+/// `ReplacedImages`. Each crate with a material that samples scene images
+/// adds this system for it, after `rebind_replaced`.
+pub fn rebind_material<M: Asset + SamplesImages>(
+    replaced: Res<ReplacedImages>,
+    mut materials: ResMut<Assets<M>>,
 ) {
-    let made = video_memory::take_made(|id| images.contains(id));
-    if made.is_empty() {
+    if replaced.0.is_empty() {
         return;
     }
     let stale: Vec<_> = materials
         .iter()
-        .filter(|(_, material)| material.samples_any(&made))
+        .filter(|(_, material)| material.samples_any(&replaced.0))
         .map(|(id, _)| id)
         .collect();
-    debug!(target: "video_memory", "{} new textures, {} materials prepared again", made.len(), stale.len());
+    debug!(
+        target: "video_memory",
+        "{} new textures, {} {} prepared again",
+        replaced.0.len(),
+        stale.len(),
+        std::any::type_name::<M>()
+    );
     for id in stale {
         if let Some(material) = materials.get_mut(id) {
             material.into_inner();
