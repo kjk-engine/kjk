@@ -8,15 +8,17 @@ use net::session::msg::{Message, Welcome};
 use session::lobby::{Collision, Lobby};
 use session::odyssey_anim::JaAssets;
 use sim::action::Action;
+use sim::combat::saber::blades::{Posed, Shown};
 use sim::combat::sheet::Sheet;
 use sim::hooks::{
     CombatStepCtx, CombatTickHook, HookKey, Hooks, ModHooks, ModeCaps, SimCmdDealCombatBlow,
     SimCmdUseConsumable, SimModeSpec, SimV7Host, ValidatedSimCmd, consumable_flags, sim_cmd,
 };
-use sim::motion::{AnimInfo, AnimTable};
+use sim::motion::{Anim, AnimInfo, AnimTable};
+use sim::skeleton::{Playback, Played};
 use sim::{
-    Command, Level, Recorder, Recording, Seat, SimWorld, Snapshot, StepReason, TickInput,
-    WorldConfig, step,
+    Command, Level, Recorder, Recording, Save, Seat, SimWorld, Snapshot, StepReason, TickInput,
+    TickRate, WorldConfig, step,
 };
 
 const DT_MS: u32 = 16;
@@ -248,6 +250,65 @@ fn ja_free_save_and_area_transition_do_not_retrigger_reconcile() {
             .contains(ModeCaps::COMBAT_ACTION),
         "JA-free save loaded on a JA machine must stay in Classic"
     );
+}
+
+/// A save made with Jedi Academy holds the frames of its skeleton that each
+/// character played. A session without Jedi Academy has no skeleton, and kjk
+/// crashed when it drew such a frame. The load therefore drops every pose
+/// there. A level that owns the frames keeps them. (proposed 2026-12-22,
+/// awaiting approval)
+#[test]
+fn a_save_made_with_jedi_academy_loads_without_its_poses() {
+    approved_tests::init_stage_plugins();
+    let mut world = SimWorld::new(
+        WorldConfig::one_seat(),
+        arena_level(AnimTable::stand_in(), false),
+    )
+    .expect("world with Jedi Academy");
+    let mut snapshot = step_at(&mut world, 1, &TickInput::default());
+    let shown = Some(Shown {
+        anim: Anim::BOTH_STAND1,
+        flip: false,
+        playback: Playback {
+            start_frame: 100,
+            end_frame: 120,
+            speed: 1.0,
+            start_ms: 0,
+            looping: false,
+            blend: None,
+        },
+        plays: Played::OWN,
+    });
+    let posed = Posed {
+        legs: shown,
+        torso: shown,
+    };
+    let pose_of = |snapshot: &Snapshot| snapshot.entities[0].fighter.expect("seat 0 fighter").pose;
+    snapshot.entities[0]
+        .fighter
+        .as_mut()
+        .expect("seat 0 fighter")
+        .pose = posed;
+
+    let mut fitted = snapshot.clone();
+    fitted.fit_stances(&[], &[], 200);
+    assert_eq!(pose_of(&fitted), posed, "the level owns the frames");
+
+    let without = arena_level(AnimTable::stand_in(), true);
+    let save = Save {
+        hz: TickRate::default().hz(),
+        level: without.id(),
+        snapshot,
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    let mut loaded = save
+        .world(&without, 1, None)
+        .expect("the save loads without Jedi Academy");
+    assert_eq!(pose_of(&loaded.snapshot()), Posed::default());
 }
 
 #[test]
