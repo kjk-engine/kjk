@@ -197,7 +197,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         );
     }
 
-    // M4-4: Move Seat 0 to Cell 1, demote Cell 0 -> Pending with `origin_cell == CellId(0)` cancels cleanly!
+    // Cell 0 is stored, and the event that came along from it has its turn.
+    // Cell 1 has no scripts, so nothing runs.
     let seat0_id = u
         .cell_mut(CellId(0))
         .unwrap()
@@ -213,7 +214,7 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let st1_after = u.cell_script_state(CellId(1)).unwrap();
     assert!(
         !st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
-        "M4-4: closures whose origin_cell unloaded must cancel cleanly with 0 VM faults"
+        "an event of a script that cell 1 lacks goes when its turn comes"
     );
 }
 

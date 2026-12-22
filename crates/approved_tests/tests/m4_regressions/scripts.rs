@@ -1,7 +1,6 @@
 //! Scripts in the cells of a universe.
 
 use collision::UNIT;
-use fmt_odyssey::ncs::{Const, Op};
 use script_ncs::vm::ObjectId;
 use sim::combat::sheet::Sheet;
 use sim::inventory::{Held, ItemFacts};
@@ -9,30 +8,18 @@ use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::{CellId, Kind, Level, Seat, Universe, WorldConfig, id_space};
 
 use crate::{
-    A, B, C, avatar, call, edit, library, run_script, scripted, snapshot, step, universe,
-    with_module,
+    A, B, C, avatar, edit, library, run_script, scripted, snapshot, step, universe, with_module,
 };
 
 /// The number of the event that `signals` sends.
 const EVENT: i32 = 7;
 
-/// A module with two scripts. `signals` runs
-/// `SignalEvent(GetArea(OBJECT_SELF), EventUserDefined(7))`, and the area's
+/// A module with a script that sends an event to its area. The area's
 /// `OnUserDefined` adds the number of the event it hears to the global `HEARD`.
 fn talkative() -> Level {
-    let signals = vec![
-        Op::Const(Const::Int(EVENT)),
-        call(2, 1),
-        Op::Const(Const::Object(0)),
-        call(0, 1),
-        call(1, 2),
-    ];
-    let hears = vec![
-        call(3, 0),
-        Op::Const(Const::String(b"HEARD".to_vec())),
-        call(4, 2),
-    ];
-    let library = scripted([("signals", signals), ("hears", hears)]);
+    let signals = format!("SignalEvent(GetArea(OBJECT_SELF), EventUserDefined({EVENT}));");
+    let hears = r#"IncrementGlobalNumber("HEARD", GetUserDefinedEventNumber());"#;
+    let library = scripted([("signals", &signals), ("hears", hears)]);
     let area_scripts = vec![("OnUserDefined".into(), "hears".into())];
     with_module(&approved_tests::proving_ground(), |module| {
         module.area_scripts = area_scripts;

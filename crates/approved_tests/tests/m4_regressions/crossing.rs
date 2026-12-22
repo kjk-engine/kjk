@@ -4,10 +4,13 @@ use collision::UNIT;
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
 use sim::combat::saber::sweep::Contact;
 use sim::script::actions::{Action, Queued, Target};
-use sim::script::{Delayed, State};
+use sim::script::{Delayed, State, global};
 use sim::{Seat, SimId, Universe};
 
-use crate::{A, APART, B, arenas, avatar, close, commoner, edit, step, universe};
+use crate::{
+    A, APART, B, arenas, avatar, close, commoner, edit, library, run_script, scripted, step,
+    universe,
+};
 
 /// A point of cell A, in metres, as cell B measures it.
 fn from_b([x, y, z]: [f32; 3]) -> [f32; 3] {
@@ -121,6 +124,51 @@ fn queued_places_stay_where_they_are() {
     assert_eq!(state.locations[0].0, [50.0; 3], "cell B keeps its own");
     let left = universe.cell_script_state(A).expect("cell A");
     assert!(left.actions.is_empty() && left.delayed.is_empty());
+}
+
+/// A character comes from cell B with code that waits, and cell B is stored
+/// before it runs. The code runs at its time. It does not when the module that
+/// the character is in now has no such script, or another one by that name.
+#[test]
+fn waiting_code_outlives_the_cell_it_began_in() {
+    let counts = r#"IncrementGlobalNumber("LATE", 1)"#;
+    let waits = format!("DelayCommand(0.1, {counts}); ActionWait(0.1); ActionDoCommand({counts});");
+    let other = format!("{counts}; {waits}");
+    for (there, late, told) in [
+        (Some(&waits), Some(2), None),
+        (Some(&other), None, Some("another version")),
+        (None, None, Some("missing")),
+    ] {
+        let ground = approved_tests::proving_ground;
+        let library = there.map_or_else(library, |body| scripted([("waits", body)]));
+        let mut universe = universe(
+            &[
+                (A, ground().with_scripts(library)),
+                (B, ground().with_scripts(scripted([("waits", &waits)]))),
+            ],
+            1,
+        );
+        step(&mut universe, 1);
+        let walker = commoner(&mut universe, B);
+        run_script(&mut universe, B, "waits", ObjectId(walker.0));
+        step(&mut universe, 2);
+        assert!(universe.rehome_entity(walker, B, A));
+        universe.demote_cell(B).expect("nobody is in it");
+        for tick in 3..40 {
+            step(&mut universe, tick);
+        }
+        let numbers = &universe.campaign().scripts.numbers;
+        assert_eq!(global(numbers, "LATE").copied(), late, "{told:?}");
+        let state = universe.cell_script_state(A).expect("cell A");
+        assert!(state.delayed.is_empty() && !state.actions.contains_key(&walker.0));
+        let report = universe.cell(A).expect("cell A").sim().script_report();
+        assert_eq!(report.faults, [""; 0]);
+        if let Some(told) = told {
+            let lines = report.trace_lines();
+            let lines = lines.iter().filter(|line| line.contains(told)).count();
+            assert_eq!(lines, 2, "{told}: once for each piece of code");
+        }
+    }
 }
 
 /// There and back again changes nothing that a character keeps.

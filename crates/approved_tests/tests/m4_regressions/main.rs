@@ -17,9 +17,8 @@ mod trades;
 
 use std::sync::Arc;
 
-use fmt_odyssey::ncs::Op;
-use script_ncs::asm::Asm;
 use script_ncs::catalog::Catalog;
+use script_ncs::compile::compile;
 use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
 use sim::combat::sheet::Weapon;
@@ -177,8 +176,13 @@ fn library() -> Library {
     scripted([])
 }
 
-/// The functions that the scripts of these tests call by their numbers.
+/// The functions that the scripts of these tests call.
 const FUNCTIONS: &str = "\
+#define ENGINE_NUM_STRUCTURES 4
+#define ENGINE_STRUCTURE_0 effect
+#define ENGINE_STRUCTURE_1 event
+#define ENGINE_STRUCTURE_2 location
+#define ENGINE_STRUCTURE_3 talent
 // 0
 object GetArea(object oTarget);
 // 1
@@ -191,25 +195,44 @@ int GetUserDefinedEventNumber();
 void IncrementGlobalNumber(string sIdentifier, int nAmount);
 // 5
 void StartNewModule(string sModuleName, string sWayPoint);
+// 6
+void DelayCommand(float fSeconds, action aActionToDelay);
+// 7
+void ActionDoCommand(action aActionToDo);
+// 8
+void ActionWait(float fSeconds);
+// 9
+int GetGlobalNumber(string sIdentifier);
+// 10
+void SetGlobalNumber(string sIdentifier, int nValue);
+// 11
+int GetGlobalBoolean(string sIdentifier);
+// 12
+void SetGlobalBoolean(string sIdentifier, int nValue);
+// 13
+string GetGlobalString(string sIdentifier);
+// 14
+void SetGlobalString(string sIdentifier, string sValue);
+// 15
+void SetGlobalLocation(string sIdentifier, location lValue);
+// 16
+location GetLocation(object oObject);
+// 17
+void GiveGoldToCreature(object oCreature, int nGP);
 ";
 
-/// A script library with `scripts`, each by its name.
-fn scripted<const N: usize>(scripts: [(&str, Vec<Op>); N]) -> Library {
-    let build = |(name, ops): (&str, Vec<Op>)| {
-        let mut asm = Asm::default();
-        for op in ops {
-            asm.op(op);
-        }
-        asm.op(Op::Retn);
-        (name.to_string(), asm.build())
-    };
+/// A script library with `scripts`, each by its name and with what its `main`
+/// does.
+fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
     let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
-    Library::new(catalog, scripts.map(build).into(), Default::default())
-}
-
-/// A script's call of function `routine` of [`FUNCTIONS`].
-fn call(routine: u16, args: u8) -> Op {
-    Op::Action { routine, args }
+    let build = |(name, body): (&str, &str)| {
+        let source = format!("void main() {{ {body} }}");
+        let program = compile(name, source.as_bytes(), &|_| None, &catalog);
+        let program = program.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        (name.to_string(), program)
+    };
+    let scripts = scripts.map(build).into();
+    Library::new(catalog, scripts, Default::default())
 }
 
 /// Runs the script `name` on `caller` in the next step of `cell`.

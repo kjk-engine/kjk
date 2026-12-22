@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use fmt_odyssey::ncs::{Const, Op};
+use script_ncs::vm::ObjectId;
 use sim::action::{Action, Workbench};
 use sim::inventory::workshop::{self, Recipe, Workshop};
 use sim::inventory::{Catalog, FIRST_ITEM, ItemFacts, Items, PARTY, Terms, Trade};
@@ -13,9 +13,7 @@ use sim::rng::SimRng;
 use sim::script::{MODULE, global};
 use sim::{CampaignIntent, CellId, Command, Seat, SnapshotHash, StepReason, TickInput, Universe};
 
-use crate::{
-    A, B, C, avatar, call, commoner, item, move_over, run_script, scripted, step, universe,
-};
+use crate::{A, B, C, avatar, commoner, item, move_over, run_script, scripted, step, universe};
 
 /// An item that stacks, and one that does not. Each is worth one credit in a
 /// store and one component at a workbench.
@@ -193,12 +191,7 @@ impl Market {
             tables: [(workshop::BENCH.to_string(), vec![recipe])].into(),
             ..Workshop::default()
         };
-        let counts = vec![
-            Op::Const(Const::Int(1)),
-            Op::Const(Const::String(b"RUNS".to_vec())),
-            call(4, 2),
-        ];
-        let library = scripted([("counts", counts)])
+        let library = scripted([("counts", r#"IncrementGlobalNumber("RUNS", 1);"#)])
             .with_items(Catalog::new([facts(PART, 100), facts(GEM, 1)]))
             .with_workshop(workshop);
         let level = approved_tests::proving_ground().with_scripts(library);

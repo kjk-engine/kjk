@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use approved_tests::dialogue::{dialogue, line, link};
-use fmt_odyssey::ncs::{Const, Op};
 use script_ncs::vm::ObjectId;
 use sim::pazaak::{Card, Match, Phase, SIDE_DECK};
 use sim::script::dialogue::{Conversation, Pick, Start, answer};
@@ -15,8 +14,8 @@ use sim::{
 
 use crate::trades::trade;
 use crate::{
-    A, B, C, arenas, avatar, call, commoner, frame, library, load, move_over, origin, run_script,
-    save, scripted, snapshot, step, universe,
+    A, B, C, arenas, avatar, commoner, frame, library, load, move_over, origin, run_script, save,
+    scripted, snapshot, step, universe,
 };
 
 /// An area whose people can say a line that has two answers.
@@ -244,11 +243,7 @@ fn a_module_change_moves_everybody_or_one_cell() {
 /// and nobody else is anywhere.
 #[test]
 fn a_script_in_the_only_cell_can_change_the_module() {
-    let leaves = vec![
-        Op::Const(Const::String(b"wp_start".to_vec())),
-        Op::Const(Const::String(b"m_next".to_vec())),
-        call(5, 2),
-    ];
+    let leaves = r#"StartNewModule("m_next", "wp_start");"#;
     let level = approved_tests::proving_ground().with_scripts(scripted([("leaves", leaves)]));
     let mut universe = universe(&[(A, level)], 1);
     step(&mut universe, 1);

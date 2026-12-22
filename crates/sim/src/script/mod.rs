@@ -3958,9 +3958,31 @@ impl Step<'_> {
         finish(self.report, script, outcome)
     }
 
+    /// Whether code that was deferred from `script` in cell `origin` can go on
+    /// here. Such code is a place in a compiled script. Somebody who came from
+    /// another cell can have code of a script that this module has in another
+    /// version, and then it is dropped.
+    fn resumes(&mut self, script: &str, code: Option<[u8; 32]>, origin: crate::CellId) -> bool {
+        if origin == self.state.current_cell || code.is_none() {
+            return true;
+        }
+        let here = self.library.script_digest(script);
+        // `run_as` reports a script that is missing.
+        let resumes = here.is_none() || here == code;
+        if !resumes {
+            let line =
+                format!("deferred code of {script} dropped, this module has another version");
+            self.report.line(line);
+        }
+        resumes
+    }
+
     /// Runs deferred code `due` for its caller, with what its deferral
     /// carried.
     fn run_delayed(&mut self, due: &Delayed) {
+        if !self.resumes(&due.script, due.code, due.origin_cell) {
+            return;
+        }
         let event = Event {
             talk: due.talk,
             cue: due.cue,
@@ -4077,14 +4099,17 @@ impl Step<'_> {
                         script,
                         deferred,
                         ai,
-                        ..
+                        code,
+                        origin_cell,
                     } => {
                         pop(self.state);
                         let event = Event {
                             ai: ai.then_some(who),
                             ..Event::default()
                         };
-                        self.run(script, who, event, Some(deferred));
+                        if self.resumes(script, *code, *origin_cell) {
+                            self.run(script, who, event, Some(deferred));
+                        }
                         *self.report.actions.entry("code").or_insert(0) += 1;
                         break;
                     }

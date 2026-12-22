@@ -1266,7 +1266,6 @@ impl Universe {
         // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
         // =====================================================================
         self.merge(Some((&plan, &mut before)));
-        self.cleanup_unloaded_origin_closures(&cell_ids);
         // The ships have flown on, and the cells inside them follow before
         // anybody goes through a portal.
         self.follow_anchors();
@@ -1677,25 +1676,6 @@ impl Universe {
                     campaign.game_components_authority =
                         SharedSections::from_vec(authority.clone());
                 }
-            }
-        }
-    }
-
-    /// Cleans up due deferred closures whose `origin_cell` is no longer active (`M1`/`M4-4`),
-    /// preventing stale bytecode execution or VM faults when an origin cell unloads.
-    fn cleanup_unloaded_origin_closures(&mut self, cell_ids: &[CellId]) {
-        let active: BTreeSet<CellId> = cell_ids.iter().copied().collect();
-        for &cid in cell_ids {
-            if let Some(cell) = self.cells.get_mut(&cid) {
-                let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
-                scripts
-                    .state
-                    .delayed
-                    .retain(|d| active.contains(&d.origin_cell));
-                scripts
-                    .state
-                    .pending
-                    .retain(|p| active.contains(&p.origin_cell));
             }
         }
     }
