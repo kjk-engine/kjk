@@ -141,9 +141,16 @@ impl<'a> Doors<'a> {
         }
         let fighters = there.entities.iter().filter_map(fighter_of);
         let level = world.sim().level().clone();
+        let doors = level.states_in(there);
         let now_ms = self.universe.campaign().clock.time_ms;
-        Band::of(portal, self.universe.frames(), level, fighters, now_ms)
-            .is_some_and(|band| band.enemy_keeps(own, at))
+        Band::of(
+            portal,
+            self.universe.frames(),
+            (level, doors),
+            fighters,
+            now_ms,
+        )
+        .is_some_and(|band| band.enemy_keeps(own, at))
     }
 
     /// What `seat` is sent after a tick with these `snapshots`.

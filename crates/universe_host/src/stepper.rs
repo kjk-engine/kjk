@@ -210,6 +210,24 @@ pub struct UniverseStepped {
     pub ended: bool,
 }
 
+/// What the worker tried when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tried {
+    Activate,
+    /// The cell still runs.
+    Store,
+    MoveOrigin,
+    Step,
+}
+
+/// What the worker could not do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub cell: CellId,
+    pub tried: Tried,
+    pub error: String,
+}
+
 enum UniverseWorkerEvent {
     Stepped(UniverseStepped),
     /// The cell is active, with this level.
@@ -217,11 +235,7 @@ enum UniverseWorkerEvent {
     /// The cell is not active any more.
     Demoted(CellId),
     CheckedOut(Box<Universe>),
-    LifecycleError {
-        generation: u64,
-        cell_id: CellId,
-        error: String,
-    },
+    Failed(u64, Failure),
 }
 
 /// Whether a universe tick halts subsequent queued ticks (`PR 4.2` / `M6`).
@@ -250,7 +264,7 @@ pub struct UniverseStepper {
     checked_in: bool,
     returned: Option<Box<Universe>>,
     in_flight: usize,
-    errors: Vec<(CellId, String)>,
+    errors: Vec<Failure>,
 }
 
 impl Default for UniverseStepper {
@@ -419,13 +433,9 @@ impl UniverseStepper {
                     stepped.push(tick);
                 }
             }
-            UniverseWorkerEvent::LifecycleError {
-                generation,
-                cell_id,
-                error,
-            } => {
+            UniverseWorkerEvent::Failed(generation, failure) => {
                 if generation == self.generation {
-                    self.errors.push((cell_id, error));
+                    self.errors.push(failure);
                 }
             }
             // The worker steps nothing after it returns the universe, so no tick
@@ -479,30 +489,27 @@ impl UniverseStepper {
         stepped
     }
 
-    pub fn take_errors(&mut self) -> Vec<(CellId, String)> {
+    pub fn take_errors(&mut self) -> Vec<Failure> {
         std::mem::take(&mut self.errors)
     }
 }
 
 /// Does `work` on the checked-in universe, if it is still the one of `generation`.
-/// If `work` panics, the worker reports it for `cell_id` and returns the universe,
+/// If `work` panics, the worker reports it for `cell` and returns the universe,
 /// so that the host never loses it.
 fn attempt<T>(
     current: &mut Option<(u64, Box<Universe>)>,
     events: &Sender<UniverseWorkerEvent>,
-    generation: u64,
-    cell_id: CellId,
+    (generation, cell, tried): (u64, CellId, Tried),
     task: &str,
     work: impl FnOnce(&mut Universe) -> T,
 ) -> Option<T> {
     let (_, universe) = (current.as_mut()).filter(|(checked_in, _)| *checked_in == generation)?;
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(universe))).ok();
     if done.is_none() {
-        let _ = events.send(UniverseWorkerEvent::LifecycleError {
-            generation,
-            cell_id,
-            error: format!("worker panicked while {task}"),
-        });
+        let error = format!("worker panicked while {task}");
+        let failure = Failure { cell, tried, error };
+        let _ = events.send(UniverseWorkerEvent::Failed(generation, failure));
         if let Some((_, universe)) = current.take() {
             let _ = events.send(UniverseWorkerEvent::CheckedOut(universe));
         }
@@ -510,23 +517,25 @@ fn attempt<T>(
     done
 }
 
-/// Does `work` on the cell `cell_id` between two ticks ([`attempt`]), and reports
-/// its error for that cell.
+/// Does `work` on a cell between two ticks ([`attempt`]), and reports its error
+/// for that cell.
 fn change_cell<T>(
     current: &mut Option<(u64, Box<Universe>)>,
     events: &Sender<UniverseWorkerEvent>,
-    (generation, cell_id): (u64, CellId),
-    doing: &str,
+    (generation, cell, tried): (u64, CellId, Tried),
     work: impl FnOnce(&mut Universe) -> Result<T, String>,
 ) -> Option<T> {
-    let task = format!("{doing} cell {}", cell_id.0);
-    let done = attempt(current, events, generation, cell_id, &task, work)?;
+    let doing = match tried {
+        Tried::Activate => "activating",
+        Tried::Store => "demoting",
+        Tried::MoveOrigin => "moving the origin of",
+        Tried::Step => "stepping",
+    };
+    let task = format!("{doing} cell {}", cell.0);
+    let done = attempt(current, events, (generation, cell, tried), &task, work)?;
     done.map_err(|error| {
-        let _ = events.send(UniverseWorkerEvent::LifecycleError {
-            generation,
-            cell_id,
-            error,
-        });
+        let failure = Failure { cell, tried, error };
+        let _ = events.send(UniverseWorkerEvent::Failed(generation, failure));
     })
     .ok()
 }
@@ -558,8 +567,8 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 config,
                 digest,
             } => {
-                let cell = (generation, cell_id);
-                let done = change_cell(&mut current, &evt_tx, cell, "activating", |u| {
+                let cell = (generation, cell_id, Tried::Activate);
+                let done = change_cell(&mut current, &evt_tx, cell, |u| {
                     // A cell that is active already keeps the level that it has.
                     let new = u.cell(cell_id).is_none();
                     u.activate_cell(cell_id, frame, (*level).clone(), *config)?;
@@ -582,8 +591,8 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 generation,
                 cell_id,
             } => {
-                let cell = (generation, cell_id);
-                let done = change_cell(&mut current, &evt_tx, cell, "demoting", |u| {
+                let cell = (generation, cell_id, Tried::Store);
+                let done = change_cell(&mut current, &evt_tx, cell, |u| {
                     u.demote_cell(cell_id)
                         .map(|()| u.incremental_stash().universe_digest())
                 });
@@ -602,8 +611,8 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 cell_id,
                 steps,
             } => {
-                let cell = (generation, cell_id);
-                let done = change_cell(&mut current, &evt_tx, cell, "moving the origin of", |u| {
+                let cell = (generation, cell_id, Tried::MoveOrigin);
+                let done = change_cell(&mut current, &evt_tx, cell, |u| {
                     u.rebase_frame(cell_id, steps)
                 });
                 if done.is_some() {
@@ -625,8 +634,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 let done = attempt(
                     &mut current,
                     &evt_tx,
-                    generation,
-                    CellId::ROOT,
+                    (generation, CellId::ROOT, Tried::Step),
                     &task,
                     |u| {
                         let step = u.step(tick, &input, msec, reason);

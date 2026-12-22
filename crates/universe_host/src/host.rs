@@ -32,7 +32,7 @@ use sim::{
     Universe, WorldConfig,
 };
 
-use crate::stepper::{UniverseSlot, UniverseStepped, UniverseStepper};
+use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
 
 /// The cells of the players are read once in so many ticks.
@@ -44,7 +44,8 @@ const MAX_BEHIND_US: u64 = 200_000;
 /// A cell that players have or need.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Used {
-    /// The character of a player is there.
+    /// The character of a seat is there. It stays there when its player loses
+    /// the connection, and the simulation refuses to store the cell.
     pub occupied: bool,
     /// The character of a player stands in a doorway to it.
     pub waited_for: bool,
@@ -87,8 +88,13 @@ pub trait Cells: Send {
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange>;
 
-    /// `cell` did not become active, or was not stored.
+    /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
+
+    /// `cell` was not stored, although `choose` asked for it. It still runs, and
+    /// `choose` can ask for it again. A game that keeps no account of the cells
+    /// that it stores has nothing to do here.
+    fn not_stored(&mut self, _cell: CellId, _error: &str) {}
 
     /// Whether an action of a player is taken while somebody holds the game. A
     /// game with mods also lets through the actions of its mods that may.
@@ -100,7 +106,8 @@ pub trait Cells: Send {
 /// What the caller has to know.
 #[derive(Debug)]
 pub enum HostEvent {
-    /// A cell did not become active, or was not stored. If a step panicked, the
+    /// A cell did not become active, or was not stored, or its origin did not
+    /// move. A cell that was not stored still runs. If a step panicked, the
     /// error is for the root cell, and the universe takes no more ticks. The
     /// caller then stops this host.
     Failed { cell: CellId, error: String },
@@ -442,8 +449,12 @@ impl UniverseHost {
                 stepped,
             });
         }
-        for (cell, error) in self.stepper.take_errors() {
-            self.cells.failed(cell, &error);
+        for Failure { cell, tried, error } in self.stepper.take_errors() {
+            match tried {
+                Tried::Activate => self.cells.failed(cell, &error),
+                Tried::Store => self.cells.not_stored(cell, &error),
+                Tried::MoveOrigin | Tried::Step => {}
+            }
             self.events.push_back(HostEvent::Failed { cell, error });
         }
         if !self.stepper.has_universe() {
@@ -464,7 +475,7 @@ impl UniverseHost {
     ) {
         self.active = moment.snapshots.keys().copied().collect();
         if let Some(interest) = &view.interest {
-            self.need(server, interest);
+            self.need(server, interest, &view.inhabited);
         }
         self.tell_notices(server, moment.tick, view.notices);
         let told = CellsStep {
@@ -487,14 +498,19 @@ impl UniverseHost {
     }
 
     /// Notes the cells of the players, and describes them to the server.
-    fn need(&mut self, server: &mut Server, interest: &[SeatInterest]) {
+    /// `inhabited` are the cells with the character of a seat.
+    fn need(
+        &mut self,
+        server: &mut Server,
+        interest: &[SeatInterest],
+        inhabited: &BTreeSet<CellId>,
+    ) {
         self.needed.clear();
-        for seat in interest {
-            for (at, cell) in seat.cells.iter().enumerate() {
-                let used = self.needed.entry(cell.cell).or_default();
-                used.occupied |= at == 0;
-                used.waited_for |= cell.waited_for;
-            }
+        for cell in inhabited {
+            self.needed.entry(*cell).or_default().occupied = true;
+        }
+        for cell in interest.iter().flat_map(|seat| &seat.cells) {
+            self.needed.entry(cell.cell).or_default().waited_for |= cell.waited_for;
         }
         for cell in self.needed.keys() {
             if !self.described.contains(cell)

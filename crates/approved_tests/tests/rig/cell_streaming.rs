@@ -9,15 +9,19 @@ use kjk_game::stream_loader::CellKey;
 use kjk_game::stream_policy::{
     CellApproachSample, CellKeepAlivePins, StreamPolicy, StreamPolicyAction, StreamPolicyConfig,
 };
-use kjk_game::universe_worker::{UniverseSlot, UniverseStepper};
+use kjk_game::universe_worker::{Tried, UniverseSlot, UniverseStepper};
+use net::NetTime;
 use net::session::cells_msg::CellPlace;
-use net::session::server::CellAbout;
+use net::session::msg::LevelRequest;
+use net::session::probes::config_of;
+use net::session::server::{CellAbout, Server};
 use sim::hooks::{
     ComponentDescriptor, ComponentSize, ComponentSync, ComponentTick, HookKey, Hooks,
 };
+use sim::interest::AddedInterest;
 use sim::motion::AnimTable;
-use sim::{CellFrame, CellId, Level, StepReason, TickInput, Universe, WorldConfig};
-use universe_host::host::{CellChange, Cells, Used};
+use sim::{CellFrame, CellId, Kind, Level, Seat, StepReason, TickInput, Universe, WorldConfig};
+use universe_host::host::{CellChange, Cells, HostEvent, UniverseHost, Used};
 
 const BAD_TICK: u64 = 3;
 const LAST_TICK: u64 = 6;
@@ -129,18 +133,28 @@ fn the_host_keeps_only_the_levels_of_active_cells() {
         (
             vec![(1, 1), (2, 2)],
             vec![],
-            0,
+            vec![],
             vec![(0, 0), (1, 1), (2, 2)],
         ),
         // There is no room for a fourth cell.
-        (vec![(3, 3)], vec![], 1, vec![(0, 0), (1, 1), (2, 2)]),
+        (
+            vec![(3, 3)],
+            vec![],
+            vec![(3, Tried::Activate)],
+            vec![(0, 0), (1, 1), (2, 2)],
+        ),
         // A cell that is active already keeps its level.
-        (vec![(1, 9)], vec![], 0, vec![(0, 0), (1, 1), (2, 2)]),
+        (vec![(1, 9)], vec![], vec![], vec![(0, 0), (1, 1), (2, 2)]),
         // The players are in cell 0, and cell 7 does not exist.
-        (vec![], vec![0, 1, 7], 2, vec![(0, 0), (2, 2)]),
+        (
+            vec![],
+            vec![0, 1, 7],
+            vec![(0, Tried::Store), (7, Tried::Store)],
+            vec![(0, 0), (2, 2)],
+        ),
         // A cell comes back before the host hears that it was gone.
-        (vec![], vec![2], 0, vec![(0, 0)]),
-        (vec![(2, 5)], vec![], 0, vec![(0, 0), (2, 5)]),
+        (vec![], vec![2], vec![], vec![(0, 0)]),
+        (vec![(2, 5)], vec![], vec![], vec![(0, 0), (2, 5)]),
     ] {
         for id in &demoted {
             stepper.queue_demote_cell(CellId(*id));
@@ -152,7 +166,9 @@ fn the_host_keeps_only_the_levels_of_active_cells() {
         tick += 1;
         stepper.queue_step(tick, TickInput::default(), 8, StepReason::Authority);
         assert_eq!(stepper.wait_all(&mut slot).len(), 1);
-        assert_eq!(stepper.take_errors().len(), errors, "tick {tick}");
+        let failed = stepper.take_errors().into_iter();
+        let failed: Vec<_> = failed.map(|one| (one.cell.0, one.tried)).collect();
+        assert_eq!(failed, errors, "tick {tick}");
         let levels: Vec<_> = (slot.levels().iter())
             .map(|(id, level)| (id.0, level.name().to_string()))
             .collect();
@@ -203,7 +219,8 @@ fn a_policy_with_a_wrong_number_is_an_error() {
 }
 
 /// With all three places taken, a new cell sends one cell away and waits until
-/// that cell is gone, however long that takes.
+/// that cell is gone, however long that takes. A cell that could not be stored
+/// stays, and another one is sent away in its place.
 #[test]
 fn one_new_cell_sends_one_cell_away() {
     let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
@@ -242,14 +259,17 @@ fn one_new_cell_sends_one_cell_away() {
         let actions = policy.evaluate_tick(tick, &samples);
         assert!(demoted(&actions).is_empty(), "tick {tick}: {actions:?}");
     }
-    policy.notify_demoted(farthest);
+    policy.notify_demotion_refused(farthest, 39);
+    let next = CellId(1);
+    assert_eq!(demoted(&policy.evaluate_tick(39, &samples)), [next]);
+    policy.notify_demoted(next);
     let actions = policy.evaluate_tick(40, &samples);
     let activated = StreamPolicyAction::ActivateCell {
         cell_id: new_cell,
         key: key(new_cell),
     };
     assert!(actions.contains(&activated), "{actions:?}");
-    assert_eq!(policy.demotions(), 1);
+    assert_eq!(policy.demotions(), 2);
 }
 
 const A: CellId = CellId(0);
@@ -290,22 +310,10 @@ struct Game {
 
 impl Game {
     fn new() -> Game {
-        let known = [A, B].map(|cell| {
-            let known = KnownCell {
-                key: CellKey::record(&format!("cell{}", cell.0)),
-                frame: CellFrame::at_units(cell, [200 * cell.0 as i32, 0, 0]),
-                about: CellAbout {
-                    place: CellPlace::Record(format!("cell{}", cell.0)),
-                    level: None,
-                },
-            };
-            (cell, known)
-        });
         let loads = Arc::new(Mutex::new(Loads::default()));
         let loader = Box::new(Loader(loads.clone()));
-        let config = StreamPolicyConfig::default();
         Game {
-            cells: GameCells::new(config, known.into(), &[A], loader),
+            cells: known(&[A, B], &[A], loader),
             loads,
             active: [A].into(),
             tick: 0,
@@ -384,6 +392,113 @@ fn a_cell_runs_while_a_player_needs_it() {
     game.finish(true);
     assert_eq!(game.run(5, true), Some(1));
     assert_eq!(game.loads(), [2, 0]);
+}
+
+/// A cell that the simulation did not store still runs. It is not one of the
+/// broken cells, and the game asks for it again after another cooldown.
+#[test]
+fn a_cell_that_was_not_stored_is_asked_for_again() {
+    let mut game = Game::new();
+    game.run(5, true);
+    game.finish(true);
+    assert_eq!(game.run(5, true), Some(1));
+    let cooldown = StreamPolicyConfig::default().cooldown_ticks();
+    for _ in 0..3 {
+        assert_eq!(game.run(cooldown + 1, false), Some(cooldown + 1));
+        game.active.insert(B);
+        game.cells.not_stored(B, "somebody is in it");
+        assert!(game.cells.broken().is_empty());
+    }
+    // It runs for a player who needs it, without another load.
+    assert_eq!(game.run(2 * cooldown, true), None);
+    assert_eq!(game.loads(), [1, 0]);
+}
+
+/// Every load is done at once.
+struct AtOnce(Vec<CellId>);
+
+impl LoadsCells for AtOnce {
+    fn begin(&mut self, cell: CellId, _: &CellKey) {
+        self.0.push(cell);
+    }
+
+    fn cancel(&mut self, _: CellId) {}
+
+    fn finished(&mut self) -> Vec<(CellId, Result<LoadedCell, String>)> {
+        let loaded = |_: &CellId| LoadedCell {
+            level: Level::arena(),
+            config: WorldConfig::one_seat(),
+            digest: [0; 32],
+        };
+        let done = std::mem::take(&mut self.0).into_iter();
+        done.map(|cell| (cell, Ok(loaded(&cell)))).collect()
+    }
+}
+
+/// The game's cells `ids`, side by side, of which `active` run already.
+fn known(ids: &[CellId], active: &[CellId], loader: Box<dyn LoadsCells>) -> GameCells {
+    let known = ids.iter().map(|cell| {
+        let name = format!("cell{}", cell.0);
+        let known = KnownCell {
+            key: CellKey::record(&name),
+            frame: CellFrame::at_units(*cell, [200 * cell.0 as i32, 0, 0]),
+            about: CellAbout {
+                place: CellPlace::Record(name),
+                level: None,
+            },
+        };
+        (*cell, known)
+    });
+    GameCells::new(
+        StreamPolicyConfig::default(),
+        known.collect(),
+        active,
+        loader,
+    )
+}
+
+/// A real host with the game's cells and no player at all. The character of a
+/// seat without a player keeps its cell active, as it does for the 60 seconds in
+/// which a player who lost the connection can come back. A cell without a
+/// character is stored.
+#[test]
+fn a_character_without_a_player_keeps_its_cell() {
+    approved_tests::init_stage_plugins();
+    let c = CellId(2);
+    let ids = [A, B, c];
+    let config = WorldConfig {
+        seats: 2,
+        ..WorldConfig::one_seat()
+    };
+    let frame = |cell: CellId| CellFrame::at_units(cell, [200 * cell.0 as i32, 0, 0]);
+    let mut universe =
+        Universe::new_multi_cell(3, A, frame(A), config, Level::arena()).expect("the first cell");
+    for cell in [B, c] {
+        let done = universe.activate_cell(cell, frame(cell), Level::arena(), config);
+        done.expect("there is room");
+    }
+    let first = universe.cell_mut(A).expect("active").snapshot();
+    let second = first
+        .entities
+        .iter()
+        .find(|one| one.kind == Kind::Avatar(Seat(1)));
+    assert!(universe.rehome_entity(second.expect("the second character").id, A, B));
+
+    let mut server = Server::new(config_of(2), LevelRequest::Stage(Level::arena().id()));
+    let mut now = NetTime(1_000_000);
+    let cells = Box::new(known(&ids, &ids, Box::new(AtOnce(Vec::new()))));
+    let added = AddedInterest::default();
+    let mut host = UniverseHost::start(now, &mut server, universe, cells, added);
+    let mut events = Vec::new();
+    while host.tick() < 3 * StreamPolicyConfig::default().cooldown_ticks() {
+        now = now.plus(8_000);
+        host.turn(now, &mut server);
+        host.wait(now, &mut server);
+        events.extend(std::iter::from_fn(|| host.poll_event()));
+    }
+    let failed = |event: &HostEvent| matches!(event, HostEvent::Failed { .. });
+    assert!(!events.iter().any(failed), "{events:?}");
+    assert_eq!(*host.active(), BTreeSet::from([A, B]));
 }
 
 /// A load that fails is not tried again. A load that nobody needs any more is

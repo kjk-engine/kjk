@@ -58,6 +58,8 @@ pub struct GameCells {
     /// The cells that could not be loaded or did not become active. The host
     /// does not try again.
     broken: BTreeSet<CellId>,
+    /// The last tick after which `choose` was asked.
+    tick: u64,
 }
 
 impl GameCells {
@@ -81,6 +83,7 @@ impl GameCells {
             known,
             loaded: BTreeMap::new(),
             broken: BTreeSet::new(),
+            tick: 0,
         }
     }
 
@@ -160,6 +163,7 @@ impl Cells for GameCells {
         used: &BTreeMap<CellId, Used>,
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
+        self.tick = tick;
         self.note(tick, active);
         let samples = self.samples(used);
         let mut changes = Vec::new();
@@ -200,5 +204,10 @@ impl Cells for GameCells {
         bevy::log::error!("cell {}: {error}", cell.0);
         self.policy.notify_activation_failed(cell);
         self.broken.insert(cell);
+    }
+
+    fn not_stored(&mut self, cell: CellId, error: &str) {
+        bevy::log::warn!("cell {} still runs: {error}", cell.0);
+        self.policy.notify_demotion_refused(cell, self.tick);
     }
 }

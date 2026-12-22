@@ -1,7 +1,7 @@
 //! What a host needs to know of its universe after a tick, apart from the
 //! snapshots. The worker thread reads it, because it has the universe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::interest::{AddedInterest, Doors, SeatInterest};
@@ -40,6 +40,9 @@ pub struct UniverseView {
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
     pub interest: Option<Vec<SeatInterest>>,
+    /// The cells with the character of a seat, also of a seat without a player
+    /// (`Universe::cells_with_characters`). They are read with `interest`.
+    pub inhabited: BTreeSet<CellId>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     pub leaving: Vec<Leaving>,
@@ -70,10 +73,14 @@ impl Viewer {
             let told = told.into_iter().flatten();
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
+        let interest = asks.interest || crossed;
+        let inhabited = match interest {
+            true => universe.cells_with_characters(),
+            false => BTreeSet::new(),
+        };
         let universe = &*universe;
         self.keep_portals(universe);
         let doors = Doors::of(universe);
-        let interest = asks.interest || crossed;
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
         UniverseView {
             frames: (snapshots.keys())
@@ -84,6 +91,7 @@ impl Viewer {
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
+            inhabited,
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .map(|transition| Leaving {

@@ -241,6 +241,9 @@ pub struct CellResidencyRecord {
     pub last_distance_m: f32,
     pub barrier_held: bool,
     pub pins: CellKeepAlivePins,
+    /// The cell could not be stored. No other cell takes its place before this
+    /// tick, so the host does not ask again in every tick.
+    stays_until: u64,
 }
 
 /// Host-authoritative multi-cell residency controller (`PR 4.3b` / `M4-17`).
@@ -325,6 +328,7 @@ impl StreamPolicy {
                     occupied_seats: true,
                     ..CellKeepAlivePins::default()
                 },
+                stays_until: 0,
             },
         );
     }
@@ -397,6 +401,17 @@ impl StreamPolicy {
         }
     }
 
+    /// Called when a cell was not stored after `DemoteCell` in `tick`. It is
+    /// active again, and it is stored after another cooldown.
+    pub fn notify_demotion_refused(&mut self, cell_id: CellId, tick: u64) {
+        if let Some(rec) = self.cells.get_mut(&cell_id)
+            && rec.state == CellResidencyState::Demoting
+        {
+            rec.state = CellResidencyState::Active;
+            rec.stays_until = tick + self.config.cooldown_ticks;
+        }
+    }
+
     /// Evaluates one simulation tick deterministically (sorted by `CellId`) and emits
     /// all host residency actions while strictly enforcing spatial/temporal hysteresis,
     /// keep-alive pins, `max_active_cells`, and deterministic portal-barrier fallback.
@@ -413,7 +428,6 @@ impl StreamPolicy {
         let r_unload = self.config.r_unload_m;
         let cooldown_ticks = self.config.cooldown_ticks;
         let gpu_stage = self.config.gpu_staging_enabled;
-        let max_active = usize::from(self.config.max_active_cells);
 
         let mut actions = Vec::new();
 
@@ -430,6 +444,7 @@ impl StreamPolicy {
                     last_distance_m: sample.distance_to_seam_m,
                     barrier_held: false,
                     pins: sample.pins,
+                    stays_until: 0,
                 });
             rec.key = sample.key.clone();
             rec.last_distance_m = sample.distance_to_seam_m;
@@ -543,7 +558,7 @@ impl StreamPolicy {
                 }
                 CellResidencyState::CpuReady => {
                     if wants_activate {
-                        if self.ensure_active_slot(sample.cell_id, max_active, &mut actions) {
+                        if self.ensure_active_slot(sample.cell_id, tick, &mut actions) {
                             if let Some(rec) = self.cells.get_mut(&sample.cell_id) {
                                 rec.state = CellResidencyState::Active;
                                 rec.last_active_tick = tick;
@@ -583,7 +598,7 @@ impl StreamPolicy {
                 }
                 CellResidencyState::GpuStaging | CellResidencyState::ResidentHidden
                     if wants_activate
-                        && self.ensure_active_slot(sample.cell_id, max_active, &mut actions) =>
+                        && self.ensure_active_slot(sample.cell_id, tick, &mut actions) =>
                 {
                     if let Some(rec) = self.cells.get_mut(&sample.cell_id) {
                         rec.state = CellResidencyState::Active;
@@ -614,9 +629,10 @@ impl StreamPolicy {
     fn ensure_active_slot(
         &mut self,
         entering_cell: CellId,
-        max_active: usize,
+        tick: u64,
         actions: &mut Vec<StreamPolicyAction>,
     ) -> bool {
+        let max_active = usize::from(self.config.max_active_cells);
         let active = self.active_cell_count();
         if active < max_active {
             return true;
@@ -629,14 +645,15 @@ impl StreamPolicy {
         if active - demoting < max_active {
             return false;
         }
+        let can_go = |cid: CellId, rec: &CellResidencyRecord| {
+            cid != entering_cell && !rec.pins.any() && rec.stays_until <= tick
+        };
         // Prefer evicting an unpinned `Cooldown` cell with the lowest remaining ticks.
         let cooldown_victim = self
             .cells
             .iter()
             .filter(|&(&cid, rec)| {
-                cid != entering_cell
-                    && !rec.pins.any()
-                    && matches!(rec.state, CellResidencyState::Cooldown { .. })
+                can_go(cid, rec) && matches!(rec.state, CellResidencyState::Cooldown { .. })
             })
             .min_by_key(|&(&cid, rec)| {
                 let rem = match rec.state {
@@ -651,11 +668,7 @@ impl StreamPolicy {
         let victim = cooldown_victim.or_else(|| {
             self.cells
                 .iter()
-                .filter(|&(&cid, rec)| {
-                    cid != entering_cell
-                        && !rec.pins.any()
-                        && rec.state == CellResidencyState::Active
-                })
+                .filter(|&(&cid, rec)| can_go(cid, rec) && rec.state == CellResidencyState::Active)
                 .max_by(|(cid_a, a), (cid_b, b)| {
                     a.last_distance_m
                         .total_cmp(&b.last_distance_m)
