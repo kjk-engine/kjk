@@ -125,7 +125,7 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub const ALL: [Reader; 15] = [
+    pub const ALL: [Reader; 16] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
