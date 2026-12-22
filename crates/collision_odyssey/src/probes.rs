@@ -1664,6 +1664,53 @@ fn furniture_tops() -> Result<String, String> {
             ));
         }
     }
+    // A thin rail over a shallow 0.8 m channel with a wall behind it (like the
+    // Taris sewer catwalk railings): the rail drops more than a step behind its
+    // top with no walkable floor straight behind, so the edge wall stays whole.
+    let rail_solids = [
+        ([1.0, 0.32, 0.0], [3.0, 0.53, 1.0f32]),
+        ([-10.0, 0.0, -0.8], [10.0, 2.0, -0.7]),
+        ([-10.0, 1.2, -0.8], [10.0, 1.3, 4.0]),
+        ([-10.0, -10.0, 4.0], [10.0, 10.0, 4.1]),
+    ];
+    let rail_floor = rect([0.0, -4.0], [4.0, 0.0]);
+    let [rail_walk, rail_jump, ..] = edge_runs(&rail_floor, &rail_solids, 2.0);
+    if !(stopped(rail_walk) && stopped(rail_jump)) {
+        wrong.push(format!(
+            "thin rail over shallow channel: a walk got {rail_walk:.2} m, a jump {rail_jump:.2} m"
+        ));
+    }
+    // A thin half-wall with walkable floor straight behind it (e.g. a jumpable
+    // cantina counter): walkable floor lies straight behind, so a jump passes.
+    let mut half_wall_floor = rect([0.0, -4.0], [4.0, 0.0]);
+    half_wall_floor.extend(rect([0.0, 0.85], [4.0, 3.0]));
+    let half_wall_solids = [
+        ([1.0, 0.32, 0.0], [3.0, 0.53, 1.0f32]),
+        ([-10.0, 0.0, -0.1], [10.0, 3.0, 0.0]),
+        ([-10.0, -10.0, 4.0], [10.0, 10.0, 4.1]),
+    ];
+    let [hw_walk, hw_jump, hw_flight] = edge_runs(&half_wall_floor, &half_wall_solids, 2.0);
+    if !(stopped(hw_walk) && passed(hw_jump) && stopped(hw_flight)) {
+        wrong.push(format!(
+            "thin half-wall before floor: a walk got {hw_walk:.2} m, a jump {hw_jump:.2} m, a Force jump {hw_flight:.2} m"
+        ));
+    }
+    // A thin rail with walkable floor straight behind it but an open drop to
+    // one side must still keep its edge wall whole (never loosening the side
+    // checks).
+    let mut ledge_floor = rect([0.0, -4.0], [4.0, 0.0]);
+    ledge_floor.extend(rect([1.8, 0.85], [4.0, 3.0]));
+    let ledge_solids = [
+        ([1.0, 0.32, 0.0], [3.0, 0.53, 1.0f32]),
+        ([1.8, 0.0, -0.1], [4.0, 3.0, 0.0]),
+        ([-10.0, -10.0, 4.0], [10.0, 10.0, 4.1]),
+    ];
+    let [ledge_walk, ledge_jump, ..] = edge_runs(&ledge_floor, &ledge_solids, 2.0);
+    if !(stopped(ledge_walk) && stopped(ledge_jump)) {
+        wrong.push(format!(
+            "thin rail before floor with open side drop: a walk got {ledge_walk:.2} m, a jump {ledge_jump:.2} m"
+        ));
+    }
     if wrong.is_empty() {
         Ok(
             "a jump passes the wall in a crate under a roof; a walk and a Force jump do not; under the sky, before open ground, lower than a step, taller than the jump, a rail or a parapet, the wall stops a walk and a jump"

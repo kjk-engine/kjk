@@ -565,6 +565,21 @@ impl Kit {
         Self::of_with_rules(sheet, book).with_style_unlocks(sheet, unlocks)
     }
 
+    /// The throw as the wearer can use it where it stands: none when its
+    /// items bar it (`barred`), else at `cost` whole Force points, where the
+    /// module lists one.
+    pub fn resolve_throw(&mut self, barred: bool, cost: Option<i32>) {
+        if barred {
+            self.throw = None;
+            return;
+        }
+        if let Some(throw) = self.throw.as_mut()
+            && let Some(cost) = cost
+        {
+            throw.cost = cost * 100;
+        }
+    }
+
     #[inline]
     pub fn held(&self, hand: u8) -> Held {
         self.hands
