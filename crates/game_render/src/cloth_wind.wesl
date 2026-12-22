@@ -9,11 +9,42 @@
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-@if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
-@if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, decompress_vertex};
+@if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, decompress_vertex};
 import kjk::sway::{SwayVertex, last_slot};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(19) var<storage, read> sway: array<SwayVertex>;
+
+// Bevy's own `VertexOutput` of each pass, with an invariant position. The
+// main pass draws only where its depth is at least the prepass's. Without
+// `@invariant` the two pipelines rounded the moving position differently,
+// and the clear colour showed through the cloth in patches.
+@if(PREPASS_PIPELINE)
+struct Placed {
+    @builtin(position) @invariant position: vec4<f32>,
+    @if(VERTEX_UVS_A) @location(0) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(1) uv_b: vec2<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) @location(2) world_normal: vec3<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS) @location(3) world_tangent: vec4<f32>,
+    @location(4) world_position: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(5) previous_world_position: vec4<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) @location(6) unclipped_depth: f32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(7) @interpolate(flat) instance_index: u32,
+    @if(VERTEX_COLORS) @location(8) color: vec4<f32>,
+    @if(VISIBILITY_RANGE_DITHER) @location(9) @interpolate(flat) visibility_range_dither: i32,
+}
+@if(!PREPASS_PIPELINE)
+struct Placed {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A) @location(2) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS) @location(4) world_tangent: vec4<f32>,
+    @if(VERTEX_COLORS) @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER) @location(7) @interpolate(flat) visibility_range_dither: i32,
+}
 
 // `cloth_wind::MOST_WAIT_S`.
 const MOST_WAIT_S: f32 = 300.0;
@@ -86,7 +117,9 @@ fn moved(at: vec3<f32>, seconds: f32, wait: f32, swell_part: f32, wind: vec3<f32
     // Squared, so that most of a sheet lies still between two swells.
     let swell = wave.x * wave.x * mix(0.35, 1.0, gust);
     var out: Moved;
-    out.share = mix(edge, swell, swell_part);
+    // In whole steps of a tenth of a millimetre or less, so that what is left
+    // of the rounding does not reach the position.
+    out.share = round(mix(edge, swell, swell_part) * 8192.0) / 8192.0;
     out.slope = way * (swell_part * 2.0 * wave.x * wave.y * mix(0.35, 1.0, gust) / SWELL_M);
     return out;
 }
@@ -96,8 +129,8 @@ fn vertex(
     raw: Vertex,
     @location(constants::CLOTH_WIND_REACH) reach: vec4<f32>,
     @location(constants::CLOTH_WIND_TILT) tilt: vec4<f32>,
-) -> VertexOutput {
-    var out: VertexOutput;
+) -> Placed {
+    var out: Placed;
     let vertex = decompress_vertex(raw, raw.instance_index);
     let clock = sway[min(constants::CLOTH_WIND_CLOCK, last_slot(arrayLength(&sway)))];
     let world_from_local = mesh_functions::get_world_from_local(raw.instance_index);
