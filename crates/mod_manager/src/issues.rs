@@ -483,14 +483,31 @@ pub fn wait_for_jedi_academy(profile: &Profile, base_dir: &Path) -> Vec<String> 
     if !entries.iter().any(|e| e.manifest.needs_jedi_academy()) {
         return Vec::new();
     }
-    let paused = |jedi_academy| -> BTreeSet<usize> {
+    let pauses = |jedi_academy| {
         let interfaces = record::EngineInterfaces::new(profile.game, jedi_academy);
-        let (_, pauses) = record::solve_order_pausing(&entries, Some(profile.game), &interfaces);
-        pauses.into_iter().filter_map(|pause| pause.entry).collect()
+        record::solve_order_pausing(&entries, Some(profile.game), &interfaces).1
     };
-    (paused(JediAcademy::Off).difference(&paused(JediAcademy::On)))
+    let paused_anyway: BTreeSet<usize> = (pauses(JediAcademy::On).into_iter())
+        .filter_map(|pause| pause.entry)
+        .collect();
+    // Without the mods that wait, another mod can load, and that mod can
+    // pause a third one. The third mod does not need Jedi Academy.
+    let waiting: BTreeSet<usize> = (pauses(JediAcademy::Off).into_iter())
+        .filter(|pause| matches!(pause.error, record::SolveError::NeedsJediAcademy { .. }))
+        .filter_map(|pause| pause.entry)
+        .collect();
+    (waiting.difference(&paused_anyway))
         .map(|entry| layers[*entry].clone())
         .collect()
+}
+
+/// Whether Jedi Academy is on, off or missing for `profile`, when a mod that
+/// is on needs it. Without such a mod it changes nothing in the profile, and
+/// the answer is `None`. kjk then does not look for Jedi Academy.
+pub(crate) fn jedi_academy_for(profile: &Profile, paths: &Paths) -> Option<JediAcademy> {
+    (read_mods(profile, &paths.profiles()).entries.iter())
+        .any(|(_, entry)| entry.manifest.needs_jedi_academy())
+        .then(|| profile.jedi_academy(paths.games.now().jedi_academy))
 }
 
 /// The issues that kjk finds from the profile and the mods' files alone,

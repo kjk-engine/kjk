@@ -9,7 +9,9 @@
 //! that `list`, `status` and the replies never say `Ready` while a patcher
 //! fails. When the profile changed after the check, `install_check` of the
 //! health is `old`, and the stored issues count only for the mods that did
-//! not change.
+//! not change. When Jedi Academy was on, off or missing at the check and its
+//! state is another one now, other mods load, and the check counts as
+//! missing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,6 +57,11 @@ pub struct Scan {
     /// check that an older kjk stored has 0.
     #[serde(default)]
     pub started: u64,
+    /// Whether Jedi Academy was on, off or missing at the check
+    /// (`JediAcademy::key`). It is absent when no mod of the profile needs
+    /// Jedi Academy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jedi_academy: Option<String>,
     /// The stamp of each enabled mod layer ([`stamp`]).
     pub stamps: BTreeMap<String, String>,
     issues: Vec<Kept>,
@@ -83,8 +90,29 @@ impl Scan {
     }
 }
 
+/// What a check of a profile depends on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Basis {
+    /// The digest of the profile as text.
+    digest: String,
+    /// As in [`Scan::jedi_academy`]. `Profile::digest` leaves it out,
+    /// because a profile that only turns Jedi Academy off loads the same
+    /// files of the game.
+    jedi_academy: Option<String>,
+}
+
+impl Basis {
+    pub(crate) fn of(paths: &Paths, profile: &Profile) -> Basis {
+        let state = issues::jedi_academy_for(profile, paths);
+        Basis {
+            digest: digest(profile),
+            jedi_academy: state.map(|state| state.key().to_string()),
+        }
+    }
+}
+
 /// The digest of `profile` as text.
-pub(crate) fn digest(profile: &Profile) -> String {
+fn digest(profile: &Profile) -> String {
     blake3::Hash::from(profile.digest()).to_hex().to_string()
 }
 
@@ -132,17 +160,20 @@ impl Checked {
 }
 
 /// Keeps `found`, the issues that a check of the profile `slug` found.
-/// `profile` is the profile that the check read.
-pub fn save(
+/// `profile` is the profile that the check read, and `basis` is what the
+/// check depends on.
+pub(crate) fn save(
     paths: &Paths,
     slug: &str,
     profile: &Profile,
+    basis: &Basis,
     checked: Checked,
     found: &[Issue],
 ) -> Result<()> {
     let scan = Scan {
         rev: checked.rev,
-        digest: digest(profile),
+        digest: basis.digest.clone(),
+        jedi_academy: basis.jedi_academy.clone(),
         time: checked.started / 1_000_000,
         started: checked.started,
         stamps: profile
@@ -202,14 +233,19 @@ fn still_holds(profile: &Profile, stamps: &BTreeMap<String, String>, issue: &Iss
 /// issues that kjk finds from the profile and the mods' files alone
 /// ([`issues::offline`]). The issues of the stored check join them. When the
 /// profile changed after the check, a stored issue counts only while each of
-/// its mods is on and unchanged.
+/// its mods is on and unchanged. A check from when Jedi Academy was in
+/// another state counts as missing.
 pub fn merged(
     paths: &Paths,
     slug: &str,
     profile: &Profile,
     offline: Vec<Issue>,
 ) -> (Vec<Issue>, Health) {
-    let (check, rev, mut stored) = match load(paths, slug) {
+    let same_state = |scan: &Scan| {
+        (scan.jedi_academy.as_deref())
+            .is_none_or(|then| profile.jedi_academy(paths.games.now().jedi_academy).key() == then)
+    };
+    let (check, rev, mut stored) = match load(paths, slug).filter(same_state) {
         None if has_mods(profile) => (InstallCheck::Missing, None, Vec::new()),
         None => (InstallCheck::NotNeeded, None, Vec::new()),
         Some(scan) => {

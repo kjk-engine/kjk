@@ -611,15 +611,17 @@ impl Service {
             downloads: None,
             archives: Vec::new(),
         };
+        // The library is the same for every profile, so its new files can
+        // bring back a mod in a profile that the change does not touch.
+        let brought_back = self.brought_back(&staged);
         // Only the player outside an AI coding tool may change or unlock a
-        // locked profile.
+        // locked profile, or bring back a mod in it.
         if request.caller != Caller::Person {
-            for (slug, change) in &profiles {
-                let locked = change
-                    .before
-                    .as_deref()
-                    .and_then(|text| Profile::from_toml(text).ok())
-                    .is_some_and(|profile| profile.manager.locked);
+            let changed = (profiles.iter())
+                .filter_map(|(slug, change)| Some((slug, parsed(&change.before)?)));
+            let brought = (brought_back.iter()).map(|(slug, profile)| (slug, profile.clone()));
+            for (slug, profile) in changed.chain(brought) {
+                let locked = profile.manager.locked;
                 if locked && request.caller == Caller::PersonInAiTool {
                     return Err(crate::access::in_ai_tool_refusal());
                 }
@@ -648,7 +650,7 @@ impl Service {
         // An AI's change waits for the player in "Ask first" mode, and in
         // "Allow" mode when it turns off or pauses a mod that saves need.
         if ai && approving.is_none() {
-            let saves = self.saves_needing(&profiles, &active_before, &staged);
+            let saves = self.saves_needing(&profiles, &brought_back, &active_before, &staged);
             let reason = match (access.mode, &saves) {
                 (Mode::Ask, _) => Some(Reason::AskFirst),
                 (_, Some(_)) => Some(Reason::SavesNeedMod),
@@ -792,40 +794,64 @@ impl Service {
         crate::text::parse_batch(text.lines())
     }
 
+    /// The profiles on disk with a mod that is on and waits for files that
+    /// the change adds to the library. `staged` is as in [`Work::look`].
+    /// kjk starts to load such a mod again, although its profile stays the
+    /// same.
+    fn brought_back(&self, staged: &[(PathBuf, PathBuf)]) -> BTreeMap<String, Profile> {
+        if staged.is_empty() {
+            return BTreeMap::new();
+        }
+        (store::profile_slugs(&self.paths).into_iter())
+            .filter_map(|slug| {
+                let profile = store::read_profile(&self.paths, &slug).ok()?;
+                Some((slug, profile))
+            })
+            .filter(|(_, profile)| {
+                (profile.layers.iter())
+                    .filter(|layer| layer.enabled)
+                    .any(|layer| {
+                        (staged.iter()).any(|(content, _)| layer.path.as_ref() == Some(content))
+                    })
+            })
+            .collect()
+    }
+
     /// The saves that need a mod that the change turns off, removes or
-    /// pauses in an active profile (plan section 8.5). `staged` is as in
-    /// [`Work::look`].
+    /// pauses in an active profile (plan section 8.5). A mod in
+    /// `brought_back` ([`Self::brought_back`]) can pause another mod, because
+    /// the files of the first mod were missing before the change. `staged`
+    /// is as in [`Work::look`].
     fn saves_needing(
         &self,
         profiles: &BTreeMap<String, Change>,
+        brought_back: &BTreeMap<String, Profile>,
         active_before: &BTreeSet<String>,
         staged: &[(PathBuf, PathBuf)],
     ) -> Option<pending::SavesNeed> {
-        let parse = |text: &Option<String>| {
-            text.as_deref()
-                .and_then(|text| Profile::from_toml(text).ok())
-        };
-        let paused = |profile: &Profile| {
+        let paused = |profile: &Profile, staged| {
             let found = issues::offline(&with_staged(profile, staged), &self.paths);
             Look::of(profile, found, Health::default()).paused
         };
+        let changed = (profiles.iter()).filter_map(|(slug, change)| {
+            Some((slug, parsed(&change.before)?, parsed(&change.after)))
+        });
+        let brought = (brought_back.iter())
+            .filter(|(slug, _)| !profiles.contains_key(*slug))
+            .map(|(slug, profile)| (slug, profile.clone(), Some(profile.clone())));
         let mut gone = Vec::new();
-        for (_, change) in profiles
-            .iter()
-            .filter(|(slug, _)| active_before.contains(*slug))
+        for (_, before, after) in
+            (changed.chain(brought)).filter(|(slug, ..)| active_before.contains(*slug))
         {
-            let Some(before) = parse(&change.before) else {
-                continue;
-            };
             // The mods that are on after the change, and those that the
             // change pauses.
-            let (on, pauses) = match parse(&change.after) {
+            let (on, pauses) = match after {
                 Some(after) => (
                     (after.layers.iter().filter(|layer| layer.enabled))
                         .map(|layer| layer.name.clone())
                         .collect(),
-                    paused(&after)
-                        .difference(&paused(&before))
+                    paused(&after, staged)
+                        .difference(&paused(&before, &[]))
                         .cloned()
                         .collect(),
                 ),
@@ -1241,6 +1267,11 @@ pub(crate) fn short_name(name: &str, what: &str) -> Result<String> {
 
 fn profile_name(name: &str) -> Result<String> {
     short_name(name, "profile")
+}
+
+/// The profile in the text of one side of a [`Change`].
+fn parsed(text: &Option<String>) -> Option<Profile> {
+    Profile::from_toml(text.as_deref()?).ok()
 }
 
 /// `profile` with the layers of the new library entries pointed at the
@@ -2409,7 +2440,7 @@ pub use combat_rtwp_types::MOD_ID as CLASSIC_MODE;
 
 /// `mode` as the profile stores it: `ja`, `advanced` or the ID of a mod.
 /// `classic` stands for the ID of the built-in Classic mode.
-fn combat_mode(mode: &str) -> Result<String> {
+pub(crate) fn combat_mode(mode: &str) -> Result<String> {
     match record::validate_mod_id(mode) {
         Ok(mode) if mode == "classic" => Ok(CLASSIC_MODE.to_string()),
         Ok(mode) => Ok(mode),
@@ -2489,13 +2520,17 @@ fn set_workshop_item(profile: &mut Profile, paths: &Paths, item: &str, on: bool)
     let mut off: Vec<u64> = (profile.foundation.workshop_off.iter().flatten())
         .filter_map(|id| workshop_id(id).ok())
         .collect();
-    if off.contains(&id) != on {
+    let is_off = off.contains(&id);
+    // The player can still take an item out of the profile's list after
+    // Steam removed the item.
+    if found_game && !items.contains(&id) && !(on && is_off) {
+        return Err(no_workshop_item(id));
+    }
+    if is_off != on {
         return Ok(());
     }
     if on {
         off.retain(|other| *other != id);
-    } else if found_game && !items.contains(&id) {
-        return Err(no_workshop_item(id));
     } else {
         off.push(id);
         off.sort();

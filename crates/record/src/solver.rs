@@ -214,8 +214,10 @@ impl SolveError {
     fn culprit(&self, entries: &[ModEntry]) -> Option<usize> {
         let last = |id: &str| entries.iter().rposition(|entry| entry.manifest.id == id);
         match self {
-            SolveError::WrongGame { mod_id, .. }
-            | SolveError::MissingDependency { mod_id, .. }
+            // A mod for this game can have the same ID, and it stays.
+            SolveError::WrongGame { mod_id, found, .. } => (entries.iter())
+                .rposition(|entry| entry.manifest.id == *mod_id && entry.manifest.game == *found),
+            SolveError::MissingDependency { mod_id, .. }
             | SolveError::MissingInterface { mod_id, .. }
             | SolveError::EngineInterface { mod_id, .. }
             | SolveError::NeedsJediAcademy { mod_id, .. } => last(mod_id),
@@ -357,14 +359,19 @@ fn waiting_for_jedi_academy(
     }
     let fits = |entry: &ModEntry| expected_game.is_none_or(|game| entry.manifest.game == game);
     loop {
+        // Only the engine answers a requirement of one of its own
+        // interfaces. A mod that says it provides one pauses with `M106`.
         let provides = |index: usize, interface: &str| {
             let provided = &entries[index].manifest.provides;
-            provided.iter().any(|known| known.interface == interface)
+            !is_engine_interface(interface)
+                && provided.iter().any(|known| known.interface == interface)
         };
-        // Whether only a mod that waits already answers a requirement.
+        // Whether only a mod that waits already answers a requirement. A mod
+        // for the other game answers nothing.
         let only_waiting = |answers: &dyn Fn(usize) -> bool| {
+            let others = |index: usize| !waiting.contains(&index) && fits(&entries[index]);
             waiting.iter().any(|&index| answers(index))
-                && !(0..entries.len()).any(|index| !waiting.contains(&index) && answers(index))
+                && !(0..entries.len()).any(|index| others(index) && answers(index))
         };
         let next: Vec<usize> = (entries.iter().enumerate())
             .filter(|(index, entry)| !waiting.contains(index) && fits(entry))

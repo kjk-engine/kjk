@@ -117,6 +117,16 @@ impl JediAcademy {
         self == JediAcademy::On
     }
 
+    /// The name of the state in kjk's files and in the answers of the mod
+    /// service.
+    pub fn key(self) -> &'static str {
+        match self {
+            JediAcademy::On => "on",
+            JediAcademy::Off => "off",
+            JediAcademy::Missing => "missing",
+        }
+    }
+
     /// The state after something turned Jedi Academy off. A Jedi Academy
     /// that kjk cannot find stays `Missing`, because turning it on again
     /// would not help.

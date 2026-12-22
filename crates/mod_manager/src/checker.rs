@@ -76,8 +76,8 @@ impl Checker {
 /// The newest check of a profile on this thread.
 struct Done {
     ended: Instant,
-    /// The digest of the profile that the check read.
-    digest: String,
+    /// The profile that the check read, and the state of Jedi Academy.
+    basis: scan::Basis,
 }
 
 fn answer_all(paths: &Paths, checks: &dyn Checks, out: &Out, asked: mpsc::Receiver<Asked>) {
@@ -99,11 +99,10 @@ fn answer(
     request: &Asked,
 ) -> Result<Value> {
     let slug = &request.slug;
-    let now = scan::digest(&store::read_profile(paths, slug)?);
-    let checked =
-        (done.get(slug)).is_some_and(|done| request.at < done.ended && done.digest == now);
+    let now = scan::Basis::of(paths, &store::read_profile(paths, slug)?);
+    let checked = (done.get(slug)).is_some_and(|done| request.at < done.ended && done.basis == now);
     if !checked {
-        let digest = catch_unwind(AssertUnwindSafe(|| query::full_check(paths, slug, checks)))
+        let basis = catch_unwind(AssertUnwindSafe(|| query::full_check(paths, slug, checks)))
             .unwrap_or_else(|_| {
                 Err(Error::new(
                     ErrorCode::Io,
@@ -111,7 +110,7 @@ fn answer(
                 ))
             })?;
         let ended = Instant::now();
-        done.insert(slug.clone(), Done { ended, digest });
+        done.insert(slug.clone(), Done { ended, basis });
     }
     to_value(query::checked(paths, slug)?)
 }

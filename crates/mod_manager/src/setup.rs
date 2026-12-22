@@ -105,11 +105,7 @@ pub fn read(paths: &Paths, profile: &Profile) -> Setup {
         jedi_academy: JediAcademySetup {
             installed: computer.get(Game::JediAcademy).is_some(),
             on: profile.jedi_academy(JediAcademy::On).is_on(),
-            state: match profile.jedi_academy(computer.jedi_academy) {
-                JediAcademy::On => "on",
-                JediAcademy::Off => "off",
-                JediAcademy::Missing => "missing",
-            },
+            state: profile.jedi_academy(computer.jedi_academy).key(),
             mods: wait_for_jedi_academy(profile, &paths.profiles()),
         },
         override_folder: OverrideSetup {

@@ -194,8 +194,8 @@ pub fn issues(
 }
 
 /// Runs the full check of the profile `slug` and keeps what it found.
-/// Answers the digest of the profile that the check read.
-pub(crate) fn full_check(paths: &Paths, slug: &str, checks: &dyn Checks) -> Result<String> {
+/// Answers what the check depends on.
+pub(crate) fn full_check(paths: &Paths, slug: &str, checks: &dyn Checks) -> Result<scan::Basis> {
     // The time, the revision and the profile are read together under the
     // lock, so that the stored check names the revision of the profile that
     // it checked, and a later time means a newer profile.
@@ -207,14 +207,15 @@ pub(crate) fn full_check(paths: &Paths, slug: &str, checks: &dyn Checks) -> Resu
         };
         (checked, store::read_profile(paths, slug)?)
     };
+    let basis = scan::Basis::of(paths, &profile);
     let found = checks.install_issues(paths, slug, &profile)?;
     let _lock = store::lock(paths)?;
     // A check that started later and ended first is newer, so it stays.
     if !scan::load(paths, slug).is_some_and(|stored| checked.is_older_than(&stored)) {
-        scan::save(paths, slug, &profile, checked, &found)?;
+        scan::save(paths, slug, &profile, &basis, checked, &found)?;
         let _ = live::write_locked(paths);
     }
-    Ok(scan::digest(&profile))
+    Ok(basis)
 }
 
 /// The answer of `check`: the health of a profile after its full check.

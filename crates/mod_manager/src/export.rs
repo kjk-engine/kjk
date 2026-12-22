@@ -466,7 +466,8 @@ fn checked(mut profile: Profile) -> Result<Profile> {
         }
     }
     let foundation = &mut profile.foundation;
-    foundation.combat_mode = (foundation.combat_mode.take()).filter(|mode| safe_slug(mode));
+    foundation.combat_mode =
+        (foundation.combat_mode.take()).and_then(|mode| bus::combat_mode(&mode).ok());
     let lists = [&mut foundation.workshop_items, &mut foundation.workshop_off];
     for items in lists.into_iter().flatten() {
         items.retain(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
