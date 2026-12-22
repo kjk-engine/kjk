@@ -38,6 +38,7 @@ pub fn engine<S, G>(
     #[cfg(feature = "fsr")]
     app.add_plugins(crate::fsr_pass::FsrPlugin);
     app.add_plugins(crate::frame_gen::FrameGenPlugin);
+    app.add_plugins(crate::view_cache::ViewCachePlugin);
     app.add_plugins(crate::latency::LatencyPlugin);
     app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");

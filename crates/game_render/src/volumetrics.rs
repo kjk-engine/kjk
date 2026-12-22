@@ -815,9 +815,13 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<kjk_game::pass_times::PassTimes>>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {
         return;

@@ -102,7 +102,7 @@ use bevy::render::render_resource::{
     RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TextureDimension, TextureFormat,
     TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexFormat, VertexState, VertexStepMode,
+    TextureViewDimension, TextureViewId, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -1177,14 +1177,86 @@ struct Batch {
 
 /// The pass's bindings and its pipelines, one for each vertex layout, each
 /// way of placing its vertices (`Kind`), with and without an alpha cut, and
-/// the bindings of each texture that cuts.
+/// the bindings of each texture that cuts, with the view they were made of
+/// (`refresh_cuts`).
 #[derive(Resource)]
 pub(crate) struct Pipelines {
     layout: BindGroupLayoutDescriptor,
     cut_layout: BindGroupLayoutDescriptor,
     clear_pipeline: RenderPipeline,
     ids: HashMap<(MeshVertexBufferLayoutRef, Kind, bool), Option<CachedRenderPipelineId>>,
-    cuts: HashMap<AssetId<Image>, BindGroup>,
+    cuts: HashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
+}
+
+/// What `refresh_cuts` does with one texture's bindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutFate {
+    Keep,
+    /// The texture is another one now.
+    Remake,
+    /// The texture is gone, and no draw call uses it.
+    Drop,
+}
+
+/// What becomes of bindings made of view `made`: the texture has view `now`,
+/// `None` when it is unloaded, and `used` tells whether a draw call of either
+/// layer still cuts by it.
+fn cut_fate<T: PartialEq>(made: &T, now: Option<&T>, used: impl FnOnce() -> bool) -> CutFate {
+    match now {
+        Some(now) if now == made => CutFate::Keep,
+        Some(_) => CutFate::Remake,
+        None if used() => CutFate::Keep,
+        None => CutFate::Drop,
+    }
+}
+
+/// The bindings of a texture that cuts.
+fn cut_bindings(
+    gpu: &GpuImage,
+    layout: &BindGroupLayoutDescriptor,
+    (cache, device): (&PipelineCache, &RenderDevice),
+) -> (TextureViewId, BindGroup) {
+    let bindings = device.create_bind_group(
+        "shadow_tiles_cut",
+        &cache.get_bind_group_layout(layout),
+        &BindGroupEntries::sequential((&gpu.texture_view, &gpu.sampler)),
+    );
+    (gpu.texture_view.id(), bindings)
+}
+
+/// Lets go of the bindings of the textures that are unloaded, so their
+/// memory is freed, and makes them anew for those that were replaced, for
+/// which both layers are drawn again. Draw calls are kept from frame to
+/// frame, and one whose texture has no bindings is left out. So an unloaded
+/// texture's bindings stay while a draw call uses them.
+fn refresh_cuts(
+    pipelines: &mut Pipelines,
+    images: &RenderAssets<GpuImage>,
+    (ready, kept): (&mut Ready, &mut Kept),
+    on: (&PipelineCache, &RenderDevice),
+) {
+    let Pipelines {
+        cuts, cut_layout, ..
+    } = pipelines;
+    let cuts_by = |layer: &Layer, id| layer.batches.iter().any(|batch| batch.cut == Some(id));
+    cuts.retain(|&id, made| {
+        let now = images.get(id);
+        let view = now.map(|gpu| gpu.texture_view.id());
+        let used = || cuts_by(&ready.layer, id) || cuts_by(&kept.layer, id);
+        match cut_fate(&made.0, view.as_ref(), used) {
+            CutFate::Keep => true,
+            CutFate::Drop => false,
+            CutFate::Remake => {
+                if let Some(gpu) = now {
+                    *made = cut_bindings(gpu, cut_layout, on);
+                }
+                ready.made_of = None;
+                ready.slot_hashes = [None; kjk_game::shadows::TILES];
+                kept.redraw |= cuts_by(&kept.layer, id);
+                true
+            }
+        }
+    });
 }
 
 /// One layer's draw calls, and what its shaders read on the GPU: the
@@ -1720,11 +1792,8 @@ fn batches_of(
                 waiting += 1;
                 continue;
             };
-            let bindings = finder.device.create_bind_group(
-                "shadow_tiles_cut",
-                &finder.cache.get_bind_group_layout(&pipelines.cut_layout),
-                &BindGroupEntries::sequential((&gpu.texture_view, &gpu.sampler)),
-            );
+            let on = (finder.cache, finder.device);
+            let bindings = cut_bindings(gpu, &pipelines.cut_layout, on);
             pipelines.cuts.insert(image, bindings);
         }
         if finder.cache.get_render_pipeline(id).is_none() {
@@ -1823,6 +1892,12 @@ fn prepare(
     ),
 ) {
     let started = Instant::now();
+    refresh_cuts(
+        &mut pipelines,
+        &images,
+        (&mut ready, &mut kept),
+        (&cache, &device),
+    );
     let list = lists
         .get(kjk_game::dangly::SWAY.id())
         .map(|list| &list.buffer);
@@ -2229,7 +2304,7 @@ fn draw_batches<'a>(
             continue;
         }
         if let Some(image) = batch.cut {
-            let Some(cut) = drawer.pipelines.cuts.get(&image) else {
+            let Some((_, cut)) = drawer.pipelines.cuts.get(&image) else {
                 continue;
             };
             pass.set_bind_group(1, cut, &[]);
@@ -2374,4 +2449,32 @@ pub(crate) fn draw(
     }
     time_span.end(ctx.command_encoder());
     DRAW.add(started);
+}
+
+/// The probe of the bindings of the textures that cut (`kjk sim probes`,
+/// group "shadow cutouts"): what becomes of them when a texture stays, is
+/// replaced or is unloaded.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let cases = [
+        ("a texture that stays", Some(1), true, CutFate::Keep),
+        ("a texture replaced", Some(2), true, CutFate::Remake),
+        (
+            "a texture unloaded that a kept draw call still cuts by",
+            None,
+            true,
+            CutFate::Keep,
+        ),
+        ("a texture unloaded", None, false, CutFate::Drop),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, now, used, want)| {
+            let fate = cut_fate(&1, now.as_ref(), || used);
+            (
+                name,
+                sim::probe::check(fate == want, format!("{fate:?}, {want:?} wanted")),
+            )
+        })
+        .collect()
 }

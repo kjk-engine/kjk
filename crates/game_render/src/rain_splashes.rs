@@ -459,8 +459,12 @@ fn prepare(
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<SplashesEnabled>>,
-    mut caches: ResMut<ViewCaches>,
+    (live_views, mut caches): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        ResMut<ViewCaches>,
+    ),
 ) {
+    kjk_game::view_cache::prune(&mut caches.0, live_views.as_deref());
     // Without a view that draws splashes, the views' buffers are let go.
     if views.is_empty() && !caches.0.is_empty() {
         caches.0.clear();
