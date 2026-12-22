@@ -168,6 +168,8 @@ pub struct CellKeepAlivePins {
     pub parent_or_child_frame: bool,
     /// Scripted / quest keep-alive pin.
     pub quest_pin: bool,
+    /// A player of a session with several cells is sent the cell, or will be.
+    pub in_a_players_set: bool,
 }
 
 impl CellKeepAlivePins {
@@ -176,6 +178,7 @@ impl CellKeepAlivePins {
             || self.active_seam_engagement
             || self.parent_or_child_frame
             || self.quest_pin
+            || self.in_a_players_set
     }
 }
 
@@ -351,6 +354,21 @@ impl StreamPolicy {
             rec.state = CellResidencyState::Active;
             rec.last_active_tick = tick;
         }
+    }
+
+    /// Called when a cell did not become active after `ActivateCell`.
+    pub fn notify_activation_failed(&mut self, cell_id: CellId) {
+        if let Some(rec) = self.cells.get_mut(&cell_id) {
+            rec.state = CellResidencyState::Unloaded;
+        }
+    }
+
+    /// The cells that are being loaded, are loaded or are active, by rising id.
+    pub fn resident(&self) -> impl Iterator<Item = CellId> {
+        let resident = |rec: &CellResidencyRecord| rec.state != CellResidencyState::Unloaded;
+        (self.cells.iter())
+            .filter(move |(_, rec)| resident(rec))
+            .map(|(&cell_id, _)| cell_id)
     }
 
     /// Called when `UniverseStepper` confirms in-band `DemoteCell` completed.

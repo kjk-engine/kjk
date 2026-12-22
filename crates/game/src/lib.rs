@@ -136,6 +136,7 @@ pub mod heat_haze;
 pub mod hilt_stow;
 pub mod holdings;
 pub mod holster_view;
+pub mod host_cells;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;

@@ -13,14 +13,16 @@
 //!   and NEVER halts stepping on seamless crossings, activations, or demotions!
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sim::{
     CellFrame, CellId, Level, RecordedCellLifecycle, StepReason, TickInput, TransitionRule,
     Universe, UniverseStep, WorldConfig,
 };
+
+use crate::view::{Asks, UniverseView, Viewer};
 
 /// Deterministic multi-tick spawn-script budget slicer for large first-visit
 /// modules (`S6` — keeps every in-band tick under the 4 ms budget).
@@ -187,6 +189,8 @@ pub enum UniverseStepCmd {
         input: TickInput,
         msec: u32,
         reason: StepReason,
+        /// What the host wants to know after the tick.
+        asks: Option<Arc<Asks>>,
     },
     CheckOut,
 }
@@ -195,9 +199,13 @@ pub enum UniverseStepCmd {
 pub struct UniverseStepped {
     pub generation: u64,
     pub step: Box<UniverseStep>,
+    /// The universe after the tick, for a host that asked.
+    pub view: Option<Box<UniverseView>>,
     /// Lifecycle actions executed in-band right before this tick (recorded in `.kjkr` — `S9`).
     pub lifecycle: Vec<RecordedCellLifecycle>,
     pub step_us: u64,
+    /// The time to read `view`.
+    pub view_us: u64,
     pub activate_us: u64,
     pub demote_us: u64,
     pub ended: bool,
@@ -345,6 +353,18 @@ impl UniverseStepper {
 
     /// Queues one authority tick on the checked-in `Universe`.
     pub fn queue_step(&mut self, tick: u64, input: TickInput, msec: u32, reason: StepReason) {
+        self.queue_step_viewed(tick, input, msec, reason, None);
+    }
+
+    /// `queue_step` for a host that wants to know what `asks` says.
+    pub fn queue_step_viewed(
+        &mut self,
+        tick: u64,
+        input: TickInput,
+        msec: u32,
+        reason: StepReason,
+        asks: Option<Arc<Asks>>,
+    ) {
         if !self.checked_in {
             return;
         }
@@ -356,8 +376,19 @@ impl UniverseStepper {
                 input,
                 msec,
                 reason,
+                asks,
             });
         }
+    }
+
+    /// Whether the worker has the universe. It returns it when a step panics.
+    pub fn has_universe(&self) -> bool {
+        self.checked_in
+    }
+
+    /// How many ticks the worker has not finished yet.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
     }
 
     fn events(&mut self) -> &mut Receiver<UniverseWorkerEvent> {
@@ -492,6 +523,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
     let mut pending_lifecycle: Vec<RecordedCellLifecycle> = Vec::new();
     let mut pending_activate_us: u64 = 0;
     let mut pending_demote_us: u64 = 0;
+    let mut viewer = Viewer::default();
 
     while let Ok(cmd) = cmd_rx.recv() {
         let t0 = Instant::now();
@@ -567,6 +599,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 input,
                 msec,
                 reason,
+                asks,
             } => {
                 let task = format!("stepping tick {tick}");
                 let done = attempt(
@@ -577,16 +610,22 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                     &task,
                     |u| {
                         let step = u.step(tick, &input, msec, reason);
+                        let step_us = t0.elapsed().as_micros() as u64;
                         let ended = universe_ends(u, &step);
-                        (step, ended)
+                        let crossed = !step.crossings.is_empty();
+                        let view = asks
+                            .map(|asks| Box::new(viewer.look(u, &step.snapshots, crossed, &asks)));
+                        (step, step_us, ended, view)
                     },
                 );
-                if let Some((step, ended)) = done {
+                if let Some((step, step_us, ended, view)) = done {
                     let _ = evt_tx.send(UniverseWorkerEvent::Stepped(UniverseStepped {
                         generation,
                         step: Box::new(step),
+                        view,
                         lifecycle: std::mem::take(&mut pending_lifecycle),
-                        step_us: t0.elapsed().as_micros() as u64,
+                        step_us,
+                        view_us: (t0.elapsed().as_micros() as u64).saturating_sub(step_us),
                         activate_us: std::mem::take(&mut pending_activate_us),
                         demote_us: std::mem::take(&mut pending_demote_us),
                         ended,

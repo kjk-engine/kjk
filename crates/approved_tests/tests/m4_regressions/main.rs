@@ -7,6 +7,7 @@
 mod anchors;
 mod campaign;
 mod crossing;
+mod host;
 mod ids;
 mod interest;
 mod loading;
