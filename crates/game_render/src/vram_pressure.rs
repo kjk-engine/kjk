@@ -321,6 +321,7 @@ impl Textures<'_> {
         let _ = self.images.insert(id, image);
         self.ledger.update_asset_bytes(id, bytes);
         video_memory::note_pending(id, bytes);
+        video_memory::watch_made(id);
         bytes
     }
 
@@ -533,6 +534,38 @@ pub(crate) fn promote_reduced(
         promoted += 1;
         video_memory::note_promoted();
         debug!(target: "video_memory", "made a reduced texture whole again, {} KiB", bytes >> 10);
+    }
+}
+
+/// Prepares a scene material again once the renderer has made the new
+/// texture of an image that `demote_largest` or `promote_reduced` replaced.
+///
+/// Bevy prepares a material's bindings once, with the texture each of its
+/// images has at that moment (`kjk_game::ui_material` says more). A replaced
+/// image gets a new texture, but its materials went on sampling the old one.
+/// A texture made whole again so stayed blurry on screen. A texture made
+/// smaller freed no memory, because the old bindings kept the old texture
+/// alive. The renderer frees the old bindings when it prepares the material
+/// again (`material::free_rebound`). The material waits for the new texture,
+/// because a material prepared before it would bind the old texture again.
+pub(crate) fn rebind_replaced(
+    images: Res<Assets<Image>>,
+    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
+) {
+    let made = video_memory::take_made(|id| images.contains(id));
+    if made.is_empty() {
+        return;
+    }
+    let stale: Vec<_> = materials
+        .iter()
+        .filter(|(_, material)| material.samples_any(&made))
+        .map(|(id, _)| id)
+        .collect();
+    debug!(target: "video_memory", "{} new textures, {} materials prepared again", made.len(), stale.len());
+    for id in stale {
+        if let Some(material) = materials.get_mut(id) {
+            material.into_inner();
+        }
     }
 }
 

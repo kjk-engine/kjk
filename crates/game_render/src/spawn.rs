@@ -174,6 +174,7 @@ impl Plugin for ScenePlugin {
                     (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
                     crate::vram_pressure::promote_reduced,
+                    crate::vram_pressure::rebind_replaced,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
                         .run_if(primary_scene_changed),

@@ -303,6 +303,23 @@ pub struct Reduced {
 /// The textures reduced since the main world last asked (`take_reduced`).
 static REDUCED: Mutex<Vec<Reduced>> = Mutex::new(Vec::new());
 
+/// The images whose next texture the main world waits for (`watch_made`),
+/// and the ones among them that the renderer has made a texture for since
+/// the main world last asked (`take_made`).
+struct Remade {
+    watched: Vec<AssetId<Image>>,
+    made: Vec<AssetId<Image>>,
+}
+
+static REMADE: Mutex<Remade> = Mutex::new(Remade {
+    watched: Vec::new(),
+    made: Vec::new(),
+});
+
+fn remade() -> std::sync::MutexGuard<'static, Remade> {
+    REMADE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Option<Budget>> {
     BUDGET.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -318,6 +335,13 @@ fn room(bytes: u64) -> bool {
 fn made(event: bevy::render::texture::TextureMade) {
     if let Some(budget) = lock().as_mut() {
         budget.pending.remove(&event.id);
+    }
+    {
+        let mut remade = remade();
+        if let Some(at) = remade.watched.iter().position(|id| *id == event.id) {
+            remade.watched.swap_remove(at);
+            remade.made.push(event.id);
+        }
     }
     if event.dropped > 0 {
         REDUCED
@@ -443,6 +467,25 @@ pub fn take_trim_request() -> bool {
 /// The textures the renderer reduced since the last call.
 pub fn take_reduced() -> Vec<Reduced> {
     std::mem::take(&mut *REDUCED.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Asks to be told (`take_made`) when the renderer has made the next
+/// texture of the image `id`, after the main world replaced the image.
+pub fn watch_made(id: AssetId<Image>) {
+    let mut remade = remade();
+    if !remade.watched.contains(&id) {
+        remade.watched.push(id);
+    }
+}
+
+/// The watched images (`watch_made`) that the renderer made a new texture
+/// for since the last call. An image for which `exists` returns false stops
+/// being watched, so that an image removed before its texture was made does
+/// not stay on the list.
+pub fn take_made(exists: impl Fn(AssetId<Image>) -> bool) -> Vec<AssetId<Image>> {
+    let mut remade = remade();
+    remade.watched.retain(|id| exists(*id));
+    std::mem::take(&mut remade.made)
 }
 
 /// Counts cells and caches freed because of the pressure.
