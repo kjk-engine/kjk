@@ -3333,3 +3333,45 @@ fn history_and_change_events_name_the_touched_mods() {
     assert_eq!(undo_line.mods, ["gamma"]);
     assert!(undo_line.undo_of.is_some());
 }
+
+/// A change names the mods that moved, also when the list has thousands of
+/// mods.
+#[test]
+fn a_reorder_names_the_fewest_mods() {
+    let moved = |before: &[usize], after: &[usize]| -> Vec<String> {
+        let text = |order: &[usize]| {
+            let mut profile = vfs::profile::Profile::stock("Order", vfs::Game::Kotor2);
+            let layers = order.iter().map(|n| vfs::profile::ProfileLayer {
+                name: format!("m{n}"),
+                kind: vfs::profile::LayerKind::ModFolder,
+                path: Some("x".into()),
+                namespace: None,
+                enabled: true,
+                hidden_files: Vec::new(),
+            });
+            profile.layers.extend(layers);
+            profile.to_toml()
+        };
+        let revision: Revision = serde_json::from_value(json!({
+            "rev": 1, "time": 0, "actor": "You", "summary": "", "commands": [], "settings": {},
+            "profiles": { "order": { "before": text(before), "after": text(after) } },
+        }))
+        .expect("a revision");
+        revision.touched_mods()
+    };
+    for (before, after, names) in [
+        (vec![1, 2, 3, 4], vec![1, 2, 3, 4], vec![]),
+        (vec![1, 2, 3, 4], vec![4, 1, 2, 3], vec!["m4"]),
+        (vec![1, 2, 3, 4], vec![2, 3, 1, 4], vec!["m1"]),
+        (vec![1, 2, 3, 4, 5], vec![4, 2, 3, 1, 5], vec!["m1", "m4"]),
+        (vec![1, 2], vec![2, 1], vec!["m1"]),
+        (vec![3, 1, 2], vec![2, 1, 3], vec!["m1", "m3"]),
+        (
+            (0..20_000).collect(),
+            (1..20_000).chain([0]).collect(),
+            vec!["m0"],
+        ),
+    ] {
+        assert_eq!(moved(&before, &after), names, "{} mods", before.len());
+    }
+}

@@ -2,7 +2,7 @@
 //! stacks (`state.json`), one history file per revision, the profiles and
 //! the active profiles in `settings.json`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 
 use serde::{Deserialize, Serialize};
@@ -237,37 +237,50 @@ type LayerKey<'a> = (
     &'a [String],
 );
 
-/// Returns the slugs in `before` that sit outside the longest common
-/// subsequence of `before` and `after`.
-fn moved_mods<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<&'a str> {
-    let (m, n) = (before.len(), after.len());
-    let mut dp = vec![vec![0usize; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if before[i] == after[j] {
-                dp[i + 1][j + 1] + 1
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
+/// The mods of `before` that a reorder to `after` moved: the ones outside the
+/// longest run of mods whose order is the same in both lists. The time grows
+/// with `n log n` and the memory with `n`, so a list of thousands of mods
+/// is fine.
+fn moved_mods<'a>(before: &[&'a str], after: &[&str]) -> Vec<&'a str> {
+    // Each mod's place in `after`. A profile that was written by hand can
+    // have a name twice, and then the places are taken in order.
+    let mut places: BTreeMap<&str, VecDeque<usize>> = BTreeMap::new();
+    for (place, slug) in after.iter().enumerate() {
+        places.entry(slug).or_default().push_back(place);
     }
-    let mut in_lcs = vec![false; m];
-    let (mut i, mut j) = (0, 0);
-    while i < m && j < n {
-        if before[i] == after[j] {
-            in_lcs[i] = true;
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            i += 1;
-        } else {
-            j += 1;
+    let places: Vec<Option<usize>> = (before.iter())
+        .map(|slug| places.get_mut(slug)?.pop_front())
+        .collect();
+    // `runs[i]` is the length of the longest run that starts at mod `i`, and
+    // `starts[n]` is the last place in `after` where a run of `n + 1` mods
+    // starts.
+    let mut runs = vec![0; before.len()];
+    let mut starts: Vec<usize> = Vec::new();
+    for (index, place) in places.iter().enumerate().rev() {
+        let Some(place) = *place else { continue };
+        let longer = starts.partition_point(|start| *start > place);
+        match starts.get_mut(longer) {
+            Some(start) => *start = place,
+            None => starts.push(place),
         }
+        runs[index] = longer + 1;
     }
-    before
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &slug)| (!in_lcs[idx]).then_some(slug))
+    let mut by_run: Vec<Vec<usize>> = vec![Vec::new(); starts.len() + 1];
+    for (index, run) in runs.iter().enumerate() {
+        by_run[*run].push(index);
+    }
+    // Among the runs of the greatest length, this takes the one whose mods
+    // come last in `before`.
+    let mut kept = vec![false; before.len()];
+    let mut last = None;
+    for run in by_run.iter().skip(1).rev() {
+        let next = (run.iter().rev()).find(|index| places[**index] > last);
+        let index = *next.expect("a run goes on to its end");
+        kept[index] = true;
+        last = places[index];
+    }
+    (before.iter().zip(kept))
+        .filter_map(|(slug, kept)| (!kept).then_some(*slug))
         .collect()
 }
 
