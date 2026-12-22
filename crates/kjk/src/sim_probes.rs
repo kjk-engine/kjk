@@ -51,6 +51,7 @@ const GROUPS: &[Group] = &[
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
     ("klm lightmap", klm_lightmap_probes),
+    ("fitted lights", game_render::fitted_lights::probes),
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),
     ("particle trim", kjk_game::model_fx::particle_trim_probes),
