@@ -1,0 +1,727 @@
+//! The Sky window and the `sky` commands: every number of the area's sky
+//! file (`docs/SKY.md`), changed in the drawn scene at once. The area is not
+//! spawned again, because the game reads its suns and its sky each frame
+//! (`kjk_game::sky_now`).
+//!
+//! The changes are kept in a draft (`SkyDraft`) until they are saved as
+//! `sky/<module>.toml` in the project. A sky file of another mod is not
+//! written: the project gets a file of its own, with that mod's preset filled
+//! in, and the project's file then wins.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy_egui::egui;
+use kjk_game::scene::SceneContent;
+use kjk_game::sky_file::Sky;
+use kjk_game::sky_now::{Reader, SkyNow, Suns, light_placed, light_seen_at};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
+
+use crate::state::EditorState;
+
+/// The area's sky file as the window has it.
+pub(crate) struct SkyDraft {
+    /// The module it is of. Another module drawn lets the draft go.
+    module: String,
+    document: DocumentMut,
+    /// The document's sky, which the scene is drawn with.
+    sky: Arc<Sky>,
+    /// The text last read or saved.
+    saved: String,
+    /// Where it was read from, or none for a new file.
+    source: Option<String>,
+}
+
+impl SkyDraft {
+    pub(crate) fn unsaved(&self) -> bool {
+        self.document.to_string() != self.saved
+    }
+}
+
+/// The draft of the drawn area's sky, made from its sky file the first time.
+/// An area without one starts with the suns its light has now.
+fn draft(state: &mut EditorState) -> Result<&mut SkyDraft, String> {
+    let suns = state.suns_now;
+    let module = state.editor.project.module.clone();
+    if state
+        .sky_draft
+        .as_ref()
+        .is_none_or(|draft| draft.module != module)
+    {
+        let data = state.area_data.clone().ok_or("No area is drawn yet.")?;
+        let (document, source) = match data.sky_document() {
+            Some(document) => (document?, data.sky_file().map(|file| file.label())),
+            None => (new_document(&suns), None),
+        };
+        let sky = Sky::of(document.as_table())?;
+        state.sky_draft = Some(SkyDraft {
+            module,
+            saved: document.to_string(),
+            document,
+            sky: Arc::new(sky),
+            source,
+        });
+    }
+    state
+        .sky_draft
+        .as_mut()
+        .ok_or_else(|| "No sky is open.".into())
+}
+
+/// A sky file with the suns `suns` and nothing else, so that it changes
+/// nothing until it is edited.
+fn new_document(suns: &Suns) -> DocumentMut {
+    let mut document = DocumentMut::new();
+    let mut list = ArrayOfTables::new();
+    for sun in suns.iter() {
+        let toward = Vec3::new(sun.way.x, -sun.way.z, sun.way.y);
+        let level = sun.colour.powf(1.0 / kjk_game::stored_fill::GAMMA);
+        let mut table = Table::new();
+        table["toward"] = numbers(&toward.to_array().map(f64::from));
+        table["colour"] = numbers(&level.to_array().map(f64::from));
+        list.push(table);
+    }
+    if !list.is_empty() {
+        document["sun"] = Item::ArrayOfTables(list);
+    }
+    document
+}
+
+/// `value` with four digits after the point, as a person writes it.
+fn short(value: f64) -> f64 {
+    (value * 1e4).round() / 1e4
+}
+
+fn numbers(values: &[f64]) -> Item {
+    match values {
+        [value] => toml_edit::value(short(*value)),
+        values => Item::Value(Value::Array(
+            values.iter().map(|value| short(*value)).collect::<Array>(),
+        )),
+    }
+}
+
+/// A change of the sky file.
+#[derive(Clone, Debug)]
+pub(crate) enum Change {
+    /// The key at a place such as `air.dust`, `soft_light` or `sun.1.colour`.
+    Set(String, Item),
+    /// The sun or moon put at a bearing and a height over the horizon, in
+    /// degrees.
+    Place(String, f32, f32),
+    AddSun,
+    Remove(String),
+}
+
+impl Change {
+    fn number(place: &str, value: f64) -> Change {
+        Change::Set(place.into(), numbers(&[value]))
+    }
+}
+
+/// The table that holds the key at `place`, and the key.
+fn table_at<'a>(
+    document: &'a mut DocumentMut,
+    place: &str,
+) -> Result<(&'a mut Table, String), String> {
+    let words: Vec<&str> = place.split('.').collect();
+    match words.as_slice() {
+        [key] => Ok((document.as_table_mut(), key.to_string())),
+        [list @ ("sun" | "moon"), at, key] => Ok((
+            light_at(document, &format!("{list}.{at}"))?,
+            key.to_string(),
+        )),
+        [table, key] => {
+            let own = document
+                .entry(table)
+                .or_insert_with(|| Item::Table(Table::new()))
+                .as_table_mut()
+                .ok_or_else(|| format!("{table} is not a table of a sky file"))?;
+            Ok((own, key.to_string()))
+        }
+        _ => Err(format!("{place} is not a place in a sky file")),
+    }
+}
+
+/// The light `sun.1`, `sun.2`, `moon.1` and so on.
+fn light_at<'a>(document: &'a mut DocumentMut, place: &str) -> Result<&'a mut Table, String> {
+    let missing = || format!("The sky has no {}.", place.replace('.', " "));
+    let (list, at) = place.split_once('.').ok_or_else(missing)?;
+    let at: usize = at.parse().map_err(|_| missing())?;
+    document
+        .get_mut(list)
+        .and_then(Item::as_array_of_tables_mut)
+        .and_then(|list| list.get_mut(at.checked_sub(1)?))
+        .ok_or_else(missing)
+}
+
+fn change_document(document: &mut DocumentMut, change: &Change) -> Result<(), String> {
+    match change {
+        Change::Set(place, value) => {
+            let (table, key) = table_at(document, place)?;
+            table[&key] = value.clone();
+        }
+        Change::Place(light, bearing, height) => {
+            let toward = light_placed(*bearing, *height).to_array().map(f64::from);
+            light_at(document, light)?["toward"] = numbers(&toward);
+        }
+        Change::AddSun => {
+            let mut table = Table::new();
+            let toward = light_placed(0.0, 45.0).to_array().map(f64::from);
+            table["toward"] = numbers(&toward);
+            table["colour"] = numbers(&[0.7, 0.65, 0.55]);
+            document
+                .entry("sun")
+                .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+                .as_array_of_tables_mut()
+                .ok_or("`sun` is not a list")?
+                .push(table);
+        }
+        Change::Remove(light) => {
+            light_at(document, light)?;
+            let (list, at) = light.split_once('.').ok_or("no such light")?;
+            let at: usize = at.parse().map_err(|_| "no such light")?;
+            if let Some(lights) = document[list].as_array_of_tables_mut() {
+                lights.remove(at - 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Makes `change` in the draft and in the drawn scene. A change that the
+/// game would refuse in a sky file changes nothing.
+pub(crate) fn apply(state: &mut EditorState, change: &Change) -> Result<(), String> {
+    let draft = draft(state)?;
+    let mut document = draft.document.clone();
+    change_document(&mut document, change)?;
+    let sky = Sky::of(document.as_table())?;
+    draft.document = document;
+    draft.sky = Arc::new(sky);
+    Ok(())
+}
+
+/// The file the project saves its sky in.
+fn own_file(state: &EditorState) -> PathBuf {
+    let project = &state.editor.project;
+    project
+        .folder
+        .join("sky")
+        .join(format!("{}.toml", project.module))
+}
+
+/// Writes the draft to the project.
+pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
+    let path = own_file(state);
+    let Some(draft) = state.sky_draft.as_mut().filter(|draft| draft.unsaved()) else {
+        return Ok(());
+    };
+    let text = draft.document.to_string();
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(failed)?;
+    }
+    let fresh = path.with_extension("toml.new");
+    std::fs::write(&fresh, &text).map_err(failed)?;
+    std::fs::rename(&fresh, &path).map_err(failed)?;
+    draft.saved = text;
+    draft.source = Some(path.display().to_string());
+    state.say(format!("Saved the sky to {}.", path.display()));
+    Ok(())
+}
+
+/// Goes back to the sky as it was last read or saved.
+pub(crate) fn revert(state: &mut EditorState) {
+    let Some(draft) = state.sky_draft.as_mut() else {
+        return;
+    };
+    let saved = draft.saved.parse::<DocumentMut>().ok();
+    let saved = saved.and_then(|document| Some((Sky::of(document.as_table()).ok()?, document)));
+    match saved {
+        Some((sky, document)) => {
+            draft.sky = Arc::new(sky);
+            draft.document = document;
+        }
+        None => state.sky_draft = None,
+    }
+}
+
+/// Hands the draft's sky to the drawn scene, or the sky file's own when there
+/// is no draft. `SkyNow` takes it in the same frame.
+pub(crate) fn show_draft(
+    mut state: ResMut<EditorState>,
+    scene: Option<ResMut<SceneContent>>,
+    now: Res<SkyNow>,
+) {
+    let Some(mut scene) = scene else { return };
+    let suns = now.suns(Reader::Editor);
+    if state.suns_now != suns {
+        state.suns_now = suns;
+    }
+    let loaded = &mut scene.bypass_change_detection().0;
+    let drafted = (state.sky_draft.as_ref())
+        .filter(|draft| draft.module.eq_ignore_ascii_case(loaded.area_data.area()))
+        .map(|draft| Arc::clone(&draft.sky));
+    let wanted = drafted
+        .or_else(|| loaded.area_data.sky())
+        .filter(|_| !kjk_game::light_mode::classic());
+    let same = match (&loaded.sky.file, &wanted) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        loaded.sky.file = wanted;
+    }
+}
+
+/// What the `sky` commands take.
+const USAGE: &str = "sky set PLACE VALUE... (such as sky set air.dust 4, sky set sun.1.colour 0.7 0.6 0.5, sky set draw calculated), sky place sun.1 BEARING HEIGHT, sky add sun, sky remove sun.2, sky show, sky save or sky revert";
+
+/// `sky ...`, from the console and the agent link. Gives what to answer.
+pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String, String> {
+    let read = |word: &str| -> Result<f64, String> {
+        (word.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("{word} is not a number"))
+    };
+    let change = match words {
+        ["show"] => return Ok(draft(state)?.document.to_string()),
+        ["save"] => return save(state).map(|()| "the sky is saved".into()),
+        ["revert"] => {
+            revert(state);
+            return Ok("the sky is as its file has it".into());
+        }
+        ["add", "sun"] => Change::AddSun,
+        ["remove", light] => Change::Remove(light.to_string()),
+        ["place", light, bearing, height] => Change::Place(
+            light.to_string(),
+            read(bearing)? as f32,
+            read(height)? as f32,
+        ),
+        ["set", "draw", how] => Change::Set("draw".into(), toml_edit::value(*how)),
+        ["set", "replaces", rooms @ ..] => Change::Set(
+            "replaces".into(),
+            Item::Value(Value::Array(rooms.iter().copied().collect())),
+        ),
+        ["set", place, values @ ..] if !values.is_empty() => {
+            let values: Vec<f64> = values
+                .iter()
+                .map(|word| read(word))
+                .collect::<Result<_, _>>()?;
+            Change::Set(place.to_string(), numbers(&values))
+        }
+        _ => return Err(USAGE.into()),
+    };
+    apply(state, &change)?;
+    Ok("the sky is changed".into())
+}
+
+/// A number of the file as a slider.
+struct Slider<'a> {
+    place: &'a str,
+    label: &'a str,
+    hint: &'a str,
+    range: std::ops::RangeInclusive<f64>,
+    log: bool,
+}
+
+fn slider(ui: &mut egui::Ui, changes: &mut Vec<Change>, value: f64, slider: Slider) {
+    let mut value = value;
+    ui.label(slider.label).on_hover_text(slider.hint);
+    let control = egui::Slider::new(&mut value, slider.range)
+        .logarithmic(slider.log)
+        .smallest_positive(0.001)
+        .max_decimals(4)
+        .clamping(egui::SliderClamping::Never);
+    if ui.add(control).changed() {
+        changes.push(Change::number(slider.place, value));
+    }
+    ui.end_row();
+}
+
+/// A colour of the file, whose parts are the levels a screen shows.
+fn colour(
+    ui: &mut egui::Ui,
+    changes: &mut Vec<Change>,
+    (place, label, hint): (&str, &str, &str),
+    value: [f64; 3],
+) {
+    let mut rgb = value.map(|part| part as f32);
+    ui.label(label).on_hover_text(hint);
+    ui.horizontal(|ui| {
+        // The button takes linear light.
+        let gamma = kjk_game::stored_fill::GAMMA;
+        let mut shown = rgb.map(|level| level.powf(gamma));
+        let mut changed = ui.color_edit_button_rgb(&mut shown).changed();
+        if changed {
+            rgb = shown.map(|light| light.powf(1.0 / gamma));
+        }
+        for part in &mut rgb {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(part)
+                        .speed(0.002)
+                        .range(0.0..=4.0)
+                        .max_decimals(3),
+                )
+                .changed();
+        }
+        if changed {
+            changes.push(Change::Set(place.into(), numbers(&rgb.map(f64::from))));
+        }
+    });
+    ui.end_row();
+}
+
+fn grid(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(name).num_columns(2).show(ui, inside);
+}
+
+/// The Sky window.
+pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_sky {
+        return;
+    }
+    let mut open = true;
+    let mut changes: Vec<Change> = Vec::new();
+    let mut asked: Option<&'static str> = None;
+    let problems: Vec<String> = crate::workspace::sky_problems(state).collect();
+    let opened = draft(state).map(|draft| {
+        (
+            Arc::clone(&draft.sky),
+            draft.source.clone(),
+            draft.unsaved(),
+            draft.document.contains_key("soft_light"),
+        )
+    });
+    egui::Window::new("Sky")
+        .open(&mut open)
+        .default_width(400.0)
+        .show(ctx, |ui| {
+            let (sky, source, unsaved, has_soft_light) = match &opened {
+                Ok(opened) => opened,
+                Err(why) => {
+                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), why);
+                    return;
+                }
+            };
+            let from = source.as_deref().map_or_else(
+                || "This area has no sky file. It starts with the suns of its light.".into(),
+                |source| format!("From {source}"),
+            );
+            ui.label(egui::RichText::new(from).small().weak());
+            for problem in &problems {
+                ui.colored_label(egui::Color32::from_rgb(255, 110, 110), problem);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(*unsaved, egui::Button::new("Save sky"))
+                    .on_hover_text("Save the sky to this project's sky folder.")
+                    .clicked()
+                {
+                    asked = Some("save");
+                }
+                if ui
+                    .add_enabled(*unsaved, egui::Button::new("Revert"))
+                    .on_hover_text("Go back to the sky as it was last saved.")
+                    .clicked()
+                {
+                    asked = Some("revert");
+                }
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                lights(ui, &mut changes, sky);
+                egui::CollapsingHeader::new("Soft light").show(ui, |ui| {
+                    grid(ui, "sky soft light", |ui| {
+                        colour(
+                            ui,
+                            &mut changes,
+                            ("soft_light", "Color", "What a surface that sees the whole sky shows of it. Bake the lighting again to see it."),
+                            sky.soft_light.unwrap_or([0.0; 3]),
+                        );
+                        slider(ui, &mut changes, sky.shadow_width.unwrap_or(0.0), Slider {
+                            place: "shadow_width",
+                            label: "Shadow width",
+                            hint: "Half the width of each sun for the bake, in radians. More makes softer baked shadows.",
+                            range: 0.0..=0.1,
+                            log: false,
+                        });
+                    });
+                    if !has_soft_light {
+                        ui.label(egui::RichText::new("The bake gets no soft light until a color is set.").small().weak());
+                    }
+                });
+                look(ui, &mut changes, sky);
+            });
+        });
+    state.show_sky = open;
+    match asked {
+        Some("save") => {
+            if let Err(why) = save(state) {
+                state.say(why);
+            }
+        }
+        Some(_) => revert(state),
+        None => {}
+    }
+    for change in changes {
+        if let Err(why) = apply(state, &change) {
+            state.say(why);
+        }
+    }
+}
+
+/// The suns and the moons.
+fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
+    let mut counts = [0; 2];
+    for light in &sky.lights {
+        let list = if light.moon { "moon" } else { "sun" };
+        counts[usize::from(light.moon)] += 1;
+        let at = format!("{list}.{}", counts[usize::from(light.moon)]);
+        let title = format!(
+            "{} {}",
+            if light.moon { "Moon" } else { "Sun" },
+            counts[usize::from(light.moon)]
+        );
+        egui::CollapsingHeader::new(title)
+            .default_open(true)
+            .show(ui, |ui| {
+                let (bearing, height) = light_seen_at(light);
+                grid(ui, &at, |ui| {
+                    let (mut b, mut h) = (bearing, height);
+                    ui.label("Azimuth").on_hover_text(
+                        "Horizontal angle in degrees (counter-clockwise from east).",
+                    );
+                    let turned = ui.add(
+                        egui::Slider::new(&mut b, -180.0..=180.0)
+                            .suffix("°")
+                            .max_decimals(1)
+                            .clamping(egui::SliderClamping::Never),
+                    );
+                    ui.end_row();
+                    ui.label("Elevation")
+                        .on_hover_text("Angle above the horizon (90° = directly overhead).");
+                    let raised = ui.add(
+                        egui::Slider::new(&mut h, -20.0..=89.9)
+                            .suffix("°")
+                            .max_decimals(1)
+                            .clamping(egui::SliderClamping::Never),
+                    );
+                    ui.end_row();
+                    if turned.changed() || raised.changed() {
+                        changes.push(Change::Place(at.clone(), b, h));
+                    }
+                    let place = |key: &str| format!("{at}.{key}");
+                    colour(
+                        ui,
+                        changes,
+                        (
+                            &place("colour"),
+                            "Color",
+                            "What a surface that faces it shows of its light.",
+                        ),
+                        light.colour,
+                    );
+                    for (key, label, value, range, log, hint) in [
+                        (
+                            "size_deg",
+                            "Disc size",
+                            light.size_deg,
+                            0.0..=10.0,
+                            true,
+                            "How wide its disc is seen, in degrees. The Earth's sun is 0.53.",
+                        ),
+                        (
+                            "brightness",
+                            "Disc brightness",
+                            light.brightness,
+                            0.0..=200.0,
+                            true,
+                            "The disc against its light on a surface.",
+                        ),
+                        (
+                            "glow",
+                            "Glow",
+                            light.glow,
+                            0.0..=0.5,
+                            true,
+                            "The glow close around the disc, against the disc.",
+                        ),
+                    ] {
+                        slider(
+                            ui,
+                            changes,
+                            value,
+                            Slider {
+                                place: &place(key),
+                                label,
+                                hint,
+                                range,
+                                log,
+                            },
+                        );
+                    }
+                });
+                if ui.small_button("Remove").clicked() {
+                    changes.push(Change::Remove(at.clone()));
+                }
+            });
+    }
+    if sky.lights.len() < kjk_game::sky_file::MOST_LIGHTS && ui.button("Add sun").clicked() {
+        changes.push(Change::AddSun);
+    }
+}
+
+/// The calculated sky's air, its ground and its colours.
+fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
+    ui.separator();
+    let mut calculated = sky.calculated;
+    if ui
+        .checkbox(&mut calculated, "Calculated sky")
+        .on_hover_text(
+            "Draw a sky worked out from the air and the suns, in place of the game's sky rooms.",
+        )
+        .changed()
+    {
+        let how = if calculated { "calculated" } else { "original" };
+        changes.push(Change::Set("draw".into(), toml_edit::value(how)));
+    }
+    if !sky.calculated {
+        return;
+    }
+    let mut rooms = sky.replaces.join(", ");
+    ui.horizontal(|ui| {
+        ui.label("Replaces")
+            .on_hover_text("The game's sky rooms that are hidden, with commas between them.");
+        let response = ui.add(egui::TextEdit::singleline(&mut rooms).desired_width(220.0));
+        if response.changed() {
+            let names: Array = rooms
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .collect();
+            changes.push(Change::Set(
+                "replaces".into(),
+                Item::Value(Value::Array(names)),
+            ));
+        }
+    });
+    let air = &sky.air;
+    egui::CollapsingHeader::new("Air").default_open(true).show(ui, |ui| {
+        grid(ui, "sky air", |ui| {
+            for (place, label, value, range, log, hint) in [
+                ("air.brightness", "Brightness", air.brightness, 0.0..=5.0, false, "How bright the sky is against the suns' light."),
+                ("air.white_suns", "White suns", air.white_suns, 0.0..=1.0, false, "How far the suns that light the air are white. Warm suns turn the sky gray."),
+                ("air.gas", "Gas", air.gas, 0.0..=10.0, true, "The gas that makes a sky blue. 1 is the Earth's."),
+                ("air.dust", "Dust", air.dust, 0.0..=50.0, true, "The dust that bleaches the horizon and glows around the suns. 1 is clear air on the Earth."),
+                ("air.dust_height_km", "Dust height", air.dust_height_km, 0.05..=10.0, true, "How high the dust reaches, in kilometers."),
+                ("air.dust_forward", "Dust glare", air.dust_forward, 0.0..=0.98, false, "More makes a brighter, smaller haze around the suns."),
+                ("air.ozone", "Ozone", air.ozone, 0.0..=10.0, true, "Deepens the blue overhead."),
+                ("air.gas_height_km", "Gas height", air.gas_height_km, 0.5..=30.0, true, "How high the gas reaches, in kilometers."),
+                ("air.planet_km", "Planet radius", air.planet_km, 500.0..=20_000.0, true, "In kilometers. A small planet has a thin band of haze."),
+            ] {
+                slider(ui, changes, value, Slider { place, label, hint, range, log });
+            }
+            colour(ui, changes, ("air.gas_colour", "Gas color", "What the gas's own color is times. White is the Earth's air."), air.gas_colour);
+            colour(ui, changes, ("air.dust_colour", "Dust color", "The share of each color the dust scatters, up to 1. It absorbs the rest."), air.dust_colour);
+        });
+    });
+    egui::CollapsingHeader::new("Mood")
+        .default_open(true)
+        .show(ui, |ui| {
+            grid(ui, "sky mood", |ui| {
+                colour(
+                    ui,
+                    changes,
+                    (
+                        "top.colour",
+                        "Top color",
+                        "What the sky shows straight up at a strength of 1.",
+                    ),
+                    sky.top.colour,
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.top.strength,
+                    Slider {
+                        place: "top.strength",
+                        label: "Top strength",
+                        hint: "0 keeps the calculated color.",
+                        range: 0.0..=1.0,
+                        log: false,
+                    },
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.top_reach,
+                    Slider {
+                        place: "top.reach",
+                        label: "Top falloff",
+                        hint: "More keeps the pull closer to the top.",
+                        range: 0.05..=4.0,
+                        log: true,
+                    },
+                );
+                colour(
+                    ui,
+                    changes,
+                    (
+                        "horizon.colour",
+                        "Horizon color",
+                        "What the sky shows just over the horizon at a strength of 1.",
+                    ),
+                    sky.horizon.colour,
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.horizon.strength,
+                    Slider {
+                        place: "horizon.strength",
+                        label: "Horizon strength",
+                        hint: "0 keeps the calculated color.",
+                        range: 0.0..=1.0,
+                        log: false,
+                    },
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.horizon_height_deg,
+                    Slider {
+                        place: "horizon.height_deg",
+                        label: "Horizon height",
+                        hint: "How high over the horizon the pull reaches, in degrees.",
+                        range: 0.1..=45.0,
+                        log: true,
+                    },
+                );
+                colour(
+                    ui,
+                    changes,
+                    (
+                        "ground.colour",
+                        "Far ground",
+                        "The flat ground from the area to the horizon.",
+                    ),
+                    sky.ground,
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.ground_veil_deg,
+                    Slider {
+                        place: "ground.veil_deg",
+                        label: "Ground haze",
+                        hint: "How far below the horizon dust hides the far ground, in degrees.",
+                        range: 0.0..=30.0,
+                        log: true,
+                    },
+                );
+            });
+        });
+}

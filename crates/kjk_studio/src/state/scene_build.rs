@@ -1340,6 +1340,11 @@ fn apply_reload(
         kjk_game::viewer::forget_files(&paths);
         state.setup.resolver = data.with_model_files(&state.setup.resolver);
     }
+    // A sky file changed on disk takes the place of what the Sky window has.
+    // `sky::show_draft` hands the new one to the scene.
+    if changed.has(System::Sky) {
+        state.sky_draft = None;
+    }
     // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
@@ -1450,9 +1455,6 @@ pub(crate) fn apply_area_change(
     // Not a change of the scene: what spawns it again is a redo.
     let loaded = &mut scene.bypass_change_detection().0;
     loaded.area_data = std::sync::Arc::clone(&data);
-    if changed.has(System::Sky) {
-        loaded.sky.file = data.sky().filter(|_| !kjk_game::light_mode::classic());
-    }
     let mut walls = false;
     if changed.has(System::Look) || changed.has(System::Lights) {
         if changed.has(System::Look) {

@@ -389,6 +389,7 @@ pub(crate) fn register_systems(app: &mut App) {
         (
             state::watch_area,
             state::apply_area_change,
+            crate::sky::show_draft,
             state::watch_bake_sky,
             state::redraw,
             state::apply_flora,
@@ -715,6 +716,7 @@ pub(crate) fn ui_command(
         ["tab", "lamps"] => ui.tab = Tab::Lamps,
         ["tab", "effects"] => ui.tab = Tab::Effects,
         ["levels", on @ ("on" | "off")] => state.show_levels = *on == "on",
+        ["sky", on @ ("on" | "off")] => state.show_sky = *on == "on",
         ["search", rest @ ..] => ui.asset_search = rest.join(" "),
         ["elsewhere", on @ ("on" | "off")] => ui.assets_elsewhere = *on == "on",
         ["find", rest @ ..] => ui.outliner_search = rest.join(" "),

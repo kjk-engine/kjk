@@ -617,6 +617,10 @@ pub(super) fn command_words(
             state.editor.select(Some(Target::Room(at)), false);
         }
         ["select", "sun"] => state.editor.select(Some(Target::Sun), false),
+        ["sky", rest @ ..] => {
+            let said = crate::sky::command(state, rest)?;
+            state.answer = Some(said);
+        }
         ["sun", "game"] => state.apply(Edit::SetSun(None)),
         ["sun", field, rest @ ..] => {
             let middle = state.editor.level_middle;
