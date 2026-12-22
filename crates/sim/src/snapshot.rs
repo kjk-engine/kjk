@@ -1796,7 +1796,7 @@ impl Snapshot {
     /// interned cold sheets, and cached `SharedSections` wire blobs (`Seam 7+`)
     /// so unchanged mod sections avoid re-encoding and giant state allocations.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = Gathered::new();
         let mut buf = Writer::default();
         self.encode_head(&mut buf);
         hasher.update(&buf.0);
@@ -1829,7 +1829,7 @@ impl Snapshot {
             .mod_kv
             .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
         hasher.update(&mod_kv);
-        SnapshotHash(*hasher.finalize().as_bytes())
+        hasher.finish()
     }
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
@@ -2704,15 +2704,21 @@ impl Snapshot {
 
     /// One entity's record split into per-tick hot bytes and memoized cold sheet bytes.
     pub fn record_parts(entity: &EntityState) -> EntityPart {
-        let mut hot = Writer::default();
-        encode_entity_hot(entity, &mut hot);
+        thread_local! {
+            static SCRATCH: RefCell<Writer> = RefCell::default();
+        }
+        let hot = SCRATCH.with_borrow_mut(|scratch| {
+            scratch.0.clear();
+            encode_entity_hot(entity, scratch);
+            Arc::from(scratch.0.as_slice())
+        });
         let cold = match &entity.sheet {
             None => absent_cold_byte(),
             Some(sheet) => intern_sheet_bytes(sheet),
         };
         EntityPart {
             id: entity.id,
-            hot: Arc::from(hot.0),
+            hot,
             cold,
             mods: crate::components::empty_entity_mods(),
         }
@@ -3811,6 +3817,48 @@ impl Default for Parts {
     }
 }
 
+/// BLAKE3 with its bytes collected first. It hashes many blocks at once, but
+/// only within one `update`, and an entity's record is about one block long.
+/// The hash is the same however the bytes are cut.
+struct Gathered {
+    hasher: blake3::Hasher,
+    waiting: Vec<u8>,
+}
+
+impl Gathered {
+    const MOST: usize = 64 * 1024;
+
+    fn new() -> Gathered {
+        Gathered {
+            hasher: blake3::Hasher::new(),
+            waiting: Vec::with_capacity(Gathered::MOST),
+        }
+    }
+
+    fn update(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let room = Gathered::MOST - self.waiting.len();
+            let (now, later) = bytes.split_at(room.min(bytes.len()));
+            self.waiting.extend_from_slice(now);
+            bytes = later;
+            if self.waiting.len() == Gathered::MOST {
+                self.hasher();
+            }
+        }
+    }
+
+    /// The hasher itself, with everything so far in it.
+    fn hasher(&mut self) -> &mut blake3::Hasher {
+        self.hasher.update(&self.waiting);
+        self.waiting.clear();
+        &mut self.hasher
+    }
+
+    fn finish(mut self) -> SnapshotHash {
+        SnapshotHash(*self.hasher().finalize().as_bytes())
+    }
+}
+
 impl Parts {
     /// The whole encoding (`Snapshot::encode`'s bytes).
     pub fn bytes(&self) -> Vec<u8> {
@@ -3826,7 +3874,7 @@ impl Parts {
     /// the tail (hot + cold), `mod_components`, and `mod_kv`, not
     /// authority-only sections or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = Gathered::new();
         hasher.update(&self.head);
         hasher.update(&self.count().to_le_bytes());
         for entity in &self.entities {
@@ -3840,10 +3888,10 @@ impl Parts {
         crate::components::hash_sections_from_parts(
             &self.mod_components,
             &self.entities,
-            &mut hasher,
+            hasher.hasher(),
         );
         hasher.update(&self.mod_kv);
-        SnapshotHash(*hasher.finalize().as_bytes())
+        hasher.finish()
     }
 
     /// The encoding up to `authority_components` and the stash's bytes.
