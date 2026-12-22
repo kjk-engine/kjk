@@ -89,6 +89,9 @@ pub enum ErrorCode {
     BadRequest,
     /// kjk cannot find the game that the request needs.
     GameNotFound,
+    /// kjk finds no files in the library folder that profiles use, such as
+    /// on a disk that is not connected.
+    LibraryMissing,
     /// Reading or writing a file failed.
     Io,
 }
@@ -111,6 +114,7 @@ impl ErrorCode {
             ErrorCode::PlanNotFound => "PLAN_NOT_FOUND",
             ErrorCode::BadRequest => "BAD_REQUEST",
             ErrorCode::GameNotFound => "GAME_NOT_FOUND",
+            ErrorCode::LibraryMissing => "LIBRARY_MISSING",
             ErrorCode::Io => "IO",
         }
     }

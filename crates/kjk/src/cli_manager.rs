@@ -364,6 +364,11 @@ pub enum ManageCommand {
     Folders {
         #[arg(long)]
         library: Option<PathBuf>,
+        /// Move the library although kjk does not find the files of the old
+        /// one, such as when its disk is broken. The mods from it are paused
+        /// until you add them again.
+        #[arg(long, requires = "library")]
+        without_old_files: bool,
         #[arg(long, value_parser = ["on", "off"])]
         keep_downloads: Option<String>,
         #[command(flatten)]
@@ -704,6 +709,10 @@ fn reply_text(reply: &Reply) -> String {
             reply.rev
         )),
         (true, true) => lines.push("This would change the mods. Nothing was written.".to_string()),
+        (true, false) if !reply.restored.is_empty() => lines.push(format!(
+            "The files of {} are back in the library.",
+            reply.restored.join(", ")
+        )),
         (true, false) => lines.push(format!("Saved as revision {}.", reply.rev)),
     }
     if let (Some(profile), Some(health)) = (&reply.profile, &reply.health) {
@@ -1123,12 +1132,14 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
         }
         C::Folders {
             library,
+            without_old_files,
             keep_downloads,
             flags,
         } => {
             let change = folders::Change {
                 library,
                 keep_downloads: keep_downloads.map(|word| word == "on"),
+                without_old_files,
             };
             // A move shows its progress on one line of standard error.
             let mut shown = false;
@@ -1153,8 +1164,13 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 } else {
                     "kjk keeps no copy of the archives that you add.".to_string()
                 };
+                let library = folders.library.display();
                 let mut lines = vec![
-                    format!("The library is in {}.", folders.library.display()),
+                    if folders.library_exists {
+                        format!("The library is in {library}.")
+                    } else {
+                        format!("The library is in {library}, and that folder is not there.")
+                    },
                     keeping,
                 ];
                 if let Some(moved) = &changed.moved {

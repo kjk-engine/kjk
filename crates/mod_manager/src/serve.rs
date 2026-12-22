@@ -46,7 +46,9 @@
 //!   ([`crate::export`]).
 //! - `folders` with an optional `library` (a folder to move the library to)
 //!   and `keep_downloads` (`true` or `false`). Only the player may change
-//!   them ([`crate::folders`]).
+//!   them ([`crate::folders`]). kjk refuses a move with `LIBRARY_MISSING`
+//!   when it finds no files in the old library and profiles use mods from
+//!   it. With `without_old_files` set to `true`, the move goes on.
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc;
@@ -125,6 +127,9 @@ pub fn start_error_line(error: &Error) -> String {
 ///   beside `foundation`. The reply to a change or a dry run lists the mods
 ///   that the change pauses in `pauses`, and those that it brings back in
 ///   `resumes`.
+/// - `library_missing`: `folders` says in `library_exists` whether the
+///   library folder is there, and a move away from a missing library is
+///   refused with `LIBRARY_MISSING` unless `without_old_files` is `true`.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -142,6 +147,7 @@ pub const FEATURES: &[&str] = &[
     "play_game",
     "check",
     "game_setup",
+    "library_missing",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -208,6 +214,8 @@ struct Message {
     library: Option<std::path::PathBuf>,
     #[serde(default)]
     keep_downloads: Option<bool>,
+    #[serde(default)]
+    without_old_files: bool,
     /// The text of `files`.
     #[serde(default)]
     query: Option<String>,
@@ -424,6 +432,7 @@ impl Session<'_> {
                 let change = folders::Change {
                     library: message.library.clone(),
                     keep_downloads: message.keep_downloads,
+                    without_old_files: message.without_old_files,
                 };
                 let mut progress = |step: import::Progress| self.progress(&message.id, &step);
                 to_value(folders::change(

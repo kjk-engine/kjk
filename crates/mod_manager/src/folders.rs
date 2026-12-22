@@ -27,7 +27,7 @@ use crate::import::Progress;
 use crate::issues::stamps_of;
 use crate::paths::clean;
 use crate::store::State;
-use crate::{Error, Paths, Result, fsio, live, store};
+use crate::{Error, ErrorCode, Paths, Result, fsio, live, store};
 
 /// The `settings.json` key of the library folder. kjk uses
 /// `<kjk>/mods/library` when the key is missing.
@@ -50,6 +50,9 @@ pub const ONLY_YOU_FOLDERS: &str = "Only you can change the mods folders, on the
 pub struct Folders {
     /// The library folder.
     pub library: PathBuf,
+    /// Whether the library folder is there. It is not there before the
+    /// player adds the first mod, and while its disk is not connected.
+    pub library_exists: bool,
     /// The library folder of a player who never moved it,
     /// `<kjk>/mods/library`.
     pub default_library: PathBuf,
@@ -65,8 +68,10 @@ impl Folders {
         let keep = store::read_settings(paths)
             .ok()
             .and_then(|settings| settings.get(KEEP_DOWNLOADS_KEY).cloned());
+        let library = paths.library();
         Folders {
-            library: paths.library(),
+            library_exists: library.is_dir(),
+            library,
             default_library: paths.default_library(),
             downloads: paths.downloads(),
             keep_downloads: keep.as_ref().and_then(Value::as_str) == Some("true"),
@@ -80,6 +85,10 @@ pub struct Change {
     /// The folder to move the library to.
     pub library: Option<PathBuf>,
     pub keep_downloads: Option<bool>,
+    /// Moves the library although kjk does not find the old folder and
+    /// profiles use mods from it. Those mods are then paused until the
+    /// player adds them again.
+    pub without_old_files: bool,
 }
 
 /// The answer to a change of the mods folders.
@@ -120,7 +129,7 @@ pub fn change(
         access::only_person(caller, ONLY_YOU_FOLDERS)?;
     }
     let moved = match &change.library {
-        Some(to) => move_library(paths, to, progress)?,
+        Some(to) => move_library(paths, to, change.without_old_files, progress)?,
         None => None,
     };
     if let Some(on) = change.keep_downloads {
@@ -158,6 +167,40 @@ fn library_files(library: &Path) -> Result<Vec<LibraryFile>> {
             Ok((rel, path, size))
         })
         .collect()
+}
+
+/// Refuses to move the library away from the folder `from`, in which kjk
+/// found no file, when a profile uses mods from it. The disk of the folder is
+/// probably not connected, and after the move every profile would name mods
+/// that are not there.
+fn check_old_files(paths: &Paths, from: &Path) -> Result<()> {
+    let base = paths.profiles();
+    let users: Vec<String> = (store::profile_slugs(paths).into_iter())
+        .filter(|slug| {
+            store::read_profile(paths, slug)
+                .is_ok_and(|profile| crate::bus::uses_dir(&profile, &base, from))
+        })
+        .collect();
+    if users.is_empty() {
+        return Ok(());
+    }
+    let what = if from.is_dir() {
+        format!("The library folder {} is empty", from.display())
+    } else {
+        format!("kjk cannot find the library folder {}", from.display())
+    };
+    let (profiles, use_mods) = match users.len() {
+        1 => ("the profile", "uses"),
+        _ => ("the profiles", "use"),
+    };
+    Err(Error::new(
+        ErrorCode::LibraryMissing,
+        format!(
+            "{what}, and {profiles} {} {use_mods} mods from it. The library stays where it is.",
+            users.join(", ")
+        ),
+    )
+    .hint("connect the disk of that folder and try again, or add --without-old-files to go on without those mods"))
 }
 
 /// The real place of the folder `path`, with its links followed and in the
@@ -405,7 +448,10 @@ fn copy_and_check(
 /// `None` when the library is there already. kjk refuses the move while kjk
 /// runs, because the game reads the library's files. It also refuses a
 /// second move while one runs: this move keeps the lock file
-/// [`Paths::move_lock`] from its first check until its last delete.
+/// [`Paths::move_lock`] from its first check until its last delete. When the
+/// old library has no files and a profile uses mods from it, kjk refuses the
+/// move with [`ErrorCode::LibraryMissing`] unless `without_old_files` is
+/// true.
 ///
 /// 1. kjk copies every file of the library into `to`, without the lock of
 ///    the mods folder, and checks each copy.
@@ -418,6 +464,7 @@ fn copy_and_check(
 pub fn move_library(
     paths: &Paths,
     to: &Path,
+    without_old_files: bool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Option<Moved>> {
     let lock = paths.move_lock();
@@ -443,6 +490,9 @@ pub fn move_library(
     }
     check_place(paths, &from, to)?;
     let files = library_files(&from)?;
+    if files.is_empty() && !without_old_files {
+        check_old_files(paths, &from)?;
+    }
     let target = Target::claim(paths, to, &files)?;
     let moved = copy_and_check(&files, to, progress).and_then(|()| {
         let _lock = store::lock(paths)?;

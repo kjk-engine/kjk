@@ -312,6 +312,11 @@ pub struct Reply {
     /// The mods that kjk paused before the change and that load after it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resumes: Vec<String>,
+    /// The mods of the profile whose missing files the change puts back into
+    /// the library, when it changes nothing else. Such a change makes no
+    /// revision.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restored: Vec<String>,
     /// One answer per command, such as the slug of a new profile.
     pub results: Vec<Value>,
     /// The AI session that the change belongs to.
@@ -514,9 +519,11 @@ impl Service {
             .collect();
         let mut work = Work::new(&self.paths, &request.target)?;
         let target_before = work.target().ok();
+        // A mod whose files are missing from the library counts as missing
+        // before the change, although the change adds its files again.
         let before = target_before
             .as_deref()
-            .map(|slug| work.look(slug, &staged))
+            .map(|slug| work.look(slug, &[]))
             .unwrap_or_else(Look::default);
         let active_before = active_slugs(&work.settings);
         let mut results = Vec::new();
@@ -554,6 +561,22 @@ impl Service {
         } else {
             ((after.issues.clone(), Vec::new()), Vec::new(), Vec::new())
         };
+        // Adding a mod again can change its missing files alone, because the
+        // profile names them already.
+        let restored: Vec<String> = match target.as_deref() {
+            Some(slug) if profiles.is_empty() && settings.is_empty() => {
+                let profile = work.profile(slug)?;
+                (profile.layers.iter())
+                    .filter(|layer| {
+                        staged
+                            .iter()
+                            .any(|(content, _)| layer.path.as_ref() == Some(content))
+                    })
+                    .map(|layer| layer.name.clone())
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         // The running game plays the profiles that were active when it
         // started. A change to one of them, or a change of the active
         // profile, waits for the next start.
@@ -566,10 +589,14 @@ impl Service {
             ok: true,
             changed: !profiles.is_empty()
                 || !settings.is_empty()
-                || !work.library_deletes.is_empty(),
+                || !work.library_deletes.is_empty()
+                || !restored.is_empty(),
             rev: state.rev,
             applies_on_next_start: running
-                && (!settings.is_empty() || profiles.keys().any(|slug| active.contains(slug))),
+                && (!settings.is_empty()
+                    || profiles.keys().any(|slug| active.contains(slug))
+                    || (!restored.is_empty()
+                        && target.as_ref().is_some_and(|slug| active.contains(slug)))),
             dry_run: request.dry_run,
             health,
             profile: target,
@@ -577,6 +604,7 @@ impl Service {
             issues_solved,
             pauses,
             resumes,
+            restored,
             results,
             session: session.clone(),
             pending: None,
@@ -1520,7 +1548,7 @@ impl<'a> Work<'a> {
             } => {
                 let (entry, already_had) = added.next().expect("each add has a library entry");
                 self.add(&entry, option.as_deref(), *off, *at)
-                    .map(|changed| json!({ "changed": changed, "mod": entry.id, "library": entry.key(), "already_in_library": already_had }))
+                    .map(|changed| json!({ "changed": changed || !already_had, "mod": entry.id, "library": entry.key(), "already_in_library": already_had }))
             }
             ModCommand::Enable { name } => changed(self.edit(|p| set_enabled(p, name, true))?),
             ModCommand::Disable { name } => changed(self.edit(|p| set_enabled(p, name, false))?),
