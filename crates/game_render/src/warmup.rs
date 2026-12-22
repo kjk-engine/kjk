@@ -1528,10 +1528,18 @@ fn learn(
         ),
     >,
     over: Option<Res<OverCharactersList>>,
-    mut known: Local<HashSet<String>>,
+    mut known: Local<(Option<String>, HashSet<String>)>,
 ) {
     if odyssey.is_empty() && marked.is_empty() {
         return;
+    }
+    // The pairs remembered are each module's own, so a pair learned in one
+    // module is learned again in the next.
+    let module = module.as_deref().and_then(|m| m.0.as_deref());
+    let (known_module, known) = &mut *known;
+    if known_module.as_deref() != module {
+        *known_module = module.map(str::to_string);
+        known.clear();
     }
     let read = (&*meshes, &*shapes);
     let pairs = collect_pairs(
@@ -1546,7 +1554,7 @@ fn learn(
         .filter(|pair| known.insert(pair.clone()))
         .collect();
     if !new.is_empty()
-        && let Some(module) = module.as_deref().and_then(|m| m.0.as_deref())
+        && let Some(module) = module
     {
         remember_pairs(module, &new);
     }

@@ -97,9 +97,10 @@ fn waits(
 }
 
 /// Takes the meshes that wait (`waits`) out of each view's prepass. They
-/// are the meshes Bevy queued this frame, and every motion proxy, because a
-/// proxy's mesh can take a new main pass pipeline while the proxy keeps
-/// its own.
+/// are the meshes Bevy queued this frame, and every motion proxy that the
+/// view sees, because a proxy's mesh can take a new main pass pipeline
+/// while the proxy keeps its own. A proxy the view does not see is not
+/// drawn, and Bevy queues it again once the view sees it.
 #[allow(clippy::too_many_arguments)]
 fn hold(
     views: Query<(&ExtractedView, &RenderVisibleEntities)>,
@@ -111,7 +112,7 @@ fn hold(
     mut held: ResMut<Held>,
     mut opaque: Option<ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>>,
     mut mask: Option<ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>>,
-    mut queued: Local<MainEntityHashSet>,
+    (mut queued, mut candidates): (Local<MainEntityHashSet>, Local<Vec<MainEntity>>),
 ) {
     let (Some(pending), Some(main)) = (pending, main) else {
         return;
@@ -129,12 +130,23 @@ fn hold(
         if opaque_phase.is_none() && mask_phase.is_none() {
             continue;
         }
-        let candidates: Vec<MainEntity> = dirty
-            .iter_to_queue(key, visible, &view_pending.prev_frame, &mut queued)
-            .map(|(_, entity)| *entity)
-            .chain(stands.0.keys().copied())
-            .collect();
-        for entity in candidates {
+        // The visible lists are sorted, and a mesh's render world entity is
+        // always the placeholder, so they are sorted by the main world's.
+        let seen = |proxy: &MainEntity| {
+            visible
+                .entities_cpu_culling
+                .binary_search_by_key(proxy, |&(_, main)| main)
+                .is_ok()
+                || visible.entities_gpu_culling.contains_key(proxy)
+        };
+        candidates.clear();
+        candidates.extend(
+            dirty
+                .iter_to_queue(key, visible, &view_pending.prev_frame, &mut queued)
+                .map(|(_, entity)| *entity),
+        );
+        candidates.extend(stands.0.keys().filter(|proxy| seen(proxy)).copied());
+        for &entity in candidates.iter() {
             if !waits(entity, &stands.0, main, &compiled) {
                 continue;
             }
