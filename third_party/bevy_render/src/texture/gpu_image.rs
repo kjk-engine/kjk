@@ -200,6 +200,9 @@ impl RenderAsset for GpuImage {
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let had_data = image.data.is_some();
         let mut smaller = None;
+        // kjk: whether the previous texture is written into, so that its view
+        // is kept only then.
+        let mut reused = false;
         let texture = if let Some(prev) = previous_asset
             && prev.texture_descriptor == image.texture_descriptor
             && (!had_data
@@ -210,6 +213,12 @@ impl RenderAsset for GpuImage {
             && let Some(block_bytes) = image.texture_descriptor.format.block_copy_size(None)
         {
             if let Some(ref data) = image.data {
+                // kjk: the copy of the data takes memory that the driver can
+                // refuse too. The image then waits, as a texture that did
+                // not fit waits, and the program is told of the new data.
+                let scope = render_device
+                    .wgpu_device()
+                    .push_error_scope(ErrorFilter::OutOfMemory);
                 write_every_level(
                     render_queue,
                     &prev.texture,
@@ -218,7 +227,14 @@ impl RenderAsset for GpuImage {
                     block_bytes,
                     data,
                 );
+                if refused(scope) {
+                    not_fitted(id, render_device);
+                    return Err(PrepareAssetError::RetryNextUpdate(image));
+                }
+                stop_waiting(id);
+                tell_made(id, &image, &image, 0);
             }
+            reused = true;
 
             if !image.copy_on_resize {
                 // TODO else could clear here? probably not necessary as textures without data are only useful as render
@@ -281,12 +297,11 @@ impl RenderAsset for GpuImage {
         // writing into this one.
         let image = smaller.unwrap_or(image);
 
-        let texture_view = if let Some(prev) = previous_asset.as_ref()
-            && prev.texture_descriptor == image.texture_descriptor
-            && prev
-                .texture_descriptor
-                .usage
-                .contains(TextureUsages::COPY_DST)
+        // kjk: a view is kept only with the texture it views. A texture made
+        // anew, for example one reduced to the size of the previous one, got
+        // the previous texture's view, so it was never drawn.
+        let texture_view = if reused
+            && let Some(prev) = previous_asset.as_ref()
             && prev.texture_view_descriptor == image.texture_view_descriptor
         {
             prev.texture_view.clone()

@@ -184,6 +184,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      target `video_memory`. A texture that was made but whose data the
      driver had no memory for is destroyed at once, so that the next,
      smaller try can use its memory.
+   - An image replaced by one with the same descriptor writes its new data
+     into its old texture inside the same kind of error scope. When the
+     driver refuses the memory for that write, the image waits as above.
+     The image keeps its old texture view only when its old texture was
+     kept.
    - A texture whose longest side is 256 texels or less
      (`SMALLEST_SIDE_UNDER_BUDGET`) is never made smaller, and only the
      driver can refuse it.
