@@ -63,6 +63,10 @@ impl ServerRing {
         self.held.back()
     }
 
+    pub fn oldest(&self) -> Option<&Stepped> {
+        self.held.front()
+    }
+
     /// Snapshots held.
     pub fn len(&self) -> usize {
         self.held.len()

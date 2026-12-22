@@ -315,13 +315,17 @@ impl Outgoing {
 
     fn slice(&self, id: u16, part: u32) -> Slice<'_> {
         let start = part as usize * SLICE;
-        let end = (start + SLICE).min(self.data.len());
         Slice {
             id,
             part,
             count: self.count(),
-            data: &self.data[start..end],
+            data: &self.data[start..start + self.part_len(part)],
         }
+    }
+
+    /// The bytes of slice `part`: `SLICE` in all but the last.
+    fn part_len(&self, part: u32) -> usize {
+        (self.data.len() - part as usize * SLICE).min(SLICE)
     }
 }
 
@@ -582,6 +586,8 @@ pub struct Link {
     held_bytes: usize,
     held_slices: usize,
     delivered: VecDeque<Vec<u8>>,
+    /// Bytes of our messages the peer has acked, each byte counted once.
+    acked_bytes: u64,
 
     acked: VecDeque<u16>,
     broken: Option<&'static str>,
@@ -630,6 +636,7 @@ impl Link {
             held_bytes: 0,
             held_slices: 0,
             delivered: VecDeque::new(),
+            acked_bytes: 0,
             acked: VecDeque::new(),
             broken: None,
             jump: None,
@@ -697,6 +704,18 @@ impl Link {
         self.window_bytes
     }
 
+    /// Bytes of our messages the peer has acked since the link was made,
+    /// each byte counted once. The count grows as long as the reliable
+    /// channel moves.
+    pub fn acked_bytes(&self) -> u64 {
+        self.acked_bytes
+    }
+
+    /// Whether the window has room for a message of `len` bytes now.
+    pub fn has_room(&self, len: usize) -> bool {
+        self.window.len() < MAX_IN_FLIGHT && self.window_bytes + len <= MAX_WINDOW_BYTES
+    }
+
     /// Bytes of the peer's messages held for reassembly.
     pub fn held_bytes(&self) -> usize {
         self.held_bytes
@@ -711,7 +730,7 @@ impl Link {
         if data.len() > MAX_MESSAGE {
             return Err(LinkError::TooLarge { len: data.len() });
         }
-        if self.window.len() >= MAX_IN_FLIGHT || self.window_bytes + data.len() > MAX_WINDOW_BYTES {
+        if !self.has_room(data.len()) {
             return Err(LinkError::WindowFull);
         }
         let count = data.len().div_ceil(SLICE).max(1);
@@ -1201,6 +1220,7 @@ impl Link {
             {
                 part.acked = true;
                 message.acked += 1;
+                self.acked_bytes += message.part_len(slice.part) as u64;
             }
         }
         self.sent[slot].slices = slices;

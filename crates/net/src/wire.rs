@@ -22,7 +22,7 @@
 //!   received nothing yet, so its ack fields are zero and mean nothing).
 //!   Generation 4 would read as the magic's `K` (0x4B) and is never used.
 //!
-//! A session packet is the 19-byte `Header` followed by frames, each a
+//! A session packet is the 23-byte `Header` followed by frames, each a
 //! type byte, a varint length and that many bytes of payload, until the
 //! end of the datagram. A frame of a type this build does not know is
 //! skipped by its length, so a newer peer can add frames.

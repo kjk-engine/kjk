@@ -364,6 +364,9 @@ pub struct ClientStats {
     pub commands: u64,
     pub skipped: u64,
     pub held: u64,
+    /// Actions of this player's dropped because `CONTROL_QUEUE` messages
+    /// waited for the link already.
+    pub actions_dropped: u64,
     /// What the host reported of this seat's commands.
     pub host_late: u64,
     pub host_substituted: u64,
@@ -570,6 +573,9 @@ impl Play {
 /// The connected session.
 struct Session {
     link: Link,
+    /// Reliable messages waiting for room in `link`'s window, the oldest
+    /// first (`send_reliable`).
+    control_queue: VecDeque<Vec<u8>>,
     rate: TickRate,
     rules: Arc<sim::RuleBook>,
     seat: Seat,
@@ -849,6 +855,16 @@ impl Client {
         })
     }
 
+    /// The ticks whose seat commands it keeps, in the order it keeps them.
+    #[cfg(feature = "probes")]
+    pub fn seat_command_ticks(&self) -> Vec<u64> {
+        self.session().map_or_else(Vec::new, |session| {
+            (session.seat_commands.iter())
+                .map(|(tick, _)| *tick)
+                .collect()
+        })
+    }
+
     /// What it holds.
     pub fn memory(&self) -> Memory {
         let Some(session) = self.session() else {
@@ -1012,18 +1028,19 @@ impl Client {
         clocks.rtt_us = rtt;
         clocks.rtt_min_us = rtt;
         let mut link = Link::with_config(session, now, self.config.link);
+        let mut control_queue = VecDeque::new();
         if self.in_process {
             link.set_in_process();
         }
         if !self.config.client_mod_names.is_empty() {
-            let _ = link.send_reliable(
-                &Message::ClientMods(self.config.client_mod_names.clone()).to_bytes(),
-            );
+            let mods = Message::ClientMods(self.config.client_mod_names.clone());
+            send_reliable(&mut link, &mut control_queue, mods.to_bytes());
         }
         self.rejoin = None;
         self.withheld = None;
         self.state = State::Connected(Box::new(Session {
             link,
+            control_queue,
             rate,
             rules: Arc::clone(&self.config.rules),
             seat: Seat(0),
@@ -1495,6 +1512,7 @@ impl Client {
                     None => {
                         session.epoch = epoch;
                         session.ring.begin_epoch(epoch, None);
+                        session.seat_commands.clear();
                         session.play = None;
                         session.told_loaded = false;
                         self.unsent.clear();
@@ -1585,7 +1603,7 @@ impl Client {
 
     fn send_lobby(&mut self, message: &Message<'_>) {
         if let State::Connected(session) = &mut self.state {
-            let _ = session.link.send_reliable(&message.to_bytes());
+            session.send(message);
         }
     }
 
@@ -1784,6 +1802,11 @@ impl Client {
             .flatten();
         session.install = None;
         session.epoch = epoch;
+        // A keyframe asked for in the last epoch never comes in this one.
+        session.resync_asked = false;
+        // The next epoch starts at the install's tick. The commands kept
+        // for later ticks are the last epoch's.
+        session.seat_commands.retain(|(kept, _)| *kept == tick);
         session.level = Some(level);
         session.reassembly.clear();
         let agreed = committed.is_some();
@@ -2112,6 +2135,7 @@ impl Client {
                     return self.poll_transmit(now);
                 };
                 confirm_idle(session);
+                flush_control(&mut session.link, &mut session.control_queue);
                 let bytes = session.link.poll_transmit(now)?;
                 if let Some(newest) = session.pending_newest.take()
                     && let Ok((header, _)) = Header::decode(&bytes)
@@ -2137,6 +2161,10 @@ impl Client {
                     .as_ref()
                     .is_some_and(|rebuilding| rebuilding.thread.is_ready())
                 {
+                    return Some(NetTime(0));
+                }
+                let queued = session.control_queue.front();
+                if queued.is_some_and(|message| session.link.has_room(message.len())) {
                     return Some(NetTime(0));
                 }
                 session.link.next_deadline()
@@ -2368,18 +2396,64 @@ fn counted(
     }
 }
 
-/// Sends `action` to the host.
+/// The most messages a client keeps while its link's window is full. An
+/// action beyond it is dropped (`send_action`).
+const CONTROL_QUEUE: usize = 512;
+
+/// Sends `message` over `link` after those in `queue`, or queues it while
+/// the window has no room for it.
+fn send_reliable(link: &mut Link, queue: &mut VecDeque<Vec<u8>>, message: Vec<u8>) {
+    if !queue.is_empty() || link.send_reliable(&message) == Err(link::LinkError::WindowFull) {
+        queue.push_back(message);
+    }
+}
+
+/// Sends the messages in `queue`, the oldest first, while the window has
+/// room for them.
+fn flush_control(link: &mut Link, queue: &mut VecDeque<Vec<u8>>) {
+    while let Some(message) = queue.front()
+        && link.has_room(message.len())
+    {
+        let _ = link.send_reliable(message);
+        queue.pop_front();
+    }
+}
+
+impl Session {
+    /// Sends `message` to the host reliably, and in order with the others,
+    /// although the window may be full now.
+    fn send(&mut self, message: &Message<'_>) {
+        send_reliable(&mut self.link, &mut self.control_queue, message.to_bytes());
+    }
+
+    /// Asks the host for a keyframe, once until one arrives.
+    fn ask_keyframe(&mut self) {
+        if !self.resync_asked {
+            self.resync_asked = true;
+            self.send(&Message::Resync);
+        }
+    }
+}
+
+/// Sends `action` to the host. An action is dropped and counted while
+/// `CONTROL_QUEUE` messages wait already.
 fn send_action(session: &mut Session, action: sim::action::Action) {
-    let _ = session
-        .link
-        .send_reliable(&Message::Action(action).to_bytes());
+    if session.control_queue.len() >= CONTROL_QUEUE {
+        session.stats.actions_dropped += 1;
+        return;
+    }
+    session.send(&Message::Action(action));
 }
 
 /// Tells the host this client loaded the current epoch's world (`loaded`,
 /// an encoded `Message::Loaded`), then sends the actions held for it
 /// (`Client::act`). The link keeps their order, so the host takes them.
 fn tell_loaded(session: &mut Session, loaded: &[u8], unsent: &mut Vec<sim::action::Action>) {
-    let _ = session.link.send_reliable(loaded);
+    send_reliable(
+        &mut session.link,
+        &mut session.control_queue,
+        loaded.to_vec(),
+    );
     session.told_loaded = true;
     for action in unsent.drain(..) {
         send_action(session, action);
@@ -2412,17 +2486,11 @@ fn rebuild_failed(session: &mut Session, error: CodecError) {
                     });
                 }
             }
-            if !session.resync_asked {
-                session.resync_asked = true;
-                let _ = session.link.send_reliable(&Message::Resync.to_bytes());
-            }
+            session.ask_keyframe();
         }
         CodecError::Snapshot(_) => {
             stats.check_failures += 1;
-            if !session.resync_asked {
-                session.resync_asked = true;
-                let _ = session.link.send_reliable(&Message::Resync.to_bytes());
-            }
+            session.ask_keyframe();
         }
         CodecError::NoBaseline { tick } => {
             stats.no_baseline += 1;
@@ -2487,10 +2555,10 @@ fn take_rebuilt(session: &mut Session, after: AfterRebuild) -> u64 {
         session.resync_asked = false;
     }
     let tick = header.tick;
-    let at = session
-        .seat_commands
-        .partition_point(|(held, _)| *held < tick);
-    session.seat_commands.insert(at, (tick, commands));
+    match (session.seat_commands).binary_search_by_key(&tick, |(held, _)| *held) {
+        Ok(at) => session.seat_commands[at].1 = commands,
+        Err(at) => session.seat_commands.insert(at, (tick, commands)),
+    }
     while session.seat_commands.len() > SEAT_COMMANDS {
         session.seat_commands.pop_front();
     }
@@ -3334,9 +3402,8 @@ fn lost_baseline(session: &mut Session, baseline: u64) {
         return;
     }
     session.unbased += 1;
-    if session.unbased >= UNBASED_RESYNC && !session.resync_asked {
-        session.resync_asked = true;
-        let _ = session.link.send_reliable(&Message::Resync.to_bytes());
+    if session.unbased >= UNBASED_RESYNC {
+        session.ask_keyframe();
     }
 }
 

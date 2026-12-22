@@ -42,6 +42,8 @@ use crate::probes::quietly;
 use crate::wire::{self, Class, HEADER_LEN, frame};
 use crate::{NetTime, Peer};
 
+mod transport;
+
 /// How far behind the next tick a client's view reads its predictions
 /// whole (`Client::set_view_from`), as a game's view about does.
 const VIEW_BEHIND: u64 = 4;
@@ -1665,6 +1667,8 @@ struct Hand {
     link: Link,
     seat: Option<Seat>,
     token: Option<u64>,
+    /// The clock reports heard.
+    reports: usize,
 }
 
 impl Hand {
@@ -1711,9 +1715,10 @@ impl Hand {
             link: Link::new(session, now),
             seat: None,
             token: None,
+            reports: 0,
         };
         for bytes in early {
-            let _ = hand.link.receive(now, &bytes);
+            hand.take(now, &bytes);
         }
         hand.pump(server, now);
         Ok(hand)
@@ -1724,8 +1729,16 @@ impl Hand {
     fn pump(&mut self, server: &mut Server, now: NetTime) {
         while let Some((to, bytes)) = server.poll_transmit(now) {
             if to == self.at {
-                let _ = self.link.receive(now, &bytes);
+                self.take(now, &bytes);
             }
+        }
+    }
+
+    /// Takes one of the host's packets and reads what it is told.
+    fn take(&mut self, now: NetTime, bytes: &[u8]) {
+        if let Ok(received) = self.link.receive(now, bytes) {
+            let is_report = |frame: &wire::Frame<'_>| frame.kind == frame::CLOCK;
+            self.reports += received.frames().filter(is_report).count();
         }
         for message in self.link.take_messages() {
             if let Ok(Message::Welcome(welcome)) = Message::decode(&message) {
@@ -1918,27 +1931,29 @@ fn one_seat() -> (Server, Snapshot) {
     host_of(1)
 }
 
+/// What a probe's host of `seats` seats is set to.
+fn config_of(seats: u8) -> ServerConfig {
+    ServerConfig {
+        seats,
+        rate: TickRate::default(),
+        every: 2,
+        link: Config::default(),
+        load_wait_us: 1_000_000,
+        secret: [3; 32],
+        join_key: None,
+        credentials: credentials("host"),
+        stances: Vec::new(),
+        collision: 1,
+        quorum_percent: if seats > 4 { 80 } else { 100 },
+    }
+}
+
 /// A host of `seats` seats, its world stepped once.
 fn host_of(seats: u8) -> (Server, Snapshot) {
     let mut world = SimWorld::new(pinned::Setup::pinned().world, Level::arena())
         .unwrap_or_else(|error| panic!("the determinism world: {error}"));
     let snapshot = world.snapshot();
-    let mut server = Server::new(
-        ServerConfig {
-            seats,
-            rate: TickRate::default(),
-            every: 2,
-            link: Config::default(),
-            load_wait_us: 1_000_000,
-            secret: [3; 32],
-            join_key: None,
-            credentials: credentials("host"),
-            stances: Vec::new(),
-            collision: 1,
-            quorum_percent: if seats > 4 { 80 } else { 100 },
-        },
-        LevelRequest::Stage(Level::arena().id()),
-    );
+    let mut server = Server::new(config_of(seats), LevelRequest::Stage(Level::arena().id()));
     server.stepped(NetTime(0), &TickInput::default(), &snapshot);
     (server, snapshot)
 }
@@ -2319,6 +2334,7 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
+    transport::run(&mut probes);
     probes
 }
 

@@ -64,7 +64,8 @@ use super::msg::{
     put_payload_body_for, put_payload_head,
 };
 use crate::codec::{
-    Confirmed, FrameHeader, SERVER_RING, ServerRing, Stepped, encode_frame, encode_parts_frame,
+    Check, Confirmed, FrameHeader, SERVER_RING, ServerRing, Stepped, encode_frame,
+    encode_parts_frame,
 };
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::{self, Link};
@@ -192,6 +193,10 @@ pub const MAX_CONTROL_QUEUE: usize = 64;
 /// Maximum time (µs) a connection's control queue may stay blocked before the
 /// host drops the guest.
 pub const CONTROL_STALL_US: u64 = 4_000_000;
+/// The shortest time between two keyframes a player asks for.
+const KEYFRAME_EVERY_US: u64 = 2_000_000;
+/// The most actions of one player that wait for the next tick.
+const MAX_WAITING_ACTIONS: usize = 320;
 /// Maximum in-flight reliable messages on a connection below which mod notices
 /// may still be queued (half of `link::MAX_IN_FLIGHT`).
 pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
@@ -513,6 +518,12 @@ pub struct ConnectionStats {
     pub copy_parts: u64,
     /// Mod notices dropped because the reliable window reached its notice limit.
     pub mod_notices_dropped: u64,
+    /// Sounds and explosions dropped because control messages waited for
+    /// room in the reliable window.
+    pub effects_dropped: u64,
+    /// Actions of this player's dropped because `MAX_WAITING_ACTIONS` waited
+    /// for the next tick already.
+    pub actions_dropped: u64,
 }
 
 /// One client.
@@ -558,8 +569,11 @@ struct Connection {
     /// Reliable control messages waiting for room in `link`'s send window.
     /// Flushed in FIFO order before keyframes, save copies, and mod notices.
     control_queue: VecDeque<Vec<u8>>,
-    /// Time when `control_queue` first became blocked by `WindowFull`.
+    /// Since when nothing moves while `control_queue` waits: no message of
+    /// the queue was sent, and the player acked nothing new.
     control_stalled_since: Option<NetTime>,
+    /// `Link::acked_bytes` when `control_stalled_since` was set.
+    control_acked: u64,
     /// Fatal control-channel error (queue overflow or message over `MAX_MESSAGE`).
     control_failed: Option<String>,
     /// Dropped mod notices accumulated since the last `ModNoticesDropped` event.
@@ -568,6 +582,12 @@ struct Connection {
     last_notice_drop_log: Option<NetTime>,
     /// Client-only mod display IDs reported over the reliable stream after join.
     client_mods: Vec<String>,
+    /// The player asked for a keyframe, or holds a world the host cannot
+    /// check: its next frame is a keyframe, whatever it confirms meanwhile
+    /// (`owe_keyframe`).
+    keyframe_owed: bool,
+    /// When the last keyframe of this epoch started (`keyframe_waits`).
+    keyframe_at: Option<NetTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1032,12 +1052,12 @@ impl Server {
 
     /// Shows a mine that went off on `seat`'s player's side.
     pub fn explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
-        self.tell(seat, &Message::Explosion(explosion));
+        self.tell_effect(seat, &Message::Explosion(explosion));
     }
 
     /// Plays a sound a script played on `seat`'s player's side.
     pub fn sound(&mut self, seat: Seat, sound: sim::notice::Sound) {
-        self.tell(seat, &Message::Sound(sound));
+        self.tell_effect(seat, &Message::Sound(sound));
     }
 
     /// Buffers a discrete mod notice for `seat` on the current tick.
@@ -1128,6 +1148,20 @@ impl Server {
                 record_notice_drop(&mut self.events, slot, now, dropped);
             }
         }
+    }
+
+    /// Tells `seat`'s player of a sound or an explosion, which is worth
+    /// nothing later: it is dropped and counted while control messages wait
+    /// for the link, so effects never fill the queue the others need.
+    fn tell_effect(&mut self, seat: Seat, message: &Message) {
+        let slot = self.connections.get_mut(usize::from(seat.0));
+        if let Some(slot) = slot.and_then(Option::as_mut)
+            && !slot.conn.control_queue.is_empty()
+        {
+            slot.conn.stats.effects_dropped += 1;
+            return;
+        }
+        self.tell(seat, message);
     }
 
     fn tell(&mut self, seat: Seat, message: &Message) {
@@ -1463,10 +1497,13 @@ impl Server {
             entity_skips: BTreeMap::new(),
             control_queue: VecDeque::new(),
             control_stalled_since: None,
+            control_acked: 0,
             control_failed: None,
             dropped_mod_notices: 0,
             last_notice_drop_log: None,
             client_mods: Vec::new(),
+            keyframe_owed: false,
+            keyframe_at: None,
         };
         // In the lobby the welcome waits for `begin`. A player who joins
         // after Start is told at once that the game is starting.
@@ -1581,42 +1618,44 @@ impl Server {
                 tick,
                 check,
             } if theirs == epoch => {
-                let known = connection
-                    .pinned
-                    .as_ref()
-                    .filter(|pin| pin.stepped.tick == tick)
-                    .map(|pin| pin.stepped.check())
+                // The client may have started from a filtered snapshot, which
+                // is not the host's whole one.
+                let known = lookup_view(connection, tick)
+                    .map(|view| Check::of(&view.hash()))
+                    .or_else(|| {
+                        (connection.pinned.as_ref())
+                            .filter(|pin| pin.stepped.tick == tick)
+                            .map(|pin| pin.stepped.check())
+                    })
                     .or_else(|| self.ring.get(tick).map(Stepped::check));
+                let newer_confirmed = matches!(
+                    connection.confirmed,
+                    Confirmed(Some((at, newer))) if at == epoch && newer >= tick
+                );
                 if known.is_some_and(|known| known != check) {
                     // It takes the install's state whole: a keyframe as soon
                     // as the world runs, not at the next step (the host's
                     // own client gates its steps, and a reload's install
                     // never agrees, I30 P13).
-                    connection.pinned = None;
-                    connection.pinned_view = None;
-                    connection.sent_views.clear();
-                    connection.confirmed = Confirmed::default();
-                    connection.confirmed_mask = 0;
-                    connection.paced_fragments.clear();
-                    connection.entity_skips.clear();
+                    owe_keyframe(connection);
                     connection.due = true;
                     self.events
                         .push_back(ServerEvent::InstallDiffers { peer: from, epoch });
                 } else if known.is_some() {
                     self.ring.confirm(&mut connection.confirmed, epoch, tick);
+                } else if !newer_confirmed {
+                    // The host no longer has the snapshot, so nobody can say
+                    // whether the player's world is right.
+                    owe_keyframe(connection);
+                    connection.due = true;
                 }
                 connection.loaded = Some(epoch);
                 self.events
                     .push_back(ServerEvent::Loaded { peer: from, epoch });
             }
             Message::Resync => {
-                connection.pinned = None;
-                connection.pinned_view = None;
-                connection.sent_views.clear();
-                connection.confirmed = Confirmed::default();
-                connection.confirmed_mask = 0;
-                connection.paced_fragments.clear();
-                connection.entity_skips.clear();
+                owe_keyframe(connection);
+                connection.encoding = None;
             }
             Message::Choose { pick, swap } if lobby == Some(Lobby::Gathering) => {
                 let slot = usize::from(connection.seat.0);
@@ -1642,7 +1681,13 @@ impl Server {
                 if connection.loaded == Some(epoch)
                     && !matches!(phase, Phase::Installing { .. }) =>
             {
-                self.actions.push((connection.seat, action));
+                let seat = connection.seat;
+                let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
+                if waiting < MAX_WAITING_ACTIONS {
+                    self.actions.push((seat, action));
+                } else {
+                    connection.stats.actions_dropped += 1;
+                }
             }
             _ => {}
         }
@@ -2014,7 +2059,7 @@ impl Server {
                     .as_ref()
                     .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install))
                 && lookup_view(connection, newest.tick)
-                    .is_none_or(|v| crate::codec::Check::of(&v.hash()) == newest.check());
+                    .is_none_or(|v| Check::of(&v.hash()) == newest.check());
             let mut payload = Vec::new();
             put_payload_head(&mut payload, 0, connection.every);
             let only_seat = single_seat.then_some(connection.seat);
@@ -2048,7 +2093,7 @@ impl Server {
                 };
                 encode_parts_frame(epoch, newest.tick, &full, base_pair, &mut frame);
                 put_payload_body_for(&mut payload, &frame, commands, base_commands, only_seat);
-                record_view(connection, newest.tick, full);
+                record_view(connection, ring, newest.tick, full);
             } else {
                 let base = baseline(ring, applied, connection)
                     .filter(|base| base.stepped.tick < newest.tick);
@@ -2136,6 +2181,9 @@ impl Server {
                 slot.conn.entity_skips.clear();
                 slot.conn.due = false;
                 slot.conn.encoding = None;
+                // The first keyframe of an epoch waits for none before it.
+                slot.conn.keyframe_owed = false;
+                slot.conn.keyframe_at = None;
                 send_control(&mut slot.conn, Some(now), message.clone());
             }
         }
@@ -2215,30 +2263,26 @@ impl Server {
             {
                 continue;
             }
-            slot.conn.due = false;
             let single_seat = self.config.seats > 4;
             let filter_view = single_seat || newest.positions().is_some();
             let seat = slot.conn.seat;
             let only_seat = single_seat.then_some(seat);
-            let mut base = baseline(&self.ring, &self.applied, &slot.conn);
+            let base = baseline(&self.ring, &self.applied, &slot.conn);
             if base
                 .as_ref()
                 .is_some_and(|base| base.stepped.tick >= newest.tick)
             {
+                slot.conn.due = false;
                 continue;
             }
-            let base_view = if filter_view {
-                let found = base.as_ref().and_then(|b| {
-                    lookup_view_for_base(&slot.conn, &b.stepped)
-                        .map(|parts| (b.stepped.tick, parts))
-                });
-                if found.is_none() {
-                    base = None;
-                }
-                found
-            } else {
-                None
-            };
+            let (base, base_view) = with_view(&mut slot.conn, base, filter_view);
+            if base.is_none() && keyframe_waits(&slot.conn, now) {
+                continue;
+            }
+            slot.conn.due = false;
+            let base_view = base_view
+                .zip(base.as_ref())
+                .map(|(parts, base)| (base.stepped.tick, parts));
             if !filter_view
                 && let Some(base) = &base
                 && let Some((_, cached_frame)) = self
@@ -2263,7 +2307,7 @@ impl Server {
                     only_seat,
                 );
                 let mut payload = std::mem::take(&mut self.scratch);
-                let whole = enqueue_delta(
+                enqueue_delta(
                     &mut slot.conn,
                     now,
                     newest.tick,
@@ -2273,9 +2317,7 @@ impl Server {
                     &mut payload,
                 );
                 self.scratch = payload;
-                if whole {
-                    attach_clock_report(&mut slot.conn, &mut self.scratch);
-                }
+                attach_clock_report(&mut slot.conn, &mut self.scratch);
                 continue;
             }
             self.next_encode_id += 1;
@@ -2347,8 +2389,7 @@ impl Server {
                         .is_ok();
                 self.scratch = payload;
                 if sent_ok {
-                    slot.conn.stats.keyframes += 1;
-                    slot.conn.entity_skips.clear();
+                    keyframe_started(&mut slot.conn, now);
                     let should_pin = slot.conn.confirmed
                         != Confirmed(Some((self.epoch, done.newest.tick)))
                         && slot
@@ -2359,7 +2400,8 @@ impl Server {
                     if let Some(view) = done.filtered_view {
                         let existing = lookup_view(&slot.conn, done.newest.tick);
                         if existing.is_none() {
-                            record_view(&mut slot.conn, done.newest.tick, Arc::clone(&view));
+                            let view = Arc::clone(&view);
+                            record_view(&mut slot.conn, &self.ring, done.newest.tick, view);
                         }
                         if should_pin {
                             slot.conn.pinned_view =
@@ -2379,7 +2421,7 @@ impl Server {
             }
             Some(base_tick) => {
                 let mut payload = std::mem::take(&mut self.scratch);
-                let whole = enqueue_delta(
+                enqueue_delta(
                     &mut slot.conn,
                     now,
                     done.newest.tick,
@@ -2389,11 +2431,9 @@ impl Server {
                     &mut payload,
                 );
                 self.scratch = payload;
-                if whole {
-                    attach_clock_report(&mut slot.conn, &mut self.scratch);
-                }
+                attach_clock_report(&mut slot.conn, &mut self.scratch);
                 if let Some(view) = done.filtered_view {
-                    record_view(&mut slot.conn, done.newest.tick, view);
+                    record_view(&mut slot.conn, &self.ring, done.newest.tick, view);
                     apply_entity_skips(
                         &mut slot.conn.entity_skips,
                         &done.selected_entities,
@@ -2497,8 +2537,8 @@ impl Server {
     }
 
     /// Queues the newest snapshot for `connections[slot_idx]` if one is
-    /// due; returns whether an unreliable snapshot frame was queued (a
-    /// clock report may ride with it).
+    /// due; returns whether a delta was queued (a clock report may go with
+    /// it).
     fn send_snapshot_slot(&mut self, now: NetTime, slot_idx: usize, sync_encode: bool) -> bool {
         let Some(slot) = self.connections[slot_idx].as_mut() else {
             return false;
@@ -2518,24 +2558,14 @@ impl Server {
         let filter_view = single_seat || newest.positions().is_some();
         let seat = slot.conn.seat;
         let only_seat = single_seat.then_some(seat);
-        let mut base = baseline(&self.ring, &self.applied, &slot.conn);
-        let base_view = if filter_view {
-            let found = base
-                .as_ref()
-                .and_then(|b| lookup_view_for_base(&slot.conn, &b.stepped));
-            if found.is_none() {
-                base = None;
-            }
-            found
-        } else {
-            None
-        };
+        let base = baseline(&self.ring, &self.applied, &slot.conn);
+        let (base, base_view) = with_view(&mut slot.conn, base, filter_view);
         let since = self.last.map_or(0, |(_, at)| now.since(at));
         let Some(base) = base else {
             if !sync_encode {
                 return false;
             }
-            if !slot.conn.control_queue.is_empty() {
+            if keyframe_waits(&slot.conn, now) {
                 return false;
             }
             slot.conn.due = false;
@@ -2556,13 +2586,13 @@ impl Server {
                 .send_reliable(&Message::Snapshot(&payload).to_bytes())
                 .is_ok()
             {
-                slot.conn.stats.keyframes += 1;
-                slot.conn.entity_skips.clear();
+                keyframe_started(&mut slot.conn, now);
                 if filter_view {
                     let view = Arc::clone(newest.shared_parts());
                     let existing = lookup_view(&slot.conn, newest.tick);
                     if existing.is_none() {
-                        record_view(&mut slot.conn, newest.tick, Arc::clone(&view));
+                        let view = Arc::clone(&view);
+                        record_view(&mut slot.conn, &self.ring, newest.tick, view);
                     }
                     slot.conn.pinned_view = Some((newest.tick, existing.unwrap_or(view)));
                 }
@@ -2656,7 +2686,7 @@ impl Server {
                 only_seat,
             );
             let mut payload = std::mem::take(&mut self.scratch);
-            let whole = enqueue_delta(
+            enqueue_delta(
                 &mut slot.conn,
                 now,
                 newest.tick,
@@ -2666,9 +2696,9 @@ impl Server {
                 &mut payload,
             );
             self.scratch = payload;
-            record_view(&mut slot.conn, newest.tick, filtered);
+            record_view(&mut slot.conn, &self.ring, newest.tick, filtered);
             apply_entity_skips(&mut slot.conn.entity_skips, &selected_ids, &skipped_ids);
-            return whole;
+            return true;
         }
         let key = Some(base.stepped.tick);
         let cached = match self.cache.iter().position(|(at, _)| *at == key) {
@@ -2698,7 +2728,7 @@ impl Server {
             only_seat,
         );
         let mut payload = std::mem::take(&mut self.scratch);
-        let whole = enqueue_delta(
+        enqueue_delta(
             &mut slot.conn,
             now,
             newest.tick,
@@ -2708,7 +2738,7 @@ impl Server {
             &mut payload,
         );
         self.scratch = payload;
-        whole
+        true
     }
 
     /// Ends connections that broke the protocol (their seats free at once),
@@ -2860,34 +2890,46 @@ impl Server {
             .iter()
             .flatten()
             .filter_map(|slot| {
-                if !slot.conn.control_queue.is_empty()
-                    && slot.conn.link.reliable_in_flight() < link::MAX_IN_FLIGHT
+                let queued = slot.conn.control_queue.front();
+                if queued.is_some_and(|message| slot.conn.link.has_room(message.len()))
+                    || slot.conn.control_failed.is_some()
                 {
                     return Some(NetTime(0));
                 }
-                if slot.conn.control_failed.is_some() {
-                    return Some(NetTime(0));
-                }
-                if slot.conn.due
+                let due = slot.conn.due
                     && slot.conn.encoding.is_none()
                     && slot.conn.paced_fragments.is_empty()
-                    && running
-                {
-                    Some(NetTime(0))
-                } else {
-                    let paced =
-                        (!slot.conn.paced_fragments.is_empty()).then_some(slot.conn.paced_at);
-                    let stall = (!slot.conn.control_queue.is_empty())
-                        .then_some(slot.conn.control_stalled_since)
-                        .flatten()
-                        .map(|since| since.plus(CONTROL_STALL_US));
-                    [slot.conn.link.next_deadline(), paced, stall]
-                        .into_iter()
-                        .flatten()
-                        .min()
+                    && running;
+                let starts = due.then(|| self.starts_at(&slot.conn)).flatten();
+                if starts == Some(NetTime(0)) {
+                    return starts;
                 }
+                let paced = (!slot.conn.paced_fragments.is_empty()).then_some(slot.conn.paced_at);
+                let stall = (!slot.conn.control_queue.is_empty())
+                    .then_some(slot.conn.control_stalled_since)
+                    .flatten()
+                    .map(|since| since.plus(CONTROL_STALL_US));
+                [slot.conn.link.next_deadline(), starts, paced, stall]
+                    .into_iter()
+                    .flatten()
+                    .min()
             })
             .min()
+    }
+
+    /// When the snapshot due for `connection` can start: at once, unless it
+    /// is a keyframe that waits. A keyframe behind queued control messages
+    /// starts once the player's acks make room for them, which the net
+    /// thread hears, so it has no time of its own.
+    fn starts_at(&self, connection: &Connection) -> Option<NetTime> {
+        let queued = !connection.control_queue.is_empty();
+        let allowed = keyframe_allowed_at(connection);
+        if (queued || allowed.is_some())
+            && baseline(&self.ring, &self.applied, connection).is_none()
+        {
+            return if queued { None } else { allowed };
+        }
+        Some(NetTime(0))
     }
 
     /// Counts and measures.
@@ -2964,13 +3006,12 @@ fn enqueue_delta(
     every: u8,
     body_bytes: &[u8],
     payload: &mut Vec<u8>,
-) -> bool {
+) {
     payload.clear();
     put_payload_head(payload, since_us, every);
     payload.extend_from_slice(body_bytes);
     let count = payload.len().div_ceil(FRAGMENT);
-    let whole = count <= MAX_FRAGMENTS;
-    if whole {
+    if count <= MAX_FRAGMENTS {
         connection.paced_fragments.clear();
         let mut out = Vec::with_capacity(FRAGMENT + 16);
         for (index, bytes) in payload.chunks(FRAGMENT).enumerate() {
@@ -3003,7 +3044,6 @@ fn enqueue_delta(
             connection.stats.reliable_deltas += 1;
         }
     }
-    whole
 }
 
 /// The commands the authority applied at `tick`, if still kept.
@@ -3021,6 +3061,9 @@ fn baseline(
     applied: &VecDeque<(u64, Arc<TickInput>)>,
     connection: &Connection,
 ) -> Option<Base> {
+    if connection.keyframe_owed {
+        return None;
+    }
     let confirmed = ring
         .baseline(&connection.confirmed)
         .and_then(|stepped| {
@@ -3057,6 +3100,62 @@ fn baseline(
         (Some(confirmed), _) => Some(confirmed),
         (None, pin) => pin.clone(),
     }
+}
+
+/// `base` with what the player was sent of it, when its snapshots are
+/// filtered (`filter`). Without that view no difference can be made against
+/// it, so the player is owed a keyframe.
+fn with_view(
+    connection: &mut Connection,
+    base: Option<Base>,
+    filter: bool,
+) -> (Option<Base>, Option<Arc<Parts>>) {
+    if !filter {
+        return (base, None);
+    }
+    let view = (base.as_ref()).and_then(|base| lookup_view_for_base(connection, &base.stepped));
+    if base.is_some() && view.is_none() {
+        owe_keyframe(connection);
+    }
+    (view.is_some().then_some(base).flatten(), view)
+}
+
+/// The player's next frame is a keyframe, and nothing it was sent before is
+/// a baseline until that keyframe starts.
+fn owe_keyframe(connection: &mut Connection) {
+    connection.keyframe_owed = true;
+    connection.pinned = None;
+    connection.pinned_view = None;
+    connection.sent_views.clear();
+    connection.confirmed = Confirmed::default();
+    connection.confirmed_mask = 0;
+    connection.paced_fragments.clear();
+    connection.entity_skips.clear();
+}
+
+/// A keyframe for the player started at `now`.
+fn keyframe_started(connection: &mut Connection, now: NetTime) {
+    connection.stats.keyframes += 1;
+    connection.entity_skips.clear();
+    connection.keyframe_owed = false;
+    connection.keyframe_at = Some(now);
+}
+
+/// When a keyframe the player is owed may start: `KEYFRAME_EVERY_US` after
+/// the last one, so a peer that keeps asking cannot fill the link. None when
+/// nothing holds it back.
+fn keyframe_allowed_at(connection: &Connection) -> Option<NetTime> {
+    let last = connection
+        .keyframe_at
+        .filter(|_| connection.keyframe_owed)?;
+    Some(last.plus(KEYFRAME_EVERY_US))
+}
+
+/// Whether a keyframe for the player must wait at `now`: for the control
+/// messages queued before it, or for `keyframe_allowed_at`.
+fn keyframe_waits(connection: &Connection, now: NetTime) -> bool {
+    !connection.control_queue.is_empty()
+        || keyframe_allowed_at(connection).is_some_and(|at| now < at)
 }
 
 /// Appends a payload's body: the frame of `now` against `base`, and the
@@ -3100,8 +3199,6 @@ fn world_content_eq(a: &sim::Parts, b: &sim::Parts) -> bool {
         })
 }
 
-const SENT_VIEW_KEEP: usize = 64;
-
 fn lookup_view(conn: &Connection, tick: u64) -> Option<Arc<Parts>> {
     conn.sent_views
         .iter()
@@ -3127,14 +3224,19 @@ fn lookup_view_for_base(conn: &Connection, base: &Stepped) -> Option<Arc<Parts>>
     })
 }
 
-fn record_view(conn: &mut Connection, tick: u64, parts: Arc<Parts>) {
+/// Keeps what the player was sent of `tick` as long as `ring` has the
+/// snapshots a later frame may be made against.
+fn record_view(conn: &mut Connection, ring: &ServerRing, tick: u64, parts: Arc<Parts>) {
     // Preserve the first recorded view for `tick` so a same-tick reliable
     // keyframe never overwrites a filtered delta the client already accepted.
     if lookup_view(conn, tick).is_some() {
         return;
     }
     conn.sent_views.push_back((tick, parts));
-    while conn.sent_views.len() > SENT_VIEW_KEEP {
+    let oldest = ring.oldest().map_or(0, |oldest| oldest.tick);
+    while (conn.sent_views.front()).is_some_and(|(sent, _)| *sent < oldest)
+        || conn.sent_views.len() > SERVER_RING
+    {
         conn.sent_views.pop_front();
     }
 }
@@ -3501,14 +3603,19 @@ fn send_control(connection: &mut Connection, now: Option<NetTime>, bytes: Vec<u8
 /// Retries queued control messages on `connection` in FIFO order ahead of all
 /// other reliable traffic.
 fn flush_control(connection: &mut Connection, now: NetTime) {
+    let mut moved = false;
     while let Some(front) = connection.control_queue.front() {
         match connection.link.send_reliable(front) {
             Ok(_) => {
                 connection.control_queue.pop_front();
+                moved = true;
             }
             Err(link::LinkError::WindowFull) => {
-                if connection.control_stalled_since.is_none() {
+                let acked = connection.link.acked_bytes();
+                moved |= acked > connection.control_acked;
+                if moved || connection.control_stalled_since.is_none() {
                     connection.control_stalled_since = Some(now);
+                    connection.control_acked = acked;
                 }
                 return;
             }

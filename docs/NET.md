@@ -6,7 +6,7 @@ their own seat. All sans-IO: state machines fed bytes and a `NetTime`.
 Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 
 ## Layers (`crates/net`)
-- `wire`, `link`: the 19-byte header, frames, acks, RTT and loss, one
+- `wire`, `link`: the 23-byte header, frames, acks, RTT and loss, one
   reliable ordered channel (sliced, paced), keepalive, timeout.
 - `handshake`: hello, cookie, connect with the build and each game's world
   data (`vfs::fingerprint` groups that build worlds); a typed `Refusal`.
@@ -66,6 +66,21 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   packets (a hitch, a burst of lost acks) left the walk reading newer
   packets' records as older ones: the reliable channel stopped resending
   and never delivered again.
+- Messages that wait for the link: a client keeps up to 512 messages while
+  the window of its reliable channel is full. An action that finds no room
+  is dropped and counted (`ClientStats::actions_dropped`). `Loaded` and
+  `Resync` always find room, because the host waits for the first and the
+  player's picture for the second. The host keeps up to 64 messages for
+  each player. It removes a player only when messages wait and the player
+  has confirmed nothing for 4 s (`CONTROL_STALL_US`). While messages wait
+  for a player, new sounds and explosions are not sent to it. At most 320
+  actions of one player wait for a tick (`MAX_WAITING_ACTIONS`).
+- Keyframes a player asks for: the host sends at most one every 2 s
+  (`KEYFRAME_EVERY_US`). From the request until that keyframe, a
+  confirmation of an older snapshot does not make it a baseline again. A
+  `Loaded` that names a snapshot the host no longer has is accepted when
+  the player has confirmed a newer one of the same epoch. Otherwise it is
+  answered with a keyframe.
 - The own character (`play_view`): a prediction that changes what its legs
   or torso play at a tick already shown (the host's hit, parry or bounce,
   which the client never predicts) is a rewrite (`play.own_rewrites` in a
