@@ -182,27 +182,50 @@ pub fn issues(
     let paths = &service.paths;
     let slug = service.resolve(target)?;
     if let Some(checks) = checks {
-        // The time, the revision and the profile are read together under the
-        // lock, so that the stored check names the revision of the profile
-        // that it checked, and a later time means a newer profile.
-        let (checked, profile) = {
-            let _lock = store::lock(paths)?;
-            let checked = scan::Checked {
-                rev: State::read(paths)?.rev,
-                started: fsio::now_micros(),
-            };
-            (checked, store::read_profile(paths, &slug)?)
-        };
-        let found = checks.install_issues(paths, &slug, &profile)?;
-        let _lock = store::lock(paths)?;
-        // A check that started later and ended first is newer, so it stays.
-        if !scan::load(paths, &slug).is_some_and(|stored| checked.is_older_than(&stored)) {
-            scan::save(paths, &slug, &profile, checked, &found)?;
-            let _ = live::write_locked(paths);
-        }
+        full_check(paths, &slug, checks)?;
     }
     let profile = store::read_profile(paths, &slug)?;
     Ok(scan::check(paths, &slug, &profile).0)
+}
+
+/// Runs the full check of the profile `slug` and keeps what it found.
+/// Answers the digest of the profile that the check read.
+pub(crate) fn full_check(paths: &Paths, slug: &str, checks: &dyn Checks) -> Result<String> {
+    // The time, the revision and the profile are read together under the
+    // lock, so that the stored check names the revision of the profile that
+    // it checked, and a later time means a newer profile.
+    let (checked, profile) = {
+        let _lock = store::lock(paths)?;
+        let checked = scan::Checked {
+            rev: State::read(paths)?.rev,
+            started: fsio::now_micros(),
+        };
+        (checked, store::read_profile(paths, slug)?)
+    };
+    let found = checks.install_issues(paths, slug, &profile)?;
+    let _lock = store::lock(paths)?;
+    // A check that started later and ended first is newer, so it stays.
+    if !scan::load(paths, slug).is_some_and(|stored| checked.is_older_than(&stored)) {
+        scan::save(paths, slug, &profile, checked, &found)?;
+        let _ = live::write_locked(paths);
+    }
+    Ok(scan::digest(&profile))
+}
+
+/// The answer of `check`: the health of a profile after its full check.
+#[derive(Clone, Debug, Serialize)]
+pub struct Checked {
+    pub profile: String,
+    pub health: Health,
+}
+
+/// The health of the profile `slug` with the issues of its last full check.
+pub(crate) fn checked(paths: &Paths, slug: &str) -> Result<Checked> {
+    let profile = store::read_profile(paths, slug)?;
+    Ok(Checked {
+        health: scan::check(paths, slug, &profile).1,
+        profile: slug.to_string(),
+    })
 }
 
 fn rows(paths: &Paths, profile: &Profile, found: &[Issue], entries: &[Entry]) -> Vec<ModRow> {

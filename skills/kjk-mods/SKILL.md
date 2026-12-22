@@ -143,6 +143,7 @@ An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. T
 | `ISSUE_NOT_FOUND` | The profile has no such issue. | Run `issues` without `--quick`, then `explain` again. |
 | `PLAN_NOT_FOUND` | No plan has that ID. | Run `pending`. |
 | `BAD_REQUEST` | kjk cannot read the command. | Read the message and the hint, and fix the command. |
+| `GAME_NOT_FOUND` | kjk cannot find the game, so it cannot run the full check. | Tell the player. The quick issues still work. |
 | `IO` | kjk cannot read or write a file. | Tell the player the message. |
 
 A batch that fails applies nothing. Fix the failing command and send the whole batch again.

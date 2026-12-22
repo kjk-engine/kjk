@@ -255,6 +255,18 @@ pub fn open_with_profile_in_store_with_ja(
     )
 }
 
+/// Forgets every opened install, so that the next caller reads the files
+/// again. A program that opens the profile of the mod manager many times
+/// calls this after each time. Otherwise it would keep an install for every
+/// profile that the player ever had, and it would not see a file that was
+/// added to the game folder.
+pub fn close_all() {
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 /// The campaigns this machine may begin a new game of: the KOTOR games
 /// found, K1's first.
 pub fn campaigns(discovery: &Discovery) -> Vec<Game> {

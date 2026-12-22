@@ -11,6 +11,7 @@ mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
+mod mod_manager_check;
 mod mod_manager_export;
 mod mod_manager_m1;
 mod mod_manager_m2;

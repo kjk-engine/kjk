@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use mod_manager::bus::DEFAULT_ACTOR;
+use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Issue};
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
@@ -675,7 +676,9 @@ impl Checks for GameChecks {
         _: &str,
         profile: &vfs::profile::Profile,
     ) -> mod_manager::Result<Vec<Issue>> {
-        deep_issues(paths, profile)
+        let found = deep_issues(paths, profile);
+        kjk_game::installs::close_all();
+        found
     }
 }
 
@@ -1084,7 +1087,8 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 let out: Out = Arc::new(Mutex::new(std::io::stdout()));
                 let stdin = std::io::stdin().lock();
                 let _ = flags;
-                match serve::serve(&service, env!("CARGO_PKG_VERSION"), stdin, out) {
+                let checks = Some(Arc::new(GameChecks) as SharedChecks);
+                match serve::serve(&service, checks, env!("CARGO_PKG_VERSION"), stdin, out) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("kjk mod serve: {error}");
@@ -1236,17 +1240,24 @@ fn batch_commands(flags: &Flags, file: Option<&Path>) -> mod_manager::Result<Vec
 /// files that kjk found in the game folder (M205), and mods whose files
 /// replace other mods' files (M202, M207 and M208).
 fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::Result<Vec<Issue>> {
+    let discovery = kjk_game::discover();
+    if discovery.get(profile.game).is_none() {
+        return Err(Error::new(
+            ErrorCode::GameNotFound,
+            format!(
+                "kjk cannot run the full check, because {} is not installed or kjk cannot find its folder.",
+                issues::game_name(profile.game)
+            ),
+        )
+        .hint("kjk installs shows the game folders that kjk finds"));
+    }
     let failed = |error: String| Error::new(ErrorCode::Io, error);
     let loaded =
         kjk_game::profile::LoadedProfile::from_profile(profile.clone(), Some(&paths.profiles()))
             .map_err(failed)?;
-    let install = kjk_game::installs::open_with_profile(
-        &kjk_game::discover(),
-        loaded.profile.game,
-        &loaded,
-        None,
-    )
-    .map_err(failed)?;
+    let install =
+        kjk_game::installs::open_with_profile(&discovery, loaded.profile.game, &loaded, None)
+            .map_err(failed)?;
     let mut found = issues::patch_failures(install.patch_failures().iter().map(|failure| {
         (
             failure.layer.as_str(),

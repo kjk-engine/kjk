@@ -1242,7 +1242,7 @@ fn serve_and_watch_answer_and_stop() {
     let input: String = lines.iter().map(|line| format!("{line}\n")).collect();
     let written = Arc::new(Mutex::new(Vec::<u8>::new()));
     let out: Out = written.clone();
-    serve::serve(&kjk.service, "test", input.as_bytes(), out).expect("serves");
+    serve::serve(&kjk.service, None, "test", input.as_bytes(), out).expect("serves");
     let text = String::from_utf8(written.lock().expect("the output").clone()).expect("text");
     let replies: Vec<Value> = text
         .lines()

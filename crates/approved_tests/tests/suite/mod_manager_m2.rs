@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use mod_manager::access::{self, Access, Caller, Change, Mode};
+use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
 use mod_manager::pending::{self, Reason, Status};
@@ -675,6 +676,15 @@ fn json_answers_wrap_text_from_mods() {
 /// Sends `lines` to `kjk mod serve` on `service` and answers its replies.
 /// A JSON string stands for a raw line, which need not be JSON.
 pub(crate) fn serve_with(service: &Service, lines: &[Value]) -> Vec<Value> {
+    serve_with_checks(service, None, lines)
+}
+
+/// [`serve_with`], where `checks` runs the full check.
+pub(crate) fn serve_with_checks(
+    service: &Service,
+    checks: Option<SharedChecks>,
+    lines: &[Value],
+) -> Vec<Value> {
     let input: String = (lines.iter())
         .map(|line| match line {
             Value::String(raw) => format!("{raw}\n"),
@@ -683,7 +693,7 @@ pub(crate) fn serve_with(service: &Service, lines: &[Value]) -> Vec<Value> {
         .collect();
     let written = Arc::new(Mutex::new(Vec::<u8>::new()));
     let out: Out = written.clone();
-    serve::serve(service, "test", input.as_bytes(), out).expect("serves");
+    serve::serve(service, checks, "test", input.as_bytes(), out).expect("serves");
     let text = String::from_utf8(written.lock().expect("the output").clone()).expect("text");
     text.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -776,7 +786,7 @@ fn serve_ends_when_its_input_ends() {
         // the test instead of hanging it.
         std::thread::spawn(move || {
             let out: Out = Arc::new(Mutex::new(std::io::sink()));
-            let served = serve::serve(&service, "test", format!("{input}\n").as_bytes(), out);
+            let served = serve::serve(&service, None, "test", format!("{input}\n").as_bytes(), out);
             let _ = done.send(served.is_ok());
         });
         assert_eq!(
@@ -1452,6 +1462,7 @@ fn the_readme_and_the_skill_teach_the_rules() {
         "ISSUE_NOT_FOUND",
         "PLAN_NOT_FOUND",
         "BAD_REQUEST",
+        "GAME_NOT_FOUND",
         "IO",
     ] {
         assert!(
@@ -2252,7 +2263,7 @@ fn status_names_the_game_that_kjk_plays() {
 
 /// A `kjk mod serve` that runs in a thread until the test drops it, and the
 /// messages that it wrote.
-struct Served {
+pub(crate) struct Served {
     input: Option<std::io::PipeWriter>,
     written: Arc<Mutex<Vec<u8>>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -2260,13 +2271,18 @@ struct Served {
 
 impl Served {
     fn start(kjk: &Kjk) -> Served {
+        Served::start_with(kjk, None)
+    }
+
+    /// `checks` runs the full check.
+    pub(crate) fn start_with(kjk: &Kjk, checks: Option<SharedChecks>) -> Served {
         let (reader, input) = std::io::pipe().expect("makes a pipe");
         let written = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: Out = written.clone();
         let service = Service::new(kjk.paths().clone());
         let thread = std::thread::spawn(move || {
             let input = std::io::BufReader::new(reader);
-            serve::serve(&service, "test", input, out).expect("serves");
+            serve::serve(&service, checks, "test", input, out).expect("serves");
         });
         Served {
             input: Some(input),
@@ -2275,14 +2291,14 @@ impl Served {
         }
     }
 
-    fn send(&mut self, line: &Value) {
+    pub(crate) fn send(&mut self, line: &Value) {
         use std::io::Write as _;
         let input = self.input.as_mut().expect("the input is open");
         writeln!(input, "{line}").expect("sends a line");
     }
 
     /// Every message of `kind` so far.
-    fn messages(&self, kind: &str) -> Vec<Value> {
+    pub(crate) fn messages(&self, kind: &str) -> Vec<Value> {
         let text =
             String::from_utf8(self.written.lock().expect("the output").clone()).expect("text");
         text.lines()
@@ -2293,7 +2309,7 @@ impl Served {
 
     /// Waits up to ten seconds for a message of `kind` that `wanted`
     /// accepts, and answers it.
-    fn wait_for(&self, kind: &str, why: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    pub(crate) fn wait_for(&self, kind: &str, why: &str, wanted: impl Fn(&Value) -> bool) -> Value {
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(found) = self.messages(kind).into_iter().find(|m| wanted(m)) {

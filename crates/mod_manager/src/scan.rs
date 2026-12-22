@@ -83,7 +83,7 @@ impl Scan {
 }
 
 /// The digest of `profile` as text.
-fn digest(profile: &Profile) -> String {
+pub(crate) fn digest(profile: &Profile) -> String {
     blake3::Hash::from(profile.digest()).to_hex().to_string()
 }
 

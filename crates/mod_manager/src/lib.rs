@@ -25,6 +25,7 @@
 
 pub mod access;
 pub mod bus;
+pub mod checker;
 pub mod explain;
 pub mod export;
 pub mod folders;
@@ -83,6 +84,8 @@ pub enum ErrorCode {
     PlanNotFound,
     /// The request is incomplete or names something that does not fit.
     BadRequest,
+    /// kjk cannot find the game that the request needs.
+    GameNotFound,
     /// Reading or writing a file failed.
     Io,
 }
@@ -104,6 +107,7 @@ impl ErrorCode {
             ErrorCode::IssueNotFound => "ISSUE_NOT_FOUND",
             ErrorCode::PlanNotFound => "PLAN_NOT_FOUND",
             ErrorCode::BadRequest => "BAD_REQUEST",
+            ErrorCode::GameNotFound => "GAME_NOT_FOUND",
             ErrorCode::Io => "IO",
         }
     }

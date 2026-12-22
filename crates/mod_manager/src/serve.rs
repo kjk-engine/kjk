@@ -32,7 +32,15 @@
 //!   `resume`.
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
 //!   (`count`), `issues`, `explain` (`code`, `mods` and an optional `file`) and
-//!   `inspect` (`path`).
+//!   `inspect` (`path`). `issues` never runs the full check.
+//! - `check`, which runs the full check of a profile with the game install
+//!   and keeps what it found, as `kjk mod issues` does. The reply has the
+//!   `profile` and its new `health`, and `list` then returns the new
+//!   warnings. The check can take a minute. It runs on a thread of its own,
+//!   so replies to later requests can come before its reply
+//!   ([`crate::checker`]). The error code `GAME_NOT_FOUND` means that kjk
+//!   cannot find the game, and the issues then stay as they were. When the
+//!   input ends, `serve` first finishes the checks that a client asked for.
 //! - `files` (`query`), which searches the names of the mods' files.
 //! - `profile_export` with `path`, the `.kjkprofile` file to write
 //!   ([`crate::export`]).
@@ -50,6 +58,7 @@ use serde_json::{Value, json};
 
 use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Request, Service, Target};
+use crate::checker::{Checker, SharedChecks};
 use crate::import;
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
@@ -110,6 +119,7 @@ pub fn start_error_line(error: &Error) -> String {
 ///   `.kjkprofile` file, and the `profile_import` command imports one.
 /// - `play_game`: `kjk --game k1` and `kjk --game tsl` open the main menu of
 ///   that game.
+/// - `check`: the `check` request runs the full check of a profile.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -125,6 +135,7 @@ pub const FEATURES: &[&str] = &[
     "touched_mods",
     "profile_export_import",
     "play_game",
+    "check",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -200,6 +211,9 @@ struct Message {
 struct Session<'a> {
     service: &'a Service,
     out: Out,
+    checks: Option<SharedChecks>,
+    /// The thread of the full checks, after the first `check` request.
+    checker: Option<Checker>,
     actor: String,
     /// Whether the client is the launcher, whose requests are always the
     /// player's.
@@ -270,7 +284,7 @@ impl Session<'_> {
     /// Marks the open batch as failed when `answer` is an error, so that
     /// `end` applies nothing. Every request counts, also one whose line kjk
     /// could not read.
-    fn settle(&mut self, answer: Result<Value>) -> Result<Value> {
+    fn settle<T>(&mut self, answer: Result<T>) -> Result<T> {
         if let Err(error) = &answer
             && self.batch.is_some()
             && self.failed.is_none()
@@ -294,6 +308,22 @@ impl Session<'_> {
         }
         let mut progress = |step: import::Progress| self.progress(id, &step);
         to_value(self.service.apply(&request, &mut progress)?)
+    }
+
+    /// Asks the thread of the full checks to check the profile of `message`.
+    /// That thread sends the reply.
+    fn check(&mut self, message: &Message) -> Result<()> {
+        let slug = self.service.resolve(&message.target)?;
+        let checker = match self.checker.take() {
+            Some(checker) => checker,
+            None => {
+                let checks = (self.checks.clone())
+                    .ok_or_else(|| Error::bad("This program cannot run the full check."))?;
+                Checker::start(&self.service.paths, checks, self.out.clone())?
+            }
+        };
+        self.checker.insert(checker).ask(message.id.clone(), slug);
+        Ok(())
     }
 
     fn handle(&mut self, message: Message) -> Result<Value> {
@@ -492,7 +522,7 @@ fn refused_batch(why: &str) -> Error {
     .hint("send end if the batch is still open, then send the whole batch again")
 }
 
-fn to_value(value: impl serde::Serialize) -> Result<Value> {
+pub(crate) fn to_value(value: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|error| Error::bad(error.to_string()))
 }
 
@@ -513,9 +543,15 @@ pub fn reply(id: &Value, answer: Result<Value>) -> Value {
 }
 
 /// Serves requests from `input` until it ends, or until the reader of
-/// `out` goes away. `version` is the kjk version that the `hello` message
-/// names.
-pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) -> io::Result<()> {
+/// `out` goes away. `checks` runs the full check, and `version` is the kjk
+/// version that the `hello` message names.
+pub fn serve(
+    service: &Service,
+    checks: Option<SharedChecks>,
+    version: &str,
+    input: impl BufRead,
+    out: Out,
+) -> io::Result<()> {
     let rev = State::read(&service.paths).map_or(0, |state| state.rev);
     // The state is read before `hello`, so that every change after `hello`
     // sends a `state` message.
@@ -533,6 +569,8 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
     let mut session = Session {
         service,
         out: out.clone(),
+        checks,
+        checker: None,
         actor: crate::bus::DEFAULT_ACTOR.to_string(),
         launcher: false,
         session: store::new_id("serve-"),
@@ -547,17 +585,27 @@ pub fn serve(service: &Service, version: &str, input: impl BufRead, out: Out) ->
                 continue;
             }
             let (id, answer) = match serde_json::from_str::<Message>(&line) {
-                Ok(message) => (message.id.clone(), session.handle(message)),
+                Ok(message) if message.op == "check" => {
+                    (message.id.clone(), session.check(&message).map(|()| None))
+                }
+                Ok(message) => (message.id.clone(), session.handle(message).map(Some)),
                 Err(error) => (
                     Value::Null,
                     Err(Error::bad(format!("the line is not a request: {error}"))),
                 ),
             };
-            let answer = session.settle(answer);
-            send(&out, &reply(&id, answer))?;
+            if let Some(answer) = session.settle(answer).transpose() {
+                send(&out, &reply(&id, answer))?;
+            }
         }
         Ok(())
     })();
+    // The launcher's mark goes when its input ends, also while a check runs.
+    let checker = session.checker.take();
+    drop(session);
+    if let Some(checker) = checker.filter(|_| served.is_ok()) {
+        checker.finish();
+    }
     stopper.stop();
     let _ = watcher.join();
     served
