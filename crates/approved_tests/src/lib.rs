@@ -23,6 +23,33 @@ pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The built-in stage plugins, the same list the launcher registers.
+pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+    combat_builtin::stage_plugins()
+}
+
+/// The built-in combat modes, the same registry the launcher registers.
+pub fn combat_modes() -> combat_api::CombatModeRegistry {
+    combat_builtin::combat_modes()
+}
+
+/// Sets the built-in stage plugins as the process default, for tests and
+/// tools that build worlds through code that doesn't take a level from
+/// [`arena`] or [`proving_ground`].
+pub fn init_stage_plugins() {
+    sim::set_default_stage_plugins(stage_plugins());
+}
+
+/// `sim::Level::arena()` with the built-in stage plugins.
+pub fn arena() -> sim::Level {
+    sim::Level::arena().with_stage_plugins(stage_plugins())
+}
+
+/// `sim::determinism::proving_ground()` with the built-in stage plugins.
+pub fn proving_ground() -> sim::Level {
+    sim::determinism::proving_ground().with_stage_plugins(stage_plugins())
+}
+
 /// `KEY=VALUE` lines of the workspace's `.env` (as kjk reads it); empty
 /// when there is none.
 fn dotenv() -> HashMap<String, String> {
@@ -428,4 +455,63 @@ pub fn module_source(
     Resolver::open(game, &index, Some(module), TextureQuality::High)
         .map(ResolverSource)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "rig")]
+type MockProjector = Box<dyn Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint>>;
+
+/// Configurable mock implementation of [`game_rtwp_hud::ClassicFrameHost`] for
+/// approved tests that exercise the native Classic HUD cursor, reticles and
+/// gamepad controls.
+#[cfg(feature = "rig")]
+#[derive(Default)]
+pub struct MockClassicHost {
+    pub entities: Vec<mod_abi::view::ViewEntity>,
+    pub pick: Option<mod_abi::view::WorldPickResult>,
+    pub project_fn: Option<MockProjector>,
+    pub reticle_points: std::collections::BTreeMap<u32, [f32; 3]>,
+    pub los: bool,
+}
+
+#[cfg(feature = "rig")]
+impl MockClassicHost {
+    pub fn with_los(mut self, los: bool) -> Self {
+        self.los = los;
+        self
+    }
+
+    pub fn with_projector(
+        mut self,
+        f: impl Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> + 'static,
+    ) -> Self {
+        self.project_fn = Some(Box::new(f));
+        self
+    }
+}
+
+#[cfg(feature = "rig")]
+impl game_rtwp_hud::ClassicFrameHost for MockClassicHost {
+    fn entity(&self, id: u32) -> Option<mod_abi::view::ViewEntity> {
+        self.entities.iter().find(|e| e.id == id).copied()
+    }
+
+    fn entities(&self) -> &[mod_abi::view::ViewEntity] {
+        &self.entities
+    }
+
+    fn pick_world(&self, _x: f32, _y: f32, _max_m: f32) -> Option<mod_abi::view::WorldPickResult> {
+        self.pick
+    }
+
+    fn project_to_screen(&self, point: [f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> {
+        self.project_fn.as_ref().and_then(|f| f(point))
+    }
+
+    fn reticle_point(&self, entity_id: u32) -> Option<[f32; 3]> {
+        self.reticle_points.get(&entity_id).copied()
+    }
+
+    fn has_los(&self, _a: [f32; 3], _b: [f32; 3]) -> bool {
+        self.los
+    }
 }

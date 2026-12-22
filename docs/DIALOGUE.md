@@ -182,7 +182,20 @@ where they part, the choice is ours and named.
   The listener (`Conversation::listener_now`) is the one `Listener` names
   (`OWNER` and `PLAYER` as in `AnimList`); else the previous line's
   speaker; else, at the first line or the speaker talking twice running,
-  the player (`Step::player`). A line held for an interjection whose
+  the conversation's other party. That is the player (`Step::player`)
+  unless two non-players converse. When a non-player asks another
+  non-player, the one that is not the conversation's owner is the other
+  party (`Conversation::partner`). It is the one who asked, or a companion
+  in the party that was asked. TSL's `BeginConversation` passes that one to
+  `CSWSObject::StartDialog`, and `CGuiInGame::HandleDialogEntry` falls
+  back to it. So in Nar Shaddaa's `ref_mira`, where Mira asks the refugee,
+  the refugee's first line is said to Mira, and the camera stands at her
+  shoulder, not at the player's. A creature that asks itself is its own
+  other party, because `StartDialog` does not check for that. Lupo starts
+  `enter_lupo` with himself (`a_lupo_con`), so his first line, said to
+  Bik, is said to no one else, and he does not turn to the player. The
+  other party must be a creature still in the area. Otherwise the player
+  stands in [verify K1's exe]. A line held for an interjection whose
   speaker left meanwhile is said by the owner, and a `Listener` naming
   that owner then names no one either, so the line is not said to the one
   saying it; a line naming its own speaker as its listener keeps it
@@ -909,7 +922,8 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     code 72, `Talk::quiet`). Both are kept per seat in the scripts' state,
     so a recording replays the same. A save keeps the option but no screen
     open. A computer's screen (a DLG of `ConversationType` 1) brings nobody
-    in, because one player uses a computer at a time. While more than one
+    in, because one player uses a computer at a time, and another player's
+    use of it joins nobody to it. While more than one
     player plays, each player's game sends both again as play starts or
     becomes shared, after every load or level change, and each time it
     joins the host (`game::dialogue_view::talk_options`). So the value a
@@ -978,6 +992,22 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     card"). Several guests ask each in their own
     conversation; the host's screen lists them and its keys answer the
     first.
+  - **Computers in co-op** (a DLG of `ConversationType` 1): the screen is
+    always one player's own and never a party conversation, a script's start
+    and one whose lines cannot be skipped too. A player's use makes it that
+    player's. A script's start makes it the player's whose body the script
+    names (`named_user`: Taris's strongbox starts its password screen with
+    `GetLastUsedBy()`), else the player's whose conversation asked for it,
+    else the one whose body came into the trigger, else the host's, through
+    the body the host acts through (`Step::computer_user`). A reply that
+    only takes or gives items and credits is the user's to take, a guest's
+    too (`COMPUTER_EXEMPT_ROUTINES`). A guest's pick of any other story
+    reply asks the host. Accepted, that reply runs at once and the guest
+    keeps the screen, its skills counting as before. Declined, the request
+    goes and the screen stays. While the guest waits, pointing at another
+    reply does not change what the host is asked, picking another does, and
+    a new line ends the request. A guest who drops from a locked screen
+    hands it to the body the host acts through.
   - **Locks and leaving**. A conversation locks for good
     (`locked`): a party one the game started, and a clicked cutscene,
     from its first line; one whose `EndConverAbort` may move the story
@@ -1081,7 +1111,8 @@ it in, the request card (key mappings "Accept a join request" and "End
 a join request", Y and N by default, which are also the ready and follow
 keys: they answer only while the card is up and nothing keeps it
 waiting, the card saying what; Y lets the first in, N ends that
-conversation).
+conversation; on a controller, Ready's and Quick save's chords, LB with
+Select and LB with Start by default).
 - **Voice**: the line's `Sound`, else its `VO_ResRef` (TSL's alien speech
   in their place, "Alien speech" above), as the install has
   them (`streamwaves`, `streamvoice`; KOTOR's MP3 behind a RIFF header is

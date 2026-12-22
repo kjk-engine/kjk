@@ -34,8 +34,8 @@ pub struct Level {
     pub(super) minigame: Option<Arc<crate::minigame::Rules>>,
     /// A combat arena's rules, if it is one (`arena`).
     pub(super) arena: Option<arena::Rules>,
-    /// The party table's companions' templates its scripts lack, by name
-    /// (`with_companions`): not the module's, so not in its digest.
+    /// The party table's companions' templates, by name (`with_companions`).
+    /// They are not the module's, so they are not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
@@ -47,6 +47,20 @@ pub struct Level {
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
     pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
+    /// Built-in and profile combat modes available to worlds built in this level
+    /// (`with_combat_modes`).
+    pub(super) combat_modes: combat_api::CombatModeRegistry,
+    /// Explicit stage plugins for worlds built in this level
+    /// (`with_stage_plugins`). When `None`, the world uses the process default
+    /// set by `set_default_stage_plugins`.
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    /// Whether module installs skip creature placements while preserving every
+    /// placement's original index (`without_creatures`).
+    pub(super) skip_creatures: bool,
+    /// Session-scoped JA-free policy: when true, Odyssey-native combat modes
+    /// are locked non-switchable inside the simulation without altering
+    /// `combat_modes` registry versions.
+    pub(super) odyssey_only: bool,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -168,19 +182,165 @@ impl Level {
             styles: Arc::new([]),
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
+            combat_modes: combat_api::CombatModeRegistry::new(),
+            stage_plugins: None,
+            skip_creatures: false,
+            odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
     }
 
     /// This level with the mods of the profile it was built with. Every
-    /// world built in it starts with the hooks `mods` makes.
+    /// world built in it starts with the hooks `mods` makes and any combat
+    /// modes the profile provides.
     pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
-        Level { mods, ..self }
+        let base_modes = match &self.mods {
+            Some(old) => self.combat_modes.without_entries_from(&old.combat_modes()),
+            None => self.combat_modes,
+        };
+        let combat_modes = match &mods {
+            Some(next) => base_modes.merged_with(&next.combat_modes()),
+            None => base_modes,
+        };
+        Level {
+            mods,
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// This level with the combat modes in `combat_modes` plus any WASM combat
+    /// modes from `self.mods`.
+    pub fn with_combat_modes(self, combat_modes: combat_api::CombatModeRegistry) -> Level {
+        let combat_modes = match &self.mods {
+            Some(mods) => combat_modes.merged_with(&mods.combat_modes()),
+            None => combat_modes,
+        };
+        Level {
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// Built-in and profile combat modes available to worlds built in this level.
+    pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
+        &self.combat_modes
+    }
+
+    /// Locks Odyssey-native combat modes non-switchable in worlds built in this
+    /// level (`odyssey_only == true`), for sessions running without Jedi Academy
+    /// assets. Does not alter `combat_modes()` registry versions.
+    pub fn with_odyssey_only(self, odyssey_only: bool) -> Level {
+        Level {
+            odyssey_only,
+            ..self
+        }
+    }
+
+    /// Whether this level runs under a JA-free session policy that locks
+    /// Odyssey-native combat modes non-switchable.
+    pub fn odyssey_only(&self) -> bool {
+        self.odyssey_only
+    }
+
+    /// Attaches explicit stage plugins to this level, overriding the process
+    /// default plugins. Passing an empty slice disables all stage plugins.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    ) -> Level {
+        Level {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Explicit stage plugins attached to this level, if any.
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+        self.stage_plugins.as_ref()
+    }
+
+    /// Effective stage plugins for worlds built in this level: the explicit
+    /// list when set, otherwise the process default plugins.
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+        match &self.stage_plugins {
+            Some(plugins) => Arc::clone(plugins),
+            None => default_stage_plugins(),
+        }
+    }
+
+    /// Whether this level and `other` have the same combat mode list.
+    pub fn same_combat_modes(&self, other: &Level) -> bool {
+        self.combat_modes.same_as(&other.combat_modes)
+    }
+
+    /// Whether this level and `other` run the same stage plugins, in the same
+    /// order, and so build the same tick schedule.
+    pub fn same_stage_plugins(&self, other: &Level) -> bool {
+        let (ours, theirs) = (self.stage_plugins(), other.stage_plugins());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(theirs.iter())
+                .all(|(a, b)| a.name() == b.name())
     }
 
     /// The mods of the profile the level was built with (`with_mods`).
     pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
         self.mods.as_ref()
+    }
+
+    /// Returns every `[sim]` mode specification on this level from both profile
+    /// mods and built-in combat modes in ascending `mod_index` order.
+    #[inline]
+    pub fn sim_mode_specs(&self) -> Vec<crate::hooks::SimModeSpec> {
+        let mut specs = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.sim_modes().to_vec());
+        let mut added = false;
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            if specs.iter().any(|existing| existing.mod_index == mod_index) {
+                continue;
+            }
+            let desc = entry.description();
+            specs.push(crate::hooks::SimModeSpec {
+                mod_index,
+                caps: desc.caps,
+                ground_nav: desc.ground_nav,
+                switchable: desc.switchable,
+            });
+            added = true;
+        }
+        if added {
+            specs.sort_by_key(|spec| spec.mod_index);
+        }
+        specs
+    }
+
+    /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical
+    /// break from both profile mods and built-in combat modes.
+    #[inline]
+    pub fn pause_actions(&self) -> Vec<(u16, u16)> {
+        let mut actions = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            for &tag in &entry.description().pause_action_tags {
+                let pair = (mod_index, tag);
+                if !actions.contains(&pair) {
+                    actions.push(pair);
+                }
+            }
+        }
+        actions
     }
 
     /// Whether this level and `other` were built with the same mods: both
@@ -201,9 +361,10 @@ impl Level {
     }
 
     /// This level with `companions`, the party table's kept templates
-    /// (`script::party::Npc::template_data`) its scripts lack: a companion
-    /// made available by another module's own template is made and carried
-    /// in as itself (`template`), as KOTOR's table keeps the creature.
+    /// (`script::party::Npc::template_data`), which `template` reads before
+    /// the scripts' library. A companion made available by another module's
+    /// own template is made and carried in as itself, as KOTOR's table keeps
+    /// the creature (`install::with_party_templates`).
     pub fn with_companions(self, companions: BTreeMap<String, Arc<ObjectData>>) -> Level {
         Level {
             companions: Arc::new(companions),
@@ -242,6 +403,25 @@ impl Level {
     /// The level's scripts, if it has any (`with_scripts`).
     pub fn scripts(&self) -> Option<&Arc<crate::script::Library>> {
         self.scripts.as_ref()
+    }
+
+    /// Replaces the script library's voice-duration table with the host's
+    /// ordered durations and clears the cached digest `OnceLock` so digests
+    /// recompute cleanly. Returns `None` if this level has no scripts or the
+    /// table fails validation.
+    pub fn with_adopted_voices(&self, durations: &[Option<u32>]) -> Option<Level> {
+        let adopted = Arc::new(self.scripts.as_ref()?.with_adopted_voices(durations)?);
+        let digests = Arc::new(OnceLock::new());
+        if let Some(existing) = self.digests.get() {
+            let mut updated = existing.clone();
+            updated.scripts = Some(Box::new(adopted.digests()));
+            let _ = digests.set(updated);
+        }
+        Some(Level {
+            scripts: Some(adopted),
+            digests,
+            ..self.clone()
+        })
     }
 
     /// This level with its module's compiled scripts (its own, or another
@@ -346,6 +526,24 @@ impl Level {
         }
     }
 
+    /// Whether module installs skip creature placements (`without_creatures`).
+    pub fn skips_creatures(&self) -> bool {
+        self.skip_creatures
+    }
+
+    /// This level with module creature placements skipped at install time.
+    ///
+    /// Keeping `ModuleData::placements` intact preserves every non-creature
+    /// placement's index so it still matches the collision level and scene
+    /// models.
+    pub fn without_creatures(self) -> Level {
+        Level {
+            skip_creatures: true,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// Who in the party may hurt whom: off (JA's and KOTOR's default)
     /// unless the session chose otherwise (`with_friendly_fire`).
     pub fn friendly_fire(&self) -> FriendlyFire {
@@ -441,8 +639,10 @@ impl Level {
         &self.placed
     }
 
-    /// The facts an instance of `template` made in play has: a creature's,
-    /// a placeable's, a waypoint's and a store's from the script library's templates; the dead's
+    /// The facts an instance of `template` made in play has: a creature's
+    /// from the party table's kept templates (`with_companions`), else from
+    /// the script library's; a placeable's, a waypoint's and a store's from
+    /// the script library's templates; the dead's
     /// remains (`remains::bag_template`) from their `bodybag.2da` row; a
     /// mine laid in play (`traps::laid_template`) from its `traps.2da` row:
     /// its row's script and trap, no outline (its area is the square round
@@ -450,11 +650,8 @@ impl Level {
     /// are the scripts' state's.
     pub fn template(&self, kind: ObjectKind, template: &str) -> Option<Arc<ObjectData>> {
         match kind {
-            ObjectKind::Creature => self
-                .scripts()?
-                .creature(template)
-                .or_else(|| self.companions.get(template))
-                .cloned(),
+            ObjectKind::Creature => (self.companions.get(template).cloned())
+                .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }
@@ -586,6 +783,9 @@ impl Level {
         if let Some(arena) = &self.arena {
             hasher.update(b"arena");
             arena.digest(&mut hasher);
+        }
+        if self.skip_creatures {
+            hasher.update(b"no creatures");
         }
         *hasher.finalize().as_bytes()
     }

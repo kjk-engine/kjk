@@ -76,7 +76,10 @@ impl Step<'_> {
         let mut found = None;
         for tagged in crate::script::tagged(self.view, self.out, tag) {
             let squared: f32 = (0..3)
-                .map(|axis| (tagged.at[axis] - origin[axis]).powi(2))
+                .map(|axis| {
+                    let d = tagged.at[axis] - origin[axis];
+                    d * d
+                })
                 .sum();
             if squared <= bar || self.state.always_update.contains(&tagged.id.0) {
                 bar = squared.sqrt();
@@ -229,6 +232,9 @@ impl Step<'_> {
             c.until_ms = now + length;
             c.auto = false;
             c.marks.clear();
+            if is_computer(dlg) {
+                c.asking = ObjectId::INVALID;
+            }
             c.camera = 0;
             c.waits_for = ObjectId::INVALID;
             c.locked |= story_line(library, dlg, entry);
@@ -459,7 +465,9 @@ impl Step<'_> {
     /// Whom `speaker`'s line `node` is said to (S2): the one its `Listener`
     /// names (`participant`); else the previous line's speaker
     /// (`Conversation::pair`); else, at the first line or the speaker
-    /// talking twice running, `pc` (`Step::player`). A line held for a
+    /// talking twice running, the other party (`Conversation::partner`)
+    /// when two non-players converse and it is still there, else `pc`
+    /// (`Step::player`). A line held for a
     /// speaker who left meanwhile is said by the owner (`speaker`); its
     /// `Listener` naming that owner then names no one either, so the line
     /// is not said to the one saying it. A line that names its own speaker
@@ -478,8 +486,9 @@ impl Step<'_> {
             .flatten()
             .filter(|&named| !(stood_in && named == speaker));
         let previous = c.pair.0;
+        let partner = Some(c.partner).filter(|&partner| self.view.thing(partner).is_some());
         named.unwrap_or(if previous == ObjectId::INVALID || previous == speaker {
-            pc
+            partner.unwrap_or(pc)
         } else {
             previous
         })
@@ -528,9 +537,8 @@ impl Step<'_> {
         c: &Conversation,
     ) -> Option<crate::script::Change> {
         let (from, toward) = (self.view.thing(who)?, self.view.thing(to)?);
-        let body = matches!(from.kind, None | Some(ObjectKind::Creature));
         if who == to
-            || !body
+            || !from.creature()
             || c.lock_turn.contains(&who)
             || self.state.lock_turn.contains(&who.0)
             || !self.state.turns_on_click(
@@ -549,7 +557,7 @@ impl Step<'_> {
             None => (from.persona.as_ref())
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
-        .max(0.0);
+        .fmax(0.0);
         let yaw =
             if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
                 aim

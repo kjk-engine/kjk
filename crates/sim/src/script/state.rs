@@ -374,6 +374,13 @@ pub struct State {
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
     pub(crate) seed_seen_datapads: bool,
+    /// Whether the world is a story restore of a module the party was
+    /// already in (`saves::Story::restore`) whose first step has not run
+    /// yet. `GetLoadFromSaveGame` returns 1 while it is set, as both games
+    /// return on a load. The first step clears it once its scripts have
+    /// run. A save keeps it, because a restored world can be saved before
+    /// its first step.
+    pub load_from_save: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -602,6 +609,24 @@ impl State {
             .get(&who)
             .copied()
             .unwrap_or(!not_reorienting)
+    }
+
+    /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
+    /// a number), its index and its value.
+    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+        self.locals
+            .range((of, u8::MIN, i32::MIN)..=(of, u8::MAX, i32::MAX))
+            .map(|(&(_, kind, index), &value)| (kind, index, value))
+    }
+
+    /// Copies the local booleans and numbers of object `from` to object
+    /// `to`. Object `from` keeps its own.
+    pub(super) fn copy_locals(&mut self, from: u32, to: u32) {
+        let copied: Vec<((u32, u8, i32), i32)> = self
+            .locals_of(from)
+            .map(|(kind, index, value)| ((to, kind, index), value))
+            .collect();
+        self.locals.extend(copied);
     }
 
     pub(super) fn defer(
@@ -1202,6 +1227,7 @@ impl State {
         }
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
+        out.u8(u8::from(self.load_from_save));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1567,6 +1593,9 @@ impl State {
             state.seed_seen_datapads = input.u8()? != 0;
         } else {
             state.seed_seen_datapads = true;
+        }
+        if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
+            state.load_from_save = input.u8()? != 0;
         }
         Ok(state)
     }

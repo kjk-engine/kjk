@@ -55,6 +55,85 @@ a new control goes"). The components are these.
   pagination for long choice lists, tone tinting for dialogue tags,
   co-op `host_only` dimming and peer marks, and polar pointer
   hit-testing via `Component::hit_test`.
+- `pad_diagram` draws a controller as a line drawing with a callout for
+  each button: a thin leader from a dot on the button out to a short
+  shelf, with what the button does written beside it. The controller
+  presets screen shows a preset's bindings with it
+  (`screens::pad_presets`). The controller is a generic one in the Xbox
+  layout, seen from the front: a body with wide round shoulders, sides
+  that lean out down to short grips ending in rounded points, a wide arch
+  between the grips, the bumpers as thin bands that sit on the top edge and end at the shoulders' corners, and the
+  triggers behind them. The body's outline is a run of curves
+  (`pad_diagram::OUTLINE`) and the guide button is an empty circle. It
+  is drawn from distances to those shapes into made textures
+  (`icons::MADE`, the `kjkpadline_` family), in the interface's line
+  colour and at the weight of the menus' own lines, so it is no maker's
+  art and no image file. The Xbox outline never changes (a probe hashes
+  its textures). Every other kind of pad has a drawing of its own
+  (`components::pad_shapes`), in the same style and from photographs'
+  proportions with no logo or printed words: the PlayStation 5's
+  DualSense (touch pad, Create and Options, PS button), the PlayStation
+  4's DualShock 4 (touch pad, Share and Options, PS button), the Steam
+  Deck (screen, trackpads, STEAM and ••• buttons as plain shapes), the
+  Steam Controller (Steam button, square trackpads, •••) and Nintendo's
+  Pro Controller (minus, plus, Home, Capture). The Deck is drawn with the
+  middle of its screen cut out behind two engineering break lines, which
+  leaves its callouts more room; `pad_shapes::DECK_CUT` set to false
+  draws it whole. Parts no binding uses have no callout. On those
+  drawings View and Menu (Create, Options, minus, plus) have their
+  callouts in the side columns. The face
+  buttons have the marks of the pad in use (`pad_diagram::Shown::kind`):
+  Xbox's letters, which the Steam Deck and the Steam Controller have
+  too, PlayStation's triangle, circle, cross and square, or Nintendo's
+  letters in their own places. Each pad's textures but the Xbox's end
+  with its kind
+  (`kjkpadline_body-playstation`). Its option `font` is the font of the callouts'
+  words, `font.body` by default. The screen gives the callouts as the
+  control's words (`pad_diagram::written`): for each button what it does
+  alone and what it does with the chord modifier held, each clicked and
+  held, then what it does while the power wheel is open (the four
+  actions that act only there), on lines of their own in the power
+  wheel's colour (`pad_diagram::WHEEL_COLOUR`, a muted lavender), then
+  what it does otherwise with a gun ("With guns: Aim", a line each, only
+  on a button that does another action with a gun; never "None") in the guns' colour
+  (`pad_diagram::gun_colour`, each game's red), and
+  whether each differs from the default preset. Those lines start "In
+  power wheel" (`pad_diagram::IN_WHEEL`). Where the callouts' longer
+  words would make the drawing's words smaller than their shorter ones
+  (`pad_diagram::SHORTHANDS`: "In wheel", "Prev. interaction",
+  "Throw/kata/feat", "Alt attack/Aim", "Draw/holster", and "LB hold:" for
+  "With LB, hold:") would, `pad_diagram::plan_kind` gives every callout of
+  the drawing the shorter words, so the two never mix on one drawing. The
+  button's panel always has the longer. A mod's action name longer than
+  the game's own longest words ("In power wheel: Previous interaction",
+  or its shorter form on a drawing of shorter words) is cut short with
+  "..." to the column, rather than widening it; the panel has the whole
+  name. With the words' size chosen, the
+  controller stands in the middle of the control where it keeps most of
+  its width there, and the callouts of a column stand further apart where
+  the height has room. What differs is
+  drawn in the accent colour (`paint::accent`, KOTOR 2's gold): the words,
+  the leader and the button itself. The screen may also name one button
+  as lit, say that the rest is dimmed, and give the box of a panel it
+  draws its own controls in (`pad_diagram::Shown`). The lit callout's
+  words are dark on a band of the accent colour, its leader is thicker,
+  and its button is filled. A dimmed drawing shows everything else at
+  about a third. The panel's box is filled under the screen's controls,
+  with a band behind its heading and a notch toward the callout. The left buttons' callouts stand in a
+  column at the controller's left, with their words ending at one line.
+  The right buttons' stand in a column at its right, with their words
+  starting at one line. The two middle buttons' stand above the
+  controller. Each leader leaves the controller along a path of its own
+  (`pad_diagram::SPOTS`), and a column keeps the order of those paths, so
+  no two leaders cross. `pad_diagram::plan` places everything for the
+  control's box and the size the words are drawn at. It draws the
+  controller as wide as leaves every callout on one line, and wraps a
+  callout a press to a line where it must. Where a column is taller than
+  the box, it draws the words smaller. The probes `pad_diagram_plan`
+  (`kjk gui probes`) and `presets drawn` (`kjk sim probes`) check that
+  every callout is drawn, that no words overlap and that no leaders
+  cross, for every preset, from a 4:3 window to a 21:9 one and from small
+  words to large.
 
 ## What a component's paint can use
 
@@ -89,6 +168,15 @@ parts of them that a component uses most.
 - `painter.border(border, rect, tint, out)` draws a KOTOR frame, and
   `painter.badge(name, area, out)` draws an image as large as fits an
   area with its own shape.
+- A list row (`paint::Row`) may end in boxes (`Row::boxes`, `BindBox`):
+  a binding's buttons, each outlined, the one the cursor is on filled
+  with the accent. `paint::box_places` places them for drawing and
+  `paint::box_at` for the pointer, so a click lands on the box drawn;
+  the screen's list counts them as a row's cells, so Left and Right step
+  them.
+- `ControlState::wash` lays one colour over a control's whole box after
+  its frame and fill, under its words and rows (the gun's colour on the
+  controller's lists in the "With guns" view).
 - `painter.text_sized((font, size), words, rect, alignment, colour, out)`
   draws words, wrapped and aligned in a box, at a size of the font
   (`font_at`). `painter.text` draws them at the font's own size.
@@ -168,7 +256,7 @@ These are the steps to make a new component.
    the example. Their colours come from their options, so the screen's
    Rust has no line for them.
 7. **A probe.** A component that reads options or draws more than a
-   quad gets a probe in `crates/ui/src/probes/`, next to the probes of
+   quad gets a probe in `crates/ui_probes/src/probes/`, next to the probes of
    the layout files.
 
 These parts of the modern character designer (on the branch

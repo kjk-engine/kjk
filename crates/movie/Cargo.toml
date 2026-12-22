@@ -10,5 +10,9 @@ publish.workspace = true
 bink.workspace = true
 image.workspace = true
 
+[features]
+# The decoder's probes (`bink/probes`), which the approved tests run.
+probes = ["bink/probes"]
+
 [lints]
 workspace = true

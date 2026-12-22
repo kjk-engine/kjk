@@ -1,0 +1,18 @@
+[package]
+name = "combat_api"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Metadata contract between the simulation and combat modes."
+
+# Only `sim_core` and `rules`. `cargo xtask publish-check` and the
+# approved test `phase2a1_sim_core` fail when this crate names another one. The
+# list of allowed dependencies is `rules::audit::FIREWALLS`.
+[dependencies]
+rules.workspace = true
+sim_core.workspace = true
+
+[lints]
+workspace = true

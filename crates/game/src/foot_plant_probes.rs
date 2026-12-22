@@ -12,7 +12,10 @@
 //! sim's blade and a gun aiming, posed over a body lowered by
 //! `foot_plant::MOST_DROP_ARMED_M`, put the blade and the gun's line where
 //! the body not lowered puts them, within `SOLE_M`. And twenty bodies
-//! planted cost under `COST_MS` a frame.
+//! planted cost under `COST_MS` a frame. A man in JA's plain standing pose
+//! and in its idle, asked to stand square, stands with his hips level over
+//! the middle of his feet and his trunk upright, his feet where JA's pose
+//! put them. A woman's body asked the same keeps her own stance.
 
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
@@ -56,6 +59,7 @@ pub fn probes() -> Checks {
         ("feet cost", cost()),
         ("feet of K1's body on a slope", k1_slope()),
         ("reach and aim over a lowered body", reach_and_aim()),
+        ("a man's square stance", man_stands_square()),
     ]
 }
 
@@ -824,8 +828,7 @@ fn k1_slope() -> Result<String, String> {
     let resolver = crate::k1_open(&index, None)?;
     let ir = crate::viewer::model(&resolver, BODY)?.ok_or(format!("{BODY}: no model"))?;
     let mut cache = std::collections::BTreeMap::new();
-    let pause = crate::viewer::clip(&mut cache, &resolver, vfs::Game::Kotor1, &ir, "pause1")?
-        .ok_or("no pause1")?;
+    let pause = crate::viewer::clip(&mut cache, &resolver, &ir, "pause1")?.ok_or("no pause1")?;
     let names: Vec<String> = ir.nodes.iter().map(|n| n.name.clone()).collect();
     let foot = |name: &str| names.iter().position(|n| n.eq_ignore_ascii_case(name));
     let soles = [
@@ -964,6 +967,9 @@ fn reach_and_aim() -> Result<String, String> {
         turn: 1.0,
         free: 0.0,
         carries: false,
+        eye: false,
+        both: false,
+        gait: None,
     };
     let reached = |lowered: f32| {
         let posed = gripped.retargeter.pose(
@@ -988,15 +994,23 @@ fn reach_and_aim() -> Result<String, String> {
         muzzle: shape.muzzle,
         barrel: shape.barrel,
         up: shape.up,
+        upright: Vec3::Z,
         support: None,
+        support_way: asset_ja::rig::SupportWay::Under,
+        support_free: 0.0,
         butt: None,
+        elbow: None,
+        elbow_back: 0.0,
+        view: None,
         forward: 0.0,
         kick: (0.0, 0.0),
+        kick_pivot: 0.0,
         shoulder: 0.0,
         chest: 0.0,
         weight: 1.0,
         hold: None,
         stow: None,
+        ease: None,
     };
     let unarmed = rig;
     let aimed = |lowered: f32| -> f32 {
@@ -1020,4 +1034,190 @@ fn reach_and_aim() -> Result<String, String> {
             "the blade {blade_off:.4} m from where the standing body holds it; the pistol's line passes {line:.4} m from its target standing (JA's base pose), {lowered_line:.4} m lowered {drop} m"
         ),
     )
+}
+
+/// How far (metres) a man standing square may keep his hips' middle off
+/// the middle of his feet from side to side, and one hip above the other.
+const SQUARE_OFF_M: (f32, f32) = (0.01, 0.005);
+/// How far (degrees) a man standing square may lean his trunk to a side.
+const SQUARE_LEAN_DEG: f32 = 2.0;
+/// How far (metres) JA's own stance stands the hips' middle off the feet's
+/// middle at least, on Carth's body (7.5 cm measured), so the check bites.
+const JA_OFF_M: f32 = 0.04;
+
+/// A man in JA's plain standing pose and in its idle (`BOTH_STAND1`,
+/// `BOTH_STAND1IDLE1`), asked to stand square
+/// (`asset_ja::rig::Eased::stand_square`). On Carth's body (`p_carthbb`)
+/// his hips' middle stands within `SQUARE_OFF_M` of his feet's middle from
+/// side to side, one hip within `SQUARE_OFF_M` of the other's height, his
+/// trunk within `SQUARE_LEAN_DEG` of upright from side to side, and each
+/// foot within `SOLE_M` of where JA's pose puts it. Not asked, JA's stance
+/// stands his hips at least `JA_OFF_M` to the side. A woman's body
+/// (`pfbal`) asked the same is posed as she is not asked, within 0.1 mm.
+fn man_stands_square() -> Result<String, String> {
+    use asset_ja::rig::{Eased, Posed};
+    let Some(index) = crate::k1_index() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let ja = match crate::aim_pose_probes::Ja::load() {
+        Ok(ja) => ja,
+        Err(why) => return Ok(format!("skipped: {why}")),
+    };
+    let resolver = crate::k1_open(&index, None)?;
+    let rig_of = |body: &str| -> Result<cast::BodyRig, String> {
+        let ir = crate::viewer::model(&resolver, body)?.ok_or(format!("{body}: no model"))?;
+        Ok(cast::BodyRig::new(&ir, &ja.rig, Vec::new()))
+    };
+    let (man, woman) = (rig_of("p_carthbb")?, rig_of("pfbal")?);
+    // JA's frames: the stance, and the idle at each quarter of its length.
+    let first = |name: &str| ja.rig.sequences.get(name).ok_or(format!("no {name}"));
+    let stand = first("BOTH_STAND1")?;
+    let idle = first("BOTH_STAND1IDLE1")?;
+    let mut frames = vec![("the stance".to_string(), stand.first_frame)];
+    frames.extend((0..4).map(|quarter| {
+        (
+            format!("the idle at {quarter}/4"),
+            idle.first_frame + idle.frame_count * quarter / 4,
+        )
+    }));
+    let player = asset_ja::g2::Player::new(ja.rig.gla);
+    let posed = |rig: &cast::BodyRig, frame: i32, square: bool| -> Posed {
+        let mut eased = Eased::default();
+        eased.stand_square(square);
+        rig.retargeter.pose(
+            &player.frame_pose(frame as f32),
+            Vec3::ZERO,
+            (&[], &[], &[]),
+            (&mut eased, 0.0),
+            0.0,
+        )
+    };
+    let node = |rig: &cast::BodyRig, name: &str| {
+        (rig.retargeter.node_names().iter())
+            .position(|n| n.eq_ignore_ascii_case(name))
+            .ok_or(format!("no {name}"))
+    };
+    let [lthigh, rthigh, lfoot, rfoot, torso, hook] = [
+        "lthigh_g", "rthigh_g", "lfoot_g", "rfoot_g", "torso_g", "headhook",
+    ]
+    .map(|name| node(&man, name));
+    let (lthigh, rthigh, lfoot, rfoot, torso, hook) =
+        (lthigh?, rthigh?, lfoot?, rfoot?, torso?, hook?);
+    // The hips' middle off the feet's middle across, one hip above the
+    // other, the trunk's lean across (degrees), and the feet.
+    let stance = |at: &[Vec3]| {
+        let side = (at[rthigh] - at[lthigh]).with_z(0.0).normalize_or_zero();
+        let hips = (at[lthigh] + at[rthigh]) / 2.0;
+        let feet = (at[lfoot] + at[rfoot]) / 2.0;
+        let line = at[hook] - at[torso];
+        let lean = line.dot(side);
+        let lean_deg = lean.atan2((line - side * lean).length()).to_degrees();
+        (
+            (feet - hips).dot(side),
+            at[rthigh].z - at[lthigh].z,
+            lean_deg,
+            [at[lfoot], at[rfoot]],
+        )
+    };
+    let mut worst = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut lines = Vec::new();
+    let mut fails = Vec::new();
+    for (what, frame) in &frames {
+        let ja_pose = places(&man, &posed(&man, *frame, false));
+        let square = places(&man, &posed(&man, *frame, true));
+        let (ja_off, ja_tilt, ja_lean, ja_feet) = stance(&ja_pose);
+        let (off, tilt, lean, feet) = stance(&square);
+        let moved = feet
+            .iter()
+            .zip(&ja_feet)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0, f32::max);
+        worst = (
+            worst.0.max(off.abs()),
+            worst.1.max(tilt.abs()),
+            worst.2.max(lean.abs()),
+            worst.3.max(moved),
+        );
+        lines.push(format!(
+            "{what}: JA's hips {:.1} cm off and {:.1} cm tilted, lean {ja_lean:.1}°; square {:.1} cm off, {:.1} cm tilted, lean {lean:.1}°, feet moved {:.1} cm",
+            ja_off * 100.0,
+            ja_tilt * 100.0,
+            off * 100.0,
+            tilt * 100.0,
+            moved * 100.0
+        ));
+        if *frame == stand.first_frame && ja_off.abs() < JA_OFF_M {
+            fails.push(format!(
+                "JA's stance stands the hips only {ja_off:.3} m off"
+            ));
+        }
+    }
+    let woman_frame = stand.first_frame;
+    let as_is = places(&woman, &posed(&woman, woman_frame, false));
+    let asked = places(&woman, &posed(&woman, woman_frame, true));
+    let woman_moved = as_is
+        .iter()
+        .zip(&asked)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f32::max);
+    if worst.0 > SQUARE_OFF_M.0 || worst.1 > SQUARE_OFF_M.1 {
+        fails.push(format!(
+            "the square hips stand {:.3} m off and {:.3} m tilted at worst",
+            worst.0, worst.1
+        ));
+    }
+    if worst.2 > SQUARE_LEAN_DEG {
+        fails.push(format!("the square trunk leans {:.1}° at worst", worst.2));
+    }
+    if worst.3 > SOLE_M {
+        fails.push(format!("a foot moves {:.3} m at worst", worst.3));
+    }
+    if woman_moved > 1e-4 {
+        fails.push(format!("the woman's body moved {woman_moved:.4} m"));
+    }
+    let detail = format!(
+        "{}; the woman's body moved {:.2} mm",
+        lines.join("; "),
+        woman_moved * 1000.0
+    );
+    check(
+        fails.is_empty(),
+        if fails.is_empty() {
+            detail
+        } else {
+            format!("{}. {detail}", fails.join("; "))
+        },
+    )
+}
+
+/// Each node's place in the model's space as `posed` puts it on `rig`'s
+/// body (metres), from its rest pose.
+fn places(rig: &cast::BodyRig, posed: &asset_ja::rig::Posed) -> Vec<Vec3> {
+    let rest = &rig.rest;
+    let mut local: Vec<Transform> = (rest.iter())
+        .map(|&(_, t, r)| Transform::from_translation(t).with_rotation(r))
+        .collect();
+    for &(node, rotation) in &posed.rotations {
+        if let Some(t) = local.get_mut(node) {
+            t.rotation = rotation;
+        }
+    }
+    for &(node, offset) in posed.root.iter().chain(&posed.weapons) {
+        if let (Some(t), Some(&(_, at, _))) = (local.get_mut(node), rest.get(node)) {
+            t.translation = at + rig.animation_scale * offset;
+        }
+    }
+    (0..rest.len())
+        .map(|node| {
+            let mut chain = vec![node];
+            while let Some(parent) = chain.last().and_then(|&at| rest[at].0) {
+                chain.push(parent);
+            }
+            (chain.iter().rev())
+                .fold(Transform::IDENTITY, |above, &at| {
+                    above.mul_transform(local[at])
+                })
+                .translation
+        })
+        .collect()
 }

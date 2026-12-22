@@ -1,0 +1,15 @@
+[package]
+name = "dev_build"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "`cargo kjk-dev` and `cargo studio-dev`: look work builds without ThinLTO for our own crates (docs/BUILD.md)."
+
+[[bin]]
+name = "dev-build"
+path = "src/main.rs"
+
+[lints]
+workspace = true

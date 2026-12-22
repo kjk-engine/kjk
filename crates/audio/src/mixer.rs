@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use glam::Vec3;
 use std::time::Duration;
 
-use kira::backend::cpal::cpal::traits::{DeviceTrait, HostTrait};
-use kira::backend::cpal::cpal::{self, ErrorKind, SampleFormat};
-use kira::backend::cpal::{CpalBackend, Error as CpalError};
+#[cfg(feature = "probes")]
+use kira::backend::cpal::cpal;
 use kira::backend::{Backend, Renderer};
 use kira::effect::compressor::CompressorBuilder;
 use kira::effect::volume_control::VolumeControlBuilder;
@@ -18,8 +17,7 @@ use kira::{
 };
 
 use crate::clip::Clip;
-use crate::device::{self, Choice};
-use crate::output::{DeviceStream, Opening};
+use crate::output::{DeviceStream, Devices, Host, Shared, Timing};
 use crate::spatial::{self, Emitter, Falloff, Listener};
 use crate::stream::{BedData, BedHandle, Stream};
 
@@ -63,7 +61,9 @@ impl Bus {
 /// which only add. `Mod(tag, slot)` isolates each view mod's channels from
 /// base-game channels and from other view mods. `OneShot` is shared
 /// globally across all entities (matching K1/TSL's `m_pOneShotStream` for
-/// `c_`/`p_`/`n_` 3D scripted sounds).
+/// `c_`/`p_`/`n_` 3D scripted sounds). `Bark` is shared globally too: a
+/// bark's voice (a line over someone's head, outside a conversation) cuts
+/// off the bark voice playing, whoever said it, as both games do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -73,6 +73,7 @@ pub enum Channel {
     Body,
     Mod(u32, u8),
     OneShot,
+    Bark,
 }
 
 impl Channel {
@@ -86,7 +87,13 @@ impl Channel {
     }
 
     fn is_global(self) -> bool {
-        self == Channel::OneShot
+        matches!(self, Channel::OneShot | Channel::Bark)
+    }
+
+    /// Whether it is a voice: heard on the voice bus, and kept while out of
+    /// earshot, so that it is heard again when its speaker comes back.
+    fn is_voice(self) -> bool {
+        matches!(self, Channel::Voice | Channel::Bark)
     }
 }
 
@@ -142,92 +149,56 @@ impl Voice {
     }
 }
 
-/// kira's output: kira's own stream on the device (32-bit floats), kjk's
-/// stream on the device (`output`, any sample type), or the renderer the
-/// capture drives itself. The locks are there only so the mixer can be
-/// shared.
+/// kira's output: kjk's stream on the sound device and the thread that
+/// keeps it playing (`output`), or the renderer the capture drives itself.
+/// The locks are there only so the mixer can be shared.
 enum Backing {
-    Device(CpalBackend),
-    Own {
-        opening: Option<Mutex<Opening>>,
+    Device {
+        /// The sound system and the timing, until kira hands over the
+        /// renderer.
+        waiting: Option<Mutex<(Box<dyn Host>, Timing)>>,
         stream: Option<DeviceStream>,
     },
     Capture(Option<Box<Mutex<Renderer>>>),
 }
 
-/// What `Backing` opens: the device in this way, or the capture.
+/// What `Backing` opens: the default device of a sound system, or the
+/// capture.
 enum Setup {
-    Device(Choice),
+    Device(Box<dyn Host>, Timing),
     Capture,
 }
 
-/// Why the device did not open, and whether another program (or the mix
-/// before this one, still letting go) holds it.
-struct Refusal {
-    busy: bool,
-    message: String,
-}
-
-impl Refusal {
-    /// A refusal from anything but a busy device.
-    fn other(message: String) -> Refusal {
-        Refusal {
-            busy: false,
-            message,
-        }
-    }
-}
-
-impl From<CpalError> for Refusal {
-    fn from(error: CpalError) -> Refusal {
-        let busy = matches!(&error, CpalError::CpalError(error)
-            if error.kind() == ErrorKind::DeviceBusy);
-        Refusal {
-            busy,
-            message: error.to_string(),
-        }
-    }
-}
-
-/// How many times a busy device is asked again, and how long apart (ms):
-/// the mix before this one lets its device go within half a second.
-const BUSY_TRIES: u32 = 10;
-const BUSY_WAIT: u64 = 100;
+/// The rate the mix on the sound device starts at. The stream's thread
+/// moves it to the device's own rate before the first stream opens.
+const FIRST_RATE: u32 = 48_000;
 
 impl Backend for Backing {
     type Settings = Setup;
-    type Error = Refusal;
+    type Error = String;
 
-    fn setup(setup: Setup, buffer: usize) -> Result<(Backing, u32), Refusal> {
+    fn setup(setup: Setup, _buffer: usize) -> Result<(Backing, u32), String> {
         match setup {
-            Setup::Device(choice) if choice.format == SampleFormat::F32 => {
-                CpalBackend::setup(choice.settings, buffer)
-                    .map(|(backend, rate)| (Backing::Device(backend), rate))
-                    .map_err(Refusal::from)
-            }
-            Setup::Device(choice) => {
-                let opening = own_opening(choice).map_err(Refusal::other)?;
-                let rate = opening.config.sample_rate;
-                let backing = Backing::Own {
-                    opening: Some(Mutex::new(opening)),
+            Setup::Device(host, timing) => {
+                let backing = Backing::Device {
+                    waiting: Some(Mutex::new((host, timing))),
                     stream: None,
                 };
-                Ok((backing, rate))
+                Ok((backing, FIRST_RATE))
             }
             Setup::Capture => Ok((Backing::Capture(None), CAPTURE_RATE)),
         }
     }
 
-    fn start(&mut self, renderer: Renderer) -> Result<(), Refusal> {
+    fn start(&mut self, renderer: Renderer) -> Result<(), String> {
         match self {
-            Backing::Device(backend) => backend.start(renderer).map_err(Refusal::from),
-            Backing::Own { opening, stream } => {
-                let opening = opening
+            Backing::Device { waiting, stream } => {
+                let (host, timing) = waiting
                     .take()
-                    .ok_or_else(|| Refusal::other("the stream was started twice".into()))?
+                    .ok_or("the stream was started twice")?
                     .into_inner()
-                    .map_err(|error| Refusal::other(error.to_string()))?;
-                *stream = Some(DeviceStream::open(opening, renderer).map_err(Refusal::other)?);
+                    .map_err(|error| error.to_string())?;
+                *stream = Some(DeviceStream::start(host, renderer, FIRST_RATE, timing)?);
                 Ok(())
             }
             Backing::Capture(slot) => {
@@ -238,33 +209,8 @@ impl Backend for Backing {
     }
 }
 
-/// The stream kjk opens itself for `choice`: its device's own stream when
-/// `choice` names none.
-fn own_opening(choice: Choice) -> Result<Opening, String> {
-    let config = match choice.settings.config {
-        Some(config) => config,
-        None => {
-            let device = match &choice.settings.device {
-                Some(device) => device.clone(),
-                None => cpal::default_host()
-                    .default_output_device()
-                    .ok_or("no default sound device")?,
-            };
-            device
-                .default_output_config()
-                .map_err(|error| error.to_string())?
-                .config()
-        }
-    };
-    Ok(Opening {
-        device: choice.settings.device,
-        config,
-        format: choice.format,
-    })
-}
-
 /// kira's manager on `setup`, with the whole mix's volume and limiter.
-fn open(setup: Setup) -> Result<AudioManager<Backing>, Refusal> {
+fn open(setup: Setup) -> Result<AudioManager<Backing>, String> {
     let main_track_builder = MainTrackBuilder::default()
         .with_effect(VolumeControlBuilder::new(decibels(MASTER)))
         .with_effect(
@@ -282,40 +228,17 @@ fn open(setup: Setup) -> Result<AudioManager<Backing>, Refusal> {
     })
 }
 
-/// kira's manager on the sound device: each of the device's settings in
-/// turn (`device::candidates`), a busy device asked again a few times
-/// first, with the device it plays on (`device::describe`). The error names
-/// every refusal.
-fn open_device() -> Result<(AudioManager<Backing>, String), String> {
-    let mut refusals = Vec::new();
-    for choice in device::candidates() {
-        for _ in 0..BUSY_TRIES {
-            match open(Setup::Device(choice.clone())) {
-                Ok(manager) => return Ok((manager, device::describe(&choice))),
-                Err(refusal) if refusal.busy => {
-                    std::thread::sleep(Duration::from_millis(BUSY_WAIT));
-                    refusals.push(refusal.message);
-                }
-                Err(refusal) => {
-                    refusals.push(refusal.message);
-                    break;
-                }
-            }
-        }
-    }
-    refusals.dedup();
-    Err(refusals.join("; "))
-}
-
 /// The view's sounds on the game's clock (ms): each plays when the clock
 /// reaches its time, and every voice is placed again for the listener as
 /// the clock moves.
 pub struct Mixer {
     manager: AudioManager<Backing>,
     output: Output,
-    /// The sound device it plays on and the stream it writes there
-    /// (`None` for the capture).
-    device: Option<String>,
+    /// The sound device it plays on and the stream it writes there (`None`
+    /// for the capture), and how many of its changes were read
+    /// (`device_changed`).
+    device: Option<Arc<Shared>>,
+    device_read: u64,
     listener: Listener,
     voices: Vec<Voice>,
     /// Sounds waiting for their time, in the order they were asked for.
@@ -342,17 +265,35 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// A mixer on `output`. A mixer on the sound device plays on the
+    /// system's default device, and moves to a new default device when the
+    /// player picks one or the device goes away. It starts even when no
+    /// device opens, and keeps trying until one does (`device`).
     pub fn new(output: Output) -> Result<Mixer, String> {
-        let (mut manager, device) = match output {
+        match output {
             Output::Device => {
-                let (manager, device) = open_device()?;
-                (manager, Some(device))
+                Mixer::on_setup(Setup::Device(Box::new(Devices), Timing::DEVICE), output)
             }
-            Output::Capture => (
-                open(Setup::Capture).map_err(|refusal| refusal.message)?,
-                None,
-            ),
+            Output::Capture => Mixer::on_setup(Setup::Capture, output),
+        }
+    }
+
+    /// A mixer on the default device of `host`, a made-up sound system.
+    #[cfg(feature = "probes")]
+    pub(crate) fn on_host(host: Box<dyn Host>, timing: Timing) -> Result<Mixer, String> {
+        Mixer::on_setup(Setup::Device(host, timing), Output::Device)
+    }
+
+    fn on_setup(setup: Setup, output: Output) -> Result<Mixer, String> {
+        let mut manager = open(setup)?;
+        let device = match manager.backend_mut() {
+            Backing::Device {
+                stream: Some(stream),
+                ..
+            } => Some(stream.shared()),
+            _ => None,
         };
+        let device_read = device.as_ref().map_or(0, |device| device.changes());
         let buses = Bus::ALL
             .into_iter()
             .map(|bus| {
@@ -366,6 +307,7 @@ impl Mixer {
             manager,
             output,
             device,
+            device_read,
             listener: Listener::default(),
             voices: Vec::new(),
             queue: Vec::new(),
@@ -398,10 +340,22 @@ impl Mixer {
         self.output
     }
 
-    /// The sound device it plays on and the stream it writes there, for
-    /// the log (`None` for the capture).
-    pub fn device(&self) -> Option<&str> {
-        self.device.as_deref()
+    /// The sound device it plays on and the stream it writes there, or why
+    /// no device is open, for the log (`None` for the capture).
+    pub fn device(&self) -> Option<String> {
+        self.device.as_ref().map(|device| device.described())
+    }
+
+    /// The sound device it plays on now, once each time that changed since
+    /// the mixer opened or since the last call: a new default device, the
+    /// same device opened again, or no device. `None` when nothing changed.
+    pub fn device_changed(&mut self) -> Option<String> {
+        let device = self.device.as_ref()?;
+        let changes = device.changes();
+        (changes != self.device_read).then(|| {
+            self.device_read = changes;
+            device.described()
+        })
     }
 
     /// The clock (ms), once it runs.
@@ -519,6 +473,20 @@ impl Mixer {
             .retain(|(_, sound)| !theirs(&sound.emitter, sound.channel));
         self.voices.retain_mut(|voice| {
             let stop = theirs(&voice.emitter, voice.channel);
+            if stop {
+                voice.handle.stop(Tween::default());
+            }
+            !stop
+        });
+    }
+
+    /// Stops every sound in `channel` now, whoever's it is, and any waiting
+    /// to start there: the barks' voices when a conversation's line
+    /// begins.
+    pub fn stop_channel(&mut self, channel: Channel) {
+        self.queue.retain(|(_, sound)| sound.channel != channel);
+        self.voices.retain_mut(|voice| {
+            let stop = voice.channel == channel;
             if stop {
                 voice.handle.stop(Tween::default());
             }
@@ -715,13 +683,18 @@ impl Mixer {
             self.unheard += 1;
             return;
         }
+        // Sounds played to their end give their places back first. While a
+        // pause lasts nothing else takes them out, so a menu's sounds
+        // filled every place and took paused sounds' places.
+        self.voices
+            .retain(|voice| voice.handle.state() != PlaybackState::Stopped);
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
             sound.channel.cuts_off(voice.channel)
                 && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
-        let freed =
-            taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);
+        let freed = taken
+            .or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own, interface))?);
         if let Some(at) = freed {
             self.voices.swap_remove(at).handle.stop(Tween::default());
         } else if self.voices.len() >= MOST_VOICES {
@@ -735,9 +708,10 @@ impl Mixer {
             .volume(volume)
             .panning(panning)
             .playback_rate(PlaybackRate(sound.rate));
-        let bus = match sound.channel {
-            Channel::Voice => Bus::Voice,
-            _ => Bus::Effects,
+        let bus = if sound.channel.is_voice() {
+            Bus::Voice
+        } else {
+            Bus::Effects
         };
         let Ok(handle) = self.track(bus).play(data) else {
             return;
@@ -755,11 +729,14 @@ impl Mixer {
     }
 
     /// The voice that gives way to a new one: the oldest, but never the
-    /// listener's own for another's.
-    fn oldest(&self, own: bool) -> Option<usize> {
+    /// listener's own for another's, and never an interface sound for a
+    /// sound of the world (`interface` is whether the new one is one), so
+    /// a fight's sounds do not cut a menu's click short.
+    fn oldest(&self, own: bool, interface: bool) -> Option<usize> {
         self.voices
             .iter()
             .enumerate()
+            .filter(|(_, voice)| interface || !voice.interface)
             .filter(|(_, voice)| {
                 own || voice.emitter.entity.is_none()
                     || voice.emitter.entity != self.listener.entity
@@ -777,7 +754,7 @@ impl Mixer {
                 return false;
             }
             let (left, right) = spatial::gains(&listener, &voice.emitter);
-            if left == 0.0 && right == 0.0 && voice.channel != Channel::Voice {
+            if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {
                 voice.handle.stop(Tween::default());
                 return false;
             }

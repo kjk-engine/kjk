@@ -147,6 +147,7 @@ impl Move<'_, '_> {
             );
             if hit.all_solid {
                 self.ps.velocity = [pair.motion[0], pair.motion[1], 0.0];
+                self.trapped = true;
                 return true;
             }
             // A rise that crosses onto a flank met no face of it (a steeper

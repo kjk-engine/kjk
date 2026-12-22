@@ -23,7 +23,7 @@
 //!
 //! The game gives each mesh that has a line its light as a vertex colour,
 //! and the shader takes it in place of the probes' light, at the gain the
-//! lightmaps get (`odyssey.wesl`'s `VERTEX_LIGHT`).
+//! lightmaps get (`odyssey_bindings.wesl`'s `VERTEX_LIGHT`).
 //!
 //! Each mesh of a placeable that has no skin and does not dangle takes the
 //! bake's light (`bends`). A mesh that a clip moves, such as the lid of a
@@ -67,7 +67,6 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::{MeshIr, ModelIr};
-use vfs::Game;
 use vfs::resolver::Resolver;
 
 /// The file in a bake's set that holds the placeables' light.
@@ -106,16 +105,15 @@ pub fn alone() -> bool {
 }
 
 /// The clips the game may play on a placeable whose model is `ir`: the
-/// model's own and those of its looks (`own_fx::look_clips`) that its
+/// model's own and those of its looks (`sim::look::clips`) that its
 /// supermodel chain holds, read through `cache`.
 pub fn clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut lookup = crate::viewer::ModelCache::Owned(cache);
-    clips_in(&mut lookup, resolver, game, ir)
+    clips_in(&mut lookup, resolver, ir)
 }
 
 /// Same as [`clips`], borrowing a [`crate::viewer::ModelCache`] so multiple
@@ -123,17 +121,16 @@ pub fn clips(
 pub(crate) fn clips_in(
     cache: &mut crate::viewer::ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut clips: BTreeMap<String, Arc<AnimationIr>> = (ir.animations.iter())
         .map(|clip| (clip.name.to_ascii_lowercase(), Arc::new(clip.clone())))
         .collect();
-    for name in crate::own_fx::look_clips() {
+    for name in sim::look::clips() {
         if clips.contains_key(&name) {
             continue;
         }
-        match crate::viewer::clip_in(cache, resolver, game, ir, &name) {
+        match crate::viewer::clip_in(cache, resolver, ir, &name) {
             Ok(Some(found)) => {
                 clips.insert(name, found);
             }

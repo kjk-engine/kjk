@@ -520,8 +520,13 @@ fn stage(world: &mut SimWorld, case: &Case, (fighter, target): (SimId, SimId)) {
 /// rules. The pace alone is driven, with the sight a think would give it
 /// (`duelling_probes::duel_sight`). Under the Jedi Academy rules each think
 /// shows a new swing of its own, as a chain does.
-fn specials_at(duel: bool, away: f32, around: f32) -> usize {
+fn specials_at(duel: bool, away: f32, around: f32) -> Result<usize, String> {
     use crate::combat::pace::{Dice, Keys, Pace, Tier, Told, Way};
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();
     let mut started = 0;
     for look in 0..300u64 {
@@ -544,7 +549,8 @@ fn specials_at(duel: bool, away: f32, around: f32) -> usize {
         };
         let mut dice = Dice::new(now, SimId(1));
         let clear = |_: i8, _: i8| true;
-        let (way, reaction) = pace.decide(&sight, now, &mut dice, &clear);
+        let (way, reaction) =
+            action_mind.pace_decide(&mut pace, &sight, now, &mut dice, &clear, &rules::DEFAULTS);
         let forward = match way {
             Way::Advance => i8::MAX,
             Way::Retreat => -i8::MAX,
@@ -554,14 +560,25 @@ fn specials_at(duel: bool, away: f32, around: f32) -> usize {
             forward,
             ..Keys::default()
         };
-        pace.finish(keys, &sight, reaction, now, &mut dice, &clear, 0.0, 1.0);
+        action_mind.pace_finish(
+            &mut pace,
+            keys,
+            &sight,
+            reaction,
+            now,
+            &mut dice,
+            &clear,
+            0.0,
+            1.0,
+            &rules::DEFAULTS,
+        );
         if matches!(pace.take_told(), Some(Told::Special(..))) {
             started += 1;
             // The move plays and ends at once, so the next may come.
             pace.special = 0;
         }
     }
-    started
+    Ok(started)
 }
 
 /// A Boss starts special moves at a target that stands still, and none at a
@@ -572,13 +589,13 @@ fn no_special_at_a_leaving_target() -> Result<String, String> {
         .into_iter()
         .map(|duel| {
             let counts = [
-                specials_at(duel, 0.0, 0.0),
-                specials_at(duel, run, 0.0),
-                specials_at(duel, 0.0, run),
+                specials_at(duel, 0.0, 0.0)?,
+                specials_at(duel, run, 0.0)?,
+                specials_at(duel, 0.0, run)?,
             ];
-            (duel, counts)
+            Ok((duel, counts))
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     let right = got
         .iter()
         .all(|(_, [still, away, around])| *still > 0 && *away == 0 && *around == 0);
@@ -595,6 +612,11 @@ fn no_special_at_a_leaving_target() -> Result<String, String> {
 /// the target retreats faster than `leaving_m_s`.
 fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
     use crate::combat::pace::{Dice, Keys, Pace, SpecialWhy, Tier, Told};
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let slow_back = 1.0 / collision::UNIT;
     let fast_back = 2.0 / collision::UNIT;
     let run = |away: f32| -> Option<SpecialWhy> {
@@ -609,8 +631,16 @@ fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
             let now = 1000 + step * crate::combat::pace::THINK_MS;
             sight.blocking = step >= 15;
             let mut dice = Dice::new(now, SimId(1));
-            let (_, reaction) = pace.decide(&sight, now, &mut dice, &clear);
-            pace.finish(
+            let (_, reaction) = action_mind.pace_decide(
+                &mut pace,
+                &sight,
+                now,
+                &mut dice,
+                &clear,
+                &rules::DEFAULTS,
+            );
+            action_mind.pace_finish(
+                &mut pace,
                 Keys::default(),
                 &sight,
                 reaction,
@@ -619,6 +649,7 @@ fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
                 &clear,
                 0.0,
                 1.0,
+                &rules::DEFAULTS,
             );
             if let Some(Told::Special(_, why)) = pace.take_told()
                 && sight.blocking
@@ -643,6 +674,11 @@ fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
 /// target's unhit timestamp does not trigger a false 15-second miss cooldown.
 fn target_switch_clears_special_miss() -> Result<String, String> {
     use crate::combat::pace::{Dice, Pace, Tier};
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();
     let mut sight = crate::trace::duelling_probes::duel_sight(60.0);
     sight.tier = Tier::Boss;
@@ -652,12 +688,12 @@ fn target_switch_clears_special_miss() -> Result<String, String> {
     let mut dice = Dice::new(1000, SimId(1));
     sight.foe = SimId(2);
     sight.saber_move = Move::A3_SPECIAL as u8;
-    pace.decide(&sight, 1000, &mut dice, &clear);
+    action_mind.pace_decide(&mut pace, &sight, 1000, &mut dice, &clear, &rules::DEFAULTS);
     let began = pace.special_began;
     sight.foe = SimId(3);
     sight.saber_move = Move::READY as u8;
     sight.foe_hit_at = 0;
-    pace.decide(&sight, 1500, &mut dice, &clear);
+    action_mind.pace_decide(&mut pace, &sight, 1500, &mut dice, &clear, &rules::DEFAULTS);
     check(
         began != 0 && pace.special_began == 0 && pace.special_after == 0,
         format!(

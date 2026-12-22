@@ -1013,9 +1013,19 @@ texture is a flip-book of 4 frames that plays at 8 frames a second. kjk
 always has the frame copy the first look needs, so it shows the second
 look only when the environment variable `KJK_STEALTH_SHELL=1` is set for
 the run.
-**Laying a mine** (O, `buttons::LAY_MINE`) sets the best trap kit the
-party carries in 2 s, standing still. A hostile trap the party has
-detected (Awareness) is drawn as its `traps.2da` model posed as its own
+**Laying a mine** (O, `buttons::LAY_MINE`) sets a trap kit the party
+carries, in 2 s, standing still. Both games' mine menu lists each kind of
+kit the party carries, and the player lays the one they choose, even one
+the character cannot set. kjk does the same with an arc on the power
+wheel's mines entry, which sends `Action::PickMine` and keeps the choice on
+the character's sheet (`Picks::mine`). The lay sets the chosen kind while
+the party carries a kit of it (`traps::chosen_kit`). With no choice, or
+once the chosen kind is used up, the lay sets the deadliest kit the
+character can set. A character can set a kit when its best possible check
+reaches the kit's `setdc` (`traps::lay_reach`). If it can set none, the
+deadliest kit is tried. A hostile trap the party has
+detected (Awareness), and any trap of the party's faction or a faction
+friendly to it, is drawn as its `traps.2da` model posed as its own
 `detect` clip ends, with the dome over its 1.5 m trigger raised
 (`made::track_mines`). A mine the party laid, on the floor or on a lock,
 is drawn the same way, with the same dome. KOTOR 2 plays the `detect` clip
@@ -1028,7 +1038,9 @@ alike, whichever way the facet faces. In daylight the dome is pale sand. In
 a dim place it is a faint pink, and with no light at all it is red. The model turns the dome blue
 only in its `deactivate` clip, which KOTOR plays for a mine that is
 disarmed or recovered. kjk does not play that clip yet. The mine itself is
-grenade-sized. Disarm and Recover are on the use menu.
+grenade-sized. Recover is on the use menu, and Disarm too for a mine that
+is hostile to the party. A mine of the party's faction or a friendly one
+may only be recovered.
 A mine keeps the Demolitions its setter had as it set it (TSL's
 `OwnerDemolitionsSkill`, the total rank then: `TrapState::owner_demolitions`):
 its trap script reads it (`GetOwnerDemolitionsSkill`), and a mine set on a
@@ -1182,7 +1194,7 @@ sets `gear::traits::WRIST_LAUNCHER`. The grenade button then fires instead of th
 launched row (`grenades::launched`, the executable's `ConvertGrenadeSpellID`), and the rockets and darts
 (`spells.2da` 185, 190–199), which stay carried without one (`grenades::usable`). What it fires is
 `projtype` `homing` (`grenades::homing`): straight along the aim at the executable's speed for the
-distance (`grenades::homing_speed`, `rules::grenades::launched`), bursting on the first thing it meets;
+distance (`combat_action::fire::homing_speed_with_rules`, `rules::grenades::launched`), bursting on the first thing it meets;
 `k_sup_grenade` is cast there with the body it met as its target. The body plays TSL's `b11a3`
 (Wrist_Launch) where it has it, in place of `throwgren`; droids play their own `throwgren` (HK-47's on
 its upper body, T3-M4's whole). `kjk combat grenades k1`: 20 checks.
@@ -1372,11 +1384,19 @@ is instant.
   sweep is of `NOMINAL` (160 units) and half at least (`LEAST_SHARE`: a
   graze still tells), delivered as one hit when the blade leaves it. A
   move of several swings (the katas, butterflies, spins and two-bladed
-  jump attacks, `sweep::several_swings`) pays each pass at most 1.5
-  blows' worth (`PASS_BLOWS` of 750 ms of its cadence) and 1.5 rolls in
-  all (`SEVERAL_BUDGET`: landed in full it beats plain swinging, for the
-  commitment), so every swing that lands pays; a blade back within
-  150 ms is the same pass. Its
+  jump attacks, `Move::several_swings`) pays each pass at most 2.0
+  blows' worth (`PASS_BLOWS` of 750 ms of its cadence; 1.4 blows' worth
+  via `SPIN_PASS_BLOWS` for the rapid spins `SPINATTACK` and
+  `SPINATTACK_DUAL` so rapid whirls spread across both sides while still
+  flinching) and up to 2.8 rolls in all for katas (`KATA_BUDGET`) or 2.5
+  rolls for butterflies, spins and two-bladed jump attacks
+  (`SEVERAL_BUDGET`), so every swing that lands pays and beats plain
+  swinging for the commitment. A blade counts as having left after 24 ms
+  outside the body (`PASS_EXIT_MS`), and hits on the same target are
+  spaced by at least 100 ms (`PASS_GAP_MS`), delivering on clean exits
+  and periodically during continuous spinning or flailing, with a smooth
+  tail near the budget so extra swings still register damage without
+  exceeding the cap. Its
   cadence is the time since its holder's last attack began, its
   move's hold at least and 750 ms at most (a first attack's; KOTOR's round
   over P), 1200 ms at most in the strong style (`Kit::whole_ms`,
@@ -1887,7 +1907,7 @@ weapons and lit blades (`characters.roster`), `blade_ends` the blades
 drawn.
 
 A blade is drawn as two tubes of glowing haze around the blade's line
-(`game::saber_capsule`): a thin core and a wide glow. For each pixel, the
+(`game_render::saber_capsule`): a thin core and a wide glow. For each pixel, the
 shader steps the eye's ray through each tube and adds up its density. The
 core's density is JA's core texture by the distance from the blade's line,
 and the glow's is JA's glow texture. Seen from the side, this adds up to

@@ -86,11 +86,16 @@ pub mod walk;
 mod wire;
 mod world;
 
+pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
-pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
+pub use install::{
+    AnimMismatch, Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts,
+    format_mismatches,
+};
 #[cfg(feature = "probes")]
 pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
+pub use pack::{OLDEST as PACK_OLDEST, VERSION as PACK_FORMAT};
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{CheckpointPoint, Divergence, RecordedTick, Recorder, Recording};
 pub use rules::RuleBook;
@@ -106,15 +111,17 @@ pub use sim_core::cold_cx::{
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
-pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
-    AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
-    Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity, Progress,
-    ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status,
-    StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key,
-    sound, trap,
+    AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
+    Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
+    Progress, ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed,
+    Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin,
+    room_key, sound, trap,
 };
+pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use wire::{Since, Stored};
+#[cfg(feature = "probes")]
+pub use world::academy_surrender_probes;
 #[cfg(feature = "probes")]
 pub use world::aim_probes;
 pub use world::arena;
@@ -232,6 +239,8 @@ pub use world::strikes::{player_punch_apart_m, player_punch_reach_m};
 pub use world::switch;
 #[cfg(feature = "probes")]
 pub use world::talk_end_probes;
+pub use world::traps::carried_kits as carried_mine_kits;
+pub use world::traps::next_kit as next_mine_kit;
 #[cfg(feature = "probes")]
 pub use world::tsl_probes;
 #[cfg(feature = "probes")]
@@ -243,14 +252,17 @@ pub use world::weapon_set_probes;
 pub use world::workshop_probes;
 pub use world::{
     ActiveSimModes, CombatExchange, CombatExchangeKind, LocomotionMode, ModSettings,
-    PendingModeSwitch, Phase, Stage, WeaponGripStyle,
+    PendingModeSwitch, Phase, Stage, StagePlugin, WeaponGripStyle, default_stage_plugins,
+    set_default_stage_plugins,
 };
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
-    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, step,
+    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle, step,
 };
 #[cfg(feature = "probes")]
-pub use world::{ScheduledSystem, scheduled_systems, stage_order};
+pub use world::{
+    ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
+};
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};

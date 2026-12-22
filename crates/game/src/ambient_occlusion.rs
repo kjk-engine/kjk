@@ -5,7 +5,7 @@
 //! to a surface: under a chin, in an armpit, where a crate meets a wall or a
 //! floor. The room's light is the area's flat ambient, the light probes'
 //! light (`light_probes`) and the lightmap. A lamp's light, a fight's light
-//! and a surface's own glow are never darkened (`odyssey.wesl`,
+//! and a surface's own glow are never darkened (`odyssey_ambient.wesl`,
 //! `room_light_kept`). A lightmapped surface takes the occlusion at
 //! `LIGHTMAP_SHARE` of its strength, which is all of it.
 //!
@@ -55,7 +55,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::pbr::{
@@ -93,7 +94,7 @@ const SHADER: Handle<Shader> = uuid_handle!("5d0e8b37-a1c4-4f92-8e6b-3c7a9f2d1b4
 /// owner chose 1 from captures at 0, 0.5 and 1 on 2026-11-14.
 pub const LIGHTMAP_SHARE: f32 = 1.0;
 
-/// The share of step 2's contact darkening (`odyssey.wesl`, `contact_shade`)
+/// The share of step 2's contact darkening (`odyssey_room_shadow.wesl`, `contact_shade`)
 /// kept while ambient occlusion is on (0 to 1). 1 keeps all of it.
 pub const CONTACT_SHARE: f32 = 1.0;
 
@@ -153,6 +154,13 @@ fn chosen(setting: AmbientOcclusion) -> AmbientOcclusion {
     crate::visual_settings::EnvOverrides::global()
         .ao_quality
         .unwrap_or(setting)
+}
+
+/// The share kept of step 2's contact darkening (`KJK_AO_CONTACT`, clamped to `0.0..=1.0`).
+/// Read from the environment once.
+pub fn contact_share() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| share("KJK_AO_CONTACT", CONTACT_SHARE))
 }
 
 /// A share from 0 to 1 read from an environment variable, else `default`.
@@ -582,7 +590,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
 pub(crate) const QUARTER_CHECKER_MIN_PIXELS: u64 = 3840 * 1600;
 
 /// Whether a view traces one pixel of each 2 by 2 quad.
-pub(crate) fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
+pub fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
     ss_opt
         && jitter
         && u64::from(drawn_size.x) * u64::from(drawn_size.y) >= QUARTER_CHECKER_MIN_PIXELS
@@ -676,7 +684,7 @@ fn occlude(
         Option<&MainPassResolutionOverride>,
     )>,
     pipelines: Option<Res<Pipelines>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     ran: Res<Ran>,
     mut ctx: RenderContext,

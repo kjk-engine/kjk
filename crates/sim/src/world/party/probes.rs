@@ -1110,7 +1110,7 @@ fn kept_by_party() -> Result<String, String> {
 
 /// The view's rule for what a shot stops on, which aims the drawn barrel
 /// (`Snapshot::shot_stops_on`), against the shot system's own
-/// (`world::firing::stopped_by`). The ground holds two players, the
+/// (`world::stopped_by`). The ground holds two players, the
 /// hostile, and a creature of the neutral faction. With friendly fire off
 /// and with it full, each player's two rules agree on every other body.
 /// A player's shot stops on the hostile and passes through the neutral.
@@ -1145,7 +1145,7 @@ fn shots_stop_as_drawn() -> Result<String, String> {
             .filter(|e| matches!(e.kind, Kind::Avatar(_)))
             .collect();
         for shooter in shooters {
-            let system = super::super::firing::stopped_by(&mut ground.world.world, shooter.id);
+            let system = super::super::stopped_by(&mut ground.world.world, shooter.id);
             let mut view: Vec<u32> = living()
                 .filter(|e| e.id != shooter.id)
                 .filter(|e| snapshot.shot_stops_on((&ground.level, &instances), shooter, e))

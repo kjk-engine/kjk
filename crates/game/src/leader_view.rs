@@ -50,20 +50,20 @@ impl Plugin for LeaderViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Picked>()
             .init_resource::<SoloAsked>()
-            .add_systems(Update, lead.after(crate::ui_view::Stepped));
+            .add_systems(Update, lead.after(crate::ui_view::HudEventsDispatched));
     }
 }
 
 /// What may take a play key (the leader's, the holster's) from play: a
 /// screen, a conversation, a movie.
-pub(crate) type Busy<'w> = (
+pub type Busy<'w> = (
     Option<Res<'w, Ui>>,
     Option<Res<'w, crate::dialogue_view::ReplyInput>>,
     Option<Res<'w, crate::movie_view::Showing>>,
 );
 
 /// Whether one of `Busy` is up.
-pub(crate) fn busy((ui, replies, showing): Busy) -> bool {
+pub fn busy((ui, replies, showing): Busy) -> bool {
     ui.is_some_and(|ui| ui.stack.is_open())
         || replies.is_some_and(|replies| replies.active)
         || showing.is_some_and(|showing| showing.0)
@@ -102,7 +102,10 @@ fn lead(
                 .as_ref()
                 .is_some_and(|actions| actions.pressed(action))
     };
-    let key = pressed(crate::settings::Action::Leader);
+    // The open power wheel's Next character leads as the key does
+    // (`pad::WHEEL_ONLY`), the wheel staying open (`wheel_view::Wheel::led`).
+    let key = pressed(crate::settings::Action::Leader)
+        || pressed(crate::settings::Action::WheelNextCharacter);
     let toggles_solo = solo_clicked && !busy;
     if first
         && (pressed(crate::settings::Action::Solo) || toggles_solo)

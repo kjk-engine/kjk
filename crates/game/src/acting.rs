@@ -87,7 +87,6 @@ const ENGINE_CLIPS: &[(u16, &str)] = &[
     (LAUNCH, "b11a3"),
     (DIE, "die"),
     (WHIRLWIND, "whirlwind"),
-    (CHOKED, "choke"),
     (DAZED, "pausepsn"),
     (ASLEEP, "sleep"),
     (PARALYZED, "paralyzed"),
@@ -300,12 +299,29 @@ pub struct Once {
     /// Begun, not yet shown; and when (sim ms) it was first shown.
     pending: bool,
     from: Option<f64>,
+    /// When (sim ms) an interruption began fading the clip out early.
+    fade_out_from: Option<f64>,
 }
+
+/// Duration (seconds) over which an interrupted draw/flourish fades out.
+const CANCEL_FADE_S: f32 = 0.15;
 
 impl Once {
     /// The clip plays from the next frame shown.
     pub fn begin(&mut self) {
         self.pending = true;
+        self.fade_out_from = None;
+    }
+
+    /// Interrupts the clip cleanly: drops an unstarted clip or fades out a
+    /// playing one over `CANCEL_FADE_S` on subsequent `shown` calls.
+    pub fn cancel(&mut self) {
+        self.pending = false;
+        if self.from.is_some() && self.fade_out_from.is_none() {
+            // Sentinel `f64::NEG_INFINITY` tells `shown` to latch `ms` on the
+            // next rendered frame so callers need not pass `ms` here.
+            self.fade_out_from = Some(f64::NEG_INFINITY);
+        }
     }
 
     /// The clip at `ms` (sim ms), the first of `clips` the body has: how
@@ -316,33 +332,69 @@ impl Once {
         ms: f64,
         clips: impl IntoIterator<Item = u16>,
     ) -> Option<(&'a Animator, f32, f32)> {
+        if !self.pending && self.from.is_none() {
+            return None;
+        }
+        let clip = clips.into_iter().find_map(|wanted| clip_of(bound, wanted));
+        self.shown_clip(clip, ms)
+    }
+
+    /// Evaluates an already-resolved clip at `ms` (sim ms).
+    fn shown_clip<'a>(
+        &mut self,
+        clip: Option<&'a Animator>,
+        ms: f64,
+    ) -> Option<(&'a Animator, f32, f32)> {
         if std::mem::take(&mut self.pending) {
             self.from = Some(ms);
+            self.fade_out_from = None;
         }
         let from = self.from?;
-        let found = clips
-            .into_iter()
-            .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted));
-        let Some((_, clip)) = found else {
+        let Some(clip) = clip else {
             self.from = None;
+            self.fade_out_from = None;
             return None;
         };
         let at = ((ms - from) / 1000.0).max(0.0) as f32;
         let length = clip.length();
         if at >= length {
             self.from = None;
+            self.fade_out_from = None;
             return None;
         }
         let fade = clip.transition().max(f32::EPSILON);
-        let weight = (at / fade).min((length - at) / fade).clamp(0.0, 1.0);
+        let mut linear = (at / fade).min((length - at) / fade).clamp(0.0, 1.0);
+        if let Some(cancel_start) = self.fade_out_from {
+            let start = if cancel_start.is_finite() {
+                cancel_start
+            } else {
+                self.fade_out_from = Some(ms);
+                ms
+            };
+            let elapsed = ((ms - start) / 1000.0).max(0.0) as f32;
+            if elapsed >= CANCEL_FADE_S {
+                self.from = None;
+                self.fade_out_from = None;
+                return None;
+            }
+            linear *= (1.0 - elapsed / CANCEL_FADE_S).clamp(0.0, 1.0);
+        }
+        let weight = linear * linear * (3.0 - 2.0 * linear);
         (weight > 0.0).then_some((clip, at, weight))
     }
 }
 
-/// The clips a body of wield number `wield` draws (`Once::shown`), and
-/// flinches with (the wield's, else a creature model's own).
-pub fn draw_of(wield: u8) -> [u16; 1] {
-    [DRAW + u16::from(wield)]
+/// The clips a body of wield number `wield` draws or flourishes with
+/// (`Once::shown`), falling back to `g2w1` for K1 double-bladed / dual
+/// wields (`3`, `4`) when a male supermodel omits `g3w1` / `g4w1`.
+pub fn draw_of(wield: u8) -> [u16; 2] {
+    let primary = DRAW + u16::from(wield);
+    let fallback = if matches!(wield, 3 | 4) {
+        DRAW + 2
+    } else {
+        primary
+    };
+    [primary, fallback]
 }
 
 fn flinch_of(wield: u8) -> [u16; 2] {
@@ -436,6 +488,105 @@ pub fn rifle_gait_names() -> impl Iterator<Item = (u16, String)> {
         .map(|(animation, name)| (animation, name.to_string()))
 }
 
+/// A body on its own clips that is not a creature model (HK-47) has no
+/// crouch of its own in KOTOR, which has no crouching. It crouches with the
+/// kneel of its own mine-laying clip (`setmine`), held at the moment the
+/// body is lowest (`kneel`), on its legs alone, its upper body upright and
+/// holding or firing its gun as it stands. It walks crouched with its own
+/// stealth walk (`stealth`, at `CROUCH` + 1). Without this, such a body
+/// would stand upright while the sim has it crouched.
+pub const CROUCH: u16 = 4600;
+
+/// The clips a body on its own clips crouches with (`CROUCH`).
+pub fn crouch_names() -> impl Iterator<Item = (u16, String)> {
+    [(CROUCH, "setmine"), (CROUCH + 1, "stealth")]
+        .into_iter()
+        .map(|(animation, name)| (animation, name.to_string()))
+}
+
+/// The kneel of `clip` (`CROUCH`) on a body `ir` whose upper body hangs
+/// from the node `upper` (`throw_root`): the clip's pose at its lowest
+/// moment (the key at which a node's position drops furthest), held, for
+/// every node but those of the upper body. The upper body's parent is
+/// turned back so the upper body stands as upright as the body's rest pose
+/// stands it, whatever the kneel does to the hips and the root below it.
+fn kneel(
+    clip: &AnimationIr,
+    ir: &asset_odyssey::model::ModelIr,
+    upper: Option<&str>,
+) -> AnimationIr {
+    use asset_odyssey::anim::{NodeTrack, sample_position};
+    let low = (clip.tracks.iter())
+        .flat_map(|track| track.positions.iter())
+        .min_by(|a, b| a.1[2].total_cmp(&b.1[2]))
+        .map_or(0.0, |&(at, _)| at);
+    let named = |name: &str| (ir.nodes.iter()).position(|n| n.name.eq_ignore_ascii_case(name));
+    let track = |node: usize| {
+        (clip.tracks.iter()).find(|t| t.node.eq_ignore_ascii_case(&ir.nodes[node].name))
+    };
+    let rest = |node: usize| Quat::from_array(ir.nodes[node].rotation).normalize();
+    let knelt = |node: usize| {
+        track(node)
+            .and_then(|track| sample_rotation(&track.orientations, low))
+            .map_or_else(|| rest(node), |q| Quat::from_array(q).normalize())
+    };
+    let up = upper.and_then(named);
+    let in_upper = |mut node: usize| loop {
+        if Some(node) == up {
+            return true;
+        }
+        match ir.nodes.get(node).and_then(|n| n.parent) {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    };
+    let held = |track: &NodeTrack| NodeTrack {
+        node: track.node.clone(),
+        positions: sample_position(&track.positions, low).map_or_else(Vec::new, |p| vec![(0.0, p)]),
+        orientations: sample_rotation(&track.orientations, low)
+            .map_or_else(Vec::new, |q| vec![(0.0, q)]),
+    };
+    let mut tracks: Vec<NodeTrack> = (clip.tracks.iter())
+        .filter(|track| named(&track.node).is_some_and(|node| !in_upper(node)))
+        .map(held)
+        .collect();
+    if let Some(parent) = up.and_then(|up| ir.nodes[up].parent) {
+        let mut chain = Vec::new();
+        let mut at = ir.nodes[parent].parent;
+        while let Some(node) = at {
+            chain.push(node);
+            at = ir.nodes[node].parent;
+        }
+        chain.reverse();
+        let above_knelt = chain
+            .iter()
+            .fold(Quat::IDENTITY, |turn, &node| turn * knelt(node));
+        let above_rest = chain
+            .iter()
+            .fold(Quat::IDENTITY, |turn, &node| turn * rest(node));
+        let upright = (above_knelt.inverse() * above_rest * rest(parent)).normalize();
+        let name = ir.nodes[parent].name.clone();
+        match tracks
+            .iter_mut()
+            .find(|t| t.node.eq_ignore_ascii_case(&name))
+        {
+            Some(track) => track.orientations = vec![(0.0, upright.to_array())],
+            None => tracks.push(NodeTrack {
+                node: name,
+                positions: Vec::new(),
+                orientations: vec![(0.0, upright.to_array())],
+            }),
+        }
+    }
+    AnimationIr {
+        name: format!("{}_kneel", clip.name),
+        tracks,
+        settings: Vec::new(),
+        events: Vec::new(),
+        ..clip.clone()
+    }
+}
+
 /// Whether wield number `wield` is a gun's (a pistol, two, a rifle, a heavy
 /// weapon), whose attack is a shot.
 fn gun(wield: u8) -> bool {
@@ -473,8 +624,22 @@ fn attack_of(wield: u8, count: u8) -> [u16; 4] {
 /// An attack of a body on its own clips (droids, beasts: no JA swing or aim
 /// draws it): a rise of its weapon timer (`Fighter::weapon_wait_ms`) is an attack the sim
 /// began (a beast's strike, `sim::world::strikes`, a gun's shot, a blade's
-/// move), and plays its attack clip (`attack_of`) once over its pose; one
-/// begun while the last still plays waits for the next.
+/// move), and plays its attack clip (`attack_of`) once over its pose.
+///
+/// A gun fires far faster under the action rules than a KOTOR round, so a
+/// body on its own clips often shoots again while its shot clip still
+/// plays. A shot that comes then does not start the clip over. The clip
+/// plays on, and while shots keep coming it goes back from the end of its
+/// aimed part to the start of it (`AIMED_FROM`, `aimed_until`), so the body
+/// holds its gun up and aimed through the whole burst. Once the shots stop,
+/// the clip plays out and lowers the gun to the body's ready stance.
+///
+/// If each shot started the clip over from the ready stance with no
+/// weight, HK-47 would never raise his gun in a burst past the first tenth
+/// of a second of his own shot (`b5a1`). His gun would point up as his
+/// ready stance holds it, and his body would flick between the stance and
+/// the start of the shot. Any other attack begun while the last still
+/// plays starts it over, as before.
 #[derive(Default, Clone, Copy)]
 pub struct Attack {
     timer: Option<i32>,
@@ -482,6 +647,27 @@ pub struct Attack {
     /// How many it has begun (its clip's turn; for dumps).
     pub count: u8,
     once: Once,
+    /// An attack begun since the clip was last shown (`shown` decides
+    /// whether it starts the clip over or keeps a gun's shot aimed).
+    again: bool,
+    /// A shot came while the shot clip played, so its aimed part plays
+    /// again when it reaches the end of it.
+    firing: bool,
+}
+
+/// How far into a gun's shot clip (seconds) its body has brought the gun
+/// up and aimed: KOTOR's shots raise the gun from the ready stance in the
+/// first 0.1 to 0.2 s, and a clip fades in over its transition time
+/// (0.25 s in HK-47's and the player bodies' shots), so the aimed part
+/// starts at the later of the two.
+const AIMED_FROM: f32 = 0.25;
+
+/// Where the aimed part of a gun's shot clip of `length` and `transition`
+/// (seconds) ends: before the clip lowers the gun and fades out, two
+/// transition times before its end. KOTOR's shots (1.47 s, HK-47's `b5a1`
+/// to `b9a4`) lower the gun in their last 0.25 to 0.35 s.
+fn aimed_until(length: f32, transition: f32) -> f32 {
+    (length - 2.0 * transition.max(f32::EPSILON)).max(AIMED_FROM)
 }
 
 impl Attack {
@@ -498,23 +684,49 @@ impl Attack {
             || off_before.is_some_and(|before| fighter.shooting.off_ms > before);
         if begun && fighter.alive() {
             self.count = self.count.wrapping_add(1);
-            self.once.begin();
+            self.again = true;
         }
     }
 
     /// The attack's clip at `ms` (sim ms) for wield number `wield`. A body
-    /// that is `moving` shows it on its upper body (`UPPER`) where it has
-    /// one.
+    /// that is `moving` or crouched (`upper`) shows it on its upper body
+    /// (`UPPER`) where it has one, so its legs keep walking or crouching.
     pub fn shown<'a>(
         &mut self,
         bound: &'a Bound,
         ms: f64,
-        (wield, moving): (u8, bool),
+        (wield, upper): (u8, bool),
     ) -> Option<(&'a Animator, f32, f32)> {
+        if !self.again && !self.once.pending && self.once.from.is_none() {
+            return None;
+        }
         let whole = attack_of(wield, self.count);
-        let upper = moving.then(|| whole.map(|clip| clip + UPPER));
-        self.once
-            .shown(bound, ms, upper.into_iter().flatten().chain(whole))
+        let upper = upper.then(|| whole.map(|clip| clip + UPPER));
+        let clip = upper
+            .into_iter()
+            .flatten()
+            .chain(whole)
+            .find_map(|wanted| clip_of(bound, wanted));
+        // How far into the clip it plays now (seconds), while it plays.
+        let playing = self.once.from.zip(clip).and_then(|(from, clip)| {
+            let at = ((ms - from) / 1000.0).max(0.0) as f32;
+            (at < clip.length()).then_some(at)
+        });
+        if std::mem::take(&mut self.again) {
+            if gun(wield) && playing.is_some() {
+                self.firing = true;
+            } else {
+                self.once.begin();
+                self.firing = false;
+            }
+        }
+        if let (Some(at), Some(clip), true) = (playing, clip, self.firing)
+            && at >= aimed_until(clip.length(), clip.transition())
+        {
+            self.once.from = Some(ms - f64::from(AIMED_FROM) * 1000.0);
+            self.firing = false;
+        }
+        self.once.shown_clip(clip, ms)
     }
 }
 
@@ -684,8 +896,11 @@ impl UnarmedSwings {
             let at = at + elapsed * CHARGE_RELEASE_SPEED;
             let weight = weight * (1.0 - elapsed / CHARGE_RELEASE_BLEND);
             // The legs kick, so the wind-up stays on the upper body.
-            let upper = find(UNARMED_CHARGE + UPPER).unwrap_or(anim);
-            return [Some((upper, at.min(anim.length()), weight)), None];
+            let at = at.min(anim.length());
+            return match find(UNARMED_CHARGE + UPPER) {
+                Some(upper) => [None, Some((upper, at, weight))],
+                None => [Some((anim, at, weight)), None],
+            };
         }
         let Some(finisher) = self.current else {
             return [None, None];
@@ -1491,6 +1706,56 @@ pub fn hides_items(acting: &Acting, ms: f64) -> bool {
 /// long as the launch's after its shot.
 const THROW_HIDES_MS: u64 = 700;
 
+/// Whether `actor` is playing a Classic `CombatExchangeKind::ItemUse` whose
+/// clip (`inject`) hides equipped items in KOTOR's `animations.2da`.
+pub fn exchange_hides_weapons(
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    use sim::combat::items::{Use, use_of};
+    exchanges.iter().any(|ex| {
+        ex.is_active_at(now_ms)
+            && ex.attacker == actor
+            && ex.kind == sim::CombatExchangeKind::ItemUse
+            && !matches!(
+                use_of(ex.swing_row),
+                Some(Use::Shield { .. } | Use::Activated | Use::Squad { .. })
+            )
+    })
+}
+
+/// Whether `actor` is playing a Classic `CombatExchangeKind::GrenadeThrow`
+/// (whose `throwgren` / `throwgren1` rows do not set `hideequippeditems`).
+pub fn exchange_is_grenade_throw(
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    exchanges.iter().any(|ex| {
+        ex.is_active_at(now_ms)
+            && ex.attacker == actor
+            && ex.kind == sim::CombatExchangeKind::GrenadeThrow
+    })
+}
+
+/// Whether `fighter`'s weapons are hidden at `ms` (sim ms) in `OdysseyNative`
+/// mode: a scripted clip in `HIDES_ITEMS` or an active `inject` `ItemUse`
+/// exchange hides equipped items, while Classic grenade throws (`throwgren` /
+/// `throwgren1`) do not.
+pub fn hides_weapons_odyssey(
+    fighter: &sim::combat::Fighter,
+    ms: f64,
+    exchanges: &[sim::CombatExchange],
+    actor: sim::SimId,
+    now_ms: u64,
+) -> bool {
+    fighter
+        .acting
+        .is_some_and(|acting| hides_items(&acting, ms))
+        || exchange_hides_weapons(exchanges, actor, now_ms)
+}
+
 /// Whether `fighter`'s weapons are hidden at `ms` (sim ms): a clip that
 /// hides its equipped items plays (`hides_items`), or it charges or has just
 /// thrown a grenade, its hand on the grenade, not the weapon (`Throw`).
@@ -1569,9 +1834,10 @@ pub fn bind(
     let whole = clips.iter().map(|(animation, clip)| {
         let swing = (BATON..=BATON + 1).contains(animation);
         let upper_only = matches!(*animation, THROW | LAUNCH) || swing;
-        let clip = match swing {
-            true => Arc::new(swing_tracks(clip)),
-            false => clip.clone(),
+        let clip = match (swing, *animation == CROUCH) {
+            (true, _) => Arc::new(swing_tracks(clip)),
+            (false, true) => Arc::new(kneel(clip, &placed.ir, root.as_deref())),
+            (false, false) => clip.clone(),
         };
         let thrown = upper_only.then(|| upper(&clip)).flatten();
         (*animation, thrown.unwrap_or_else(|| clip.clone()))

@@ -50,21 +50,46 @@ pub struct CombatModeIds(pub BTreeMap<u16, String>);
 impl CombatModeIds {
     /// The switchable modes of `profile`.
     pub fn of_profile(profile: Option<&crate::profile::LoadedProfile>) -> Self {
-        let Some(loaded) = profile else {
-            return Self::default();
-        };
-        let ids = (loaded.sim_mod_indices.iter())
-            .filter_map(|&(sim_index, pos)| {
-                let solved = loaded.solved_mods.get(pos)?;
+        Self::of(profile, &sim::CombatModeRegistry::new())
+    }
+
+    /// The switchable modes of `profile` and every built-in mode in
+    /// `combat_modes` (including non-switchable built-in modes).
+    /// Built-in modes take precedence when a profile contains a legacy stub
+    /// with the same mode id.
+    pub fn of(
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Self {
+        let mut ids = BTreeMap::new();
+        for entry in combat_modes.entries() {
+            let desc = entry.description();
+            if let Some(index) = entry.mod_index_u16() {
+                ids.insert(index, desc.id.to_ascii_lowercase());
+            }
+        }
+        if let Some(loaded) = profile {
+            for &(sim_index, pos) in &loaded.sim_mod_indices {
+                let Some(solved) = loaded.solved_mods.get(pos) else {
+                    continue;
+                };
                 let switchable = solved
                     .manifest
                     .sim
                     .as_ref()
                     .is_some_and(|sim| sim.switchable);
-                let index = u16::try_from(sim_index).ok()?;
-                switchable.then(|| (index, solved.manifest.id.to_ascii_lowercase()))
-            })
-            .collect();
+                if !switchable {
+                    continue;
+                }
+                let id = solved.manifest.id.to_ascii_lowercase();
+                if ids.values().any(|existing| existing == &id) {
+                    continue;
+                }
+                if let Ok(index) = u16::try_from(sim_index) {
+                    ids.insert(index, id);
+                }
+            }
+        }
         Self(ids)
     }
 
@@ -72,6 +97,22 @@ impl CombatModeIds {
     /// KOTOR's HUD (`ui.kotor_hud`), such as the Classic mode. The mode may
     /// be on or off.
     pub fn hud_mode_of(profile: Option<&crate::profile::LoadedProfile>) -> Option<String> {
+        Self::hud_mode_of_with_modes(profile, &sim::CombatModeRegistry::new())
+    }
+
+    /// The id of the first mode in `combat_modes` (switchable or fixed) or
+    /// switchable mode in `profile` that provides KOTOR's HUD (`ui.kotor_hud`).
+    pub fn hud_mode_of_with_modes(
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Option<String> {
+        if let Some(entry) = combat_modes
+            .entries()
+            .iter()
+            .find(|entry| entry.description().caps.contains(ModeCaps::KOTOR_HUD))
+        {
+            return Some(entry.description().id.to_ascii_lowercase());
+        }
         let loaded = profile?;
         (loaded.sim_mod_indices.iter()).find_map(|&(_, pos)| {
             let manifest = &loaded.solved_mods.get(pos)?.manifest;
@@ -116,7 +157,8 @@ pub struct ActiveModeCapabilities {
 impl ActiveModeCapabilities {
     /// The capabilities of the mods of `specs` that are active, while the
     /// snapshot lists the switchable modes `on`. A mod that is not
-    /// switchable is always active. `ids` names the switchable modes.
+    /// switchable is always active. `ids` maps sim mod indices to mod ids for
+    /// switchable modes and built-in modes.
     pub fn of(specs: &[SimModeSpec], on: &[u16], ids: &CombatModeIds) -> Self {
         let mut active = Self::default();
         for spec in specs {
@@ -136,7 +178,7 @@ impl ActiveModeCapabilities {
         self.caps.contains(caps)
     }
 
-    /// The id of the switchable mode that is on and provides `caps`.
+    /// The id of the active mode (switchable or built-in) that provides `caps`.
     pub fn provider(&self, caps: ModeCaps) -> Option<&str> {
         (self.providers.iter())
             .find(|(_, of)| of.contains(caps))
@@ -181,6 +223,13 @@ pub struct HostCameraRig {
     pan_smoothed: f32,
     real_dt: f32,
     active: bool,
+    /// True while the player is in first-person view (`CameraMode::First`)
+    /// during Classic mode so `sim_host` / `net_join` release look control to
+    /// first-person right-stick and mouse turning.
+    first_person: bool,
+    /// Live `[pitch, yaw, roll]` angles while looking around in first person
+    /// during tactical pause, when the snapshot's `at.view` is frozen.
+    paused_first_person_view: Option<[f32; 3]>,
     last_feet: Option<[f32; 3]>,
 }
 
@@ -190,18 +239,63 @@ pub struct HostCameraRig {
 const CLASSIC_PAN_MAX_DEG_PER_SEC: f32 = 95.0;
 const CLASSIC_PAN_ACCEL_RATE: f32 = 11.0;
 const CLASSIC_PAN_DECEL_RATE: f32 = 16.0;
+/// Gamepad `LB + Right Stick Y` zoom speed in Classic mode (wheel notches/sec).
+const PAD_CLASSIC_ZOOM_NOTCHES_PER_SEC: f32 = 6.0;
 
 /// How far the controlled character's feet move in one frame, in metres,
 /// before the rig counts the character as moving.
 const MOVING_M: f32 = 0.02;
 
 impl HostCameraRig {
-    /// Active camera yaw (degrees) while the rig owns the camera, used by
-    /// `sim_host` / `net_join` to keep `WASD` / `Z`/`C` movement aligned with
-    /// the third-person camera and to hand off yaw seamlessly on `F7`.
+    /// Active camera yaw (degrees) while the third-person rig owns the camera,
+    /// used by `sim_host` / `net_join` to keep `WASD` / `Z`/`C` / left-stick
+    /// movement aligned with the third-person camera and to hand off yaw
+    /// seamlessly on `F7`. Returns `None` in first person so the player can
+    /// turn freely with the right stick or mouse.
     pub fn yaw_deg(&self) -> Option<f32> {
-        self.active
+        (self.active && !self.first_person)
             .then(|| self.rig.as_ref().map(|rig| rig.yaw_deg))
+            .flatten()
+    }
+
+    /// True while Classic mode's camera rig is active and the player is in
+    /// first-person view.
+    pub fn is_first_person(&self) -> bool {
+        self.active && self.first_person
+    }
+
+    /// Records whether first-person view is active, clearing paused look state
+    /// on exit.
+    pub fn set_first_person(&mut self, first_person: bool) {
+        self.first_person = first_person;
+        if !first_person {
+            self.paused_first_person_view = None;
+        }
+    }
+
+    /// Keeps the third-person rig's yaw synchronized with first-person view so
+    /// leaving first person resumes smoothly behind where the player was
+    /// looking.
+    pub fn sync_first_person(&mut self, first_person: bool, yaw_deg: f32) {
+        self.set_first_person(first_person);
+        if first_person && let Some(rig) = &mut self.rig {
+            rig.sync_yaw(yaw_deg);
+        }
+    }
+
+    /// Stores the live first-person view angles while tactically paused.
+    pub fn set_paused_first_person_view(&mut self, view: Option<[f32; 3]>) {
+        self.paused_first_person_view = if self.active && self.first_person {
+            view
+        } else {
+            None
+        };
+    }
+
+    /// Live first-person view angles while tactically paused, if any.
+    pub fn paused_first_person_view(&self) -> Option<[f32; 3]> {
+        (self.active && self.first_person)
+            .then_some(self.paused_first_person_view)
             .flatten()
     }
 
@@ -212,6 +306,8 @@ impl HostCameraRig {
         self.input = Default::default();
         self.pan = 0.0;
         self.pan_smoothed = 0.0;
+        self.first_person = false;
+        self.paused_first_person_view = None;
         self.last_feet = None;
         self.active = active;
     }
@@ -338,40 +434,148 @@ pub fn mod_setting_views(specs: &[record::ModSettingSpec]) -> Vec<ui::vm::ModSet
         .collect()
 }
 
+/// Converts a native combat mode's declared settings
+/// (`sim::hooks::ModeSettingSpec`) into Options page rows (`ui::vm::ModSettingView`).
+pub fn mode_setting_views(specs: &[sim::hooks::ModeSettingSpec]) -> Vec<ui::vm::ModSettingView> {
+    specs
+        .iter()
+        .map(|spec| {
+            let kind = match (&spec.kind, &spec.default) {
+                (sim::hooks::ModeSettingKind::Bool, sim::hooks::SimSettingValue::Bool(default)) => {
+                    ui::vm::ModSettingKind::Bool { default: *default }
+                }
+                (
+                    sim::hooks::ModeSettingKind::Choice(choices),
+                    sim::hooks::SimSettingValue::Choice { value, .. },
+                ) => ui::vm::ModSettingKind::Enum {
+                    values: choices.iter().map(|c| (c.clone(), c.clone())).collect(),
+                    default: value.clone(),
+                },
+                (sim::hooks::ModeSettingKind::Int, sim::hooks::SimSettingValue::Int(default)) => {
+                    ui::vm::ModSettingKind::Int {
+                        min: i64::from(i32::MIN),
+                        max: i64::from(i32::MAX),
+                        step: 1,
+                        default: i64::from(*default),
+                    }
+                }
+                (sim::hooks::ModeSettingKind::Float, value) => ui::vm::ModSettingKind::Float {
+                    default: value.as_f32().unwrap_or(0.0),
+                    step: 0.25,
+                },
+                (
+                    sim::hooks::ModeSettingKind::String,
+                    sim::hooks::SimSettingValue::String(default),
+                ) => ui::vm::ModSettingKind::Text {
+                    default: default.clone(),
+                },
+                _ => ui::vm::ModSettingKind::Bool { default: false },
+            };
+            ui::vm::ModSettingView {
+                key: spec.key.clone(),
+                title: if spec.label.is_empty() {
+                    spec.key.clone()
+                } else {
+                    spec.label.clone()
+                },
+                help: spec.description.clone(),
+                kind,
+            }
+        })
+        .collect()
+}
+
 /// The Options page's combat modes and mod options for `profile`.
 /// `ja_missing` is true when Jedi Academy's files are not found.
 pub fn combat_options_view(
     profile: Option<&crate::profile::LoadedProfile>,
     ja_missing: bool,
 ) -> ui::vm::CombatOptionsView {
-    let mods = profile.map_or(&[][..], |loaded| loaded.solved_mods.as_slice());
-    let modes = (mods.iter())
-        .filter(|solved| {
-            solved
-                .manifest
-                .sim
-                .as_ref()
-                .is_some_and(|sim| sim.switchable)
-        })
-        .map(|solved| ui::vm::CombatModeView {
-            mod_id: solved.manifest.id.to_ascii_lowercase(),
-            title: (solved.manifest.sim.as_ref())
-                .and_then(|sim| sim.mode_title.clone())
-                .unwrap_or_else(|| solved.manifest.name.clone()),
-        })
-        .collect();
-    let mod_settings = (mods.iter())
-        .filter_map(|solved| {
-            let settings = mod_setting_views(&solved.manifest.settings);
-            (!settings.is_empty()).then(|| ui::vm::ModSettingsView {
-                mod_id: solved.manifest.id.to_ascii_lowercase(),
-                title: solved.manifest.name.clone(),
+    combat_options_view_with_modes(profile, &sim::CombatModeRegistry::new(), ja_missing)
+}
+
+/// The Options page's combat modes and mod options for `profile` and built-in
+/// `combat_modes`. Built-in modes appear first and take precedence over a
+/// legacy profile entry with the same mode id.
+pub fn combat_options_view_with_modes(
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    ja_missing: bool,
+) -> ui::vm::CombatOptionsView {
+    let mut modes = Vec::new();
+    let mut mod_settings = Vec::new();
+    let mut fixed_combat = false;
+    for entry in combat_modes.entries() {
+        if !entry
+            .mod_index_u16()
+            .is_some_and(sim::hooks::is_builtin_index)
+        {
+            continue;
+        }
+        let desc = entry.description();
+        let mod_id = desc.id.to_ascii_lowercase();
+        if desc.switchable {
+            modes.push(ui::vm::CombatModeView {
+                mod_id: mod_id.clone(),
+                title: if desc.title.is_empty() {
+                    desc.name.clone()
+                } else {
+                    desc.title.clone()
+                },
+            });
+        } else if desc.caps.contains(ModeCaps::COMBAT_ACTION) {
+            fixed_combat = true;
+        }
+        let settings = mode_setting_views(&desc.settings);
+        if !settings.is_empty() {
+            mod_settings.push(ui::vm::ModSettingsView {
+                mod_id,
+                title: desc.name.clone(),
                 settings,
-            })
-        })
-        .collect();
+            });
+        }
+    }
+    let profile_mods = profile.map_or(&[][..], |loaded| loaded.solved_mods.as_slice());
+    for solved in profile_mods {
+        let mod_id = solved.manifest.id.to_ascii_lowercase();
+        if solved
+            .manifest
+            .sim
+            .as_ref()
+            .is_some_and(|sim| sim.switchable)
+            && !modes.iter().any(|existing| existing.mod_id == mod_id)
+        {
+            modes.push(ui::vm::CombatModeView {
+                mod_id: mod_id.clone(),
+                title: (solved.manifest.sim.as_ref())
+                    .and_then(|sim| sim.mode_title.clone())
+                    .unwrap_or_else(|| solved.manifest.name.clone()),
+            });
+        }
+        if !mod_settings
+            .iter()
+            .any(|existing| existing.mod_id == mod_id)
+        {
+            let settings = mod_setting_views(&solved.manifest.settings);
+            if !settings.is_empty() {
+                mod_settings.push(ui::vm::ModSettingsView {
+                    mod_id,
+                    title: solved.manifest.name.clone(),
+                    settings,
+                });
+            }
+        }
+    }
+    let action_combat_missing = fixed_combat
+        || (combat_modes.has_builtin_modes()
+            && !combat_modes
+                .mode_versions()
+                .iter()
+                .any(|(id, _)| id == "combat-action"));
     ui::vm::CombatOptionsView {
         ja_missing,
+        action_combat_missing,
+        combat_mode_fixed: fixed_combat && modes.is_empty(),
         modes,
         mod_settings,
     }
@@ -387,14 +591,17 @@ pub fn ja_missing() -> bool {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModesPublished;
 
-/// Tracks the last seen `(scene_generation, mode_epoch)` pair from
-/// `SceneSwap` and `PresentedSnapshot`. `scene_changed` and `mode_changed`
-/// stay set for the single frame on which either value changes.
+/// Tracks the last seen `(scene_generation, session_generation, mode_epoch)`
+/// tuple from `SceneSwap` and `PresentedSnapshot`. `scene_changed`,
+/// `session_changed`, and `mode_changed` stay set for the single frame on which
+/// their respective value changes.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModeGeneration {
     pub scene_generation: u32,
+    pub session_generation: u32,
     pub mode_epoch: u32,
     pub scene_changed: bool,
+    pub session_changed: bool,
     pub mode_changed: bool,
     initialized: bool,
 }
@@ -454,11 +661,30 @@ impl Plugin for CombatModesPlugin {
             .init_resource::<HostCameraRig>()
             .init_resource::<ClassicTarget>()
             .init_resource::<StealthToggleLatch>()
+            .init_resource::<crate::hud_api::BarUse>()
+            .configure_sets(
+                PreUpdate,
+                (
+                    crate::hud_api::ModActionsDispatched
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::Picked)
+                        .after(crate::pad::Sampled),
+                    crate::hud_api::ActionBarUsed
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::ModActionsDispatched),
+                ),
+            )
             .add_systems(
                 PreUpdate,
-                classic_controls
-                    .in_set(crate::pad::Sampled)
-                    .after(crate::photo_mode::take_keys),
+                (
+                    classic_controls
+                        .in_set(crate::pad::Sampled)
+                        .after(crate::photo_mode::take_keys),
+                    dispatch_mod_actions.in_set(crate::hud_api::ModActionsDispatched),
+                    remote_droid_stim
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::ActionBarUsed),
+                ),
             )
             .add_systems(
                 Update,
@@ -474,16 +700,120 @@ impl Plugin for CombatModesPlugin {
                     cycle_classic_target
                         .after(ModesPublished)
                         .before(crate::view_mods::ViewModsStepped),
-                    send_mode_switches.after(crate::ui_view::Stepped),
-                    send_hud_actions.after(crate::ui_view::Stepped),
+                    send_mode_switches.after(crate::ui_view::HudEventsDispatched),
+                    send_hud_actions.after(crate::ui_view::HudEventsDispatched),
                     read_rig_input.after(crate::ui_view::Stepped),
                 ),
             );
     }
 }
 
-/// Compares the current `(SceneSwap.generation, Snapshot.mode_epoch)` pair
-/// with the last seen pair and updates [`ModeGeneration`] for this frame.
+/// Dispatches pressed mod action inputs (`ResolvedModInputKind::Action`) to
+/// `Outgoing` while play has keyboard focus and the power wheel is closed.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn dispatch_mod_actions(
+    actions: Option<Res<crate::pad::Actions>>,
+    (mod_actions, mod_keys): (
+        Option<Res<crate::pad::ModActions>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+    ),
+    (ui, replies, showing, wheel): (
+        Option<Res<Ui>>,
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
+    ),
+    presented: Option<Res<PresentedSnapshot>>,
+    mut outgoing: Option<ResMut<Outgoing>>,
+) {
+    if actions.is_none() {
+        return;
+    }
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    if closed {
+        return;
+    }
+    let (Some(mod_actions), Some(mod_keys), Some(outgoing)) = (
+        mod_actions.as_deref(),
+        mod_keys.as_deref(),
+        outgoing.as_deref_mut(),
+    ) else {
+        return;
+    };
+    let paused = presented
+        .as_ref()
+        .is_some_and(|presented| presented.0.current().paused_by.is_some());
+    for &idx in &mod_actions.pressed {
+        if let Some((entry, _)) = mod_keys.entries.get(idx)
+            && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
+                entry.kind
+        {
+            outgoing.0.extend(session::mod_hooks::mod_input_actions(
+                (entry.mod_index, tag, pause_policy),
+                Vec::new(),
+                paused,
+            ));
+        }
+    }
+}
+
+/// Fires the remote droid's Stim Dart (`sim::buttons::MEDPAC`) from slot 1
+/// (`BAR[0]`) when the seat has no living body and flies a remote droid.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn remote_droid_stim(
+    actions: Option<Res<crate::pad::Actions>>,
+    (ui, replies, showing, wheel): (
+        Option<Res<Ui>>,
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
+    ),
+    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
+    mut bar_use: ResMut<crate::hud_api::BarUse>,
+    (mut kept, mut fired): (Local<crate::pad::Bits>, Local<bool>),
+) {
+    let Some(actions) = actions else {
+        if *fired {
+            bar_use.buttons &= !sim::buttons::MEDPAC;
+            if bar_use.held == Some(0) {
+                bar_use.held = None;
+            }
+            *fired = false;
+        }
+        return;
+    };
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    let slot0 = crate::settings::BAR[0];
+    let bit = crate::pad::bit(slot0);
+    let held_in = if actions.held(slot0) { bit } else { 0 };
+    let pressed_in = if actions.pressed(slot0) { bit } else { 0 };
+    let (held, _) = crate::pad::gate_keys(closed.then_some(0), &mut kept, held_in, pressed_in);
+    let is_remote = presented
+        .as_ref()
+        .zip(own.as_ref())
+        .is_some_and(|(presented, own)| {
+            let snapshot = presented.0.current();
+            snapshot.body(own.0).is_none() && snapshot.remote(own.0).is_some()
+        });
+    let want_stim = is_remote && held != 0 && bar_use.held.is_none_or(|slot| slot == 0);
+    if want_stim {
+        bar_use.held = Some(0);
+        bar_use.buttons |= sim::buttons::MEDPAC;
+        *fired = true;
+    } else if *fired {
+        bar_use.buttons &= !sim::buttons::MEDPAC;
+        if bar_use.held == Some(0) {
+            bar_use.held = None;
+        }
+        *fired = false;
+    }
+}
+
+/// Compares the current `(SceneSwap.generation, SceneSwap.session_generation,
+/// Snapshot.mode_epoch)` tuple with the last seen values and updates
+/// [`ModeGeneration`] for this frame.
 pub fn track_mode_generation(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
@@ -494,18 +824,23 @@ pub fn track_mode_generation(
         return;
     };
     let scene_gen = swap.as_deref().map_or(0, |s| s.generation);
+    let session_gen = swap.as_deref().map_or(0, |s| s.session_generation);
     let mode_epoch = presented.0.current().mode_epoch;
     if !mode_gen.initialized {
         mode_gen.scene_generation = scene_gen;
+        mode_gen.session_generation = session_gen;
         mode_gen.mode_epoch = mode_epoch;
         mode_gen.scene_changed = false;
+        mode_gen.session_changed = false;
         mode_gen.mode_changed = false;
         mode_gen.initialized = true;
         return;
     }
     mode_gen.scene_changed = scene_gen != mode_gen.scene_generation;
+    mode_gen.session_changed = session_gen != mode_gen.session_generation;
     mode_gen.mode_changed = mode_epoch != mode_gen.mode_epoch;
     mode_gen.scene_generation = scene_gen;
+    mode_gen.session_generation = session_gen;
     mode_gen.mode_epoch = mode_epoch;
 }
 
@@ -513,12 +848,11 @@ pub fn track_mode_generation(
 /// scene change or mode switch. Runs right after `publish_modes` and before
 /// HUD, UI, input, view-mod and camera systems.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn reset_mode_client_state(
+pub fn reset_mode_client_state(
     mode_gen: Res<ModeGeneration>,
     caps: Res<ActiveModeCapabilities>,
-    (mut classic_selection, mut hud_model, mut classic_target): (
+    (mut classic_selection, mut classic_target): (
         Option<ResMut<crate::target_view::ClassicSelection>>,
-        Option<ResMut<crate::kotor_hud_model::KotorHudModel>>,
         ResMut<ClassicTarget>,
     ),
     (mut stealth_latch, mut hud_events, mut mod_cursor): (
@@ -527,20 +861,17 @@ pub(crate) fn reset_mode_client_state(
         Option<ResMut<crate::view_mods::ModCursor>>,
     ),
     (mut wheel, mut picking, mut rig, mut view_runtime): (
-        Option<ResMut<crate::wheel_view::Wheel>>,
-        Option<ResMut<crate::pick_view::Picking>>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
+        Option<ResMut<crate::hud_api::ActionPickState>>,
         ResMut<HostCameraRig>,
         Option<ResMut<crate::view_mods::ViewModRuntime>>,
     ),
 ) {
-    if !mode_gen.scene_changed && !mode_gen.mode_changed {
+    if !mode_gen.scene_changed && !mode_gen.session_changed && !mode_gen.mode_changed {
         return;
     }
     if let Some(sel) = classic_selection.as_deref_mut() {
         *sel = Default::default();
-    }
-    if let Some(model) = hud_model.as_deref_mut() {
-        *model = Default::default();
     }
     *classic_target = ClassicTarget::default();
     stealth_latch.reset();
@@ -559,30 +890,42 @@ pub(crate) fn reset_mode_client_state(
         *picking = Default::default();
     }
     rig.reset(caps.has(ModeCaps::KOTOR_RIG));
-    if mode_gen.scene_changed
+    // Only reset WASM view-mod session circuit breakers on a true session reset
+    // (new game, save reload, menu return). Ordinary module transitions are
+    // handled by `view_mods::step_view_mods` via `on_scene_swap`, which keeps
+    // `disabled_for_session` intact across areas.
+    if mode_gen.session_changed
         && let Some(runtime) = view_runtime.as_deref_mut()
     {
         runtime.reset_session();
     }
 }
 
-/// Reads which switchable modes are on and publishes them on the UI data
-/// bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`. The bus
-/// says whether an active mode provides KOTOR's HUD and KOTOR's controls,
-/// and which mod provides the HUD (`ui::bus::UiDataBus::populate_mode_parts`).
+/// Reads which switchable and built-in modes are active and publishes them on
+/// the UI data bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`.
+/// The bus says whether an active mode provides KOTOR's HUD and KOTOR's
+/// controls, and which mod provides the HUD
+/// (`ui::bus::UiDataBus::populate_mode_parts`).
 fn publish_modes(
     presented: Option<Res<PresentedSnapshot>>,
     inputs: Option<Res<crate::settings::ActiveModInputs>>,
     ids: Res<CombatModeIds>,
     (mut active, mut caps): (ResMut<ActiveCombatModes>, ResMut<ActiveModeCapabilities>),
     ui: Option<ResMut<Ui>>,
+    mut base_fixed: Local<Option<bool>>,
 ) {
     let (now, caps_now) = match (presented.as_deref(), inputs.as_deref()) {
         (Some(presented), Some(inputs)) => {
             let on = &presented.0.current().active_sim_modes;
             let specs = &inputs.0.sim_modes;
             let now = (ids.0.iter())
-                .filter(|(index, _)| session::combat_mode::mode_active(**index, specs, on))
+                .filter(|(index, _)| {
+                    specs.iter().any(|spec| {
+                        spec.mod_index == **index
+                            && (!spec.switchable
+                                || session::combat_mode::mode_active(**index, specs, on))
+                    })
+                })
                 .map(|(_, id)| id.clone())
                 .collect();
             (now, ActiveModeCapabilities::of(specs, on, &ids))
@@ -596,6 +939,19 @@ fn publish_modes(
         *caps = caps_now;
     }
     if let Some(mut ui) = ui {
+        let base = *base_fixed.get_or_insert(ui.vm.combat.combat_mode_fixed);
+        let session_fixed = inputs.as_deref().is_some_and(|inputs| {
+            inputs
+                .0
+                .sim_modes
+                .iter()
+                .any(|spec| !spec.switchable && spec.caps.contains(ModeCaps::COMBAT_ACTION))
+                && !inputs.0.sim_modes.iter().any(|spec| spec.switchable)
+        });
+        let fixed = base || session_fixed;
+        if ui.vm.combat.combat_mode_fixed != fixed {
+            ui.vm.combat.combat_mode_fixed = fixed;
+        }
         let known = ids.0.values().map(String::as_str);
         let bus = &mut ui.vm.bus;
         bus.populate_modes(known, active.0.iter().map(String::as_str));
@@ -784,7 +1140,7 @@ fn send_mode_switches(
     let pressed = actions
         .as_deref()
         .is_some_and(|actions| actions.pressed(crate::settings::Action::SwitchCombatMode));
-    let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
 
     // Notify the player once whenever a pending mode switch becomes active.
     if snapshot.pending_mode_switch != *last_pending {
@@ -798,7 +1154,18 @@ fn send_mode_switches(
         }
     }
 
-    if ids.0.is_empty() {
+    if ids.0.is_empty() || !inputs.0.sim_modes.iter().any(|spec| spec.switchable) {
+        if pressed
+            && !busy
+            && let Some(ui) = ui.as_deref_mut()
+        {
+            let message = if ui.vm.combat.ja_missing {
+                "Install Jedi Academy to switch to real-time combat."
+            } else {
+                "This session is locked to Classic KOTOR."
+            };
+            ui.vm.feedback.push(message.into());
+        }
         return;
     }
     // Only the host (seat 0) may switch the combat mode. A guest pressing F7
@@ -927,11 +1294,26 @@ fn send_hud_actions(
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
     ui: Option<Res<Ui>>,
-    (keys_in, mouse_in, pad_presses, keymap, replies, hud_events, showing, photo): (
+    (
+        keys_in,
+        mouse_in,
+        pad_presses,
+        pad_map,
+        keymap,
+        mod_keys,
+        mod_actions,
+        replies,
+        hud_events,
+        showing,
+        photo,
+    ): (
         Option<Res<ButtonInput<KeyCode>>>,
         Option<Res<ButtonInput<MouseButton>>>,
         Option<Res<crate::pad::PadPresses>>,
+        Option<Res<crate::pad::PadMap>>,
         Option<Res<crate::settings::KeyMap>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+        Option<Res<crate::pad::ModActions>>,
         Option<Res<crate::dialogue_view::ReplyInput>>,
         Option<Res<crate::view_mods::HudEvents>>,
         Option<Res<crate::movie_view::Showing>>,
@@ -944,7 +1326,10 @@ fn classic_controls(
 ) {
     rig.pan = 0.0;
     classic_target.pending_cycle = 0;
-    if !caps.has(ModeCaps::KOTOR_CONTROLS) {
+    let in_minigame = presented
+        .as_deref()
+        .is_some_and(|p| p.0.current().minigame.is_some());
+    if !caps.has(ModeCaps::KOTOR_CONTROLS) || in_minigame {
         classic_target.entity_id = None;
         return;
     }
@@ -973,7 +1358,50 @@ fn classic_controls(
         }
     }
 
+    // Clicking the right stick (R3) toggles first-person look in Classic mode,
+    // matching KOTOR's Xbox and Switch layout, unless the player explicitly
+    // bound `Action::View` to another gamepad chord.
+    let r3_pressed = pad_presses
+        .as_deref()
+        .is_some_and(|p| p.any(&[GamepadButton::RightThumb]));
+    let view_has_pad_chord = pad_map
+        .as_deref()
+        .is_some_and(|map| map.chord(crate::settings::Action::View).is_some());
+    if !pause_blocked
+        && r3_pressed
+        && !view_has_pad_chord
+        && let Some(actions) = actions.as_deref_mut()
+    {
+        actions.set_pressed(crate::settings::Action::View);
+    }
+
+    // Route gamepad target cycling (`pad_target_prev` / `pad_target_next`,
+    // `LT`/`RT` by default) through the unified Classic target cycler so
+    // triggers cycle hostiles in combat and all selectable objects out of
+    // combat, updating both the floating target menu and reticle immediately.
+    let mut pad_cycle: i8 = 0;
+    if !pause_blocked {
+        if let (Some(mod_keys), Some(mod_actions)) = (mod_keys.as_deref(), mod_actions.as_deref()) {
+            for &idx in &mod_actions.pressed {
+                if let Some((entry, _)) = mod_keys.entries.get(idx) {
+                    if entry.input_id == "pad_target_prev" {
+                        pad_cycle = -1;
+                    } else if entry.input_id == "pad_target_next" {
+                        pad_cycle = 1;
+                    }
+                }
+            }
+        } else if let Some(presses) = pad_presses.as_deref() {
+            if presses.any(&[GamepadButton::LeftTrigger2]) {
+                pad_cycle = -1;
+            } else if presses.any(&[GamepadButton::RightTrigger2]) {
+                pad_cycle = 1;
+            }
+        }
+    }
+
     let Some(mut actions) = actions else {
+        classic_target.pending_cycle = pad_cycle;
         return;
     };
     let preset = ui
@@ -1001,7 +1429,11 @@ fn classic_controls(
         rmb_held: mouse_held(MouseButton::Right),
     });
     rig.pan = out.camera_pan;
-    classic_target.pending_cycle = out.target_cycle;
+    classic_target.pending_cycle = if out.target_cycle != 0 {
+        out.target_cycle
+    } else {
+        pad_cycle
+    };
     if !out.classic_active {
         return;
     }
@@ -1010,8 +1442,9 @@ fn classic_controls(
     actions.set_held(crate::settings::Action::Left, out.strafe_left);
     actions.set_held(crate::settings::Action::Right, out.strafe_right);
 
-    // Suppress stock JA actions bound to Z / C / Q / E while Classic KOTOR
-    // controls repurpose those keys for strafing and target cycling.
+    // Suppress stock JA actions bound to Z / C / Q / E only when those
+    // keyboard keys are actually down or pressed, so gamepad bindings for
+    // Use (`X`) and Solo (`LB+LT`) still pass through cleanly.
     let keymap = keymap
         .as_deref()
         .unwrap_or_else(|| crate::settings::KeyMap::defaults());
@@ -1021,7 +1454,7 @@ fn classic_controls(
         (crate::settings::Action::Solo, KeyCode::KeyQ),
         (crate::settings::Action::Use, KeyCode::KeyE),
     ] {
-        if keymap.key(action) == Some(key) {
+        if keymap.key(action) == Some(key) && (key_held(key) || key_pressed(key)) {
             actions.set_held(action, false);
             actions.clear_pressed(action);
         }
@@ -1061,6 +1494,7 @@ fn cycle_classic_target(
     ),
     mut classic_target: ResMut<ClassicTarget>,
     mut targeted: Option<ResMut<crate::target_view::Targeted>>,
+    host_rig: Option<Res<HostCameraRig>>,
     (inputs, mut outgoing): (
         Option<Res<crate::settings::ActiveModInputs>>,
         Option<ResMut<Outgoing>>,
@@ -1115,7 +1549,18 @@ fn cycle_classic_target(
     let sight_states = sight.as_deref().or(door_states.as_deref());
     let feet = session::view_rig::soles_of(me);
     let eye_m = [feet[0], feet[1], feet[2] + 1.5];
-    let yaw = me.player.map_or(0.0, |p| p.view[1]).to_radians();
+    // Use the live camera yaw (third-person rig or paused first-person look)
+    // when available so target angles and front-cone checks track camera turns
+    // even while the snapshot is frozen during tactical pause.
+    let yaw_deg = host_rig
+        .as_deref()
+        .and_then(|rig| {
+            rig.paused_first_person_view()
+                .map(|v| v[1])
+                .or_else(|| rig.yaw_deg())
+        })
+        .unwrap_or_else(|| me.player.map_or(0.0, |p| p.view[1]));
+    let yaw = yaw_deg.to_radians();
     let facing = [yaw.cos(), yaw.sin()];
 
     let fighter_hostile = |e: &sim::EntityState,
@@ -1175,7 +1620,7 @@ fn cycle_classic_target(
             if open_door {
                 continue;
             }
-            let (hostile, creature) = match e.fighter.as_ref() {
+            let (marked_hostile, creature, mine) = match e.fighter.as_ref() {
                 Some(f) => {
                     if !f.alive() {
                         continue;
@@ -1186,7 +1631,7 @@ fn cycle_classic_target(
                     if !fighter_visible(f, in_party, hostile) {
                         continue;
                     }
-                    (hostile, true)
+                    (hostile, true, false)
                 }
                 None => {
                     let hostile = facts.is_some_and(|fl| {
@@ -1196,11 +1641,13 @@ fn cycle_classic_target(
                             standing,
                         )
                     });
-                    (hostile, false)
+                    let mine = candidate.kind == sim::module::ObjectKind::Trigger
+                        && e.object.is_some_and(|o| o.trap & sim::trap::HOSTILE != 0);
+                    (hostile, false, mine)
                 }
             };
             let away_m = sim::math::length(sim::math::sub(candidate.feet, feet));
-            if !session::view_rig::in_selection_range(tsl, hostile, away_m) {
+            if !session::view_rig::in_selection_range(tsl, marked_hostile, away_m) {
                 continue;
             }
             let in_sight = [0.5, 1.0].into_iter().any(|share| {
@@ -1220,8 +1667,9 @@ fn cycle_classic_target(
                 angle_deg: session::view_rig::selection_angle(feet, facing, candidate.feet),
                 away_m,
                 in_cone: session::view_rig::in_selection_cone(feet, facing, candidate.feet),
-                hostile,
+                hostile: marked_hostile || mine,
                 creature,
+                mine,
             });
         }
         // Living avatars (e.g. PvP opponents or co-op allies) are not returned
@@ -1259,6 +1707,7 @@ fn cycle_classic_target(
                 in_cone: session::view_rig::in_selection_cone(feet, facing, target_feet),
                 hostile,
                 creature: true,
+                mine: false,
             });
         }
     } else {
@@ -1288,6 +1737,7 @@ fn cycle_classic_target(
                 in_cone: session::view_rig::in_selection_cone(feet, facing, target_feet),
                 hostile,
                 creature: true,
+                mine: false,
             });
         }
     }
@@ -1323,12 +1773,13 @@ fn read_rig_input(
     caps: Res<ActiveModeCapabilities>,
     mut rig: ResMut<HostCameraRig>,
     time: Res<Time<Real>>,
-    (scroll, motion, buttons, feel, actions): (
+    (scroll, motion, buttons, feel, actions, pad_presses): (
         Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
         Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
         Option<Res<ButtonInput<MouseButton>>>,
         Option<Res<crate::settings::MouseFeel>>,
         Option<Res<crate::pad::Actions>>,
+        Option<Res<crate::pad::PadPresses>>,
     ),
     (mod_cursor, hud_events, ui, replies, photo, overlay, presented, scene): (
         Option<Res<crate::view_mods::ModCursor>>,
@@ -1338,7 +1789,7 @@ fn read_rig_input(
         Option<Res<crate::photo_mode::PhotoMode>>,
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<PresentedSnapshot>>,
-        Option<Res<crate::scene::SceneContent>>,
+        crate::scene::PrimaryScene,
     ),
 ) {
     rig.active = caps.has(ModeCaps::KOTOR_RIG);
@@ -1346,16 +1797,18 @@ fn read_rig_input(
     if !rig.active {
         rig.input = Default::default();
         rig.pan_smoothed = 0.0;
+        rig.first_person = false;
+        rig.paused_first_person_view = None;
         return;
     }
     let in_combat = presented
         .as_deref()
         .is_some_and(|p| p.0.current().in_combat);
     rig.sync_area(
-        scene.as_deref().map(|s| s.0.name.as_str()),
+        scene.get().map(|s| s.name.as_str()),
         scene
-            .as_deref()
-            .map_or_else(Default::default, |s| s.0.camera_styles),
+            .get()
+            .map_or_else(Default::default, |s| s.camera_styles),
         in_combat,
     );
     let ui_open = ui.as_deref().is_some_and(|ui| ui.stack.is_open());
@@ -1374,26 +1827,50 @@ fn read_rig_input(
         mod_mode: mod_cursor.and_then(|cursor| cursor.mode),
         rmb_held: buttons.is_some_and(|buttons| buttons.pressed(MouseButton::Right)),
     };
-    let wheel = scroll
+    let mut wheel = scroll
         .filter(|_| !ui_open && !talking && !hud_events.captured)
         .map_or(0.0, |scroll| crate::view_mods::wheel_notches(&scroll).y);
     let feel = feel.as_deref().copied().unwrap_or_else(Default::default);
     let y_sign = if feel.invert { -1.0 } else { 1.0 };
     let orbit = motion
-        .filter(|_| session::view_rig::rmb_orbits(context))
+        .filter(|_| !rig.first_person && session::view_rig::rmb_orbits(context))
         .map_or([0.0; 2], |motion| {
             [
                 motion.delta.x * feel.scale,
                 motion.delta.y * y_sign * feel.scale,
             ]
         });
-    let auto_follow = preset == session::view_rig::ControlsPreset::Classic
+    let pad_camera_ok = !rig.first_person
+        && !context.overlay
+        && !context.ui_open
+        && !context.talking
+        && !context.photo
+        && !context.minigame;
+    let modifier_held = pad_presses.as_deref().is_some_and(|p| p.modifier_held);
+    let orbit_deg = if pad_camera_ok && let Some(actions) = actions.as_deref() {
+        if modifier_held {
+            wheel +=
+                actions.aim.y * PAD_CLASSIC_ZOOM_NOTCHES_PER_SEC * rig.real_dt.clamp(0.0, 0.25);
+            [actions.turn.x, 0.0]
+        } else {
+            [actions.turn.x, actions.turn.y]
+        }
+    } else {
+        [0.0; 2]
+    };
+    let key_forward_only = preset == session::view_rig::ControlsPreset::Classic
         && actions.as_deref().is_some_and(|a| {
             a.held(crate::settings::Action::Forward)
                 && !a.held(crate::settings::Action::Backward)
                 && !a.held(crate::settings::Action::Left)
                 && !a.held(crate::settings::Action::Right)
         });
+    let stick_follow = actions.as_deref().is_some_and(|a| {
+        let len = a.stick.length();
+        let backing_up = a.stick.y < -0.25 && a.stick.x.abs() < -a.stick.y * 0.6;
+        len > 0.25 && !backing_up
+    });
+    let auto_follow = key_forward_only || stick_follow;
     let style_rate = rig
         .rig
         .as_ref()
@@ -1422,6 +1899,7 @@ fn read_rig_input(
         wheel,
         pan: rig.pan_smoothed,
         orbit,
+        orbit_deg,
         auto_follow,
         ..Default::default()
     };
@@ -1484,11 +1962,10 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(ClassicTarget::default())
             .insert_resource(StealthToggleLatch::default())
             .insert_resource(crate::target_view::ClassicSelection::default())
-            .insert_resource(crate::kotor_hud_model::KotorHudModel::default())
             .insert_resource(crate::view_mods::HudEvents::default())
             .insert_resource(crate::view_mods::ModCursor::default())
-            .insert_resource(crate::wheel_view::Wheel::default())
-            .insert_resource(crate::pick_view::Picking::default())
+            .insert_resource(crate::hud_api::ActionWheelState::default())
+            .insert_resource(crate::hud_api::ActionPickState::default())
             .insert_resource(crate::view_mods::ViewModRuntime::default())
             .insert_resource(crate::loot::Outgoing::default())
             .insert_resource(crate::ui_view::UiIntents::default())
@@ -1502,9 +1979,11 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             ))
             .insert_resource(crate::sim_host::SceneSwap {
                 generation: 1,
+                session_generation: 1,
                 body: None,
                 level: sim::Level::arena(),
                 scene: false,
+                resolver: None,
             })
             .insert_resource(PresentedSnapshot(
                 sim::Presented::shared(Arc::new(snap)),
@@ -1534,14 +2013,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             let mut app = make_app(make_snapshot(vec![0], 0), Seat(0), TEST_MOD);
             app.update();
             // Dirty every Section 1.7 resource.
-            {
-                let mut model = app
-                    .world_mut()
-                    .resource_mut::<crate::kotor_hud_model::KotorHudModel>();
-                model.active = true;
-                model.target_active = true;
-                model.target_entity = 42;
-            }
             app.world_mut().resource_mut::<ClassicTarget>().entity_id = Some(99);
             app.world_mut()
                 .resource_mut::<ClassicTarget>()
@@ -1561,7 +2032,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 .resource_mut::<crate::view_mods::ModCursor>()
                 .mode = Some(mod_abi::view::cursor_mode::FREE);
             app.world_mut()
-                .resource_mut::<crate::wheel_view::Wheel>()
+                .resource_mut::<crate::hud_api::ActionWheelState>()
                 .open = true;
             app.world_mut().resource_mut::<HostCameraRig>().pan = 0.75;
             app.world_mut().resource_mut::<HostCameraRig>().pan_smoothed = 0.5;
@@ -1573,15 +2044,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             app.update();
 
             let gen1 = *app.world().resource::<ModeGeneration>();
-            let (cols_reset, bar_reset) = {
-                let model = app
-                    .world()
-                    .resource::<crate::kotor_hud_model::KotorHudModel>();
-                (
-                    !model.target_active && model.target_entity == 0,
-                    !model.active,
-                )
-            };
             let target_reset = *app.world().resource::<ClassicTarget>() == ClassicTarget::default();
             let latch_reset = !app
                 .world_mut()
@@ -1596,7 +2058,10 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 .resource::<crate::view_mods::ModCursor>()
                 .mode
                 .is_none();
-            let wheel_reset = !app.world().resource::<crate::wheel_view::Wheel>().open;
+            let wheel_reset = !app
+                .world()
+                .resource::<crate::hud_api::ActionWheelState>()
+                .open;
             let rig_reset = !app.world().resource::<HostCameraRig>().active
                 && app.world().resource::<HostCameraRig>().pan == 0.0
                 && app.world().resource::<HostCameraRig>().pan_smoothed == 0.0;
@@ -1624,8 +2089,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             sim::probe::check(
                 gen1.mode_changed
                     && !gen1.scene_changed
-                    && cols_reset
-                    && bar_reset
                     && target_reset
                     && latch_reset
                     && hud_ev_reset
@@ -1639,7 +2102,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     && scene_reset
                     && gen_jump.mode_changed,
                 format!(
-                    "gen1={gen1:?} cols={cols_reset} bar={bar_reset} target={target_reset} \
+                    "gen1={gen1:?} target={target_reset} \
                      latch={latch_reset} ev={hud_ev_reset} cursor={cursor_reset} \
                      wheel={wheel_reset} rig={rig_reset} next={gen_next:?} scene={gen_scene:?} \
                      jump={gen_jump:?}"
@@ -1777,6 +2240,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     owner: script_ncs::vm::ObjectId(1),
                     pc: script_ncs::vm::ObjectId(2),
                     asker: script_ncs::vm::ObjectId(2),
+                    partner: script_ncs::vm::ObjectId::INVALID,
                     entry: 0,
                     speaker: script_ncs::vm::ObjectId(1),
                     replies: Vec::new(),
@@ -1862,30 +2326,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
         },
     ));
 
-    // 5. wheel_view::steer refuses opening and clears state while force.cast is replaced.
-    checks.push((
-        "wheel_view::steer refuses opening and resets while force.cast is replaced",
-        {
-            let mut app = App::new();
-            let mut ids = CombatModeIds::default();
-            ids.0.insert(0, TEST_MOD.to_string());
-            let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
-            let mut actions = crate::pad::Actions::default();
-            actions.set_held(crate::settings::Action::Wheel, true);
-            let mut wheel = crate::wheel_view::Wheel::default();
-            wheel.open = true;
-            app.insert_resource(caps)
-                .insert_resource(actions)
-                .insert_resource(wheel)
-                .insert_resource(Time::<Real>::default())
-                .add_message::<bevy::input::mouse::MouseWheel>()
-                .add_systems(Update, crate::wheel_view::steer);
-            app.update();
-            let open_after = app.world().resource::<crate::wheel_view::Wheel>().open;
-            sim::probe::check(!open_after, format!("wheel.open={open_after}"))
-        },
-    ));
-
     // 6. pad::classic_mode_suppressed covers all keyboard + gamepad real-time combat keys.
     checks.push((
         "pad::classic_mode_suppressed suppresses bar 1-10, form, saber style, and JA combat keys",
@@ -1896,7 +2336,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 Action::Crouch,
                 Action::Block,
                 Action::Wheel,
-                Action::Holster,
                 Action::Attack,
                 Action::AltAttack,
                 Action::Aim,
@@ -1922,6 +2361,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 Action::Left,
                 Action::Right,
                 Action::Use,
+                Action::Holster,
                 Action::Break,
                 Action::Solo,
                 Action::Stealth,
@@ -1973,69 +2413,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             sim::probe::check(
                 pos == Some(Vec2::new(15.0, 25.0)),
                 format!("cursor_position={pos:?}"),
-            )
-        },
-    ));
-
-    // 8. bar_view::use_bar refuses powers under force.cast and items under items.combat.
-    checks.push((
-        "bar_view::use_bar refuses powers under force.cast and items under items.combat",
-        {
-            let mut app = App::new();
-            let mut ids = CombatModeIds::default();
-            ids.0.insert(0, TEST_MOD.to_string());
-            let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
-            let mut snap = make_snapshot(vec![0], 0);
-            if let Some(sheet) = snap.entities[0].sheet.as_mut() {
-                sheet.bar.put(0, sim::combat::bar::Content::Power(1));
-                sheet.bar.put(
-                    1,
-                    sim::combat::bar::Content::Item(sim::combat::items::Shelf::Medpac),
-                );
-            }
-            let mut actions = crate::pad::Actions::default();
-            actions.set_held(crate::settings::Action::Bar1, true);
-            actions.set_pressed(crate::settings::Action::Bar1);
-            app.insert_resource(caps)
-                .insert_resource(actions)
-                .insert_resource(OwnSeat(Seat(0)))
-                .insert_resource(crate::sim_host::SceneSwap {
-                    generation: 1,
-                    body: None,
-                    level: sim::Level::arena(),
-                    scene: false,
-                })
-                .insert_resource(PresentedSnapshot(
-                    sim::Presented::shared(Arc::new(snap)),
-                    Vec::new(),
-                ))
-                .insert_resource(Outgoing::default())
-                .insert_resource(crate::bar_view::BarUse::default())
-                .add_systems(Update, crate::bar_view::use_bar);
-            app.update();
-            let power_buttons = app.world().resource::<crate::bar_view::BarUse>().buttons;
-            let power_actions = app.world().resource::<Outgoing>().0.clone();
-
-            // Try slot 1 (Medpac) under items.combat.
-            {
-                let mut actions = app.world_mut().resource_mut::<crate::pad::Actions>();
-                *actions = crate::pad::Actions::default();
-                actions.set_held(crate::settings::Action::Bar2, true);
-                actions.set_pressed(crate::settings::Action::Bar2);
-            }
-            app.update();
-            let item_buttons = app.world().resource::<crate::bar_view::BarUse>().buttons;
-            let item_actions = app.world().resource::<Outgoing>().0.clone();
-
-            sim::probe::check(
-                power_buttons == 0
-                    && power_actions.is_empty()
-                    && item_buttons == 0
-                    && item_actions.is_empty(),
-                format!(
-                    "power=({power_buttons}, {power_actions:?}) \
-                     item=({item_buttons}, {item_actions:?})"
-                ),
             )
         },
     ));

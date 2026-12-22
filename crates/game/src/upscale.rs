@@ -22,7 +22,8 @@
 
 use std::collections::HashMap;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -378,14 +379,16 @@ fn resolve(
         &Upscale,
     )>,
     pipeline: Option<Res<Pipeline>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, history, prepass, id, drawn, jitter, upscale) =
         view.into_inner();
     let Some(pipeline) = pipeline else {

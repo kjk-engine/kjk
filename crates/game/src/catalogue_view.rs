@@ -15,6 +15,7 @@ use bevy::camera::{
     ClearColorConfig, OrthographicProjection, Projection, RenderTarget, ScalingMode,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::ecs::system::StaticSystemParam;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
@@ -100,11 +101,12 @@ pub struct Start {
     pub list: bool,
 }
 
-pub struct CataloguePlugin {
+pub struct CataloguePlugin<H> {
     pub start: Start,
+    pub hub: std::marker::PhantomData<fn() -> H>,
 }
 
-impl Plugin for CataloguePlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for CataloguePlugin<H> {
     fn build(&self, app: &mut App) {
         let settings = crate::settings::Settings::load();
         let overrides = settings
@@ -131,14 +133,16 @@ impl Plugin for CataloguePlugin {
         .init_resource::<Painting>()
         .add_systems(
             Update,
-            (step, views, paint)
+            (step, views::<H>, paint)
                 .chain()
                 .after(console::ConsoleQueue)
                 .after(crate::pad::Settled),
         )
         .configure_sets(
             Update,
-            crate::gui_scene::StagedViews.after(views).before(paint),
+            crate::gui_scene::StagedViews
+                .after(views::<H>)
+                .before(paint),
         );
     }
 }
@@ -163,6 +167,8 @@ struct Catalogue {
     /// What `ui` commands of the console left for the next frame's input.
     scripted: Vec<Vec<String>>,
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     sticks: Held,
     last_pointer: Option<Vec2>,
     rows: Rows,
@@ -216,6 +222,7 @@ impl Catalogue {
             chrome: Chrome::default(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             sticks: Held::default(),
             last_pointer: None,
             rows: Rows::default(),
@@ -639,11 +646,12 @@ fn step(
         time.delta_secs(),
         &mut cat.sticks,
         &mut cat.last_pointer,
+        crate::input_devices::Reading::ALL,
     );
     console_input(
         &std::mem::take(&mut cat.scripted),
         &mut input,
-        &mut cat.scripted_hold,
+        (&mut cat.scripted_hold, &mut cat.scripted_turn),
     );
 
     // A pad names each button pressed on its own (`Pad:North`), so a chord
@@ -651,7 +659,7 @@ fn step(
     // whole (`Pad:LB+North`).
     let lb_held = pads
         .iter()
-        .any(|(pad, _)| pad.digital().pressed(GamepadButton::LeftTrigger));
+        .any(|(_, pad, _)| pad.digital().pressed(GamepadButton::LeftTrigger));
     let mut chord = false;
     for (action, key, pad) in KEYS {
         let button = pad
@@ -710,7 +718,7 @@ fn step(
         keys.as_deref()
             .is_some_and(|keys| keys.get_just_pressed().next().is_some()),
         input.click || input.wheel != 0.0 || input.moved,
-        pads.iter().any(|(pad, sticks)| {
+        pads.iter().any(|(_, pad, sticks)| {
             pad.digital()
                 .get_just_pressed()
                 .any(|button| crate::pad::is_known(*button))
@@ -844,18 +852,47 @@ fn fixed(width: f32, height: f32) -> Projection {
 /// The 3D views the story's controls ask for (`gui_scene::want_staged`),
 /// drawn at the virtual screen's pixel size.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn views(
+fn views<H: crate::model_spawn::RenderHub>(
+    commands: Commands,
+    cat: Res<Catalogue>,
+    scenes: ResMut<crate::gui_scene::GuiScenes>,
+    cameras: Query<&mut Camera, Without<crate::ui_composite::UiComposite>>,
+    visibilities: Query<&mut Visibility>,
+    mut assets: StaticSystemParam<H::Models>,
+    replaced: Local<u32>,
+    drawn_compiled_warmup_states: (
+        Local<Option<crate::lifecycle_view::PictureWait>>,
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<Res<crate::pipelines::WarmingUp>>,
+        Option<ResMut<console::States>>,
+    ),
+) {
+    let assets = <H::Models as crate::model_spawn::ModelsParam>::models(&mut assets);
+    views_with(
+        commands,
+        cat,
+        scenes,
+        cameras,
+        visibilities,
+        assets,
+        replaced,
+        drawn_compiled_warmup_states,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn views_with(
     mut commands: Commands,
     cat: Res<Catalogue>,
     mut scenes: ResMut<crate::gui_scene::GuiScenes>,
     mut cameras: Query<&mut Camera, Without<crate::ui_composite::UiComposite>>,
     mut visibilities: Query<&mut Visibility>,
-    mut assets: crate::scene::ModelAssets,
+    assets: &mut dyn crate::model_spawn::SpawnModels,
     mut replaced: Local<u32>,
     (mut drawn, compiled, warmup, states): (
         Local<Option<crate::lifecycle_view::PictureWait>>,
-        Option<Res<crate::warmup::Compiled>>,
-        Option<Res<crate::warmup::Warmup>>,
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<Res<crate::pipelines::WarmingUp>>,
         Option<ResMut<console::States>>,
     ),
 ) {
@@ -865,15 +902,16 @@ fn views(
     }
     let size = cat.size();
     let window = size.window();
+    let compiled = compiled.as_deref();
     crate::gui_scene::want_staged(
         &mut commands,
         &mut scenes,
         (&cat.layers, cat.staged.assets(), cat.staged.vm()),
         (Vec2::new(window.0, window.1), size.factor),
-        (&mut cameras, &mut visibilities, &mut assets),
+        (compiled, warmup.is_some()),
+        (&mut cameras, &mut visibilities, &mut *assets),
     );
     // `wait views`: the story's 3D views read, then drawn whole.
-    let compiled = compiled.as_deref();
     if !scenes.all_read(&cat.layers, cat.staged.assets()) {
         *drawn = None;
     }

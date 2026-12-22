@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_ja::fx::sprite_particle;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::transform::helper::TransformHelper;
@@ -26,12 +27,13 @@ use sim::combat::{Location, Missile, grenades};
 use sim::{SimId, Snapshot};
 
 use crate::cast::Hitboxes;
-use crate::combat_fx::Added;
+use crate::fight_effects::Added;
 use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{ModelAssets, SceneContent, SceneRoot, Spawner, game_to_bevy};
+use crate::model_spawn::{Batch, SpawnModels};
+use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 
@@ -54,16 +56,34 @@ const SWING: f32 = 0.4;
 /// these colours (yellow, as JA's thermal glow texture).
 const GLOW: &str = "gfx/effects/sabers/yellow_glow";
 const GLOW_SIZE: f32 = 10.0;
+/// How wide the glow is on a grenade in the hand of the body looked
+/// through (units). The grenade is held 0.4 m from the eye there, where a
+/// glow of `GLOW_SIZE` covered a third of the screen in yellow.
+const GLOW_IN_HAND: f32 = 3.0;
+/// How long the glow takes to come on once a grenade is primed (ms).
+const GLOW_ON_MS: f32 = 80.0;
+/// How much brighter and wider the glow is at the moment a grenade is
+/// primed, and how long that flash takes to fade (ms, the time constant).
+/// The flash marks the switch going on.
+const GLOW_FLASH: (f32, f32) = (1.6, 150.0);
+
 /// The shaders this draws with that no effect file names.
 pub const SHADERS: &[&str] = &[GLOW];
 
-pub struct GrenadeViewPlugin;
+pub struct GrenadeViewPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl Plugin for GrenadeViewPlugin {
+impl<H> Default for GrenadeViewPlugin<H> {
+    fn default() -> Self {
+        GrenadeViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<H: crate::model_spawn::RenderHub> Plugin for GrenadeViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            draw.run_if(resource_exists::<GrenadeView>)
+            draw::<H>
+                .run_if(resource_exists::<GrenadeView>)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .after(crate::play_view::Drawn)
                 .before(bevy::transform::TransformSystems::Propagate),
@@ -112,6 +132,10 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     });
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<GrenadeView>();
+}
+
 /// The grenade rows' `projmodel`, read for `module`.
 fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(spells) = installer
@@ -152,17 +176,22 @@ fn glow(since: u64) -> f32 {
     BASE + SWING * (std::f32::consts::TAU * pulses).sin()
 }
 
-/// The fuse's glow (`GLOW`) at `centre` (game units), `bright` (0 to 1),
-/// drawn a little toward the `eye`, so the floor a grenade lies on and the
-/// hand that holds one do not cut it.
-fn glow_sprite(centre: Vec3, eye: Option<Vec3>, bright: f32, now: f32) -> asset_ja::fx::Spawned {
+/// The fuse's glow (`GLOW`) at `centre` (game units), `bright` (0 to 1)
+/// and `size` units wide, drawn a little toward the `eye`, so the floor a
+/// grenade lies on and the hand that holds one do not cut it.
+fn glow_sprite(
+    centre: Vec3,
+    eye: Option<Vec3>,
+    (bright, size): (f32, f32),
+    now: f32,
+) -> asset_ja::fx::Spawned {
     let toward = eye.map_or(Vec3::ZERO, |eye| (eye - centre).normalize_or_zero());
     asset_ja::fx::Spawned {
         rgb_start: Vec3::splat(bright),
         rgb_end: Vec3::splat(bright),
         ..sprite_particle(
-            centre + toward * GLOW_SIZE * 0.5,
-            (GLOW_SIZE, GLOW_SIZE),
+            centre + toward * size * 0.5,
+            (size, size),
             (1.0, 1.0),
             now,
             0.0,
@@ -176,19 +205,20 @@ fn glow_sprite(centre: Vec3, eye: Option<Vec3>, bright: f32, now: f32) -> asset_
 /// the `scene`'s area is; none while the model could not be read.
 fn spawn_model(
     read: &Read,
-    (assets, hazes): (&mut ModelAssets, &mut Assets<HeatHazeMaterial>),
-    (scene, root, seed): (&SceneContent, Entity, u32),
+    (models, hazes): (&mut dyn SpawnModels, &mut Assets<HeatHazeMaterial>),
+    (scene, root, seed): (&crate::viewer::LoadedScene, Entity, u32),
     commands: &mut Commands,
 ) -> Option<Spawned> {
     let (model, textures) = read.as_ref()?;
-    let (images, stores) = assets.split();
     let mut spawning = Spawning {
-        spawner: Spawner::sharing(textures, scene.0.area_light(), images, &scene.0.images),
-        stores,
+        spawner: models.spawner(
+            (textures, Some(&scene.images)),
+            scene.area_light(),
+            Batch::default(),
+        ),
         hazes,
         textures,
-        area: scene.0.area_light(),
-        lit: scene.0.lit,
+        lit: scene.lit,
         root,
         seed,
         commands,
@@ -227,17 +257,64 @@ fn readied(snapshot: &Snapshot, level: &sim::Level) -> BTreeMap<SimId, (u16, Opt
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn draw<H: crate::model_spawn::RenderHub>(
+    view: ResMut<GrenadeView>,
+    presented: Res<PresentedSnapshot>,
+    swap: Res<SceneSwap>,
+    primary: PrimaryScene,
+    hitboxes: Option<Res<Hitboxes>>,
+    roots: Query<Entity, With<SceneRoot>>,
+    mut models: StaticSystemParam<H::Models>,
+    hazes: ResMut<Assets<HeatHazeMaterial>>,
+    posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
+    cameras_looked_shot: (
+        Query<&GlobalTransform, SceneCamera>,
+        Option<Res<crate::first_person::Eyes>>,
+        Option<Res<crate::play_view::ShotTaken>>,
+    ),
+    visibility: Query<&mut Visibility>,
+    added_facts_dump_due: (
+        ResMut<Added>,
+        ResMut<console::DumpFacts>,
+        Res<console::DumpDue>,
+    ),
+    commands: Commands,
+) {
+    let models = <H::Models as crate::model_spawn::ModelsParam>::models(&mut models);
+    draw_with(
+        view,
+        presented,
+        swap,
+        primary,
+        hitboxes,
+        roots,
+        models,
+        hazes,
+        posing,
+        cameras_looked_shot,
+        visibility,
+        added_facts_dump_due,
+        commands,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn draw_with(
     mut view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
-    (mut assets, mut hazes): (ModelAssets, ResMut<Assets<HeatHazeMaterial>>),
+    models: &mut dyn crate::model_spawn::SpawnModels,
+    mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
-    cameras: Query<&GlobalTransform, SceneCamera>,
+    (cameras, looked, shot): (
+        Query<&GlobalTransform, SceneCamera>,
+        Option<Res<crate::first_person::Eyes>>,
+        Option<Res<crate::play_view::ShotTaken>>,
+    ),
     mut visibility: Query<&mut Visibility>,
     (mut added, mut facts, dump_due): (
         ResMut<Added>,
@@ -294,6 +371,9 @@ fn draw(
     let Some(root) = roots.iter().next() else {
         return;
     };
+    let Some(scene) = primary.get() else {
+        return;
+    };
     for (&id, missile) in &flying {
         if view.live.contains_key(&id) {
             continue;
@@ -302,8 +382,8 @@ fn draw(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
-        let Some(spawned) = spawn_model(read, (&mut assets, &mut hazes), place, &mut commands)
+        let place = (scene, root, id.0 | 1);
+        let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands)
         else {
             continue;
         };
@@ -346,8 +426,8 @@ fn draw(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
-        if let Some(spawned) = spawn_model(read, (&mut assets, &mut hazes), place, &mut commands) {
+        let place = (scene, root, id.0 | 1);
+        if let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands) {
             view.held.insert(id, (spawned, row));
         }
     }
@@ -384,6 +464,19 @@ fn draw(
             })
             .collect()
     };
+    // The grenade hand of the body looked through (`ShotTaken::grenade_shown`,
+    // keyed by owner `SimId` so stale state never leaks across party switches
+    // or non-retargeted bodies), and where its grip node is drawn.
+    let looked = looked.and_then(|eyes| eyes.0);
+    let seen = looked.and_then(|me| {
+        let (owner, seen) = shot.as_ref()?.grenade_shown?;
+        (owner == me).then_some(seen)
+    });
+    let gripped: Option<(Vec3, Quat)> = seen.and_then(|seen| {
+        let global = posing.p0().compute_global_transform(seen.hook?).ok()?;
+        let to_game = game_to_bevy().inverse();
+        Some((to_game * global.translation(), to_game * global.rotation()))
+    });
     let earlier = lobs(previous);
     // Where the camera is (game units).
     let eye = cameras
@@ -391,10 +484,48 @@ fn draw(
         .next()
         .map(|camera| game_to_bevy().inverse() * camera.translation() / UNIT);
     let mut transforms = posing.p1();
-    // A readied grenade is unlit in the hand, and glows yellow from the
-    // moment its throw is charged, as it glows in flight.
+    // A readied grenade is unlit in the hand. It glows yellow from the
+    // moment it is primed (`grenades::primed`), as it glows in flight. The
+    // player looked through holds the readied grenade up before the eyes,
+    // as Jedi Academy's first person holds its thermal detonator
+    // (`cast::grenade_aim`). The grenade is drawn on the node of that hand
+    // that holds a weapon's grip (`cast::GrenadeSeen::on_hand`), so the two
+    // move as one. While the hand is empty after a throw, no grenade is
+    // drawn. Along the body's own view, not the free look's: the hand holds
+    // it there as the head turns away.
+    let held_view = shot.as_ref().and_then(|shot| shot.held_view);
+    let before_eyes = shot
+        .as_ref()
+        .and_then(|shot| shot.shot)
+        .map(|(place, angles, _)| {
+            let angles = held_view.unwrap_or(angles);
+            let (forward, right, up) = sim::math::angle_vectors(angles);
+            (
+                Vec3::from_array(place),
+                Vec3::from_array(forward),
+                Vec3::from_array(right),
+                Vec3::from_array(up),
+                angles,
+            )
+        });
     for (owner, (spawned, _)) in &view.held {
-        let Some(&(at, turn)) = holding.get(owner) else {
+        let in_hand = holding.get(owner).copied();
+        let own = seen.filter(|_| looked == Some(*owner));
+        if own.is_some_and(|own| !own.in_hand) {
+            if let Ok(mut shown) = visibility.get_mut(spawned.root) {
+                *shown = Visibility::Hidden;
+            }
+            continue;
+        }
+        // On the hand's grip node, or where the hand was asked to hold if
+        // the node is not known.
+        let before = own.and_then(|own| {
+            gripped.map(|grip| own.on_hand(grip)).or_else(|| {
+                let (eyes, forward, right, up, angles) = before_eyes?;
+                Some(own.before_eyes(eyes, [forward, right, up], angles))
+            })
+        });
+        let Some((at, turn)) = before.or(in_hand) else {
             continue;
         };
         if let Ok(mut transform) = transforms.get_mut(spawned.root) {
@@ -404,8 +535,25 @@ fn draw(
             *seen = Visibility::Inherited;
         }
         if let Some(Some(from)) = readied.get(owner).map(|(_, charging)| *charging) {
-            let bright = glow((now.max(0.0) as u64).saturating_sub(from));
-            added.0.push(glow_sprite(at / UNIT, eye, bright, now));
+            let held = (now.max(0.0) as u64).saturating_sub(from);
+            if grenades::primed(held) {
+                let since = held - grenades::PRIME_MS;
+                let on = (since as f32 / GLOW_ON_MS).min(1.0);
+                // The glow flashes as the switch goes on, and settles.
+                let (more, fades) = GLOW_FLASH;
+                let flash = 1.0 + (more - 1.0) * (-(since as f32) / fades).exp();
+                // In the hand of the body looked through the glow is
+                // small, so it does not cover the view.
+                let size = if own.is_some() {
+                    GLOW_IN_HAND
+                } else {
+                    GLOW_SIZE
+                };
+                let bright = (glow(since) * on * flash).min(1.0);
+                added
+                    .0
+                    .push(glow_sprite(at / UNIT, eye, (bright, size * flash), now));
+            }
         }
     }
     let mut shown = Vec::new();
@@ -425,13 +573,33 @@ fn draw(
             at.z -= grenades::HALF_SIZE * UNIT + live.spawned.model.floor;
         }
         let since = now - live.thrown as f32;
-        if let Some(hand) = hands.get(&live.owner) {
+        // The body looked through carries its grenade forward in its hand
+        // for the whip of the throw (`cast::GRENADE_WHIP_MS`), and the
+        // grenade leaves the hand from there.
+        let carried = gripped
+            .zip(seen)
+            .filter(|_| looked == Some(live.owner))
+            .map(|(grip, seen)| seen.on_hand(grip));
+        // The glow grows from the hand's small one to its own size as the
+        // grenade leaves the hand of the body looked through.
+        let mut glow_size = GLOW_SIZE;
+        let mut in_whip = false;
+        if let Some((hand, hand_turn)) = carried {
+            let whip = crate::cast::GRENADE_WHIP_MS as f32;
+            let f = ((since - whip) / LAUNCH_MS).clamp(0.0, 1.0);
+            at = hand.lerp(at, f * f * (3.0 - 2.0 * f));
+            glow_size = GLOW_IN_HAND + (GLOW_SIZE - GLOW_IN_HAND) * f;
+            if f <= 0.0 {
+                live.turn = hand_turn;
+                in_whip = true;
+            }
+        } else if let Some(hand) = hands.get(&live.owner) {
             let f = (since / LAUNCH_MS).clamp(0.0, 1.0);
             at = hand.lerp(at, f * f * (3.0 - 2.0 * f));
         }
         // A wrist launcher's shot (`grenades::homing`) flies nose first (a
         // KOTOR model's +Y) and has no fuse to glow; a thrown grenade
-        // tumbles, rolled along its way as fast as it goes, at most `SPIN`.
+        // tumbles once it leaves the hand, rolled along its way at most `SPIN`.
         let homing = missile.lob.is_some_and(|lob| grenades::homing(lob.row));
         let dt = ((now - live.drawn_ms) / 1000.0).clamp(0.0, 0.1);
         live.drawn_ms = now;
@@ -439,7 +607,10 @@ fn draw(
         let way = Vec3::new(velocity.x, velocity.y, 0.0) * UNIT;
         if homing && let Some(nose) = velocity.try_normalize() {
             live.turn = Quat::from_rotation_arc(Vec3::Y, nose);
-        } else if !resting && let Some(axis) = Vec3::Z.cross(way).try_normalize() {
+        } else if !in_whip
+            && !resting
+            && let Some(axis) = Vec3::Z.cross(way).try_normalize()
+        {
             let rate = (way.length() / RADIUS_M).min(SPIN * std::f32::consts::TAU);
             live.turn = (Quat::from_axis_angle(axis, rate * dt) * live.turn).normalize();
         }
@@ -456,7 +627,9 @@ fn draw(
         }
         let bright = glow(since.max(0.0) as u64);
         if !homing {
-            added.0.push(glow_sprite(at / UNIT, eye, bright, now));
+            added
+                .0
+                .push(glow_sprite(at / UNIT, eye, (bright, glow_size), now));
         }
         if !dump_due.0 {
             continue;

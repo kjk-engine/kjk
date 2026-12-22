@@ -10,7 +10,7 @@
 //! at model variation 1, `weapons::sheet_models`) read and readied on a
 //! thread (`weapons::arm`: a lightsaber's planes give
 //! way to JA blades), then spawned under the scene's root
-//! (`scene::Spawner`) and handed to `play_view` (`Rearms`), which hangs
+//! (`game_render::spawn::Spawner`) and handed to `play_view` (`Rearms`), which hangs
 //! them in the hands (`cast::Cast::rearm`) and retires the old ones. What
 //! a character holds is noted once its load is done; one that failed is
 //! not tried again in that module.
@@ -24,14 +24,17 @@ use std::time::Instant;
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::DumpFacts;
 use sim::combat::sheet::Sheet;
 use sim::{Instances, Kind, SimId};
 
+use crate::area_data::AreaData;
 use crate::lifecycle::ModuleResolver;
-use crate::scene::{AnimatedMaterials, LiveBlades, ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
+use crate::scene::{LiveBlades, PrimaryScene, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, Placed};
 use crate::weapons::{self, Armed, Arms, Owner, Sabers};
@@ -267,8 +270,14 @@ impl Armory {
     }
 
     /// Reads and readies `sheet`'s weapon models (those `worn`) on a
-    /// thread, through the current module's resources where it has them.
-    fn load(&self, sheet: Sheet, worn: [Option<String>; 2]) -> Option<Task<Result<Ready, String>>> {
+    /// thread, through the current module's resources where it has them, with
+    /// the replacements that the mods of `area_data` have for them.
+    fn load(
+        &self,
+        sheet: Sheet,
+        worn: [Option<String>; 2],
+        area_data: Arc<AreaData>,
+    ) -> Option<Task<Result<Ready, String>>> {
         let resources = self.setup.resources.clone();
         if !resources.is_some() {
             return None;
@@ -301,7 +310,7 @@ impl Armory {
                 &sabers,
                 &mut Vec::new(),
             );
-            let (mut textures, missing) = viewer::textures(&resolver, &models);
+            let (mut textures, missing) = viewer::drawn_textures(&resolver, &area_data, &models);
             textures.extend(blade_textures);
             Ok(Ready {
                 models,
@@ -320,14 +329,31 @@ impl Armory {
 /// creature is looked at only once its sheet is in the snapshot (its
 /// equipment changed).
 #[allow(clippy::too_many_arguments)]
-pub fn arm(
+pub fn arm<H: RenderHub>(
+    armory: ResMut<Armory>,
+    presented: Res<PresentedSnapshot>,
+    scene: (Res<SceneSwap>, PrimaryScene),
+    roots: Query<Entity, With<SceneRoot>>,
+    held: (ResMut<Rearms>, ResMut<LiveBlades>),
+    commands: Commands,
+    mut models: StaticSystemParam<H::Models>,
+    facts: ResMut<DumpFacts>,
+) {
+    let models = H::Models::models(&mut models);
+    arm_with(
+        armory, presented, scene, roots, held, commands, models, facts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arm_with(
     mut armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
-    (swap, scene): (Res<SceneSwap>, Res<SceneContent>),
+    (swap, primary): (Res<SceneSwap>, PrimaryScene),
     roots: Query<Entity, With<SceneRoot>>,
     (mut rearms, mut lives): (ResMut<Rearms>, ResMut<LiveBlades>),
     mut commands: Commands,
-    (mut assets, mut animated): (ModelAssets, ResMut<AnimatedMaterials>),
+    models: &mut dyn SpawnModels,
     mut facts: ResMut<DumpFacts>,
 ) {
     let armory = &mut *armory;
@@ -345,8 +371,9 @@ pub fn arm(
     let current = presented.0.current();
     let objects = Instances::in_snapshot(&swap.level, current);
     let catalog = swap.level.scripts().map(|library| library.items());
+    let scene = primary.get();
     for entity in &current.entities {
-        let Some(sheet) = entity.sheet else {
+        let Some(sheet) = entity.sheet.as_ref() else {
             continue;
         };
         let owner = match entity.kind {
@@ -354,8 +381,8 @@ pub fn arm(
             Kind::Object(_, index) => Owner::Creature(index),
             _ => continue,
         };
-        let worn = worn(current, &objects, catalog, (entity, &sheet));
-        let wanted = holding(&sheet, &worn);
+        let worn = worn(current, &objects, catalog, (entity, sheet));
+        let wanted = holding(sheet, &worn);
         // The exe plays the new wield's draw as a slot's weapon changes
         // (its equip handler; players' characters draw as JA's do).
         let changed = matches!(owner, Owner::Creature(_))
@@ -379,7 +406,8 @@ pub fn arm(
         if armory.failed.get(&owner) == Some(&wanted) {
             continue;
         }
-        if let Some(task) = armory.load(sheet, worn) {
+        let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
+        if let Some(task) = armory.load(*sheet, worn, area_data) {
             let draws = changed
                 || armory
                     .loading
@@ -390,7 +418,7 @@ pub fn arm(
                 Underway {
                     id: entity.id,
                     holding: wanted,
-                    sheet,
+                    sheet: *sheet,
                     draws,
                     task,
                 },
@@ -398,6 +426,9 @@ pub fn arm(
         }
     }
     let Some(root) = roots.iter().next() else {
+        return;
+    };
+    let Some(scene) = scene else {
         return;
     };
     let done: Vec<Owner> = armory
@@ -427,38 +458,35 @@ pub fn arm(
             None => continue,
         };
         armory.holds.insert(owner, holding);
-        let (images, mut stores) = assets.split();
-        let mut spawner = Spawner::sharing(
-            &ready.textures,
-            scene.0.area_light(),
-            images,
-            &scene.0.images,
-        );
         // Each weapon takes the number of the body it is hung on
         // (`light_probes::Unowned`), so it is lit as the hand that holds it.
-        spawner.unowned = true;
+        let batch = Batch {
+            unowned: true,
+            ..Batch::default()
+        };
+        let mut spawner = models.spawner(
+            (&ready.textures, Some(&scene.images)),
+            scene.area_light(),
+            batch,
+        );
         // Out of the scene's model indices: never a body's or a room's.
         let spawned: Vec<(Entity, Vec<Entity>)> = ready
             .models
             .iter()
             .map(|placed| {
                 let at = (root, Transform::IDENTITY);
-                let (model, nodes) =
-                    spawner.model(&mut commands, &mut stores, (placed, usize::MAX, false), at);
+                let (model, nodes) = spawner.model(&mut commands, (placed, usize::MAX, false), at);
                 // Shown once hung in a hand (`weapons::Wielded::draw`).
                 commands.entity(model).insert(Visibility::Hidden);
                 (model, nodes)
             })
             .collect();
-        let first = spawner.live_blades(
-            &mut commands,
-            &mut stores,
-            &mut lives,
-            (&ready.blades, |model| spawned[model].0),
-        );
+        let first = spawner.live_blades(&mut commands, &mut lives, &ready.blades, &|model| {
+            spawned[model].0
+        });
         // Their flip-books cycle (a mod's glowing vibroblade edge, a shipped
         // blade's) and their scrolling textures move.
-        animated.adopt(&mut spawner);
+        spawner.animate();
         let arms = ready.arms.map(|held| {
             held.map(|held| {
                 let (root, nodes) = &spawned[held.model];

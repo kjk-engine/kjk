@@ -1026,8 +1026,9 @@ fn steam_roots() -> Vec<PathBuf> {
 }
 
 /// Steam roots for this OS, then every library listed in their
-/// `steamapps/libraryfolders.vdf`.
-fn steam_libraries() -> Vec<PathBuf> {
+/// `steamapps/libraryfolders.vdf`. The save editor also looks in them for
+/// the original games' saves.
+pub fn steam_libraries() -> Vec<PathBuf> {
     let mut libraries: Vec<PathBuf> = Vec::new();
     for root in steam_roots() {
         let vdf = root.join("steamapps").join("libraryfolders.vdf");

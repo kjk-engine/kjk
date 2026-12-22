@@ -1,0 +1,7 @@
+# Taris Lower Sewers, k1 tar_m05ab. Format: crates/collision/src/clip_file.rs.
+# Check with `kjk collision audit k1 tar_m05ab`.
+#
+# Catwalk railings and sewer channel edges opened furniture-top windows that let
+# leaps and special moves perch or get stuck on the rails (report 104409). The
+# sewer has no climbable furniture worth losing, so keep its edge walls whole.
+walls whole

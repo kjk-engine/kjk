@@ -183,11 +183,6 @@ impl TextureStateSet {
         }
     }
 
-    fn clear(&mut self) {
-        self.simple.clear();
-        self.complex.clear();
-    }
-
     fn set_size(&mut self, size: usize) {
         self.simple.resize(size, TextureUses::UNINITIALIZED);
     }
@@ -284,8 +279,13 @@ impl TextureUsageScope {
         self.set.tracker_assert_in_bounds(index);
     }
 
+    /// kjk: resets only the members' states, keeping the table's length
+    /// (`ResourceMetadata::clear`).
     pub fn clear(&mut self) {
-        self.set.clear();
+        for index in self.metadata.owned_indices() {
+            self.set.simple[index] = TextureUses::UNINITIALIZED;
+        }
+        self.set.complex.clear();
         self.metadata.clear();
     }
 
@@ -443,6 +443,24 @@ impl TextureTracker {
 
             ordered_uses_mask,
         }
+    }
+
+    pub(crate) fn set_ordered_uses_mask(&mut self, ordered_uses_mask: TextureUses) {
+        self.ordered_uses_mask = ordered_uses_mask;
+    }
+
+    /// kjk: empties the tracker for `track::Tracker`'s pool. Only the members'
+    /// states are reset, to what `set_size` fills new entries with.
+    pub(crate) fn clear(&mut self, ordered_uses_mask: TextureUses) {
+        for index in self.metadata.owned_indices() {
+            self.start_set.simple[index] = TextureUses::UNINITIALIZED;
+            self.end_set.simple[index] = TextureUses::UNINITIALIZED;
+        }
+        self.start_set.complex.clear();
+        self.end_set.complex.clear();
+        self.metadata.clear();
+        self.temp.clear();
+        self.ordered_uses_mask = ordered_uses_mask;
     }
 
     fn tracker_assert_in_bounds(&self, index: usize) {
@@ -667,6 +685,10 @@ impl TextureTracker {
                 )
             };
 
+            // kjk: the scope's `clear` resets only its members, so a removed
+            // member's state is reset here.
+            scope.set.simple[index] = TextureUses::UNINITIALIZED;
+            scope.set.complex.remove(&index);
             unsafe { scope.metadata.remove(index) };
         }
     }

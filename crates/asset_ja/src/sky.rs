@@ -6,7 +6,7 @@
 //! pictures). The box moves with the viewer, so the sky never comes nearer.
 //!
 //! Here the box is a model of its own ([`model`]), named with [`SUFFIX`].
-//! The scene keeps such a model round the camera (`game::sky_box`). The
+//! The scene keeps such a model round the camera (`game_render::sky_box`). The
 //! box is larger than the level, so all of the level is drawn in front of
 //! it, and the sky shows only where the level is open.
 //!
@@ -80,6 +80,7 @@ pub fn model(level: &str, pictures: [String; 6], half: f32) -> ModelIr {
         })
         .collect();
     ModelIr {
+        id: 0,
         name: name.clone(),
         supermodel: None,
         nodes: vec![NodeIr {

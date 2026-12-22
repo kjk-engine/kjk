@@ -17,12 +17,24 @@ KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, draw
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
+KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read from it instead of the copies built in, and compiled again while kjk runs when a file changes (`game::shader_checks`). The main shader and the rendering hub's shaders are in crates/game_render/src. `src` names this checkout's crates/game/src, which holds the game's own shaders; kjk warns when that folder is named, since it holds none of the hub's
+KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
+KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
+KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
+KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
+KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
+KJK_FOG_GRID_DEBUG=1 kjk …            # the fog grid's light in the air drawn four times as bright in place of the frame
+KJK_FOG_BEAMS_DUMP=folder kjk …       # each beam's shadow map written to the folder as a grey picture when the area loads
+KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game_render::rain_fall`)
+KJK_RAIN_RUNOFF_DEBUG=1 kjk …         # the drip edges of the rain's runoff drawn in place of the water, from blue for the odd drop to red for a stream (`game_render::rain_runoff`)
+KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
+KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
 KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squares of this many metres, for a bench; 0, the default, keeps one mesh per material for the whole room
 KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
 KJK_SHARE_MESHES=off kjk …            # every model gets meshes of its own: identical meshes are otherwise shared, so copies of a placeable or a character draw together
 KJK_PRUNE_ROOM_NODES=off kjk …        # every room node gets an entity: a room with no clips, emitters or skins otherwise hangs its meshes from its root
-KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game::skin_once`)
+KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game_render::skin_once`)
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
 KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
 KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
@@ -36,7 +48,7 @@ KJK_STEP_BATCH=off kjk …              # each frame steps all but its last tick
 KJK_STEP_ASYNC=off kjk …              # each frame waits for the step thread to finish its ticks before it draws, as every frame did before 2026-11-29 (docs/SIM.md, "The step thread")
 KJK_STEALTH_SHELL=1 kjk …             # Stealth Mode drawn with KOTOR's fallback shell instead of its distortion (COMBAT.md)
 KJK_SHADOW_DEBUG=3 kjk …              # rooms show the shadow tiles' atlas: the characters' layer (4: the placeables')
-KJK_RAYS=on KJK_AA=taa kjk …          # Shadows at Ultra for the run, whatever the settings say, on a card with ray queries (`game::ray_structures`)
+KJK_RAYS=on KJK_AA=taa kjk …          # Shadows at Ultra for the run, whatever the settings say, on a card with ray queries (`game_render::ray_structures`)
 KJK_SOFTWARE_RENDERER=1 kjk …         # a run with a window draws on a software renderer (Windows' WARP, llvmpipe) instead of closing with a message (`game::crash::refuse_software_adapter`)
 KJK_RAYS=off kjk …                    # the render device is made without ray queries, as on a card that has none; Ultra draws as High
 KJK_RAYS=on KJK_AA=taa KJK_SHADOW_DEBUG=5 kjk …  # characters, placeables and doors show in colour where a ray from the camera meets their structures
@@ -56,7 +68,7 @@ KJK_ROOM_SHADOW=lamps_out kjk …       # that light's direction is found after 
 KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
 KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
 KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
-KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game::saber_capsule`)
+KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game_render::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
@@ -77,7 +89,54 @@ cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the s
 cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
+KJK_VIDEO_MEMORY_MIB=4096 kjk play --stage 201tel --headless   # the game as on a graphics card with 4 GB of video memory: textures that do not fit are made smaller (`video_memory`)
 ```
+
+`KJK_VIDEO_MEMORY_MIB` caps the video memory budget at that many MiB, on
+any graphics card. It is the one setting for a smaller card. The cap also
+sets the card's size for World Streaming's tier, for the dormant texture
+pool and for the shadow atlas, so a capped run streams and draws shadows as
+a card of that size does. The other streaming and shadow variables only
+override one part for tests. Without the cap, the budget is the one the
+card's driver reports on a discrete card, and there is none on an
+integrated card or on Apple's GPUs. On Linux the card's size is read from
+Vulkan's largest device-local heap.
+
+The game keeps a reserve free for meshes, render targets and ray tracing.
+The reserve is 10% of the budget, at least 256 MiB (384 MiB when ray
+tracing is on) and at most 768 MiB. A budget smaller than three times that
+floor keeps 35% of itself, and at least 64 MiB. The budget less the reserve
+is the usable limit.
+
+The pressure says how close the game is to the usable limit. It is tight
+when less than 128 MiB is left, and normal again when 256 MiB is left. It
+is critical when nothing is left, and an emergency for 16 frames after the
+driver refuses an allocation. Under any pressure the game stops staging the
+next area, drops textures kept for a return to an area, tears departing
+areas down at once and drops hidden areas, in that order. Under critical
+pressure it then makes the largest texture of the current area one mip
+level smaller, one texture every 8 frames. A texture that would go past the
+limit is made without its largest mip levels until it fits. When the
+pressure is normal again, the reduced textures are made whole again,
+smallest first, two in a frame at most, when they leave 128 MiB free. A
+mesh or a ray tracing structure that the driver refuses waits and is tried
+again, and up to 8 frames in a row with an out-of-memory error are logged
+instead of ending the game.
+
+The render facts `vram_budget_mib` and `textures_reduced` and the dump
+facts under `video_memory` show the budget, the reserve, the pressure and
+the counts. `KJK_VIDEO_MEMORY_TRACE=1` adds one log line a second, under
+the target `video_memory_trace`, with the same numbers, for a chart of a
+run. On a capped run on an integrated card or on lavapipe, the
+memory in use is what wgpu has allocated, because lavapipe counts all of
+the system's memory as in use.
+
+`KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full graphics card.
+wgpu then refuses any allocation that would take the game past that
+percent of the card's budget, as the driver of a full card does. It works
+on Vulkan with the memory budget extension. lavapipe has the extension, but
+its budget is all of the VM's memory and its use counts every program on
+the VM, so there the percent is a share of the whole VM.
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is
@@ -94,11 +153,15 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 | `wait 2s`, `wait 500ms`, `wait 30f` | the time, or that many frames, has passed |
 | `screenshot [name]` | no render pipeline has been compiling for 3 frames (60 s limit), then `<name>.png` exists (10 s) |
 | `film 8s [name]` | as `screenshot`, then every frame for that long (wall time) went to `<name>.rgb` (raw RGB, one frame after another, written on its own thread; about 1.4 GB for 10 s at 1280×720), and `<name>.txt` gives the size (`1280x720`), then each frame's ms since the first |
+| `film 80s name 30fps` | as `film`, but the game's time moves exactly 1/30 of a second for each rendered frame, however long each frame takes to draw, and every frame is recorded. So the same script films the same frames every time. The film clock that `path` plays on starts again at 0 on the film's first frame. The rate must be from 16 to 120 frames a second |
 | `dump [name]` | `<name>.json` is written: frame, elapsed time, entity count, facts such as the render adapter |
 | `wait world`, `wait loading`, `wait loading_screen` | the state a plugin publishes is true (no module loading; one loading; its screen up) |
 | `module end_m01ab [tag]` | the module is installed (`kjk play`), arriving at the tag's door or waypoint, and the world is up |
 | `travel end_m01ab [tag]` | the same install asked for, done as soon as the game takes it: what follows runs while it loads (`wait loading_screen; screenshot`) |
 | `camera 20 20 1.5 90 0 [60]` | at once: the camera at x y z (metres, game space) looking along yaw and pitch (degrees), with a vertical field of view if given |
+| `path keys.txt`, `path off` | at once: the camera follows the keys of the file on the film clock, or is let go. Each line of the file is one key, `seconds x y z yaw pitch fov`, in rising time, and `#` starts a comment. Between keys the camera follows a Catmull-Rom curve. It starts and ends at rest, and two equal keys in a row hold the shot. A key that ends in `cut` makes the camera jump to it. The film clock starts at 0 when `path` runs and moves with the game's time |
+| `rain 0 1 30 8`, `rain off` | at once: in an area whose look file has a weather profile, how hard it rains goes from the first number to the second (each from 0 to 1) over the third, in seconds, starting the fourth number of seconds into the film clock (0 when left out). It eases in and out, and holds the first number before and the second after. The fog, the puddles and the wet surfaces follow it as they follow the weather. `rain off` hands the rain back to the weather. The film clock starts again at 0 when `rain` runs, unless a camera path is playing, whose clock the ramp then follows |
+| `ui photo own hide`, `ui photo own show` | at once: the main character is hidden, or shown again, whether photo mode is on or not, for a film the camera makes alone |
 | `ui open inventory`, `ui press BTN_OK`, … | at once: the request handed to the game's screens (`UI.md` lists them) |
 | `vfx 2007 end_trask [9] [source]` | at once: a `visualeffects.2da` row played on the creature with that tag, as a script's would be, for that many seconds, a beam from the source's tag |
 | `anim 2.5`, `anim run` | at once: animation and game time are held at that second (`kjk play` steps the sim up to it), or run with the clock again |
@@ -313,7 +376,7 @@ that lights it most at Low, where each traces 3 merged capsules. At
 Ultra every one of a fight's lights casts.
 At High the characters nearest the camera and the placeables also
 cast from shadow tiles, depth pictures drawn from their own meshes
-(`game::shadow_tiles`). `KJK_SHADOW_TILES=off` turns the tiles off, so
+(`game_render::shadow_tiles`). `KJK_SHADOW_TILES=off` turns the tiles off, so
 one build measures High with and without them. When tiles are drawn, a
 line under each scene gives their count, the meshes drawn into them, the
 draw calls a frame, and the microseconds each step of the tile pass took:
@@ -321,7 +384,7 @@ draw calls a frame, and the microseconds each step of the tile pass took:
 thread. The results file has them as `shadow_tiles`.
 With `KJK_SKIN_ONCE=on` a compute pass places each character's skinned
 vertices in the world once a frame, and the character's tiles draw them
-(`game::skin_once`). Without it, the tile pass skins each mesh once for
+(`game_render::skin_once`). Without it, the tile pass skins each mesh once for
 each tile. The switch lets one build measure both. The compute pass's
 work is inside `prepare` and `draw`. The results file's
 `shadow_tiles.skin_once` gives the meshes it places and their vertices.
@@ -329,7 +392,7 @@ work is inside `prepare` and `draw`. The results file's
 sets Shadows to High over TAA, so the two can be compared. At Ultra each
 light's shadow is one ray toward the light. The ray is traced against
 acceleration structures of the casting characters, the placeables and the
-doors (`game::ray_structures`). A fight's light is also traced against the
+doors (`game_render::ray_structures`). A fight's light is also traced against the
 rooms' structures, which are built once as an area loads, so a wall or a
 closed door stops it. No tile is drawn, and the skin-once pass
 places every casting character for the structures. Ultra needs a card
@@ -442,7 +505,12 @@ has no GPU timings at all.
 Three switches change how kjk runs, to measure against.
 
 `KJK_EXEC` names the schedules that run on one thread. By default these
-are `main,render,graph`. With `none`, Bevy's multithreaded executor runs
+are `allmain,render,graph`. `main` names the main app's `First`,
+`PreUpdate`, `Update`, `PostUpdate` and `Last`. `allmain` names every
+schedule of the main app's frame: `main`'s five, the fixed-step
+schedules, `StateTransition`, `SpawnScene` and the others. The startup
+schedules are never run on one thread. `main,render,graph` was the default
+before December 2026. With `none`, Bevy's multithreaded executor runs
 every schedule. On macOS, a run with a window keeps `render`
 multithreaded, because its surface is made on the main thread.
 

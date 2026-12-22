@@ -6,6 +6,7 @@
 //! It is complete: `SimWorld::from_snapshot` rebuilds a world that steps
 //! exactly as the original would have.
 
+use crate::math::DetFloat as _;
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -13,7 +14,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
 
-use crate::combat::fighter::Life;
+use crate::combat::bar::BarSimExt as _;
+use crate::combat::fighter::{FighterSimExt as _, Life};
+use crate::combat::force::ChannelSimExt as _;
+use crate::combat::missiles::MissileWire as _;
+use crate::combat::picks::PicksWire as _;
+use crate::combat::sheet::SheetSimExt as _;
 use crate::combat::{Fighter, Missile, Sheet};
 use crate::input::Seat;
 use crate::inventory::Goods;
@@ -511,7 +517,83 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// beneath). Old saves: an old snapshot has no gesture on any fighter
 /// (`Fighter::gesture` is `None`), so a body gesturing in a conversation saved
 /// mid-line keeps what it plays until something else plays on it, as before..
-pub const VERSION: u32 = 139 + crate::pending::SNAPSHOT;
+/// 140: an item pack keeps whether the injection under way has landed
+/// (`Pack::landed`), so it lands once, on the first step past its impact. Old
+/// saves: old saves read `landed = false`: an injection under way in one saved
+/// before its impact lands on its next step past it, as it would have; one
+/// saved in the rest of its use (after its impact, before its end, under a
+/// second) lands again.
+/// 141: a fighter's shooting state carries wrapping per-hand shot counters
+/// (`Shooting::shots`). Old saves: old saves read `Shooting::shots = [0, 0]`
+/// and fall back to torso flip shot detection.
+/// 142: Phase 4: world-scoped mod KV (`all_peers` and `authority_only`),
+/// per-mod RNG draw counters, and deferred authority mod event queue. Old
+/// saves: old saves read empty mod KV namespaces, empty per-mod RNG counters,
+/// and empty deferred mod event queues.
+/// 143: the head carries the switchable `[sim]` mods that are turned on
+/// (`Snapshot::active_sim_modes`), after `next_cell`. Old saves: old saves read
+/// no switchable `[sim]` mods turned on.
+/// 144: after `cheats`, the tail stores the active replicated paired combat
+/// exchanges (`Snapshot::combat_exchanges`) and the `ForceLeap` arcs in the air
+/// (`Snapshot::force_leaps`). Old saves: old saves read no active mod combat
+/// exchanges and no `ForceLeap` in the air.
+/// 145: after `force_leaps`, the tail stores how a break ends
+/// (`Snapshot::unpause`: the co-op unpause rule and the seats ready to resume),
+/// the party members' AI styles (`Snapshot::ai_styles`), and active `[sim]` mod
+/// navigation goals (`Snapshot::mod_nav_goals`). Old saves: old saves read the
+/// caller-or-host unpause rule with no seat ready to resume, no party member's
+/// AI style (the next step lists the AI styles again from the scripts' party
+/// table, which the save keeps), and no mod nav goals.
+/// 146: head carries the mode switch counter (`Snapshot::mode_epoch`) and
+/// pending switch (`Snapshot::pending_mode_switch`); tail carries
+/// `ModFacingGoals` (`Snapshot::mod_facing_goals`) and
+/// `NavGoalEntry::owner_mod`; each `Fighter` carries a pending grapple finisher
+/// (`Fighter::finisher`) and each `Acting` clip carries its origin
+/// (`Acting::origin`). Old saves: old saves read `mode_epoch = 0`,
+/// `pending_mode_switch = None`, `owner_mod = 0`, empty `mod_facing_goals`,
+/// `Fighter::finisher = None`, and `Acting::origin = Script`.
+/// 147: tail drops the retired co-op unpause rule byte and ready mask, and
+/// carries `Snapshot::mod_pause` (`ModPauseState`) and
+/// `Snapshot::world_conversations`. Old saves: snapshots written since
+/// `PHASE5_7A_RUNTIME_COOP_AI` and before `PHASE5_9D_COOP_CLASSIC` read and
+/// validate the retired unpause rule byte (0 or 1) and ready mask and drop
+/// both; old saves read `mod_pause = None` and `world_conversations = 0`.
+/// 148: each sheet carries its Force-die level counts (`Sheet::force_levels`)
+/// and its `PLAYER_CHARACTER` flag bit; `ForceState` carries a Classic power
+/// cast waiting for its cast point (`ForceState::pending_cast`). Old saves: old
+/// saves read `force_levels = [0; 4]`, `PLAYER_CHARACTER` cleared (populated on
+/// load for player avatars from their careers), and `pending_cast = None`.
+/// 149: each fighter carries the player level at the moment an autobalanced
+/// creature spawned (`Fighter::spawn_player_level`). Old saves: old saves read
+/// `Fighter::spawn_player_level = 0` (falling back to the current PC level
+/// until respawned).
+/// 150: active off-mesh navigation link crossings in progress
+/// (`Snapshot::link_crossings`). Old saves: old saves read no active navigation
+/// link crossings.
+/// 151: a command's held flags take two bytes (`Command::holds`). Old saves:
+/// old saves read one byte, which holds the flags in bits 0 to 5.
+/// 152: a trap the party sees carries whether it is hostile to the party
+/// (`trap::HOSTILE`). Old saves: old saves read no trap as hostile. The first
+/// step sets `trap::HOSTILE` again on each seen trap that is hostile to the
+/// party..
+/// 153: a module left lists the creatures a story restore kept there, which the
+/// next arrival makes (`Stashed::awaited`). Old saves: old saves read an empty
+/// list, as no restore before this one kept a creature in a module left.
+/// 154: a conversation keeps its other party when two non-players converse
+/// (`Conversation::partner`). Old saves: an old snapshot's conversations read
+/// `partner = INVALID`: their lines fall back to the player, as they did when
+/// the snapshot was taken.
+/// 155: Swing contacts store `started_ms` and `delivered_ms` (two u64 fields)
+/// for per-pass cadence and continuous-contact delivery. Old saves: old saves
+/// read `started_ms = touched_ms` and `delivered_ms = 0` for each contact.
+/// 156: each body part keeps the speed it plays its animation at
+/// (`Part::speed`). Old saves: old saves read `speed = 1.0`: a clip under way
+/// in the save plays on as the pose saved it, and the next clip starts at its
+/// own speed.
+/// 157: a character keeps the mine kit picked for its mine key (`Picks::mine`).
+/// Old saves: old saves read no mine kit picked: the mine key lays the
+/// deadliest kit the character can set, as before.
+pub const VERSION: u32 = 157 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -572,275 +654,7 @@ pub enum Kind {
     Missile,
 }
 
-/// What changes about an object of the area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ObjectState {
-    /// A door's state: 0 closed, 1 and 2 open one way or the other (its
-    /// collision follows it). A placeable's look (`look`). A sound object's: `sound::AS_PLACED` (its
-    /// template's `Active`), `sound::PLAYING` or `sound::STOPPED` (a
-    /// script's). A waypoint's map note: `pin::AS_PLACED` (its
-    /// `MapNoteEnabled`), `pin::ON` or `pin::OFF` (`SetMapPinEnabled`). 0
-    /// for the rest.
-    pub state: u8,
-    /// A sound object's volume a script set (1 + 0..=127); 0 its
-    /// template's.
-    pub volume: u8,
-    /// A sound object's speed a script fixed (`SoundObjectSetFixedVariance`:
-    /// 1 + hundredths); 0 its template's.
-    pub pitch: u16,
-    /// How many times scripts started a sound object (`SoundObjectPlay`),
-    /// counting round: each start plays it from its first sound at once.
-    pub plays: u8,
-    /// How long a script's stop fades a sound object out (ms,
-    /// `SoundObjectFadeAndStop`); 0 at once.
-    pub fade: u16,
-    /// Who stands in a trigger, or in an open exit door's doorway, or has
-    /// a container open: bit n for seat n (so seats stop at `MAX_SEATS`),
-    /// so entering fires once.
-    pub tenants: u64,
-    /// A door's or placeable's lock as scripts (`SetLocked`, the lock
-    /// actions), keys and Security (`world::locks`) left it: `lock::PLACED`
-    /// (its `Locked`), `lock::LOCKED` or `lock::UNLOCKED`.
-    pub lock: u8,
-    /// The hit points a door or placeable lost to blows and scripts'
-    /// damage (`world::objects`); what it had is its data's.
-    pub damage: u16,
-    /// A trap's state the views need (`trap::DISABLED`,
-    /// `trap::PARTY_SEES`); 0 for the rest.
-    pub trap: u8,
-    /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
-    pub hidden: bool,
-    /// A door a player closed (`world::uses`). When a player or a companion
-    /// in the party opens it again, its `OnOpen` does not run. Anything else
-    /// that opens it clears this: a script, a character outside the party, a
-    /// key or a blow.
-    pub player_closed: bool,
-    /// A door's or placeable's faction a script set
-    /// (`ChangeToStandardFaction`), so views on snapshots see it without
-    /// reading script state; `None` keeps its template's `faction`.
-    pub faction: Option<u8>,
-    /// Remaining duration (ms) of a door's opening animation after
-    /// transitioning from closed to open; counts down to 0 each running step.
-    pub opening_ms: u16,
-}
-
-/// `ObjectState::trap`'s bits.
-pub mod trap {
-    /// Disabled (`SetTrapDisabled`): it springs no more and is not drawn.
-    pub const DISABLED: u8 = 1;
-    /// The party detected it, or laid it: drawn for the players, and
-    /// theirs to disarm or recover.
-    pub const PARTY_SEES: u8 = 2;
-    /// Every bit there is.
-    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES;
-}
-
-/// `ObjectState::lock`'s values.
-pub mod lock {
-    pub const PLACED: u8 = 0;
-    pub const LOCKED: u8 = 1;
-    pub const UNLOCKED: u8 = 2;
-}
-
-impl ObjectState {
-    /// A placed object no longer in play (destroyed): its collision solid in
-    /// no state (`collision::GONE`), a way through where it stood (the
-    /// Unknown World's temple shield the ritual's script destroys).
-    pub const GONE: ObjectState = ObjectState {
-        state: collision::GONE,
-        volume: 0,
-        pitch: 0,
-        plays: 0,
-        fade: 0,
-        tenants: 0,
-        lock: 0,
-        damage: 0,
-        trap: 0,
-        hidden: false,
-        player_closed: false,
-        faction: None,
-        opening_ms: 0,
-    };
-
-    fn start_opening(&mut self, open_ms: u16) {
-        // Only hold opening collision/visibility for doors that actually have an
-        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
-        // have no opening clip and open immediately.
-        self.opening_ms = open_ms;
-    }
-
-    /// Whether an opening door still blocks collision and visibility until
-    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
-    pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
-            return false;
-        }
-        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(open_ms))
-        .round() as u16;
-        self.opening_ms > clear_remaining
-    }
-
-    /// A door opened to `state` by anything but a player's use. The door
-    /// forgets that a player closed it.
-    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        self.player_closed = false;
-    }
-
-    /// A door a player closes.
-    pub(crate) fn close_by_player(&mut self) {
-        self.state = 0;
-        self.opening_ms = 0;
-        self.player_closed = true;
-    }
-
-    /// A door a player opens: whether it opens quietly, which it does when
-    /// a player closed it last.
-    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        std::mem::take(&mut self.player_closed)
-    }
-
-    /// Whether the door or placeable is locked: as it was last locked or
-    /// unlocked, else as placed.
-    pub fn locked(&self, placed: crate::module::Opens) -> bool {
-        match self.lock {
-            lock::LOCKED => true,
-            lock::UNLOCKED => false,
-            _ => placed == crate::module::Opens::Locked,
-        }
-    }
-
-    /// Whether the door opens when used or run into: one that is not
-    /// scenery and not locked.
-    pub fn opens(&self, placed: crate::module::Opens) -> bool {
-        placed != crate::module::Opens::Never && !self.locked(placed)
-    }
-
-    /// A door's or placeable's hit points now and at most: its data's,
-    /// less what it lost; `None` where its data gives none.
-    pub fn hit_points(&self, facts: &crate::module::ObjectData) -> Option<(i32, i32)> {
-        facts
-            .hit_points
-            .map(|(now, most)| (now - i32::from(self.damage), most))
-    }
-
-    /// Broken by blows (`world::objects`): its hit points gone. A broken
-    /// door stands open for good.
-    pub fn broken(&self, facts: &crate::module::ObjectData) -> bool {
-        self.damage > 0 && self.hit_points(facts).is_some_and(|(now, _)| now <= 0)
-    }
-
-    /// A waypoint's note on the map while it shows: as placed, else as a
-    /// script last set it.
-    pub fn map_note<'f>(
-        &self,
-        facts: &'f crate::module::ObjectData,
-    ) -> Option<&'f crate::module::MapNote> {
-        let note = facts.map_note.as_ref()?;
-        match self.state {
-            pin::ON => Some(note),
-            pin::OFF => None,
-            _ => note.enabled.then_some(note),
-        }
-    }
-
-    /// Whether blows may break it open (`module::bashable`).
-    pub fn bashable(&self, facts: &crate::module::ObjectData) -> bool {
-        crate::module::bashable(facts, self.locked(facts.opens), self.hit_points(facts))
-    }
-}
-
-/// A waypoint's map note as placed, or shown or hidden by a script
-/// (`ObjectState::state`).
-pub mod pin {
-    pub const AS_PLACED: u8 = 0;
-    pub const ON: u8 = 1;
-    pub const OFF: u8 = 2;
-}
-
-/// A placeable's look (`ObjectState::state`): its `AnimationState` as
-/// placed, then as the scripts' animations leave it (`look::of_animation`).
-/// Each loops its model's clip of that name (`default`, `open`, `close`,
-/// `dead`, `on`, `off`, `animloop01` on), a change playing its way there
-/// first (`off2on`, `on2off`, `close2open`, `open2close`): the views'
-/// (`launcher::own_fx`).
-pub mod look {
-    pub const DEFAULT: u8 = 0;
-    pub const OPEN: u8 = 1;
-    pub const CLOSED: u8 = 2;
-    pub const DEAD: u8 = 3;
-    pub const ON: u8 = 4;
-    pub const OFF: u8 = 5;
-    /// `animloop01` looping; `ANIMLOOP + n - 1` the `n`th, to the tenth.
-    pub const ANIMLOOP: u8 = 16;
-    /// The scripts' `ANIMATION_PLACEABLE_*` (200 on).
-    const ACTIVATE: u16 = 200;
-    const ANIMLOOPS: u16 = 10;
-
-    /// The transition clip each `ANIMATION_PLACEABLE_*` constant plays on
-    /// its way to its look. Activate plays `off2on`, deactivate `on2off`,
-    /// open `close2open` and close `open2close`.
-    pub const TRANSITIONS: [(u16, &str); 4] = [
-        (ACTIVATE, "off2on"),
-        (ACTIVATE + 1, "on2off"),
-        (ACTIVATE + 2, "close2open"),
-        (ACTIVATE + 3, "open2close"),
-    ];
-
-    /// The look `ANIMATION_PLACEABLE_*` constant `animation` leaves a
-    /// placeable in: activate, deactivate, open, close, then its ten loops.
-    pub fn of_animation(animation: u16) -> Option<u8> {
-        match animation.checked_sub(ACTIVATE)? {
-            0 => Some(ON),
-            1 => Some(OFF),
-            2 => Some(OPEN),
-            3 => Some(CLOSED),
-            n if n < 4 + ANIMLOOPS => Some(ANIMLOOP + (n - 4) as u8),
-            _ => None,
-        }
-    }
-
-    /// The name of the clip look `state` loops (`animations.2da`'s
-    /// placeable rows).
-    pub fn clip_name(state: u8) -> String {
-        match state {
-            OPEN => "open".into(),
-            CLOSED => "close".into(),
-            DEAD => "dead".into(),
-            ON => "on".into(),
-            OFF => "off".into(),
-            n if n >= ANIMLOOP => format!("animloop{:02}", n - ANIMLOOP + 1),
-            _ => "default".into(),
-        }
-    }
-
-    /// A look a placeable may be placed in (its `AnimationState`).
-    pub fn placed(state: u32) -> u8 {
-        u8::try_from(state)
-            .ok()
-            .filter(|state| *state <= OFF)
-            .unwrap_or(DEFAULT)
-    }
-}
-
-/// What scripts set of the world's sound (the ambience's hook,
-/// `docs/SOUND.md`): sound objects' states (`ObjectState`) and
-/// the area's tracks (`AreaSound`). A view plays the area's own (its ARE,
-/// its UTS) where these say nothing.
-pub mod sound {
-    /// As placed (the template's), started or stopped by a script.
-    pub const AS_PLACED: u8 = 0;
-    pub const PLAYING: u8 = 1;
-    pub const STOPPED: u8 = 2;
-}
+pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
 
 /// A track of the area's (music, battle music, ambience) as scripts set
 /// it: started or stopped (`sound::*`), the day's and night's track
@@ -1022,7 +836,7 @@ impl Fade {
         out: bool,
         from: f32,
     ) -> Fade {
-        let ms = |seconds: f32| (seconds.max(0.0) * 1000.0).round() as u32;
+        let ms = |seconds: f32| (seconds.fmax(0.0) * 1000.0).round() as u32;
         Fade {
             start_ms: now_ms,
             wait_ms: ms(wait),
@@ -1084,7 +898,7 @@ impl Fade {
         };
         let done = match self.length_ms {
             0 => 1.0,
-            length => (run as f32 / length as f32).min(1.0),
+            length => (run as f32 / length as f32).fmin(1.0),
         };
         if self.out {
             self.from + (1.0 - self.from) * done
@@ -1222,40 +1036,7 @@ pub struct Transition {
     pub tag: String,
 }
 
-/// An exit a player walked into, waiting for the rest of the party (P16;
-/// `world::party`): where it leads, the door or trigger, who asked, who is
-/// ready (a bit per seat), and when it was asked (sim ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadyCheck {
-    pub module: String,
-    pub tag: String,
-    pub via: SimId,
-    pub asked_by: Seat,
-    pub ready: u64,
-    pub since_ms: u64,
-}
-
-impl ReadyCheck {
-    fn encode(&self, out: &mut Writer) {
-        out.string(&self.module);
-        out.string(&self.tag);
-        out.u32(self.via.0);
-        out.u8(self.asked_by.0);
-        out.u64(self.ready);
-        out.u64(self.since_ms);
-    }
-
-    fn decode(input: &mut Reader) -> Result<ReadyCheck, DecodeError> {
-        Ok(ReadyCheck {
-            module: input.string()?,
-            tag: input.string()?,
-            via: SimId(input.u32()?),
-            asked_by: Seat(input.u8()?),
-            ready: input.u64()?,
-            since_ms: input.u64()?,
-        })
-    }
-}
+pub use sim_world::party::ReadyCheck;
 
 /// What a player's body is in (R10), as its portrait's icon shows it:
 /// asking the host in, playing pazaak, trading, talking, the first that
@@ -1297,6 +1078,93 @@ pub struct Stashed {
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// Stashed `authority_only` mod component sections for this module (Phase 2B.3).
     pub authority_components: Vec<crate::components::ComponentSection>,
+    /// The creatures a story restore kept in it (`saves::Story::restore`),
+    /// which the next arrival makes from the module's templates
+    /// (`crate::reconcile`). Play never leaves one here.
+    pub awaited: Vec<Awaited>,
+}
+
+/// A creature of a module left that a story restore kept only by what the
+/// story says of it. The restore does not have the module's templates, so
+/// the creature has no entity until the party next arrives. The arrival
+/// makes it from its template, as entity `id`, without its spawn script,
+/// and stocks its template's items (`crate::reconcile`). Its locals wait
+/// under `id` in the scripts' state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Awaited {
+    pub id: SimId,
+    /// Its number in the stash's numbering: a placement's, or one past the
+    /// placements for a creature made in play (`Stashed::spawned`).
+    pub number: u32,
+    /// Where the origin of its collision box stands (units) and which way
+    /// it faces (degrees). With none, it stands where its placement puts it.
+    pub at: Option<([f32; 3], f32)>,
+    /// Its hit points (hundredths). With none, it has the hit points its
+    /// template places it with.
+    pub hp: Option<i32>,
+    /// The faction a script put it in. With none, it keeps its template's.
+    pub faction: Option<u8>,
+}
+
+fn encode_awaited(awaited: &[Awaited], out: &mut Writer) {
+    out.u32(awaited.len() as u32);
+    for creature in awaited {
+        out.u32(creature.id.0);
+        out.u32(creature.number);
+        out.u8(u8::from(creature.at.is_some()));
+        if let Some(([x, y, z], yaw)) = creature.at {
+            for value in [x, y, z, yaw] {
+                out.f32(value);
+            }
+        }
+        out.u8(u8::from(creature.hp.is_some()));
+        if let Some(hp) = creature.hp {
+            out.u32(hp as u32);
+        }
+        out.u8(u8::from(creature.faction.is_some()));
+        if let Some(faction) = creature.faction {
+            out.u8(faction);
+        }
+    }
+}
+
+fn decode_awaited(input: &mut Reader) -> Result<Vec<Awaited>, DecodeError> {
+    fn flag(input: &mut Reader, what: &'static str) -> Result<bool, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(input.invalid(what, at)),
+        }
+    }
+    (0..input.u32()?)
+        .map(|_| {
+            let id = SimId(input.u32()?);
+            let number = input.u32()?;
+            let at = if flag(input, "awaited place flag")? {
+                Some(([input.f32()?, input.f32()?, input.f32()?], input.f32()?))
+            } else {
+                None
+            };
+            let hp = if flag(input, "awaited hit points flag")? {
+                Some(input.u32()? as i32)
+            } else {
+                None
+            };
+            let faction = if flag(input, "awaited faction flag")? {
+                Some(input.u8()?)
+            } else {
+                None
+            };
+            Ok(Awaited {
+                id,
+                number,
+                at,
+                hp,
+                faction,
+            })
+        })
+        .collect()
 }
 
 /// The modules left, by name, shared: they change only at an install, so a
@@ -1346,11 +1214,19 @@ impl Stash {
             crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
+            encode_awaited(&stashed.awaited, &mut out);
         }
-        let ids_end = modules
+        let entities = modules
             .iter()
             .flat_map(|stashed| &stashed.entities)
-            .map(|entity| entity.id.0.saturating_add(1))
+            .map(|entity| entity.id);
+        let awaited = modules
+            .iter()
+            .flat_map(|stashed| &stashed.awaited)
+            .map(|creature| creature.id);
+        let ids_end = entities
+            .chain(awaited)
+            .map(|id| id.0.saturating_add(1))
             .max()
             .unwrap_or(0);
         let digest = *blake3::hash(&out.0).as_bytes();
@@ -1419,6 +1295,11 @@ impl Stash {
                     encode_entities_first_party(&stashed.entities, &mut out);
                     encode_spawned(&stashed.spawned, &mut out);
                     crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+                    // Only when there are some, so the hash of a stash
+                    // without them stays what older builds made it.
+                    if !stashed.awaited.is_empty() {
+                        encode_awaited(&stashed.awaited, &mut out);
+                    }
                 }
                 *blake3::hash(&out.0).as_bytes()
             }
@@ -1474,6 +1355,11 @@ impl Stash {
                 } else {
                     (Vec::new(), Vec::new())
                 };
+            let awaited = if input.since(crate::since::snapshot::VANILLA_IMPORT_PHASE_2B_STORY) {
+                decode_awaited(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1481,6 +1367,7 @@ impl Stash {
                 roster,
                 mod_components,
                 authority_components,
+                awaited,
             });
         }
         Ok(Stash::new(modules))
@@ -1634,7 +1521,7 @@ impl Going {
     /// How opaque one with `life_ms` left is drawn in the world.
     pub fn alpha(self, life_ms: u32) -> f32 {
         match self {
-            Going::Fades(fade_ms) if fade_ms > 0 => (life_ms as f32 / fade_ms as f32).min(1.0),
+            Going::Fades(fade_ms) if fade_ms > 0 => (life_ms as f32 / fade_ms as f32).fmin(1.0),
             _ => 1.0,
         }
     }
@@ -1688,7 +1575,7 @@ impl Departing {
         if self.fade_ms == 0 {
             return 1.0;
         }
-        (self.left_ms as f32 / self.fade_ms as f32).min(1.0)
+        (self.left_ms as f32 / self.fade_ms as f32).fmin(1.0)
     }
 }
 
@@ -2007,9 +1894,11 @@ impl Snapshot {
     /// all, every pose drops its played parts and every part that names a
     /// frame at or past `lent` (`Posed::drop_played`). `lent` is the first
     /// frame the new level's skeleton does not own, so no part is left on a
-    /// frame the old sets lent. The fighters in the area, those departing
-    /// and those in the modules left are all fitted. Returns the names of
-    /// the sets that are gone.
+    /// frame the old sets lent. A level without a skeleton owns no frame
+    /// (`lent` is 0), as when a save made with Jedi Academy is loaded
+    /// without it. Every pose is dropped there, whatever the sets are. The
+    /// fighters in the area, those departing and those in the modules left
+    /// are all fitted. Returns the names of the sets that are gone.
     pub fn fit_stances(
         &mut self,
         was: &[(String, [u8; 32])],
@@ -2050,6 +1939,7 @@ impl Snapshot {
                 .map(number)
                 .filter(|&queued| queued != 0 || f.stance_queued == Some(0));
             changed |= set != f.stance_set || queued != f.stance_queued;
+            changed |= lent <= 0 && f.pose != Default::default();
             f.stance_set = set;
             f.stance_queued = queued;
         }
@@ -2222,7 +2112,7 @@ impl Snapshot {
     }
 
     /// Whether a shot that `shooter` fires may stop on `target`'s body, as
-    /// the sim decides it for its shots (`world::firing`): its crosshair's
+    /// the sim decides it for its shots (`combat_action::fire`): its crosshair's
     /// line passes through every other body. With friendly fire off, a
     /// party member's shot passes through the party (`Targets::met_by`).
     /// A shot stops on a character only if the shooter's mind attacks it,
@@ -2320,7 +2210,10 @@ impl Snapshot {
                 .filter(|entity| self.in_party(entity) && !self.puppets.contains(&entity.id))
                 .any(|entity| {
                     let d: f32 = (0..3)
-                        .map(|axis| (entity.position[axis] - leader.position[axis]).powi(2))
+                        .map(|axis| {
+                            let delta = entity.position[axis] - leader.position[axis];
+                            delta * delta
+                        })
                         .sum();
                     d > TOGETHER_M * TOGETHER_M
                 })
@@ -2371,6 +2264,21 @@ impl Snapshot {
     /// too.
     pub fn talk_for(&self, seat: Seat) -> Option<&Conversation> {
         self.stands_in(seat).or_else(|| self.talk.party())
+    }
+
+    /// Whether `talk` hears a skip that seat `seat` sends now, as the
+    /// conversations' pass hears one (`dialogue::advance`): `talk` is the
+    /// conversation the seat answers (`talk_for`, not one it only
+    /// watches), the seat drives a body, and the conversation is not held
+    /// (`Conversation::on_hold`: paused by a script, or waiting on a party
+    /// member). Whether the skip then ends the line is
+    /// `dialogue::skip_ends_line`'s. A view stops a line's voice on a skip
+    /// only where both hold, so a skip the world does not hear never
+    /// leaves the line waiting out its time in silence.
+    pub fn hears_skip(&self, seat: Seat, talk: &Conversation) -> bool {
+        self.body(seat).is_some()
+            && self.talk_for(seat).is_some_and(|mine| mine.id == talk.id)
+            && !talk.on_hold()
     }
 
     /// The conversation `seat`'s body stands in (R3), if any.
@@ -3105,8 +3013,9 @@ impl Snapshot {
                     skip_retired_unpause(&mut input)?;
                 }
                 let ai_styles = decode_ai_styles(&mut input)?;
+                let has_owner_mod = input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH);
                 let mod_nav_goals =
-                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input)?;
+                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input, has_owner_mod)?;
                 let mod_facing_goals = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH)
                 {
                     crate::world::ground_nav::FacingGoalEntry::decode_list(&mut input)?
@@ -3438,22 +3347,7 @@ pub struct Progress {
     pub unjoined_switch: bool,
 }
 
-/// A line of feedback floating over an object (`DisplayFeedBackText`: a
-/// `feedbacktext.2da` row's talk-table line, "Resisted", "Immune", "Saved";
-/// a skill check's outcome over its user, `locks::floats`): over whom (its
-/// id), the strref (0: the row has none, which KOTOR shows as "BAD
-/// STRREF"), and when (sim ms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Feedback {
-    pub over: u32,
-    pub strref: u32,
-    pub at_ms: u64,
-}
-
-impl Feedback {
-    /// How long KOTOR floats it (`CSWCObject::SetFeedbackInfo`'s).
-    pub const SHOWN_MS: u64 = rules::engine::shown::FEEDBACK_MS;
-}
+pub use sim_world::mod_state::Feedback;
 
 /// The in-game screens as scripts leave them (I35, `docs/UI.md`): TSL's
 /// map jammed (`DisableMap`: the party table's `PT_DISABLEMAP`; the map page
@@ -4000,13 +3894,7 @@ fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
     }
 }
 
-/// Active mod-requested pause ownership and reason tag (`ModPauseState`),
-/// carried in [`Snapshot::mod_pause`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModPause {
-    pub owner_mod: u32,
-    pub reason_tag: u16,
-}
+pub use sim_world::mod_state::ModPause;
 
 fn encode_mod_pause(mod_pause: Option<ModPause>, out: &mut Writer) {
     match mod_pause {
@@ -4489,7 +4377,13 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
         out.bytes(&sheet.force_levels);
         out.u8((sheet.flags >> 8) as u8);
     }
+    if versions.snapshot >= crate::since::snapshot::MINE_KIT_PICK.1 {
+        out.u8(sheet.picks.mine.unwrap_or(NO_MINE));
+    }
 }
+
+/// A sheet's mine pick when the player picked no kit (`Picks::mine`).
+const NO_MINE: u8 = u8::MAX;
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
 /// that part as empty.
@@ -4518,6 +4412,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
         sheet.force_levels = input.array()?;
         sheet.flags |= u16::from(input.u8()?) << 8;
+    }
+    if input.since(crate::since::snapshot::MINE_KIT_PICK) {
+        sheet.picks.mine = Some(input.u8()?).filter(|row| *row != NO_MINE);
     }
     Ok(sheet)
 }
@@ -4604,8 +4501,13 @@ fn decode_entity(
             damage: input.u16()?,
             trap: {
                 let at = input.at();
+                let all = if input.since(crate::since::snapshot::BUG_FIXES_2026_12_11) {
+                    trap::ALL
+                } else {
+                    trap::ALL & !trap::HOSTILE
+                };
                 match input.u8()? {
-                    bits if bits & !trap::ALL == 0 => bits,
+                    bits if bits & !all == 0 => bits,
                     _ => return Err(input.invalid("trap", at)),
                 }
             },
@@ -4714,6 +4616,7 @@ fn encode_part(part: &Part, out: &mut Writer) {
     out.u16(part.anim.index());
     out.u32(part.timer as u32);
     out.u8(u8::from(part.flip));
+    out.f32(part.speed);
 }
 
 fn decode_part(input: &mut Reader) -> Result<Part, DecodeError> {
@@ -4726,7 +4629,17 @@ fn decode_part(input: &mut Reader) -> Result<Part, DecodeError> {
         1 => true,
         _ => return Err(input.invalid("animation flip", at)),
     };
-    Ok(Part { anim, timer, flip })
+    let speed = if input.since(crate::since::snapshot::SABER_POSE_SPEED) {
+        input.f32()?
+    } else {
+        1.0
+    };
+    Ok(Part {
+        anim,
+        timer,
+        flip,
+        speed,
+    })
 }
 
 fn encode_player(player: &MotionState, out: &mut Writer) {

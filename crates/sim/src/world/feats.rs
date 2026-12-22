@@ -596,6 +596,7 @@ fn rules() -> Checks {
         dialogue_feats(),
         alignment_mastery(),
         tsl_created_character_unarmed_dueling(),
+        war_veteran(),
     ]
 }
 
@@ -2782,4 +2783,41 @@ fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, Stri
         }
     };
     ("tsl_created_character_unarmed_dueling", run())
+}
+
+fn war_veteran() -> (&'static str, Result<String, String>) {
+    let mut base = class(&[], &[]);
+    base.hit_die = 6;
+    base.pc_granted = vec![feats::WAR_VETERAN];
+    let classes = classes(vec![base]);
+    let created = crate::creation::first_level(
+        &classes,
+        [10; 6],
+        factions::PLAYER,
+        &Choices {
+            class: 0,
+            ..Choices::default()
+        },
+    );
+    let bonus = rules::feats::war_veteran::POINTS;
+    let mut edited = soldier(&[]);
+    let (before, level) = (edited.max_hp, edited.level);
+    passive::learn(&mut edited, feats::WAR_VETERAN, level);
+    let after_learn = edited.max_hp;
+    passive::unlearn(&mut edited, feats::WAR_VETERAN, level);
+    let after_unlearn = edited.max_hp;
+    let ok = created.as_ref().is_some_and(|(sheet, ..)| {
+        sheet.feats.has(feats::WAR_VETERAN) && sheet.max_hp == 6 + bonus
+    }) && after_learn == before + bonus
+        && after_unlearn == before;
+    (
+        "war_veteran",
+        check(
+            ok,
+            format!(
+                "created {:?}, learn {before} -> {after_learn} -> {after_unlearn} (bonus {bonus})",
+                created.map(|(s, ..)| (s.feats.has(feats::WAR_VETERAN), s.max_hp))
+            ),
+        ),
+    )
 }

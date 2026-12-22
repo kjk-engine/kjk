@@ -48,9 +48,9 @@ use sim::combat::saber::{Kit, Move, blades};
 use sim::{EntityState, Instances, Level, Seat, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Added, Burst, Bursts, FightDrawn};
+use crate::fight_effects::wall_marks::{Cut, Cuts};
+use crate::fight_effects::{Added, Burst, Bursts, FightDrawn};
 use crate::lifecycle_view::SceneCamera;
-use crate::saber_marks::{Cut, Cuts};
 use crate::scene::DrawnBlades;
 use crate::script_fx::Shake;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
@@ -148,6 +148,19 @@ pub struct Setup {
     staff: SaberSounds,
 }
 
+/// KOTOR's own lightsaber ignition, idle hum, and shut-off resrefs (present in
+/// both K1 `rims/global.rim` and TSL `chitin.key`), used in JA-free sessions.
+pub const KOTOR_SABER_SOUNDS: [&str; 3] = ["cb_ls_powerup", "cb_ls_humgood", "cb_ls_powerdown"];
+
+/// KOTOR-native saber sounds for sessions running without Jedi Academy assets.
+pub fn stand_in() -> Setup {
+    let kotor = SaberSounds(KOTOR_SABER_SOUNDS.map(|resref| format!("k1/{resref}")));
+    Setup {
+        single: kotor.clone(),
+        staff: kotor,
+    }
+}
+
 /// Each saber's sounds from its file (JA's defaults where it names none).
 pub fn load(files: &Files, notes: &mut Vec<String>) -> Setup {
     let [single, staff] = blades::SABERS.map(|name| {
@@ -204,6 +217,19 @@ pub struct BladeFxPlugin;
 /// A session's blade effects, put into `app`.
 pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Blades::new(setup));
+}
+
+/// Tears down blade effects and weapon sound resources when returning to the
+/// main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Blades>();
+    world.remove_resource::<crate::weapon_sounds::WeaponSounds>();
+    if let Some(mut wielders) = world.get_resource_mut::<Wielders>() {
+        wielders.0.clear();
+    }
+    if let Some(mut shake) = world.get_resource_mut::<ClashShake>() {
+        *shake = ClashShake::default();
+    }
 }
 
 /// What each character's blades were at the last snapshot seen.
@@ -317,6 +343,7 @@ fn sound(
         Res<crate::sim_host::PresentedDoors>,
     ),
     cameras: Query<(&GlobalTransform, &Projection), SceneCamera>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     kotor: Option<Res<WeaponSounds>>,
 ) {
     let kotor = kotor.as_deref();
@@ -367,13 +394,14 @@ fn sound(
     let eye = cameras
         .iter()
         .next()
-        .map(|(camera, _)| crate::scene_fx::eye_of(camera).eye);
+        .map(|(camera, _)| crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye);
     if let (Some((at, from, look)), Some((camera, projection))) =
         (blades.flash, cameras.iter().next())
     {
         added.0.extend(flare(
             (at, now - from, now, look),
             camera,
+            origin.as_deref(),
             projection,
             (level, doors.of(&presented.0, &swap).as_deref()),
         ));
@@ -383,9 +411,23 @@ fn sound(
             continue;
         };
         let f = entity.fighter.expect("held_saber checks");
-        // Put away while its user works a lock or a mine, or throws a
-        // grenade (`weapons::armed`).
-        let hidden = crate::acting::hides_weapons(&f, current.time_ms as f64);
+        // Put away while its user works a lock or a mine, injects an item, or
+        // throws a grenade in real-time mode (`weapons::armed`). Classic
+        // `throwgren` / `throwgren1` do not hide equipped items.
+        let hidden = if crate::acting::exchange_is_grenade_throw(
+            &current.combat_exchanges,
+            entity.id,
+            current.time_ms,
+        ) {
+            false
+        } else {
+            crate::acting::hides_weapons(&f, current.time_ms as f64)
+                || crate::acting::exchange_hides_weapons(
+                    &current.combat_exchanges,
+                    entity.id,
+                    current.time_ms,
+                )
+        };
         // A thrown saber sounds where it flies (`at` is in units already):
         // out, its spin (JA's `saberSpinSound` as the thrown saber's
         // `loopSound`); coming back, its own hum (`soundLoop`).
@@ -432,6 +474,7 @@ impl FlareLook {
 fn flare(
     (at, since, now, look): (Vec3, f32, f32, FlareLook),
     camera: &GlobalTransform,
+    origin: Option<&crate::scene::RenderOrigin>,
     projection: &Projection,
     (level, doors): (&Level, Option<&[u8]>),
 ) -> Option<asset_ja::fx::Spawned> {
@@ -439,7 +482,7 @@ fn flare(
         return None;
     }
     let to_game = crate::scene::game_to_bevy().inverse();
-    let eye = crate::scene_fx::eye_of(camera).eye;
+    let eye = crate::scene_camera::eye_of_with_origin(camera, origin).eye;
     let forward = to_game * camera.forward().as_vec3();
     let away = at - eye;
     if away.dot(forward) < 0.2 {
@@ -491,27 +534,55 @@ type Out<'a> = (&'a mut Vec<Cue>, &'a mut Vec<Burst>);
 /// A snapshot, its instances, and KOTOR's weapon sounds.
 type Met<'a> = (&'a Snapshot, &'a Instances, Option<&'a WeaponSounds>);
 
-/// The sounds of one block at `point` and `ms`. `parry` is the striker's
-/// KOTOR parry when its weapon is not a lightsaber (`Some(None)` when its
-/// row names none), and None for a lightsaber. A lightsaber's block sounds
-/// one of `saberblock1–9`, and another weapon's its parry. A perfect block
-/// plays its louder ring in place of `saberblock1–9`, and together with the
-/// parry of another weapon.
+/// Whether a block involves a lightsaber (either fighter holds one, or KOTOR
+/// weapon-sound data did not load so we fall back to lightsaber sounds).
+fn has_saber_in_block(
+    defender_saber: Option<bool>,
+    attacker_saber: Option<bool>,
+    has_kotor_sounds: bool,
+) -> bool {
+    defender_saber.is_some() || attacker_saber.is_some() || !has_kotor_sounds
+}
+
+/// Gain of KOTOR's weapon clash layered onto a non-saber perfect block.
+const CLASH_PERFECT_GAIN: f32 = 1.8;
+
+/// The sounds of one block at `point` and `ms`. `has_saber` is true when
+/// either fighter holds a lightsaber (or when KOTOR weapon-sound data did not
+/// load). `parry` is the striker's KOTOR parry when its weapon is not a
+/// lightsaber (`Some(None)` when its row names none), and `None` for a
+/// lightsaber. `clash` is the striker's KOTOR `clash` sound for a non-saber
+/// perfect block. A lightsaber block sounds `saberblock1–9` (or `saberbounce`
+/// at `PERFECT_GAIN` on a perfect block, paired with `parry` when the striker
+/// uses a non-saber weapon). A non-saber block plays only KOTOR's `parry`,
+/// layering `clash` at `CLASH_PERFECT_GAIN` on a perfect block with no
+/// lightsaber sound.
 fn block_cues(
     perfect: bool,
+    has_saber: bool,
     parry: Option<Option<String>>,
+    clash: Option<String>,
     rng: &mut Rng,
     (point, ms): (Vec3, f32),
 ) -> Vec<Cue> {
-    let block = match (perfect, parry) {
-        (_, Some(parry)) => parry,
-        (false, None) => Some(one_of(BLOCK_SOUNDS, rng)),
-        (true, None) => None,
+    let block = match (perfect, has_saber, parry) {
+        (_, _, Some(parry)) => parry,
+        (false, true, None) => Some(one_of(BLOCK_SOUNDS, rng)),
+        (true, true, None) | (_, false, None) => None,
     };
-    let ring = perfect.then(|| Cue {
-        gain: PERFECT_GAIN,
-        ..Cue::at(one_of(PERFECT_SOUNDS, rng), point, ms)
-    });
+    let ring = if !perfect {
+        None
+    } else if has_saber {
+        Some(Cue {
+            gain: PERFECT_GAIN,
+            ..Cue::at(one_of(PERFECT_SOUNDS, rng), point, ms)
+        })
+    } else {
+        clash.map(|name| Cue {
+            gain: CLASH_PERFECT_GAIN,
+            ..Cue::at(name, point, ms)
+        })
+    };
     (block.map(|name| Cue::at(name, point, ms)).into_iter())
         .chain(ring)
         .collect()
@@ -535,8 +606,10 @@ fn follow(blades: &mut Blades, met: Met, level: &Level, seat: Seat, out: &mut Ou
 }
 
 /// The fighters of `snapshot` whose last perfect block (`Duel::perfect_at`)
-/// is new since `seen`, and when they made it. None under Jedi Academy's
-/// rules, where no block is perfect.
+/// is new since `seen`, and when they made it. A block is new when it came
+/// later than the one seen, because a save loaded in place sets the clock
+/// and the blocks back to the save's. None under Jedi Academy's rules,
+/// where no block is perfect.
 fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(SimId, u64)> {
     if !snapshot.saber_rules.perfect_blocks() {
         return Vec::new();
@@ -545,7 +618,7 @@ fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(Sim
         .filter_map(|entity| {
             let at = entity.fighter?.saber.duel.perfect_at;
             let before = seen.get(&entity.id)?.perfect_at;
-            (at != 0 && at != before).then_some((entity.id, at))
+            (at != 0 && at > before).then_some((entity.id, at))
         })
         .collect()
 }
@@ -626,7 +699,7 @@ fn changes(
             ..Cue::at(name, at, ms)
         }));
     }
-    let fresh = now.next_event.wrapping_sub(before.next_event);
+    let fresh = cast::events_since(now.next_event, before.next_event);
     for event in f.events.iter().flatten() {
         if event.sequence.wrapping_sub(before.next_event) >= fresh
             || event.result != Outcome::Parried
@@ -644,9 +717,35 @@ fn changes(
             None => meeting(entity, cast::entity(snapshot, by), snapshot, level),
         };
         let perfect = (perfect.iter()).any(|&(id, _)| id == entity.id || id == by);
-        let parry = (cast::entity(snapshot, by).and_then(row))
-            .map(|(kotor, row)| kotor.parry(row, &mut rng));
-        cues.extend(block_cues(perfect, parry, &mut rng, (point, ms)));
+        let other = cast::entity(snapshot, by);
+        let other_saber = other.and_then(|other| held_saber(other, objects));
+        let has_saber = has_saber_in_block(saber, other_saber, kotor.is_some());
+        let striker = other.and_then(row);
+        // Where no lightsaber takes part, a sound the striker's weapon does
+        // not name is the blocker's own (a beast's or a bare-handed blow has
+        // no row, and some rows leave the parry or the clash empty), so the
+        // block is not silent.
+        let own = (!has_saber).then(|| row(entity)).flatten();
+        let parry = (striker.or(own)).map(|(kotor, row)| {
+            (kotor.parry(row, &mut rng))
+                .or_else(|| own.and_then(|(kotor, row)| kotor.parry(row, &mut rng)))
+        });
+        let clash = (perfect && !has_saber)
+            .then(|| {
+                [striker, own]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(kotor, row)| kotor.clash(row, &mut rng))
+            })
+            .flatten();
+        cues.extend(block_cues(
+            perfect,
+            has_saber,
+            parry,
+            clash,
+            &mut rng,
+            (point, ms),
+        ));
         let look = if perfect { PERFECT_FLARE } else { BLOCK_FLARE };
         // The flare starts 50 ms back (the client's flash time).
         blades.flash = Some((point, ms - 50.0, look));
@@ -655,7 +754,7 @@ fn changes(
 
 /// Each lit blade of `entity` (one of `objects`' snapshot) at `ms` (units):
 /// hilt and tip.
-pub(crate) fn blade_segments(
+pub fn blade_segments(
     entity: &EntityState,
     (objects, ms): (&Instances, u64),
     level: &Level,
@@ -984,7 +1083,11 @@ fn block_feedback() -> Result<String, String> {
         })
         .collect();
     let at = (perfect.iter())
-        .map(|s| crate::block_reticle_view::perfect_at(s, Seat(1)))
+        .map(|s| {
+            s.body(Seat(1))
+                .and_then(|own| own.fighter)
+                .map_or(0, |fighter| fighter.saber.duel.perfect_at)
+        })
         .find(|&at| at != 0)
         .ok_or("seat 1 makes no perfect block")?;
     let felt = |perfect: bool, shaken: bool| Felt {
@@ -1064,67 +1167,127 @@ fn block_feedback() -> Result<String, String> {
     }
 }
 
-/// The sounds of a block (`block_cues`) by the striker's weapon. A
+/// The sounds of a block (`block_cues`) by the fighters' weapons. A
 /// lightsaber's ordinary block sounds `saberblock`, and its perfect block
-/// `saberbounce` at 4.2 times its gain. Another weapon's ordinary block
-/// sounds its KOTOR parry, and its perfect block that parry together with
-/// `saberbounce`. A weapon whose row names no parry sounds only the ring
-/// when perfect, and nothing otherwise.
+/// `saberbounce` at 4.2 times its gain (paired with KOTOR's parry when a
+/// lightsaber blocks a vibroblade). A non-saber melee block plays only KOTOR's
+/// parry when ordinary, and layers KOTOR's `clash` at `CLASH_PERFECT_GAIN`
+/// when perfect, with zero lightsaber sounds.
 #[cfg(feature = "probes")]
 fn block_sounds() -> Result<String, String> {
     let parry = "sound/weapons/cm_parry";
+    let clash = "k1/cb_cl_vbl";
     let block = format!("sound/weapons/{}", BLOCK_SOUNDS.0);
     let ring = format!("sound/weapons/{}", PERFECT_SOUNDS.0);
-    /// A row's name, whether the block is perfect, the striker's parry, and
-    /// the sounds expected.
+    /// A row's name, whether the block is perfect, whether a lightsaber is
+    /// involved, the striker's parry, optional KOTOR clash, and expected sounds.
     type Row = (
         &'static str,
         bool,
+        bool,
         Option<Option<String>>,
+        Option<String>,
         Vec<(String, f32)>,
     );
-    let rows: [Row; 6] = [
-        ("a lightsaber, ordinary", false, None, vec![(block, 1.0)]),
+    let rows: [Row; 9] = [
+        (
+            "a lightsaber, ordinary",
+            false,
+            true,
+            None,
+            None,
+            vec![(block, 1.0)],
+        ),
         (
             "a lightsaber, perfect",
             true,
+            true,
+            None,
             None,
             vec![(ring.clone(), PERFECT_GAIN)],
         ),
         (
-            "another weapon, ordinary",
+            "saber blocking another weapon, ordinary",
             false,
+            true,
             Some(Some(parry.into())),
+            None,
             vec![(parry.into(), 1.0)],
         ),
         (
-            "another weapon, perfect",
+            "saber blocking another weapon, perfect",
+            true,
             true,
             Some(Some(parry.into())),
+            None,
             vec![(parry.into(), 1.0), (ring.clone(), PERFECT_GAIN)],
+        ),
+        (
+            "vibroblade vs vibroblade, ordinary",
+            false,
+            false,
+            Some(Some(parry.into())),
+            None,
+            vec![(parry.into(), 1.0)],
+        ),
+        (
+            "vibroblade vs vibroblade, perfect",
+            true,
+            false,
+            Some(Some(parry.into())),
+            Some(format!("{clash}1")),
+            vec![(parry.into(), 1.0), (clash.into(), CLASH_PERFECT_GAIN)],
+        ),
+        (
+            "vibroblade vs vibroblade with no clash, perfect",
+            true,
+            false,
+            Some(Some(parry.into())),
+            None,
+            vec![(parry.into(), 1.0)],
         ),
         (
             "a weapon with no parry, ordinary",
             false,
+            false,
             Some(None),
+            None,
             vec![],
         ),
         (
-            "a weapon with no parry, perfect",
+            "saber with no parry row, perfect",
+            true,
             true,
             Some(None),
+            None,
             vec![(ring, PERFECT_GAIN)],
         ),
     ];
+    let saber_checks_ok = has_saber_in_block(Some(false), None, true)
+        && has_saber_in_block(None, Some(true), true)
+        && has_saber_in_block(Some(false), Some(false), true)
+        && !has_saber_in_block(None, None, true)
+        && has_saber_in_block(None, None, false);
+    if !saber_checks_ok {
+        return Err("has_saber_in_block classification mismatch".into());
+    }
+    let row_count = rows.len();
     let wrong: Vec<String> = (rows.into_iter())
-        .filter_map(|(name, perfect, parry, want)| {
-            let cues = block_cues(perfect, parry, &mut Rng(1), (Vec3::ZERO, 0.0));
+        .filter_map(|(name, perfect, has_saber, parry, clash, want)| {
+            let cues = block_cues(
+                perfect,
+                has_saber,
+                parry,
+                clash,
+                &mut Rng(1),
+                (Vec3::ZERO, 0.0),
+            );
             let got: Vec<(String, f32)> = cues.iter().map(heard).collect();
             (got != want).then(|| format!("{name}: {got:?}, expected {want:?}"))
         })
         .collect();
     match wrong.is_empty() {
-        true => Ok("6 rows right".into()),
+        true => Ok(format!("{row_count} rows right")),
         false => Err(wrong.join("; ")),
     }
 }
@@ -1187,6 +1350,7 @@ fn flare_colours() -> Result<String, String> {
             let spawned = flare(
                 (at, 50.0, 0.0, *look),
                 &camera,
+                None,
                 &projection,
                 (&level, level.states_in(&snapshot).as_deref()),
             );

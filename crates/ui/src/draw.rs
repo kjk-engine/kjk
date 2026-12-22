@@ -104,6 +104,9 @@ pub struct DrawList {
     /// The 3D views whose image keeps a size other than their quad's
     /// (`ControlState::scene_size`), and that size in layout pixels.
     pub sized: Vec<(TextureId, [f32; 2])>,
+    /// The 3D views whose figure is turned (`ControlState::scene_turn`), and
+    /// by how much in radians.
+    pub turns: Vec<(TextureId, f32)>,
     /// Each control painted, in paint order: what a control tree of the
     /// screen is made from (`kjk gui screen`).
     pub marks: Vec<Mark>,
@@ -237,7 +240,7 @@ pub(crate) fn sized_width(window: (f32, f32)) -> f32 {
 /// Only this module and its probes read it. Everything else reads the text
 /// size from a `Sizing`, which multiplies it by the player's text scale
 /// (`TextScale`).
-pub(crate) fn text_size(window: (f32, f32)) -> f32 {
+pub fn text_size(window: (f32, f32)) -> f32 {
     let width = sized_width(window);
     if width > 1022.0 {
         1.0 + 0.5 * ((width - 1022.0) / 1024.0).floor()
@@ -583,7 +586,7 @@ pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
 
 /// The setting of kjk's Reticle option "Enemy reticle style": `vanilla`
 /// (the games' combat reticle, also while unset), `glow` (Glow Outline: a thin red
-/// glow round the enemy's outline in the reticle's place, `game::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
+/// glow round the enemy's outline in the reticle's place, `game_effects::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
 /// with a thin white glow round the dot). It sets how the interaction
 /// reticle round a hostile target is drawn, whether "Interaction reticle on
 /// enemies" or lock-on shows it.
@@ -635,7 +638,7 @@ pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -
 /// `false` turns off stepping from the target to the other objects in
 /// reach with Swap to previous and next interaction and the mouse wheel.
 /// The keys then only move through the target's own interactions, as they
-/// do on `main`. It is on unless the setting says `false`
+/// did in v0.25.0. It is on unless the setting says `false`
 /// (`interaction_stepping`).
 pub const INTERACTION_STEPPING: &str = "display.interaction_stepping";
 
@@ -648,7 +651,7 @@ pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String
 /// The setting of kjk's Reticle option "Non-enemy reticle style": `vanilla`
 /// (the games' own reticle, also while unset) or `glow` (a thin glow in the
 /// interface colour round the outline of a target that is not hostile, in
-/// the reticle's place, `game::target_glow`).
+/// the reticle's place, `game_effects::target_glow`).
 pub const INTERACT_RETICLE_STYLE: &str = "display.interact_reticle_style";
 
 /// Whether "Non-enemy reticle style" is Vanilla in `settings`: it is
@@ -666,10 +669,9 @@ pub fn interact_dot(settings: &std::collections::BTreeMap<String, String>) -> bo
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on but
-/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the
-/// game), as it suits its real-time play. `INTERACT_RETICLE`
-/// and `INTERACTION_STEPPING` are read the other way (`interact_reticle`,
-/// `interaction_stepping`).
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the game), as it suits its
+/// real-time play. `INTERACT_RETICLE` and `INTERACTION_STEPPING` are read
+/// the other way (`interact_reticle`, `interaction_stepping`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }

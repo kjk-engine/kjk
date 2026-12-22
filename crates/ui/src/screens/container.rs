@@ -255,6 +255,16 @@ impl Screen for Container {
         "container"
     }
 
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &["LB_ITEMS"]);
+    }
+
     fn list_mode(&self, _list: &str) -> ListMode {
         ListMode::Instant
     }

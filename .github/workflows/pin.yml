@@ -1,17 +1,17 @@
 name: pin
 
 # The merge's half of bumps/README.md: the bump files that reached main get
-# their format versions and the sim hash's pin (`cargo xtask pin`), tested
-# and put on the `pin` branch's pull request, as main's ruleset takes no
-# push. It runs only when started by hand (Actions → pin → Run workflow),
-# once before a release. Merges no longer start it: main builds and numbers
-# its saves correctly with bump files pending, and a run after every merge
-# took 10 minutes each time. One at a time, never cancelled: each run takes
-# every bump file on main as it finds it and makes `pin` again from main,
-# so the open pull request always holds every pending file. A run that
-# finds none does nothing. A pull request opened with this run's token
-# starts no workflow, so the run starts ci on `pin` itself, for the checks
-# main's ruleset requires.
+# their format versions and the sim hash's pin (`cargo run -q -p bumps --bin
+# pin`), checked for determinism (B through G) by `sim_pin`, and put on the
+# `pin` branch's pull request, as main's ruleset takes no push. It runs only
+# when started by hand (Actions → pin → Run workflow), once before a release.
+# Merges no longer start it: main builds and numbers its saves correctly with
+# bump files pending. One at a time, never cancelled: each run takes every
+# bump file on main as it finds it and makes `pin` again from main, so the
+# open pull request always holds every pending file. A run that finds none
+# does nothing. A pull request opened with this run's token starts no
+# workflow, so the run starts ci on `pin` itself right after pushing, for the
+# full approved tests and required checks main's ruleset asks for.
 on:
   workflow_dispatch:
 
@@ -24,18 +24,26 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+concurrency:
+  group: pin
+  cancel-in-progress: false
+
 jobs:
-  pin:
-    runs-on: ubuntu-latest
-    concurrency:
-      group: pin
-      cancel-in-progress: false
+  verify-arm64:
+    name: verify arm64 digests (macos-15)
+    runs-on: macos-15
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      any: ${{ steps.pending.outputs.any }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-          # The order the bump files were added in.
           fetch-depth: 0
+
+      - name: Record checked-out commit
+        id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Bump files
         id: pending
@@ -52,20 +60,94 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         if: steps.pending.outputs.any
+        with:
+          shared-key: tests-macos
+          save-if: false
 
-      # The approved tests build the sound device's stream, whose backend
-      # (cpal) links ALSA on Linux.
+      - name: Run arm64 determinism checks
+        if: steps.pending.outputs.any
+        shell: bash
+        env:
+          KJK_SIM_INPUTS_DIGESTS: ${{ runner.temp }}/digests/sim-inputs.txt
+          KJK_SIM_DETERMINISM_DIGEST: ${{ runner.temp }}/digests/sim-determinism.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/digests"
+          cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
+          cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+
+      - uses: actions/upload-artifact@v4
+        if: steps.pending.outputs.any
+        with:
+          name: pin-digests-arm64
+          path: ${{ runner.temp }}/digests
+
+  pin:
+    needs: verify-arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # The order the bump files were added in.
+          fetch-depth: 0
+
+      - name: Verify main did not move during arm64 check
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          arm64_sha="${{ needs.verify-arm64.outputs.sha }}"
+          if [ "$head_sha" != "$arm64_sha" ]; then
+            echo "::error::main moved from $arm64_sha to $head_sha while verify-arm64 ran; re-run the pin workflow"
+            exit 1
+          fi
+
+      - name: Bump files
+        id: pending
+        run: |
+          if compgen -G "bumps/*.toml" > /dev/null; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no bump files on main"
+          fi
+
+      - name: Toolchain
+        if: steps.pending.outputs.any
+        run: rustup toolchain install
+
+      # Reuse main's warm `tests` cache (read-only) so external deps are already
+      # built even when `pin` runs infrequently or fails on PR creation.
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pending.outputs.any
+        with:
+          shared-key: tests
+          save-if: false
+
       - name: Linux packages
         if: steps.pending.outputs.any
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libasound2-dev
 
-      - name: cargo xtask pin
+      - uses: actions/download-artifact@v4
         if: steps.pending.outputs.any
-        run: cargo xtask pin --message "$RUNNER_TEMP/pin-message"
+        with:
+          name: pin-digests-arm64
+          path: ${{ runner.temp }}/arm64-digests
 
-      - name: approved tests
+      - name: Verify x86_64 matches arm64 digests
         if: steps.pending.outputs.any
-        run: cargo test --release -p approved_tests
+        shell: bash
+        env:
+          KJK_SIM_INPUTS_DIGESTS: ${{ runner.temp }}/x86_64-digests/sim-inputs.txt
+          KJK_SIM_DETERMINISM_DIGEST: ${{ runner.temp }}/x86_64-digests/sim-determinism.txt
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/x86_64-digests"
+          cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
+          cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+          diff -ru "${{ runner.temp }}/x86_64-digests" "${{ runner.temp }}/arm64-digests"
+
+      - name: Pin bumps
+        if: steps.pending.outputs.any
+        run: cargo run -q -p bumps --bin pin -- --message "$RUNNER_TEMP/pin-message"
 
       - name: Pull request
         if: steps.pending.outputs.any
@@ -76,13 +158,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qa -F "$RUNNER_TEMP/pin-message"
           git push -f origin HEAD:refs/heads/pin
+          gh workflow run ci.yml --ref pin
           files=$(git show --name-only --diff-filter=D --format= HEAD -- 'bumps/*.toml' | wc -l | tr -d ' ')
           title="Pinned at merge: $files bump files"
           git log -1 --format=%B > "$RUNNER_TEMP/pin-body"
           if [ -n "$(gh pr list --head pin --state open --json number --jq '.[].number')" ]; then
             gh pr edit pin --title "$title" --body-file "$RUNNER_TEMP/pin-body"
           elif ! gh pr create --base main --head pin --title "$title" --body-file "$RUNNER_TEMP/pin-body"; then
-            echo "::error::no pull request (Settings → Actions → General: allow GitHub Actions to create pull requests); open one from the pin branch"
+            echo "::error::no pull request (Settings → Actions → General: allow GitHub Actions to create pull requests); open one from the pin branch (ci.yml was already dispatched on pin)"
             exit 1
           fi
-          gh workflow run ci.yml --ref pin

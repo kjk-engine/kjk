@@ -2,10 +2,13 @@
 
 extern crate alloc;
 
+mod declarations;
 mod shader;
 mod shader_cache;
+mod source_hook;
 pub use shader::*;
 pub use shader_cache::*;
+pub use source_hook::SourceHook;
 
 /// The shader prelude.
 ///

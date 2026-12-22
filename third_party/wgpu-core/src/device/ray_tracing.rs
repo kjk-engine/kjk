@@ -25,6 +25,41 @@ use hal::AccelerationStructureTriangleIndices;
 use wgt::{Features, AABB_GEOMETRY_MIN_STRIDE};
 
 impl Device {
+    /// Period (in builds) between periodic full in-place BLAS rebuilds on
+    /// `PreferUpdate` structures. Integrated AMD Vulkan APUs (e.g. Steam Deck
+    /// Van Gogh RADV) benefit from a short period (`6`) because skeletal refit
+    /// degrades BVH quality quickly, while discrete GPUs default to `300`.
+    /// Overridable via `KJK_BLAS_REFIT_PERIOD` (when `std` is enabled).
+    pub(crate) fn blas_refit_rebuild_period(&self) -> u32 {
+        #[cfg(feature = "std")]
+        {
+            static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            if let Some(period) = *OVERRIDE.get_or_init(|| {
+                let raw = std::env::var("KJK_BLAS_REFIT_PERIOD").ok()?;
+                match raw.trim().parse::<u32>() {
+                    Ok(p) if p >= 1 => Some(p),
+                    _ => {
+                        log::warn!(
+                            "Ignoring invalid KJK_BLAS_REFIT_PERIOD={raw:?} (expected integer >= 1)"
+                        );
+                        None
+                    }
+                }
+            }) {
+                return period;
+            }
+        }
+        let info = &self.adapter.raw.info;
+        if info.vendor == 0x1002
+            && info.device_type == wgt::DeviceType::IntegratedGpu
+            && info.backend == wgt::Backend::Vulkan
+        {
+            6
+        } else {
+            300
+        }
+    }
+
     pub fn create_blas(
         self: &Arc<Self>,
         blas_desc: &resource::BlasDescriptor,
@@ -193,6 +228,13 @@ impl Device {
                 .get_acceleration_structure_device_address(raw.as_ref())
         };
 
+        static NEXT_BLAS_REFIT_PHASE: core::sync::atomic::AtomicU32 =
+            core::sync::atomic::AtomicU32::new(0);
+        let period = self.blas_refit_rebuild_period();
+        let init_refit = (NEXT_BLAS_REFIT_PHASE.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            % period)
+            + 1;
+
         Ok(Arc::new(resource::Blas {
             raw: Snatchable::new(raw),
             device: self.clone(),
@@ -203,6 +245,7 @@ impl Device {
             handle,
             label: blas_desc.label.to_string(),
             built_index: RwLock::new(rank::BLAS_BUILT_INDEX, None),
+            refit_count: core::sync::atomic::AtomicU32::new(init_refit),
             tracking_data: TrackingData::new(self.tracker_indices.blas_s.clone()),
             compaction_buffer,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),

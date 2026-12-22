@@ -34,6 +34,7 @@ use crate::combat::Sheet;
 use crate::combat::effects::{self, Lasting, Modifies, state};
 use crate::combat::force::crowd::immunity;
 use crate::input::{Seat, TickInput};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectKind, Placement, Repute};
 use crate::probe::{Checks, check};
 use crate::script::actions::{Action, Target};
@@ -579,6 +580,7 @@ pub fn probes() -> Checks {
             "assured_deflection_and_force_jump",
             assured_deflection_and_force_jump(),
         ),
+        ("toggle_duration_clamped", toggle_duration_clamped()),
     ]
 }
 
@@ -1559,7 +1561,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     let unit = collision::UNIT;
     let dx = target_units[0] - pc_units[0];
     let dy = target_units[1] - pc_units[1];
-    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let len = (dx * dx + dy * dy).sqrt().fmax(1.0);
     let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
     let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
     for step_offset in 0..2u16 {
@@ -1606,9 +1608,9 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     });
 
     // Apply Knockdown alongside ForceJump: target must still leap toward caster.
-    let dist_before = ((target_origin[0] - pc_origin[0]).powi(2)
-        + (target_origin[1] - pc_origin[1]).powi(2))
-    .sqrt();
+    let dx = target_origin[0] - pc_origin[0];
+    let dy = target_origin[1] - pc_origin[1];
+    let dist_before = (dx * dx + dy * dy).sqrt();
     put(&mut world, target, Effect::Knockdown, 3000, 999);
     script(&mut world, |state| {
         state
@@ -1628,7 +1630,9 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         .iter()
         .find(|e| e.id == target)
         .map_or(f32::MAX, |e| {
-            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2)).sqrt()
+            let dx = e.position[0] - pc_origin[0];
+            let dy = e.position[1] - pc_origin[1];
+            (dx * dx + dy * dy).sqrt()
         });
     let _ = at_launch;
     let gaps = world.script_report().gaps.clone();
@@ -1641,6 +1645,95 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
             && gaps.is_empty(),
         format!(
             "assured_deflection {has_ad}, deflected {deflected}/2, hp {hp_before}->{hp_after}, vz {vz}, dist {dist_before:.2}->{dist_after:.2}, gaps {gaps:?}"
+        ),
+    )
+}
+
+/// A toggled buff applied by a script without an existing toggle (Kreia's
+/// Force Chain mirroring Force Speed or Force Resistance) clamps both the
+/// lasting effect and the fighter's toggle timer to the rulebook's length
+/// (10/15/20 s for Burst/Knight/Master Speed, 20 s for Force Resistance)
+/// instead of keeping KOTOR's raw 36 s / 60 s script duration.
+fn toggle_duration_clamped() -> Result<String, String> {
+    use crate::combat::effects::{self, Lasting, Modifies};
+    use crate::combat::fighter::Fighter;
+    use crate::combat::spells;
+
+    let now = 5_000u64;
+    let book = &rules::DEFAULTS;
+    let make = |spell: u16, ms: u64, id: u32| Lasting {
+        modifies: Modifies::Speed,
+        amount: 200,
+        of: 0,
+        until: now + ms,
+        spell,
+        by: 1,
+        id,
+        at: now,
+        third: 0,
+    };
+
+    let mut burst = Fighter::fresh(100, 100);
+    let burst_end = effects::add_with_rules(
+        &mut burst,
+        make(spells::FORCE_POWER_SPEED_BURST, 36_000, 1),
+        now,
+        book,
+    );
+    let mut knight = Fighter::fresh(100, 100);
+    let knight_end = effects::add_with_rules(
+        &mut knight,
+        make(spells::FORCE_POWER_KNIGHT_SPEED, 36_000, 2),
+        now,
+        book,
+    );
+    let mut master = Fighter::fresh(100, 100);
+    let master_end = effects::add_with_rules(
+        &mut master,
+        make(spells::FORCE_POWER_SPEED_MASTERY, 36_000, 3),
+        now,
+        book,
+    );
+    // Upgrading an active lower-tier toggle also clamps to the higher tier's rulebook length.
+    let upgrade_end = effects::add_with_rules(
+        &mut burst,
+        make(spells::FORCE_POWER_SPEED_MASTERY, 36_000, 4),
+        now,
+        book,
+    );
+    let mut resist = Fighter::fresh(100, 100);
+    let resist_end = effects::add_with_rules(
+        &mut resist,
+        make(spells::FORCE_POWER_RESIST_FORCE, 60_000, 5),
+        now,
+        book,
+    );
+
+    let want = book.force.speed.length_ms;
+    let want_protect = book.force.protect.length_ms;
+    let ok = burst_end == now + want[0]
+        && knight_end == now + want[1]
+        && knight.force.speed_until == now + want[1]
+        && master_end == now + want[2]
+        && master.force.speed_until == now + want[2]
+        && upgrade_end == now + want[2]
+        && burst.force.speed_until == now + want[2]
+        && resist_end == now + want_protect
+        && resist.force.absorb_until == now + want_protect;
+    check(
+        ok,
+        format!(
+            "burst={} (want {}), knight={} ({}), master={} ({}), upgrade={} ({}), resist={} ({})",
+            burst_end - now,
+            want[0],
+            knight_end - now,
+            want[1],
+            master_end - now,
+            want[2],
+            upgrade_end - now,
+            want[2],
+            resist_end - now,
+            want_protect,
         ),
     )
 }

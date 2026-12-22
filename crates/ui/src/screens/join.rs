@@ -2,6 +2,11 @@
 //! ID, `steam:<id>`, or a Steam friend's name), then the player's name; OK
 //! on the name joins. An address that cannot be one is kept, greyed, until
 //! it is changed.
+//!
+//! The address box types every letter as a capital, because join codes are
+//! written in capitals (`K4P-9TX`). Host names, `steam:` and Steam friends'
+//! names are all read without regard to case, so capitals change nothing
+//! for them.
 
 use fmt_odyssey::gui::Control;
 
@@ -27,7 +32,7 @@ pub struct Join {
 impl Join {
     pub fn new() -> Join {
         Join {
-            address: EditBox::with("127.0.0.1", LONGEST),
+            address: EditBox::with("127.0.0.1", LONGEST).capitals(),
             name: EditBox::with(strings::DEFAULT_NAME, LONGEST),
             naming: false,
             refused: None,
@@ -41,11 +46,34 @@ impl Default for Join {
     }
 }
 
+/// The rest of `text` after `prefix`, where `text` starts with `prefix` in
+/// any case.
+fn after_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let start = text.get(..prefix.len())?;
+    start
+        .eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
 /// `host`, `host:port` or `[v6]:port`, with a port from 1 to 65535; or
-/// `steam:<id>`, or a Steam friend's name (no `:`, spaces allowed).
+/// `steam:<id>`, a Steam friend's name (no `:`, spaces allowed), or a
+/// relay join code (`code:XXX-XXX` / `XXX-XXX`). `steam:` and `code:` may
+/// be in any case.
 pub fn valid_address(address: &str) -> bool {
-    if let Some(id) = address.strip_prefix("steam:") {
+    if let Some(id) = after_prefix(address, "steam:") {
         return id.parse::<u64>().is_ok_and(|id| id > 0);
+    }
+    let trimmed = address.trim();
+    if let Some(code) = after_prefix(trimmed, "code:") {
+        let code: String = code
+            .chars()
+            .filter(|c| *c != '-' && !c.is_whitespace())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        return code.len() == 6
+            && code
+                .chars()
+                .all(|c| "23456789ABCDEFGHJKMNPQRSTUVWXYZ".contains(c));
     }
     if address.trim().is_empty() {
         return false;

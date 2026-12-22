@@ -7,6 +7,7 @@
 //! samples the same texels the games did. DXT blocks are stored in that
 //! same row order, so they upload unchanged.
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::dxt;
 use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
 use fmt_odyssey::txi::Txi;
@@ -72,6 +73,10 @@ pub struct TextureFacts {
     /// alpha (`material::Surface`'s `water`); the diffuse texture is not drawn.
     /// Equal to 1 (`== 1.0`), Phase 5 uses it to enhance opaque ocean water.
     pub water_alpha: Option<f32>,
+    /// The numbers a texture pack sets in a companion map's TXI to tune how
+    /// kjk draws the texture it belongs to, as keyword and value (the game
+    /// crate's `material_maps::Tuning`). Empty for every other texture.
+    pub tuning: Vec<(String, f32)>,
 }
 
 /// An animated map's frames, stacked top to bottom in one texture: how
@@ -89,7 +94,7 @@ impl FrameStrip {
     /// renderer picks it): none before it starts, a one-shot's last
     /// once it is over, else round again.
     pub fn frame(&self, seconds: f32) -> u32 {
-        let index = (seconds * self.fps).floor().max(0.0) as u32;
+        let index = (seconds * self.fps).floor().fmax(0.0) as u32;
         if self.once {
             index.min(self.frames.saturating_sub(1))
         } else {
@@ -147,6 +152,7 @@ impl TextureFacts {
             water_alpha: txi
                 .number("wateralpha")
                 .filter(|alpha| alpha.is_finite() && *alpha > 0.0 && *alpha <= 1.0),
+            tuning: Vec::new(),
         }
     }
 }
@@ -313,6 +319,45 @@ impl TextureIr {
         })
     }
 
+    /// Fast-path conversion for companion PBR data maps (`_n`, `_rm`, `_h`,
+    /// `_g`), which are sampled directly as linear data and never participate
+    /// in alpha sorting or punch-through cutout classification. Skips full-mip
+    /// alpha scans (`has_alpha`, `all_transparent`, `sort_key`,
+    /// `is_binary_alpha`), cutting 4K BC3/RGBA8 reload latency dramatically.
+    pub fn from_companion_texture(texture: &Texture, loose_txi: Option<&Txi>) -> Option<TextureIr> {
+        let encoding = encoding(texture);
+        let txi = loose_txi.unwrap_or(&texture.txi);
+        let facts = TextureFacts::from_txi(txi, false);
+        let make_mips = !texture.mips_stored
+            && encoding == Encoding::Rgba8
+            && txi.number("mipmap") != Some(0.0);
+        let chain = texture.layers.first()?;
+        let mut mips = Vec::with_capacity(chain.len());
+        if make_mips && let [first] = chain.as_slice() {
+            let rgba = texture.stored_rgba(0, 0)?;
+            mips = made_mips(rgba, first.width, first.height);
+        } else {
+            for (level, mip) in chain.iter().enumerate() {
+                if encoding != Encoding::Rgba8 {
+                    mips.push(blocks(texture.format, mip)?.to_vec());
+                } else {
+                    mips.push(texture.stored_rgba(0, level)?);
+                }
+            }
+        }
+        Some(TextureIr {
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+            width: texture.width() as u32,
+            height: texture.height() as u32,
+            encoding,
+            mips,
+            cube: false,
+            frames: 1,
+            facts,
+        })
+    }
+
     /// The number KOTOR's executable draws its textures in the order of,
     /// the highest first (`sort_key`).
     pub fn sort_key(&self) -> f32 {
@@ -349,7 +394,7 @@ impl TextureIr {
             encoding: Encoding::Rgba8,
             mips: chain(&self.mips),
             frame_mips: self.frame_mips.iter().map(chain).collect(),
-            faces: self.faces.clone(),
+            faces: self.faces.iter().map(chain).collect(),
             facts: self.facts.clone(),
             ..*self
         }
@@ -654,7 +699,7 @@ fn rescale_chain(
     if target <= 0.0 || target >= 1.0 {
         return;
     }
-    let max_scale = max_scale.max(1.0);
+    let max_scale = max_scale.fmax(1.0);
     for (level, data) in chain.iter_mut().enumerate().skip(1) {
         let mw = (width >> level).max(1);
         let mh = (height >> level).max(1);
@@ -752,7 +797,7 @@ pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
     let mean_r = sum_r as f32 / count as f32;
     let mean_g = sum_g as f32 / count as f32;
     let mean_b = sum_b as f32 / count as f32;
-    mean_b > 175.0 && (mean_b - mean_r.max(mean_g)) > 45.0
+    mean_b > 175.0 && (mean_b - mean_r.fmax(mean_g)) > 45.0
 }
 
 /// An RGBA8 level of `width` × `height` at half its size (one texel at

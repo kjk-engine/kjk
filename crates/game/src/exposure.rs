@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::{Hdr, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
@@ -68,15 +69,15 @@ pub struct PreNeuralInputs {
 /// reactive-mask generation inside [`PreNeuralSlot`].
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct MeteredExposureEnabled;
+pub struct MeteredExposureEnabled;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct ExposureFrame {
+pub struct ExposureFrame {
     pub(crate) dt: f32,
     pub(crate) reset: bool,
     pub(crate) metered: bool,
-    pub(crate) reactive_mask: bool,
+    pub reactive_mask: bool,
 }
 
 /// Whether `KJK_DLSS_EXPOSURE` asks for the metered exposure texture.
@@ -121,7 +122,7 @@ impl Plugin for ExposurePlugin {
             .configure_sets(
                 Core3d,
                 PreNeuralSlot
-                    .after(crate::volumetrics::VolumetricsPass)
+                    .after(crate::passes::VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
             )
             .add_systems(Last, mark.after(crate::temporal::Applied));
@@ -135,7 +136,7 @@ impl Plugin for ExposurePlugin {
             .configure_sets(
                 Core3d,
                 PreNeuralSlot
-                    .after(crate::volumetrics::VolumetricsPass)
+                    .after(crate::passes::VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
             )
             .add_systems(RenderStartup, init)
@@ -303,8 +304,10 @@ fn prepare(
     frame: Res<ExposureFrame>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut caches: ResMut<ExposureCaches>,
 ) {
+    crate::view_cache::prune(&mut caches.0, live_views.as_deref());
     for entity in &stale {
         commands.entity(entity).remove::<PreNeuralInputs>();
     }
@@ -476,7 +479,7 @@ fn pass(
     >,
     frame: Res<ExposureFrame>,
     pipeline: Res<Pipeline>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -661,7 +664,7 @@ pub fn probes() -> sim::probe::Checks {
         && !crate::rolloff::classic_dlss_guard_active(LightingMode::Enhanced, true, true)
         && !crate::rolloff::classic_dlss_guard_active(LightingMode::Baked, true, true);
 
-    let parsed = crate::runtime::parse_vulkan_extra_exts(
+    let parsed = crate::render_options::parse_vulkan_extra_exts(
         " VK_NV_cooperative_matrix , , bad\0ext, VK_NV_cooperative_matrix, VK_KHR_foo , notascii_é ",
     );
     let exts_ok = parsed

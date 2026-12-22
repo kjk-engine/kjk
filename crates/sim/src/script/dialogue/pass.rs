@@ -25,6 +25,9 @@ pub(in crate::script) fn advance(step: &mut Step) {
     for (body, why) in std::mem::take(&mut step.state.talk.released) {
         step.released(body, why);
     }
+    // The first seat's own conversation moves to the body the seat acts
+    // through now (`follow_lead`).
+    step.follow_lead();
     for start in std::mem::take(&mut step.state.talk.asked) {
         step.begin(start);
     }
@@ -38,7 +41,9 @@ pub(in crate::script) fn advance(step: &mut Step) {
     // first, so one sent with the answer that moves the line goes with
     // that line.
     for (&seat, answer) in view.picks {
-        if let Pick::Point(nth) = answer.pick {
+        if let Pick::Point(nth) = answer.pick
+            && !step.asks_computer(answer.by)
+        {
             step.mark(seat, answer.by, nth);
         }
     }
@@ -79,10 +84,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
             continue;
         }
         let library = step.library;
-        let skippable = now >= c.shown_ms + skip_after_ms
-            && library
-                .dialogue(&c.dialog)
-                .is_some_and(|dlg| skippable(dlg, c.entry));
+        let skippable = super::skip_ends_line(library, c, now, skip_after_ms);
         // Its listener answers as soon as replies are offered (the line
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
@@ -116,7 +118,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
                     step.mark(seat, answer.by, nth);
                 }
             }
-            Pick::Skip if !waiting && skippable && answer.by != ObjectId::INVALID => {
+            Pick::Skip if skippable && answer.by != ObjectId::INVALID => {
                 answered.push(id);
                 step.played(id);
             }
@@ -281,6 +283,27 @@ impl Step<'_> {
     }
 }
 
+/// Who uses `dialog` when a script starts it with `named` and `asker` is who
+/// asked (`View::speakers`): `named` itself, where no one asked, it is a
+/// seat's body and `dialog` runs on a computer's screen. Taris's strongbox
+/// starts its password screen half a second after its own conversation ends,
+/// naming `GetLastUsedBy()` (`k_ptar_boxconv`). For a guest's companion
+/// `speakers` names the host's character as the PC, so without this the
+/// screen opened for the host alone.
+fn named_user(
+    (library, view): (&crate::script::Library, &View),
+    dialog: &str,
+    named: ObjectId,
+    asker: ObjectId,
+) -> ObjectId {
+    let computer = || library.dialogue(dialog).is_some_and(is_computer);
+    if asker == ObjectId::INVALID && view.seat_of(named).is_some() && computer() {
+        named
+    } else {
+        asker
+    }
+}
+
 impl Engine<'_> {
     /// The conversation routines (`docs/DIALOGUE.md`).
     pub(in crate::script) fn talk(
@@ -397,10 +420,12 @@ impl Engine<'_> {
                     return truth(false);
                 };
                 let (pc, asker) = view.speakers(&self.state.party, named, self.event.asker);
+                let asker = named_user((self.library, view), &dialog, named, asker);
                 self.state.talk.asked.push(Start {
                     owner: caller,
                     pc,
                     asker,
+                    partner: ObjectId::INVALID,
                     dialog,
                     bark: false,
                     cue: self.event.cue,
@@ -415,6 +440,7 @@ impl Engine<'_> {
                         owner: caller,
                         pc: view.first_main_character(&self.state.party),
                         asker: ObjectId::INVALID,
+                        partner: ObjectId::INVALID,
                         dialog,
                         bark: true,
                         cue: None,
@@ -575,6 +601,8 @@ impl Step<'_> {
     /// game]. A companion in the party is not such a one: the script
     /// passes it as the one conversed with, and the asker's DLG plays
     /// (the Endar Spire's room-3 door opened by Trask).
+    /// When neither side is a player, the side that is not the owner is its
+    /// other party (`Start::partner`), if that side is a creature.
     pub(in crate::script) fn converse(
         &mut self,
         who: ObjectId,
@@ -596,24 +624,38 @@ impl Step<'_> {
         let guests = (view.seats.iter()).filter(|(seat, _)| *seat != crate::world::LEADER_SEAT.0);
         pcs.extend(guests.map(|&(_, body)| body));
         let companion = self.state.party.creatures().any(|body| body == with.0);
+        let first = view.first_main_character(&self.state.party);
+        // The other party when no player takes part (`Conversation::partner`),
+        // if it is a creature the camera can film.
+        let partner = |other: ObjectId| match view.thing(other) {
+            Some(thing) if thing.creature() => other,
+            _ => ObjectId::INVALID,
+        };
         // A companion a guest drives asking a player's character (K1's
         // `k_trg_partyinit`: Carth's `ActionStartConversation(GetFirstPC())`)
         // owns it and says its own lines, as one no seat drives does.
-        let (owner, pc) = if characters.contains(&with) && !characters.contains(&who) {
-            (who, with)
+        let (owner, pc, partner) = if characters.contains(&with) && !characters.contains(&who) {
+            (who, with, ObjectId::INVALID)
         } else if pcs.contains(&who) && with != ObjectId::INVALID {
-            (with, who)
+            (with, who, ObjectId::INVALID)
         } else if pcs.contains(&with) {
-            (who, with)
+            (who, with, ObjectId::INVALID)
         } else if with != ObjectId::INVALID && !companion && view.thing(with).is_some() {
             // TSL's `AIActionDialogObject` signals the dialog event to the
             // one conversed with, the conversation's name with it, and its
             // `OnDialog` begins it: the owner is that one, whoever asked (a
             // scene's `a_start_miraend` runs for Visquis, naming Mira, who
-            // says the lines with no `Speaker`).
-            (with, view.first_main_character(&self.state.party))
+            // says the lines with no `Speaker`), and the other party is the
+            // one who asked (Nar Shaddaa's `ref_mira`: Mira asks the
+            // refugee, who says its first line to her).
+            (with, first, partner(who))
+        } else if companion {
+            // In TSL's `BeginConversation`, run by a creature in the party,
+            // the one who asked starts the conversation with that creature.
+            // So a companion that was asked is the other party.
+            (who, first, partner(with))
         } else {
-            (who, view.first_main_character(&self.state.party))
+            (who, first, ObjectId::INVALID)
         };
         let through =
             (dialog.is_empty() && with != ObjectId::INVALID && !pcs.contains(&with) && !companion)
@@ -627,12 +669,15 @@ impl Step<'_> {
                     .or_else(|| view.conversation(who).map(str::to_string)),
             ),
         };
+        let named = pc;
         let (pc, asker) = view.speakers(&self.state.party, pc, asker);
         if let Some(dialog) = dialog {
+            let asker = named_user((self.library, view), &dialog, named, asker);
             self.state.talk.asked.push(Start {
                 owner,
                 pc,
                 asker,
+                partner,
                 dialog,
                 bark: false,
                 cue,

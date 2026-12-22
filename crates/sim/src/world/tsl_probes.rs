@@ -28,6 +28,7 @@
 use super::{Fighting, Id, SimWorld};
 use crate::combat::Sheet;
 use crate::input::{Seat, TickInput};
+use crate::math::DetFloat as _;
 use crate::probe::{Checks, check};
 use crate::script::{Pending, Regeneration};
 use crate::snapshot::{Kind, SimId, Snapshot, StatusKind};
@@ -1330,7 +1331,7 @@ fn restrict_holds() -> Result<String, String> {
             let z = body
                 .and_then(|body| body.player)
                 .map_or(floor, |ps| ps.origin[2]);
-            rise = rise.max(z - floor);
+            rise = rise.fmax(z - floor);
             sheath = body
                 .and_then(|body| body.fighter)
                 .map(|fighter| fighter.sheath);
@@ -1941,6 +1942,7 @@ fn level_up_dlg_world() -> Result<(SimWorld, crate::script::dialogue::Start), St
         owner: pc,
         pc,
         asker: pc,
+        partner: ObjectId::INVALID,
         dialog: "hold_dlg".into(),
         bark: false,
         cue: None,

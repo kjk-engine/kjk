@@ -4,33 +4,114 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.98.1, with rustfmt
 and clippy). rustup installs it on the first `cargo` call in the repo.
 
 ```bash
-cargo build -p launcher      # first build compiles Bevy: ~5 min cold
-cargo run -p launcher        # opens the kjk window
+cargo build -p launcher                  # default build (checks, no probes; ~5 min cold)
+cargo run -p launcher                    # opens the kjk window
+cargo kjk-probes                         # release build with `probes` (`kjk sim probes`, `kjk gui probes`, …)
+cargo probes sim probes --only "…"       # builds and runs a probe verb with `--features probes`
 ```
 
 The log's first `kjk_game` line names the render backend, adapter and
 driver: `render adapter backend=Vulkan adapter=… driver=…`.
 
-## Two crates: `game` and `launcher`
+## The crates of the programs
 
-- `crates/game` (package `game`, library `kjk_game`): the runtime. The
-  Bevy app (window, rendering, the play view, the screens, sound and
-  movies), the sim's host, and the sessions it hosts or joins. Its
-  `probes` feature builds the game's own checks and the layers' probes.
-- `crates/launcher` (package `launcher`, library and binary `kjk`): the
-  command line, the verbs that check and measure, the playthroughs and
-  chain, the probes. It builds on `game`; nothing in `game` names it.
-  `launcher`'s `probes` feature (on by default) turns on `game/probes`.
+- `crates/game` (package `game`, library `kjk_game`): the game without its
+  rendering hub. It holds the play view, the screens, sound and movies,
+  the sim's host, the sessions it hosts or joins, the passes after the
+  scene, and the plain data that the rendering reads (the scene's
+  components, the lights, the settings). Its `probes` feature builds the
+  game's own checks and the layers' probes.
+- `crates/game_render` (package and library `game_render`): the rendering
+  hub, above the game. It holds the main material and the main shader
+  (`odyssey.wesl` and its modules), the spawner of KOTOR's models, the
+  scene's passes, the shadows, the weather and the fog, the particles, the
+  warm-up of the pipelines, and the run of the game (`runtime`). The run
+  adds the game's plugins as five groups that the game exports
+  (`kjk_game::app_plugins`: the engine, the extras, the play, the screens
+  and the tools), each with the hub's own plugins passed in at their
+  places. The order of every plugin is therefore kept in the game. Nothing in
+  `game` names the hub. A view of the game that needs the hub, such as the
+  wardrobe or the armory, goes through the interfaces of
+  `kjk_game::model_spawn` and `kjk_game::model_fx`, which the hub answers.
+- `crates/kjk` (package `kjk`, library `kjk`): the command line, the verbs
+  that check and measure, the playthroughs and chain, the probes. It
+  builds on `game` and `game_render`; nothing in either names it. Its default features
+  enable `checks` (`kjk chain` and `kjk playthrough`, alongside
+  unconditional `kjk golden`, `kjk report replay`, `kjk module` and
+  `kjk play`) without compiling the layers' probe code. The opt-in
+  `probes` feature (`--features probes`, or the `cargo probes` /
+  `cargo kjk-probes` aliases in `.cargo/config.toml`) turns on
+  `game/probes`, the layers' probes, and the remaining checking verbs
+  (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
+  Studio, built on `game` and `game_render`.
+- `crates/launcher` (package `launcher`, the program `kjk`) and
+  `crates/studio` (package `studio`, the program `kjk-studio`): the two
+  programs. Each is a few lines that run its library with the rendering
+  systems in crates of their own (below). Each has the features of its
+  library under the same names and turns the library's on, so
+  `cargo build -p launcher --features probes` and
+  `cargo build -p studio --features disk-shaders` work as before. The
+  launcher's build script builds in the Windows icon and puts Steam's
+  library beside the program.
+
+A library and its program are separate packages because Cargo gives every
+dependency of a package to every target in it. A crate that only the
+program depends on would otherwise be a dependency of the library too, and
+an edit in it would compile the library again. The libraries' packages are
+named after their libraries, which the hot-patching tool needs.
+
+### Rendering systems in crates of their own
+
+A rendering system that can live apart from the hub is a crate above it,
+named for the system. `crates/game_grass`, whose package and library are
+both `game_grass`, holds the grass of the areas and its shader.
+`crates/game_effects` holds the effects drawn over the scene and its
+characters: the glow shells, the holograms, stealth, the target's glow,
+the fights' and the Force's effects, the area's laid-out effects and the
+dismemberment's cuts. Only the two programs depend on these crates.
+Neither the game, the hub nor the programs' libraries do, so an edit in a
+system compiles the system and the two programs, not the game or the hub.
+A new rendering system goes in a crate of its own when it can. It goes in
+the hub when the main material binds its data, as the rain's and the
+fog's are, because a system crate cannot yet add a module or a binding to
+the main shader. Each system crate reaches the game through one constant,
+`kjk_game::systems::SystemCrate`, which its programs hand to their
+libraries. [`SYSTEM-CRATES.md`](SYSTEM-CRATES.md) is the page for adding
+one: the crate, each field of that constant, and what a system crate must
+not do.
 
 Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
 
-Both stamp the commit as `KJK_GIT_SHA` (`crates/game/stamp.rs`). The
-binary's stamp watches every crate; the game's watches every crate but
-`launcher` and `approved_tests`, so a change to a verb does not rebuild the
-game, and a tree dirty only in a verb is stamped `-dirty` in the game's
-stamp (the one the network handshake compares) once the game next builds.
+The program `kjk` stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/build.rs`, through `crates/launcher/stamp.rs`,
+which every stamped program's build script reads). It hands the stamp to
+its library (`kjk::run`), which passes it to `game` at startup
+(`kjk_game::set_build_stamp`). The program `kjk-studio` stamps itself the
+same way (`crates/studio/build.rs`) and hands its stamp to `kjk_studio::run`.
+The stamp is taken in the program's package, because only that package
+reaches every crate the program is built from, the rendering systems in
+crates of their own among them. The libraries have no build script, so a
+commit does not compile them again. The save editor stamps itself too and
+reads the stamp in its own crate. `game/build.rs` does not watch git state
+or sibling crates, so editing unrelated crates or making a commit never
+rebuilds `game`.
+
+A program's build script runs again when the commit moves, or when a crate
+that the program is built from changes. Those crates are the ones that
+`Cargo.lock` lists under the program, with the patched crates in
+`third_party/`. Some crates build in files from outside their folders, such
+as the rulebook in `data/rules` and the lights in `data/lights`. A table in
+`stamp.rs` lists those files, and they are watched too. So are the files
+every program is built with: `Cargo.lock`, the workspace's `Cargo.toml`,
+`rust-toolchain.toml`, `.cargo/config.toml` and `stamp.rs` itself. The
+commit ends in `-dirty` when a file under one of these watched paths has
+changes that are not committed. Only files that git already tracks count,
+so a new file that was never added does not. A change anywhere else, such
+as in another program, the tests or the docs, neither reruns the script nor
+marks the program `-dirty`.
 
 Once per clone, install the pre-commit hook:
 
@@ -69,6 +150,59 @@ launcher --all-targets` from 4.7 s to 2.1 s; a change to the game
 (`scene.rs`) from 36 s to 28 s, clippy 7.3 s either way (the game is
 still one crate, which the verbs then build on).
 
+Measured on 2026-12-13 on the 12-core Mac at commit `11f866516`, from a
+warm seeded `target/` with `cargo build --release --timings -p launcher
+--bin kjk`. Each run changed one string literal inside a function body and
+reverted it afterwards.
+
+- **One-line change in `sim` (`crates/sim/src/rate.rs`), default features
+  (load average 5.10 25.22 24.13):** 54.20 s total. Cargo rebuilt `sim`
+  (16.56 s), `game` build script (0.38 s), `launcher` build script (0.60 s),
+  `commands` (0.31 s), `saves` (0.91 s), `session` (1.15 s), `net` (1.14 s),
+  `game` (35.30 s), `launcher` library (33.78 s), and the `kjk` binary
+  (2.83 s). Because Cargo pipelines metadata, `game` started at 7.35 s and
+  `launcher` started at 17.57 s, so the critical path ran through `sim`,
+  `session`, `net`, `game`, `launcher`, and the `kjk` binary.
+- **Same change in `sim`, built with `--no-default-features --features
+  steam,wasm-mods` to leave out the probes (load average 4.97 17.16
+  21.08):** 40.88 s total. Leaving out `probes` cut `sim` from 16.56 s to
+  4.39 s and the `launcher` library from 33.78 s to 5.70 s. The other
+  rebuilt crates were `game` build script (0.59 s), `launcher` build script
+  (0.41 s), `commands` (0.32 s), `saves` (0.66 s), `session` (1.02 s),
+  `net` (0.67 s), `game` (33.22 s), and the `kjk` binary (2.54 s).
+- **One-line change in `studio` (`crates/studio/src/main.rs`), default
+  features (load average 5.62 13.47 18.42):** 36.81 s total. Neither `game`
+  nor `launcher` depends on `studio`, but `crates/game/build.rs` watches
+  `crates/studio` and reran in 0.35 s, which rebuilt `game` (32.87 s),
+  the `launcher` library (4.88 s), and the `kjk` binary (2.67 s).
+
+Measured on 2026-12-14 on Google Colab (12-core NVIDIA L4 GPU VM, mold linker)
+at `8d512500a` after moving the commit stamp into `launcher` and splitting
+`checks` (default) from `probes` (opt-in):
+
+- **Baseline (`probes` default, before moving the commit stamp):** a one-line
+  edit in `studio` took 23.05 s (`game` 17.73 s, `launcher` lib 7.03 s,
+  `kjk` bin 1.14 s); a one-line edit in `sim` took 37.18 s (`sim` 10.49 s,
+  `game` 20.04 s, `launcher` lib 8.10 s, `kjk` bin 1.16 s).
+- **After moving the commit stamp, with `probes` still on:** `studio` edit
+  dropped to 0.65 s (0 crates rebuilt); `sim` edit stayed 37.30 s (`sim`
+  10.77 s, `game` 20.39 s, `launcher` lib 7.89 s, `kjk` bin 1.10 s).
+- **After splitting `checks` (default) from `probes` (opt-in):** `studio` edit
+  took 0.63 s (0 crates rebuilt); `sim` edit dropped to 26.32 s (`sim`
+  6.07 s, `game` 17.55 s, `launcher` lib 2.76 s, `kjk` bin 1.11 s), within
+  0.07 s of `--no-default-features --features steam,wasm-mods` (26.25 s) while
+  keeping `kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`,
+  `kjk module`, and `kjk play` in the default binary.
+
+`cargo kjk-probes` and `cargo test --release -p approved_tests --features
+rig` build the game with the same features, so the tests reuse the game
+that `cargo kjk-probes` built. For that, the game's `probes` feature also
+turns on the probes of the layers that only the approved tests run
+(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+Windows icon file itself, so the tests' build does not turn on the `image`
+crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+approved_tests` does not build the game at all.
+
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
 from `origin/main`, kept in `~/Library/Caches/kjk-seed/target`. On macOS
@@ -96,6 +230,136 @@ in, so a clone never reuses it, and it is most of a build folder's size.
 Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
+
+### Compiled crates that worktrees use together
+
+A compiler cache such as `sccache` can take a crate that one worktree
+compiled and use it in another worktree. This works only when the compiled
+crate does not hold the path of its checkout. When it does, the crate and
+every crate that depends on it are compiled again in each worktree.
+
+So a library crate must not build in `env!("CARGO_MANIFEST_DIR")`:
+
+- To find a file of the checkout while the program runs, use
+  `ui::catalogue::root()`.
+- `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` is fine. It
+  builds in the file's text and not its path.
+- A build script that writes Rust source writes the text of a data file
+  into it, and not the file's path.
+
+Programs, build scripts and tests may build in the path, because no other
+crate depends on them.
+
+### A build for look work
+
+While you work on the look of the game, build with these two aliases:
+
+```bash
+cargo kjk-dev       # target/dev/release/kjk
+cargo studio-dev    # target/dev/release/kjk-studio
+```
+
+Both turn on the `disk-shaders` feature (below), and both build our own
+crates without rustc's local ThinLTO. In the release profile, rustc runs
+ThinLTO over all of a crate's code generation units after every edit,
+however small the edit. For the game, that is most of what a one-line
+change costs. The aliases run `crates/dev_build`, which builds with
+`-C lto=off` for the workspace's own crates only, through cargo's workspace
+wrapper. The dependencies keep their release flags. The code is the
+release code except for inlining between a crate's code generation units,
+so it runs slower by an amount nobody has measured.
+
+These builds go into `target/dev/`, so a release build never picks up a
+crate built without ThinLTO. The first time, `target/dev/release` starts as
+a copy of `target/release`: an APFS clone on macOS, which takes seconds and
+no disk. So the dependencies are never compiled again, and the first build
+compiles only our own crates. On Linux the copy shares its blocks with
+`target/release` only on a file system that can, such as Btrfs or XFS. On
+other file systems, such as ext4, it is a full copy of `target/release`,
+which can take tens of gigabytes. On Windows it is always a full copy. Build once with `cargo build --release`
+before the first `cargo kjk-dev` in a new worktree. After a change to
+`Cargo.lock` or to the toolchain, each folder compiles the changed
+dependencies once.
+
+On macOS, each of the two programs also carries an Info.plist with a
+bundle identifier of its own: `io.github.kjk.dev` for `kjk` and
+`io.github.kjk.dev.studio` for kjk Studio. The linker writes it into the
+program (`-sectcreate __TEXT __info_plist`), so the program needs no app
+bundle around it. Metal then keeps the program's compiled shaders in a
+folder of their own, such as
+`$(getconf DARWIN_USER_CACHE_DIR)io.github.kjk.dev.studio`. A program
+without a bundle identifier shares Metal's one cache folder with every
+other such program on the Mac, and that folder misses often. The first
+start after a shader change still compiles everything once.
+
+#### The first launch of a new program
+
+macOS checks every program the first time it runs it. The check is made
+once per file, not once per boot, and every link makes a new file. So
+every build of kjk Studio or `kjk` pays it at its next start. The system's
+log shows three parts. First, syspolicyd looks for a notarization ticket
+online. Second, it validates the program's signature over the whole file.
+Third, XProtect scans the whole file with its malware rules. A second
+launch of the same file skips all three.
+
+The linker signs each program with an ad hoc signature of its own. On
+macOS, `cargo kjk-dev` and `cargo studio-dev` sign each program again with
+`codesign` right after its link. In our measurements, a program signed
+again this way passed the first launch's check faster than one that kept
+the linker's signature. A program that codesign cannot sign keeps the
+linker's signature and still runs, and the build says so with a warning.
+
+`KJK_DEV_STRIP_SYMBOLS=1` also leaves the programs' local symbols out
+(`-Wl,-x`). The programs are then smaller, and in our measurements their
+first launch was shorter still. The cost is that a panic's backtrace then
+shows no function names, because these builds carry no debug information
+and the symbols are the only source of the names. So it is off by default.
+Turn it on for a loop that restarts the program many times and does not
+read backtraces. A change of the setting links the program being built
+again. The other program keeps the choice of its own last link until it is
+built. Two builds of one program at once in one worktree with different
+settings are not supported. On Linux and Windows the development build
+neither signs nor strips the programs, so the setting does nothing there.
+
+The XProtect scan remains in every case. Only a system setting removes
+it, and the project does not ask anyone to change one. These builds never
+reach players: `cargo xtask dist` and the plain release build are not
+signed again or stripped this way.
+
+Use the plain release build (`cargo build --release ...`) for every
+measurement, for pictures that go into a pull request, and for anything
+compared with an earlier build.
+
+### Shaders read from disk
+
+A normal build puts every shader of the game into the program. Cargo then
+counts each `.wesl` file as a source of its crate, so a change to a shader
+rebuilds that crate, even when `KJK_SHADER_DIR=src` already makes the
+running game read its shaders from disk. The `disk-shaders` feature leaves
+the shaders out of the program:
+
+```bash
+cargo build --release -p launcher --features disk-shaders
+```
+
+A `kjk` built this way reads each shader from `KJK_SHADER_DIR` when that
+folder holds it, and otherwise from its crate's source folder in the
+checkout it was built from: `crates/game/src` for the game's own shaders,
+`crates/game_render/src` for the main shader and the hub's, and a system
+crate's `src` for that system's. A `KJK_SHADER_DIR` that is not a folder stops it at the
+start. It also watches the files it read and compiles a changed shader
+again while it runs, as `KJK_SHADER_DIR=src` does. A change to a shader
+then rebuilds nothing. One shader is the exception: frame generation hands
+`frame_gen/fg_present_compose.wgsl` to wgpu itself, so a change to it
+takes effect only when kjk starts again. The commit stamp of such a build leaves the shaders
+out too, so its `-dirty` mark ignores changes to them. kjk Studio takes
+the same feature:
+`cargo build --release -p studio --features disk-shaders`.
+
+Use it only for look-dev work. A copy of such a binary, kept to compare
+with a later build, would draw with the checkout's shaders as they are
+today, not with its own. Player packages (`cargo xtask dist`) and the
+default build never turn it on.
 
 ## Windows
 

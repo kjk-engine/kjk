@@ -95,7 +95,7 @@ impl<'a> SceneProp<'a> {
 const PROP_GLOW: f32 = 0.45;
 
 /// How much stronger a baked lightmap shows than it is stored
-/// (`BAKED_GAIN` in `odyssey.wesl`).
+/// (`BAKED_GAIN` in `odyssey_bindings.wesl`).
 const BAKED_GAIN: f32 = 2.0;
 
 /// How far over the floor (metres) a prop's light is read: where the light
@@ -122,7 +122,7 @@ fn room_glow(scene: &LoadedScene, floor: Option<(usize, bevy::math::Vec3)>) -> O
                 .to_array(),
         );
     }
-    use crate::fitted_lights::Mode;
+    use crate::light_mode::Mode;
     let kept = match scene.lighting_mode {
         Mode::Off => 1.0,
         Mode::Baked => BAKED_GAIN,
@@ -638,6 +638,7 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
         })
         .collect();
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -830,6 +831,7 @@ pub fn panel_mesh(texture: &str, size: [f32; 3], tile: f32, offset: [f32; 2]) ->
 /// A model named `name` with one node at rest and nothing else.
 fn one_node(name: &str) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -901,7 +903,7 @@ pub fn add(
 ) -> (Vec<Option<usize>>, Vec<String>) {
     let mut indices = Vec::new();
     let mut notes = Vec::new();
-    let under_bake = scene.lighting_mode == crate::fitted_lights::Mode::Baked;
+    let under_bake = scene.lighting_mode == crate::light_mode::Mode::Baked;
     let bakes = if under_bake && !props.is_empty() {
         baked_props(bake_sources)
     } else {

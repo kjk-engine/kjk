@@ -1,0 +1,953 @@
+//! Geometry preparation operations for `kjk mdl pack`:
+//! - Strict vertex deduplication (weld epsilon `1e-5`)
+//! - MikkTSpace-compatible angle-weighted tangent-space generation
+//! - `> 16`-bone `SKIN` mesh greedy triangle partitioning
+//! - Forsyth linear-speed vertex-cache triangle optimization
+//! - Backface offset duplication for single-sided hair meshes
+//! - Procedural C² quintic `smootherstep` curved-rim dangly constraint baker
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::sidecar::CurvedRimMeta;
+
+/// Intermediate mesh representation in KOTOR Z-up space used during `pack`.
+#[derive(Debug, Clone)]
+pub struct PreparedMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uv1: Vec<[f32; 2]>,
+    pub uv2: Vec<[f32; 2]>,
+    pub triangles: Vec<[u32; 3]>,
+    /// Per-vertex `(node_indices, weights)` referencing model node indices (not yet mapped to 0..16 slots).
+    pub skin_node_indices: Vec<[u16; 4]>,
+    pub skin_weights: Vec<[f32; 4]>,
+    /// Per-vertex dangly constraints in `0.0..=255.0`.
+    pub dangly_constraints: Vec<f32>,
+}
+
+/// Quantized deduplication key for strict vertex welding (`1e-5` epsilon).
+#[derive(Hash, PartialEq, Eq)]
+struct VertexKey {
+    pos: [i32; 3],
+    norm: [i32; 3],
+    uv1: [i32; 2],
+    uv2: [i32; 2],
+    joints: [u16; 4],
+    weights: [i32; 4],
+    constraint: i32,
+}
+
+fn quant(v: f32, inv_eps: f32) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v * inv_eps).round() as i32
+}
+
+/// Deduplicates vertices strictly on `(pos, normal, uv1, uv2, skin, dangly)` with
+/// epsilon `1e-5` and drops degenerate triangles (`a == b || b == c || c == a`).
+pub fn deduplicate_mesh(mesh: &PreparedMesh) -> PreparedMesh {
+    const INV_EPS: f32 = 1e5;
+    let has_uv2 = mesh.uv2.len() == mesh.positions.len();
+    let has_skin = mesh.skin_node_indices.len() == mesh.positions.len()
+        && mesh.skin_weights.len() == mesh.positions.len();
+    let has_dangly = mesh.dangly_constraints.len() == mesh.positions.len();
+
+    let mut map: HashMap<VertexKey, u32> = HashMap::with_capacity(mesh.positions.len());
+    let mut remap = vec![0u32; mesh.positions.len()];
+
+    let mut positions = Vec::with_capacity(mesh.positions.len());
+    let mut normals = Vec::with_capacity(mesh.normals.len());
+    let mut uv1 = Vec::with_capacity(mesh.uv1.len());
+    let mut uv2 = if has_uv2 {
+        Vec::with_capacity(mesh.uv2.len())
+    } else {
+        Vec::new()
+    };
+    let mut skin_node_indices = if has_skin {
+        Vec::with_capacity(mesh.skin_node_indices.len())
+    } else {
+        Vec::new()
+    };
+    let mut skin_weights = if has_skin {
+        Vec::with_capacity(mesh.skin_weights.len())
+    } else {
+        Vec::new()
+    };
+    let mut dangly_constraints = if has_dangly {
+        Vec::with_capacity(mesh.dangly_constraints.len())
+    } else {
+        Vec::new()
+    };
+
+    for (i, remap_slot) in remap.iter_mut().enumerate().take(mesh.positions.len()) {
+        let p = mesh.positions[i];
+        let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let u1 = mesh.uv1.get(i).copied().unwrap_or([0.0, 0.0]);
+        let u2 = if has_uv2 { mesh.uv2[i] } else { [0.0, 0.0] };
+        let j = if has_skin {
+            mesh.skin_node_indices[i]
+        } else {
+            [0; 4]
+        };
+        let w = if has_skin {
+            mesh.skin_weights[i]
+        } else {
+            [0.0; 4]
+        };
+        let c = if has_dangly {
+            mesh.dangly_constraints[i]
+        } else {
+            0.0
+        };
+
+        let key = VertexKey {
+            pos: [
+                quant(p[0], INV_EPS),
+                quant(p[1], INV_EPS),
+                quant(p[2], INV_EPS),
+            ],
+            norm: [
+                quant(n[0], INV_EPS),
+                quant(n[1], INV_EPS),
+                quant(n[2], INV_EPS),
+            ],
+            uv1: [quant(u1[0], INV_EPS), quant(u1[1], INV_EPS)],
+            uv2: [quant(u2[0], INV_EPS), quant(u2[1], INV_EPS)],
+            joints: j,
+            weights: [
+                quant(w[0], INV_EPS),
+                quant(w[1], INV_EPS),
+                quant(w[2], INV_EPS),
+                quant(w[3], INV_EPS),
+            ],
+            constraint: quant(c, 1e3),
+        };
+
+        let new_idx = *map.entry(key).or_insert_with(|| {
+            let idx = positions.len() as u32;
+            positions.push(p);
+            normals.push(n);
+            uv1.push(u1);
+            if has_uv2 {
+                uv2.push(u2);
+            }
+            if has_skin {
+                skin_node_indices.push(j);
+                skin_weights.push(w);
+            }
+            if has_dangly {
+                dangly_constraints.push(c);
+            }
+            idx
+        });
+        *remap_slot = new_idx;
+    }
+
+    let mut triangles = Vec::with_capacity(mesh.triangles.len());
+    for &[a, b, c] in &mesh.triangles {
+        let (Some(&na), Some(&nb), Some(&nc)) = (
+            remap.get(a as usize),
+            remap.get(b as usize),
+            remap.get(c as usize),
+        ) else {
+            continue;
+        };
+        if na != nb && nb != nc && nc != na {
+            triangles.push([na, nb, nc]);
+        }
+    }
+
+    PreparedMesh {
+        positions,
+        normals,
+        uv1,
+        uv2,
+        triangles,
+        skin_node_indices,
+        skin_weights,
+        dangly_constraints,
+    }
+}
+
+/// Computes smooth area-weighted vertex normals if a mesh lacks normals.
+pub fn compute_vertex_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
+    let mut accum = vec![Vec3::ZERO; positions.len()];
+    for &[a, b, c] in triangles {
+        let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if ia >= positions.len() || ib >= positions.len() || ic >= positions.len() {
+            continue;
+        }
+        let pa = Vec3::from_array(positions[ia]);
+        let pb = Vec3::from_array(positions[ib]);
+        let pc = Vec3::from_array(positions[ic]);
+        let cross = (pb - pa).cross(pc - pa);
+        accum[ia] += cross;
+        accum[ib] += cross;
+        accum[ic] += cross;
+    }
+    accum
+        .into_iter()
+        .map(|n| {
+            let len = n.length();
+            if len.is_finite() && len > 1e-12 {
+                (n / len).to_array()
+            } else {
+                [0.0, 0.0, 1.0]
+            }
+        })
+        .collect()
+}
+
+/// MikkTSpace-compatible angle-weighted tangent space generator.
+///
+/// Returns `(mdx_basis, gltf_tangents)`:
+/// - `mdx_basis[i] = [bitangent, tangent, normal]` (orthonormal frame for Odyssey MDX `tangent1`)
+/// - `gltf_tangents[i] = [tx, ty, tz, sign]` where `bitangent = cross(normal, tangent) * sign`
+pub fn compute_tangent_basis(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    triangles: &[[u32; 3]],
+) -> (Vec<[[f32; 3]; 3]>, Vec<[f32; 4]>) {
+    let n = positions.len();
+    let mut tan_accum = vec![Vec3::ZERO; n];
+    let mut bitan_accum = vec![Vec3::ZERO; n];
+
+    if uvs.len() == n {
+        for &[ia, ib, ic] in triangles {
+            let (a, b, c) = (ia as usize, ib as usize, ic as usize);
+            if a >= n || b >= n || c >= n {
+                continue;
+            }
+            let p0 = Vec3::from_array(positions[a]);
+            let p1 = Vec3::from_array(positions[b]);
+            let p2 = Vec3::from_array(positions[c]);
+            let uv0 = Vec2::from_array(uvs[a]);
+            let uv1 = Vec2::from_array(uvs[b]);
+            let uv2 = Vec2::from_array(uvs[c]);
+
+            let e1 = p1 - p0;
+            let e2 = p2 - p0;
+            let duv1 = uv1 - uv0;
+            let duv2 = uv2 - uv0;
+            let det = duv1.x * duv2.y - duv1.y * duv2.x;
+            if !det.is_finite() || det.abs() < 1e-12 {
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let face_t = ((e1 * duv2.y - e2 * duv1.y) * inv_det).normalize_or_zero();
+            let face_b = ((e2 * duv1.x - e1 * duv2.x) * inv_det).normalize_or_zero();
+
+            // Corner-angle weighting (MikkTSpace-style).
+            let corners = [
+                (
+                    a,
+                    (p1 - p0).normalize_or_zero(),
+                    (p2 - p0).normalize_or_zero(),
+                ),
+                (
+                    b,
+                    (p2 - p1).normalize_or_zero(),
+                    (p0 - p1).normalize_or_zero(),
+                ),
+                (
+                    c,
+                    (p0 - p2).normalize_or_zero(),
+                    (p1 - p2).normalize_or_zero(),
+                ),
+            ];
+            for (vi, d1, d2) in corners {
+                let angle = d1.dot(d2).clamp(-1.0, 1.0).acos();
+                if angle.is_finite() && angle > 0.0 {
+                    tan_accum[vi] += face_t * angle;
+                    bitan_accum[vi] += face_b * angle;
+                }
+            }
+        }
+    }
+
+    let mut mdx_basis = Vec::with_capacity(n);
+    let mut gltf_tangents = Vec::with_capacity(n);
+    for i in 0..n {
+        let normal = normals
+            .get(i)
+            .copied()
+            .map(Vec3::from_array)
+            .unwrap_or(Vec3::Z)
+            .normalize_or_zero();
+        let normal = if normal.length_squared() < 1e-6 {
+            Vec3::Z
+        } else {
+            normal
+        };
+
+        let raw_t = tan_accum[i];
+        let ortho_t = raw_t - normal * normal.dot(raw_t);
+        let tangent = if ortho_t.length_squared() > 1e-10 {
+            ortho_t.normalize()
+        } else {
+            // Deterministic orthogonal fallback for degenerate UVs.
+            let ref_axis = if normal.z.abs() < 0.9 {
+                Vec3::Z
+            } else {
+                Vec3::X
+            };
+            ref_axis.cross(normal).normalize()
+        };
+
+        let sign = if normal.cross(tangent).dot(bitan_accum[i]) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let bitangent = normal.cross(tangent) * sign;
+
+        mdx_basis.push([bitangent.to_array(), tangent.to_array(), normal.to_array()]);
+        gltf_tangents.push([tangent.x, tangent.y, tangent.z, sign]);
+    }
+
+    (mdx_basis, gltf_tangents)
+}
+
+/// One compacted skin partition with at most `16` unique bones.
+#[derive(Debug, Clone)]
+pub struct SkinPartition {
+    pub mesh: PreparedMesh,
+    /// Ordered list of model node indices for slots `0..bone_nodes.len()` (`<= 16`).
+    pub bone_nodes: Vec<u16>,
+    /// Per-vertex 4 bone slots (`0..bone_nodes.len()`, or `-1.0` when weight is 0).
+    pub vertex_slots: Vec<[f32; 4]>,
+    pub vertex_weights: Vec<[f32; 4]>,
+}
+
+/// Partitioning error returned in strict mode when a `SKIN` mesh exceeds 16 bones.
+#[derive(Debug, Clone)]
+pub struct SkinLimitError {
+    pub bone_vertex_counts: Vec<(u16, usize)>,
+}
+
+/// Partitions a skinned [`PreparedMesh`] into one or more [`SkinPartition`]s, each
+/// referencing at most `max_bones` (16) unique bones.
+///
+/// When `auto_split` is `false` and the mesh uses more than `max_bones` bones,
+/// returns `Err(SkinLimitError)` with per-bone vertex counts instead of silently
+/// dropping bone weights.
+pub fn partition_skin_mesh(
+    mesh: &PreparedMesh,
+    max_bones: usize,
+    auto_split: bool,
+) -> Result<Vec<SkinPartition>, SkinLimitError> {
+    let vcount = mesh.positions.len();
+    let mut bone_counts: BTreeMap<u16, usize> = BTreeMap::new();
+    for vi in 0..vcount {
+        let joints = mesh.skin_node_indices[vi];
+        let weights = mesh.skin_weights[vi];
+        let mut seen_on_v = [None; 4];
+        for k in 0..4 {
+            if weights[k] > 0.0 {
+                let b = joints[k];
+                if !seen_on_v.contains(&Some(b)) {
+                    seen_on_v[k] = Some(b);
+                    *bone_counts.entry(b).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    if bone_counts.len() <= max_bones {
+        let all_tris: Vec<usize> = (0..mesh.triangles.len()).collect();
+        return Ok(vec![build_partition(mesh, &all_tris)]);
+    }
+
+    if !auto_split {
+        let mut list: Vec<(u16, usize)> = bone_counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return Err(SkinLimitError {
+            bone_vertex_counts: list,
+        });
+    }
+
+    // Compute per-triangle bone set (up to 12 bones per triangle).
+    let tri_bones: Vec<Vec<u16>> = mesh
+        .triangles
+        .iter()
+        .map(|&[a, b, c]| {
+            let mut set = BTreeSet::new();
+            for v in [a as usize, b as usize, c as usize] {
+                if v < vcount {
+                    for k in 0..4 {
+                        if mesh.skin_weights[v][k] > 0.0 {
+                            set.insert(mesh.skin_node_indices[v][k]);
+                        }
+                    }
+                }
+            }
+            set.into_iter().collect()
+        })
+        .collect();
+
+    // Greedy bin-packing: grow each partition by picking triangles that add the
+    // fewest new bones (0 first, then minimal delta) until no remaining triangle
+    // fits within `max_bones`.
+    let mut remaining: Vec<usize> = (0..mesh.triangles.len()).collect();
+    let mut partitions: Vec<SkinPartition> = Vec::new();
+
+    while !remaining.is_empty() {
+        let mut current_bones: BTreeSet<u16> = BTreeSet::new();
+        let mut current_tris: Vec<usize> = Vec::new();
+
+        // Seed with the first remaining triangle.
+        let seed = remaining.swap_remove(0);
+        for &b in &tri_bones[seed] {
+            current_bones.insert(b);
+        }
+        current_tris.push(seed);
+
+        loop {
+            // Fast pass: absorb every remaining triangle already covered by `current_bones`.
+            let mut absorbed = false;
+            let mut i = 0;
+            while i < remaining.len() {
+                let ti = remaining[i];
+                if tri_bones[ti].iter().all(|b| current_bones.contains(b)) {
+                    current_tris.push(remaining.swap_remove(i));
+                    absorbed = true;
+                } else {
+                    i += 1;
+                }
+            }
+
+            if remaining.is_empty() || current_bones.len() >= max_bones {
+                break;
+            }
+
+            // Pick the remaining triangle that adds the fewest new bones and still fits.
+            let mut best_pos: Option<usize> = None;
+            let mut best_add = usize::MAX;
+            for (pos, &ti) in remaining.iter().enumerate() {
+                let add = tri_bones[ti]
+                    .iter()
+                    .filter(|b| !current_bones.contains(b))
+                    .count();
+                if current_bones.len() + add <= max_bones && add < best_add {
+                    best_add = add;
+                    best_pos = Some(pos);
+                    if add == 1 {
+                        break;
+                    }
+                }
+            }
+
+            if let Some(pos) = best_pos {
+                let ti = remaining.swap_remove(pos);
+                for &b in &tri_bones[ti] {
+                    current_bones.insert(b);
+                }
+                current_tris.push(ti);
+            } else if !absorbed {
+                break;
+            }
+        }
+
+        current_tris.sort_unstable();
+        partitions.push(build_partition(mesh, &current_tris));
+    }
+
+    Ok(partitions)
+}
+
+fn build_partition(mesh: &PreparedMesh, tri_indices: &[usize]) -> SkinPartition {
+    let has_uv2 = mesh.uv2.len() == mesh.positions.len();
+    let has_dangly = mesh.dangly_constraints.len() == mesh.positions.len();
+
+    let mut vert_remap: HashMap<u32, u32> = HashMap::new();
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv1 = Vec::new();
+    let mut uv2 = Vec::new();
+    let mut skin_node_indices = Vec::new();
+    let mut skin_weights = Vec::new();
+    let mut dangly_constraints = Vec::new();
+    let mut triangles = Vec::with_capacity(tri_indices.len());
+    let mut bone_set: BTreeSet<u16> = BTreeSet::new();
+
+    for &ti in tri_indices {
+        let tri = mesh.triangles[ti];
+        let mut new_tri = [0u32; 3];
+        for (corner, &old_v) in tri.iter().enumerate() {
+            let new_v = *vert_remap.entry(old_v).or_insert_with(|| {
+                let idx = positions.len() as u32;
+                let ov = old_v as usize;
+                positions.push(mesh.positions[ov]);
+                normals.push(mesh.normals.get(ov).copied().unwrap_or([0.0, 0.0, 1.0]));
+                uv1.push(mesh.uv1.get(ov).copied().unwrap_or([0.0, 0.0]));
+                if has_uv2 {
+                    uv2.push(mesh.uv2[ov]);
+                }
+                let joints = mesh.skin_node_indices[ov];
+                let weights = mesh.skin_weights[ov];
+                for k in 0..4 {
+                    if weights[k] > 0.0 {
+                        bone_set.insert(joints[k]);
+                    }
+                }
+                skin_node_indices.push(joints);
+                skin_weights.push(weights);
+                if has_dangly {
+                    dangly_constraints.push(mesh.dangly_constraints[ov]);
+                }
+                idx
+            });
+            new_tri[corner] = new_v;
+        }
+        triangles.push(new_tri);
+    }
+
+    let bone_nodes: Vec<u16> = bone_set.into_iter().collect();
+    let bone_to_slot: HashMap<u16, f32> = bone_nodes
+        .iter()
+        .enumerate()
+        .map(|(slot, &node)| (node, slot as f32))
+        .collect();
+
+    let mut vertex_slots = Vec::with_capacity(positions.len());
+    let mut vertex_weights = Vec::with_capacity(positions.len());
+    for i in 0..positions.len() {
+        let mut slots = [-1.0f32; 4];
+        let mut weights = [0.0f32; 4];
+        let mut sum = 0.0f32;
+        for k in 0..4 {
+            let w = skin_weights[i][k];
+            if w > 0.0
+                && let Some(&slot) = bone_to_slot.get(&skin_node_indices[i][k])
+            {
+                slots[k] = slot;
+                weights[k] = w;
+                sum += w;
+            }
+        }
+        if sum > 0.0 {
+            for w in &mut weights {
+                *w /= sum;
+            }
+        } else if !bone_nodes.is_empty() {
+            slots[0] = 0.0;
+            weights[0] = 1.0;
+        }
+        vertex_slots.push(slots);
+        vertex_weights.push(weights);
+    }
+
+    SkinPartition {
+        mesh: PreparedMesh {
+            positions,
+            normals,
+            uv1,
+            uv2,
+            triangles,
+            skin_node_indices,
+            skin_weights,
+            dangly_constraints,
+        },
+        bone_nodes,
+        vertex_slots,
+        vertex_weights,
+    }
+}
+
+/// Tom Forsyth linear-speed vertex-cache triangle reordering (`--optimize-cache`).
+pub fn optimize_vertex_cache(vertex_count: usize, triangles: &[[u32; 3]]) -> Vec<[u32; 3]> {
+    const CACHE_SIZE: usize = 32;
+    let tri_count = triangles.len();
+    if tri_count <= 2 || vertex_count == 0 {
+        return triangles.to_vec();
+    }
+
+    // Build vertex -> incident triangles adjacency.
+    let mut valence = vec![0u32; vertex_count];
+    for &[a, b, c] in triangles {
+        for v in [a as usize, b as usize, c as usize] {
+            if v < vertex_count {
+                valence[v] += 1;
+            }
+        }
+    }
+    let mut offsets = vec![0usize; vertex_count + 1];
+    for v in 0..vertex_count {
+        offsets[v + 1] = offsets[v] + valence[v] as usize;
+    }
+    let mut v_tris = vec![0usize; offsets[vertex_count]];
+    let mut cursor = offsets[..vertex_count].to_vec();
+    for (ti, &[a, b, c]) in triangles.iter().enumerate() {
+        for v in [a as usize, b as usize, c as usize] {
+            if v < vertex_count {
+                v_tris[cursor[v]] = ti;
+                cursor[v] += 1;
+            }
+        }
+    }
+
+    let score_vertex = |cache_pos: i32, active_tris: u32| -> f32 {
+        if active_tris == 0 {
+            return -1.0;
+        }
+        let mut score = if cache_pos < 0 {
+            0.0
+        } else if cache_pos < 3 {
+            0.75
+        } else {
+            let s = 1.0 - (cache_pos - 3) as f32 / (CACHE_SIZE - 3) as f32;
+            s.max(0.0).powf(1.5)
+        };
+        score += 2.0 * (active_tris as f32).powf(-0.5);
+        score
+    };
+
+    let mut active_tris = valence;
+    let mut cache_pos = vec![-1i32; vertex_count];
+    let mut v_score: Vec<f32> = (0..vertex_count)
+        .map(|v| score_vertex(-1, active_tris[v]))
+        .collect();
+    let mut t_score: Vec<f32> = triangles
+        .iter()
+        .map(|&[a, b, c]| {
+            v_score.get(a as usize).copied().unwrap_or(0.0)
+                + v_score.get(b as usize).copied().unwrap_or(0.0)
+                + v_score.get(c as usize).copied().unwrap_or(0.0)
+        })
+        .collect();
+    let mut emitted = vec![false; tri_count];
+    let mut cache: Vec<usize> = Vec::with_capacity(CACHE_SIZE + 3);
+    let mut out = Vec::with_capacity(tri_count);
+    let mut scan_hint = 0usize;
+
+    let find_best_unemitted =
+        |scan: &mut usize, emitted: &[bool], t_score: &[f32]| -> Option<usize> {
+            while *scan < emitted.len() && emitted[*scan] {
+                *scan += 1;
+            }
+            let mut best = None;
+            let mut best_s = f32::NEG_INFINITY;
+            for ti in *scan..emitted.len() {
+                if !emitted[ti] && t_score[ti] > best_s {
+                    best_s = t_score[ti];
+                    best = Some(ti);
+                }
+            }
+            best
+        };
+
+    let mut next_tri = find_best_unemitted(&mut scan_hint, &emitted, &t_score);
+    while let Some(ti) = next_tri {
+        emitted[ti] = true;
+        let tri = triangles[ti];
+        out.push(tri);
+
+        // Decrement active valence and move vertices to front of LRU cache.
+        let mut touched_verts = Vec::with_capacity(CACHE_SIZE + 3);
+        for v in [tri[0] as usize, tri[1] as usize, tri[2] as usize] {
+            if v < vertex_count {
+                active_tris[v] = active_tris[v].saturating_sub(1);
+                if let Some(pos) = cache.iter().position(|&cv| cv == v) {
+                    cache.remove(pos);
+                }
+                cache.insert(0, v);
+            }
+        }
+        // Update cache positions & collect all vertices whose score may have changed.
+        for (pos, &v) in cache.iter().enumerate() {
+            cache_pos[v] = if pos < CACHE_SIZE { pos as i32 } else { -1 };
+            touched_verts.push(v);
+        }
+        cache.truncate(CACHE_SIZE);
+
+        let mut best_local: Option<(usize, f32)> = None;
+        for &v in &touched_verts {
+            let old = v_score[v];
+            let new = score_vertex(cache_pos[v], active_tris[v]);
+            let delta = new - old;
+            v_score[v] = new;
+            for &inc_ti in &v_tris[offsets[v]..offsets[v + 1]] {
+                if !emitted[inc_ti] {
+                    t_score[inc_ti] += delta;
+                    if best_local.is_none_or(|(_, s)| t_score[inc_ti] > s) {
+                        best_local = Some((inc_ti, t_score[inc_ti]));
+                    }
+                }
+            }
+        }
+
+        next_tri = best_local
+            .map(|(ti, _)| ti)
+            .or_else(|| find_best_unemitted(&mut scan_hint, &emitted, &t_score));
+    }
+
+    out
+}
+
+/// Duplicates every triangle with reversed winding, flipped normal, and position
+/// offset along `-normal * offset_m` (for single-sided hair meshes).
+pub fn apply_backface_offset(mesh: &mut PreparedMesh, offset_m: f32) {
+    let orig_v = mesh.positions.len();
+    let orig_t = mesh.triangles.len();
+    let has_uv2 = mesh.uv2.len() == orig_v;
+    let has_skin = mesh.skin_node_indices.len() == orig_v && mesh.skin_weights.len() == orig_v;
+    let has_dangly = mesh.dangly_constraints.len() == orig_v;
+
+    mesh.positions.reserve(orig_v);
+    mesh.normals.reserve(orig_v);
+    mesh.uv1.reserve(orig_v);
+    if has_uv2 {
+        mesh.uv2.reserve(orig_v);
+    }
+    if has_skin {
+        mesh.skin_node_indices.reserve(orig_v);
+        mesh.skin_weights.reserve(orig_v);
+    }
+    if has_dangly {
+        mesh.dangly_constraints.reserve(orig_v);
+    }
+
+    for i in 0..orig_v {
+        let p = mesh.positions[i];
+        let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
+        mesh.positions.push([
+            p[0] - n[0] * offset_m,
+            p[1] - n[1] * offset_m,
+            p[2] - n[2] * offset_m,
+        ]);
+        mesh.normals.push([-n[0], -n[1], -n[2]]);
+        mesh.uv1
+            .push(mesh.uv1.get(i).copied().unwrap_or([0.0, 0.0]));
+        if has_uv2 {
+            mesh.uv2.push(mesh.uv2[i]);
+        }
+        if has_skin {
+            mesh.skin_node_indices.push(mesh.skin_node_indices[i]);
+            mesh.skin_weights.push(mesh.skin_weights[i]);
+        }
+        if has_dangly {
+            mesh.dangly_constraints.push(mesh.dangly_constraints[i]);
+        }
+    }
+
+    let base = orig_v as u32;
+    mesh.triangles.reserve(orig_t);
+    for ti in 0..orig_t {
+        let [a, b, c] = mesh.triangles[ti];
+        mesh.triangles.push([base + a, base + c, base + b]);
+    }
+}
+
+/// C² quintic smootherstep (`6t^5 - 15t^4 + 10t^3`) clamped to `[0, 1]`.
+#[inline]
+pub fn smootherstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Declaratively bakes Odyssey dangly constraints (`0.0..=255.0`) along a
+/// world-space curved top rim using C² quintic `smootherstep` + linear blend.
+///
+/// Matches `kjk`'s `PartDanglyMesh::Animate` (`crates/game/src/dangly.rs`) and
+/// `crates/loose_wear/src/hair.rs`:
+/// - `0.0` pins a vertex completely (zero displacement / skipped by spring).
+/// - Non-zero constraints map to `freedom = 1 - constraint / 255`.
+///
+/// Matches `tools/character_remaster/blender/body_physics.py`:
+/// 1. Transforms positions into KOTOR world space via `node_world`.
+/// 2. Welds duplicate UV-seam vertices at `1e-4` m and finds connected
+///    components; tiny hardware/strap islands (`< cfg.min_comp_verts`) stay
+///    rigidly pinned at `0.0`.
+/// 3. Computes a local `18 mm` width-window maximum world-Z envelope per
+///    component and Gaussian-smooths it (`sigma = 15 mm`).
+/// 4. Pins vertices with `z >= z_top - pin_rim_m` at `0.0` and ramps freedom
+///    smoothly below that line using `0.85 * smootherstep(d / ramp_frac) + 0.15 * d`
+///    clamped to `[0.008, max_freedom]`.
+pub fn bake_dangly_curved_rim(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    node_world: Mat4,
+    cfg: &CurvedRimMeta,
+) -> Vec<f32> {
+    if positions.is_empty() {
+        return Vec::new();
+    }
+
+    const WELD_M: f32 = 1e-4;
+    const TOP_WINDOW_M: f32 = 0.018;
+    const SMOOTH_SIGMA_M: f32 = 0.015;
+    const SMOOTH_CUTOFF_M: f32 = SMOOTH_SIGMA_M * 6.0;
+    const LINEAR_BLEND: f32 = 0.15;
+    const MIN_FREEDOM: f32 = 0.008;
+
+    let width_idx = match cfg.width_axis.to_ascii_lowercase() {
+        'y' => 1,
+        'z' => 2,
+        _ => 0,
+    };
+    let drop_idx = if width_idx == 2 { 1 } else { 2 };
+
+    let wpts: Vec<[f32; 3]> = positions
+        .iter()
+        .map(|&p| node_world.transform_point3(Vec3::from_array(p)).to_array())
+        .collect();
+
+    let comps = if triangles.is_empty() {
+        vec![(0..positions.len()).collect::<Vec<usize>>()]
+    } else {
+        welded_components(&wpts, triangles, WELD_M)
+    };
+
+    let mut constraints = vec![0.0f32; positions.len()];
+    let max_freedom = cfg.max_freedom.clamp(0.0, 1.0);
+    let ramp_frac = cfg.ramp_frac.clamp(1e-4, 1.0);
+
+    for comp in comps {
+        if !triangles.is_empty() && comp.len() < cfg.min_comp_verts {
+            // Tiny hardware/strap islands stay rigidly pinned (`0.0`).
+            continue;
+        }
+        let n = comp.len();
+        let cu: Vec<f32> = comp.iter().map(|&vi| wpts[vi][width_idx]).collect();
+        let cz: Vec<f32> = comp.iter().map(|&vi| wpts[vi][drop_idx]).collect();
+        let zmin = cz.iter().copied().fold(f32::INFINITY, f32::min);
+
+        // Sort local indices by width coordinate so both the 18 mm local-max
+        // window and the 15 mm Gaussian smooth run in O(N log N) time.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| cu[a].total_cmp(&cu[b]));
+
+        let mut raw_top = vec![f32::NEG_INFINITY; n];
+        let mut left = 0usize;
+        let mut right = 0usize;
+        for &k in &order {
+            let uk = cu[k];
+            while left < n && cu[order[left]] < uk - TOP_WINDOW_M {
+                left += 1;
+            }
+            while right < n && cu[order[right]] <= uk + TOP_WINDOW_M {
+                right += 1;
+            }
+            let mut local_max = cz[k];
+            for &j in &order[left..right] {
+                if cz[j] > local_max {
+                    local_max = cz[j];
+                }
+            }
+            raw_top[k] = local_max;
+        }
+
+        let mut z_top = vec![0.0f32; n];
+        let mut g_left = 0usize;
+        let mut g_right = 0usize;
+        for &k in &order {
+            let uk = cu[k];
+            while g_left < n && cu[order[g_left]] < uk - SMOOTH_CUTOFF_M {
+                g_left += 1;
+            }
+            while g_right < n && cu[order[g_right]] <= uk + SMOOTH_CUTOFF_M {
+                g_right += 1;
+            }
+            let mut w_sum = 0.0f64;
+            let mut wz_sum = 0.0f64;
+            for &j in &order[g_left..g_right] {
+                let du = f64::from((cu[j] - uk) / SMOOTH_SIGMA_M);
+                let gw = (-0.5 * du * du).exp();
+                w_sum += gw;
+                wz_sum += gw * f64::from(raw_top[j]);
+            }
+            z_top[k] = (wz_sum / w_sum.max(1e-12)) as f32;
+        }
+
+        let floor_freedom = MIN_FREEDOM.min(max_freedom);
+        for (k, &vi) in comp.iter().enumerate() {
+            let top_line = z_top[k] - cfg.pin_rim_m;
+            if cz[k] >= top_line {
+                constraints[vi] = 0.0;
+            } else {
+                let hang_len = (top_line - zmin).max(1e-4);
+                let d = ((top_line - cz[k]) / hang_len).clamp(0.0, 1.0);
+                let s = smootherstep(d / ramp_frac);
+                let u = (1.0 - LINEAR_BLEND) * s + LINEAR_BLEND * d;
+                let freedom = if max_freedom > 0.0 {
+                    (max_freedom * u).clamp(floor_freedom, max_freedom)
+                } else {
+                    0.0
+                };
+                constraints[vi] = (255.0 * (1.0 - freedom)).clamp(0.0, 255.0);
+            }
+        }
+    }
+
+    constraints
+}
+
+/// Connected components after welding duplicate UV-seam vertices at `weld_m`
+/// (matches `loose::tress::WELD` and `body_physics.py::_welded_components`).
+fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> Vec<Vec<usize>> {
+    let inv_weld = 1.0 / weld_m.max(1e-9);
+    let mut place_of: HashMap<[i64; 3], usize> = HashMap::with_capacity(wpts.len());
+    let mut welded: Vec<usize> = Vec::with_capacity(wpts.len());
+    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for (i, p) in wpts.iter().enumerate() {
+        let key = [
+            (p[0] * inv_weld).round() as i64,
+            (p[1] * inv_weld).round() as i64,
+            (p[2] * inv_weld).round() as i64,
+        ];
+        let rep = *place_of.entry(key).or_insert(i);
+        welded.push(rep);
+        members.entry(rep).or_insert_with(Vec::new).push(i);
+    }
+
+    let mut adj: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for &[a, b, c] in triangles {
+        let (ia, ib, ic) = (a as usize, b as usize, c as usize);
+        if ia >= welded.len() || ib >= welded.len() || ic >= welded.len() {
+            continue;
+        }
+        let edges = [
+            (welded[ia], welded[ib]),
+            (welded[ib], welded[ic]),
+            (welded[ic], welded[ia]),
+        ];
+        for (u, v) in edges {
+            if u != v {
+                adj.entry(u).or_insert_with(HashSet::new).insert(v);
+                adj.entry(v).or_insert_with(HashSet::new).insert(u);
+            }
+        }
+    }
+
+    let mut visited: HashSet<usize> = HashSet::with_capacity(members.len());
+    let mut comps: Vec<Vec<usize>> = Vec::new();
+    let mut roots: Vec<usize> = members.keys().copied().collect();
+    roots.sort_unstable();
+
+    for root in roots {
+        if !visited.insert(root) {
+            continue;
+        }
+        let mut stack = vec![root];
+        let mut comp_verts = Vec::new();
+        while let Some(u) = stack.pop() {
+            if let Some(vs) = members.get(&u) {
+                comp_verts.extend_from_slice(vs);
+            }
+            if let Some(nbs) = adj.get(&u) {
+                for &nb in nbs {
+                    if visited.insert(nb) {
+                        stack.push(nb);
+                    }
+                }
+            }
+        }
+        comps.push(comp_verts);
+    }
+    comps
+}

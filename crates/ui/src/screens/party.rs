@@ -307,7 +307,10 @@ impl Screen for Party {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
-        if let Some(icon) = tabs::icon(tag, "party").filter(|_| self.in_menu) {
+        if let Some(icon) = (tabs::shut_tab(tag, "party", vm))
+            .or_else(|| tabs::icon(tag, "party"))
+            .filter(|_| self.in_menu)
+        {
             return icon;
         }
         let table = Party::table(vm);
@@ -404,7 +407,7 @@ impl Screen for Party {
         }
         // Opened from the menu bar (no script's table), the shoulders step
         // on to the bar's other tabs as the tabbed screens' do.
-        !Party::table(vm).is_some_and(|table| table.open) && super::tabs::key(key, "party", out)
+        !Party::table(vm).is_some_and(|table| table.open) && super::tabs::key(key, "party", vm, out)
     }
 
     /// KOTOR's: a click chooses a companion (`press`), a double click adds
@@ -417,6 +420,18 @@ impl Screen for Party {
 
     fn first_focus(&self) -> Option<&str> {
         Some("BTN_DONE")
+    }
+
+    /// The first slot with a companion offered; with none, OK.
+    fn first_focuses(&self, vm: &ViewModel) -> Vec<String> {
+        let table = Party::table(vm);
+        let slots = table.map_or(0, |table| table.companions.len());
+        (0..=u8::MAX)
+            .take(slots)
+            .filter(|npc| companion(table, *npc).is_some())
+            .map(|npc| format!("BTN_NPC{npc}"))
+            .chain(std::iter::once("BTN_DONE".to_string()))
+            .collect()
     }
 
     fn focused(&mut self, tag: &str, _vm: &ViewModel) {

@@ -1,7 +1,7 @@
-//! The first-run setup: before the main menu, the three games kjk
-//! plays from found or chosen (KOTOR for the campaign, Jedi Academy for
-//! movement, sabers and the Force, KOTOR II for the screens' look), then
-//! KOTOR's shared data imported into the store (`import_verbs::prepare`).
+//! The first-run setup: before the main menu, KOTOR and KOTOR II are found
+//! or chosen (KOTOR for the campaign, KOTOR II for the screens' look), with
+//! Jedi Academy optional for real-time combat, lightsabers and the Force; then
+//! KOTOR's shared data is imported into the store (`import_verbs::prepare`).
 //! It draws with Bevy's UI and its own font: no game's may be found yet.
 //!
 //! A folder is chosen with the platform's dialog, or typed or pasted; the
@@ -31,22 +31,26 @@ use crate::settings::{Settings, install_key};
 /// The setting saying the setup was done.
 const DONE: &str = "setup.done";
 
+/// The required games (`Kotor1` for campaign data import, `Kotor2` for the
+/// menus' skin). Jedi Academy is optional and unlocks real-time combat.
+const REQUIRED_GAMES: [Game; 2] = [Game::Kotor1, Game::Kotor2];
+
 /// The games as the setup lists them: their names and what each brings.
 const GAMES: [(Game, &str, &str); 3] = [
     (
         Game::Kotor1,
         "Star Wars: Knights of the Old Republic",
-        "The campaign: its worlds, story and dialogue.",
-    ),
-    (
-        Game::JediAcademy,
-        "Star Wars Jedi Knight: Jedi Academy",
-        "Movement, lightsabers and the Force.",
+        "Required. The campaign, its worlds, story and dialogue.",
     ),
     (
         Game::Kotor2,
         "Star Wars: Knights of the Old Republic II",
-        "The look of the menus.",
+        "Required. The look of the menus and the TSL campaign.",
+    ),
+    (
+        Game::JediAcademy,
+        "Star Wars Jedi Knight: Jedi Academy",
+        "Optional. Unlocks real-time combat, lightsabers and the Force. Without it, kjk plays Classic KOTOR.",
     ),
 ];
 
@@ -66,23 +70,16 @@ const READY_SECONDS: f32 = 1.0;
 /// This run's setup finished: the program starts again (`restart`).
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the setup comes before the menu: a game is not found, or the
-/// setup was never done.
+/// Whether the setup comes before the menu: a required game (KOTOR or
+/// KOTOR II) is not found, or the setup was never done. Jedi Academy is
+/// optional.
 pub fn needed(discovery: &Discovery) -> bool {
-    needed_for_profile(discovery, false)
-}
-
-/// Like [`needed`], but when `odyssey_only` is true (Odyssey-native profile),
-/// Jedi Academy is optional and only at least one KOTOR install is required.
-pub fn needed_for_profile(discovery: &Discovery, odyssey_only: bool) -> bool {
     if Settings::load().value(DONE).is_none() {
         return true;
     }
-    if odyssey_only {
-        discovery.get(Game::Kotor1).is_none() && discovery.get(Game::Kotor2).is_none()
-    } else {
-        Game::ALL.iter().any(|game| discovery.get(*game).is_none())
-    }
+    REQUIRED_GAMES
+        .iter()
+        .any(|game| discovery.get(*game).is_none())
 }
 
 /// Whether this run's setup finished.
@@ -200,8 +197,8 @@ impl Setup {
         }
     }
 
-    fn all_found(&self) -> bool {
-        Game::ALL
+    fn required_found(&self) -> bool {
+        REQUIRED_GAMES
             .iter()
             .all(|game| self.discovery.get(*game).is_some())
     }
@@ -217,7 +214,7 @@ impl Setup {
                     .iter()
                     .flat_map(|(game, _, _)| [Act::Locate(*game), Act::Type(*game)])
                     .collect();
-                if self.all_found() {
+                if self.required_found() {
                     acts.push(Act::Start);
                 }
                 acts.push(Act::Quit);
@@ -321,6 +318,10 @@ fn status(discovery: &Discovery, game: Game) -> (String, Color) {
             format!("{}: {}", refusal.path.display(), refusal.reason),
             REFUSED,
         ),
+        None if game == Game::JediAcademy => (
+            "Optional, not found. You can play Classic KOTOR without it, or locate it to unlock real-time combat.".to_string(),
+            DIM,
+        ),
         None => (
             "Not found. Locate the folder it is installed in.".to_string(),
             MISSING,
@@ -335,7 +336,7 @@ fn build(
     roots: Query<Entity, With<Root>>,
     cameras: Query<(Entity, Has<CompositingSpace>), With<Camera2d>>,
 ) {
-    // The scene's camera (`scene::spawn_camera`), named: headless it draws
+    // The scene's camera (`crate::scene_camera::spawn_camera`), named: headless it draws
     // into an image, which no camera is the UI's by default. It blends in
     // gamma space for KOTOR's screens; Bevy's UI wants its colours linear.
     let Some((camera, gamma)) = cameras.iter().next() else {
@@ -379,7 +380,7 @@ fn build(
                 .with_children(|page| {
                     page.spawn(text("kjk", 40.0, TEXT));
                     page.spawn(text(
-                        "kjk needs your own copies of three games. It never changes their files.",
+                        "kjk needs your own copies of KOTOR and KOTOR II. Jedi Academy is optional (for real-time combat). kjk never changes their files.",
                         17.0,
                         DIM,
                     ));
@@ -487,13 +488,20 @@ fn footer(page: &mut ChildSpawnerCommands, setup: &Setup) {
             if let Phase::Failed(why) = &setup.phase {
                 page.spawn(text(format!("The import stopped: {why}"), 16.0, REFUSED));
             }
-            let note = if setup.all_found() {
-                format!(
-                    "Every game is found. Next, KOTOR's shared data is read once into {store} \
-                     (a few seconds; later starts skip it)."
-                )
+            let note = if setup.required_found() {
+                if setup.discovery.get(Game::JediAcademy).is_some() {
+                    format!(
+                        "Every game is found. Next, KOTOR's shared data is read once into {store} \
+                         (a few seconds; later starts skip it)."
+                    )
+                } else {
+                    format!(
+                        "Required games are found (playing Classic KOTOR without Jedi Academy). \
+                         Next, KOTOR's shared data is read once into {store} (a few seconds; later starts skip it)."
+                    )
+                }
             } else {
-                "Locate each game that was not found. Steam and GOG installs are found by \
+                "Locate each required game that was not found. Steam and GOG installs are found by \
                  themselves."
                     .to_string()
             };
@@ -505,7 +513,7 @@ fn footer(page: &mut ChildSpawnerCommands, setup: &Setup) {
             })
             .with_children(|buttons| {
                 if setup.editing.is_none() {
-                    if setup.all_found() {
+                    if setup.required_found() {
                         let label = if matches!(setup.phase, Phase::Failed(_)) {
                             "Try again"
                         } else {
@@ -574,7 +582,7 @@ fn navigate(
     mut stick_was: Local<f32>,
 ) {
     if setup.editing.is_some() {
-        let pad = |button| gamepads.iter().any(|(pad, _)| pad.just_pressed(button));
+        let pad = |button| gamepads.iter().any(|(_, pad, _)| pad.just_pressed(button));
         if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
             setup.pending.push(Act::Accept);
         } else if keys.just_pressed(KeyCode::Escape) || pad(GamepadButton::East) {
@@ -609,7 +617,7 @@ fn navigate(
         press = true;
     }
     let mut stick = 0.0f32;
-    for (pad, sticks) in &gamepads {
+    for (_, pad, sticks) in &gamepads {
         if pad.just_pressed(GamepadButton::DPadUp) || pad.just_pressed(GamepadButton::DPadLeft) {
             step = -1;
         }
@@ -690,7 +698,7 @@ fn act(
                 setup.dirty = true;
             }
             Act::Start => {
-                if !setup.all_found() || setup.job.is_some() {
+                if !setup.required_found() || setup.job.is_some() {
                     continue;
                 }
                 let (sender, receiver) = channel();
@@ -773,9 +781,11 @@ fn import(sender: &Sender<Step>) -> Result<(), String> {
         let _ = sender.send(Step::Detail(line));
     };
     let discovery = crate::discover();
-    begin("Reading Jedi Academy's files");
-    let ja = crate::installs::open(&discovery, Game::JediAcademy)?;
-    detail(format!("{} files", ja.index.len()));
+    if discovery.get(Game::JediAcademy).is_some() {
+        begin("Reading Jedi Academy's files");
+        let ja = crate::installs::open(&discovery, Game::JediAcademy)?;
+        detail(format!("{} files", ja.index.len()));
+    }
     begin("Reading KOTOR II's files");
     let k2 = crate::installs::open(&discovery, Game::Kotor2)?;
     k2.base()?;

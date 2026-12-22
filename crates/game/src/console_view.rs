@@ -294,6 +294,7 @@ fn dump_cheats(
     mut shown: Local<Option<sim::cheats::Cheats>>,
 ) {
     let Some(presented) = presented else {
+        *shown = None;
         return;
     };
     let cheats = presented.0.current().cheats;
@@ -382,6 +383,18 @@ pub(crate) struct Asked {
 /// completes from. Enter runs the line as typed. A suggestion is taken only
 /// when the player picks it: Tab, Up or Down choose one, and Enter or a
 /// click takes it.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<WarpMark>() {
+        r.0 = false;
+    }
+    if let Some(mut r) = world.get_resource_mut::<WarpLater>() {
+        r.0 = None;
+    }
+    if let Some(mut overlay) = world.get_resource_mut::<Overlay>() {
+        overlay.open = false;
+    }
+}
+
 #[derive(Resource, Debug)]
 pub struct Overlay {
     open: bool,
@@ -1414,8 +1427,9 @@ fn facts(
     target: Option<u32>,
     assets: Option<&mut ui::assets::GuiAssets>,
 ) -> Facts {
+    let stamp = crate::build_stamp();
     let mut facts = Facts {
-        version: concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")").into(),
+        version: format!("{} ({})", stamp.version, stamp.git_sha),
         ..Facts::default()
     };
     let Some(swap) = swap else {

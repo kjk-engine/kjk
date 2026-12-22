@@ -22,6 +22,8 @@ const REPLIES: &str = "LB_REPLIES";
 static NONE: ComputerView = ComputerView {
     message: Vec::new(),
     replies: Vec::new(),
+    host_only: Vec::new(),
+    asking: false,
     computer_use: 0,
     spikes: 0,
     repair: 0,
@@ -37,8 +39,8 @@ fn view(vm: &ViewModel) -> &ComputerView {
 }
 
 /// The replies as the list shows them: "1. …", each row as tall as its
-/// words; the Leave row under them while the conversation may be left
-/// (faded while it is locked, R6).
+/// words (host-only story replies faded to a guest, R5); the Leave row under
+/// them while the conversation may be left (faded while it is locked, R6).
 fn replies(computer: &ComputerView) -> ControlState {
     let leave = computer.leave.map(|offered| Row {
         text: strings::leave(&computer.leave_key),
@@ -56,6 +58,10 @@ fn replies(computer: &ComputerView) -> ControlState {
                 .enumerate()
                 .map(|(nth, reply)| Row {
                     text: strings::reply(nth, reply),
+                    look: Look {
+                        dimmed: computer.host_only.get(nth).copied().unwrap_or(false),
+                        ..Look::default()
+                    },
                     ..Row::default()
                 })
                 .chain(leave)
@@ -66,6 +72,20 @@ fn replies(computer: &ComputerView) -> ControlState {
         }),
         ..ControlState::default()
     }
+}
+
+/// The terminal's message pane, with a waiting line appended while the guest
+/// waits for the host to approve a story reply (R5).
+fn message(computer: &ComputerView) -> ControlState {
+    if !computer.asking {
+        return description(&computer.message);
+    }
+    let mut text = computer.message.clone();
+    if !text.is_empty() {
+        text.extend_from_slice(b"\n\n");
+    }
+    text.extend_from_slice(crate::strings::COMPUTER_WAITING_HOST.as_bytes());
+    description(&text)
 }
 
 impl Screen for Computer {
@@ -88,7 +108,7 @@ impl Screen for Computer {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let computer = view(vm);
         match control.tag.as_str() {
-            "LB_MESSAGE" => description(&computer.message),
+            "LB_MESSAGE" => message(computer),
             REPLIES => replies(computer),
             "LBL_COMP_SKILL_VAL" => text(computer.computer_use),
             "LBL_COMP_SPIKES_VAL" => text(computer.spikes),

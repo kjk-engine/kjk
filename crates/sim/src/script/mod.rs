@@ -22,6 +22,7 @@
 //! A routine without a binding here is a gap: it returns its type's empty
 //! value and is counted (`Report`).
 
+use crate::math::DetFloat as _;
 pub mod actions;
 pub mod calls;
 pub mod dialogue;
@@ -38,6 +39,8 @@ pub mod items;
 pub mod journal;
 pub mod levelling;
 mod locks;
+
+use crate::module::ObjectDataSimExt as _;
 mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
@@ -79,7 +82,7 @@ pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
 pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
-pub use engine::{last, local};
+pub use engine::{last, local, local_owner};
 pub use hooks::{Holder, Hook};
 pub use presentation::ENGINE_SCRIPTS;
 
@@ -250,7 +253,10 @@ fn party_apart(view: &View, party: &[ObjectId]) -> bool {
     };
     party.iter().filter_map(|id| view.thing(*id)).any(|thing| {
         let d: f32 = (0..3)
-            .map(|axis| (thing.position[axis] - from[axis]).powi(2))
+            .map(|axis| {
+                let delta = thing.position[axis] - from[axis];
+                delta * delta
+            })
             .sum();
         d > TOGETHER_M * TOGETHER_M
     })
@@ -604,7 +610,7 @@ impl HealthRegeneration {
             rate += book.force.tsl_regeneration.healing_feat_rate
                 / book.force.k1_regeneration.healing_time_s;
         }
-        ((1000.0 / rate.max(book.world.healing.least_hp_per_s)) as u64).max(1)
+        ((1000.0 / rate.fmax(book.world.healing.least_hp_per_s)) as u64).max(1)
     }
 }
 
@@ -823,13 +829,13 @@ pub struct Library {
     workshop: Arc<crate::inventory::workshop::Workshop>,
     /// The pazaak decks and cards (`crate::pazaak::Decks`).
     pazaak: Arc<crate::pazaak::Decks>,
+    /// Compositional base digest covering scripts, dialogues, templates, and tables
+    /// (excluding talk-table lines and voice durations so voice tables can be adopted
+    /// from the host without rebuilding scripts).
     digest: [u8; 32],
     /// The digest of the talk-table lines it may read (`with_talk`). It is
     /// zeros without a talk table.
     text_digest: [u8; 32],
-    /// The digest before the talk-table lines were added to it
-    /// (`with_talk`). It is zeros without a talk table.
-    untalked: [u8; 32],
     /// `spells.2da` and `feat.2da` `(row, lowercase label)` tables captured for
     /// save-game remapping across mod load-order changes (not part of the level digest).
     power_labels: Vec<(u16, String)>,
@@ -1013,7 +1019,6 @@ impl Library {
             talk: None,
             digest: *hasher.finalize().as_bytes(),
             text_digest: [0; 32],
-            untalked: [0; 32],
             power_labels: Vec::new(),
             feat_labels: Vec::new(),
             shapes: crate::combat::force::Shapes::new(),
@@ -1056,7 +1061,7 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        styles.digest(&mut hasher);
+        crate::combat::saber::styles::digest(&styles, &mut hasher);
         self.styles = styles;
         self.digest = *hasher.finalize().as_bytes();
         self
@@ -1110,13 +1115,73 @@ impl Library {
             hasher.update(&out.0);
             self.dialogues.insert(name, dlg);
         }
-        for (name, ms) in &voices {
-            hasher.update(name.as_bytes());
-            hasher.update(&ms.to_le_bytes());
-        }
         self.voices = voices;
         self.digest = *hasher.finalize().as_bytes();
         self
+    }
+
+    /// Maximum single voice duration (10 minutes) accepted when adopting a
+    /// host's voice-length table in co-op.
+    pub const MAX_ADOPTED_VOICE_MS: u32 = 10 * 60 * 1000;
+
+    /// Deterministic sorted list of every voice resref referenced by this
+    /// library's conversations and TSL alien speech variants.
+    pub fn referenced_voice_names(&self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for dlg in self.dialogues.values() {
+            for node in dlg.entries.iter().chain(&dlg.replies) {
+                for name in [&node.sound, &node.vo] {
+                    if !name.is_empty() {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+            for node in &dlg.entries {
+                if let Some(sound) = alien_sound(&self.alien_voices, dlg, node) {
+                    for variant in 1..=3 {
+                        names.insert(format!("{sound}{variant}"));
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Ordered voice durations matching `referenced_voice_names()`, for
+    /// transmission in co-op install announcements.
+    pub fn voice_durations_table(&self) -> Vec<Option<u32>> {
+        self.referenced_voice_names()
+            .into_iter()
+            .map(|name| self.voices.get(&name).copied())
+            .collect()
+    }
+
+    /// Replaces this library's voice-length map with `durations` aligned to
+    /// `referenced_voice_names()`. Keeps absent (`None`) entries absent rather
+    /// than merging local lengths, and rejects mismatched counts or durations
+    /// exceeding `MAX_ADOPTED_VOICE_MS`.
+    pub fn with_adopted_voices(&self, durations: &[Option<u32>]) -> Option<Library> {
+        let names = self.referenced_voice_names();
+        if durations.len() != names.len() {
+            return None;
+        }
+        let mut voices = BTreeMap::new();
+        for (name, &entry) in names.into_iter().zip(durations) {
+            if let Some(ms) = entry {
+                if ms > Self::MAX_ADOPTED_VOICE_MS {
+                    return None;
+                }
+                voices.insert(name, ms);
+            }
+        }
+        let mut adopted = self.clone();
+        adopted.voices = voices;
+        Some(adopted)
+    }
+
+    /// The voice lengths currently loaded in this library, by resref.
+    pub fn voices_map(&self) -> &BTreeMap<String, u32> {
+        &self.voices
     }
 
     /// This library with the conversation `name` added, or put in place of
@@ -1802,10 +1867,6 @@ impl Library {
     /// no line, so both tables make the same levels there too. Called after
     /// `with_items`, whose names it reads.
     pub fn with_talk(self, talk: Arc<Tlk>) -> Library {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&self.digest);
-        hasher.update(b"talk used");
-        // The same lines on their own (`LibraryDigests::text`).
         let mut lines = blake3::Hasher::new();
         for strref in self.talk_used() {
             let text = talk_line(&talk, strref);
@@ -1813,38 +1874,50 @@ impl Library {
                 .map_or(u32::MAX, |text| text.len() as u32)
                 .to_le_bytes();
             for part in [&strref.to_le_bytes()[..], &length, text.unwrap_or(&[])] {
-                hasher.update(part);
                 lines.update(part);
             }
         }
         Library {
             talk: Some(talk),
             text_digest: *lines.finalize().as_bytes(),
-            untalked: self.digest,
-            digest: *hasher.finalize().as_bytes(),
             ..self
         }
     }
 
-    /// The library's digest, and the digests of the two parts of it that
-    /// come from files a co-op join does not compare.
-    pub fn digests(&self) -> LibraryDigests {
+    /// Digest of this library's measured voice durations alone.
+    pub fn voices_digest(&self) -> [u8; 32] {
         let mut voices = blake3::Hasher::new();
         for (name, ms) in &self.voices {
             voices.update(name.as_bytes());
             voices.update(&[0]);
             voices.update(&ms.to_le_bytes());
         }
+        *voices.finalize().as_bytes()
+    }
+
+    /// The library's digest, and the digests of the two parts of it that
+    /// come from files a co-op join does not compare.
+    pub fn digests(&self) -> LibraryDigests {
+        let voices = self.voices_digest();
+        let whole = self.compose_digest(&voices);
         LibraryDigests {
-            whole: self.digest,
-            code: if self.talk.is_some() {
-                self.untalked
-            } else {
-                self.digest
-            },
+            whole,
+            code: self.digest,
             text: self.text_digest,
-            voices: *voices.finalize().as_bytes(),
+            voices,
         }
+    }
+
+    fn compose_digest(&self, voices: &[u8; 32]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"KJKS-composed");
+        hasher.update(&self.digest);
+        hasher.update(voices);
+        if self.talk.is_some() {
+            hasher.update(b"talk");
+            hasher.update(&self.text_digest);
+        }
+        *hasher.finalize().as_bytes()
     }
 
     /// The talk-table lines this library's levels may read, in order: its
@@ -2074,7 +2147,8 @@ impl Library {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        self.digest
+        let voices = self.voices_digest();
+        self.compose_digest(&voices)
     }
 
     pub fn dialogue(&self, name: &str) -> Option<&Dlg> {
@@ -2167,6 +2241,22 @@ impl Library {
         self.programs
             .contains_key(&key(name))
             .then_some(name.as_str())
+    }
+
+    /// All `spells.2da` rows that have a compiled impact script in this
+    /// library (`CombatLevel::impact_spells`).
+    pub(crate) fn impact_rows(&self) -> std::collections::BTreeSet<u16> {
+        self.talents
+            .impacts
+            .iter()
+            .enumerate()
+            .filter_map(|(row, name)| {
+                self.programs
+                    .contains_key(&key(name))
+                    .then(|| u16::try_from(row).ok())
+                    .flatten()
+            })
+            .collect()
     }
 
     /// This library with the script `name` added, or put in place of the
@@ -2353,6 +2443,12 @@ impl Thing {
     /// Its tag, lowercase; empty for none.
     pub fn tag(&self) -> &str {
         self.facts.as_ref().map_or("", |facts| facts.tag.as_str())
+    }
+
+    /// Whether it is a creature or a player: a body that turns and stands
+    /// in a shot.
+    pub fn creature(&self) -> bool {
+        matches!(self.kind, None | Some(ObjectKind::Creature))
     }
 
     /// Whether it has hit points and none left: a dead character, a broken
@@ -2734,6 +2830,22 @@ impl View<'_> {
             Target::Object(id) => self.thing(id).map(|thing| (thing.position, thing.yaw)),
             Target::Point(at, yaw) => Some((at, yaw)),
         }
+    }
+
+    /// Whether a player's body `who` stands close enough to strike the door
+    /// or placeable `target` that a script's attack told it to strike
+    /// (`Action::Attack`). That is within a conversation's range of it, the
+    /// farthest the player may have chosen the reply that told it from. The
+    /// sim never walks a player's body, so farther away the attack waits
+    /// until the player walks up to the object.
+    pub(crate) fn strikes_object(
+        &self,
+        who: &Thing,
+        target: ObjectId,
+        book: &rules::RuleBook,
+    ) -> bool {
+        self.place(Target::Object(target))
+            .is_some_and(|(at, _)| flat(who.position, at) <= book.scripts.talk.conversation_range)
     }
 }
 
@@ -4024,7 +4136,7 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(self.book.scripts.moves.arrival_floor)
+                                    .fmax(self.book.scripts.moves.arrival_floor)
                                 && (!self.view.has_nav_links
                                     || (-self.book.walking.searches.floor_above_m
                                         ..=self.book.walking.searches.floor_below_m)
@@ -4259,9 +4371,8 @@ impl Step<'_> {
                                 }
                             }
                             let near = match self.view.place(Target::Object(target)) {
-                                Some((at, _)) if player => {
-                                    flat(thing.position, at)
-                                        <= self.book.scripts.talk.conversation_range
+                                Some(_) if player => {
+                                    self.view.strikes_object(thing, target, self.book)
                                 }
                                 Some(_) => self.within_reach(id, thing, false, target, |_| {}),
                                 None => false,
@@ -5573,7 +5684,16 @@ fn make_of(
 /// Companion `npc` made at `at` facing `yaw` (`SpawnAvailableNPC`, the
 /// party selection's pick): as the party table kept it, when it did (its
 /// items, career and XP moved on from the creature it was, its sheet and
-/// points as they stood), else as its template.
+/// points as they stood, its locals copied from it), else as its template.
+///
+/// KOTOR's party table keeps a companion's whole creature, its local
+/// booleans and numbers with it, and the creature made from the table has
+/// them before its spawn script runs. Conversations remember what a
+/// companion has said through these locals. Without them, TSL's Bao-Dur
+/// greeted the player as a stranger again each time the Ebon Hawk made him
+/// anew, and Atton commented on the player's alignment on every arrival.
+/// The creature the table kept keeps its own locals too, because the
+/// module it stands in may bring it back.
 fn make_npc(
     library: &Library,
     view: &View,
@@ -5624,6 +5744,7 @@ fn make_npc(
         if let Some(style) = state.party.ai_styles.remove(&kept.from) {
             state.party.ai_styles.insert(id.0, style);
         }
+        state.copy_locals(kept.from, id.0);
         if let Some(made) = out.made.last_mut() {
             made.kept = Some(kept);
         }

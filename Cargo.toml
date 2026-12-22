@@ -17,11 +17,19 @@ publish = false
 [workspace.dependencies]
 vfs = { path = "crates/vfs" }
 fmt_odyssey = { path = "crates/fmt_odyssey" }
+odyssey_mdl = { path = "crates/odyssey_mdl" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
+sim_world = { path = "crates/sim_world" }
+combat_action = { path = "crates/combat_action" }
+combat_api = { path = "crates/combat_api" }
+combat_builtin = { path = "crates/combat_builtin", default-features = false }
+combat_rules = { path = "crates/combat_rules" }
+combat_rtwp = { path = "crates/combat_rtwp" }
+combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }
 wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
@@ -43,9 +51,17 @@ level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
 studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
+ui_probes = { path = "crates/ui_probes" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
+save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
+game_render = { path = "crates/game_render" }
+game_effects = { path = "crates/game_effects" }
+main_shader = { path = "crates/main_shader" }
+shader_lookdev = { path = "crates/shader_lookdev" }
+game_action_hud = { path = "crates/game_action_hud" }
+game_rtwp_hud = { path = "crates/game_rtwp_hud" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }
@@ -68,6 +84,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
 blake3 = "=1.8.7"
+# File events for the shaders kjk reads from disk (`game::shader_checks`).
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
 getrandom = "0.3"
@@ -76,6 +94,17 @@ libc = "0.2"
 # XDG portal on Linux and the Steam Deck).
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 steamworks = "0.13"
+# Join-code STUN UDP hole-punching (`net/relay`): pure-Rust STUN + E2E AEAD +
+# blocking HTTPS signaling (no tokio, no OpenSSL, no TURN).
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+# The join-code host's open connection to the signaling server (`io::relay`),
+# over the same rustls as `ureq`: no TLS backend of its own.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the
 # disk can (APFS, Btrfs, XFS, ReFS), else copied.
 reflink-copy = "0.1.33"
@@ -91,6 +120,7 @@ save_editor = { path = "crates/save_editor", default-features = false }
 # without task pools, reflection and backtraces.
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
+perf_job = { path = "crates/perf_job" }
 commands = { path = "crates/commands" }
 golden = { path = "crates/golden" }
 serde = { version = "1", features = ["derive"] }
@@ -199,6 +229,32 @@ inherits = "dist"
 lto = "thin"
 codegen-units = 16
 
+# CI approved-tests profile: keeps release optimization and thin-local LTO on
+# engine crates (`sim`, `collision`, `net`, `ui`, ...) so runtime speed and
+# `bumps/SIM_HASH` determinism match `[profile.release]`, while lowering only
+# the `approved_tests` harness crate to opt-level 1 so test-code codegen is
+# fast without unoptimizing hot generic helpers (`glam`, `syn`).
+[profile.ci-test]
+inherits = "release"
+incremental = false
+
+[profile.ci-test.package.approved_tests]
+opt-level = 1
+
+# CI smoke-build profile (Studio proving-ground headless demo, `kjk --help`
+# link checks): keeps dependencies (Bevy, wgpu, egui, `third_party/*`) at
+# opt-level 3 while building workspace crates at opt-level 1 without thin-local
+# LTO or debug info, avoiding dev-profile debug-assertion divergence.
+[profile.ci-smoke]
+inherits = "release"
+incremental = false
+opt-level = 1
+lto = "off"
+debug = false
+
+[profile.ci-smoke.package."*"]
+opt-level = 3
+
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
 # and WebGPU backends and with a persistent wgpu::PipelineCache,
@@ -214,6 +270,9 @@ sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
 wgpu-core = { path = "third_party/wgpu-core" }
+# Low latency mode on NVIDIA cards: the swapchain's `VkSwapchainLatencyCreateInfoNV`
+# (`Surface::set_latency_mode`, third_party/README.md).
+wgpu-hal = { path = "third_party/wgpu-hal" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }
 # kjk Studio's move, rotate and scale handles (transform-gizmo-egui), carried

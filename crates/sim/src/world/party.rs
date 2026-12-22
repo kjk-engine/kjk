@@ -43,17 +43,7 @@ use crate::notice::Notice;
 use crate::snapshot::{ReadyCheck, SimId};
 use crate::world::Level;
 
-/// The party's calls but the fight (`super::InCombat`): restored from a
-/// snapshot, written by the step.
-#[derive(Resource, Default)]
-pub(super) struct PartyState {
-    pub(super) paused_by: Option<Seat>,
-    pub(super) ready: Option<ReadyCheck>,
-    /// This step is a zero-time step: a break holds, and the step carries an
-    /// action that runs during a pause (`passes_break_with`). No time passes
-    /// in it, and only the pause-safe stages run. Set by `breaks` each step.
-    pub(super) zero_dt: bool,
-}
+pub(super) use sim_world::party::PartyState;
 
 /// A character as the in-combat test sees it.
 #[derive(Debug, Clone, Copy)]
@@ -553,6 +543,7 @@ pub(super) fn ready(
         ResMut<Leaving>,
     ),
     bodies: Query<(&Avatar, &Id, &Player, &Fighting)>,
+    companions: Query<(&Id, &Player), Without<Avatar>>,
     mut objects: Query<(&Id, &mut Object)>,
 ) {
     let authority = clock.reason != StepReason::Predict;
@@ -565,7 +556,15 @@ pub(super) fn ready(
         .filter(|(.., fighting)| fighting.0.alive())
         .map(|(avatar, id, player, _)| {
             let body = super::acting_body(avatar.0, id.0, lent);
-            (avatar.0, body, player.0)
+            let motion = if body == id.0 {
+                player.0
+            } else {
+                companions
+                    .iter()
+                    .find(|(cid, _)| cid.0 == body)
+                    .map_or(player.0, |(_, cp)| cp.0)
+            };
+            (avatar.0, body, motion)
         })
         .collect();
     standing.sort_by_key(|(seat, ..)| *seat);

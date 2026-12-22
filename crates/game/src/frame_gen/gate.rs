@@ -48,7 +48,7 @@ pub struct GateInputs {
     pub previous_was_generating_or_reset: bool,
 }
 
-/// Minimum physical dimensions for frame generation (matches `display::SMALLEST_WINDOW`).
+/// Minimum physical dimensions for frame generation (matches `crate::display::SMALLEST_WINDOW`).
 pub const MIN_FG_WIDTH: u32 = 320;
 pub const MIN_FG_HEIGHT: u32 = 240;
 

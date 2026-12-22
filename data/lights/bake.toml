@@ -30,7 +30,7 @@
 #   for an area whose sky shows two. An opening in a roof shines down with the
 #   light that falls on it from the sun and the sky. In a room under a roof
 #   it shines 8 times as strongly, and in a courtyard 4 times (`ROOF_GAIN`
-#   and `OPENING_GAIN` in `crates/launcher/src/detail_bake/gpu.rs`).
+#   and `OPENING_GAIN` in `crates/kjk/src/detail_bake/gpu.rs`).
 #   `skylights` names the meshes that send the
 #   sun's and the sky's light down into their room, by their node's name: a
 #   ceiling that the stored lightmaps treat as open. It sends the light
@@ -46,6 +46,9 @@
 #   own stored light for the rest, and not an even light.
 # - `most` and `least`. The most and the least a room's lamps are scaled by.
 #   They are 6 and 0.5 when left out.
+# - `models_most`. The most a room's lamps are scaled by in the light that
+#   characters, doors and placeables take. It is the room's own scale when
+#   left out. A room with a low `most` can so keep its people in the light.
 # - `scale`. The levels file's levels are times this number.
 # - `every_room = true`. Every room with a lightmapped mesh is baked, and
 #   not only the rooms with a walkable face.
@@ -55,6 +58,9 @@
 #   only its bright texels keep their light.
 # - `floor`. Each texel of the bake shows at least this share of its stored
 #   linear light. A wall that no lamp reaches is then not black.
+# - `fields = "cpu"`. The bake smooths the light of its bounces on the main
+#   processor. By default it keeps that light on the graphics card and
+#   smooths it there (`--gpu-fields`), in kjk Studio and in bake.sh alike.
 #
 # A module that is not listed takes `[default]`: each room as bright as
 # today where the game lights it.
@@ -204,6 +210,20 @@ of = "lit"
 even = false
 least = 0.1
 most = 0.7
+
+# The bridge of the Leviathan in the cutscenes with Malak. The lamps cannot
+# reach the level of the stored lightmaps there, so they were scaled by 6 and
+# the walls around the windows burned out to white ("way too bright",
+# 21 December 2026). At 0.7 the walls are about as bright as on the playable
+# bridge. With that alone Saul and Malak came out nearly black. At 7.7 the
+# characters get as much light as from the bake before it. `stunt_06` takes
+# these settings too.
+[modules.stunt_03a]
+share = 1.0
+of = "lit"
+even = false
+most = 0.7
+models_most = 7.7
 
 [modules.sta_m45ab]
 share = 0.6

@@ -18,13 +18,16 @@
 //! state: `mark`) carries that entity, and a route passes it only where the
 //! caller says it may (an open or openable door).
 
+use crate::vector::{DetFloat as _, fmax};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::player::{STEP_HEIGHT, WALKABLE_NORMAL_Z};
 use crate::vector::sub;
 
+mod cells;
 mod obstacles;
+use cells::{Grid, Span};
 pub use obstacles::Obstacle;
 
 type Vec3 = [f32; 3];
@@ -38,7 +41,7 @@ const WELD: f32 = 0.001;
 /// least `SEAM_OVERLAP` of it, at most `SEAM_RISE` apart in height.
 const SEAM_OFF: f32 = 0.02;
 const SEAM_OVERLAP: f32 = 0.05;
-const SEAM_RISE: f32 = 0.3;
+pub const SEAM_RISE: f32 = 0.3;
 /// The lookup grid's cell (metres).
 const CELL: f32 = 2.0;
 
@@ -355,7 +358,7 @@ const LINK_ABOVE: f32 = 0.5;
 pub struct NavMesh {
     pub faces: Vec<Face>,
     /// Faces whose extent in x and y touches each grid cell, by cell.
-    grid: BTreeMap<(i32, i32), Vec<u32>>,
+    grid: Grid,
     /// Portals from shared edges and from seams.
     pub shared: usize,
     pub seams: usize,
@@ -388,7 +391,7 @@ fn cross_z(a: Vec3, b: Vec3) -> f32 {
 fn off_stretch(apex: Vec3, (left, right): (Vec3, Vec3)) -> f32 {
     let (across, from) = (sub(left, right), sub(apex, right));
     let along = ((across[0] * from[0] + across[1] * from[1])
-        / (across[0] * across[0] + across[1] * across[1]).max(f32::EPSILON))
+        / (across[0] * across[0] + across[1] * across[1]).fmax(f32::EPSILON))
     .clamp(0.0, 1.0);
     flat_length(apex, lerp(right, left, along))
 }
@@ -398,7 +401,7 @@ fn off_stretch(apex: Vec3, (left, right): (Vec3, Vec3)) -> f32 {
 fn past(apex: Vec3, (left, right): (Vec3, Vec3)) -> bool {
     let (across, from) = (sub(left, right), sub(apex, right));
     let along = (across[0] * from[0] + across[1] * from[1])
-        / (across[0] * across[0] + across[1] * across[1]).max(f32::EPSILON);
+        / (across[0] * across[0] + across[1] * across[1]).fmax(f32::EPSILON);
     cross_z(across, from) < 0.0 && (0.0..=1.0).contains(&along)
 }
 
@@ -438,6 +441,15 @@ fn cell(x: f32, y: f32) -> (i32, i32) {
     ((x / CELL).floor() as i32, (y / CELL).floor() as i32)
 }
 
+/// The faces' grid with faces kilometres wide in its large list meets, at
+/// every cell, the faces one grid holding every face in its cells would
+/// meet, refuses bytes that are not a grid, and keeps a long diagonal
+/// edge in the cells near it alone (`cells`).
+#[cfg(feature = "probes")]
+pub fn grid_probe() -> Result<String, String> {
+    cells::probe()
+}
+
 impl Portal {
     fn rounded(&self, profile: NavProfile) -> (Vec3, Vec3) {
         match profile {
@@ -457,6 +469,34 @@ impl Face {
 }
 
 impl NavMesh {
+    /// Approximate heap memory footprint (bytes) of this navigation mesh,
+    /// including per-face portal vectors, the spatial grid, obstacles, and
+    /// jump/drop links.
+    pub fn memory_bytes(&self) -> usize {
+        let faces_inline = self.faces.capacity() * std::mem::size_of::<Face>();
+        let portals_heap: usize = self
+            .faces
+            .iter()
+            .map(|f| f.portals.capacity() * std::mem::size_of::<Portal>())
+            .sum();
+        let grid_bytes = self.grid.memory_bytes();
+        let obstacles_bytes: usize = self.obstacles.capacity() * std::mem::size_of::<Obstacle>()
+            + self
+                .obstacles
+                .iter()
+                .map(Obstacle::memory_bytes)
+                .sum::<usize>();
+        let links_bytes = self.links.capacity() * std::mem::size_of::<Link>()
+            + self.link_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.link_edges.capacity() * std::mem::size_of::<LinkEdge>();
+        faces_inline
+            + portals_heap
+            + grid_bytes
+            + obstacles_bytes
+            + links_bytes
+            + std::mem::size_of::<NavMesh>()
+    }
+
     /// Bakes the mesh from walkable triangles (world space, metres) for
     /// bodies `radius` metres wide either side (`JaBox`), using
     /// [`DEFAULT_WALK_RADIUS_M`] for [`NavProfile::Walkmesh`].
@@ -471,7 +511,7 @@ impl NavMesh {
         radius: f32,
         walk_radius: f32,
     ) -> NavMesh {
-        Self::build_inner(triangles, radius, walk_radius, true, SEAM_RISE)
+        Self::build_inner(triangles, radius, walk_radius, true, SEAM_RISE).measured(SEAM_RISE)
     }
 
     /// As `build_with_walk_radius`, with seams joined up to `seam_rise`
@@ -486,6 +526,21 @@ impl NavMesh {
         walk_radius: f32,
         seam_rise: f32,
     ) -> NavMesh {
+        Self::build_inner(triangles, radius, walk_radius, true, seam_rise).measured(seam_rise)
+    }
+
+    /// As `build_stepped`, without the walk corners and clearances that
+    /// `compute_clearance_stepped` finds: for a bake that marks the mesh
+    /// next with `mark_measured` or `mark_stepped`, which find them. A
+    /// mesh built so and marked is the same as one built with
+    /// `build_stepped` and marked, and it is measured once instead of
+    /// twice.
+    pub fn build_unmeasured(
+        triangles: &[[Vec3; 3]],
+        radius: f32,
+        walk_radius: f32,
+        seam_rise: f32,
+    ) -> NavMesh {
         Self::build_inner(triangles, radius, walk_radius, true, seam_rise)
     }
 
@@ -493,6 +548,32 @@ impl NavMesh {
     /// used by `kjk collision nav` to verify bit-identical `JaBox` routes.
     pub fn build_ja_only(triangles: &[[Vec3; 3]], radius: f32) -> NavMesh {
         Self::build_inner(triangles, radius, DEFAULT_WALK_RADIUS_M, false, SEAM_RISE)
+            .measured(SEAM_RISE)
+    }
+
+    /// With the walk corners and clearances found, no entity a placeable
+    /// (`compute_clearance_stepped`).
+    fn measured(mut self, seam_rise: f32) -> NavMesh {
+        self.compute_clearance_stepped(&|_| false, seam_rise);
+        self
+    }
+
+    fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
+        NavMesh {
+            faces: Vec::new(),
+            grid: Grid::default(),
+            shared: 0,
+            seams: 0,
+            islands: 0,
+            ja_islands: 0,
+            steep: 0,
+            radius,
+            walk_radius,
+            obstacles: Vec::new(),
+            links: Vec::new(),
+            link_offsets: Vec::new(),
+            link_edges: Vec::new(),
+        }
     }
 
     fn build_inner(
@@ -511,7 +592,15 @@ impl NavMesh {
         let mut ja_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep = 0;
-        for triangle in triangles {
+        for (tri_idx, triangle) in triangles.iter().enumerate() {
+            if (tri_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return Self::empty_nav(radius, walk_radius);
+            }
+            // A corner that is not a number, or is infinite, makes no face.
+            // Left in, its key would weld it to a real corner at the origin.
+            if !triangle.iter().flatten().all(|value| value.is_finite()) {
+                continue;
+            }
             let mut ids = triangle.map(|p| {
                 let next = points.len() as u32;
                 *vertices.entry(key(p)).or_insert_with(|| {
@@ -524,7 +613,8 @@ impl NavMesh {
             }
             let [a, b, c] = ids.map(|id| points[id as usize]);
             let turn = cross_z(sub(b, a), sub(c, a));
-            if turn.abs() < 1e-6 {
+            // Corners so far apart that the turn overflows make no face.
+            if !turn.is_finite() || turn.abs() < 1e-6 {
                 continue;
             }
             // Steeper than JA's walkable slope: KOTOR calls it floor, but
@@ -536,8 +626,8 @@ impl NavMesh {
             // One no taller than a step (debris, a bump in a lair's floor)
             // is walked over as a step: kept, or the floor beyond it is cut
             // off.
-            let rise = [a[2], b[2], c[2]].iter().fold(f32::MIN, |m, z| m.max(*z))
-                - [a[2], b[2], c[2]].iter().fold(f32::MAX, |m, z| m.min(*z));
+            let rise = [a[2], b[2], c[2]].iter().fold(f32::MIN, |m, z| m.fmax(*z))
+                - [a[2], b[2], c[2]].iter().fold(f32::MAX, |m, z| m.fmin(*z));
             let is_steep = turn.abs() < WALKABLE_NORMAL_Z * length && rise > STEP_RISE;
             if is_steep {
                 steep += 1;
@@ -585,7 +675,7 @@ impl NavMesh {
                 .map(|ids| make_face(ids, false))
                 .chain(steep_faces.iter().map(|ids| make_face(ids, true)))
                 .collect(),
-            grid: BTreeMap::new(),
+            grid: Grid::default(),
             shared: 0,
             seams: 0,
             islands: 0,
@@ -665,7 +755,6 @@ impl NavMesh {
         mesh.step_off_ja(&ja_walls, seam_rise);
         mesh.ja_islands = mesh.label_ja();
         mesh.islands = mesh.label();
-        mesh.compute_clearance_stepped(&|_| false, seam_rise);
         mesh
     }
 
@@ -738,8 +827,8 @@ impl NavMesh {
                 let way = [sum[0] / length, sum[1] / length, 0.0];
                 let step = normals
                     .iter()
-                    .map(|n| reach(*n) / (way[0] * n[0] + way[1] * n[1]).max(0.3))
-                    .fold(0.0f32, f32::max);
+                    .map(|n| reach(*n) / (way[0] * n[0] + way[1] * n[1]).fmax(0.3))
+                    .fold(0.0f32, fmax);
                 Some((at, [way[0] * step, way[1] * step, 0.0]))
             })
             .collect();
@@ -747,23 +836,11 @@ impl NavMesh {
             NavProfile::JaBox => self.radius * std::f32::consts::SQRT_2,
             NavProfile::Walkmesh => self.walk_radius,
         };
-        let mut near: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (at, &(_, a, b)) in walls.iter().enumerate() {
-            let (low, high) = (
-                cell(a[0].min(b[0]) - farthest, a[1].min(b[1]) - farthest),
-                cell(a[0].max(b[0]) + farthest, a[1].max(b[1]) + farthest),
-            );
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    near.entry((x, y)).or_default().push(at);
-                }
-            }
-        }
+        let near = Grid::of_segments(walls.iter().map(|&(_, a, b)| (a, b)), farthest);
         let off_wall = |p: Vec3| -> Option<(f32, Vec3)> {
-            near.get(&cell(p[0], p[1]))?
-                .iter()
-                .filter_map(|&at| {
-                    let (_, a, b) = walls[at];
+            near.at(cell(p[0], p[1]))
+                .filter_map(|at| {
+                    let (_, a, b) = walls[at as usize];
                     let d = sub(b, a);
                     let length = d[0] * d[0] + d[1] * d[1];
                     let t = if length < 1e-12 {
@@ -877,17 +954,7 @@ impl NavMesh {
     }
 
     fn index(&mut self) {
-        for (at, face) in self.faces.iter().enumerate() {
-            let xs = face.corners.map(|p| p[0]);
-            let ys = face.corners.map(|p| p[1]);
-            let low = cell(xs[0].min(xs[1]).min(xs[2]), ys[0].min(ys[1]).min(ys[2]));
-            let high = cell(xs[0].max(xs[1]).max(xs[2]), ys[0].max(ys[1]).max(ys[2]));
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    self.grid.entry((x, y)).or_default().push(at as u32);
-                }
-            }
-        }
+        self.grid = Grid::of_faces(self.faces.iter().map(|face| Span::of(&face.corners)));
     }
 
     /// Tags each face a body standing on it would be inside an entity of
@@ -907,6 +974,19 @@ impl NavMesh {
     /// The edges that `bridge` joined count as walls for `JaBox` here, as
     /// they did when the mesh was built.
     pub fn mark_stepped(&mut self, level: &crate::Level, seam_rise: f32) -> usize {
+        self.mark_measured(level, seam_rise, &|_| false)
+    }
+
+    /// As `mark_stepped`, then the walk corners and clearances found with
+    /// `is_placeable` (`compute_clearance_stepped`): the same as
+    /// `mark_stepped` and then `compute_clearance_stepped`, which would
+    /// find them twice.
+    pub fn mark_measured(
+        &mut self,
+        level: &crate::Level,
+        seam_rise: f32,
+        is_placeable: &dyn Fn(u32) -> bool,
+    ) -> usize {
         const SHAPE: crate::Contents = crate::Contents::SHAPE;
         let extents = crate::Extents {
             mins: [-self.radius, -self.radius, 0.45],
@@ -919,9 +999,9 @@ impl NavMesh {
         let boxes = [&extents, &FOOTPRINT, &UNDER_SHAPE];
         let across = (boxes.iter())
             .flat_map(|b| [b.mins[0], b.mins[1], b.maxs[0], b.maxs[1]])
-            .fold(0.0_f32, |far, side: f32| far.max(side.abs()));
-        let below = (boxes.iter()).fold(0.0_f32, |far, b| far.max(-b.mins[2]));
-        let above = (boxes.iter()).fold(0.0_f32, |far, b| far.max(b.maxs[2]));
+            .fold(0.0_f32, |far, side: f32| far.fmax(side.abs()));
+        let below = (boxes.iter()).fold(0.0_f32, |far, b| far.fmax(-b.mins[2]));
+        let above = (boxes.iter()).fold(0.0_f32, |far, b| far.fmax(b.maxs[2]));
         let mark_face = |face: &mut Face| {
             let points = [
                 face.centre,
@@ -932,8 +1012,8 @@ impl NavMesh {
             let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
             for point in &points {
                 for axis in 0..3 {
-                    low[axis] = low[axis].min(point[axis]);
-                    high[axis] = high[axis].max(point[axis]);
+                    low[axis] = low[axis].fmin(point[axis]);
+                    high[axis] = high[axis].fmax(point[axis]);
                 }
             }
             let entities = level.entities_near(
@@ -990,16 +1070,25 @@ impl NavMesh {
             face.covered = face.entity.is_none() && under * 4 >= samples.len() * 3;
         };
         if self.faces.len() >= 128 {
-            let workers = std::thread::available_parallelism()
+            let default_workers = std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(4)
                 .min(12);
+            let (workers, _permits) = rules::task_budget::acquire_workers(default_workers);
             if workers > 1 {
                 let chunk_size = (self.faces.len() / workers).max(64);
+                let inherited = rules::task_budget::current();
                 std::thread::scope(|scope| {
                     for chunk in self.faces.chunks_mut(chunk_size) {
-                        scope.spawn(|| {
+                        let inherited = inherited.clone();
+                        scope.spawn(move || {
+                            let _guard = inherited
+                                .as_ref()
+                                .map(rules::task_budget::TaskBudget::enter);
                             for face in chunk {
+                                if rules::task_budget::is_cancelled() {
+                                    return;
+                                }
                                 mark_face(face);
                             }
                         });
@@ -1007,13 +1096,22 @@ impl NavMesh {
                 });
             } else {
                 for face in &mut self.faces {
+                    if rules::task_budget::is_cancelled() {
+                        return 0;
+                    }
                     mark_face(face);
                 }
             }
         } else {
             for face in &mut self.faces {
+                if rules::task_budget::is_cancelled() {
+                    return 0;
+                }
                 mark_face(face);
             }
+        }
+        if rules::task_budget::is_cancelled() {
+            return 0;
         }
         let slivers: Vec<bool> = self.faces.iter().map(Face::sliver).collect();
         let open: Vec<bool> = self
@@ -1068,7 +1166,7 @@ impl NavMesh {
             }
             self.islands = self.label();
         }
-        self.compute_clearance_stepped(&|_| false, seam_rise);
+        self.compute_clearance_stepped(is_placeable, seam_rise);
         self.faces
             .iter()
             .filter(|face| !face.steep && (face.entity.is_some() || face.covered))
@@ -1094,6 +1192,9 @@ impl NavMesh {
     ) {
         let mut wall_segs: Vec<Edge> = Vec::new();
         for (face_idx, face) in self.faces.iter().enumerate() {
+            if (face_idx & 255) == 0 && crate::task_budget::is_cancelled() {
+                return;
+            }
             let own_pl = face.entity.filter(|&e| is_placeable(e));
             for side in 0..3 {
                 let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
@@ -1112,7 +1213,7 @@ impl NavMesh {
                         let ta = ((ab[0] * ap_a[0] + ab[1] * ap_a[1]) / len).clamp(0.0, len);
                         let tb = ((ab[0] * ap_b[0] + ab[1] * ap_b[1]) / len).clamp(0.0, len);
                         if (tb - ta).abs() > 1e-4 {
-                            covered_spans.push((ta.min(tb), ta.max(tb)));
+                            covered_spans.push((ta.fmin(tb), ta.fmax(tb)));
                         }
                         let other_pl = self.faces[p.to as usize]
                             .entity
@@ -1135,7 +1236,7 @@ impl NavMesh {
                             lerp(a, b, lo / len),
                         ));
                     }
-                    cursor = cursor.max(hi);
+                    cursor = cursor.fmax(hi);
                 }
                 if len > cursor + 1e-3 {
                     wall_segs.push((face_idx as u32, lerp(a, b, cursor / len), b));
@@ -1145,44 +1246,26 @@ impl NavMesh {
         self.step_off_walk(&wall_segs, is_placeable, seam_rise);
 
         let max_m = f32::from(MAX_CLEARANCE_MM) / 1000.0;
-        let mut wall_grid: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (idx, &(_, a, b)) in wall_segs.iter().enumerate() {
-            let low = cell(a[0].min(b[0]), a[1].min(b[1]));
-            let high = cell(a[0].max(b[0]), a[1].max(b[1]));
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    wall_grid.entry((x, y)).or_default().push(idx);
-                }
-            }
-        }
+        let wall_grid = Grid::of_segments(wall_segs.iter().map(|&(_, a, b)| (a, b)), 0.0);
 
         let dist_to_walls_mm = |p: Vec3| -> u16 {
             let mut best = max_m;
-            let low = cell(p[0] - max_m, p[1] - max_m);
-            let high = cell(p[0] + max_m, p[1] + max_m);
-            for cx in low.0..=high.0 {
-                for cy in low.1..=high.1 {
-                    let Some(list) = wall_grid.get(&(cx, cy)) else {
-                        continue;
-                    };
-                    for &idx in list {
-                        let (_, a, b) = wall_segs[idx];
-                        let d = sub(b, a);
-                        let len_sq = d[0] * d[0] + d[1] * d[1];
-                        let t = if len_sq < 1e-12 {
-                            0.0
-                        } else {
-                            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len_sq).clamp(0.0, 1.0)
-                        };
-                        let q = lerp(a, b, t);
-                        if (p[2] - q[2]).abs() > 2.0 {
-                            continue;
-                        }
-                        let gap = flat_length(p, q);
-                        if gap < best {
-                            best = gap;
-                        }
-                    }
+            for idx in wall_grid.in_span(Span::round(p, p, max_m)) {
+                let (_, a, b) = wall_segs[idx as usize];
+                let d = sub(b, a);
+                let len_sq = d[0] * d[0] + d[1] * d[1];
+                let t = if len_sq < 1e-12 {
+                    0.0
+                } else {
+                    (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len_sq).clamp(0.0, 1.0)
+                };
+                let q = lerp(a, b, t);
+                if (p[2] - q[2]).abs() > 2.0 {
+                    continue;
+                }
+                let gap = flat_length(p, q);
+                if gap < best {
+                    best = gap;
                 }
             }
             (best * 1000.0)
@@ -1193,7 +1276,11 @@ impl NavMesh {
         let clearances: Vec<u16> = self
             .faces
             .iter()
-            .map(|face| {
+            .enumerate()
+            .map(|(face_idx, face)| {
+                if (face_idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                    return 0;
+                }
                 let own_pl = face.entity.filter(|&e| is_placeable(e));
                 if own_pl.is_some() {
                     return 0;
@@ -1243,7 +1330,7 @@ impl NavMesh {
         // over one place (a step's tread and a slope over it) shares their
         // edges between faces on the same side, which leaves the edge open.
         let on = |a: Vec3, b: Vec3, p: Vec3| {
-            let length = flat_length(a, b).max(1e-6);
+            let length = flat_length(a, b).fmax(1e-6);
             cross_z(sub(b, a), sub(p, a)).abs() / length < 0.01
         };
         let mut edges: Vec<Edge> = Vec::new();
@@ -1273,12 +1360,12 @@ impl NavMesh {
                 }
             }
         }
-        let low = |edge: &Edge| edge.1[0].min(edge.2[0]);
+        let low = |edge: &Edge| edge.1[0].fmin(edge.2[0]);
         edges.sort_by(|x, y| low(x).total_cmp(&low(y)).then(x.0.cmp(&y.0)));
         let mut joined = 0;
         for at in 0..edges.len() {
             let (one, a, b) = edges[at];
-            let reach = a[0].max(b[0]) + across;
+            let reach = a[0].fmax(b[0]) + across;
             for &(other, c, d) in &edges[at + 1..] {
                 if low(&(other, c, d)) > reach {
                     break;
@@ -1335,13 +1422,13 @@ impl NavMesh {
             let island = self.faces[own as usize].ja_island;
             // The faces near the edge, of other islands.
             let (low, high) = (
-                cell(a[0].min(b[0]), a[1].min(b[1])),
-                cell(a[0].max(b[0]), a[1].max(b[1])),
+                cell(a[0].fmin(b[0]), a[1].fmin(b[1])),
+                cell(a[0].fmax(b[0]), a[1].fmax(b[1])),
             );
             let mut near: Vec<u32> = Vec::new();
             for x in low.0..=high.0 {
                 for y in low.1..=high.1 {
-                    for &face in self.grid.get(&(x, y)).into_iter().flatten() {
+                    for face in self.grid.at((x, y)) {
                         let other = &self.faces[face as usize];
                         if !other.steep && other.ja_island != island && !near.contains(&face) {
                             near.push(face);
@@ -1372,7 +1459,7 @@ impl NavMesh {
                 let middle = lerp(from, to, 0.5);
                 let own_centre = self.faces[own as usize].centre;
                 let (x, y) = (middle[0] - own_centre[0], middle[1] - own_centre[1]);
-                let length = (x * x + y * y).sqrt().max(1e-6);
+                let length = (x * x + y * y).sqrt().fmax(1e-6);
                 let reach = self.radius + 0.1;
                 let inside = [
                     middle[0] - x / length * reach,
@@ -1510,10 +1597,10 @@ impl NavMesh {
         above: f32,
         profile: NavProfile,
     ) -> Option<u32> {
-        let near = self.grid.get(&cell(point[0], point[1]))?;
-        near.iter()
-            .filter(|&&face| profile == NavProfile::Walkmesh || !self.faces[face as usize].steep)
-            .filter_map(|&face| {
+        self.grid
+            .at(cell(point[0], point[1]))
+            .filter(|&face| profile == NavProfile::Walkmesh || !self.faces[face as usize].steep)
+            .filter_map(|face| {
                 let z = self.faces[face as usize].height_at(point)?;
                 let rise = z - point[2];
                 (rise <= above && -rise <= below).then_some((rise.abs(), face))
@@ -1572,15 +1659,9 @@ impl NavMesh {
         island: Option<u32>,
         profile: NavProfile,
     ) -> Option<Vec3> {
-        let (low, high) = (
-            cell(point[0] - reach, point[1] - reach),
-            cell(point[0] + reach, point[1] + reach),
-        );
-        let near: BTreeSet<u32> = (low.0..=high.0)
-            .flat_map(|x| (low.1..=high.1).map(move |y| (x, y)))
-            .filter_map(|at| self.grid.get(&at))
-            .flatten()
-            .copied()
+        let near: BTreeSet<u32> = self
+            .grid
+            .in_span(Span::round(point, point, reach))
             .collect();
         near.into_iter()
             .map(|index| &self.faces[index as usize])
@@ -2064,7 +2145,7 @@ impl NavMesh {
                     }
                     let portal_mid = lerp(portal.a, portal.b, 0.5);
                     let ab = sub(portal.b, portal.a);
-                    let ab_len = (ab[0] * ab[0] + ab[1] * ab[1]).sqrt().max(1e-5);
+                    let ab_len = (ab[0] * ab[0] + ab[1] * ab[1]).sqrt().fmax(1e-5);
                     let step_across = [
                         portal_mid[0] + (ab[1] / ab_len) * (2.0 * ON_PORTAL),
                         portal_mid[1] - (ab[0] / ab_len) * (2.0 * ON_PORTAL),
@@ -2326,7 +2407,7 @@ impl NavMesh {
         let (mut at_t, mut met) = (-1.0f32, Vec::new());
         for _ in 0..self.faces.len() {
             let here = &self.faces[face as usize];
-            let ref_z = here.height_at(lerp(p, q, at_t.max(0.0))).unwrap_or(p[2]);
+            let ref_z = here.height_at(lerp(p, q, at_t.fmax(0.0))).unwrap_or(p[2]);
             if let Some(floor) = here.height_at(q) {
                 return SegmentWalk::Reached(face, floor);
             }
@@ -2349,7 +2430,7 @@ impl NavMesh {
             let beyond = lerp(
                 p,
                 q,
-                (t + ON_PORTAL / flat_length(p, q).max(ON_PORTAL)).min(1.0),
+                (t + ON_PORTAL / flat_length(p, q).fmax(ON_PORTAL)).fmin(1.0),
             );
             let next = self
                 .through_allowed(face, (cross_pt, beyond), &met, allowed)
@@ -2438,7 +2519,7 @@ impl NavMesh {
             let (sp, sq) = (side(p), side(q));
             if sp > sq {
                 let t = sp / (sp - sq);
-                out = Some(out.map_or(t, |best| best.min(t)));
+                out = Some(out.map_or(t, |best| best.fmin(t)));
             }
         }
         let Some(t) = out else {
@@ -2449,7 +2530,7 @@ impl NavMesh {
         let beyond = lerp(
             p,
             q,
-            (t + ON_PORTAL / flat_length(p, q).max(ON_PORTAL)).min(1.0),
+            (t + ON_PORTAL / flat_length(p, q).fmax(ON_PORTAL)).fmin(1.0),
         );
         let next = self
             .through_profile(face, (at, beyond), met, profile)
@@ -2643,34 +2724,25 @@ impl NavMesh {
                     let r = disk.radius;
                     let close_start = flat_length(from, disk.centre) <= r;
                     let to_disk = [disk.centre[0] - from[0], disk.centre[1] - from[1]];
-                    let (x0, y0) = cell(disk.centre[0] - r, disk.centre[1] - r);
-                    let (x1, y1) = cell(disk.centre[0] + r, disk.centre[1] + r);
-                    for cx in x0..=x1 {
-                        for cy in y0..=y1 {
-                            let Some(list) = self.grid.get(&(cx, cy)) else {
+                    for f in self.grid.in_span(Span::round(disk.centre, disk.centre, r)) {
+                        if f == start || scratch.mask_gen[f as usize] == generation {
+                            continue;
+                        }
+                        let face = &self.faces[f as usize];
+                        if (face.centre[2] - disk.centre[2]).abs() > 2.0 {
+                            continue;
+                        }
+                        let dist = flat_length(face.nearest_to(disk.centre), disk.centre);
+                        if dist > r {
+                            continue;
+                        }
+                        if close_start {
+                            let rel = [face.centre[0] - from[0], face.centre[1] - from[1]];
+                            if rel[0] * to_disk[0] + rel[1] * to_disk[1] <= 0.0 {
                                 continue;
-                            };
-                            for &f in list {
-                                if f == start || scratch.mask_gen[f as usize] == generation {
-                                    continue;
-                                }
-                                let face = &self.faces[f as usize];
-                                if (face.centre[2] - disk.centre[2]).abs() > 2.0 {
-                                    continue;
-                                }
-                                let dist = flat_length(face.nearest_to(disk.centre), disk.centre);
-                                if dist > r {
-                                    continue;
-                                }
-                                if close_start {
-                                    let rel = [face.centre[0] - from[0], face.centre[1] - from[1]];
-                                    if rel[0] * to_disk[0] + rel[1] * to_disk[1] <= 0.0 {
-                                        continue;
-                                    }
-                                }
-                                scratch.mask_gen[f as usize] = generation;
                             }
                         }
+                        scratch.mask_gen[f as usize] = generation;
                     }
                 }
             }
@@ -2771,7 +2843,7 @@ impl NavMesh {
                                     if proj <= 0.0 {
                                         continue;
                                     }
-                                    let t = (proj / seg_len2).min(1.0);
+                                    let t = (proj / seg_len2).fmin(1.0);
                                     let closest =
                                         [from[0] + seg[0] * t, from[1] + seg[1] * t, from[2]];
                                     if flat_length(closest, disk.centre)
@@ -3059,15 +3131,7 @@ impl NavMesh {
                 }
             }
         }
-        out.len(self.grid.len());
-        for ((x, y), faces) in &self.grid {
-            out.u32(*x as u32);
-            out.u32(*y as u32);
-            out.len(faces.len());
-            for face in faces {
-                out.u32(*face);
-            }
-        }
+        self.grid.encode(&mut out);
         for count in [
             self.shared,
             self.seams,
@@ -3115,7 +3179,7 @@ impl NavMesh {
     }
 
     /// Bump when `encode`'s bytes change.
-    const FORMAT: u32 = 5;
+    const FORMAT: u32 = 7;
 
     /// A mesh `encode` wrote.
     pub fn decode(bytes: &[u8]) -> Result<NavMesh, crate::pack::Bad> {
@@ -3158,14 +3222,7 @@ impl NavMesh {
                 clearance_mm,
             });
         }
-        let mut grid = BTreeMap::new();
-        for _ in 0..input.len(12)? {
-            let cell = (input.i32()?, input.i32()?);
-            let list = (0..input.len(4)?)
-                .map(|_| input.u32())
-                .collect::<Result<_, _>>()?;
-            grid.insert(cell, list);
-        }
+        let grid = Grid::decode(&mut input, faces.len() as u32)?;
         let mut count = || input.u32().map(|count| count as usize);
         let (shared, seams, islands, ja_islands, steep) =
             (count()?, count()?, count()?, count()?, count()?);
@@ -3237,7 +3294,6 @@ impl NavMesh {
         if !faces
             .iter()
             .all(|face| face.portals.iter().all(|portal| inside(&portal.to)))
-            || !grid.values().all(|list: &Vec<u32>| list.iter().all(inside))
             || !links.iter().all(|link| {
                 inside(&link.from_face) && inside(&link.to_face) && link.from_face != link.to_face
             })
@@ -3372,10 +3428,10 @@ fn inset_on_edge(face: &Face, edge: usize, cross_pt: Vec3) -> (Vec3, [f32; 2]) {
     if edge_len <= 1e-4 {
         return (lerp(cross_pt, face.centre, 0.05), [0.0, 0.0]);
     }
-    let alt = (cross_z(ab, sub(c, a)) / edge_len).max(1e-4);
+    let alt = (cross_z(ab, sub(c, a)) / edge_len).fmax(1e-4);
     let s = (0.01_f32 / alt).clamp(1e-5, 0.25);
     let ap = sub(cross_pt, a);
-    let u_margin = (0.01_f32 / edge_len).min(0.25);
+    let u_margin = (0.01_f32 / edge_len).fmin(0.25);
     let u_edge =
         ((ap[0] * ab[0] + ap[1] * ab[1]) / (edge_len * edge_len)).clamp(u_margin, 1.0 - u_margin);
     let a_in = lerp(a, c, s);
@@ -3420,8 +3476,8 @@ impl Face {
     fn longest(&self) -> f32 {
         let [a, b, c] = self.corners;
         flat_length(a, b)
-            .max(flat_length(b, c))
-            .max(flat_length(c, a))
+            .fmax(flat_length(b, c))
+            .fmax(flat_length(c, a))
     }
 
     /// Points spread evenly over it, each standing for as much of its area:
@@ -3479,7 +3535,7 @@ impl Face {
                 let edge = sub(to, from);
                 let length = edge[0] * edge[0] + edge[1] * edge[1];
                 let along = sub(point, from);
-                let t = ((along[0] * edge[0] + along[1] * edge[1]) / length.max(f32::EPSILON))
+                let t = ((along[0] * edge[0] + along[1] * edge[1]) / length.fmax(f32::EPSILON))
                     .clamp(0.0, 1.0);
                 lerp(from, to, t)
             })
@@ -3519,7 +3575,7 @@ fn alongside(
     }
     let along = move |p: Vec3| (ab[0] * (p[0] - a[0]) + ab[1] * (p[1] - a[1])) / length;
     let (tc, td) = (along(c), along(d));
-    let (start, end) = (tc.min(td).max(0.0), tc.max(td).min(length));
+    let (start, end) = (tc.fmin(td).fmax(0.0), tc.fmax(td).fmin(length));
     if end - start < 2.0 * radius {
         return None;
     }
@@ -3544,7 +3600,7 @@ fn alongside(
 /// way across the line they lie on.
 fn stepped_over(level: &crate::Level, from: Vec3, to: Vec3, radius: f32, rise: f32) -> bool {
     use crate::CollisionWorld;
-    let floor = from[2].max(to[2]) + 0.01;
+    let floor = from[2].fmax(to[2]) + 0.01;
     let body = crate::Extents {
         mins: [-radius + 0.01, -radius + 0.01, rise],
         maxs: [radius - 0.01, radius - 0.01, 1.6],
@@ -3569,29 +3625,34 @@ type Join = (u32, u32, Vec3, Vec3);
 /// over the stretch they share: which of `boundary` joined, and the joins.
 /// Two edges join when they are at most `seam_rise` apart in height.
 fn seams(boundary: &[Edge], seam_rise: f32) -> (Vec<bool>, Vec<Join>) {
-    let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-    for (at, (_, a, b)) in boundary.iter().enumerate() {
-        let (low, high) = (
-            cell(a[0].min(b[0]), a[1].min(b[1])),
-            cell(a[0].max(b[0]), a[1].max(b[1])),
-        );
-        for x in low.0..=high.0 {
-            for y in low.1..=high.1 {
-                cells.entry((x, y)).or_default().push(at);
+    // Two edges that join have points within `SEAM_OFF` of each other, so
+    // they share a cell within that reach of each. Of those pairs, only
+    // the ones whose boxes share a cell are looked at.
+    let segments = || boundary.iter().map(|&(_, a, b)| (a, b));
+    let near = Grid::of_segments(segments(), SEAM_OFF);
+    let boxes: Vec<Span> = segments().map(|(a, b)| Span::round(a, b, 0.0)).collect();
+    let mut pairs = BTreeSet::new();
+    let mut pair = |one: u32, other: u32| {
+        let (one, other) = (one.min(other) as usize, one.max(other) as usize);
+        if one != other && boxes[one].meets(&boxes[other]) {
+            pairs.insert((one, other));
+        }
+    };
+    for list in near.lists() {
+        for (i, &one) in list.iter().enumerate() {
+            for &other in &list[i + 1..] {
+                pair(one, other);
             }
         }
     }
-    let mut pairs = BTreeMap::new();
-    for near in cells.values() {
-        for (i, &one) in near.iter().enumerate() {
-            for &other in &near[i + 1..] {
-                pairs.insert((one.min(other), one.max(other)), ());
-            }
+    for &(one, span) in near.large() {
+        for other in near.in_span(span) {
+            pair(one, other);
         }
     }
     let mut stitched = vec![false; boundary.len()];
     let mut joins = Vec::new();
-    for (one, other) in pairs.into_keys() {
+    for (one, other) in pairs {
         let (face, a, b) = boundary[one];
         let (theirs, c, d) = boundary[other];
         if face == theirs {
@@ -3632,7 +3693,7 @@ fn overlap(a: Vec3, b: Vec3, c: Vec3, d: Vec3, seam_rise: f32) -> Option<(Vec3, 
         return None;
     }
     let (tc, td) = (along(c), along(d));
-    let (low, high) = (tc.min(td).max(0.0), tc.max(td).min(length));
+    let (low, high) = (tc.fmin(td).fmax(0.0), tc.fmax(td).fmin(length));
     if high - low < SEAM_OVERLAP {
         return None;
     }
@@ -3644,6 +3705,6 @@ fn overlap(a: Vec3, b: Vec3, c: Vec3, d: Vec3, seam_rise: f32) -> Option<(Vec3, 
     };
     let rise = (height(from) - from[2])
         .abs()
-        .max((height(to) - to[2]).abs());
+        .fmax((height(to) - to[2]).abs());
     (rise <= seam_rise).then_some((from, to))
 }

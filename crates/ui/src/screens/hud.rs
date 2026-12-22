@@ -151,10 +151,10 @@ pub fn classic(vm: &ViewModel) -> bool {
 }
 
 /// Whether the HUD shows `control` although `HIDDEN` names it: the layout
-/// says `unhide = true`, or a switchable combat mode is active and the tag
-/// is one of `CLASSIC_SHOWN`.
-fn unhidden(control: &Control, classic: bool) -> bool {
-    control.own.unhide
+/// says `unhide = true` (while its `when_mode_active` condition holds), or a
+/// switchable combat mode is active and the tag is one of `CLASSIC_SHOWN`.
+fn unhidden(control: &Control, vm: &ViewModel, classic: bool) -> bool {
+    (control.own.unhide && vm.bus.mode_condition(control))
         || classic && (CLASSIC_SHOWN.iter()).any(|prefix| control.tag.starts_with(prefix))
 }
 
@@ -1264,7 +1264,7 @@ const PULSE_FADE: f32 = 0.35;
 ///
 /// - Vanilla is the games' combat reticle alone (`interaction_reticle`).
 /// - Glow has no reticle: the game paints a red glow round the enemy's
-///   outline in its place (`game::target_glow`) and gives no reticle.
+///   outline in its place (`game_effects::target_glow`) and gives no reticle.
 ///   One given anyway is drawn as Vanilla.
 /// - Dot, from `smooth` (the disc and ring textures, `icons::DISC` and
 ///   `icons::RING`), is a smooth dot of `DOT_RADIUS` in the interface colour
@@ -1322,7 +1322,7 @@ fn styled_quads(
     let scale = height / 1080.0;
     match reticle.style {
         // The game draws the Glow style as a glow round the enemy instead
-        // (`game::target_glow`), so this only meets it by mistake.
+        // (`game_effects::target_glow`), so this only meets it by mistake.
         ReticleStyle::Vanilla | ReticleStyle::Glow => {
             vec![interaction_reticle(frame, reticle, texture, additive)]
         }
@@ -1487,7 +1487,7 @@ pub fn gap_px(cone_deg: f32, vfov_deg: f32, layout_height: f32) -> f32 {
 }
 
 /// The aim arc of targeted blocks: white, a touch see-through.
-pub(crate) const RETICLE_LIGHT: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
+pub const RETICLE_LIGHT: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
 /// The colour of a crosshair's strokes and dot: the interface colour `tint`
 /// (`skin::interface_colour`, blue in KOTOR 1 and green in KOTOR 2), solid.
 fn tinted([red, green, blue]: [f32; 3]) -> [f32; 4] {
@@ -1628,12 +1628,12 @@ pub fn reticle(
 
 /// The aim arc of targeted blocks while the last camera turn points at no
 /// side: the crosshair's white, dimmed.
-pub(crate) const BLOCK_MARK_UNLIT: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
+pub const BLOCK_MARK_UNLIT: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
 /// The swing arc of targeted blocks: the HUD's red for a foe while the last
 /// camera turn points toward another side, and its green once it points
 /// toward the swing's side.
-pub(crate) const BLOCK_MARK_WARNING: [f32; 4] = [HOSTILE[0], HOSTILE[1], HOSTILE[2], 1.0];
-pub(crate) const BLOCK_MARK_CONFIRM: [f32; 4] = [POISONED[0], POISONED[1], POISONED[2], 1.0];
+pub const BLOCK_MARK_WARNING: [f32; 4] = [HOSTILE[0], HOSTILE[1], HOSTILE[2], 1.0];
+pub const BLOCK_MARK_CONFIRM: [f32; 4] = [POISONED[0], POISONED[1], POISONED[2], 1.0];
 
 /// The radius of the circle of the arcs of targeted blocks, in pixels at a
 /// 1080-high layout.
@@ -2121,15 +2121,39 @@ pub fn solo_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
             .is_some_and(|control| within(rect_of(control), point))
 }
 
+/// The screen that a click on the HUD control `tag` opens: a menu button's
+/// screen, the character sheet for the leader's portrait, or the map for
+/// the minimap. `None` for any other control.
+fn opens(tag: &str) -> Option<&'static str> {
+    match tag {
+        "BTN_CHAR1" | "LBL_CHAR1" | "LBL_LEVELUP1" => Some("character"),
+        "LBL_MAPBORDER" => Some("map"),
+        _ => (crate::screens::tabs::TABS.iter())
+            .find(|(button, _, _)| *button == tag)
+            .map(|(_, _, screen)| *screen),
+    }
+}
+
+/// Whether the HUD control `tag` opens a screen that a game built on kjk
+/// leaves out (`ViewModel::shut`). The options button does not count. With
+/// kjk's menu left out, a click on it asks for the game's own menu, so it
+/// stays shown and lights up.
+pub fn opens_shut(tag: &str, vm: &ViewModel) -> bool {
+    opens(tag).is_some_and(|screen| screen != "options_in_game" && vm.shut(screen))
+}
+
 /// Which top-right quick-menu button (`MENU_BUTTONS`) `point` lies on,
 /// returning the screen name from [`crate::screens::tabs::TABS`]. Returns
-/// `None` when "Hide Quick Menu Buttons" is enabled.
+/// `None` when "Hide Quick Menu Buttons" is enabled. A button for a screen
+/// that a game built on kjk leaves out is hidden (`state`), so it is not
+/// found here either (`opens_shut`).
 pub fn menu_button_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<&'static str> {
     if crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS) {
         return None;
     }
     crate::screens::tabs::TABS
         .iter()
+        .filter(|&&(tag, _, _)| !opens_shut(tag, vm))
         .find_map(|&(tag, _, screen)| {
             gui.find(tag)
                 .is_some_and(|control| within(rect_of(control), point))
@@ -2249,6 +2273,11 @@ pub fn hover_tag_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<String
                 return Some(hit);
             }
             if target_block_only != in_block(&control.tag) {
+                continue;
+            }
+            // The minimap and the leader's portrait stay shown when the
+            // screen they open is left out, but they no longer light up.
+            if opens_shut(&control.tag, vm) {
                 continue;
             }
             if st.disabled || st.look.greyed || !is_interactive_hud_control(control) {
@@ -2770,7 +2799,9 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
         slot_marks(frames, painter, out);
         return;
     }
-    let slots = (hud.bar.iter().enumerate()).map(|(nth, slot)| (nth.to_string(), slot));
+    let slots = (hud.bar.iter().enumerate())
+        .filter(|(_, slot)| !slot.unreached)
+        .map(|(nth, slot)| (nth.to_string(), slot));
     let extra =
         (EXTRA.iter().zip(hud.extra())).filter_map(|(tag, slot)| Some((tag.to_string(), slot?)));
     let controls = slots.chain(extra).filter_map(|(nth, slot)| {
@@ -2787,11 +2818,396 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
         painter,
         out,
     );
-    let frames = controls
+    // On a controller each set's chord in one tag (`HudBadges::SetTag`),
+    // and each of its slots its face button alone.
+    let heads = if HUD_BADGES == HudBadges::SetTag && vm.pad_playing {
+        crate::screens::action_bar::heads_of(&hud.bar)
+    } else {
+        [None, None]
+    };
+    let marked: Vec<(Option<usize>, BarSlot, [f32; 4])> = controls
         .iter()
-        .map(|(slot, [button, _])| (*slot, rect_of(button)));
-    slot_marks(frames, painter, out);
-    action_label(gui, hud, painter, out);
+        .map(|(slot, [button, _])| {
+            let mut shown = (*slot).clone();
+            let at = (hud.bar.iter()).position(|own| std::ptr::eq(own, *slot));
+            let headed =
+                at.is_some_and(|at| heads.get(at / CROSS_SLOTS).is_some_and(Option::is_some));
+            if headed
+                && let Some((_, face)) =
+                    (shown.key.badge.as_deref()).and_then(crate::screens::action_bar::split_badge)
+            {
+                shown.key.badge = Some(face);
+            }
+            // Slots 9 and 10 have their whole chord over them instead
+            // (`extra_tags`).
+            if over_slot(at, vm.pad_playing) && shown.key.badge.is_some() {
+                shown.key = KeyLabel::default();
+            }
+            (at, shown, rect_of(button))
+        })
+        .collect();
+    let over: Vec<(String, [f32; 4])> = controls
+        .iter()
+        .filter_map(|(slot, [button, _])| {
+            let at = (hud.bar.iter()).position(|own| std::ptr::eq(own, *slot));
+            let badge = slot.key.badge.clone()?;
+            over_slot(at, vm.pad_playing).then(|| (badge, rect_of(button)))
+        })
+        .collect();
+    // The set whose buttons fire slots now, lit (`HUD_CHORD_LIT`): a soft
+    // glow behind each of its face buttons, drawn before them.
+    let lit = if HUD_CHORD_LIT && HUD_BADGES == HudBadges::SetTag && vm.pad_playing {
+        Some(hud.set_lit)
+    } else {
+        None
+    };
+    // Each slot's face button as its set is lit (`lit_look`); the rest of
+    // the slot as ever.
+    // The small set's slots show no buttons (`SMALL_SET_GLYPHS`): each
+    // set's fade out as it shrinks and in as it grows, with the swap.
+    let fading = !SMALL_SET_GLYPHS && HUD_BADGES == HudBadges::SetTag && vm.pad_playing;
+    let modifier = modifier_name(vm);
+    let swap = hud.set_swap.clamp(0.0, 1.0);
+    let looked = marked.iter().map(|(at, slot, rect)| {
+        let badge = at.and_then(|at| hud.bar.get(at)?.key.badge.as_deref());
+        let look = lit
+            .zip(*at)
+            .and_then(|(lit, at)| slot_lit(at, badge, lit, &modifier))
+            .map_or(UNLIT, lit_look);
+        let shown = at.map_or(1.0, |at| glyphs_shown(at, &heads, swap, fading));
+        (slot, *rect, look, shown)
+    });
+    slot_marks_looked(looked, painter, out);
+    set_tags(gui, (&heads, lit, &modifier), painter, out);
+    // A tag of slot 9 or 10 lights with the chord modifier only where its
+    // chord is on it: one on a button alone, or on another, stays at rest,
+    // whatever the main set's slots are bound to.
+    let tag_look = |badge: &str| {
+        lit.map_or(UNLIT, |lit| {
+            lit_look(extra_tag_lit(badge, lit[0], &modifier))
+        })
+    };
+    // Only the slots shown: the second set's, left out while Second set is
+    // unbound, keep their places, where slots 9 and 10 then stand.
+    let shown: Vec<bool> = (0..2 * CROSS_SLOTS)
+        .map(|at| hud.bar.get(at).is_some_and(|slot| !slot.unreached))
+        .collect();
+    extra_tags(gui, (&over, &shown), &tag_look, painter, out);
+    action_label(gui, vm, painter, out);
+}
+
+/// How the HUD's action slots name their buttons on a controller.
+/// Only the one `HUD_BADGES` names is made.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HudBadges {
+    /// Each slot its whole chord ("LB + Y").
+    PerSlot,
+    /// Each slot its face button alone, and each set one tag of the
+    /// buttons its slots share (`set_tags`): LB by slots 1 to 4, LB + RB
+    /// by 5 to 8, as bound.
+    SetTag,
+}
+
+/// The look chosen: `SetTag`. `PerSlot`, the HUD as it was, is kept to
+/// switch back to.
+pub(crate) const HUD_BADGES: HudBadges = HudBadges::SetTag;
+
+/// A set's tag (`set_tags`): `SET_TAG_TALL` on the main set, a little
+/// taller than a slot's buttons (`BADGE_TALL`), smaller with its set,
+/// but never under `SET_TAG_LEAST`
+/// (layout pixels), and `SET_TAG_GAP` over the set.
+const SET_TAG_TALL: f32 = 18.0;
+const SET_TAG_LEAST: f32 = 14.0;
+const SET_TAG_GAP: f32 = 2.0;
+
+/// Draws each set's tag (`HudBadges::SetTag`): the buttons `heads` names
+/// for it (`action_bar::heads_of`), centred over its cross as it stands
+/// now, so that it goes round with it and grows and shrinks with it as
+/// the two sets swap (`bar_cross`).
+fn set_tags(
+    gui: &Gui,
+    (heads, lit, modifier): (&[Option<String>; 2], Option<[f32; 2]>, &str),
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
+    let boxes = [0, 1].map(|group| {
+        let rects: Vec<[f32; 4]> = (group * CROSS_SLOTS..(group + 1) * CROSS_SLOTS)
+            .filter_map(|at| gui.find(&format!("BTN_ACTION{at}")))
+            .filter(|button| !button.extent.width.eq(&0))
+            .map(rect_of)
+            .collect();
+        let first = *rects.first()?;
+        let left = rects.iter().map(|[l, ..]| *l).fold(first[0], f32::min);
+        let right = (rects.iter())
+            .map(|[l, _, w, _]| l + w)
+            .fold(first[0] + first[2], f32::max);
+        let top = rects.iter().map(|[_, t, ..]| *t).fold(first[1], f32::min);
+        Some(([left, top, right - left], first[2]))
+    });
+    // A slot of the main set at rest: through a swap the two sets' sizes
+    // always add up to its and the small set's (`SMALL_SET`).
+    let sizes: Vec<f32> = boxes.iter().flatten().map(|(_, slot)| *slot).collect();
+    let widest = match sizes.as_slice() {
+        [one, other] => (one + other) / (1.0 + SMALL_SET),
+        _ => sizes.iter().copied().fold(0.0, f32::max),
+    };
+    // The main set's tag lights with the chord modifier only where it is
+    // the modifier's (`on_modifier`): slots 1 to 4 on another button
+    // ("LT + A") stay at rest, as their slots do (`slot_lit`).
+    let modifier_tag = heads[0].as_deref().is_some_and(|head| {
+        head.rsplit_once('_')
+            .is_some_and(|(_, chord)| chord == modifier)
+    });
+    let lit = lit.map(|[main, set]| [if modifier_tag { main } else { 0.0 }, set]);
+    for ((head, placed), amount) in heads
+        .iter()
+        .zip(boxes)
+        .zip(lit.map_or([None; 2], |lit| lit.map(Some)))
+    {
+        let (Some(head), Some(([left, top, wide], slot))) = (head, placed) else {
+            continue;
+        };
+        let scale = if widest > 0.0 { slot / widest } else { 1.0 };
+        let tall = (SET_TAG_TALL * scale).max(SET_TAG_LEAST);
+        let gap = SET_TAG_GAP * scale;
+        let area = [left, top - gap - tall, wide, tall];
+        badge_looked(painter, head, area, amount.map_or(UNLIT, lit_look), out);
+    }
+}
+
+/// Whether action slot `at` (from 0) has its whole chord over it rather
+/// than in it (`extra_tags`): slots 9 and 10 on a controller, which belong
+/// to no set and so have no set's tag.
+fn over_slot(at: Option<usize>, pad: bool) -> bool {
+    HUD_BADGES == HudBadges::SetTag && pad && at.is_some_and(|at| at >= 2 * CROSS_SLOTS)
+}
+
+/// Draws each of slots 9 and 10's chords (`over_slot`) over its slot, as
+/// tall as the set tags at their least (`SET_TAG_LEAST`), so the two
+/// buttons can be read, with `look`. Each is centred over its slot and may
+/// reach past its sides. One that would cover a slot of the sets moves
+/// right of it (`shown`, by slot: a slot left out is none). One that would
+/// touch one drawn before it stands a row
+/// higher, still over its slot, so they never overlap; past `EXTRA_ROWS`
+/// rows it moves right of the last instead.
+fn extra_tags(
+    gui: &Gui,
+    (tags, shown): (&[(String, [f32; 4])], &[bool]),
+    look: &dyn Fn(&str) -> [f32; 2],
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
+    let sets: Vec<[f32; 4]> = (0..2 * CROSS_SLOTS)
+        .filter(|at| shown.get(*at).copied().unwrap_or(true))
+        .filter_map(|at| gui.find(&format!("BTN_ACTION{at}")))
+        .filter(|button| button.extent.width > 0)
+        .map(rect_of)
+        .collect();
+    let crosses = |[x, y, w, h]: [f32; 4], [l, t, wide, tall]: [f32; 4]| {
+        x < l + wide && l < x + w && y < t + tall && t < y + h
+    };
+    let tall = SET_TAG_LEAST;
+    // Where a tag `wide` wide stands in `row` over a slot whose middle is
+    // `middle` and whose top is `top`: moved right of any set's slot it
+    // would cover.
+    let placed_at = |middle: f32, top: f32, wide: f32, row: usize| {
+        let top = top - (SET_TAG_GAP + tall) * (row + 1) as f32;
+        let mut left = middle - wide / 2.0;
+        while let Some(right) = (sets.iter())
+            .filter(|slot| crosses([left, top, wide, tall], **slot))
+            .map(|[l, _, w, _]| l + w)
+            .reduce(f32::max)
+        {
+            left = right + SET_TAG_GAP;
+        }
+        [left, top, wide, tall]
+    };
+    let apart = |[l, t, w, h]: [f32; 4]| {
+        [
+            l - SET_TAG_GAP,
+            t - SET_TAG_GAP,
+            w + 2.0 * SET_TAG_GAP,
+            h + 2.0 * SET_TAG_GAP,
+        ]
+    };
+    let mut drawn: Vec<[f32; 4]> = Vec::new();
+    for &(ref badge, [x, y, w, _]) in tags {
+        let wide = (painter.badge_aspect(badge)).map_or(w, |aspect| aspect * tall);
+        let middle = x + w / 2.0;
+        let free = (0..EXTRA_ROWS)
+            .map(|row| placed_at(middle, y, wide, row))
+            .find(|area| !drawn.iter().any(|other| crosses(apart(*area), *other)));
+        let area = free.unwrap_or_else(|| {
+            let [left, top, ..] = placed_at(middle, y, wide, 0);
+            let after = (drawn.iter())
+                .map(|[l, _, w, _]| l + w)
+                .fold(left, f32::max);
+            [after + SET_TAG_GAP, top, wide, tall]
+        });
+        drawn.push(area);
+        badge_looked(painter, badge, area, look(badge), out);
+    }
+}
+
+/// How lit a tag of slot 9 or 10 (`extra_tags`) is, its chord's picture
+/// `badge` and the chord modifier held `lit` that much: as lit where its
+/// chord is on the chord modifier (`on_modifier`), else at rest, as the
+/// modifier plays no part in it (a button alone, or another modifier).
+/// So with the main set's slots bound apart too.
+pub fn extra_tag_lit(badge: &str, lit: f32, modifier: &str) -> f32 {
+    if on_modifier(badge, modifier) {
+        lit
+    } else {
+        0.0
+    }
+}
+
+/// The chord modifier as a chord's picture names it (`modifier_name`):
+/// "lb" on LB, else its button's settings name, "lefttrigger2" for LT.
+pub fn modifier_name(vm: &ViewModel) -> String {
+    let key = (vm.pad_keys.iter())
+        .find(|row| row.action == crate::screens::key_mapping::PAD_MODIFIER)
+        .map_or(crate::screens::key_mapping::PAD_SHIFT, |row| {
+            row.key.as_str()
+        });
+    if key == crate::screens::key_mapping::PAD_SHIFT {
+        "lb".to_string()
+    } else {
+        key.to_ascii_lowercase()
+    }
+}
+
+/// Whether a chord's picture `badge` (`kjkpad_xbox_lb+south`) is of a
+/// chord on the chord `modifier` (`modifier_name`: LB, or the button it
+/// was moved to, "kjkpad_xbox_lefttrigger2+south").
+pub(crate) fn on_modifier(badge: &str, modifier: &str) -> bool {
+    (crate::screens::action_bar::split_badge(badge))
+        .and_then(|(head, _)| head.rsplit_once('_').map(|(_, chord)| chord == modifier))
+        .unwrap_or(false)
+}
+
+/// How lit slot `at` (from 0) is, its chord's picture `badge` and the sets
+/// `lit` that much (`HudView::set_lit`): a slot of the main set with the
+/// chord modifier held only where its own chord is on it (one bound
+/// apart, with no tag, on another button or alone stays at rest), a slot
+/// of the second set with Second set held, and none of slots 9 and 10,
+/// which their tags light (`extra_tag_lit`).
+pub fn slot_lit(at: usize, badge: Option<&str>, lit: [f32; 2], modifier: &str) -> Option<f32> {
+    match at / CROSS_SLOTS {
+        0 => Some(if badge.is_some_and(|badge| on_modifier(badge, modifier)) {
+            lit[0]
+        } else {
+            0.0
+        }),
+        1 => Some(lit[1]),
+        _ => None,
+    }
+}
+
+/// How much of slot `at`'s buttons (from 0) the HUD shows on a controller
+/// (`SMALL_SET_GLYPHS`, `fading`), the sets `swap` through their swap and
+/// `heads` their tags: a set's fade as it shrinks and grow back as it
+/// grows, only where the set has its tag; one whose slots are bound apart
+/// has none and keeps its slots' whole chords, small or not.
+pub fn glyphs_shown(at: usize, heads: &[Option<String>; 2], swap: f32, fading: bool) -> f32 {
+    match at / CROSS_SLOTS {
+        0 if fading && heads[0].is_some() => 1.0 - swap,
+        1 if fading && heads[1].is_some() => swap,
+        _ => 1.0,
+    }
+}
+
+/// How many rows the tags of slots 9 and 10 may stand in over their slots
+/// (`extra_tags`) before one moves aside instead.
+const EXTRA_ROWS: usize = 2;
+
+/// A trial: the HUD marks the set whose buttons fire slots now, the main
+/// set while the chord modifier is held and the second set while Second
+/// set is (`HudView::set_lit`). At rest each set's tag and face buttons
+/// are drawn a little faint (`LIT_REST`); the set held rises to full and
+/// a little larger (`LIT_SCALE`), centred where they stand. The slots'
+/// own pictures and frames are never faded. False draws them all as
+/// ever.
+pub(crate) const HUD_CHORD_LIT: bool = true;
+
+/// How long the lit set takes to light up or go out (ms,
+/// `HudView::set_lit`).
+pub const SET_LIT_MS: f32 = 80.0;
+
+/// Whether the HUD's small set (slots 5 to 8 at rest, 1 to 4 swapped)
+/// shows its slots' buttons on a controller. False: only its chord tag
+/// tells how to reach it, and its slots show neither their face buttons
+/// nor the buttons that fire an item (a medpac's, a mine's), which want
+/// the chord too. Each set's fade with the swap's progress
+/// (`HudView::set_swap`), so a swap turned back part way turns them back.
+/// True shows them on both sets, as before.
+pub(crate) const SMALL_SET_GLYPHS: bool = false;
+
+/// The opacity of the frames of the HUD's small set of action slots on a
+/// controller, of the large set's (1.0: as bright as the large set's,
+/// which turns this off). Only the frames: the slots' pictures keep their
+/// own. Through the swap each set's frames go from one to the other with
+/// its progress (`HudView::set_swap`), so a swap turned back part way
+/// turns them back. Slots 9 and 10, always small and never swapped,
+/// are always this dim.
+pub const SMALL_SET_RIM: f32 = 0.45;
+
+/// The opacity `SMALL_SET_RIM` gives the frame of action slot `slot`
+/// (from 0) on a controller, the sets `swap` of the way through their
+/// swap; `None` where it keeps its own (the keys, or `SMALL_SET_RIM` at
+/// 1.0).
+pub(crate) fn small_set_rim(slot: usize, swap: f32, pad: bool) -> Option<f32> {
+    let swap = swap.clamp(0.0, 1.0);
+    let small = match slot / CROSS_SLOTS {
+        0 => swap,
+        1 => 1.0 - swap,
+        // Slots 9 and 10 are always small, and never swap.
+        _ => 1.0,
+    };
+    let rim = 1.0 - (1.0 - SMALL_SET_RIM) * small;
+    (pad && rim < 1.0).then_some(rim)
+}
+
+/// A set's tag and face buttons at rest: their opacity (`HUD_CHORD_LIT`).
+pub(crate) const LIT_REST: f32 = 0.7;
+/// How much larger a lit set's tag and face buttons are drawn, fully lit.
+pub(crate) const LIT_SCALE: f32 = 1.08;
+
+/// A button picture's look: its opacity and its scale round its middle.
+const UNLIT: [f32; 2] = [1.0, 1.0];
+
+/// The look of a set's tag and face buttons `amount` lit (0 at rest, 1
+/// held): from `LIT_REST` opaque at their size to whole and `LIT_SCALE`.
+fn lit_look(amount: f32) -> [f32; 2] {
+    let amount = amount.clamp(0.0, 1.0);
+    [
+        LIT_REST + (1.0 - LIT_REST) * amount,
+        1.0 + (LIT_SCALE - 1.0) * amount,
+    ]
+}
+
+/// The button picture `name` as `Painter::badge` draws it in `area`, with
+/// `look` (opacity and scale round the area's middle).
+fn badge_looked(
+    painter: &mut Painter,
+    name: &str,
+    [x, y, w, h]: [f32; 4],
+    [alpha, scale]: [f32; 2],
+    out: &mut DrawList,
+) {
+    if [alpha, scale] == UNLIT {
+        painter.badge(name, [x, y, w, h], out);
+        return;
+    }
+    let [wide, tall] = [w * scale, h * scale];
+    let area = [x + (w - wide) / 2.0, y + (h - tall) / 2.0, wide, tall];
+    let mut drawn = DrawList::default();
+    painter.badge(name, area, &mut drawn);
+    for mut quad in drawn.quads {
+        quad.color[3] *= alpha;
+        out.quads.push(quad);
+    }
 }
 
 /// How many action slots a controller uses. They stand in a cross.
@@ -2812,6 +3228,115 @@ pub(crate) fn cross([wide, tall]: [i32; 2], gap: i32) -> ([[i32; 2]; CROSS_SLOTS
         [across, 0],
     ];
     (places, [2 * across + wide, down + tall])
+}
+
+/// How long the controller's two sets of action slots take to swap places
+/// and sizes, either way (ms): slots 1 to 4, the main set, and slots 5 to
+/// 8, the second set, which the second set's chord (LB with RB held)
+/// uses. One line to tune.
+pub const SET_SWAP_MS: f32 = 220.0;
+
+/// The second set's size at rest, as a share of the main set's.
+pub const SMALL_SET: f32 = 0.55;
+
+/// How far the sets' orbit bends off the straight line between their
+/// places, as a share of half that line: the set going over it, and the
+/// set going under it (less, so that it stays clear of the window's
+/// bottom edge).
+const ORBIT_OVER: f32 = 0.35;
+const ORBIT_UNDER: f32 = 0.12;
+
+/// `share` (0 to 1) of a swap eased in and out (cubic): slow from rest,
+/// fast through the middle, slow into place. A swap turned back part way
+/// eases back through the same curve from where it stands.
+pub fn eased(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    if share < 0.5 {
+        4.0 * share * share * share
+    } else {
+        1.0 - (-2.0 * share + 2.0).powi(3) / 2.0
+    }
+}
+
+/// The point `swap` (0 to 1) of the way from `from` to `to` on an orbit
+/// about their midpoint: a half turn, bent flat (`ORBIT_OVER`,
+/// `ORBIT_UNDER`), so that two sets going opposite ways pass round each
+/// other.
+fn orbit(from: [f32; 2], to: [f32; 2], swap: f32) -> [f32; 2] {
+    let middle = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+    let out = [from[0] - middle[0], from[1] - middle[1]];
+    let turn = std::f32::consts::PI * swap;
+    // Square to `out`, turned toward the top of the screen for a set
+    // going right.
+    let square = [-out[1], out[0]];
+    let bend = if square[1] < 0.0 {
+        ORBIT_OVER
+    } else {
+        ORBIT_UNDER
+    };
+    [
+        middle[0] + out[0] * turn.cos() + square[0] * turn.sin() * bend,
+        middle[1] + out[1] * turn.cos() + square[1] * turn.sin() * bend,
+    ]
+}
+
+/// Where each of a controller's `slots` action slots stands (left, top,
+/// width, height), measured from the main set's top left corner, with
+/// the two sets `swap` of the way through their swap (eased, 0 at rest,
+/// 1 swapped): slots 1 to 4 in a cross (`cross`) of slots `wide` by `tall`
+/// `gap` apart, slots 5 to 8 in a cross `SMALL_SET` the size at its
+/// bottom right, its bottom edge on the main set's, and slots 9 and 10,
+/// where a controller reaches them, as small as the second set and after
+/// it, or after the main set where the second set is left out (`second`
+/// false: Second set unbound). Swapping, the two crosses go round each other on an orbit
+/// (`orbit`) and change sizes, so that swapped the second set stands
+/// whole where the main set was and the main set small in its place.
+/// Also the width the slots take at rest.
+pub fn two_sets(
+    [wide, tall]: [i32; 2],
+    gap: i32,
+    swap: f32,
+    (slots, second): (usize, bool),
+) -> (Vec<[f32; 4]>, f32) {
+    let (places, [cross_wide, cross_tall]) = cross([wide, tall], gap);
+    let [wide, tall, gap] = [wide, tall, gap].map(|side| side as f32);
+    let [cross_wide, cross_tall] = [cross_wide, cross_tall].map(|side| side as f32);
+    let small = SMALL_SET;
+    let main_box = [0.0, 0.0, cross_wide, cross_tall];
+    let small_box = [
+        cross_wide + gap,
+        cross_tall * (1.0 - small),
+        cross_wide * small,
+        cross_tall * small,
+    ];
+    let centre = |[left, top, wide, tall]: [f32; 4]| [left + wide / 2.0, top + tall / 2.0];
+    let set = |from: [f32; 4], to: [f32; 4], scale_from: f32, scale_to: f32| {
+        let [x, y] = orbit(centre(from), centre(to), swap);
+        let scale = scale_from + (scale_to - scale_from) * swap;
+        places.map(|[left, top]| {
+            [
+                x + (left as f32 - cross_wide / 2.0) * scale,
+                y + (top as f32 - cross_tall / 2.0) * scale,
+                wide * scale,
+                tall * scale,
+            ]
+        })
+    };
+    let mut rects: Vec<[f32; 4]> = set(main_box, small_box, 1.0, small).to_vec();
+    rects.extend(set(small_box, main_box, small, 1.0));
+    let after = if second {
+        small_box[0] + small_box[2]
+    } else {
+        main_box[2]
+    };
+    let mut right = after;
+    for nth in 8..slots.max(8) {
+        let left = after + gap + (nth - 8) as f32 * (wide + gap) * small;
+        rects.push([left, cross_tall - tall * small, wide * small, tall * small]);
+        right = left + wide * small;
+    }
+    rects.truncate(slots);
+    (rects, right)
 }
 
 /// How many action slots the HUD's layout has. KOTOR 2's layout has six.
@@ -2901,13 +3426,19 @@ fn extra_of(tag: &str) -> Option<(usize, bool)> {
 /// The frame round the row of action slots.
 const BAR_FRAME: &str = "LBL_MOULDING3";
 
-/// `gui` (placed by `place`) with the first four action slots in a cross,
-/// for a player who plays with a controller (`cross`). The cross keeps the
-/// row's left edge and its bottom edge, so it stays in the window's bottom
-/// left corner. Two slots of the cross are as far apart as two slots of the
-/// row are. The frame round the row is drawn only round a row
-/// (`state` hides it while a controller plays).
-pub fn bar_cross(gui: &mut Gui) {
+/// `gui` (placed by `place`) with the action slots a controller reaches in
+/// two sets (`two_sets`), for a player who plays with a controller: the
+/// first four in a cross, as the face buttons stand, and slots 5 to 8 in a
+/// smaller cross at its bottom right, `swap` (eased, 0 to 1) of the way
+/// through swapping the two; `slots` slots in all (`HudView::bar`). The
+/// main cross keeps the row's left edge and its bottom edge, so it stays
+/// in the window's bottom left corner. Two slots of a cross are as far
+/// apart as two slots of the row are. The Form and feat slots stand right
+/// of it all, level with the main cross's middle row. The frame round the
+/// row is drawn only round a row (`state` hides it while a controller
+/// plays). `second` is false where the second set is left out (Second set
+/// unbound): slots 9 and 10 then stand after the main set.
+pub fn bar_cross(gui: &mut Gui, swap: f32, (slots, second_set): (usize, bool)) {
     let extent = |nth: usize| {
         gui.find(&format!("BTN_ACTION{nth}"))
             .map(|slot| slot.extent)
@@ -2916,38 +3447,116 @@ pub fn bar_cross(gui: &mut Gui) {
         return;
     };
     let gap = (second.left - first.left - first.width).max(0);
-    let (places, [wide, tall]) = cross([first.width, first.height], gap);
+    let (places, [_, tall]) = cross([first.width, first.height], gap);
+    let (rects, right) = two_sets([first.width, first.height], gap, swap, (slots, second_set));
     let top = first.top + first.height - tall;
-    // The Form slot stands right of the cross, level with its middle row.
-    // The feat slot moves with it, so it keeps its place beside the Form slot.
+    let at = |[left, top_at, wide, high]: [f32; 4]| Rect {
+        left: first.left + left.round() as i32,
+        top: top + top_at.round() as i32,
+        width: wide.round() as i32,
+        height: high.round() as i32,
+    };
+    // The Form slot stands right of the slots, level with the main
+    // cross's middle row. The feat slot moves with it, so it keeps its
+    // place beside the Form slot.
     let form = (gui.find(&format!("BTN_ACTION{FORM}")))
         .map(|slot| slot.extent)
         .map(|from| {
             (
-                first.left + wide + gap - from.left,
+                first.left + right.round() as i32 + gap - from.left,
                 top + places[1][1] - from.top,
             )
         });
-    let moves: Vec<(i32, i32)> = (0..CROSS_SLOTS)
+    // Each slot's frame as the layout has it, which its icon stands in,
+    // and how thick the frame's edge is (layout pixels).
+    let frames: Vec<Rect> = (0..rects.len())
+        .map(|nth| extent(nth).unwrap_or(first))
+        .collect();
+    let edges: Vec<f32> = (0..rects.len())
         .map(|nth| {
-            let from = extent(nth).unwrap_or(first);
-            let [across, down] = places[nth];
-            (first.left + across - from.left, top + down - from.top)
+            (gui.find(&format!("BTN_ACTION{nth}")))
+                .and_then(|slot| slot.border.as_ref())
+                .map_or(0.0, |border| border.dimension.max(0) as f32)
         })
         .collect();
     for control in &mut gui.controls {
+        if let Some(by) = form.filter(|_| extra_of(&control.tag).is_some()) {
+            shift_all(control, by);
+            continue;
+        }
         let slot = ["BTN_ACTION", "LBL_ACTION"]
             .iter()
             .find_map(|prefix| control.tag.strip_prefix(prefix)?.parse::<usize>().ok());
-        if let Some(by) = slot.and_then(|slot| moves.get(slot)) {
-            shift_all(control, *by);
-        }
-        if let Some(by) = form.filter(|_| extra_of(&control.tag).is_some()) {
-            shift_all(control, by);
-        }
+        let Some((rect, frame)) = slot.and_then(|slot| Some((*rects.get(slot)?, frames[slot])))
+        else {
+            continue;
+        };
+        let to = at(rect);
+        // The icon keeps its place and its share of the frame.
+        let scale = to.width as f32 / frame.width.max(1) as f32;
+        let from = control.extent;
+        let moved = Rect {
+            left: to.left + ((from.left - frame.left) as f32 * scale).round() as i32,
+            top: to.top + ((from.top - frame.top) as f32 * scale).round() as i32,
+            width: (from.width as f32 * scale).round() as i32,
+            height: (from.height as f32 * scale).round() as i32,
+        };
+        // A small slot's picture fits inside its frame's edge, which keeps
+        // its thickness as the slot shrinks (`fit_inside`).
+        let moved = if control.tag.starts_with("LBL_ACTION") {
+            let shrunk = ((1.0 - scale) / (1.0 - SMALL_SET)).clamp(0.0, 1.0);
+            let edge = slot.map_or(0.0, |slot| edges[slot]).max(SMALL_ART_MARGIN) * shrunk;
+            fit_inside(moved, to, edge)
+        } else {
+            moved
+        };
+        shift_all(control, (moved.left - from.left, moved.top - from.top));
+        control.extent.width = moved.width;
+        control.extent.height = moved.height;
     }
 }
 
+/// How far a small slot's picture stands inside its frame at the least
+/// (layout pixels, `fit_inside`): clear of the frame's edge, which keeps
+/// its thickness as the slot shrinks. Art drawn to its picture's sides (Force
+/// Pull's arrow) would otherwise touch or cross the edge.
+pub(crate) const SMALL_ART_MARGIN: f32 = 3.0;
+
+/// `icon` scaled about its middle, keeping its shape, so it stands inside
+/// `frame` at least `edge` from each side: a small slot's picture, whose
+/// frame's edge keeps its thickness as the slot shrinks, so the picture
+/// would reach over the edge. One already inside is kept as it is.
+pub fn fit_inside(icon: Rect, frame: Rect, edge: f32) -> Rect {
+    let room = [
+        frame.width as f32 - 2.0 * edge,
+        frame.height as f32 - 2.0 * edge,
+    ];
+    let [wide, tall] = [icon.width.max(1) as f32, icon.height.max(1) as f32];
+    let left = (icon.left - frame.left) as f32;
+    let top = (icon.top - frame.top) as f32;
+    let inside = left >= edge
+        && top >= edge
+        && left + wide <= frame.width as f32 - edge
+        && top + tall <= frame.height as f32 - edge;
+    if inside || edge <= 0.0 {
+        return icon;
+    }
+    let scale = (room[0] / wide).min(room[1] / tall).clamp(0.0, 1.0);
+    let [to_wide, to_tall] = [wide * scale, tall * scale];
+    // Centred in the frame across, and kept where it stood down unless that
+    // reaches over the edge.
+    let middle = [left + wide / 2.0, top + tall / 2.0];
+    let across =
+        (middle[0] - to_wide / 2.0).clamp(edge, (frame.width as f32 - edge - to_wide).max(edge));
+    let down =
+        (middle[1] - to_tall / 2.0).clamp(edge, (frame.height as f32 - edge - to_tall).max(edge));
+    Rect {
+        left: frame.left + across.round() as i32,
+        top: frame.top + down.round() as i32,
+        width: to_wide.round() as i32,
+        height: to_tall.round() as i32,
+    }
+}
 /// Draws the frames stacked behind each slot whose kind of item has two or
 /// more different items carried (`BarSlot::kinds`), as the power wheel
 /// stacks them behind its entry (`wheel::stacked`). The frames stand out
@@ -2981,14 +3590,34 @@ pub(crate) fn slot_marks<'a>(
     painter: &mut Painter,
     out: &mut DrawList,
 ) {
+    slot_marks_looked(
+        slots
+            .into_iter()
+            .map(|(slot, rect)| (slot, rect, UNLIT, 1.0)),
+        painter,
+        out,
+    );
+}
+
+/// `slot_marks`, each slot's pad buttons at the top with its `look`
+/// (`badge_looked`, `HUD_CHORD_LIT`), and its buttons, at the top and the
+/// one that fires an item, `shown` that much (`SMALL_SET_GLYPHS`; none
+/// at 0, and their words only past half); the rest as ever.
+fn slot_marks_looked<'a>(
+    slots: impl IntoIterator<Item = (&'a BarSlot, [f32; 4], [f32; 2], f32)>,
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
     let palette = painter.palette;
     let mut badges = Vec::new();
-    for (slot, [x, y, w, h]) in slots {
+    for (slot, [x, y, w, h], [alpha, scale], shown) in slots {
+        let look = [alpha * shown, scale];
         match &slot.key {
             // A pad's buttons, as large as fit the slot's top.
             KeyLabel {
                 badge: Some(badge), ..
-            } => badges.push((badge, [x + 2.0, y + 2.0, w - 4.0, BADGE_TALL])),
+            } => badges.push((badge, [x + 2.0, y + 2.0, w - 4.0, BADGE_TALL], look)),
+            _ if shown < 0.5 => {}
             // A key left unbound in Key Mapping has no words, and nothing
             // is drawn for it.
             key => ringed(
@@ -3017,7 +3646,9 @@ pub(crate) fn slot_marks<'a>(
             }) => badges.push((
                 badge,
                 [x + 2.0, y + h - 2.0 - BADGE_TALL, w - 4.0, BADGE_TALL],
+                [shown, 1.0],
             )),
+            Some(_) if shown < 0.5 => {}
             Some(key) => ringed(
                 painter,
                 &key.words,
@@ -3029,8 +3660,10 @@ pub(crate) fn slot_marks<'a>(
             None => {}
         }
     }
-    for (badge, area) in badges {
-        painter.badge(badge, area, out);
+    for (badge, area, look) in badges {
+        if look[0] > 0.0 {
+            badge_looked(painter, badge, area, look, out);
+        }
     }
 }
 
@@ -3098,26 +3731,72 @@ const LABEL_GAP: f32 = 4.0;
 /// in the HUD's own look: the target's action words (`LBL_ACTIONDESC`: its
 /// font and colour) in the frame round the action bar (`LBL_MOULDING3`, else
 /// the words' own backing), sized to the words, at least the frame's corners
-/// tall, and kept inside the layout.
-fn action_label(gui: &Gui, hud: &HudView, painter: &mut Painter, out: &mut DrawList) {
+/// tall, and kept inside the layout (`label_spot`).
+fn action_label(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList) {
+    let Some(hud) = vm.hud.as_ref() else {
+        return;
+    };
     let Some((nth, words, alpha)) = hud.bar_label.as_ref() else {
         return;
     };
-    let Some(button) = gui.find(&format!("BTN_ACTION{nth}")) else {
+    if gui.find(&format!("BTN_ACTION{nth}")).is_none() {
         return;
-    };
-    let [x, y, w, _] = rect_of(button);
-    let right = gui.extent.width as f32;
-    let over_slot = |[wide, tall]: [f32; 2]| {
-        let left =
-            (x + (w - wide) / 2.0).clamp(LABEL_GAP, (right - wide - LABEL_GAP).max(LABEL_GAP));
-        [left, y - LABEL_GAP - tall]
-    };
+    }
+    let over_slot = |size: [f32; 2]| label_spot(gui, (hud, vm.pad_playing), *nth, size);
     let from = out.quads.len();
     label(gui, words, &over_slot, painter, out);
     for quad in &mut out.quads[from..] {
         quad.color[3] *= alpha;
     }
+}
+
+/// Where the label (`action_label`) `wide` by `tall` over action slot
+/// `nth` (from 0) stands: its top left corner, centred over the slot and
+/// kept inside the layout. On the keyboard's row it stands just over the
+/// slot. On a controller (`pad`, slots in crosses, `bar_cross`) the slots
+/// over the slot in its cross would hide under it, so it stands over every
+/// slot shown under it and their tags (`set_tags`, `extra_tags`): over
+/// the cross of whichever set the slot is in, as that set stands now,
+/// large or small.
+pub fn label_spot(
+    gui: &Gui,
+    (hud, pad): (&HudView, bool),
+    nth: usize,
+    [wide, tall]: [f32; 2],
+) -> [f32; 2] {
+    let rect = |tag: &str| gui.find(tag).map(rect_of).filter(|[_, _, w, _]| *w > 0.0);
+    let Some([x, y, w, _]) = rect(&format!("BTN_ACTION{nth}")) else {
+        return [LABEL_GAP, LABEL_GAP];
+    };
+    let right = gui.extent.width as f32;
+    let left = (x + (w - wide) / 2.0).clamp(LABEL_GAP, (right - wide - LABEL_GAP).max(LABEL_GAP));
+    if !pad {
+        return [left, y - LABEL_GAP - tall];
+    }
+    // The room each slot's tag takes over it: a set's tag, lit and so a
+    // little larger, or slots 9 and 10's own, in as many rows as they may
+    // stand in.
+    let set_tag = SET_TAG_TALL * LIT_SCALE + SET_TAG_GAP;
+    let extra_tag = EXTRA_ROWS as f32 * (SET_TAG_LEAST + SET_TAG_GAP);
+    let slots = (hud.bar.iter().enumerate())
+        .filter(|(_, slot)| !slot.unreached)
+        .filter_map(|(at, _)| {
+            let room = if at < 2 * CROSS_SLOTS {
+                set_tag
+            } else {
+                extra_tag
+            };
+            Some((rect(&format!("BTN_ACTION{at}"))?, room))
+        });
+    let extras = (EXTRA.iter().zip(hud.extra()))
+        .filter(|(_, slot)| slot.is_some())
+        .filter_map(|(tag, _)| Some((rect(&format!("BTN_ACTION{tag}"))?, 0.0)));
+    let under = slots
+        .chain(extras)
+        .filter(|([l, _, w, _], _)| *l < left + wide && left < l + w)
+        .map(|([_, top, ..], room)| top - room)
+        .fold(y, f32::min);
+    [left, (under - LABEL_GAP - tall).max(0.0)]
 }
 
 /// Draws `words` in the HUD's own label look: the target's action words
@@ -3219,7 +3898,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     let tag = control.tag.as_str();
     let hidden = hidden();
     let classic = classic(vm);
-    let unhidden = unhidden(control, classic);
+    let unhidden = unhidden(control, vm, classic);
     let shown = |on: bool| {
         if on {
             ControlState::default()
@@ -3248,7 +3927,9 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     {
         return hidden;
     }
-    if classic && !control.own.unhide && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
+    if classic
+        && !(control.own.unhide && vm.bus.mode_condition(control))
+        && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
     {
         let bound = control.own.bind_visible.is_some()
             || control.own.bind_text.is_some()
@@ -3286,6 +3967,10 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     if MENU_BUTTONS.contains(&tag)
         && crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS)
     {
+        return hidden;
+    }
+    // A menu button for a screen that a game built on kjk leaves out.
+    if MENU_BUTTONS.contains(&tag) && opens_shut(tag, vm) {
         return hidden;
     }
     let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);
@@ -3367,9 +4052,13 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
                 ControlState::default()
             };
         }
-        return match hud.bar.get(slot) {
+        return match hud.bar.get(slot).filter(|slot| !slot.unreached) {
             Some(BarSlot { lit, .. }) => ControlState {
                 selected: *lit,
+                look: Look {
+                    rim: small_set_rim(slot, hud.set_swap, vm.pad_playing),
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             None => hidden,
@@ -3401,7 +4090,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
                 hidden
             };
         }
-        return match hud.bar.get(slot) {
+        return match hud.bar.get(slot).filter(|slot| !slot.unreached) {
             Some(BarSlot {
                 icon: Some(icon),
                 dim,

@@ -24,7 +24,7 @@ use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
 
 use super::{Skirt, Solving};
-use crate::dangly::{NO_SLOT, SLOT, SwaySlots};
+use crate::dangly::{NO_SLOT, SLOT, SwaySlots, SwaySpace};
 
 /// A skinned mesh (or split body/head sibling pair) of a body replaced by
 /// copies sharing the same sway slots.
@@ -63,13 +63,13 @@ impl Draped {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Draping {
+pub struct Draping {
     draped: HashMap<Entity, Draped>,
 }
 
 impl Draping {
     /// The first sway slot and latest Bevy-world positions of a draped mesh entity.
-    pub(crate) fn world_places_of(&self, entity: Entity) -> Option<(u32, &[Vec3])> {
+    pub fn world_places_of(&self, entity: Entity) -> Option<(u32, &[Vec3])> {
         for draped in self.draped.values() {
             for (sheet, swapped) in draped.swapped.iter().enumerate() {
                 if let Some(swapped) = swapped
@@ -86,7 +86,7 @@ impl Draping {
     /// calling `undrape` (which would overwrite the freshly sliced meshes on
     /// the same frame). Returns `(mesh_entity, original_whole_handle,
     /// first_sway_slot, latest_bevy_world_positions)` for each draped mesh.
-    pub(crate) fn detach_for_sever(
+    pub fn detach_for_sever(
         &mut self,
         root: Entity,
     ) -> Vec<(Entity, Handle<Mesh>, u32, Vec<Vec3>)> {
@@ -106,8 +106,20 @@ impl Draping {
         out
     }
 
+    /// Shifts cached previous Bevy-world vertex positions by `-shift_bevy` on a
+    /// `RenderOrigin` rebase so skinned cloth motion vectors stay continuous (`B7`).
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        for draped in self.draped.values_mut() {
+            for sheet in &mut draped.was {
+                for p in sheet {
+                    *p -= shift_bevy;
+                }
+            }
+        }
+    }
+
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
-    pub(crate) fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
+    pub fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
         self.draped.values().any(|draped| {
             draped.swapped.iter().flatten().any(|swapped| {
                 swapped
@@ -178,7 +190,7 @@ fn attach(
             let handle = meshes.add(copy);
             let copy_id = handle.id();
             if idx == 0 {
-                slots.hold_run(copy_id, next, count);
+                slots.hold_run_with_space(copy_id, next, count, SwaySpace::World);
             }
             commands
                 .entity(entity)

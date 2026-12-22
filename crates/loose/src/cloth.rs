@@ -75,8 +75,8 @@ use crate::body::{
 };
 use crate::profile::{self, Class, Garment, Override, PartRow, Role, Values, Worn};
 use crate::solver::{
-    Before, FLOOR_MARGIN, FRICTION, aerodynamic, backstop, blend, limited, out_along, pushed_out,
-    schedule, walk,
+    Before, FLOOR_MARGIN, FRICTION, aerodynamic, backstop, blend, floor_plane, limited, out_along,
+    pushed_out, schedule, walk,
 };
 use crate::{Frame, Settings, Skeleton};
 
@@ -410,6 +410,9 @@ pub struct Pattern {
     thigh_side_particles: Vec<u32>,
     /// Free particles with `hang < 1.0` and their precomputed `reach` (for `limit`).
     hang_limited: Vec<(u32, f32)>,
+    /// Conservative bounding radius around the anchor at rest, used to filter
+    /// active air puffs before the per-particle aerodynamic loop.
+    rest_radius: f32,
     /// Each sheet's mesh name, for the print.
     sheet_names: Vec<String>,
 }
@@ -1286,6 +1289,12 @@ impl Pattern {
             .collect();
         let edge_fours = fours::Edges::new(&edges, &weights);
         let fold_fours = fours::Folds::new(&bends, &weights);
+        let rest_radius = rest_at
+            .iter()
+            .map(|&p| p.distance(axis))
+            .fold(0.0_f32, f32::max)
+            .max(1.0)
+            + 1.5;
         Ok(Pattern {
             anchor: skeleton.anchor,
             parents: skeleton.parents.clone(),
@@ -1339,6 +1348,7 @@ impl Pattern {
             arm_edge_contacts,
             thigh_side_particles,
             hang_limited,
+            rest_radius,
             sheet_names: sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         })
     }
@@ -2217,10 +2227,7 @@ impl Cloth {
                 self.capsules_tmp.extend_from_slice(capsules);
                 std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
                 self.turn_capsules();
-                let floor = floor.map(|height| {
-                    let up = anchor.rotation.inverse() * Vec3::Z;
-                    (up, height - anchor.translation.z)
-                });
+                let floor = floor_plane(floor, anchor);
                 self.collide(floor, true);
                 std::mem::swap(&mut self.targets_now, &mut self.targets);
                 std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
@@ -2336,10 +2343,11 @@ impl Cloth {
     ) {
         let anchor_from = blend(before.anchor, anchor, from);
         let anchor_to = blend(before.anchor, anchor, to);
-        let floor = floor.map(|height| {
-            let up = anchor_to.rotation.inverse() * Vec3::Z;
-            (up, height - anchor_to.translation.z)
-        });
+        // Narrow active air puffs to those reaching this pattern's bounding
+        // sphere around the anchor before the per-particle aerodynamic loop.
+        self.air
+            .filter_near(anchor_to.translation, self.pattern.rest_radius);
+        let floor = floor_plane(floor, anchor_to);
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);
         let inertia = self.fabric.inertia;
@@ -2440,10 +2448,16 @@ impl Cloth {
                 if let Some((wake_amp, flow, side, up_perp, clock)) = wake {
                     let s = start.dot(flow);
                     let u = start.dot(side);
-                    let wave_v = 0.65 * (5.2 * s - 11.5 * clock + 1.6 * u).sin()
-                        + 0.35 * (9.0 * s - 19.5 * clock - 3.2 * u + 1.3).sin();
-                    let wave_s = 0.60 * (4.5 * s - 9.5 * clock - 2.4 * u + 2.1).sin()
-                        + 0.40 * (8.2 * s - 17.0 * clock + 3.8 * u + 0.5).sin();
+                    let waves = wide::f32x4::new([
+                        5.2 * s - 11.5 * clock + 1.6 * u,
+                        9.0 * s - 19.5 * clock - 3.2 * u + 1.3,
+                        4.5 * s - 9.5 * clock - 2.4 * u + 2.1,
+                        8.2 * s - 17.0 * clock + 3.8 * u + 0.5,
+                    ])
+                    .sin()
+                    .to_array();
+                    let wave_v = 0.65 * waves[0] + 0.35 * waves[1];
+                    let wave_s = 0.60 * waves[2] + 0.40 * waves[3];
                     air += up_perp * (wave_v * wake_amp) + side * (wave_s * wake_amp * 0.75);
                 }
                 let lift = self.pattern.lifts[index];
@@ -4972,7 +4986,7 @@ impl Default for FlatGrid {
 
 /// How far a particle moves in `Cloth::separate_edges` before its grid is
 /// filled again.
-const EDGE_SLACK: f32 = 0.020;
+const EDGE_SLACK: f32 = 0.032;
 
 #[inline]
 fn spread_bits_10(mut v: u32) -> u32 {

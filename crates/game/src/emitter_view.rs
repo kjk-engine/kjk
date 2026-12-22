@@ -13,11 +13,11 @@ use asset_odyssey::emitter::{Blend, EmitterIr, Look, Params, Particle, Render, S
 use asset_odyssey::model::Matrix;
 use asset_odyssey::texture::TextureIr;
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 
-use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
-use crate::scene_fx::Batch;
+use crate::model_spawn::SpawnModels;
+use crate::quad_batch::Batch;
+use crate::surface::Surface;
 
 /// One emitter being drawn: its kind, its numbers now, its particles and
 /// the mesh they go into.
@@ -49,11 +49,7 @@ pub(crate) fn spawn(
     parent: Entity,
     emitters: impl IntoIterator<Item = (EmitterIr, Params, Matrix)>,
     textures: &BTreeMap<String, TextureIr>,
-    (images, meshes, materials): (
-        &mut Assets<Image>,
-        &mut Assets<Mesh>,
-        &mut Assets<OdysseyMaterial>,
-    ),
+    spawning: &mut dyn SpawnModels,
     eye: (Vec3, Vec3),
     seconds: f32,
 ) -> Emitters {
@@ -78,7 +74,7 @@ pub(crate) fn spawn(
             Some(
                 images_by_name
                     .entry(name.to_string())
-                    .or_insert_with(|| images.add(crate::scene::image(texture)))
+                    .or_insert_with(|| spawning.images().add(crate::scene::image(texture)))
                     .clone(),
             )
         });
@@ -86,39 +82,7 @@ pub(crate) fn spawn(
             Blend::Lighten => Surface::Lighten,
             Blend::Normal | Blend::PunchThrough => Surface::BlendVertex,
         };
-        let material = materials.add(
-            OdysseyMaterial::new(
-                Vec4::ONE,
-                texture,
-                None,
-                None,
-                surface,
-                &Lighting {
-                    self_illum: [0.0; 3],
-                    ambient: [1.0; 3],
-                    diffuse: [1.0; 3],
-                    alpha: 1.0,
-                    is_static: false,
-                    is_room: true,
-                    room_flat: false,
-                    fogged: false,
-                },
-                &AreaLight::ambient([1.0; 3]),
-            )
-            .emitted(rank),
-        );
-        let mesh = meshes.add(Batch::default().into_mesh());
-        let child = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                Aabb::default(),
-                NoAutoAabb,
-            ))
-            .id();
-        commands.entity(parent).add_child(child);
+        let (child, mesh) = spawning.emitter_mesh(commands, parent, (texture, surface, rank));
         let mut stream = Stream::new(0x9e37_79b9 ^ (index as u32 + 1).wrapping_mul(0x85eb_ca6b));
         // Run on in steps a frame long, as the screen would have.
         let step = 1.0 / 30.0;
@@ -155,7 +119,7 @@ pub(crate) fn step(
             for particle in &drawn.stream.particles {
                 quad(&mut batch, drawn, particle, eye);
             }
-            let aabb = crate::legacy_blend::aabb_from_positions(&batch.positions);
+            let aabb = crate::passes::aabb_from_positions(&batch.positions);
             if let Ok((mut vis, mut box_aabb)) = bounds.get_mut(drawn.entity) {
                 match aabb {
                     Some(aabb) => {
@@ -215,47 +179,82 @@ impl Emitters {
 }
 
 /// The pixels of a `size` image a quad covers, cut to the image and to what
-/// lies in front of the eye.
-pub(crate) fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
-    let clip: Vec<Vec4> = corners
-        .iter()
-        .map(|corner| clip_from_world * Vec3::from_array(*corner).extend(1.0))
-        .collect();
+/// lies in front of the eye. Uses fixed stack buffers (no heap allocations).
+pub fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
+    const NEAR_W: f32 = 1e-4;
+    let clip = corners.map(|corner| clip_from_world * Vec3::from_array(corner).extend(1.0));
+    let mut all_out = u8::MAX;
+    let mut any_out = 0u8;
+    for p in clip {
+        let mask = u8::from(p.w < NEAR_W)
+            | (u8::from(p.w + p.x < 0.0) << 1)
+            | (u8::from(p.w - p.x < 0.0) << 2)
+            | (u8::from(p.w + p.y < 0.0) << 3)
+            | (u8::from(p.w - p.y < 0.0) << 4);
+        all_out &= mask;
+        any_out |= mask;
+    }
+    // Trivially outside at least one plane.
+    if all_out != 0 {
+        return 0.0;
+    }
+    let half_size = 0.5 * size;
+    // Trivially inside all five planes: skip Sutherland-Hodgman clipping.
+    if any_out == 0 {
+        let screen = clip.map(|p| Vec2::new(p.x, p.y) / p.w * half_size);
+        let twice = screen[0].perp_dot(screen[1])
+            + screen[1].perp_dot(screen[2])
+            + screen[2].perp_dot(screen[3])
+            + screen[3].perp_dot(screen[0]);
+        return f64::from(twice.abs() * 0.5);
+    }
     // Cut at the near side (w small), then by each edge of the image in
-    // clip space (-w ≤ x, y ≤ w).
+    // clip space (-w <= x, y <= w). A 4-gon clipped by 5 planes has <= 9 verts.
+    let mut poly = [Vec4::ZERO; 9];
+    poly[..4].copy_from_slice(&clip);
+    let mut len = 4usize;
+    let mut kept = [Vec4::ZERO; 9];
     let planes: [fn(Vec4) -> f32; 5] = [
-        |p| p.w - 1e-4,
+        |p| p.w - NEAR_W,
         |p| p.w + p.x,
         |p| p.w - p.x,
         |p| p.w + p.y,
         |p| p.w - p.y,
     ];
-    let mut polygon = clip;
-    for plane in planes {
-        let mut kept = Vec::with_capacity(polygon.len() + 1);
-        for (at, &point) in polygon.iter().enumerate() {
-            let next = polygon[(at + 1) % polygon.len()];
+    for (bit, plane) in planes.into_iter().enumerate() {
+        if (any_out & (1u8 << bit)) == 0 {
+            continue;
+        }
+        let mut next_len = 0usize;
+        for at in 0..len {
+            let point = poly[at];
+            let next = poly[(at + 1) % len];
             let (here, there) = (plane(point), plane(next));
             if here >= 0.0 {
-                kept.push(point);
+                kept[next_len] = point;
+                next_len += 1;
             }
             if (here >= 0.0) != (there >= 0.0) {
-                kept.push(point + (next - point) * (here / (here - there)));
+                kept[next_len] = point + (next - point) * (here / (here - there));
+                next_len += 1;
             }
         }
-        polygon = kept;
-        if polygon.len() < 3 {
+        if next_len < 3 {
             return 0.0;
         }
+        poly[..next_len].copy_from_slice(&kept[..next_len]);
+        len = next_len;
     }
-    let screen: Vec<Vec2> = polygon
-        .iter()
-        .map(|p| (p.truncate().truncate() / p.w) * 0.5 * size)
-        .collect();
-    let twice: f32 = (0..screen.len())
-        .map(|at| screen[at].perp_dot(screen[(at + 1) % screen.len()]))
-        .sum();
-    f64::from(twice.abs() / 2.0)
+    let mut twice = 0.0f32;
+    let first = Vec2::new(poly[0].x, poly[0].y) / poly[0].w * half_size;
+    let mut prev = first;
+    for &p in &poly[1..len] {
+        let cur = Vec2::new(p.x, p.y) / p.w * half_size;
+        twice += prev.perp_dot(cur);
+        prev = cur;
+    }
+    twice += prev.perp_dot(first);
+    f64::from(twice.abs() * 0.5)
 }
 
 /// The column of `m` (row-major) as a direction.

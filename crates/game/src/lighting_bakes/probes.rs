@@ -12,7 +12,7 @@ use vfs::Game;
 
 use super::{
     Archive, Area, Differs, FallBack, Kind, MANIFEST, MANIFEST_2, Manifest, Partial, Report,
-    allowed, digest_of, files_key, folder, folders_in, install, needs, refresh, remove,
+    allowed, digest_of, files_key, folder, folders_in, install, needs, refresh, remove, shipped,
 };
 use crate::bake_fingerprint::{self, Exact};
 use crate::probe_kit::{Checks, check};
@@ -21,6 +21,10 @@ use crate::probe_kit::{Checks, check};
 pub fn probes() -> Checks {
     vec![
         ("the_manifest_reads_back", the_manifest_reads_back()),
+        (
+            "every_file_the_game_reads_is_shipped",
+            every_file_the_game_reads_is_shipped(),
+        ),
         (
             "the_install_needs_one_matching_area",
             the_install_needs_one_matching_area(),
@@ -150,6 +154,30 @@ fn the_manifest_reads_back() -> Result<String, String> {
     check(
         kinds == [Err(Kind::ListInvalid), Err(Kind::ListUnreadable)],
         format!("another file and a missing one read as {kinds:?}"),
+    )
+}
+
+/// A download and a mod's `bakes/<module>/` may hold every file with a fixed
+/// name that the game reads from a bake, and not the bake's log.
+fn every_file_the_game_reads_is_shipped() -> Result<String, String> {
+    let refused: Vec<&str> = [
+        "fill.txt",
+        "floor.txt",
+        "unlit.txt",
+        bake_fingerprint::FILE,
+        crate::light_probes::HYBRID_BIN_FILE,
+        crate::light_probes::HYBRID_FILE,
+        crate::placeable_light::FILE,
+        crate::project_props::BAKED_PROPS,
+        crate::stored_fill::STORED_FILE,
+    ]
+    .into_iter()
+    .filter(|file| !shipped(file))
+    .collect();
+    check(refused.is_empty(), format!("left out: {refused:?}"))?;
+    check(
+        !shipped("detail-bake.txt"),
+        "the bake's log is no file of a download".into(),
     )
 }
 

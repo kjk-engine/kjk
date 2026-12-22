@@ -13,9 +13,9 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
-use crate::lifecycle_view::{OverlayCamera, SceneCamera, unlit};
-use crate::material::OdysseyMaterial;
+use crate::lifecycle_view::{OverlayCamera, SceneCamera};
 use crate::sim_host::{PresentedSnapshot, view_ms};
+use crate::view_material::ViewMaterial;
 
 /// The fade's layer; its camera's order is between the scene's (1) and the
 /// loading screen's (10).
@@ -27,15 +27,42 @@ const ORDER: isize = 5;
 #[derive(Component)]
 pub(crate) struct FadeCamera;
 
-pub struct FadeViewPlugin;
+/// The fade's plugin, which draws the fade with the material `M`.
+pub struct FadeViewPlugin<M>(std::marker::PhantomData<fn() -> M>);
 
-impl Plugin for FadeViewPlugin {
+impl<M> Default for FadeViewPlugin<M> {
+    fn default() -> Self {
+        FadeViewPlugin(std::marker::PhantomData)
+    }
+}
+
+impl<M: ViewMaterial> Plugin for FadeViewPlugin<M> {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<FadeLayer>().add_systems(
             Update,
-            fade.in_set(FadeSet)
+            fade::<M>
+                .in_set(FadeSet)
                 .run_if(resource_exists::<PresentedSnapshot>),
         );
+    }
+}
+
+/// Holds the fade overlay's camera and quad so session teardown can despawn
+/// them when returning to the main menu mid-fade.
+#[derive(Resource, Default)]
+struct FadeLayer(Option<Layer>);
+
+/// Despawns the fade camera and quad on return to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let layer = world
+        .get_resource_mut::<FadeLayer>()
+        .and_then(|mut res| res.0.take());
+    if let Some(layer) = layer {
+        for entity in [layer.quad, layer.camera] {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
     }
 }
 
@@ -44,11 +71,12 @@ impl Plugin for FadeViewPlugin {
 pub(crate) struct FadeSet;
 
 /// The fade's camera and quad, once a fade has come; the scene camera its
-/// target was copied from.
+/// target was copied from. The material is the fade plugin's own type
+/// (`FadeViewPlugin`), untyped so that `uninstall` needs no type.
 struct Layer {
     camera: Entity,
     quad: Entity,
-    material: Handle<OdysseyMaterial>,
+    material: UntypedHandle,
     copied: Option<Entity>,
 }
 
@@ -62,17 +90,18 @@ pub(crate) fn covered(presented: &sim::Presented) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fade(
+fn fade<M: ViewMaterial>(
     mut commands: Commands,
     presented: Res<PresentedSnapshot>,
     scene: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut materials: ResMut<Assets<M>>,
     mut shown: Query<&mut Visibility>,
     mut cameras: Query<&mut Camera>,
     mut facts: ResMut<console::DumpFacts>,
-    mut layer: Local<Option<Layer>>,
+    mut layer_res: ResMut<FadeLayer>,
 ) {
+    let layer = &mut layer_res.0;
     let fade = presented.0.current().fade;
     let now_ms = view_ms(&presented.0) as u64;
     let alpha = covered(&presented.0);
@@ -120,7 +149,7 @@ fn fade(
                 FadeCamera,
             ))
             .id();
-        let material = materials.add(unlit(Vec4::ZERO, None));
+        let material = materials.add(M::overlay(Vec4::ZERO, None));
         // To the screen's edges, whatever its shape.
         let quad = commands
             .spawn((
@@ -134,7 +163,7 @@ fn fade(
         Layer {
             camera,
             quad,
-            material,
+            material: material.untyped(),
             copied: None,
         }
     });
@@ -149,12 +178,13 @@ fn fade(
     // Changed only when it changes: a material touched is prepared again.
     let [r, g, b] = fade.colour;
     let tint = Vec4::new(r, g, b, alpha);
+    let material = layer.material.id().typed::<M>();
     if materials
-        .get(&layer.material)
-        .is_some_and(|material| material.params.tint != tint)
-        && let Some(mut material) = materials.get_mut(&layer.material)
+        .get(material)
+        .is_some_and(|material| material.tint() != tint)
+        && let Some(mut material) = materials.get_mut(material)
     {
-        material.params.tint = tint;
+        material.set_tint(tint);
     }
     if let Ok(mut visibility) = shown.get_mut(layer.quad) {
         *visibility = if alpha > 0.0 {

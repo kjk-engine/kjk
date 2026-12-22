@@ -245,4 +245,12 @@ impl Instances {
     pub fn made_shared(&self) -> &Arc<Vec<Spawned>> {
         &self.made
     }
+
+    /// Builds a lightweight template lookup view for extracted combat stages.
+    pub(crate) fn to_instance_names(&self) -> sim_world::InstanceNames {
+        sim_world::InstanceNames {
+            placed_len: self.placed.len(),
+            made_templates: self.made.iter().map(|s| s.template.clone()).collect(),
+        }
+    }
 }

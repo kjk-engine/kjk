@@ -36,6 +36,15 @@ struct Trading(Option<u32>);
 
 pub struct MerchantPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<Leaving>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<Trading>() {
+        r.0 = None;
+    }
+}
+
 impl Plugin for MerchantPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Leaving>()

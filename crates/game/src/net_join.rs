@@ -27,14 +27,14 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use console::{DumpFacts, RunFolder, States};
-use net::io::{Socket, Udp};
+use net::io::{PublicAddresses, Socket, Udp};
 use net::netem::{Conditions, Netem};
 use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
 use net::{NetTime, Peer, Transport};
 use sim::{Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_thread::{NetThread, Shared, lock};
-use crate::scene::SceneContent;
+use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
     PresentedSnapshot, Read, SceneSwap, SelectedPower, player_command,
@@ -44,6 +44,12 @@ use crate::sim_host::{
 pub const PORT: u16 = ui::intent::DEFAULT_PORT;
 /// How long joining waits for the host to accept and name its level.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a join by code waits for the host's first answer. The host
+/// first hears about the guest from the signaling server, and then both
+/// sides open a direct path through their routers.
+const CODE_GIVE_UP: Duration = Duration::from_secs(20);
+/// How long a join by code waits for the host to accept and name its level.
+const CODE_JOIN_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a connection that timed out tries to join again: well inside
 /// the host's `RECONNECT_US`, which starts at about the same moment.
 const REJOIN: Duration = Duration::from_secs(45);
@@ -67,6 +73,10 @@ pub struct Joining {
     pub epoch: u16,
     /// Whether the host allows client-only mods (`Welcome::allow_client_mods`).
     pub allow_client_mods: bool,
+    /// Whether the host's session uses Jedi Academy assets (`Welcome::ja_assets`).
+    /// When `false`, guests load `AnimTable::stand_in()` and lock Classic KOTOR
+    /// even if Jedi Academy is installed locally.
+    pub ja_assets: bool,
     /// Session rulebook verified against the host during handshake.
     pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
@@ -150,12 +160,35 @@ pub fn address(host: &str) -> Result<SocketAddr, String> {
         .ok_or(format!("{host}: no address"))
 }
 
-/// The host `host` names: `steam:<id>`, an address, or else a Steam friend
-/// hosting now by name (any case). Steam is opened only for a name that is
-/// no address.
+/// Process-wide CLI override for join-code signaling URL (`--relay-url`),
+/// falling back to `KJK_RELAY_URL` / `DEFAULT_RELAY_URL`.
+#[cfg(feature = "relay")]
+static RELAY_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Sets an optional join-code signaling URL override for upcoming joins.
+pub fn configure_relay(url: Option<String>) {
+    #[cfg(feature = "relay")]
+    {
+        let mut slot = RELAY_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = url;
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = url;
+    }
+}
+
+/// The host `host` names: `steam:<id>`, a join code (`code:XXX-XXX` or
+/// `XXX-XXX`), an address, or else a Steam friend hosting now by name (any
+/// case). Steam is opened only for a name that is no address.
 pub fn peer(host: &str) -> Result<Peer, String> {
     if let Some(id) = net::parse_steam(host) {
         return Ok(Peer::Steam(id));
+    }
+    if let Some(code_id) = net::encode_relay_code(host) {
+        return Ok(Peer::Relay(code_id));
     }
     let by_address = address(host);
     #[cfg(feature = "steam")]
@@ -170,13 +203,26 @@ pub fn peer(host: &str) -> Result<Peer, String> {
 }
 
 /// The socket a player joins `host` from: UDP on any free port for an
-/// address, Steam for a Steam ID.
+/// address, Steam for a Steam ID, or a join-code relay for a room code.
 fn socket_for(host: Peer, clock: net::io::Clock) -> Result<Socket, String> {
     match host {
         #[cfg(feature = "steam")]
         Peer::Steam(_) => net::io::Steam::open(clock).map(Socket::steam),
         #[cfg(not(feature = "steam"))]
         Peer::Steam(_) => Err("this build joins by address only (no Steam)".into()),
+        #[cfg(feature = "relay")]
+        Peer::Relay(id) => {
+            let code =
+                net::decode_relay_code(id).ok_or_else(|| format!("{host}: invalid join code"))?;
+            let url_override = RELAY_OVERRIDE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let config = net::io::RelayConfig::resolve(url_override.as_deref())?;
+            net::io::Relay::join(&code, config, clock).map(Socket::relay)
+        }
+        #[cfg(not(feature = "relay"))]
+        Peer::Relay(_) => Err("this build does not include join-code support".into()),
         Peer::Addr(address) => {
             let local: SocketAddr = if address.is_ipv4() {
                 "0.0.0.0:0"
@@ -253,7 +299,10 @@ pub fn connect_with_rules_and_client_mods(
     rules: Arc<rules::RuleBook>,
     client_mods: Vec<String>,
 ) -> Result<Joining, String> {
-    let kept = if remember {
+    // Ephemeral join codes are not persisted in `seats.json` (avoids token
+    // collisions on recycled codes and repeated `/join` calls on retry).
+    let remember_host = remember && !matches!(host, Peer::Relay(_));
+    let kept = if remember_host {
         crate::seat_tokens::recall(&host)
     } else {
         None
@@ -283,7 +332,7 @@ pub fn connect_with_rules_and_client_mods(
         ),
         Attempt::Failed(error) => error,
     })?;
-    if remember && let Some(token) = joining.client().token() {
+    if remember_host && let Some(token) = joining.client().token() {
         crate::seat_tokens::keep(&host, token);
     }
     Ok(joining)
@@ -365,9 +414,12 @@ fn attempt_through_lobby(
     rules: Arc<rules::RuleBook>,
     client_mods: &[String],
 ) -> Result<Joining, Attempt> {
-    let started = Instant::now();
     let clock = crate::solo::clock();
     let socket = socket_for(host, clock.clone())?;
+    // The wait starts once the socket is open: a join by code first talks
+    // to the signaling server, and that time is not the host's to answer.
+    let started = Instant::now();
+    let (give_up, join_timeout) = patience(host);
     let nonce = u64::from_le_bytes(crate::solo::random_key()[..8].try_into().unwrap_or([7; 8]));
     let mut client = Client::connect(
         credentials,
@@ -388,19 +440,20 @@ fn attempt_through_lobby(
             rebuild_beside: true,
             rules: Arc::clone(&rules),
             client_mod_names: client_mods.to_vec(),
+            give_up_us: give_up.as_micros() as u64,
             ..ClientConfig::default()
         },
     )
     .map_err(|error| format!("the join request: {error}"))?;
     let mut socket = Netem::new(socket, conditions);
-    let (mut seat, mut seats, mut stances, mut epoch, mut allow_client_mods) =
-        (Seat(0), 1, false, 0, true);
+    let (mut seat, mut seats, mut stances, mut epoch, mut allow_client_mods, mut ja_assets) =
+        (Seat(0), 1, false, 0, true, true);
     // In a host's co-op lobby the join waits for the host to start the
     // game, for as long as the connection lasts: the timeout covers the
     // handshake only.
     let mut in_lobby = false;
     let result = loop {
-        if !in_lobby && started.elapsed() >= JOIN_TIMEOUT {
+        if !in_lobby && started.elapsed() >= join_timeout {
             break None;
         }
         if in_lobby && let Some(left) = send_chosen(&mut client) {
@@ -429,6 +482,7 @@ fn attempt_through_lobby(
                     stances = welcome.stances;
                     epoch = welcome.epoch;
                     allow_client_mods = welcome.allow_client_mods;
+                    ja_assets = welcome.ja_assets;
                     let collision =
                         session::Collision::from_code(welcome.collision).ok_or_else(|| {
                             "the host builds its levels with a collision this build does not know"
@@ -451,6 +505,7 @@ fn attempt_through_lobby(
                         stances,
                         epoch,
                         allow_client_mods,
+                        ja_assets,
                         rules: Arc::clone(&rules),
                         plan_delay: Duration::ZERO,
                         recv_buffer,
@@ -461,7 +516,8 @@ fn attempt_through_lobby(
                         .inner()
                         .udp_end()
                         .is_some_and(|udp| udp.stats().errors > 0);
-                    return Err(no_answer(host, client.heard_host(), unreachable).into());
+                    let addresses = socket.inner().relay_public_addresses();
+                    return Err(no_answer(host, client.heard_host(), unreachable, addresses).into());
                 }
                 ClientEvent::Ended(why) => return Err(Attempt::Refused(why)),
                 _ => {}
@@ -476,13 +532,26 @@ fn attempt_through_lobby(
         Err(if client.heard_host() {
             format!(
                 "{host}: The host answered, but did not send its level within {} seconds. Try joining again.",
-                JOIN_TIMEOUT.as_secs()
+                join_timeout.as_secs()
             )
         } else {
-            no_answer(host, false, false)
+            no_answer(host, false, false, socket.inner().relay_public_addresses())
         }
         .into())
     })
+}
+
+/// How long a join to `host` waits for the host's first answer, and for the
+/// host to accept and name its level. A join by code waits longer than one
+/// by address or through Steam.
+fn patience(host: Peer) -> (Duration, Duration) {
+    match host {
+        Peer::Relay(_) => (CODE_GIVE_UP, CODE_JOIN_TIMEOUT),
+        Peer::Addr(_) | Peer::Local(_) | Peer::Steam(_) => (
+            Duration::from_micros(net::handshake::GIVE_UP_US),
+            JOIN_TIMEOUT,
+        ),
+    }
 }
 
 /// Sends what the player chose in the host's co-op lobby
@@ -506,12 +575,18 @@ fn send_chosen(client: &mut Client) -> Option<Attempt> {
 /// What a player is told when the host did not answer its join in time
 /// (issue 340): by what came back. `heard`: the host answered at least
 /// once. `unreachable`: the host's machine said that nothing takes that
-/// port (Windows reports it on the next receive).
-fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
-    let seconds = net::handshake::GIVE_UP_US / 1_000_000;
+/// port (Windows reports it on the next receive). `addresses`: for a join
+/// code, which ends got a public address from STUN.
+fn no_answer(
+    host: Peer,
+    heard: bool,
+    unreachable: bool,
+    addresses: Option<PublicAddresses>,
+) -> String {
+    let seconds = patience(host).0.as_secs();
     let port = match host {
         Peer::Addr(address) => address.port(),
-        Peer::Local(_) | Peer::Steam(_) => PORT,
+        Peer::Local(_) | Peer::Steam(_) | Peer::Relay(_) => PORT,
     };
     let advice = match host {
         _ if heard => format!(
@@ -522,6 +597,15 @@ fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
         ),
         Peer::Steam(_) => format!(
             "The host did not answer through Steam within {seconds} seconds. Check that the host has finished loading and is still hosting."
+        ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.here) => format!(
+            "Could not reach the host within {seconds} seconds. This computer did not get its public address from the STUN servers, so the host had no address to reach it on. A firewall that blocks UDP, or a network without internet access, can cause this. Try another network, or join by the host's IP address."
+        ),
+        Peer::Relay(_) if addresses.is_some_and(|a| !a.host) => format!(
+            "Could not reach the host within {seconds} seconds. The host's computer did not get its public address from the STUN servers when it opened the room, so only players on the host's own network can join with this code. The host can leave the lobby and host again, or give out an IP address instead."
+        ),
+        Peer::Relay(_) => format!(
+            "Could not reach the host within {seconds} seconds. Check that the join code is right and that the host is still in the lobby. Some routers and firewalls block the direct connection that join codes use (a strict or symmetric NAT). If that happens, join by the host's IP address instead."
         ),
         Peer::Addr(_) | Peer::Local(_) => format!(
             "The host did not answer within {seconds} seconds. Check that this is the host's address and that the host has finished loading. The host's firewall must let kjk receive UDP on port {port}. Windows usually treats a VPN network, such as Radmin VPN or Hamachi, as a public network, so the host must allow kjk on public networks too."
@@ -542,10 +626,16 @@ pub(crate) struct Joined {
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     generation: u32,
+    session_generation: u32,
+    welcome_epoch: u16,
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
+    folder: std::path::PathBuf,
     ended: Option<String>,
+    /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
+    pub(crate) rejoining: bool,
+    left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
     /// net feel's samples.
@@ -615,14 +705,17 @@ pub fn install(
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
+        session_generation: 1,
         body: None,
         level: level.clone(),
         scene: false,
+        resolver: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
         .extend(states.0);
     app.insert_resource(waiting_screen(&level, lifecycle.as_ref()));
+    let initial_epoch = joining.epoch;
     app.insert_resource(Joined {
         joining,
         level,
@@ -635,9 +728,14 @@ pub fn install(
         lifecycle,
         job: None,
         generation: 0,
+        session_generation: 1,
+        welcome_epoch: initial_epoch,
         provide: true,
         rebuilt,
+        folder,
         ended: None,
+        rejoining: false,
+        left: false,
         frames: 0,
         facts: serde_json::Value::Null,
         feel: crate::net_feel::Feel::default(),
@@ -698,6 +796,7 @@ impl Joined {
         let clock = client.clock();
         let path = match self.joining.host {
             Peer::Steam(_) => "Steam P2P",
+            Peer::Relay(_) => "UDP P2P (Code)",
             Peer::Addr(_) => "UDP Direct",
             Peer::Local(_) => "Loopback",
         };
@@ -741,7 +840,7 @@ pub(crate) fn advance(
     (mut autopilot, camera_aim, bar_use, picture): (
         Option<ResMut<crate::target_view::Autopilot>>,
         Res<crate::sim_host::CameraAim>,
-        Option<Res<crate::bar_view::BarUse>>,
+        Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
     (
@@ -756,7 +855,7 @@ pub(crate) fn advance(
             ui_open,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut copies,
     ): (
@@ -771,7 +870,7 @@ pub(crate) fn advance(
             Option<Res<crate::ui_view::UiOpen>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -907,7 +1006,9 @@ pub(crate) fn advance(
             ClientEvent::SaveCopy(copy) => {
                 let kept = crate::save_view::folder()
                     .ok_or_else(|| "no folder for saves here".to_string())
-                    .and_then(|root| saves::copies::receive(&root, &copy, env!("KJK_GIT_SHA")));
+                    .and_then(|root| {
+                        saves::copies::receive(&root, &copy, crate::build_stamp().git_sha)
+                    });
                 match &kept {
                     Ok(id) => info!(target: "saves", id, bytes = copy.len(), "copy kept"),
                     Err(why) => warn!(target: "saves", "copy refused: {why}"),
@@ -935,12 +1036,15 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: 1,
+                    session_generation: joined.session_generation,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
+                    resolver: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
+                joined.rejoining = true;
                 warn!(target: "net", "the connection to the host timed out: joining again");
                 if let Some(told) = told.as_deref_mut() {
                     told.0
@@ -953,6 +1057,7 @@ pub(crate) fn advance(
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
             ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+                joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
@@ -968,7 +1073,14 @@ pub(crate) fn advance(
                 joined.ended = Some(why);
             }
             ClientEvent::Welcome(welcome) => {
+                joined.rejoining = false;
+                own.followed = None;
                 info!(target: "net", seat = welcome.seat.0, "joined again");
+                if welcome.epoch != joined.welcome_epoch {
+                    joined.welcome_epoch = welcome.epoch;
+                    joined.session_generation = joined.session_generation.wrapping_add(1);
+                    swap.session_generation = joined.session_generation;
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(welcome.epoch);
                 }
@@ -982,14 +1094,22 @@ pub(crate) fn advance(
             // Joined again: the host names its level. The one played here
             // is handed over; another (it installed meanwhile) is planned.
             ClientEvent::NeedLevel(request) => {
+                crate::stream_loader::StreamLoader::global().cancel_all();
                 let same = match &request {
-                    LevelRequest::Module(announcement) => announcement.check(&joined.level).is_ok(),
+                    LevelRequest::Module(announcement) => announcement
+                        .check(&announcement.adopt_voices(joined.level.clone()))
+                        .is_ok(),
                     LevelRequest::Stage(id) => id.check(&joined.level).is_ok(),
                 };
                 let mut client = joined.joining.client();
                 match (&request, &joined.lifecycle) {
-                    _ if same => client.provide_level(now, Ok(joined.level.clone())),
+                    _ if same => {
+                        client.provide_level(now, Ok(joined.level.clone()));
+                        drop(client);
+                        joined.joining.wake();
+                    }
                     (LevelRequest::Module(announcement), Some(lifecycle)) => {
+                        drop(client);
                         joined.job = Some(Job::spawn(
                             lifecycle.installer.clone(),
                             planned(&InstallRequest::of(announcement)),
@@ -1000,11 +1120,32 @@ pub(crate) fn advance(
                         ));
                     }
                     _ => {
-                        client.provide_level(now, Err("the host's level is not this run's".into()))
+                        client.provide_level(now, Err("the host's level is not this run's".into()));
+                        drop(client);
+                        joined.joining.wake();
                     }
                 }
             }
+            ClientEvent::LevelMismatch { module, report } => {
+                error!(target: "net", "level mismatch details for {module}:\n{report}");
+                let safe: String = module
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let path = joined.folder.join(format!("coop-mismatch-{safe}.txt"));
+                if let Err(err) = std::fs::write(&path, &report) {
+                    warn!(target: "net", "failed to write {}: {err}", path.display());
+                }
+            }
             ClientEvent::Ended(why) => {
+                joined.rejoining = false;
+                crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
             }
@@ -1020,6 +1161,12 @@ pub(crate) fn advance(
             Ok(prepared) => {
                 joined.level = prepared.plan.level.clone();
                 log_built(&joined.level);
+                // The creatures that play may make in the new area, as the
+                // host's area change sets them (`sim_host`).
+                commands.insert_resource(crate::made::Forecast::new(
+                    joined.level.name(),
+                    prepared.plan.facts.made.clone(),
+                ));
                 let mut client = joined.joining.client();
                 // Held back until the new area is drawn (`unseen` above).
                 client.hold_loaded(picture.is_some());
@@ -1038,13 +1185,15 @@ pub(crate) fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: joined.generation,
+                    session_generation: joined.session_generation,
                     body,
                     level: joined.level.clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -1117,6 +1266,18 @@ pub(crate) fn advance(
             is_steer_protected,
         );
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && own.presented.current().paused_by.is_some()
+            && !is_steer_protected
+            && matches!(joined.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(paused_fp.then(|| {
+            crate::sim_host::look_view_angles(
+                joined.look,
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+            )
+        }));
+    }
     // A scripted run's screens answer into the script's command, as the
     // host's do (`Controls::scripted`).
     let talk = authority.0.talk_for(joined.joining.seat);
@@ -1136,7 +1297,7 @@ pub(crate) fn advance(
     let bar = bar_use
         .as_deref()
         .cloned()
-        .unwrap_or(crate::bar_view::BarUse::default());
+        .unwrap_or(crate::hud_api::BarUse::default());
     if let Some(power) = bar.force {
         selected.0 = power;
     }
@@ -1164,6 +1325,7 @@ pub(crate) fn advance(
     // Its shots go where the middle of its screen looks.
     let command = sim::Command {
         aim: camera_aim.0,
+        holds: command.holds | camera_aim.1,
         ..command
     };
     // Wait for any background rebuild / step / initial rewind OUTSIDE
@@ -1298,6 +1460,11 @@ pub(crate) fn advance(
     if stepped > 0 || dialog_woke {
         joined.joining.wake();
     }
+    crate::crash::note_play(
+        presented.0.current(),
+        &joined.level,
+        Some(joined.joining.seat),
+    );
     if let Some(file) = &mut joined.rebuilt {
         for (epoch, tick, hash) in audit {
             let _ = writeln!(file, "{epoch} {tick} {hash}");
@@ -1305,6 +1472,7 @@ pub(crate) fn advance(
     }
     let path = match joined.joining.host {
         Peer::Steam(_) => "steam",
+        Peer::Relay(_) => "relay",
         _ => "udp",
     };
     #[cfg_attr(not(feature = "steam"), allow(unused_mut))]
@@ -1368,36 +1536,34 @@ pub(crate) fn advance(
 /// world (issue 261). Scripted and headless runs go on to their script's
 /// end, the session's end in their log and `net.json`.
 pub(crate) fn leave_ended(
-    joined: Res<Joined>,
+    mut joined: ResMut<Joined>,
     player: Option<Res<crate::crash::PlayerRun>>,
+    headless: Option<Res<crate::scene::Headless>>,
+    mut flow: Option<ResMut<crate::session_flow::Flow>>,
     mut exit: MessageWriter<AppExit>,
-    mut left: Local<bool>,
 ) {
-    let Some(why) = joined.ended.as_deref() else {
+    let Some(why) = joined.ended.clone() else {
         return;
     };
-    if *left || !player.is_some_and(|player| player.0) {
+    if joined.left || !player.is_some_and(|player| player.0) {
         return;
     }
-    *left = true;
+    joined.left = true;
     info!(target: "session", "back to the main menu: the session ended");
-    crate::session_flow::back_to_menu_saying(format!("The session ended: {why}."));
-    exit.write(AppExit::Success);
+    let notice = format!("The session ended: {why}.");
+    let headless = headless.is_some_and(|headless| headless.0);
+    if !headless
+        && let Some(flow) = flow.as_deref_mut()
+        && flow.can_return_to_menu()
+    {
+        flow.request_return_to_menu(Some(notice));
+    } else {
+        crate::session_flow::back_to_menu_saying(notice);
+        exit.write(AppExit::Success);
+    }
 }
 
-/// The run ends: the host is told this player left (straight through the
-/// socket: the network's conditions would hold the packets past the
-/// process's end), the rebuilt hashes are flushed, and the last report
-/// goes to `net.json`.
-pub(crate) fn flush(
-    mut exits: MessageReader<AppExit>,
-    mut joined: ResMut<Joined>,
-    folder: Res<RunFolder>,
-) {
-    if exits.read().next().is_none() {
-        return;
-    }
-    let joined = &mut *joined;
+fn flush_joined(joined: &mut Joined, folder: &std::path::Path) {
     let mut socket = joined.joining.net.take().and_then(NetThread::stop);
     let now = joined.joining.now();
     let mut client = joined.joining.client();
@@ -1413,5 +1579,35 @@ pub(crate) fn flush(
     }
     let mut report = joined.facts.clone();
     report["feel"] = joined.feel.report();
-    crate::solo::write_json(&folder.0.join("net.json"), &report);
+    crate::solo::write_json(&folder.join("net.json"), &report);
+}
+
+/// Flushes and removes the joined client state when returning to the main
+/// menu in-process.
+pub(crate) fn uninstall(world: &mut World) {
+    let folder = world
+        .get_resource::<RunFolder>()
+        .map(|folder| folder.0.clone());
+    if let (Some(folder), Some(mut joined)) =
+        (folder.as_deref(), world.get_resource_mut::<Joined>())
+    {
+        flush_joined(&mut joined, folder);
+    }
+    world.remove_resource::<Joined>();
+    world.remove_resource::<OwnView>();
+}
+
+/// The run ends: the host is told this player left (straight through the
+/// socket: the network's conditions would hold the packets past the
+/// process's end), the rebuilt hashes are flushed, and the last report
+/// goes to `net.json`.
+pub(crate) fn flush(
+    mut exits: MessageReader<AppExit>,
+    mut joined: ResMut<Joined>,
+    folder: Res<RunFolder>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    flush_joined(&mut joined, &folder.0);
 }

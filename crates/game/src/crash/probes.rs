@@ -28,6 +28,10 @@ pub fn probes() -> Checks {
         "lost_device_render_facts",
         lost_device_render_facts(&root.join("facts")),
     ));
+    checks.push((
+        "render_error_recorded",
+        render_error_recorded(&root.join("render_error")),
+    ));
     checks.extend(unexpected(&root.join("runs")));
     checks.push(("prune_keeps_crashes", prune(&root.join("prune"))));
     checks.push(("software_adapter_refused", software_adapter()));
@@ -137,6 +141,53 @@ fn lost_device_render_facts(folder: &Path) -> Result<String, String> {
     check(
         text.contains("kjk 9.9\nrender facts, a line for each") && text.contains("capsules 77"),
         text,
+    )
+}
+
+/// Fatal wgpu render errors (`Validation`, `OutOfMemory`, `Internal`) format
+/// cleanly, write `crash.txt` once with render facts and breadcrumbs, are not
+/// mistaken for a lost device, and surface through `unexpected_end` even if
+/// `ended` is also written when Bevy exits.
+fn render_error_recorded(root: &Path) -> Result<String, String> {
+    use bevy::render::error_handler::ErrorType;
+
+    let validation = render_error_line(ErrorType::Validation, "  bad bind group layout\n", None);
+    let oom = render_error_line(ErrorType::OutOfMemory, "", Some("device out of memory"));
+    let internal = render_error_line(ErrorType::Internal, "   ", None);
+
+    let folder = root.join("20261217-090000-1");
+    let current = root.join("20261217-090100-2");
+    fresh(&folder)?;
+    fresh(&current)?;
+    mark(&folder, PLAYER);
+    mark(&folder, ENDED);
+    let crumbs = Breadcrumbs {
+        tick: 99,
+        module: "604dan".into(),
+        area: "Crystal Cave".into(),
+        ..Breadcrumbs::default()
+    };
+    let first = write_render_crash_in(&folder, "kjk 9.9\n", &validation, Some(&crumbs))
+        .map_err(|error| error.to_string())?;
+    let second = write_render_crash_in(&folder, "kjk 9.9\n", "duplicate", Some(&crumbs))
+        .map_err(|error| error.to_string())?;
+    let text = std::fs::read_to_string(folder.join(CRASH)).map_err(|error| error.to_string())?;
+    let found = unexpected_end(root, &current);
+
+    let ok = validation == "render error (Validation): bad bind group layout"
+        && oom == "render error (OutOfMemory): device out of memory"
+        && internal == "render error (Internal): (no details)"
+        && first
+        && !second
+        && !text.contains("duplicate")
+        && text.contains("render error (Validation): bad bind group layout")
+        && text.contains("module 604dan (Crystal Cave)")
+        && text.contains("render facts, a line for each")
+        && !lost_device_in(&folder)
+        && found.as_deref() == Some(folder.as_path());
+    check(
+        ok,
+        format!("first={first} second={second} found={found:?} text={text}"),
     )
 }
 

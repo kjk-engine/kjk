@@ -57,10 +57,11 @@
 //! reads it from the reply's version alone.
 //!
 //! The client resends its current request every `RETRY_US` and gives up
-//! with `Refusal::Timeout` after `GIVE_UP_US`.
+//! with `Refusal::Timeout` after `GIVE_UP_US`, or after the time its caller
+//! set (`Client::give_up_after`).
 
 use crate::wire::{COOKIE_LEN, Handshake, PROOF_LEN, PROTOCOL_VERSION, WireError, peek_prefix};
-pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
+pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, PeerTarget, Refusal};
 use crate::{MAX_DATAGRAM, NetTime, Peer};
 use std::net::{IpAddr, SocketAddr};
 
@@ -79,7 +80,7 @@ pub const GUESS_BUDGET: u64 = 32;
 pub const GUESS_BUCKETS: usize = 1024;
 /// How often the client sends its request again.
 pub const RETRY_US: u64 = 250_000;
-/// When the client gives up.
+/// When the client gives up, unless its caller sets another time.
 pub const GIVE_UP_US: u64 = 5_000_000;
 
 /// The key a join password makes: what the host checks proofs with and
@@ -383,6 +384,10 @@ fn hash_peer(hasher: &mut blake3::Hasher, peer: Peer) {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
         }
+        Peer::Relay(id) => {
+            hasher.update(&[8]);
+            hasher.update(&id.to_le_bytes());
+        }
     }
 }
 
@@ -416,6 +421,11 @@ fn hash_host(hasher: &mut blake3::Hasher, peer: Peer) {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
         }
+        // Bucket all join-code peers together for rate limits so joining a
+        // room multiple times cannot multiply wrong-password guess rates.
+        Peer::Relay(_) => {
+            hasher.update(&[8]);
+        }
     }
 }
 
@@ -425,6 +435,8 @@ enum Phase {
     Connect {
         expiry: u64,
         cookie: [u8; COOKIE_LEN],
+        /// When the Challenge came, by this side's clock.
+        challenged_at: NetTime,
     },
     Done(Result<u64, Refusal>),
 }
@@ -443,6 +455,9 @@ pub struct Client {
     /// The server is in this process (`in_process`): the attempt never
     /// gives up.
     in_process: bool,
+    /// How long the attempt waits for the server (`GIVE_UP_US` unless
+    /// `give_up_after` set another time).
+    give_up_us: u64,
 }
 
 impl Client {
@@ -483,12 +498,21 @@ impl Client {
             sends: 0,
             rtt: None,
             in_process: false,
+            give_up_us: GIVE_UP_US,
         })
+    }
+
+    /// Waits `us` for the server before giving up, instead of
+    /// `GIVE_UP_US`. A join by code waits longer, because the host first
+    /// has to hear about the guest from the signaling server and open a
+    /// direct path to it.
+    pub fn give_up_after(&mut self, us: u64) {
+        self.give_up_us = us;
     }
 
     /// The server runs in this process (the host's own player): the
     /// attempt goes on until it is answered. A first frame that took
-    /// longer than `GIVE_UP_US` (a pipeline warm-up, a hitch) once ended
+    /// longer than the give-up time (a pipeline warm-up, a hitch) once ended
     /// it before the server read it, and the host played on with no seat.
     pub fn in_process(&mut self) {
         self.in_process = true;
@@ -529,13 +553,18 @@ impl Client {
         if matches!(self.phase, Phase::Done(_)) {
             return None;
         }
-        if !self.in_process && now.since(self.started) >= GIVE_UP_US {
+        if !self.in_process && now.since(self.started) >= self.give_up_us {
             self.phase = Phase::Done(Err(Refusal::Timeout));
             return None;
         }
-        // An attempt in this process asks for a new cookie once its own
-        // has expired, which the server would drop without a word.
-        if self.in_process && matches!(self.phase, Phase::Connect { expiry, .. } if now.0 > expiry)
+        // The attempt asks for a new cookie once its own has expired,
+        // because the server drops a Connect with an expired cookie without
+        // a word. The expiry is by the server's clock, which only an attempt
+        // in this process shares. Any other attempt counts the cookie's
+        // lifetime from when the Challenge came.
+        if matches!(self.phase, Phase::Connect { expiry, challenged_at, .. }
+            if (self.in_process && now.0 > expiry)
+                || now.since(challenged_at) > COOKIE_LIFETIME_US)
         {
             self.phase = Phase::Hello;
         }
@@ -547,7 +576,7 @@ impl Client {
         }
         let packet = match &self.phase {
             Phase::Hello => Handshake::Hello { nonce: self.nonce },
-            Phase::Connect { expiry, cookie } => Handshake::Connect {
+            Phase::Connect { expiry, cookie, .. } => Handshake::Connect {
                 nonce: self.nonce,
                 expiry: *expiry,
                 cookie: *cookie,
@@ -573,7 +602,7 @@ impl Client {
         if self.in_process {
             return Some(retry);
         }
-        Some(retry.min(self.started.plus(GIVE_UP_US)))
+        Some(retry.min(self.started.plus(self.give_up_us)))
     }
 
     /// Takes a datagram from `from` at `now`. Anything not from the
@@ -600,7 +629,11 @@ impl Client {
         }
         match (Handshake::decode(bytes), &self.phase) {
             (Ok(Handshake::Challenge { expiry, cookie, .. }), Phase::Hello) => {
-                self.phase = Phase::Connect { expiry, cookie };
+                self.phase = Phase::Connect {
+                    expiry,
+                    cookie,
+                    challenged_at: now,
+                };
                 self.last_sent = None;
             }
             (Ok(Handshake::Accept { session, .. }), Phase::Connect { .. }) => {

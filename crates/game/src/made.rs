@@ -9,7 +9,8 @@
 //! creature (`CreatureLoad::place`: its look, body, head, weapons and
 //! clips, and their textures). A later frame finds the load done and spawns
 //! it under the scene's root. Its models and view join the scene
-//! (`SceneContent`, changed unnoticed so the scene is not spawned again), so
+//! (`ActiveScenes`, whose primary scene is updated in place without bumping
+//! `PrimarySceneRev` so the scene is not spawned again), so
 //! the views find it as they find a module's creature (`cast`, `combat_fx`,
 //! a speaker's head in `dialogue_view`); its weapons go to `play_view`
 //! (`Made::arrived`) to be held. When the snapshot no longer draws it
@@ -59,6 +60,15 @@
 //! scene, so putting it on again is a swap; a character the snapshot no
 //! longer has takes its disguises' bodies with it.
 //!
+//! The creatures that play may make in a module are foreseen behind its
+//! loading screen (`Forecast`). On a module whose pipelines the render host
+//! has not predicted before, each creature template that the module's
+//! encounters, scripts and conversations name, and each one it carries, is
+//! read off the frame as a made creature is, one at a time. The creature
+//! read is spawned out of sight under a `Foreseen` entity. The render host
+//! warms the pipelines its meshes draw with and despawns it, so that a
+//! creature made later in play finds its pipelines compiled.
+//!
 //! Cheap per frame: a made creature is loaded once, off the frame (a
 //! companion carried into a new module, its archives opened for it, takes
 //! up to half a second from a cold disk), and only spawned in one. What
@@ -72,6 +82,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use asset_odyssey::texture::TextureIr;
+use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::{DumpDue, DumpFacts};
@@ -80,8 +91,10 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot, Spawned};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::area_data::AreaData;
 use crate::lifecycle::Installer;
-use crate::scene::{LiveBlades, ModelAssets, SceneContent, SceneRoot, Spawner};
+use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
+use crate::scene::{ActiveScenes, LiveBlades, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, CreatureLoad, CreatureView, LoadedScene, Placed};
 use crate::weapons::{self, Armed, Arms, Sabers};
@@ -111,6 +124,94 @@ pub struct Departure {
     pub index: u32,
     pub id: SimId,
     pub root: Entity,
+}
+
+/// The creatures that play may make in the module just entered
+/// (`session::Facts::made`). These are the creature templates that its
+/// encounters make, that its scripts and conversations name, and that it
+/// carries itself. The render host asks for them (`wanted`) unless it has
+/// predicted the module's pairs on an earlier visit. The creatures are then
+/// read off the frame one at a time, so that the reads never take more than
+/// one of the task pool's threads from the pipeline compiles. Each creature
+/// read is spawned out of sight under a `Foreseen` entity (`foresee`). The
+/// render host takes the pairs its meshes draw with, warms them, and
+/// despawns it (`warmup`).
+///
+/// A read starts while the loading screen is up. During play, a read starts
+/// only while the render host allows it (`in_play`) and no creature of the
+/// scene is being loaded, so the reads never hold up a real creature's load
+/// for more than the one read under way. The render host notes how many
+/// templates were read after each read, and a later visit goes on from
+/// there (`start_at`).
+#[derive(Resource, Default)]
+pub struct Forecast {
+    /// The module the templates are for, in lower case.
+    pub module: String,
+    pub templates: Vec<String>,
+    /// Set by the render host when it wants the creatures read.
+    pub wanted: bool,
+    /// Whether the render host has looked up this forecast in its store
+    /// yet, which sets `wanted`. Every forecast starts with this false, so
+    /// the render host looks up each one that is set, also one that is set
+    /// over an earlier one. Bevy's `is_added` cannot tell this, because a
+    /// resource inserted over one of the same type keeps the old one's
+    /// added tick.
+    pub checked: bool,
+    /// Set by the render host each frame: whether a read may start during
+    /// play. It may not on macOS, nor while a fight goes on, the window is
+    /// minimized, the graphics card is busy or the memory has no room.
+    pub in_play: bool,
+    /// How many of `templates` the render host has noted in its store as
+    /// read.
+    pub noted: usize,
+    /// How many `Foreseen` entities the render host has taken the pairs of
+    /// and despawned.
+    pub taken: usize,
+    /// How many of `templates` have been read or refused.
+    read: usize,
+    /// How many `Foreseen` entities have been spawned.
+    spawned: usize,
+    /// The read under way.
+    reading: Option<Task<Result<Ready, String>>>,
+}
+
+impl Forecast {
+    /// The creatures that play may make in `module`, not asked for yet.
+    pub fn new(module: &str, templates: Vec<String>) -> Forecast {
+        Forecast {
+            module: module.to_ascii_lowercase(),
+            templates,
+            ..Forecast::default()
+        }
+    }
+
+    /// Starts the reads at template `read`, as far as an earlier visit
+    /// read them.
+    pub fn start_at(&mut self, read: usize) {
+        self.read = read.min(self.templates.len());
+    }
+
+    /// How many of `templates` have been read or refused.
+    pub fn read(&self) -> usize {
+        self.read
+    }
+
+    /// Whether no read is under way and the render host has taken every
+    /// creature read, so that the pairs of the first `read` templates are
+    /// remembered.
+    pub fn settled(&self) -> bool {
+        self.reading.is_none() && self.taken >= self.spawned
+    }
+}
+
+/// The hidden entity that a foreseen creature (`Forecast`) is spawned
+/// under, the module it was foreseen for, and how many frames it has stood
+/// (`warmup`).
+#[derive(Component, Default)]
+pub struct Foreseen {
+    pub frames: u32,
+    /// `Forecast::module` of the forecast that read it.
+    pub module: String,
 }
 
 /// What a disguised character's body is.
@@ -279,9 +380,12 @@ pub struct Made {
     wearing: Vec<SimId>,
     guises_loading: BTreeMap<SimId, (Guise, Task<Result<Ready, String>>)>,
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
+    /// The mods' files for the scene's area. The loads prepare the
+    /// replacements that they hold (`viewer::drawn_textures`).
+    area_data: Arc<AreaData>,
     /// The stealth field's texture and its flip-book's frames and rate,
     /// once read (`stealth_view`'s fallback look).
-    pub stealth_field: Option<(TextureIr, crate::glow_shell::Frames)>,
+    pub stealth_field: Option<(TextureIr, crate::scene::Frames)>,
     stealth_loading: Option<Task<Option<TextureIr>>>,
     /// KOTOR 2's hologram filter texture (`HOLOGRAM_FILTER`), once read;
     /// none in a game without it.
@@ -325,6 +429,7 @@ impl Made {
             wearing: Vec::new(),
             guises_loading: BTreeMap::new(),
             guises: BTreeMap::new(),
+            area_data: Arc::default(),
             stealth_field: None,
             stealth_loading: None,
             hologram_filter: None,
@@ -421,7 +526,7 @@ impl Made {
                     guise.headgear.as_deref(),
                 );
                 let owners = (owners.0.as_ref(), owners.1.as_ref());
-                load.place_appearance(source, body, owners, guise.aligned, at, models)
+                load.place_appearance(source.0, body, owners, guise.aligned, at, models)
             },
         )
     }
@@ -447,6 +552,7 @@ impl Made {
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
         let names = self.names(level);
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let installer = installer.ok_or("no install to make creatures from")?;
@@ -476,7 +582,7 @@ impl Made {
                 &sabers,
                 &mut notes,
             );
-            let (mut textures, missing) = viewer::textures(resolver, &models);
+            let (mut textures, missing) = viewer::drawn_textures(resolver, &area_data, &models);
             if !blades.is_empty() {
                 textures.extend(blade_textures);
             }
@@ -517,6 +623,7 @@ impl Made {
             .module()
             .and_then(|module| sim::remains::bag_of(module, &template))
             .map(|row| row.placeable());
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to make placeables from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -542,7 +649,7 @@ impl Made {
                 .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
-                (&mut BTreeMap::new(), resolver, installer.game),
+                (&mut BTreeMap::new(), resolver),
                 &model,
                 &parsed,
                 &ir,
@@ -552,7 +659,7 @@ impl Made {
                 facing: yaw.to_radians(),
                 ..Placed::at(ir, at)
             }];
-            let (mut textures, _) = viewer::textures(resolver, &models);
+            let (mut textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             if let Some(own) = &own {
                 crate::model_fx::add_textures(resolver, (&own.fx, &own.chunks), &mut textures);
             }
@@ -577,6 +684,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let model = model.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw mines from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -593,7 +701,7 @@ impl Made {
             viewer::held(&mut parsed, "detect");
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let models = vec![Placed::at(ir, at)];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -616,6 +724,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let template = template.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw items from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -641,7 +750,7 @@ impl Made {
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
                 ..Placed::at(ir, lying.at)
             }];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -708,11 +817,7 @@ impl Made {
     fn spawn_prop(
         prop: Prop,
         (scene, root): (&mut LoadedScene, Entity),
-        (assets, commands, animated): (
-            &mut ModelAssets,
-            &mut Commands,
-            &mut crate::scene::AnimatedMaterials,
-        ),
+        (models, commands): (&mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         let first = scene.models.len();
         scene.models.extend(prop.models);
@@ -722,24 +827,48 @@ impl Made {
                 ..own
             });
         }
-        let (images, mut stores) = assets.split();
-        let mut spawner =
-            Spawner::sharing(&prop.textures, scene.area_light(), images, &scene.images);
+        let mut spawner = models.spawner(
+            (&prop.textures, Some(&scene.images)),
+            scene.area_light(),
+            Batch::default(),
+        );
         let (mut roots, mut nodes) = (Vec::new(), Vec::new());
         for (n, placed) in scene.models[first..].iter().enumerate() {
             let (model, its) = spawner.placed(
                 commands,
-                &mut stores,
                 (placed, first + n, !scene.lit),
                 (root, &nodes, first),
             );
             roots.push(model);
             nodes.push(its);
         }
-        animated.adopt(&mut spawner);
+        spawner.animate();
         drop(spawner);
-        for (name, texture) in prop.textures {
-            scene.textures.entry(name).or_insert(texture);
+        let fx_keep: std::collections::HashSet<String> = scene
+            .own_fx
+            .iter()
+            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+            .cloned()
+            .collect();
+        for (name, mut texture) in prop.textures {
+            let keep = fx_keep.contains(name.as_str());
+            if !keep {
+                crate::viewer::strip_texture_pixels(&mut texture);
+            }
+            // N7: If an area mesh previously inserted and stripped this texture
+            // name, replace the stripped entry when a runtime prop emitter
+            // needs its live pixels.
+            match scene.textures.entry(name) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot)
+                    if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+                {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
         }
         (roots[0], first..scene.models.len())
     }
@@ -757,16 +886,10 @@ impl Made {
         &mut self,
         (index, entity, mut ready): (u32, &EntityState, Ready),
         (scene, root): (&mut LoadedScene, Entity),
-        (lives, assets, commands, animated): (
-            &mut LiveBlades,
-            &mut ModelAssets,
-            &mut Commands,
-            &mut crate::scene::AnimatedMaterials,
-        ),
+        (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         self.notes.append(&mut ready.notes);
-        let (view, arms, body, models) =
-            spawned(ready, (scene, root), (lives, assets, commands, animated));
+        let (view, arms, body, models) = spawned(ready, (scene, root), (lives, models, commands));
         scene.creature_views.push(view);
         self.arrived.push(Arrival {
             index,
@@ -802,22 +925,84 @@ impl Made {
 /// snapshot has that the scene does not start loading, those loaded are
 /// spawned, and those it no longer has go (see the module documentation).
 /// Their facts, for a dump only.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn track<H: RenderHub>(
+    made: ResMut<Made>,
+    presented: Res<PresentedSnapshot>,
+    scene: (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
+    (roots, lives): (Query<Entity, With<SceneRoot>>, ResMut<LiveBlades>),
+    mut models: StaticSystemParam<H::Models>,
+    commands: Commands,
+    (dump, domes): ((ResMut<DumpFacts>, Res<DumpDue>), ResMut<MineDomes>),
+    hides: (
+        Option<Res<crate::settings::Settings>>,
+        Res<crate::headgear::TalkHides>,
+    ),
+    transforms: Query<&mut Transform>,
+    (compiled, forecast, loading): (
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<ResMut<Forecast>>,
+        Option<Res<crate::sim_host::Loading>>,
+    ),
+) {
+    let models = H::Models::models(&mut models);
+    let at = (roots, lives, domes);
+    let hold = Hold(compiled.is_some());
+    // Without a loading screen at all, as in a tool that plays without a
+    // window, the reads are not held to one.
+    let loading = loading.as_deref().is_none_or(|loading| loading.active);
+    track_with(
+        made,
+        presented,
+        scene,
+        at,
+        models,
+        commands,
+        dump,
+        hides,
+        transforms,
+        (hold, forecast, loading),
+    );
+}
+
+/// Whether a creature made in play waits out of sight, for 150 milliseconds
+/// at most, while the pipelines of its meshes compile
+/// (`pipelines::ShowWhenCompiled`). It does when the game draws with a
+/// renderer, whose warm-up shows it again.
+#[derive(Clone, Copy)]
+struct Hold(bool);
+
+impl Hold {
+    /// The entity to spawn a creature's models under: the scene's `root`,
+    /// or a hidden entity under it while the creature waits.
+    fn parent(self, root: Entity, commands: &mut Commands) -> Entity {
+        if self.0 {
+            crate::pipelines::ShowWhenCompiled::spawn(commands, root)
+        } else {
+            root
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn track(
+fn track_with(
     mut made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
-    (swap, mut content): (Res<SceneSwap>, ResMut<SceneContent>),
-    roots: Query<Entity, With<SceneRoot>>,
-    mut lives: ResMut<LiveBlades>,
-    mut assets: ModelAssets,
+    (swap, mut scenes): (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
+    (roots, mut lives, mut domes): (
+        Query<Entity, With<SceneRoot>>,
+        ResMut<LiveBlades>,
+        ResMut<MineDomes>,
+    ),
+    models: &mut dyn SpawnModels,
     mut commands: Commands,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    (mut domes, mut animated): (ResMut<MineDomes>, ResMut<crate::scene::AnimatedMaterials>),
     (settings, talk): (
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
+    (hold, mut forecast, loading): (Hold, Option<ResMut<Forecast>>, bool),
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -869,8 +1054,12 @@ pub fn track(
         let at = present.binary_search_by_key(index, |&(index, _)| index);
         at.ok().map(|at| &present[at].1)
     };
-    // Noted by the views as they read it, never spawned again for it.
-    let scene = &mut *content.bypass_change_detection().0;
+    // Noted by the views as they read it; never bumps `PrimarySceneRev`.
+    let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+        made.present = crate::emptied(present);
+        return;
+    };
+    made.area_data = Arc::clone(&scene.area_data);
     let gone: Vec<u32> = made
         .drawn
         .iter()
@@ -921,10 +1110,11 @@ pub fn track(
         let (models, read_ms, drawn) = match read {
             Ok(ready) => {
                 let ms = ready.ms;
+                let parent = hold.parent(root, &mut commands);
                 let models = made.spawn(
                     (index, entity, ready),
-                    (scene, root),
-                    (&mut lives, &mut assets, &mut commands, &mut animated),
+                    (scene, parent),
+                    (&mut lives, &mut *models, &mut commands),
                 );
                 (Some(models), ms, "drawn".to_string())
             }
@@ -954,25 +1144,33 @@ pub fn track(
         );
     }
     made.present = crate::emptied(present);
+    if let (Some(root), Some(forecast)) = (root, forecast.as_deref_mut()) {
+        foresee(
+            made,
+            (forecast, level, loading),
+            (&*scene, root),
+            (&mut *models, &mut commands),
+        );
+    }
     if let Some(root) = root {
         track_props(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated, &mut transforms),
+            (&mut *models, &mut commands, &mut transforms),
         );
         track_mines(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut *models, &mut commands),
             &mut domes,
         );
         track_floor(
             made,
             (snapshot, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut *models, &mut commands),
         );
         let hidden = |who: &str| {
             (settings.as_ref()).is_some_and(|settings| crate::headgear::hidden_in(settings, who))
@@ -981,8 +1179,8 @@ pub fn track(
         track_disguises(
             made,
             (snapshot, &objects, level, &hidden),
-            (scene, root),
-            (&mut lives, &mut assets, &mut commands, &mut animated),
+            (scene, root, hold),
+            (&mut lives, &mut *models, &mut commands),
         );
     }
     made.load_stealth_texture(level);
@@ -996,8 +1194,8 @@ pub fn track(
             .flatten();
         match read {
             Some(texture) => {
-                let (images, _) = assets.split();
-                let frames = crate::glow_shell::Glow::images(&texture, images);
+                let images = models.images();
+                let frames = crate::scene::texture_frames(&texture, images);
                 made.stealth_field = Some((texture, frames));
             }
             None => made.notes.push("no stealth field glow".into()),
@@ -1013,7 +1211,7 @@ pub fn track(
             .and_then(|task| block_on(poll_once(task)))
             .flatten();
         if let Some(texture) = read {
-            let (images, _) = assets.split();
+            let images = models.images();
             made.hologram_filter = Some(images.add(crate::scene::material_image(&texture)));
         }
     }
@@ -1065,12 +1263,7 @@ pub fn track(
 fn spawned(
     ready: Ready,
     (scene, root): (&mut LoadedScene, Entity),
-    (lives, assets, commands, animated): (
-        &mut LiveBlades,
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
-    ),
+    (lives, spawning, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) -> (CreatureView, [Option<Armed>; 2], Entity, Range<usize>) {
     let Ready {
         mut models,
@@ -1097,36 +1290,143 @@ fn spawned(
     }
     scene.models.extend(models);
     let added = &scene.models[first..];
-    let (images, mut stores) = assets.split();
-    let mut spawner = Spawner::sharing(&textures, scene.area_light(), images, &scene.images);
-    spawner.bakes = true;
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let (mut roots, mut nodes) = (Vec::new(), Vec::new());
     for (n, placed) in added.iter().enumerate() {
         let (model, its) = spawner.placed(
             commands,
-            &mut stores,
             (placed, first + n, !scene.lit),
             (root, &nodes, first),
         );
         roots.push(model);
         nodes.push(its);
     }
-    let first_blade = spawner.live_blades(
-        commands,
-        &mut stores,
-        lives,
-        (&blades, |model| roots[model]),
-    );
+    let first_blade = spawner.live_blades(commands, lives, &blades, &|model| roots[model]);
     let arms = arms.map(|held| {
         held.map(|held| held.spawned((roots[held.model], &nodes[held.model]), first_blade))
     });
     let body = roots[view.body - first];
-    animated.adopt(&mut spawner);
+    spawner.animate();
     drop(spawner);
-    for (name, texture) in textures {
-        scene.textures.entry(name).or_insert(texture);
+    let fx_keep: std::collections::HashSet<String> = scene
+        .own_fx
+        .iter()
+        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+        .cloned()
+        .collect();
+    for (name, mut texture) in textures {
+        let keep = fx_keep.contains(name.as_str());
+        if !keep {
+            crate::viewer::strip_texture_pixels(&mut texture);
+        }
+        // N7: Replace a previously stripped entry if a runtime creature's
+        // emitter/effect now needs its live pixels.
+        match scene.textures.entry(name) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot)
+                if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+            {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
+        }
     }
     (view, arms, body, first..scene.models.len())
+}
+
+/// Reads the next foreseen creature (`Forecast`) once the one before it is
+/// read, and spawns each creature read out of sight under the scene's
+/// `root` (`spawn_foreseen`). A read starts while the loading screen is up
+/// (`loading`), and during play only as `Forecast` says.
+fn foresee(
+    made: &Made,
+    (forecast, level, loading): (&mut Forecast, &sim::Level, bool),
+    (scene, root): (&LoadedScene, Entity),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    if !forecast.wanted || !forecast.module.eq_ignore_ascii_case(level.name()) {
+        return;
+    }
+    if let Some(task) = forecast.reading.take_if(|task| task.is_finished()) {
+        forecast.read += 1;
+        match block_on(poll_once(task)) {
+            Some(Ok(ready)) => {
+                spawn_foreseen(ready, &forecast.module, (scene, root), (models, commands));
+                forecast.spawned += 1;
+            }
+            Some(Err(error)) => {
+                debug!(target: "pipelines", "a foreseen creature is not read: {error}")
+            }
+            None => {}
+        }
+    }
+    if forecast.reading.is_some() {
+        return;
+    }
+    // A creature of the scene being loaded would wait for the read, which
+    // holds the module's creature load while it places the creature
+    // (`Made::read`).
+    if !loading && !(forecast.in_play && made.loading.is_empty()) {
+        return;
+    }
+    let Some(template) = forecast.templates.get(forecast.read).cloned() else {
+        return;
+    };
+    let has = template.clone();
+    forecast.reading = Some(made.read(
+        level,
+        template.clone(),
+        move |load, resolver| load.has(resolver, &has),
+        move |load, source, models| {
+            load.place(source, (u32::MAX, &template), ([0.0; 3], 0.0), models)
+        },
+    ));
+}
+
+/// Spawns foreseen creature `ready` of `module` under a new hidden
+/// `Foreseen` entity under the scene's `root`. Its meshes get the same
+/// materials that `spawned` gives a creature made in play. It stays
+/// outside the scene's models, so no view places, animates or draws it.
+fn spawn_foreseen(
+    ready: Ready,
+    module: &str,
+    (scene, root): (&LoadedScene, Entity),
+    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    let staging = commands
+        .spawn((
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            Foreseen {
+                frames: 0,
+                module: module.to_string(),
+            },
+            Name::new("foreseen creature"),
+        ))
+        .id();
+    commands.entity(root).add_child(staging);
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner = spawning.spawner(
+        (&ready.textures, Some(&scene.images)),
+        scene.area_light(),
+        batch,
+    );
+    for placed in &ready.models {
+        spawner.model(
+            commands,
+            (placed, usize::MAX, !scene.lit),
+            (staging, Transform::IDENTITY),
+        );
+    }
 }
 
 /// The guise `entity` wears in `snapshot`, dressed by the item in its body
@@ -1232,13 +1532,8 @@ fn track_disguises(
         &sim::Level,
         crate::headgear::Hidden,
     ),
-    (scene, root): (&mut LoadedScene, Entity),
-    (lives, assets, commands, animated): (
-        &mut LiveBlades,
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
-    ),
+    (scene, root, hold): (&mut LoadedScene, Entity, Hold),
+    (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) {
     // The alignment each creature's own body was dressed for.
     let views = &scene.creature_views;
@@ -1319,8 +1614,9 @@ fn track_disguises(
         let (guised, drawn) = match read {
             Ok(mut ready) => {
                 made.notes.append(&mut ready.notes);
+                let parent = hold.parent(root, commands);
                 let (view, _, body, models) =
-                    spawned(ready, (scene, root), (lives, assets, commands, animated));
+                    spawned(ready, (scene, parent), (lives, models, commands));
                 commands.entity(body).insert(Visibility::Hidden);
                 let guised = Guised {
                     root: body,
@@ -1421,10 +1717,9 @@ fn track_props(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated, transforms): (
-        &mut ModelAssets,
+    (models, commands, transforms): (
+        &mut dyn SpawnModels,
         &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
         &mut Query<&mut Transform>,
     ),
 ) {
@@ -1510,11 +1805,7 @@ fn track_props(
                         placed.facing = yaw.to_radians();
                     }
                 }
-                Some(Made::spawn_prop(
-                    prop,
-                    (scene, root),
-                    (assets, commands, animated),
-                ))
+                Some(Made::spawn_prop(prop, (scene, root), (models, commands)))
             }
             Err(error) => {
                 made.notes.push(format!("#{index} {error}"));
@@ -1597,11 +1888,7 @@ fn track_mines(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
-    ),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
     domes: &mut MineDomes,
 ) {
     use sim::trap as bits;
@@ -1664,7 +1951,7 @@ fn track_mines(
         };
         let models = match read {
             Ok(prop) => {
-                let spawned = Made::spawn_prop(prop, (scene, root), (assets, commands, animated));
+                let spawned = Made::spawn_prop(prop, (scene, root), (models, commands));
                 domes.0.push(spawned.0);
                 Some(spawned)
             }
@@ -1750,11 +2037,7 @@ fn track_floor(
     made: &mut Made,
     (snapshot, level): (&sim::Snapshot, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
-        &mut ModelAssets,
-        &mut Commands,
-        &mut crate::scene::AnimatedMaterials,
-    ),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
     let goods = &snapshot.goods;
     let present: BTreeMap<u32, (&str, sim::inventory::Lying)> = goods
@@ -1801,11 +2084,7 @@ fn track_floor(
             continue;
         };
         let models = match read {
-            Ok(prop) => Some(Made::spawn_prop(
-                prop,
-                (scene, root),
-                (assets, commands, animated),
-            )),
+            Ok(prop) => Some(Made::spawn_prop(prop, (scene, root), (models, commands))),
             Err(error) => {
                 made.notes.push(format!("item #{id} {error}"));
                 None
@@ -1833,32 +2112,6 @@ fn track_floor(
 /// Drawn mines' model roots whose domes are still to be made lit.
 #[derive(Resource, Default)]
 pub struct MineDomes(pub Vec<Entity>);
-
-/// Makes each newly drawn mine's self-lit meshes (the two shells of its
-/// dome) lit and culled (`OdysseyMaterial::mine_dome`). A mine is kept in
-/// the list until its meshes are there.
-pub fn light_mines(
-    mut domes: ResMut<MineDomes>,
-    children: Query<&Children>,
-    meshes: Query<&MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
-) {
-    domes.0.retain(|&root| {
-        let mut found = false;
-        for entity in children.iter_descendants(root) {
-            let Ok(handle) = meshes.get(entity) else {
-                continue;
-            };
-            found = true;
-            if let Some(mut material) = materials.get_mut(&handle.0)
-                && material.params.self_illum.truncate() != Vec3::ZERO
-            {
-                material.mine_dome();
-            }
-        }
-        !found
-    });
-}
 
 /// Drops saber-textured blade/slash planes from a weapon placed on the floor
 /// (`load_floor_item`) so dropped lightsabers and modded vibroweapons with

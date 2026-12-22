@@ -1,0 +1,21 @@
+[package]
+name = "perf_job"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The perf server's jobs (`lib.rs`), shared by the server in the game crate
+# (`crates/game/src/perf_server.rs`) and its client, `perf-job` (`main.rs`),
+# which builds on its own without the game.
+[[bin]]
+name = "perf-job"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

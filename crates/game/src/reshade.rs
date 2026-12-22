@@ -26,7 +26,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::{Camera3dDepthLoadOp, MainPassResolutionOverride};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -620,9 +621,11 @@ fn rescale_depth(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewDepthRescaleCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, view_depth, msaa, prepass, resolution, jitter) = view.into_inner();
     let tex_size = view_depth.texture().size();
     let full = UVec2::new(tex_size.width, tex_size.height);

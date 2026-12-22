@@ -31,7 +31,7 @@
 //! Each model's entry also gives the strongest direction of its light
 //! (`room_light`), eased the same way. A character or a placeable keeps the
 //! room's light off the floor from that direction, not from straight above
-//! (`odyssey.wesl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
+//! (`odyssey_room_shadow.wesl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
 //! 7b).
 //!
 //! `KJK_PROBES=off` leaves Enhanced lighting without probe light.
@@ -63,8 +63,10 @@ use console::DumpFacts;
 use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
-use crate::material::{self, AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
-use crate::scene::{SceneContent, SceneModel};
+use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
+use crate::scene::{
+    ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
+};
 use crate::viewer::{Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
@@ -267,7 +269,7 @@ pub fn room_shadow() -> RoomShadow {
 /// At 0.6 radians (34 degrees) a body 1.8 m tall throws a shadow 2.7 m long.
 const LEAST_ELEVATION: f32 = 0.6;
 /// The room's light's source spans this many radians across its half where
-/// the light comes from all sides alike. It is `odyssey.wesl`'s
+/// the light comes from all sides alike. It is `odyssey_shadows.wesl`'s
 /// `OVERHEAD_SOURCE`, so an evenly lit room looks as it did with the source
 /// straight above.
 const WIDE_SOURCE: f32 = 0.45;
@@ -391,7 +393,7 @@ pub struct BakedProbe {
 /// before the bake's curve. The shader adds the sun's colour times how
 /// squarely a surface faces the sun times the probes' share of it, and puts
 /// the sum through the bake's curve (`eased_level` in
-/// `crates/launcher/src/detail_bake/gpu.rs`). Without the sun on a model's
+/// `crates/kjk/src/detail_bake/gpu.rs`). Without the sun on a model's
 /// sides, Yoda in danm13 was 0.42 of his floor against 0.70 today.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeSun {
@@ -770,7 +772,7 @@ impl Pixels {
 /// its lightmap and its texture (indices into the bake's `Pixels`) with
 /// their texture coordinates, and its self-illumination. A room mesh
 /// without a lightmap is drawn in the light of its self-illumination
-/// (`material::Lighting::room_flat`). The few lamps of dynamic type 1 that
+/// (`crate::lights::Lighting::room_flat`). The few lamps of dynamic type 1 that
 /// would add to it are left out here.
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
@@ -1121,33 +1123,61 @@ pub fn bake_rooms(
     let margin = Vec3::splat(SIGHT_REACH.max(FLOOR_REACH) + CELL);
     let level = Level::new(surfaces, (reached.0 - margin, reached.1 + margin));
     const CHUNK: usize = 64;
-    let threads = std::thread::available_parallelism()
+    let default_threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(places.len().div_ceil(CHUNK))
         .max(1);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     let taken = AtomicUsize::new(0);
-    let mut lit: Vec<(usize, Probe)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let first = taken.fetch_add(CHUNK, Ordering::Relaxed);
-                        if first >= places.len() {
-                            return out;
+    let inherited = rules::task_budget::current();
+    let mut lit: Vec<(usize, Probe)> = if threads <= 1 {
+        let mut out = Vec::with_capacity(places.len());
+        for &(room, at) in &places {
+            if rules::task_budget::is_cancelled() {
+                break;
+            }
+            out.push((room, light_probe(&level, maps, at)));
+        }
+        out
+    } else {
+        let taken_ref = &taken;
+        let places_ref = &places;
+        let level_ref = &level;
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    let inherited = inherited.clone();
+                    scope.spawn(move || {
+                        let _guard = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        let mut out = Vec::new();
+                        loop {
+                            if rules::task_budget::is_cancelled() {
+                                return out;
+                            }
+                            let first = taken_ref.fetch_add(CHUNK, Ordering::Relaxed);
+                            if first >= places_ref.len() {
+                                return out;
+                            }
+                            for &(room, at) in
+                                &places_ref[first..(first + CHUNK).min(places_ref.len())]
+                            {
+                                if rules::task_budget::is_cancelled() {
+                                    return out;
+                                }
+                                out.push((room, light_probe(level_ref, maps, at)));
+                            }
                         }
-                        for &(room, at) in &places[first..(first + CHUNK).min(places.len())] {
-                            out.push((room, light_probe(&level, maps, at)));
-                        }
-                    }
+                    })
                 })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
-            .collect()
-    });
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
+                .collect()
+        })
+    };
     lit.sort_by_key(|a| a.0);
     let mut rooms: Vec<Vec<Probe>> = vec![Vec::new(); floors.len()];
     for (room, probe) in lit {
@@ -1194,7 +1224,7 @@ pub fn bake(
                 .flatten()
                 .map(|(_, texture)| &texture.facts)
                 .collect();
-            let drawn = material::surface(
+            let drawn = crate::surface::surface(
                 (mesh.transparency_hint, false),
                 mesh.alpha,
                 (diffuse.map(|(_, texture)| &texture.facts), &facts),
@@ -1542,7 +1572,9 @@ pub fn bake_cached(
             lightmapped: probes.lightmapped,
             unlit: probes.unlit,
         };
-        if let Ok(raw) = serde_json::to_vec(&cached) {
+        if !rules::task_budget::is_tainted_or_cancelled()
+            && let Ok(raw) = serde_json::to_vec(&cached)
+        {
             let compressed = lz4_flex::compress_prepend_size(&raw);
             let _ = store.put(&kind, key, &compressed);
         }
@@ -1571,6 +1603,10 @@ fn pixels_of<'t>(
         })
     })
 }
+
+/// The most one area lamp lights a model with, as `odyssey_bindings.wesl`'s
+/// `LAMP_MOST` caps it.
+const LAMP_MOST: f32 = 2.0;
 
 fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
@@ -1610,8 +1646,8 @@ pub fn without_lamps(
         // lights. Its share is not added back: the probes' light never
         // grows past what the lightmaps hold.
         let strength = (lamp.color_multiplier.truncate()
-            * (reach * lamp.color_multiplier.w * falloff))
-            .max(Vec3::ZERO);
+            * (reach * lamp.color_multiplier.w * falloff).min(LAMP_MOST))
+        .max(Vec3::ZERO);
         let facing = if lamp.kind.x != 0 {
             1.0
         } else {
@@ -1694,9 +1730,26 @@ struct Entry {
     room_now: Vec4,
     valid: bool,
     hybrid: bool,
+    /// Whether the model is a creature's body. The light of a room's lamps
+    /// levels off on it (`character_lamp_limit` in
+    /// `odyssey_fitted_lights.wesl`). A door or a placeable is a part of its
+    /// room, so it keeps all of that light, as the walls beside it do.
+    character: bool,
     worked: bool,
     seen: bool,
     why: Option<Fallback>,
+}
+
+/// What a model is, as the shader reads it from its entry: above 0.5 when its
+/// probes are hybrid (`probe_is_hybrid`), and 2 or -1 when it is a character
+/// (`probe_is_character`).
+fn model_kind(hybrid: bool, character: bool) -> f32 {
+    match (hybrid, character) {
+        (true, true) => 2.0,
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        (false, false) => 0.0,
+    }
 }
 
 /// Midpoint height above a model's origin for 3D probe sampling, clamped to `[0.4, 1.8]` m.
@@ -1773,6 +1826,12 @@ impl ProbeState {
 
 pub struct LightProbesPlugin;
 
+/// Changed when the scene's probes were put in place of others without
+/// spawning the scene again (a new bake in kjk Studio). The objects then take
+/// their light from the new probes, as after a new scene.
+#[derive(Resource, Default)]
+pub struct ProbesSwapped(pub u64);
+
 impl Plugin for LightProbesPlugin {
     fn build(&self, app: &mut App) {
         let _ = app
@@ -1782,6 +1841,7 @@ impl Plugin for LightProbesPlugin {
                 &AREA_PROBES,
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
+        app.init_resource::<ProbesSwapped>();
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1795,19 +1855,19 @@ impl Plugin for LightProbesPlugin {
 /// where it hangs: a weapon armed during play (`armory`). `own_armed_meshes`
 /// gives it the number of the body it hangs on.
 #[derive(Component)]
-pub(crate) struct Unowned;
+pub struct Unowned;
 
 /// Each `Unowned` mesh carries the number of the body it hangs on in its
-/// tag (`scene::owner_tag`), so it takes the body's probe light and casts
+/// tag (`game_render::spawn::owner_tag`), so it takes the body's probe light and casts
 /// no shadow of the body on itself. A weapon not yet hung keeps none.
 fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,
     parents: Query<&ChildOf>,
     models: Query<&SceneModel>,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scenes) = scenes else { return };
     for (mesh, tag) in &meshes {
         let mut at = mesh;
         let mut owner = None;
@@ -1815,7 +1875,8 @@ fn own_armed_meshes(
             let Ok(parent) = parents.get(at) else { break };
             at = parent.parent();
             if let Ok(model) = models.get(at)
-                && let Some(placed) = scene.0.models.get(model.index)
+                && let Some(scene) = scenes.scene_of(model.cell)
+                && let Some(placed) = scene.models.get(model.index)
             {
                 owner = Some(placed.hook.map_or(model.index, |(body, _)| body));
                 break;
@@ -1842,7 +1903,7 @@ pub(crate) type FallbackSuns = (Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>);
 
 /// Extracts up to two primary directional suns from `scene_lights` when an area
 /// has no baked `ProbeSun` metadata (e.g. unbaked Dune Sea / custom mods).
-pub(crate) fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
+pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
     let mut suns = lights.iter().filter_map(|light| {
         if light.position_radius.w < crate::shadows::SUN_RADIUS
             || light.kind.x != 0
@@ -1867,8 +1928,9 @@ pub(crate) fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
 
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
-    placed: Query<(&SceneModel, &GlobalTransform)>,
-    scene: Option<Res<SceneContent>>,
+    placed: Query<(&SceneModel, &GlobalTransform), Without<DormantCell>>,
+    primary: PrimaryScene,
+    render_origin: Option<Res<RenderOrigin>>,
     (culling, scene_lights, area): (
         Res<crate::scene::Culling>,
         Res<crate::scene::SceneLights>,
@@ -1877,15 +1939,19 @@ fn light_objects(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut state: Local<ProbeState>,
+    mut last_rev: Local<u64>,
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
+    swapped: Res<ProbesSwapped>,
 ) {
-    let Some(scene) = scene else { return };
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
+    let primary_cell = primary.cell();
+    let rev = primary.rev();
     // A new scene's models take their numbers afresh: the old list goes.
     let mut changed = false;
-    if scene.is_changed() {
+    if *last_rev != rev || swapped.is_changed() {
+        *last_rev = rev;
         changed = state.shown;
         *state = ProbeState::new(&loaded.models, &loaded.rooms);
     }
@@ -1921,7 +1987,15 @@ fn light_objects(
         for entry in &mut state.entries {
             entry.seen = false;
         }
+        let origin_ref = render_origin.as_deref();
+        let to_game_pt = |p: Vec3| match origin_ref {
+            Some(o) => to_game_world(p, Some(o)),
+            None => to_game(p),
+        };
         for (model, at) in &placed {
+            if Some(model.cell) != primary_cell {
+                continue;
+            }
             let index = model.index;
             let Some(model_placed) = loaded.models.get(index) else {
                 continue;
@@ -1939,20 +2013,25 @@ fn light_objects(
             let entry = &mut state.entries[index];
             entry.seen = true;
             let origin = at.translation();
-            if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+            let game_origin = to_game_pt(origin);
+            if entry.worked && !lamps_changed && game_origin.distance(entry.at) <= MOVED {
                 continue;
             }
             entry.worked = true;
-            entry.at = origin;
+            entry.character = model_placed.envmap.is_some();
+            entry.at = game_origin;
             let height = state
                 .sample_heights
                 .get(index)
                 .copied()
                 .unwrap_or(SAMPLE_HEIGHT);
             let sample = origin + Vec3::Y * height;
-            let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
-            entry.room = room.map_or(material::VIS_ROOMS as u32, |r| r as u32);
-            match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
+            let room = culling.fight.room_of(&loaded.rooms, game_origin);
+            entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
+            match loaded
+                .probes
+                .light_at(&loaded.rooms, room, to_game_pt(sample))
+            {
                 Ok(probed) => {
                     if entry.hybrid != probed.hybrid {
                         entry.hybrid = probed.hybrid;
@@ -2068,7 +2147,7 @@ fn light_objects(
         )
         .extend(if hybrid { 1.0 } else { 0.0 });
     // Legacy probes-sun.txt sets curve.x >= 1.0; live unbaked sun uses curve.x = 0.0, w = 1.0
-    // so `probe_sun()` in odyssey.wesl does not apply `probe_sun_curve`.
+    // so `probe_sun()` in odyssey_probes.wesl does not apply `probe_sun_curve`.
     let sun_curve = loaded.probes.sun.map_or_else(
         || {
             if fb_sun1.is_some() {
@@ -2106,8 +2185,9 @@ fn light_objects(
         {
             if entry.valid {
                 // Slot metadata in `.w`:
-                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: hybrid flag.
-                let hybrid_flag = if entry.hybrid { 1.0 } else { 0.0 };
+                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
+                // (`model_kind`).
+                let kind = model_kind(entry.hybrid, entry.character);
                 slot.light = std::array::from_fn(|axis| {
                     entry.now[axis].extend(match axis {
                         0 => 1.0,
@@ -2115,7 +2195,7 @@ fn light_objects(
                         2 => entry.direct_scale_now,
                         3 => entry.sun2_now,
                         4 => entry.room as f32,
-                        5 => hybrid_flag,
+                        5 => kind,
                         _ => 0.0,
                     })
                 });

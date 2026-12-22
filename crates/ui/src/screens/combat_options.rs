@@ -3,13 +3,13 @@
 //!
 //! The page has these rows:
 //!
-//! - **Combat Mode.** The player chooses Jedi Academy, Advanced, or one of
-//!   the switchable `[sim]` modes of the active profile, such as a mod's
-//!   Classic KOTOR mode. Jedi Academy and Advanced are greyed when Jedi
-//!   Academy's files are not mounted, and the first mod mode is then the
+//! - **Combat Mode.** The player chooses Jedi Academy, Advanced, the
+//!   built-in Classic KOTOR mode, or a switchable `[sim]` mode of a mod in
+//!   the active profile. Jedi Academy and Advanced are greyed when Jedi
+//!   Academy's files are not mounted, and the first other mode is then the
 //!   default. While a session runs, Jedi Academy and Advanced keep the
 //!   session's saber rules, so only the session's own choice of the two is
-//!   offered beside the mod modes.
+//!   offered beside the other modes.
 //! - **Controls Preset.** Classic KOTOR (the default) or Modern WASD and
 //!   right mouse button.
 //! - **Click-to-Move.** On by default.
@@ -107,18 +107,19 @@ pub fn combat_choices(vm: &ViewModel) -> Vec<(CombatChoice, String, bool)> {
     let ja = !vm.combat.ja_missing;
     let session = vm.session_rules.as_deref();
     let rules_allowed = |rules: &str| ja && session.is_none_or(|kept| kept == rules);
-    let mut choices = vec![
-        (
+    let mut choices = Vec::new();
+    if !vm.combat.action_combat_missing {
+        choices.push((
             CombatChoice::JediAcademy,
             strings::SABER_RULES_JA.to_string(),
             rules_allowed(MODE_JA),
-        ),
-        (
+        ));
+        choices.push((
             CombatChoice::Advanced,
             strings::SABER_RULES_ADVANCED.to_string(),
             rules_allowed(MODE_ADVANCED),
-        ),
-    ];
+        ));
+    }
     choices.extend((vm.combat.modes.iter()).map(|mode| {
         (
             CombatChoice::Mod(mode.mod_id.clone()),
@@ -259,12 +260,15 @@ fn listed(choices: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The page's rows as `vm` has them now.
 fn lines(vm: &ViewModel) -> Vec<Line> {
-    let mut lines = vec![
-        Line {
+    let mut lines = Vec::new();
+    if !vm.combat.combat_mode_fixed {
+        lines.push(Line {
             name: strings::COMBAT_MODE.into(),
             help: strings::COMBAT_MODE_HELP.into(),
             kind: Kind::Combat,
-        },
+        });
+    }
+    lines.extend([
         Line {
             name: strings::CONTROLS_PRESET.into(),
             help: strings::CONTROLS_PRESET_HELP.into(),
@@ -298,7 +302,7 @@ fn lines(vm: &ViewModel) -> Vec<Line> {
                 default: false,
             },
         },
-    ];
+    ]);
     for group in &vm.combat.mod_settings {
         lines.push(Line {
             name: group.title.clone(),

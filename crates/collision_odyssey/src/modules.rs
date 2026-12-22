@@ -111,7 +111,7 @@ pub fn build_module(
         .ok_or(format!("{module}: no area"))?;
     let surfaces = Surfaces::read(source).ok_or("surfacemat.2da does not resolve")?;
     let loader = Loader { source };
-    let collision = build_area(&loader, &ir.areas[area], &surfaces, clip, options);
+    let collision = build_area(&loader, &ir.areas[area], &surfaces, clip, options, &|_| {});
     Ok(ModuleCollision {
         module: ir,
         area,

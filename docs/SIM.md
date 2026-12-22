@@ -224,7 +224,7 @@ To add a system to the tick:
    `crates/sim/src/world/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
 3. Add a row at the same position in the list `PINNED` of the approved
-   tests (`crates/approved_tests/tests/phase2a1_stages.rs`). The row names the
+   tests (`crates/approved_tests/tests/suite/phase2a1_stages.rs`). The row names the
    ID, the phase, the system and whether it runs only on the authority.
 4. Add the row to the table above.
 
@@ -614,7 +614,7 @@ When leaving async queue mode for breaks, menus, holds, transitions, saves, or s
 ## Commands
 ```bash
 kjk sim determinism [--ticks 10000] [--hz N] [--seed N] [--pilot N] [--expect HASH]
-kjk sim probes [--only GROUP,CASE]   # groups: the list in crates/launcher/src/sim_probes.rs (containers, falls, party, dual pistols, …)
+kjk sim probes [--only GROUP,CASE]   # groups: the list in crates/kjk/src/sim_probes.rs (containers, falls, party, dual pistols, …)
 kjk sim record run.kjkr [--ticks N]  ;  kjk sim replay run.kjkr
 kjk sim save s.kjkv --ticks 5000 --then 5000  ;  kjk sim load s.kjkv --then 5000
 kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048] [--rounds 5]   # use --release; 1 s warm-up, the median of the rounds

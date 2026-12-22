@@ -3,11 +3,30 @@
 //! here. A texture named `kjkpad_<kind>_<chord>` (`kjkpad_xbox_lb+south`,
 //! any case, as `Textures::texture` lowercases it) is the chord's buttons
 //! side by side in that kind's look: Xbox's coloured A B X Y, PlayStation's
-//! shapes, Nintendo's and the Steam Deck's lettered greys, each one's
-//! names for the shoulders, sticks and middle buttons.
+//! shapes (the PlayStation 5's and the PlayStation 4's alike but for the
+//! Create and Share buttons), Nintendo's, the Steam Deck's and the Steam
+//! Controller's lettered greys, each one's names for the shoulders, sticks
+//! and middle buttons. The mouse's and the
+//! keyboard's inputs are drawn in the same look (`INPUT_PREFIX`).
 
 /// The prefix of the textures made here.
 pub const PREFIX: &str = "kjkpad_";
+
+/// The mouse's and the keyboard's inputs drawn as the pad's buttons are, in
+/// their look (dark tiles with a light rim and light marks): a mouse with
+/// the button pressed lit, a key's cap with its name on it. A texture named
+/// `kjkinput_<parts>` (`kjkinput_ctrl+mouseleft`) is the parts side by side
+/// with a `+` between them, as a pad's chord is (`input_icon`).
+pub const INPUT_PREFIX: &str = "kjkinput_";
+/// A right click: the mouse with its right button lit.
+pub const RIGHT_CLICK: &str = "kjkinput_mouseright";
+/// A middle click: the mouse with its wheel lit.
+pub const MIDDLE_CLICK: &str = "kjkinput_mousemiddle";
+/// A Ctrl+click: the Ctrl key's cap, then the mouse with its left button
+/// lit.
+pub const CTRL_CLICK: &str = "kjkinput_ctrl+mouseleft";
+/// Ctrl+A: the Ctrl key's cap, then the A key's.
+pub const CTRL_A: &str = "kjkinput_ctrl+a";
 
 /// A family of textures that kjk draws itself in place of reading them,
 /// such as a pad's buttons. The assets look a name up here before they
@@ -61,9 +80,27 @@ pub const MADE: &[Made] = &[
         probe: None,
     },
     Made {
+        prefix: BOOKMARK,
+        make: |name, _| bookmark_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: INPUT_PREFIX,
+        make: |name, _| input_icon(name),
+        probe: Some(("input_icons", input_probe)),
+    },
+    Made {
         prefix: crate::components::datapad::PREFIX,
         make: crate::components::datapad::made,
         probe: Some(("datapad_textures", crate::components::datapad::probe)),
+    },
+    Made {
+        prefix: crate::components::pad_diagram::PREFIX,
+        make: crate::components::pad_diagram::made,
+        probe: Some((
+            "pad_diagram_textures",
+            crate::components::pad_diagram::probe,
+        )),
     },
 ];
 
@@ -89,13 +126,13 @@ const INK: Rgba = [0.93, 0.94, 0.95, 1.0];
 pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let (kind, chord) = name.strip_prefix(PREFIX)?.split_once('_')?;
     let kind = Kind::named(kind)?;
-    let (modifier, button) = buttons(chord)?;
     let mut parts = Vec::new();
-    if let Some(modifier) = modifier {
-        parts.push(Part::Button(modifier));
-        parts.push(Part::Plus);
+    for (at, button) in buttons(chord)?.into_iter().enumerate() {
+        if at > 0 {
+            parts.push(Part::Plus);
+        }
+        parts.push(Part::Button(button));
     }
-    parts.push(Part::Button(button));
     let width: u32 = parts.iter().map(|part| part.width()).sum();
     let mut canvas = Canvas::new(width, SIDE);
     let mut left = 0.0;
@@ -115,22 +152,20 @@ pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// The buttons of a chord as the settings name it (`LB+South`,
-/// `LeftTrigger2+South`, written in any case): the button held with it, if
-/// any, and the button.
-fn buttons(chord: &str) -> Option<(Option<Button>, Button)> {
+/// `LeftTrigger2+South`, written in any case), in order: the buttons held
+/// with it, if any, and the button. The action bar's second set's chords
+/// name three (`LB+RightTrigger+South`).
+fn buttons(chord: &str) -> Option<Vec<Button>> {
     let chord = chord.to_ascii_lowercase();
-    let (modifier, button) = match chord.split_once('+') {
-        Some((held, button)) => {
-            let modifier = match held {
-                "lb" => Button::LeftBumper,
-                "rb" => Button::RightBumper,
-                other => Button::named(other)?,
-            };
-            (Some(modifier), button)
-        }
-        None => (None, chord.as_str()),
-    };
-    Some((modifier, Button::named(button)?))
+    let buttons: Option<Vec<Button>> = chord
+        .split('+')
+        .map(|part| match part {
+            "lb" => Some(Button::LeftBumper),
+            "rb" => Some(Button::RightBumper),
+            other => Button::named(other),
+        })
+        .collect();
+    buttons.filter(|buttons| !buttons.is_empty())
 }
 
 /// Whether `chord` names a pad's button or chord (`LeftTrigger`,
@@ -257,6 +292,50 @@ pub fn ring_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
 }
 
+/// A bookmark: a white ribbon with a notch cut in its foot, on a clear
+/// square (`BOOKMARK_SIDE` pixels), drawn large so that it stays smooth. A
+/// save list draws it in the colour of its row's words (`paint::Row::mark`).
+pub const BOOKMARK: &str = "kjkbookmark";
+const BOOKMARK_SIDE: u32 = 128;
+
+/// The bookmark's texture (`BOOKMARK`), if `name` names it.
+pub fn bookmark_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == BOOKMARK).then_some(())?;
+    let corners = [
+        [34.0, 10.0],
+        [94.0, 10.0],
+        [94.0, 118.0],
+        [64.0, 90.0],
+        [34.0, 118.0],
+    ];
+    let mut canvas = Canvas::new(BOOKMARK_SIDE, BOOKMARK_SIDE);
+    canvas.fill([1.0; 4], move |p| polygon(&corners, p));
+    Some((BOOKMARK_SIDE, BOOKMARK_SIDE, canvas.bytes()))
+}
+
+/// How far `p` is from the edge of the polygon `corners`: less than 0
+/// inside it, more than 0 outside.
+fn polygon(corners: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    let mut nearest = f32::MAX;
+    let mut inside = false;
+    for (at, a) in corners.iter().enumerate() {
+        let b = corners[(at + corners.len() - 1) % corners.len()];
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let from = [p[0] - a[0], p[1] - a[1]];
+        let along = ((from[0] * edge[0] + from[1] * edge[1])
+            / (edge[0] * edge[0] + edge[1] * edge[1]))
+            .clamp(0.0, 1.0);
+        nearest = nearest.min(length(from[0] - edge[0] * along, from[1] - edge[1] * along));
+        // A ray to the right of `p` crosses the edge.
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+    }
+    if inside { -nearest } else { nearest }
+}
+
 /// A keyboard key's empty cap, its key's name written over it by the
 /// screen in the game's own font. `kjkkey_<n>` is a cap wide enough for a
 /// name of n letters (1 for `J`, 2 for `F5`).
@@ -360,12 +439,18 @@ impl Button {
 }
 
 /// A kind of pad, by its maker: whose glyphs and button names are drawn.
+/// `PlayStation` is the PlayStation 5's DualSense (its key stays
+/// `playstation`, the name the textures had before the PlayStation 4 was
+/// told apart), `Ps4` the PlayStation 4's DualShock 4, `Steam` the Steam
+/// Controller (2026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Xbox,
     PlayStation,
+    Ps4,
     Nintendo,
     Deck,
+    Steam,
 }
 
 /// The face buttons' colours on an Xbox pad (south, east, west, north).
@@ -385,7 +470,14 @@ const PS_FACE: [Rgba; 4] = [
 ];
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Xbox, Kind::PlayStation, Kind::Nintendo, Kind::Deck];
+    pub const ALL: [Kind; 6] = [
+        Kind::Xbox,
+        Kind::PlayStation,
+        Kind::Ps4,
+        Kind::Nintendo,
+        Kind::Deck,
+        Kind::Steam,
+    ];
 
     pub fn named(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.key() == name)
@@ -398,7 +490,14 @@ impl Kind {
             Kind::PlayStation => "playstation",
             Kind::Nintendo => "nintendo",
             Kind::Deck => "deck",
+            Kind::Ps4 => "ps4",
+            Kind::Steam => "steam",
         }
+    }
+
+    /// Whether its face buttons carry PlayStation's shapes.
+    pub fn shapes(self) -> bool {
+        matches!(self, Kind::PlayStation | Kind::Ps4)
     }
 
     /// The words on a shoulder, a trigger, a stick (`LB`, `L2`, `ZL`, `LS`).
@@ -443,11 +542,11 @@ impl Kind {
                         canvas.disc(middle, radius, XBOX_FACE[at]);
                         canvas.text(["A", "B", "X", "Y"][at], middle, side * 0.42, INK);
                     }
-                    Kind::PlayStation => {
+                    Kind::PlayStation | Kind::Ps4 => {
                         canvas.ring(middle, radius, DARK, EDGE);
                         canvas.ps_shape(at, middle, side * 0.2, PS_FACE[at]);
                     }
-                    Kind::Nintendo | Kind::Deck => {
+                    Kind::Nintendo | Kind::Deck | Kind::Steam => {
                         canvas.ring(middle, radius, DARK, EDGE);
                         // Nintendo's letters sit across from Xbox's.
                         let letters = if self == Kind::Nintendo {
@@ -481,9 +580,11 @@ impl Kind {
         }
     }
 
-    /// The middle buttons' marks: Xbox's and the Deck's View (two windows)
-    /// and Menu (three bars), PlayStation's Create (three upright bars) and
-    /// Options (three bars), Nintendo's minus and plus; the guide a dot.
+    /// The middle buttons' marks: Xbox's, the Deck's and the Steam
+    /// Controller's View (two windows) and Menu (three bars), the
+    /// PlayStation 5's Create (three upright bars), the PlayStation 4's
+    /// Share (a small upright pill) and both's Options (three bars),
+    /// Nintendo's minus and plus; the guide a dot.
     fn middle_button(self, button: Button, canvas: &mut Canvas, [x, y]: [f32; 2]) {
         let s = SIDE as f32;
         let bars = |canvas: &mut Canvas, upright: bool| {
@@ -502,7 +603,14 @@ impl Kind {
             (Kind::Nintendo, Button::Select) => canvas.text("-", [x, y], s * 0.4, INK),
             (Kind::Nintendo, _) => canvas.text("+", [x, y], s * 0.4, INK),
             (Kind::PlayStation, Button::Select) => bars(canvas, true),
-            (Kind::PlayStation, _) | (_, Button::Start) => bars(canvas, false),
+            (Kind::Ps4, Button::Select) => {
+                let middle = [x, y];
+                let half = [s * 0.07, s * 0.15];
+                canvas.fill(INK, move |p| {
+                    to_round_rect(p, middle, half, s * 0.07).abs() - 0.9
+                });
+            }
+            (Kind::PlayStation | Kind::Ps4, _) | (_, Button::Start) => bars(canvas, false),
             _ => {
                 let w = s * 0.17;
                 canvas.rect_line([x - w * 0.6, y - w * 0.6], w, 1.6, INK);
@@ -510,6 +618,138 @@ impl Kind {
             }
         }
     }
+}
+
+/// One part of an input's icon (`input_icon`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// The mouse, the button pressed lit.
+    Mouse(MouseButton),
+    /// A key's cap with its name (`Ctrl`, `A`).
+    Key(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// The keys an input's icon may show, by the name a texture gives each.
+const INPUT_KEYS: &[(&str, &str)] = &[("ctrl", "CTRL"), ("a", "A")];
+
+impl Input {
+    fn named(name: &str) -> Option<Input> {
+        Some(match name {
+            "mouseleft" => Input::Mouse(MouseButton::Left),
+            "mouseright" => Input::Mouse(MouseButton::Right),
+            "mousemiddle" => Input::Mouse(MouseButton::Middle),
+            key => Input::Key(INPUT_KEYS.iter().find(|(name, _)| *name == key)?.1),
+        })
+    }
+
+    /// A mouse is as wide as a pad's face button; a key's cap as wide as
+    /// its name needs, at least as wide as it is tall.
+    fn width(self) -> u32 {
+        match self {
+            Input::Mouse(_) => SIDE,
+            Input::Key(name) => {
+                let letters = name.chars().count() as f32;
+                let words = KEY_TEXT * (0.72 * (letters - 1.0) + 0.64);
+                SIDE.max((words + 22.0).ceil() as u32)
+            }
+        }
+    }
+
+    fn draw(self, canvas: &mut Canvas, left: f32) {
+        let width = self.width() as f32;
+        let middle = [left + width / 2.0, SIDE as f32 / 2.0];
+        match self {
+            Input::Mouse(button) => canvas.mouse(button, middle),
+            Input::Key(name) => {
+                let half = [width / 2.0 - 3.0, SIDE as f32 * 0.42];
+                canvas.round_rect(middle, half, 8.0, DARK, EDGE);
+                canvas.text(name, middle, KEY_TEXT, INK);
+            }
+        }
+    }
+}
+
+/// The height of the name on a key's cap (pixels).
+const KEY_TEXT: f32 = SIDE as f32 * 0.34;
+
+/// The input texture `name` names (`INPUT_PREFIX`), if it is one: its
+/// width, height and RGBA bytes.
+pub fn input_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let names = name.strip_prefix(INPUT_PREFIX)?;
+    let inputs: Vec<Input> = names.split('+').map(Input::named).collect::<Option<_>>()?;
+    let width =
+        inputs.iter().map(|input| input.width()).sum::<u32>() + PLUS * (inputs.len() as u32 - 1);
+    let mut canvas = Canvas::new(width, SIDE);
+    let mut left = 0.0;
+    for (at, input) in inputs.iter().enumerate() {
+        if at > 0 {
+            canvas.text(
+                "+",
+                [left + PLUS as f32 / 2.0, SIDE as f32 / 2.0],
+                14.0,
+                INK,
+            );
+            left += PLUS as f32;
+        }
+        input.draw(&mut canvas, left);
+        left += input.width() as f32;
+    }
+    Some((width, SIDE, canvas.bytes()))
+}
+
+/// Every input texture the screens name, each made and drawn; other
+/// names refused.
+pub(crate) fn input_probe() -> Result<String, String> {
+    let names = [
+        RIGHT_CLICK,
+        MIDDLE_CLICK,
+        CTRL_CLICK,
+        CTRL_A,
+        "kjkinput_mouseleft",
+    ];
+    for name in names {
+        let (width, height, rgba) = input_icon(name).ok_or_else(|| format!("{name}: not made"))?;
+        let drawn = rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        if rgba.len() != (width * height * 4) as usize || height != SIDE || drawn < 400 {
+            return Err(format!("{name}: {width}x{height}, {drawn} pixels drawn"));
+        }
+    }
+    // The pressed button is lit: the mice differ where their buttons are.
+    let lit = |name: &str, at: [u32; 2]| {
+        input_icon(name).is_some_and(|(width, _, rgba)| {
+            let pixel = &rgba[((at[1] * width + at[0]) * 4) as usize..][..4];
+            pixel[0] > 200 && pixel[3] > 200
+        })
+    };
+    let (left, right, wheel) = ([17, 12], [31, 12], [24, 11]);
+    let buttons = [
+        ("kjkinput_mouseleft", [true, false, false]),
+        (RIGHT_CLICK, [false, true, false]),
+        (MIDDLE_CLICK, [false, false, true]),
+    ];
+    for (name, wanted) in buttons {
+        let seen = [left, right, wheel].map(|at| lit(name, at));
+        if seen != wanted {
+            return Err(format!("{name}: lit {seen:?} at left, right, wheel"));
+        }
+    }
+    let refused = input_icon("kjkinput_mousefourth").is_none()
+        && input_icon("kjkinput_").is_none()
+        && input_icon("kjkpad_xbox_south").is_none();
+    if !refused {
+        return Err("a name not made here made one".into());
+    }
+    Ok(format!(
+        "{} mouse and key icons made in the pad's look, the pressed button lit",
+        names.len()
+    ))
 }
 
 /// Pixels being drawn, each a colour with its coverage, shapes laid over
@@ -521,12 +761,12 @@ struct Canvas {
     pixels: Vec<Rgba>,
 }
 
-fn length(x: f32, y: f32) -> f32 {
+pub(crate) fn length(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
 /// The distance from `p` to the segment `a`–`b`.
-fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6);
     let t = along.clamp(0.0, 1.0);
@@ -535,7 +775,7 @@ fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// A rounded box's signed distance (`half` its half size, `round` its
 /// corners' radius).
-fn to_round_rect(p: [f32; 2], middle: [f32; 2], half: [f32; 2], round: f32) -> f32 {
+pub(crate) fn to_round_rect(p: [f32; 2], middle: [f32; 2], half: [f32; 2], round: f32) -> f32 {
     let qx = (p[0] - middle[0]).abs() - half[0] + round;
     let qy = (p[1] - middle[1]).abs() - half[1] + round;
     length(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - round
@@ -673,6 +913,63 @@ impl Canvas {
         self.fill(INK, |p| to_round_rect(p, lit, half, 2.0));
     }
 
+    /// A mouse seen from above, centred on `middle`: a dark body with a
+    /// light rim, its two buttons split by a line, and the wheel between
+    /// them; the button `pressed` filled light, as the D-pad's pressed arm
+    /// is.
+    fn mouse(&mut self, pressed: MouseButton, middle: [f32; 2]) {
+        let s = SIDE as f32;
+        let half = [s * 0.33, s * 0.46];
+        let round = half[0];
+        let body = move |p: [f32; 2]| to_round_rect(p, middle, half, round);
+        self.fill(EDGE, body);
+        self.fill(DARK, move |p| body(p) + 2.2);
+        let [x, y] = middle;
+        // Where the buttons end, a little above the middle.
+        let split = y - s * 0.04;
+        let gap = 1.8;
+        let inside = move |p: [f32; 2]| body(p) + 3.4;
+        // The wheel, between the buttons.
+        let wheel = [x, y - s * 0.22];
+        let (wheel_half, wheel_round) = ([s * 0.05, s * 0.095], s * 0.05);
+        let wheel_gap = move |p: [f32; 2]| {
+            to_round_rect(
+                p,
+                wheel,
+                [wheel_half[0] + gap, wheel_half[1] + gap],
+                wheel_round + gap,
+            )
+        };
+        match pressed {
+            MouseButton::Left => self.fill(INK, move |p| {
+                (inside(p).max(p[1] - split + gap).max(p[0] - x + gap)).max(-wheel_gap(p))
+            }),
+            MouseButton::Right => self.fill(INK, move |p| {
+                (inside(p).max(p[1] - split + gap).max(x - p[0] + gap)).max(-wheel_gap(p))
+            }),
+            MouseButton::Middle => {}
+        }
+        // The line under the buttons and the one between them.
+        self.fill(EDGE, move |p| {
+            (body(p) + 1.0).max((p[1] - split).abs() - 1.0)
+        });
+        self.fill(EDGE, move |p| {
+            (body(p) + 1.0)
+                .max((p[0] - x).abs() - 1.0)
+                .max(p[1] - split)
+                .max(-wheel_gap(p))
+        });
+        // The wheel itself: lit when it is the button pressed.
+        let color = if pressed == MouseButton::Middle {
+            INK
+        } else {
+            EDGE
+        };
+        self.fill(color, move |p| {
+            to_round_rect(p, wheel, wheel_half, wheel_round)
+        });
+    }
+
     /// `words` in strokes (`STROKES`), `height` tall, centred on `middle`.
     fn text(&mut self, words: &str, middle: [f32; 2], height: f32, color: Rgba) {
         let advance = height * 0.72;
@@ -703,7 +1000,7 @@ impl Canvas {
 }
 
 /// The letters the icons say, as strokes in a unit box (y down).
-const STROKES: &[(char, &[&[[f32; 2]]])] = &[
+pub(crate) const STROKES: &[(char, &[&[[f32; 2]]])] = &[
     (
         'A',
         &[
@@ -742,6 +1039,19 @@ const STROKES: &[(char, &[&[[f32; 2]]])] = &[
             &[[0.12, 0.0], [0.5, 0.5], [0.88, 0.0]],
             &[[0.5, 0.5], [0.5, 1.0]],
         ],
+    ),
+    (
+        'C',
+        &[&[
+            [0.86, 0.14],
+            [0.68, 0.0],
+            [0.34, 0.0],
+            [0.14, 0.18],
+            [0.14, 0.82],
+            [0.34, 1.0],
+            [0.68, 1.0],
+            [0.86, 0.86],
+        ]],
     ),
     ('L', &[&[[0.22, 0.0], [0.22, 1.0], [0.82, 1.0]]]),
     (
@@ -822,7 +1132,7 @@ const STROKES: &[(char, &[&[[f32; 2]]])] = &[
 ];
 
 pub(crate) fn probe() -> Result<String, String> {
-    let kinds = ["xbox", "playstation", "nintendo", "deck"];
+    let kinds = Kind::ALL.map(Kind::key);
     let buttons = [
         "south",
         "east",
@@ -864,6 +1174,22 @@ pub(crate) fn probe() -> Result<String, String> {
     let refused = pad_icon("kjkpad_xbox_nonsense").is_none() && pad_icon("other").is_none();
     if !refused {
         return Err("a name not made here made one".into());
+    }
+    // The two PlayStations differ only where their buttons do: Create on
+    // the 5, Share on the 4.
+    let icon = |kind: &str, button: &str| pad_icon(&format!("{PREFIX}{kind}_{button}"));
+    for button in buttons {
+        let same = icon("playstation", button) == icon("ps4", button);
+        if same != (button != "select") {
+            return Err(format!(
+                "the PlayStations' {button} icons differ where they should not, or not where they should"
+            ));
+        }
+    }
+    if icon("steam", "south") != icon("deck", "south")
+        || icon("steam", "start") != icon("deck", "start")
+    {
+        return Err("the Steam Controller's icons are not the Deck's".into());
     }
     Ok(format!("{made} icons made, each drawn; others refused"))
 }

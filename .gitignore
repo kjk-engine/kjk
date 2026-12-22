@@ -27,3 +27,7 @@ dlss_*.so
 *.wasm
 *.cwasm
 /crates/wasm_host/guests/target/
+
+# A look-dev build's spare slots (docs/MAIN-SHADER.md, "Spare slots").
+/crates/game/src/lookdev.toml
+/crates/game_render/src/lookdev.toml

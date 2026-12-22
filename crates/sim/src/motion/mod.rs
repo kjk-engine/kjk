@@ -14,15 +14,16 @@
 //! moves (`saber.rs`) add their own methods to the step's working state,
 //! [`Move`].
 
+use crate::math::DetFloat as _;
 pub(crate) mod anim;
 #[cfg(feature = "probes")]
 pub mod body_probes;
 mod force_jump;
 #[cfg(feature = "probes")]
 pub mod prop_step_probes;
-mod saber;
 mod slide;
-mod weapon;
+#[cfg(feature = "probes")]
+pub mod unbury_probes;
 
 use collision::{CollisionWorld, Contents, Extents, Shape};
 
@@ -31,30 +32,24 @@ use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 pub use anim::is_kick;
 pub use anim::is_run;
 pub use anim::{
-    Anim, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple,
+    Anim, AnimDigests, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple,
     is_saber_swing_anim,
 };
 use anim::{Animator, Parts, play_flags};
-pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
+pub(crate) use anim::{is_knockdown, roll_playing};
 #[cfg(feature = "probes")]
-pub(crate) use saber::move_speed;
-pub(crate) use saber::play_speed_with_rules;
-pub use weapon::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain};
+pub(crate) use sim_world::motion::move_speed;
+pub use sim_world::motion::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
 
 pub use collision::UNIT;
 pub use collision::player::{
     BASE_SPEED, GRAVITY, HALF_WIDTH, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT, WALKABLE_NORMAL_Z,
 };
 
-/// A jump's upward speed as it leaves the ground (units/s).
-pub const JUMP_SPEED: f32 = rules::movement::air::JUMP_SPEED;
-/// The box's top above the origin while crouched or rolling.
-pub const CROUCH_HEIGHT: f32 = rules::movement::body::CROUCH_HEIGHT;
-/// The eyes above the origin, standing or rolling, and crouched.
-pub const EYE_HEIGHT: f32 = rules::movement::body::EYE_HEIGHT;
-pub const CROUCH_EYE_HEIGHT: f32 = rules::movement::body::CROUCH_EYE_HEIGHT;
-/// The share of its speed ground friction takes from a body each second.
-pub const FRICTION: f32 = rules::movement::ground::FRICTION;
+pub use sim_world::motion::{
+    CROUCH_EYE_HEIGHT, CROUCH_HEIGHT, EYE_HEIGHT, FRICTION, Ground, JUMP_SPEED, Jam, MotionState,
+    events, motion_flags,
+};
 
 /// The most entities one step records as touched.
 const TOUCH_LIMIT: usize = 32;
@@ -77,188 +72,6 @@ pub fn stopping_distance_with_rules(speed: f32, rules: &rules::RuleBook) -> f32 
         (speed - stop_speed) / friction + slow
     }
 }
-/// The movement state's flag bits.
-pub mod motion_flags {
-    pub const DUCKED: u16 = 1;
-    pub const JUMP_PRESSED: u16 = 2;
-    pub const ROLLING: u16 = 4;
-    pub const JUMPED_BACK: u16 = 8;
-    pub const RUNNING_BACK: u16 = 16;
-    /// `hold_ms` holds a landing: the velocity is kept through it.
-    pub const LAND_HOLD: u16 = 32;
-    /// Dead: no input, the view held, a corpse's friction on the ground,
-    /// the death animation left alone.
-    pub const DEAD: u16 = 64;
-    /// `hold_ms` holds a hit's knockback: no ground friction, air control
-    /// on the ground.
-    pub const KNOCKBACK_HOLD: u16 = 128;
-    /// Ours, not JA's: use held since it acted on something (used, talked
-    /// to, refused by a lock: `world::interact`); it is not tried again
-    /// until use is released, as KOTOR's click uses once.
-    pub const USE_SPENT: u16 = 256;
-    /// Ours: KOTOR's walker moved the body this step (`carry`), not the
-    /// move's own physics; the next step that does not walk starts it still.
-    pub const CARRIED: u16 = 512;
-    /// Ours: the body moves at KOTOR's pace this step (`walk::paced`): it
-    /// walks or runs as its move says whatever its keys, and gathers speed
-    /// as at JA's stop speed at least, so a walk slower than that gets
-    /// going (JA's ground friction holds back any slower wish, KOTOR's
-    /// movers have none).
-    pub const PACED: u16 = 1024;
-}
-
-/// What a step did, for sounds and effects.
-pub mod events {
-    pub const JUMP: u8 = 1;
-    /// Landed hard enough to hurt.
-    pub const FALL: u8 = 2;
-    /// Landed softly (a footstep's sound).
-    pub const LAND: u8 = 4;
-    pub const ROLL: u8 = 8;
-    /// Walked up a step.
-    pub const STEP: u8 = 16;
-    /// A saber swing started.
-    pub const SABER_ATTACK: u8 = 32;
-    /// The saber lit.
-    pub const SABER_ON: u8 = 64;
-    /// A special wanted more Force than the pool holds.
-    pub const NO_POWER: u8 = 128;
-}
-
-/// What the player stands on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ground {
-    /// The level.
-    World,
-    /// An entity (a door, a placeable, a body).
-    Entity(u32),
-}
-
-/// How long a body has kept running into another character, and the
-/// characters it walks through until the two have parted
-/// (`world::jams`). Entities are the bodies' (`world::BODY` set); 0 is
-/// none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Jam {
-    /// The character it ran into on its last step.
-    pub by: u32,
-    /// For how long it has run into that one without a break (sim
-    /// milliseconds).
-    pub ms: u32,
-    /// The characters it walks through, the older first.
-    pub passing: [u32; 2],
-}
-
-/// A player's movement state, in JA units: the snapshot carries it whole.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MotionState {
-    /// The box's origin, 24 units above its soles.
-    pub origin: Vec3,
-    /// Units per second.
-    pub velocity: Vec3,
-    /// Where the player looks (pitch, yaw, roll; degrees).
-    pub view: Vec3,
-    /// Added to the command's angles: the view the sim sets survives the
-    /// next command.
-    pub view_offset: [i16; 3],
-    pub ground: Option<Ground>,
-    /// `motion_flags`.
-    pub flags: u16,
-    /// Milliseconds a landing or a knockback still holds.
-    pub hold_ms: i32,
-    pub legs: Part,
-    pub torso: Part,
-    /// Which way the keys push: 0 forward, counting 45° steps to the left.
-    pub push_dir: u8,
-    /// Went far enough off the ground to land with an animation.
-    pub in_air_anim: bool,
-    /// The footstep cycle (0 to 255).
-    pub footstep_cycle: u8,
-    /// The box's top above the origin (40 standing, 16 crouched).
-    pub maxs_z: f32,
-    pub eye_height: f32,
-    /// The height the last jump left the ground at; 0.0 for none.
-    pub takeoff_z: f32,
-    /// When the slope stance may step next (sim milliseconds).
-    pub slope_next_ms: u64,
-    /// The run speed this body moves at, and the gravity it falls by.
-    pub run_speed: f32,
-    pub gravity: f32,
-    /// What the last step did (`events`).
-    pub events: u8,
-    /// The last command's angles: a step without a command keeps them.
-    pub command_angles: [i16; 3],
-    /// The last command's crosshair line (`Command::aim`), kept likewise.
-    pub command_aim: [i8; 3],
-    /// Sim time before which holding use does nothing (JA tries a use at
-    /// intervals while it is held).
-    pub next_use_ms: u64,
-    /// The character it keeps running into, and those it walks through.
-    pub jam: Jam,
-}
-
-impl MotionState {
-    /// A body at rest at `origin`, facing `yaw` degrees, standing upright.
-    pub fn standing(origin: Vec3, yaw: f32) -> MotionState {
-        MotionState {
-            origin,
-            velocity: [0.0; 3],
-            view: [0.0, yaw, 0.0],
-            view_offset: [0; 3],
-            ground: None,
-            flags: 0,
-            hold_ms: 0,
-            legs: Part::default(),
-            torso: Part::default(),
-            push_dir: 0,
-            in_air_anim: false,
-            footstep_cycle: 0,
-            maxs_z: STAND_HEIGHT,
-            eye_height: EYE_HEIGHT,
-            takeoff_z: 0.0,
-            slope_next_ms: 0,
-            run_speed: BASE_SPEED,
-            gravity: GRAVITY,
-            events: 0,
-            command_angles: [0, math::degrees_to_short(yaw), 0],
-            command_aim: [0; 3],
-            next_use_ms: 0,
-            jam: Jam::default(),
-        }
-    }
-
-    /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
-    /// torso hold the first death animation. The view draws a body that is
-    /// dead when it is first seen at the animation's end, lying down.
-    pub fn dead(origin: Vec3, yaw: f32) -> MotionState {
-        let mut motion = MotionState::standing(origin, yaw);
-        motion.flags |= motion_flags::DEAD;
-        motion.legs.anim = Anim::BOTH_DEATH1;
-        motion.torso.anim = Anim::BOTH_DEATH1;
-        motion
-    }
-
-    /// Turns the view to `view` (degrees), whatever the commands' angles:
-    /// the deltas take up the difference, so the next command keeps it.
-    pub fn set_view(&mut self, view: Vec3) {
-        for (axis, delta) in self.view_offset.iter_mut().enumerate() {
-            *delta = math::degrees_to_short(view[axis]).wrapping_sub(self.command_angles[axis]);
-        }
-        self.view = view;
-    }
-
-    /// Turns to face `yaw` degrees (as a short angle reads it), keeping the
-    /// pitch and roll.
-    pub fn face(&mut self, yaw: f32) {
-        let yaw = math::short_to_degrees(math::degrees_to_short(yaw));
-        self.set_view([self.view[0], yaw, self.view[2]]);
-    }
-
-    pub fn ducked(&self) -> bool {
-        self.flags & motion_flags::DUCKED != 0
-    }
-}
-
 /// The view (degrees) a command's `angles` give with the state's `deltas`
 /// added, the pitch held within the rulebook's tilt.
 pub fn view_of(angles: [i16; 3], view_offset: [i16; 3]) -> [f32; 3] {
@@ -281,49 +94,9 @@ pub fn view_of_with_rules(
     })
 }
 
-/// Plays `anim` as a reaction from outside the move (a death, a pain, a
-/// shot): on the torso only, or on both parts, over what plays, held for
-/// its length.
-pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bool) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let parts = if torso_only {
-        Parts::UPPER
-    } else {
-        Parts::WHOLE
-    };
-    animator.play(
-        ps,
-        parts,
-        anim,
-        play_flags::OVER_ANY | play_flags::HOLD_FULL,
-    );
-}
+pub use sim_world::motion::{react, react_anew};
 
-/// `react` on both parts, started over when it already plays: a grab's
-/// clips (`world::grapples`), each its own from the start.
-pub fn react_anew(ps: &mut MotionState, anims: &AnimTable, anim: Anim) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let set = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::ANEW;
-    animator.play(ps, Parts::WHOLE, anim, set);
-}
-
-/// Plays a shot's `anim` on the torso: over whatever plays, started over
-/// when it already plays or when the step began in it (`sent`), so each
-/// shot of a held trigger kicks; its timer is left as it is. Not for the
-/// dead.
-pub fn begin_torso(ps: &mut MotionState, anims: &AnimTable, anim: Anim, sent: Anim) {
-    if ps.flags & motion_flags::DEAD == 0 && !anims.get(anim).missing() {
-        ps.begin_torso(anim, sent);
-    }
-}
+pub use sim_world::motion::begin_torso;
 
 /// Holds `anim` through the next step as JA holds a hand extend (renewed
 /// every frame with a one-millisecond timer): on the torso, or on the
@@ -365,7 +138,10 @@ struct Hit {
     fraction: f32,
     end: Vec3,
     normal: Vec3,
+    /// The box started inside something and could not get out of it.
     all_solid: bool,
+    /// The box started inside something, whether it got out or not.
+    start_solid: bool,
     ground: Ground,
     contents: Contents,
 }
@@ -414,6 +190,9 @@ struct Move<'a, 'b> {
     /// The state as the step found it, before anything moved it.
     origin_before: Vec3,
     velocity_before: Vec3,
+    /// The step's move ended where it began, and a sweep of it was all
+    /// solid (`slide`). The body is held inside something it overlaps.
+    trapped: bool,
     room: SearchedOnce,
     freed: SearchedOnce,
 }
@@ -677,6 +456,7 @@ impl<'a, 'b> Move<'a, 'b> {
             touches: Vec::new(),
             origin_before: ps.origin,
             velocity_before: ps.velocity,
+            trapped: false,
             room: SearchedOnce::default(),
             freed: SearchedOnce::default(),
             ps,
@@ -781,11 +561,13 @@ impl Move<'_, '_> {
         if dead {
             self.corpse_slide();
         }
+        let start = self.ps.origin;
         if self.on_walkable {
             self.ground_move();
         } else {
             self.air_move();
         }
+        self.trapped &= self.ps.origin == start;
         self.find_ground();
 
         if !dead {
@@ -866,7 +648,7 @@ impl Move<'_, '_> {
             } else {
                 divisors[1]
             };
-            speed = ((left / divisor) as f32).min(rolls.most_speed);
+            speed = ((left / divisor) as f32).fmin(rolls.most_speed);
         }
         self.speed = speed;
     }
@@ -993,6 +775,7 @@ impl Move<'_, '_> {
             end,
             normal: trace.plane.normal,
             all_solid: trace.all_solid,
+            start_solid: trace.start_solid,
             ground: trace.entity.map_or(Ground::World, Ground::Entity),
             contents: trace.contents,
         }
@@ -1081,10 +864,28 @@ impl Move<'_, '_> {
         BoxAt(key)
     }
 
-    /// Finds what the box stands on, landing it when it comes down.
+    /// Whether the box is wedged in the level, as the ground probe `hit`
+    /// found it. A probe that cannot get out of what it starts in is
+    /// wedged. A probe that starts inside something and gets out is wedged
+    /// only when the step's move could not get out either (`trapped`). A
+    /// body whose head is less than a quarter unit inside a ceiling is such
+    /// a box. Its ground probe gets out under the ceiling, but its fall each
+    /// step is all solid, and the slide stops that fall. A Force jump up
+    /// into the arched ceiling of the Ebon Hawk's corridor in KOTOR 2 left a
+    /// body hanging there for good (bug report of 2026-12-17). A body that
+    /// overlaps something and still moves out of it is not wedged.
+    fn wedged(&self, hit: &Hit) -> bool {
+        hit.all_solid || (self.trapped && hit.start_solid)
+    }
+
+    /// Finds what the box stands on, landing it when it comes down. A box
+    /// wedged in the level (`wedged`) is moved to a spot within a unit
+    /// where it fits (`room_nearby`), else to the nearest free spot
+    /// (`free_spot`). A trapped body with no free spot near is left as it
+    /// was.
     fn find_ground(&mut self) {
         let mut hit = self.probe_below();
-        if hit.all_solid
+        if self.wedged(&hit)
             && let Some(spot) = self.room_nearby_once()
             && spot != self.ps.origin
         {
@@ -1092,12 +893,15 @@ impl Move<'_, '_> {
             hit = self.probe_below();
         }
 
-        if hit.all_solid && self.room_nearby_once().is_none() {
-            if let Some(spot) = self.free_spot_once() {
+        if self.wedged(&hit) && self.room_nearby_once().is_none() {
+            let freed = self.free_spot_once();
+            if let Some(spot) = freed {
                 self.ps.origin = spot;
             }
-            self.leave_ground();
-            return;
+            if hit.all_solid || freed.is_some() {
+                self.leave_ground();
+                return;
+            }
         }
         if hit.fraction == 1.0 {
             self.ground_missed();
@@ -1374,27 +1178,54 @@ impl Move<'_, '_> {
         })
     }
 
-    /// The nearest spot the box fits at, out from the origin in rings of
-    /// `UNBURY_STEP` units to `UNBURY_REACH`, sixteen ways round and a step
-    /// up at most: where a body wedged into the level (a blow on the Star
-    /// Forge's second deck) is put.
+    /// Where a body wedged into the level is put when no spot within a unit
+    /// has room for it (a blow on the Star Forge's second deck): the nearest
+    /// spot the box fits at and the body's middle reaches (`reaches`), out
+    /// from the origin in rings of `unbury_step` units to `unbury_reach`,
+    /// sixteen ways round. The spot is level with the body or up to a step
+    /// higher. When there is none, it is up to a step lower, straight down
+    /// first, so a body wedged into a ceiling is freed under it. A body
+    /// whose middle is shut in, such as inside a ramp's drawn shell, reaches
+    /// no spot. It is put at the nearest spot level with it or up to a step
+    /// higher where its box fits, as before reaching counted.
     fn free_spot(&self) -> Option<Vec3> {
-        let fine = &self.rules.movement.fine;
         let step_height = self.rules.movement.body.step_height;
+        let level_or_up = [0.0, step_height / 2.0, step_height];
+        self.free_spot_by(1, &level_or_up, true)
+            .or_else(|| self.free_spot_by(0, &[-step_height / 2.0, -step_height], true))
+            .or_else(|| self.free_spot_by(1, &level_or_up, false))
+    }
+
+    /// `free_spot`'s search from ring `first` out, trying the heights
+    /// `rises` over the origin at each spot round a ring. Ring 0 is the
+    /// origin itself, one spot. With `reach`, the body's middle must reach
+    /// the spot (`reaches`).
+    fn free_spot_by(&self, first: usize, rises: &[f32], reach: bool) -> Option<Vec3> {
+        let fine = &self.rules.movement.fine;
         let o = self.ps.origin;
         let rings = (fine.unbury_reach / fine.unbury_step) as usize;
-        (1..=rings).find_map(|ring| {
+        (first..=rings).find_map(|ring| {
             let r = ring as f32 * fine.unbury_step;
-            (0..16).find_map(|k| {
+            let ways = if ring == 0 { 1 } else { 16 };
+            (0..ways).find_map(|k| {
                 let (sin, cos) = math::sin_cos_deg(k as f32 * 22.5);
-                [0.0, step_height / 2.0, step_height]
-                    .into_iter()
-                    .find_map(|dz| {
-                        let spot = [o[0] + r * cos, o[1] + r * sin, o[2] + dz];
-                        self.fits(spot).then_some(spot)
-                    })
+                rises.iter().find_map(|&dz| {
+                    let spot = [o[0] + r * cos, o[1] + r * sin, o[2] + dz];
+                    (self.fits(spot) && (!reach || self.reaches(spot))).then_some(spot)
+                })
             })
         })
+    }
+
+    /// Whether the body's middle gets from the origin to `spot` in a
+    /// straight line through nothing solid. A spot behind a wall, a floor or
+    /// a ceiling is out of the body's reach however near it is and however
+    /// much room it has, such as the hollow between a room's drawn walls and
+    /// the rooms beside it. Other bodies are not in the way.
+    fn reaches(&self, spot: Vec3) -> bool {
+        let solid = Contents(Contents::PLAYER_SOLID.0 & !Contents::BODY.0);
+        let hit = self.trace_masked(self.ps.origin, spot, [0.0; 3], [0.0; 3], solid);
+        !hit.all_solid && hit.fraction >= 1.0
     }
 
     // --- Moving -----------------------------------------------------------
@@ -1435,7 +1266,7 @@ impl Move<'_, '_> {
         } else {
             0.0
         };
-        let factor = (speed - drop).max(0.0) / speed;
+        let factor = (speed - drop).fmax(0.0) / speed;
         self.ps.velocity = scale(self.ps.velocity, factor);
     }
 
@@ -1446,7 +1277,7 @@ impl Move<'_, '_> {
         if add <= 0.0 {
             return;
         }
-        let amount = (rate * self.seconds * wanted).min(add);
+        let amount = (rate * self.seconds * wanted).fmin(add);
         self.ps.velocity = mad(self.ps.velocity, amount, way);
     }
 
@@ -1510,7 +1341,7 @@ impl Move<'_, '_> {
         let rate = if knocked_back {
             self.rules.movement.air.air_accelerate
         } else if self.ps.flags & motion_flags::PACED != 0 && wanted > 0.0 {
-            ground.accelerate * (ground.stop_speed / wanted).max(1.0)
+            ground.accelerate * (ground.stop_speed / wanted).fmax(1.0)
         } else {
             ground.accelerate
         };
@@ -1691,7 +1522,7 @@ impl Move<'_, '_> {
         let walk_held = self.cmd.buttons & buttons::WALKING != 0;
         let rolling = self.ps.flags & motion_flags::ROLLING != 0;
         let running = keyed && !walk_held && !self.ps.ducked() && !rolling;
-        let set = if weapon::gait_overrides(legs, running) {
+        let set = if sim_world::motion::gait_overrides(legs, running) {
             play_flags::WHEN_FREE | play_flags::OVER_ANY
         } else {
             play_flags::WHEN_FREE
@@ -1910,5 +1741,178 @@ impl Move<'_, '_> {
             self.animator
                 .play(self.ps, Parts::UPPER, legs, play_flags::OVER_ANY);
         }
+    }
+
+    fn saber(&self) -> Option<&crate::combat::saber::SaberState> {
+        self.arms.as_deref().map(|arms| &arms.fighter.saber)
+    }
+
+    fn lit(&self) -> Option<(&crate::combat::saber::SaberState, bool)> {
+        let arms = self.arms.as_deref()?;
+        let hand = arms.fighter.hand;
+        let saber = &arms.fighter.saber;
+        (arms.kit.blade(hand).is_some() && saber.on).then(|| {
+            (
+                saber,
+                arms.kit.forced_style(hand) == Some(crate::combat::saber::Style::Dual),
+            )
+        })
+    }
+
+    pub(super) fn floored(&self) -> bool {
+        self.saber()
+            .is_some_and(crate::combat::saber::SaberState::floored)
+    }
+
+    pub(super) fn floor_anim_held(&self) -> bool {
+        is_knockdown(self.ps.legs.anim) && self.ps.legs.timer != 0
+    }
+
+    pub(super) fn saber_stand(&self) -> Option<Anim> {
+        self.lit()
+            .map(|(saber, pair)| sim_world::motion::blade_stance(saber, pair))
+    }
+
+    pub(super) fn saber_gait(&self, walking: bool, backward: bool) -> Option<Anim> {
+        use crate::combat::saber::Style;
+        let (saber, _) = self.lit()?;
+        let style = saber.style?;
+        if backward && !walking {
+            return Some(Anim::BOTH_RUNBACK2);
+        }
+        let (run, walk, walk_back) = match style {
+            Style::Staff => (
+                Anim::BOTH_RUN_STAFF,
+                Anim::BOTH_WALK_STAFF,
+                Anim::BOTH_WALKBACK_STAFF,
+            ),
+            Style::Dual => (
+                Anim::BOTH_RUN_DUAL,
+                Anim::BOTH_WALK_DUAL,
+                Anim::BOTH_WALKBACK_DUAL,
+            ),
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => {
+                (Anim::BOTH_RUN2, Anim::BOTH_WALK2, Anim::BOTH_WALKBACK2)
+            }
+        };
+        Some(match (walking, backward) {
+            (false, _) => run,
+            (true, false) => walk,
+            (true, true) => walk_back,
+        })
+    }
+
+    pub(super) fn spinning_attack(&self) -> bool {
+        self.saber()
+            .is_some_and(|saber| saber.current_move == crate::combat::saber::Move::SPINATTACK)
+    }
+
+    fn weapon_keys(&mut self) -> bool {
+        let Some(arms) = self.arms.take() else {
+            return false;
+        };
+        let hold = if let Some(action) = arms.action {
+            let mut ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.weapon_keys(&mut ctx, arms)
+        } else {
+            false
+        };
+        self.arms = Some(arms);
+        hold
+    }
+
+    fn special_move_keys(&mut self) -> bool {
+        let Some(arms) = self.arms.take() else {
+            return false;
+        };
+        let hold = if let Some(action) = arms.action {
+            let mut ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.special_move_keys(&mut ctx, arms)
+        } else {
+            false
+        };
+        self.arms = Some(arms);
+        hold
+    }
+
+    fn saber_speed(&mut self, speed: f32) -> f32 {
+        let Some(arms) = self.arms.take() else {
+            return speed;
+        };
+        let next = if let Some(action) = arms.action {
+            let ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.saber_speed(&ctx, arms, speed)
+        } else {
+            speed
+        };
+        self.arms = Some(arms);
+        next
+    }
+
+    fn weapon_step(&mut self) {
+        let Some(arms) = self.arms.take() else {
+            self.torso_follows_legs();
+            return;
+        };
+        let mut ctx = sim_world::motion::MotionStepCtx {
+            ps: self.ps,
+            cmd: &mut self.cmd,
+            raw: self.raw,
+            angles_before: self.angles_before,
+            animator: self.animator,
+            collision: self.collision,
+            rules: self.rules,
+            time_ms: self.time_ms,
+            ms: self.ms,
+            seconds: self.seconds,
+            mins: self.mins,
+            maxs: self.maxs,
+        };
+        let hands_busy = ctx.weapon_housekeeping_pre(arms);
+        if let Some(action) = arms.action {
+            action.weapon_step(&mut ctx, arms, hands_busy);
+        } else {
+            ctx.weapon_housekeeping_fallback(arms, hands_busy);
+        }
+        self.arms = Some(arms);
     }
 }

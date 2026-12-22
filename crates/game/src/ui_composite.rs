@@ -11,7 +11,8 @@
 
 use std::collections::HashMap;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -286,7 +287,7 @@ pub(crate) enum Merge {
 /// needs a HUD-less scene frame, or when another pass runs between the two
 /// (Video Grade or ReShade's depth view).
 pub(crate) fn merge_allowed(has_video_grade: bool, fg_hudless: bool) -> bool {
-    crate::material::fuse_post_enabled()
+    crate::render_options::fuse_post_enabled()
         && !fg_hudless
         && !has_video_grade
         && !crate::reshade::depth_debug_enabled()
@@ -423,13 +424,17 @@ fn composite(
     #[cfg(feature = "fsr")] active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     #[cfg(feature = "fsr")] fg_ui: Option<Res<crate::frame_gen::FgComposeSnapshot>>,
     cache: Res<PipelineCache>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, composite, id) = view.into_inner();
     let view_key = extracted.retained_view_entity;
     #[cfg(feature = "fsr")]

@@ -24,7 +24,7 @@
 //!   `stored.txt` (`STORED_FILE`), and the game makes their picture from
 //!   the player's own stored lightmap (`backdrop`).
 //!
-//! The numbers are the bake's (`crates/launcher/src/detail_bake.rs` and
+//! The numbers are the bake's (`crates/kjk/src/detail_bake.rs` and
 //! `detail_bake/gpu.rs`). A baked level is stored at 1 / `GAIN`. A level is
 //! linear light to the power 1 / `GAMMA`, and a level above `KNEE` is eased
 //! so that it never passes `KNEE + OVER` (`eased_level`).
@@ -152,7 +152,7 @@ impl StoredMap {
 }
 
 /// A stored lightmap's texels, read between texels as the bake reads them
-/// (`Stored::sample` in `crates/launcher/src/detail_bake.rs`).
+/// (`Stored::sample` in `crates/kjk/src/detail_bake.rs`).
 pub struct StoredTexels {
     rgba: Vec<u8>,
     width: usize,
@@ -182,6 +182,17 @@ impl StoredTexels {
             height,
             clamp: stored.facts.clamp,
         })
+    }
+
+    /// The mean stored level of the texels, from 0 to 1, in red, green and
+    /// blue.
+    pub fn mean(&self) -> [f32; 3] {
+        let texels = &self.rgba.as_chunks::<4>().0[..self.width * self.height];
+        let n = texels.len().max(1) as f32;
+        let sum = texels.iter().fold([0.0f32; 3], |sum, texel| {
+            std::array::from_fn(|channel| sum[channel] + f32::from(texel[channel]) / 255.0)
+        });
+        sum.map(|v| v / n)
     }
 
     /// The stored level at `u`, `v`, from 0 to 1, read between the four

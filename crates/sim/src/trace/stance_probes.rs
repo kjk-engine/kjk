@@ -25,9 +25,9 @@ use std::sync::Arc;
 use super::duels::{Missing, duel_anims, duel_skeleton, play};
 use super::stances::{self, synthetic};
 use crate::combat::Fighter;
+use crate::combat::saber::Kit;
 use crate::combat::saber::blades::{self, Shown};
 use crate::combat::saber::moves::Move;
-use crate::combat::saber::{Kit, clash};
 use crate::math::{self, Vec3};
 use crate::motion::{Anim, AnimTable};
 use crate::probe::{Checks, check};
@@ -591,9 +591,9 @@ fn resolved(table: &AnimTable, f: &Fighter) -> Result<[Played; 2], String> {
 
 /// Whether `anim` is a swing's attack, start or return in any style.
 fn swinging(anim: Anim) -> bool {
-    Move::ALL
-        .iter()
-        .any(|m| (m.attack() || m.start() || m.ret()) && clash::attack_anim(anim, m.data().anim))
+    Move::ALL.iter().any(|m| {
+        (m.attack() || m.start() || m.ret()) && sim_world::saber::attack_anim(anim, m.data().anim)
+    })
 }
 
 /// `found` as a check, with `ok` said when nothing was found wrong.
@@ -729,6 +729,53 @@ fn unlit_plays_own() -> Result<String, String> {
         wrong,
         format!(
             "On all {unlit} ticks where seat 0's blade was unlit over an animation a set replaces, its parts played their own sequences."
+        ),
+    )
+}
+
+/// Seat 0 lights its blade, then holds it low (`holds::LOWERED`, the low
+/// ready) for 60 ticks. The blade goes off on the first of them with the
+/// put-away flourish, and stays off with the hilt in hand: the weapon is not
+/// put away. An attack with the blade still held low lights it again, and it
+/// stays lit once the low ready ends.
+fn lowered_saber() -> Result<String, String> {
+    // Held low for 60 ticks, then an attack. Held low for 60 ticks, then let
+    // go of the low ready with no attack.
+    let attacked = format!("{LIGHT}\ntick 60 h0=low\ntick 1 b0=attack h0=low\ntick 40");
+    let let_go = format!("{LIGHT}\ntick 60 h0=low\ntick 60");
+    let seen_in = |ticks: &[Snapshot], tick: u64| -> Result<(bool, bool, Move), String> {
+        let snapshot = ticks
+            .iter()
+            .find(|snapshot| snapshot.tick == tick)
+            .ok_or(format!("No tick {tick}."))?;
+        let f = fighter(snapshot, 0)?;
+        Ok((
+            f.saber.on,
+            f.weapon_away(snapshot.time_ms),
+            f.saber.current_move,
+        ))
+    };
+    let ticks = play(&duel("advanced", false, "medium", 0, &attacked))?;
+    let seen = |tick: u64| seen_in(&ticks, tick);
+    let lit = seen(201)?.0;
+    let lowered: Result<Vec<_>, String> = (203..=261).map(seen).collect();
+    let lowered = lowered?;
+    let off = lowered.iter().all(|&(on, away, _)| !on && !away);
+    let flourish = lowered.iter().any(|&(.., step)| step == Move::PUTAWAY);
+    let after: Result<Vec<_>, String> = (262..=302).map(seen).collect();
+    let after = after?;
+    let relit = after.iter().position(|&(on, ..)| on);
+    let stays = relit.is_some_and(|from| after[from..].iter().all(|&(on, ..)| on));
+    let ticks = play(&duel("advanced", false, "medium", 0, &let_go))?;
+    let freed: Result<Vec<_>, String> = (262..=321).map(|tick| seen_in(&ticks, tick)).collect();
+    let freed = freed?;
+    let drawn = freed.iter().any(|&(on, _, step)| on && step == Move::DRAW);
+    check(
+        lit && off && flourish && stays && drawn,
+        format!(
+            "lit before {lit}; off in hand while held low, never put away {off}, with the \
+             put-away flourish {flourish}; lit again {relit:?} ticks after the attack and staying \
+             lit {stays}; let go of with no attack, lit with the draw flourish {drawn}"
         ),
     )
 }
@@ -999,43 +1046,6 @@ fn scene_keeps_stance() -> Result<String, String> {
     )
 }
 
-fn parry_directions() -> Result<String, String> {
-    use crate::combat::saber::duel::parry_met;
-    const EYE: f32 = 50.0;
-    // A blocker at the origin facing +x, its right toward -y. Each row is
-    // where the blades met (x, y, height against the eyes), whether the
-    // blocker guards behind, and where the parry goes.
-    let rows: [([f32; 3], bool, Met); 11] = [
-        ([20.0, -20.0, 10.0], true, Met::Right),
-        ([20.0, 20.0, 10.0], true, Met::Left),
-        ([20.0, 2.0, 10.0], true, Met::Centre),
-        ([20.0, -4.0, -10.0], true, Met::Right),
-        ([20.0, -1.0, -10.0], true, Met::Centre),
-        ([20.0, 4.0, -10.0], true, Met::Left),
-        ([20.0, 1.0, -30.0], true, Met::LowLeft),
-        ([20.0, 0.0, -30.0], true, Met::LowRight),
-        ([-20.0, -1.0, 0.0], true, Met::Behind),
-        ([-20.0, -1.0, 0.0], false, Met::Centre),
-        ([-20.0, -20.0, 0.0], false, Met::Right),
-    ];
-    let wrong: Vec<String> = rows
-        .iter()
-        .filter_map(|&([x, y, height], behind, expected)| {
-            let found = parry_met([0.0; 3], EYE, 0.0, [x, y, EYE + height], behind);
-            (found != expected).then(|| {
-                format!("A blow met at {x}, {y}, {height} gave {found:?}, where {expected:?} was expected.")
-            })
-        })
-        .collect();
-    none_wrong(
-        wrong,
-        format!(
-            "All {} meeting points gave the parry's direction they should.",
-            rows.len()
-        ),
-    )
-}
-
 /// A duel in which seat 1 swings at seat 0, which holds block and taps
 /// attack, so a perfect block falls inside a window. Seat 0 is a fighter
 /// of `kind` in set `set`. `sets` gives the level the made-up sets.
@@ -1191,13 +1201,13 @@ pub fn probes() -> Checks {
         ("ja_rules_ignore_sets", ja_rules_ignore_sets()),
         ("stand_plays_set", stand_plays_set()),
         ("unlit_plays_own", unlit_plays_own()),
+        ("lowered_saber", lowered_saber()),
         ("swing_keeps_ja", swing_keeps_ja()),
         ("held_block", held_block()),
         ("change_keeps_moment", change_keeps_moment()),
         ("blade_follows", blade_follows()),
         ("scene_keeps_stance", scene_keeps_stance()),
         ("stance_needs_fighter", stance_needs_fighter()),
-        ("parry_directions", parry_directions()),
         ("perfect_parry", perfect_parry()),
     ];
     checks.extend(ATTEMPTS.map(|(name, kind, blades)| (name, attempt_motion(kind, blades))));

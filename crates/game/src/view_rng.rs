@@ -12,7 +12,7 @@ pub(crate) use sim::rng::{GOLDEN_64, mix64};
 
 /// JA's effect generator seeded from `a`, spread by the golden ratio, and
 /// `b`.
-pub(crate) fn ja_seed(a: u32, b: u32) -> Rng {
+pub fn ja_seed(a: u32, b: u32) -> Rng {
     Rng((a.wrapping_mul(GOLDEN_32) ^ b) as i32)
 }
 
@@ -26,6 +26,6 @@ fn mix32(mut x: u32) -> u32 {
 }
 
 /// `mix32` of `a` and `salt` spread by the golden ratio.
-pub(crate) fn mix32_salted(a: u32, salt: u32) -> u32 {
+pub fn mix32_salted(a: u32, salt: u32) -> u32 {
     mix32(a ^ salt.wrapping_mul(GOLDEN_32))
 }

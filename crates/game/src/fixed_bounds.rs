@@ -151,5 +151,6 @@ fn follow_strays(
 }
 
 pub fn follow_bones_for_good(mesh: &mut EntityCommands) {
-    mesh.remove::<FixedBox>().insert(DynamicSkinnedMeshBounds);
+    mesh.try_remove::<FixedBox>()
+        .try_insert(DynamicSkinnedMeshBounds);
 }

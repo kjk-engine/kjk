@@ -28,7 +28,7 @@ use sim::motion::{MotionState, events};
 use sim::{EntityState, Instances, Level, SimId, Snapshot};
 
 use crate::cast;
-use crate::combat_fx::{Burst, Bursts, FightDrawn};
+use crate::fight_effects::{Burst, Bursts, FightDrawn};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::sound::{Cue, Cues};
 
@@ -70,6 +70,12 @@ pub fn sounds() -> impl Iterator<Item = String> {
 }
 
 pub struct LandingFxPlugin;
+
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut falls) = world.get_resource_mut::<Falls>() {
+        *falls = Falls::default();
+    }
+}
 
 /// Each character's fall as last seen: its vertical speed and the height
 /// its jump left from (0: none).

@@ -348,6 +348,8 @@ fn files(lightmaps: &[(&str, &str)], placed: Vec<Placed>) -> Current {
             .map(|(name, digest)| (name.to_string(), digest.to_string()))
             .into(),
         models_approx: BTreeMap::new(),
+        room_names: BTreeSet::new(),
+        replaced: BTreeMap::new(),
     }
 }
 

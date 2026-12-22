@@ -1446,11 +1446,19 @@ impl Queue {
                         }
 
                         // execute resource transitions
-                        if let Err(e) = baked.encoder.open_pass(hal_label(
-                            Some("(wgpu internal) Transit"),
-                            self.device.instance_flags,
-                        )) {
-                            break 'error Err(e.into());
+                        //
+                        // On Metal, barriers record nothing, so the transit
+                        // buffer is opened only when memory init records a
+                        // clear (`InnerCommandEncoder::open`). An empty Metal
+                        // command buffer costs a slot Metal blocks on.
+                        let lazy_transit = self.device.backend() == wgt::Backend::Metal;
+                        if !lazy_transit {
+                            if let Err(e) = baked.encoder.open_pass(hal_label(
+                                Some("(wgpu internal) Transit"),
+                                self.device.instance_flags,
+                            )) {
+                                break 'error Err(e.into());
+                            }
                         }
 
                         //Note: locking the trackers has to be done after the storages
@@ -1477,8 +1485,10 @@ impl Queue {
                             &submission.snatch_guard,
                         );
 
-                        if let Err(e) = baked.encoder.close_and_push_front() {
-                            break 'error Err(e.into());
+                        if baked.encoder.is_open {
+                            if let Err(e) = baked.encoder.close_and_push_front() {
+                                break 'error Err(e.into());
+                            }
                         }
 
                         // Transition surface textures into `Present` state.
@@ -1829,6 +1839,7 @@ impl Queue {
             update_mode: blas.update_mode,
             // Bypass the submit checks which update this because we don't submit this normally.
             built_index: RwLock::new(rank::BLAS_BUILT_INDEX, Some(built_index)),
+            refit_count: core::sync::atomic::AtomicU32::new(1),
             handle,
             label: new_label,
             tracking_data: TrackingData::new(blas.device.tracker_indices.blas_s.clone()),

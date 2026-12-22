@@ -173,10 +173,13 @@ pub fn begin(cat: &mut Catalogue, run: Option<&std::path::Path>, dt: f32) {
     }
     if cat.collab.bridge.is_none() && !cat.collab.bridge_failed {
         let folder = run.map_or_else(
-            || (crate::runtime::artifacts().join("catalogue")).join(std::process::id().to_string()),
+            || {
+                (crate::run_files::artifacts().join("catalogue"))
+                    .join(std::process::id().to_string())
+            },
             |run| run.join("catalogue"),
         );
-        let pointers = crate::runtime::artifacts().join("catalogue-bridges");
+        let pointers = crate::run_files::artifacts().join("catalogue-bridges");
         match Bridge::open(&folder, &pointers) {
             Ok(bridge) => {
                 outln!("catalogue state file: {}", bridge.state.display());
@@ -641,7 +644,7 @@ fn still_tick(cat: &mut Catalogue) {
         .capture_for(game, ui::catalogue::Input::Mouse)
         .flatten();
     let stage = backdrop::stage_for(game, capture);
-    let cache = crate::runtime::artifacts().join("catalogue-stills");
+    let cache = crate::run_files::artifacts().join("catalogue-stills");
     let (key, state) = cat.collab.stills.of(stage, cat.size().pixels, &cache);
     let state = match state {
         backdrop::State::Making => "making".to_string(),

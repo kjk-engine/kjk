@@ -172,7 +172,7 @@ impl WeaponSounds {
     /// `base_item` fires ammunition whose shot sound is `shot` and whose
     /// impact sound is `impact`.
     #[cfg(feature = "probes")]
-    pub(crate) fn one_blaster(base_item: u16, shot: &str, impact: &str) -> WeaponSounds {
+    pub fn one_blaster(base_item: u16, shot: &str, impact: &str) -> WeaponSounds {
         let mut sounds = WeaponSounds::read(None);
         sounds.ammo_types = vec![None; usize::from(base_item) + 1];
         sounds.ammo_types[usize::from(base_item)] = Some(0);
@@ -343,6 +343,13 @@ impl WeaponSounds {
             _ => "stone",
         };
         self.pick(row, column, 2, rng)
+    }
+
+    /// One column of `weaponsounds.2da` row `row` as the bank names it
+    /// (`k1/<resref>`).
+    pub fn column(&self, row: usize, column: &str) -> Option<String> {
+        let resref = self.rows.get(row)?.get(column)?;
+        Some(format!("k1/{resref}"))
     }
 
     /// One of `count` numbered columns `stem0`, `stem1`, … of `row`, as the

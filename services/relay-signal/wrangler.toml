@@ -1,0 +1,28 @@
+name = "kjk-relay-signal"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+workers_dev = false
+
+routes = [
+  { pattern = "relay.kjkengine.com", custom_domain = true }
+]
+
+[vars]
+STUN_HOSTS = "stun.cloudflare.com:3478,stun.l.google.com:19302"
+ROOM_TTL_SECONDS = "10800"
+MAX_ROOMS_PER_IP_PER_HOUR = "10"
+MAX_JOINS_PER_IP_PER_HOUR = "30"
+MAX_OPS_PER_IP_PER_HOUR = "1200"
+MAX_GUESTS_PER_ROOM = "16"
+
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+[[durable_objects.bindings]]
+name = "QUOTA_GUARD"
+class_name = "QuotaGuard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom", "QuotaGuard"]

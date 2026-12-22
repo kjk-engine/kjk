@@ -310,6 +310,7 @@ pub fn conversation() -> Conversation {
         owner: ObjectId(7),
         pc: ObjectId(1),
         asker: ObjectId(2),
+        partner: ObjectId(8),
         entry: 55,
         speaker: ObjectId(7),
         replies: vec![74, 72],
@@ -389,6 +390,7 @@ fn state() -> Check {
                 owner: ObjectId(8),
                 pc: ObjectId(1),
                 asker: ObjectId(2),
+                partner: ObjectId(5),
                 dialog: "end_door01".into(),
                 bark: false,
                 cue: Some(cue),
@@ -722,6 +724,8 @@ fn named_difference() -> Check {
         },
         after: crate::snapshot::SnapshotHash([3; 32]),
         component_digests: Vec::new(),
+        anim_parts: None,
+        voice_durations: None,
     };
     let carried =
         crate::install::Announcement::decode(&announced.encode()).ok() == Some(announced.clone());

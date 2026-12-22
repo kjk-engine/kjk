@@ -14,7 +14,7 @@ pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
 pub const OPTIONS: &str = "Options";
 pub const EXIT: &str = "Exit";
-pub const JOIN_ADDRESS: &str = "Enter the host's IP address or a Steam friend's name.";
+pub const JOIN_ADDRESS: &str = "Enter a join code, IP address, or Steam friend's name.";
 pub const JOIN_NAME: &str = "Your name";
 pub const DEFAULT_NAME: &str = "Player";
 pub const OK: &str = "OK";
@@ -26,11 +26,10 @@ pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
-pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
 pub const NOW_ON: &str = "Now:";
 pub const UNBOUND: &str = "-";
-pub const KEYS_TITLE: &str = "Keyboard and Mouse";
+pub const KEYS_TITLE: &str = "Mouse and Keyboard";
 pub const PAD_TITLE: &str = "Controller";
 pub const LOOK_SPEED: &str = "Look Speed";
 pub const INVERT_LOOK: &str = "Invert look";
@@ -55,10 +54,10 @@ pub const CAMERA_HEIGHT_HELP: &str = "The camera's height.";
 pub const CAMERA_SHOULDER_HELP: &str =
     "Moves the camera to the left or right of your character. Press {swap_shoulder} to swap sides.";
 pub const CAMERA_FOV_HELP: &str = "The camera's viewing angle.";
-pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nTurning the camera is not smoothed: in every mode it turns at once and stops where you stop, unless Camera Sway is on.\n\nDefault: Tight.";
+pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nWhile Camera Sway is on, this option also sets how far the camera trails behind a turn. While Camera Sway is off, the camera turns at once in every mode and stops where you stop.\n\nDefault: Tight.";
 pub const CAMERA_SWAY_ON: &str = "Camera Sway: On";
 pub const CAMERA_SWAY_OFF: &str = "Camera Sway: Off";
-pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways: it trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails: Loose the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop.\n\nDefault: Off.";
+pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways. It trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails. Loose trails the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop. When a wall has pushed the camera in close, the camera also eases back out instead of jumping back.\n\nWhile you are locked on to an enemy, the camera always eases back out from a wall, whether this option is on or off.\n\nDefault: Off.";
 pub const BODY_FADE_HELP: &str = "Fades your character when a wall pushes the camera up close.";
 pub const HEALTH_EFFECTS: &str = "Health Screen Effects";
 pub const HEALTH_EFFECTS_HELP: &str = "Choose the effects drawn over the screen as your health changes: the red vignette at low health, the cyan surge when a medpac heals you or a stim takes effect, and the calm glow when a Force Heal lands on you.";
@@ -75,19 +74,20 @@ pub const DEFAULT_CAMERA_OPTIONS: &str = "Default Camera Options";
 pub const DEFAULT_CAMERA_HELP: &str = "The camera while your weapons are put away. The melee and guns cameras can use these settings too.";
 pub const MELEE_CAMERA: &str = "Melee Camera";
 pub const MELEE_CAMERA_OPTIONS: &str = "Melee Camera Options";
-pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const GUN_CAMERA: &str = "Guns Camera";
 pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
-pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const USE_DEFAULT_CAMERA_ON: &str = "Use Default Camera Settings: On";
 pub const USE_DEFAULT_CAMERA_OFF: &str = "Use Default Camera Settings: Off";
 pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.";
 pub const CAMERA_GLIDE_ON: &str = "Camera Glide: On";
+pub const CAMERA_GLIDE_STEADY: &str = "Camera Glide: Steady";
 pub const CAMERA_GLIDE_OFF: &str = "Camera Glide: Off";
-pub const CAMERA_GLIDE_HELP: &str = "When this is on, the camera glides smoothly between the Default, Melee and Guns cameras as you draw, swap and put away weapons. When it is off, the camera jumps to the new view at once.";
+pub const CAMERA_GLIDE_HELP: &str = "How the camera moves between the Default, Melee and Guns cameras as you draw, swap and put away weapons.\n\nON: The camera glides to a weapon's camera in 0.3 seconds when you ready the weapon. It glides back to the Default Camera in 1.2 seconds when you put the weapon away. It also glides back while your character puts the weapon away for a moment, to throw a grenade, to open a lock with Security, or to set, disarm or recover a mine. This is the camera of version 0.25.\n\nSTEADY: The camera glides to a weapon's camera in half a second. When you put the weapon away, the camera glides back for as long as a single-bladed lightsaber takes to be put away. A swap between a melee weapon and a blaster glides straight from one camera to the other. The camera keeps the weapon's camera while you throw a grenade, open a lock with Security, or set, disarm or recover a mine.\n\nOFF: The camera jumps to the new camera at once.\n\nDefault: Steady.";
 pub const FACE_FORWARD_ON: &str = "Always Face Forward: On";
 pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
-pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.";
+pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.\n\nDefault: On.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
@@ -117,17 +117,17 @@ pub const SABERS: &str = "Combat";
 /// The Combat Mode options page (`screens::combat_options`), opened from the
 /// gameplay page.
 pub const COMBAT_OPTIONS: &str = "Combat Mode";
-pub const COMBAT_OPTIONS_HELP: &str = "Choose how fights play: Jedi Academy's real-time combat, the Advanced rules, or a mod's combat mode such as Classic KOTOR. This page also holds the controls preset, click-to-move and the options of each mod.";
+pub const COMBAT_OPTIONS_HELP: &str = "Choose how fights play. Jedi Academy and Advanced are real-time combat. Classic KOTOR is the original games' combat, in real time with pause. A mod can add more combat modes. This page also has the controls preset, click-to-move and the options of each mod.";
 pub const COMBAT_MODE: &str = "Combat Mode";
-pub const COMBAT_MODE_HELP: &str = "Jedi Academy and Advanced play fights in real time. A mod's mode, such as Classic KOTOR, replaces the game's combat with its own. The game switches modes at once, also during a fight. Every character keeps their health, Force points, effects, items and targets. Jedi Academy and Advanced need Jedi Academy's files. While a game runs, only the saber rules it started with are offered beside the mod modes. Press {switch_combat_mode} during play to switch between the two.";
+pub const COMBAT_MODE_HELP: &str = "Jedi Academy and Advanced play fights in real time. Classic KOTOR (RTwP) plays fights as the original games do, in real time with pause, with KOTOR's own HUD, controls and rules. In Classic KOTOR, Space or the right bumper pauses and resumes the game. A mod can add more combat modes. The game switches modes at once, also during a fight. Every character keeps their health, Force points, effects, items and targets. Jedi Academy and Advanced need Jedi Academy's files. While a game runs, only the saber rules it started with are offered beside the other modes. Press {switch_combat_mode} during play to switch between Classic KOTOR and real-time combat.";
 pub const CONTROLS_PRESET: &str = "Controls Preset";
-pub const CONTROLS_PRESET_HELP: &str = "This option works while a mod's combat mode is on. With Classic KOTOR, W and S move forward and back, A and D pan the camera left and right, Z and C strafe left and right, Q and E cycle hostile targets, and holding both mouse buttons moves forward. With Modern WASD + RMB, W, A, S and D move and strafe as usual. In both presets the mouse wheel zooms the camera in and out, and holding the right mouse button orbits the camera while a mod shows the mouse cursor.";
+pub const CONTROLS_PRESET_HELP: &str = "This option works in Classic KOTOR combat and in combat modes from mods. With the Classic KOTOR preset, W and S move forward and back, A and D pan the camera left and right, Z and C strafe left and right, Q and E cycle hostile targets, and holding both mouse buttons moves forward. With Modern WASD + RMB, W, A, S and D move and strafe as usual. In both presets the mouse wheel zooms the camera in and out. While the mouse cursor is shown, holding the right mouse button orbits the camera.";
 pub const CONTROLS_CLASSIC: &str = "Classic KOTOR";
 pub const CONTROLS_MODERN: &str = "Modern WASD + RMB";
 pub const CLICK_TO_MOVE: &str = "Click-to-Move";
-pub const CLICK_TO_MOVE_HELP: &str = "When this option is on, a left click on walkable ground walks the party leader to that spot while a mod's combat mode is on.";
+pub const CLICK_TO_MOVE_HELP: &str = "When this option is on, a left click on walkable ground walks the party leader to that spot. It works in Classic KOTOR combat and in combat modes from mods.";
 pub const CLEAR_TARGET_ON_GROUND: &str = "Clear Target on Ground Click";
-pub const CLEAR_TARGET_ON_GROUND_HELP: &str = "When this option is on, a left click on empty ground clears the selected target while a mod's combat mode is on. When it is off, as in the original game, the target stays selected.";
+pub const CLEAR_TARGET_ON_GROUND_HELP: &str = "When this option is on, a left click on empty ground clears the selected target. It works in Classic KOTOR combat and in combat modes from mods. When it is off, as in the original game, the target stays selected.";
 pub const HOVER_HOLD: &str = "Steady Hover";
 pub const HOVER_HOLD_HELP: &str = "When this option is on, the object under the cursor stays highlighted while the cursor is still over it, even when another object stands closer along the same line. This keeps the highlight from jumping between characters who stand close together. The original game has no such rule.";
 pub const SABER_OPTIONS: &str = "Combat Options";
@@ -146,6 +146,14 @@ pub const DISMEMBERMENT_CLASSIC: &str = "Classic";
 pub const DISMEMBERMENT_FULL: &str = "Full";
 pub const DISMEMBER_HITSTOP: &str = "Dismemberment hit-stop";
 pub const CAMERA_SHAKE: &str = "Combat camera shake";
+pub const AIM_SIGHTS: &str = "Aim down the sights";
+pub const LOW_READY_AUTO: &str = "Automatic low ready";
+pub const LOW_READY_AUTO_HELP: &str = "Out of a fight, your gun goes to the low ready by itself after the time that this row sets. The time can be 4, 6, 8 or 10 seconds. The wait starts again each time you fire, hold Aim, charge a shot, deal or take a blow, or tap the low ready or holster key to raise the gun. Your gun stays up while a fight is near you and while you have a target locked. With Off, your gun goes to the low ready only when you tap the low ready or holster key. This option never lowers a lightsaber or any other melee weapon. Select this row to change to the next choice.";
+pub const LOW_READY_4: &str = "4 seconds";
+pub const LOW_READY_6: &str = "6 seconds";
+pub const LOW_READY_8: &str = "8 seconds";
+pub const LOW_READY_10: &str = "10 seconds";
+pub const LOW_READY_OFF: &str = "Off";
 pub const HILT: &str = "Hilt";
 pub const STAFF: &str = "Double-bladed hilt";
 pub const HILT_KOTOR: &str = "KOTOR";
@@ -192,15 +200,22 @@ pub const CHEATS_HELP: &str = "Who can use cheat commands in the console: Off (n
 /// A save made after a console command changed the game, on the save
 /// screens.
 pub const CHEATS_USED: &str = "Cheats used";
+/// The save screens' time played, before its hours and minutes.
+pub const TIME_PLAYED: &str = "Time:";
 pub const COLLISION_RESTRICTED: &str = "Collision: Restricted";
 pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
 pub const CONTROLLER_HELP: &str = "Controller settings.";
+pub const KEYS_HELP: &str = "Mouse settings and key bindings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
 pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
 pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
+pub const INPUT_DEVICES_AUTO: &str = "Input Device: Automatic";
+pub const INPUT_DEVICES_PAD: &str = "Input Device: Controller Only";
+pub const INPUT_DEVICES_KEYS: &str = "Input Device: Keyboard and Mouse Only";
+pub const INPUT_DEVICES_HELP: &str = "This setting chooses which devices the game listens to.\n\nAutomatic: The keyboard, the mouse and every controller all work, and the button prompts follow the device you used last. Automatic is the default.\n\nController Only: The game ignores the keyboard and the mouse while a controller is connected. Choose this when Steam Input makes one controller press reach the game twice, once as a controller button and once as a key or a mouse click. Text typed into a text box still arrives, so Steam's on-screen keyboard works. With no controller connected, the keyboard and the mouse work again.\n\nKeyboard and Mouse Only: The game ignores every controller.";
 pub const LOOK_CURVE_HELP: &str = "How the right stick's push becomes the speed the view turns at.\n\nNon-linear: A small push turns the view slowly, for fine aim, and the speed quickens toward the stick's edge. The default.\n\nLinear: The speed grows evenly with the push, from the middle to the edge.\n\nExponential: Finer still near the middle; the speed stays low until the stick nears its edge.";
 pub const ADS_LOOK_SPEED_HELP: &str = "How fast the right stick looks around while you aim a blaster down its sights, relative to the screen's zoom: 0% to 150%.\n\nAt 100% the sensitivity decrease is proportional to the amount of zoom, so it moves at the same relative speed. Above 100% it moves faster than that, and below 100% slower.\n\nDefault: 100%.";
 pub const AIM_ASSIST: &str = "Aim Assist";
@@ -208,6 +223,9 @@ pub const AIM_ASSIST_HELP: &str = "Aim assist only applies to a controller. It n
 pub const AIM_ASSIST_TUNING: &str = "Aim Assist Tuning";
 pub const TOGGLE_CROUCH: &str = "Toggle crouch";
 pub const TOGGLE_CROUCH_HELP: &str = "ON: The controller's Crouch button (B by default) crouches when pressed and stands when pressed again. A jump also stands the character up. Pressed while running, it rolls, as a tap of the button does when this is off.\n\nOFF: The character crouches only while the button is held, the default.\n\nOn the keyboard both are always there: Crouch (hold) on the left Ctrl and Crouch (toggle) on C.";
+/// The controller page's line at the foot of its help, whatever is described.
+pub const TAKES_EFFECT_NOW: &str = "Changes take effect immediately.";
+pub const PAD_TYPE_HELP: &str = "Which controller's buttons the game shows: the drawing on the Layout tab and every button prompt.\n\nAutomatic follows the controller in use, and shows Xbox's when it cannot tell which controller that is.\n\nOnly the names and pictures change: every action stays on the same button.";
 pub const AIM_APPLIES: &str = "Aim assist applies to";
 pub const AIM_APPLIES_ALL: &str = "All";
 pub const AIM_APPLIES_BOTH: &str = "Blaster + Force";
@@ -324,6 +342,7 @@ pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice e
 pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
 pub const CAMERA_SHAKE_HELP: &str =
     "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
+pub const AIM_SIGHTS_HELP: &str = "This option applies to the first-person view. When it is ticked, holding Aim raises a rifle, a repeating blaster or a pistol to your character's eye, and you look along its sights. A heavy repeating blaster is never raised to the eye. When it is not ticked, holding Aim pulls the gun a little closer to the middle of the screen instead.\n\nAim always slows your character to a walk and steadies the shot, whatever this option says.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =
     "The combat rules are chosen before a game starts. Change them from the main menu.";
@@ -411,7 +430,8 @@ pub const VOLUMETRICS: &str = "Volumetrics";
 pub const VOLUMETRICS_OFF: &str = "Off";
 pub const VOLUMETRICS_LOW: &str = "Low";
 pub const VOLUMETRICS_HIGH: &str = "High";
-pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
+pub const VOLUMETRICS_ULTRA: &str = "Ultra (RT)";
+pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering. Low draws the light of fewer lamps in the air than High.\n\nA remaster can give an area a fog grid, which lights the air with every lamp of the area. There, Low draws a coarser fog with no beams, and High draws the beams of the sun and of chosen lamps blocked by walls. Ultra (RT) is offered only in such an area, on a card that traces rays. It uses ray tracing so that walls and characters block the light of every lamp in the fog. Ultra needs Shadows at Ultra, and otherwise draws as High.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
 pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
 pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
 pub const SOFT_PARTICLES: &str = "Soft Particles";
@@ -561,7 +581,7 @@ pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
 pub const INTERACT_RETICLE_HELP: &str = "ON: The door, container, corpse or character you can talk to that is your target is marked, as \"Non-enemy reticle style\" says: the original game's reticle, a glow around its outline, or a white dot.\n\nOFF: A door, a container, a corpse or a character you can talk to is not marked. The target's name and actions still show.\n\nDefault: On.";
 pub const ENEMY_RETICLE: &str = "Reticle on enemies";
 pub const INTERACTION_STEPPING: &str = "Interaction Stepping";
-pub const INTERACTION_STEPPING_HELP: &str = "ON: Swap to previous and next interaction, and the mouse wheel, move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: Swap to previous and next interaction, and the mouse wheel, only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nDefault: On.";
+pub const INTERACTION_STEPPING_HELP: &str = "ON: The Swap to previous and next interaction keys move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: The Swap to previous and next interaction keys only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nThe mouse wheel also moves through your target's actions. It never moves to another object or to another enemy, whether this option is on or off.\n\nDefault: On.";
 pub const INTERACT_RETICLE_STYLE: &str = "Non-enemy reticle style";
 pub const INTERACT_RETICLE_STYLE_HELP: &str = "Vanilla: The door, container, corpse or character you can talk to that you are looking at has the original game's reticle around it.\n\nGlow Outline: The reticle is replaced by a thin glow around the outline of the door, container, corpse or character, in the colour of the menus.\n\nDot: A white dot the size of the crosshair's is drawn on the target, on a character's chest and on the middle of a door, container or corpse, with a thin white glow around the dot.\n\nThis option does nothing while \"Interaction reticle on non-enemies\" is off.\n\nDefault: Vanilla.";
 pub const INTERACT_RETICLE_VANILLA: &str = "Vanilla";
@@ -592,11 +612,16 @@ pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, FSR, DLAA or D
 pub const FRAME_GEN: &str = "Frame Generation";
 pub const FRAME_GEN_OFF: &str = "Off";
 pub const FRAME_GEN_FSR3: &str = "FSR 3.1";
+pub const LOW_LATENCY: &str = "Low Latency Mode";
+pub const LOW_LATENCY_OFF: &str = "Off";
+pub const LOW_LATENCY_ON: &str = "On";
+pub const LOW_LATENCY_BOOST: &str = "On + Boost";
+pub const LOW_LATENCY_HELP: &str = "Low latency mode makes the game wait to read your input until the graphics card is nearly ready to draw the next frame. Your actions then show up on screen sooner. It helps most when the graphics card limits the frame rate, and when frame generation is on. It can lower the frame rate by a few percent. On + Boost also keeps an NVIDIA graphics card's clock speed high while the game waits, which lowers the delay a little more but uses more power.";
 pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered ones to raise the frame rate. Frame generation works best when the game runs at 60 frames per second or more without it. It adds about one frame of input delay.";
 pub const NEEDS_SINGLE_SAMPLE_AA: &str =
     "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";
 pub const NEEDS_FRAME_GEN_SUPPORT: &str = "Not supported on this graphics card or build.";
-pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
+pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game displays. When Frame Generation is on, this limit caps total displayed frames, so the game renders half as many real frames. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
 pub const TAKE_ALL_PAD: &str = "Take all";
@@ -613,14 +638,12 @@ pub const KOTOR: &str = "KOTOR";
 pub const SITH_LORDS: &str = "The Sith Lords";
 pub const KOTOR_1: &str = "KOTOR 1";
 pub const KOTOR_2: &str = "KOTOR 2";
-pub const SOLO_TITLE: &str = "Play alone";
+pub const SOLO_TITLE: &str = "Single Player";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";
 pub const YES: &str = "Yes";
 pub const NO: &str = "No";
-/// The question when Back leaves the key mapping with a binding changed.
-pub const KEYS_DISCARD_ASK: &str = "Are you sure you want to exit without saving your keybinds?";
 pub const SELECT: &str = "Select";
 pub const TABS: &str = "Tabs";
 pub const MENU: &str = "Menu";
@@ -636,6 +659,26 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The save screens' characters, bookmarks and select mode
+/// (`screens::save_groups`).
+pub const SWITCH_CHARACTERS: &str = "Switch Characters";
+pub const CHARACTERS: &str = "Characters";
+pub const OLD_SAVES: &str = "Old Save Game";
+pub const BOOKMARK: &str = "Bookmark";
+pub const REMOVE_BOOKMARK: &str = "Remove Bookmark";
+pub const UNBOOKMARK: &str = "Unbookmark";
+pub const SELECT_ALL: &str = "Select All";
+/// The pad's hint for Y on the save screens, apart from A's "Select".
+pub const SELECT_SAVES: &str = "Select Saves";
+pub const ALL: &str = "All";
+pub const RENAME: &str = "Rename";
+/// The pad's keyboard's keys (`keyboard`).
+pub const CAPS: &str = "Caps";
+pub const SPACE: &str = "Space";
+pub const DONE: &str = "Done";
+pub const DELETE_ONE_SAVE: &str = "Delete the selected saved game?";
+/// `{count}` is how many.
+pub const DELETE_SAVES: &str = "Delete the {count} selected saved games?";
 /// The loading screen's hint line while a new area waits for its shaders to
 /// compile for more than a second.
 pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";
@@ -709,6 +752,8 @@ pub const LOBBY_READY: &str = "Ready";
 pub const LOBBY_CONNECTING: &str = "Connecting";
 pub const LOBBY_OPEN: &str = "Open";
 pub const LOBBY_WAITING: &str = "Waiting for a player";
+pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
+pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";
 pub const LOBBY_SAVE: &str = "Save";
 pub const LOBBY_AREA: &str = "Area";
@@ -728,14 +773,29 @@ pub const LOBBY_SETTINGS_GUEST: &str =
     "The host controls combat rules, collision, shown replies, and cheat permissions.";
 pub const LOBBY_OTHER_GAME: &str =
     "Choose a save of the same game. To host the other game, leave the lobby and host again.";
+pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
+pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
+    "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
+/// Shown on the host's Start button when real-time combat is selected and one
+/// or more joined guests do not have Jedi Academy installed.
+pub fn lobby_missing_ja(players: &str) -> String {
+    format!(
+        "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
+    )
+}
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
 pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";
 pub const GAME_KOTOR2: &str = "Knights of the Old Republic II";
 
-/// The lobby's address line: "Friends join at 192.168.1.20 : 7777".
-pub fn lobby_address(address: &str) -> String {
-    format!("Friends join at {address}")
+/// The lobby's address line: "Join code: K4P-9TX (192.168.1.20:7777)" or
+/// "Friends join at 192.168.1.20:7777".
+pub fn lobby_address(address: &str, join_code: Option<&str>) -> String {
+    match join_code {
+        Some(code) => format!("Join code: {code} ({address})"),
+        None => format!("Friends join at {address}"),
+    }
 }
 
 /// The lobby's description of a companion the story has taken away.
@@ -887,6 +947,17 @@ pub fn pazaak_result(name: &[u8], won: Option<bool>, whole: bool) -> Vec<u8> {
 /// A guest asking the host in (R5): "Carth asks you to join: Davik".
 pub fn asks(name: &[u8], npc: &[u8]) -> Vec<u8> {
     [name, b" asks you to join: ", npc].concat()
+}
+
+/// A guest at a computer asking the host to approve the reply it picked:
+/// "Carth asks you to approve a choice: Security Terminal".
+pub fn asks_computer(name: &[u8], terminal: &[u8]) -> Vec<u8> {
+    [name, b" asks you to approve a choice: ", terminal].concat()
+}
+
+/// The keys that answer a request from a computer: "Y: approve   N: decline".
+pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
+    [accept, b": approve   ", end, b": decline"].concat()
 }
 
 /// The keys that answer a request (R5): "Y: accept   N: end".

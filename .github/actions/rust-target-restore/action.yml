@@ -1,0 +1,68 @@
+name: Restore Rust registry and target cache
+description: Shares one ~/.cargo registry cache across jobs and restores target/ (including third_party/* and workspace crates) with sound marker-file mtime sync.
+inputs:
+  key:
+    description: Logical job cache name (e.g. tests, clippy, build, studio-demo, wasm, editor).
+    required: true
+  restore-target:
+    description: Whether to restore target/ (set false for jobs that only need the cargo registry).
+    required: false
+    default: "true"
+outputs:
+  cache-key:
+    description: Exact target cache key for rust-target-save.
+    value: ${{ steps.keys.outputs.cache-key }}
+  cache-prefix:
+    description: Prefix for pruning superseded target caches on main.
+    value: ${{ steps.keys.outputs.cache-prefix }}
+  cache-hit:
+    description: Whether an exact SHA target cache hit occurred.
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # One shared ~/.cargo/registry + ~/.cargo/git cache across all CI jobs
+    # instead of duplicating it inside every job's target cache.
+    - name: Cargo registry cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: cargo-registry
+        cache-targets: false
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+
+    - name: Compute target cache keys
+      id: keys
+      shell: bash
+      env:
+        KEY_NAME: ${{ inputs.key }}
+        LOCK_HASH: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
+      run: |
+        PREFIX="target-${KEY_NAME}-${RUNNER_OS}-${RUNNER_ARCH}-"
+        LOCK_PREFIX="${PREFIX}${LOCK_HASH}-"
+        EXACT_KEY="${LOCK_PREFIX}${GITHUB_SHA}"
+        {
+          echo "cache-prefix=${PREFIX}"
+          echo "lock-prefix=${LOCK_PREFIX}"
+          echo "cache-key=${EXACT_KEY}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore target cache
+      id: restore
+      if: inputs.restore-target == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: target
+        key: ${{ steps.keys.outputs.cache-key }}
+        restore-keys: |
+          ${{ steps.keys.outputs.lock-prefix }}
+          ${{ steps.keys.outputs.cache-prefix }}
+
+    - name: Sync source mtimes with restored target cache
+      if: inputs.restore-target == 'true'
+      shell: bash
+      run: |
+        if command -v python3 >/dev/null 2>&1; then
+          python3 .github/scripts/target-cache.py prepare --target-dir target
+        else
+          python .github/scripts/target-cache.py prepare --target-dir target
+        fi

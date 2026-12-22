@@ -296,6 +296,7 @@ enum Host {
     Waiting,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Pending {
     Join(LevelRequest),
     Install(InstallRequest),
@@ -363,11 +364,13 @@ fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
@@ -1388,6 +1391,8 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             stances: true,
             collision: 0,
             allow_client_mods: true,
+            ja_assets: true,
+            host_target: crate::wire::PeerTarget::current(),
         }),
         Message::Level(LevelRequest::Stage(Level::arena().id())),
         Message::Snapshot(&payloads[0]),
@@ -1634,7 +1639,7 @@ impl Hand {
         };
         let nonce = match at {
             Peer::Local(index) => u64::from(index) + 1,
-            Peer::Addr(_) | Peer::Steam(_) => 1,
+            Peer::Addr(_) | Peer::Steam(_) | Peer::Relay(_) => 1,
         };
         let mut handshake =
             handshake::Client::new(now, HOST, nonce, credentials, None).map_err(|_| None)?;
@@ -1821,6 +1826,58 @@ fn held_actions(probes: &mut crate::probes::Probes) {
             *early == take(1) && withheld.is_empty() && *told == take(3)
         }),
         format!("{seen:?}"),
+    );
+}
+
+/// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`
+/// until released), and timing out into `rejoin_attempt` clears any withheld
+/// `Loaded` bytes so an old epoch's `Loaded` never reaches a new session.
+fn rejoin_withheld_loaded(probes: &mut crate::probes::Probes) {
+    let arena = Level::arena();
+    let ground = pinned::proving_ground();
+    let at = Peer::Local(1);
+    let (mut server, _) = one_seat();
+    let mut now = NetTime(0);
+    let config = ClientConfig {
+        rejoin_us: REJOIN_US,
+        ..ClientConfig::default()
+    };
+    let client = Client::connect(credentials("own"), HOST, 9, now, config);
+    let ok = client.ok().map(|mut client| {
+        client.hold_loaded(true);
+        let levels = (&arena, &ground);
+        exchange((&mut server, &mut client, at), &mut now, levels, 20);
+        // With `hold_loaded(true)`, `try_start` must withhold `Loaded` so
+        // `act` stays queued until `hold_loaded(false)`.
+        client.act(sim::action::Action::TakeAll(11));
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        let held_while_locked = server.actions().is_empty();
+        // Now let the link time out while `withheld` is still set.
+        let mut timed_out = false;
+        for _ in 0..80 {
+            now = now.plus(100_000);
+            while client.poll_transmit(now).is_some() {}
+            while let Some(ev) = client.poll_event() {
+                if matches!(ev, ClientEvent::Rejoining { .. }) {
+                    timed_out = true;
+                }
+            }
+            if timed_out {
+                break;
+            }
+        }
+        // Drain any reconnect handshake packet, then release `hold_loaded`:
+        // no stale `Loaded` packet should be queued.
+        while client.poll_transmit(now).is_some() {}
+        client.hold_loaded(false);
+        let stale_unsent = client.poll_transmit(now);
+        (held_while_locked, timed_out, stale_unsent.is_none())
+    });
+    probes.check(
+        "rejoin: try_start holds Loaded and timeout clears withheld Loaded",
+        "try_start withholds Loaded while hold_loaded is true, and rejoin_attempt clears withheld Loaded on timeout",
+        ok == Some((true, true, true)),
+        format!("{ok:?}"),
     );
 }
 
@@ -2150,6 +2207,7 @@ pub fn seat_probes() -> crate::probes::Probes {
     );
     held_actions(&mut probes);
     abandoned_install_actions(&mut probes);
+    rejoin_withheld_loaded(&mut probes);
 
     // A slow player still builds the level it joined in when the host
     // installs the next one.

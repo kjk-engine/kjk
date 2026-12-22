@@ -6,7 +6,7 @@
 // The frame then reaches the screen in one full-screen pass instead of two.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::lighting::{decode_22, encode, encode_22};
+import kjk::tone::{decode_22, encode, encode_22};
 @if(FUSE_UI) import kjk::ui_over::screens_over;
 
 @if(FUSE_UI) {

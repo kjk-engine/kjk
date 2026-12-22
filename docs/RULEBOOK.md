@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `e493b19129c8a434`.
+Edition `d78408ff5e70d68c`.
 
 ## Contents
 
@@ -55,6 +55,7 @@ Edition `e493b19129c8a434`.
   - [Skill Feats](#feats-skills)
   - [Toughness](#feats-toughness)
   - [Force Sensitive](#feats-force-sensitive)
+  - [War Veteran](#feats-war-veteran)
   - [Force Focus](#feats-force-focus)
   - [Feat Attacks for Ranged Weapons](#feats-specials)
   - [Sneak Attack](#feats-sneak-attack)
@@ -341,6 +342,12 @@ Edition `e493b19129c8a434`.
   - [Grabs](#duel-grab)
   - [NPC Saber Fighters](#duel-npc)
   - [Targeted Blocks](#duel-targeted)
+- [Classic Combat Rules](#rtwp)
+  - [Rounds and Timing](#rtwp-rounds)
+  - [Automatic Pauses and Targeting](#rtwp-pauses)
+  - [Attack, Defense, and Damage](#rtwp-rolls)
+  - [Combat Feats](#rtwp-feats)
+  - [Party Auras and Items](#rtwp-party)
 - [Scripts](#scripts)
   - [Script Checks](#scripts-answers)
   - [Conversation](#scripts-talk)
@@ -390,14 +397,27 @@ which action [Use] does. On a controller, press left or right on the D-pad
 to choose. While a controller is in use, the target's panel shows
 those two buttons beside its actions.
 
-[Draw or holster weapon] takes the weapon in hand, or puts it away.
+[Low ready or holster weapon] works by a press, a tap or a hold. A tap is
+a press let go within 0.4 seconds, and a hold keeps the key down for 0.4
+seconds. With the weapon put away, a press takes it in hand in the low
+ready. With the weapon out, a tap puts it in the low ready, and a second
+tap takes it out of the low ready. A hold puts the weapon away. A gun in
+the low ready is held low before the body. A lightsaber goes into the low
+ready with the flourish that putting it away plays, and stays in the hand
+with its blade off. A tap lights it again with the flourish that drawing
+it plays. A lightsaber taken in hand from away comes out unlit, with no
+flourish. Any other melee weapon in the low ready stays in the hand.
+Aiming, an attack, a block or a feat attack also ends the low ready. An
+attack or a block lights a lightsaber at once, with no flourish.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 
 The action bar has ten slots. [Action bar slot 1] to [Action bar slot 10] use
 them. The screen always shows the first six slots. It shows a slot after the
-sixth only when that slot or a later slot contains something. On a controller the bar has four slots, used with LB held and A, B, X or
-Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
+sixth only when that slot or a later slot contains something. On a controller, LB held
+with A, B, X or Y uses slots 1 to 4, and LB and RB held with them use slots 5 to
+8. Slots 9 and 10 have no buttons on a controller until the player binds them.
+A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
@@ -407,8 +427,10 @@ Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
 
-[Saber style] changes the lightsaber style. [Next feat attack] changes the
-feat attack of the weapon in hand. [Next Form] changes the lightsaber Form.
+[Saber style or pistol grip] changes the lightsaber style. With a single
+pistol out, it switches the pistol between one hand and two instead, at
+the hip and at the sights alike. [Next feat attack] changes the feat attack of the
+weapon in hand. [Next Form] changes the lightsaber Form.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
 view and back.
@@ -434,25 +456,33 @@ damage.
 
 ### <a id="controls-styles"></a>Saber Styles
 
-[Saber style] changes the style of a single lightsaber. There are three
-styles. The fast style requires Flurry. The medium style requires Critical
-Strike, or only proficiency with the weapon. The strong style requires Power
-Attack.
+[Saber style or pistol grip] changes the style of a single lightsaber. There
+are three styles. The fast style requires Flurry. The medium style requires
+Critical Strike, or only proficiency with the weapon. The strong style
+requires Power Attack.
 
 Flurry, Critical Strike and Power Attack on the action bar or the power wheel
 also switch the style of a single blade. Flurry switches to the fast style,
 Critical Strike to the medium style and Power Attack to the strong style.
 
-With a double-bladed lightsaber, [Saber style] turns the second blade off and
-on. With one blade lit, it fights like a single lightsaber. It then has no
-special attacks except the fast style's lunge. A character with two weapons
-always fights in the dual style.
+With a double-bladed lightsaber, [Saber style or pistol grip] turns the
+second blade off and on. With one blade lit, it fights like a single
+lightsaber in the medium style. A character who cannot use the medium style
+fights in the first style it knows. The character makes every special attack
+and the kata of that style.
+
+With two lightsabers, [Saber style or pistol grip] turns the second
+lightsaber off and on. With one lightsaber lit, the character fights in the
+fast style. A character without Flurry fights in the medium style, or else in
+the first style it knows. The character then makes no special attack except
+the fast style's lunge and the kata of the style it fights in. With both lit,
+a character with two weapons always fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
 double-bladed lightsaber uses. Each press moves on to the next feat the
 character knows, and then to no feat. With a single blade, [Next feat attack]
-changes the style in the same way as [Saber style].
+changes the style in the same way as [Saber style or pistol grip].
 
 ### <a id="controls-specials"></a>Special Attacks
 
@@ -468,7 +498,10 @@ Press [Attack] and [Alt attack] together while standing on the ground with no
 movement key held. This works from the ready stance or at the start of a
 swing. Each style has its own kata. A character with two weapons spins to
 protect itself, but only if it is a Force user. A double-bladed lightsaber
-makes the Soulcal attack. The character can walk during the fast style's
+makes the Soulcal attack, or the kata of its single style with one blade lit.
+Two lightsabers with one of them off make the kata of the style the character
+fights in, which is usually the fast style. Jedi Academy gives two lightsabers
+with one of them off no kata. The character can walk during the fast style's
 kata. The other katas move the character's body on their own. A kata uses up
 50% of the second bar.
 
@@ -661,8 +694,9 @@ Force Camouflage, are never offered.
 
 Each character has its own action bar of ten slots. A slot contains a Force
 power, a feat attack, mines, stealth mode, or one kind of item: medpacs,
-stims, energy shields or grenades. On a controller only the first four slots
-can be used.
+stims, energy shields or grenades. On a controller, LB held with A, B, X or Y
+uses the first four slots, and LB and RB held with them the next four. Slots 9
+and 10 have no buttons on a controller until the player binds them.
 
 A new character's bar fills its first four slots by itself. It takes the
 character's attack powers first, in the order the game lists them, then the
@@ -692,8 +726,15 @@ the wheel or shows it again.
 The ring shows up to 28 entries at once, and it grows larger as the number
 of entries grows. When the character has more than 28 entries, each notch of
 the mouse wheel turns the ring by one entry. On a controller, RB held (a click of
-RB locks on) keeps the wheel open, and each press of LB turns the ring on by one entry. No
-button turns it back. The ring turns only
+RB kicks) keeps the wheel open, and each press of Next power (the D-pad's down,
+or LT) turns the ring on by one entry and each press of Previous power (the D-pad's
+up, or LB) turns it back. While the wheel is open, the D-pad's left and right still choose the
+target's action (or switch the lock-on), by the wheel's own Previous interaction
+(wheel) and Next interaction (wheel). These four act only while the wheel is open,
+and there those buttons do nothing else. The usual Swap to previous and next
+interaction do nothing on a controller while the wheel is open, so the wheel's two
+may be bound anywhere. LB steps the ring back while the wheel is open, and does not
+block there; it blocks there once Previous power is moved off it. The ring turns only
 while the wheel points at no item kind with an outer arc, because the same
 controls step through that arc.
 
@@ -729,18 +770,20 @@ When the character carries two or more different grenades, the slot readies
 the grenade when its key is let go, because holding the key and turning the
 mouse wheel chooses another grenade. Choosing another grenade in that way
 readies it at once. The character puts the weapon in hand
-away and holds the grenade. Hold [Attack] to charge the throw, and let go of
-it to throw the grenade. The throw reaches full strength after
+away and holds the grenade. Hold [Attack] for 0.5 seconds to
+prime the grenade, keep holding to charge the throw, and let go of it to throw
+the grenade. Letting go before it is primed cancels the throw without spending
+the grenade. Once primed, the throw reaches full strength after
 0.9 seconds. After the throw, the character draws the weapon
 that readying put away. A weapon that was already in its holster stays there.
 
 [Alt attack] puts a readied grenade away without throwing it. Choosing
-grenades again on the bar or the wheel also puts it away. So do [Draw or
-holster weapon], [Switch weapons], and using a Force power, a feat attack,
+grenades again on the bar or the wheel also puts it away. So do [Low ready
+or holster weapon], [Switch weapons], and using a Force power, a feat attack,
 another kind of item, mines or stealth mode. The grenade is also put away
 when the character runs out of grenades or goes down, when the player takes
 control of another party member, and when a conversation, a cutscene or a
-movie starts. After [Draw or holster weapon], after going down, and after a
+movie starts. After [Low ready or holster weapon], after going down, and after a
 change of party member, the weapon stays in its holster. In every other case
 the character draws the weapon again if readying put it away.
 
@@ -779,7 +822,7 @@ character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] and [Saber style] choose the style the fists punch in.
+[Next feat attack] and [Saber style or pistol grip] choose the style the fists punch in.
 Power Attack is the strong style. Its punches and finishers play at
 80% of the normal speed. Critical Strike, or no feat,
 is the medium style, at 100% speed. Flurry is the fast
@@ -884,8 +927,13 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 
 ## <a id="combat"></a>Combat
@@ -1339,8 +1387,10 @@ letters, and `texmevil` for a body of letter `n`.
 ### <a id="combat-idle"></a>Idle Animations
 
 A character plays an idle animation when it stands still, is not hurt, has
-its weapon at rest, and the view is not turning. Any action ends the idle
-animation. A scripted animation replaces the idle animation while it plays.
+its weapon at rest, and the view is not turning. A character who holds a gun
+out plays no idle animation, as the idle animations lower the gun as if it
+were put away. Any action ends the idle animation. A scripted animation
+replaces the idle animation while it plays.
 
 <a id="combat-idle-rest-ms"></a>**Time Before Idle** = **5 seconds** (`5000 ms`) · `combat.idle.rest_ms`
 
@@ -1385,7 +1435,9 @@ flies in a straight line from a point just below and to the right of the
 character's eyes. A lightsaber can block, deflect or reflect it.
 
 A player's shot flies toward the center of the screen. An enemy's shot
-flies along its line of sight.
+flies along its line of sight. A gun raised to the eye while the player
+looks through the character's own eyes fires from the middle of the
+screen instead, as Aiming describes.
 
 <a id="weapons-bolt-muzzle"></a>**Muzzle** = **0.3 meters / 0.15 meters / -0.15 meters** (`12 / 6 / -6 units`) · `weapons.bolt.muzzle`
 
@@ -1937,6 +1989,17 @@ The gun is fully raised 0.2 seconds after the player presses
 [Aim]. It is fully lowered 0.15 seconds after the player lets
 go. A shot fired before the gun is fully raised uses the normal spread.
 
+While the player looks through the character's own eyes, a gun raised to
+the eye fires its bolts from the line through the middle of the screen.
+Each bolt leaves that line 0.3 meters in front of the eyes
+and flies along the gun's sights. A gun that is still on its way up fires
+from a point between there and the usual point below and to the right of
+the eyes. A Sniper Shot steadied through the character's own eyes also
+leaves from the line.
+If a wall stands between the eyes and the point on the line, the bolt
+leaves from the usual point. With the camera behind the character, a
+raised gun fires from the usual point.
+
 <a id="weapons-aim-in-ms"></a>**Time to Aim** = **0.2 seconds** (`200 ms`) · `weapons.aim.in_ms`
 
 A character is fully aimed 0.2 seconds after the player presses [Aim].
@@ -2143,6 +2206,16 @@ Grants +40 Force points once when learned.
 <a id="feats-force-sensitive-points"></a>**Force Sensitive Points** = **40 FP** · `feats.force_sensitive.points`
 
 Grants +40 Force points.
+
+<sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
+
+### <a id="feats-war-veteran"></a>War Veteran
+
+Grants +25 Vitality points to the KOTOR 2 player character.
+
+<a id="feats-war-veteran-points"></a>**War Veteran Points** = **25 HP** · `feats.war_veteran.points`
+
+Grants +25 Vitality points.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
 
@@ -3185,12 +3258,12 @@ A container must be in front of the character to be opened. The cosine of the an
 ## <a id="grenades"></a>Grenades
 
 The player readies a grenade from the action bar or the power wheel. Then
-the player holds [Attack] to charge a throw, and lets go of it to throw the
-grenade. A grenade falls, bounces off surfaces and explodes when its fuse
-runs out or when it hits a character. The explosion damages every
-character within its radius who is in its line of sight, the thrower
-included. Each grenade also has its own secondary effect. A character who
-makes a successful Reflex save takes half damage.
+the player holds [Attack] to prime the grenade and charge a throw, and lets
+go of it to throw the grenade. A grenade falls, bounces off surfaces and
+explodes when its fuse runs out or when it hits a character. The explosion
+damages every character within its radius who is in its line of sight, the
+thrower included. Each grenade also has its own secondary effect. A
+character who makes a successful Reflex save takes half damage.
 
 A roll of 20 on the save always succeeds, and a roll of 1 always fails. A
 stun, paralysis or entanglement lasts at most 30 seconds. After
@@ -3201,21 +3274,29 @@ between 4 and 12 meters away.
 ### <a id="grenades-throw"></a>Throwing
 
 A grenade is readied first, from the grenades' slot on the action bar or
-from the power wheel. With a grenade readied, hold [Attack] to charge a
-throw, and let go of it to throw. The character throws the grenade that the
-grenades' slot uses. When the character has none of that grenade left, the
-slot uses the next grenade that the character carries. The longer the player
-holds [Attack], the farther the grenade flies.
+from the power wheel. With a grenade readied, hold [Attack] to prime it and
+charge a throw, and let go of it to throw. Letting go before the grenade is
+primed throws nothing, and the grenade stays in the hand. The character
+throws the grenade that the grenades' slot uses. When the character has none
+of that grenade left, the slot uses the next grenade that the character
+carries. The longer the player holds [Attack] after the grenade is primed,
+the farther the grenade flies.
+
+<a id="grenades-throw-prime-ms"></a>**Priming** = **0.5 seconds** (`500 ms`) · `grenades.throw.prime_ms`
+
+A grenade is primed once the button has been held for 0.5 seconds. Letting go of the button before that throws nothing. The charge of the throw is counted from the moment the grenade is primed.
+
+<sub>Source: engine: long enough that a short press throws nothing and that the thumb's flick of the switch can be seen. Code: `sim::combat::grenades::pull`.</sub>
 
 <a id="grenades-throw-charge-ms"></a>**Full Charge** = **0.9 seconds** (`900 ms`) · `grenades.throw.charge_ms`
 
-A throw reaches full strength after the button is held for 0.9 seconds.
+A throw reaches full strength 0.9 seconds after the grenade is primed.
 
 <sub>Source: JA (the thermal detonator). Code: `sim::combat::grenades::strength`.</sub>
 
 <a id="grenades-throw-min-strength"></a>**Weakest Throw** = **×0.15** · `grenades.throw.min_strength`
 
-A grenade thrown with no charge at all flies at 0.15 times the speed of a fully charged throw.
+A grenade thrown as soon as it is primed flies at 0.15 times the speed of a fully charged throw.
 
 <sub>Source: JA (the thermal detonator). Code: `sim::combat::grenades::strength`.</sub>
 
@@ -3491,25 +3572,25 @@ aims at. It explodes on the first thing it hits.
 
 A wrist launcher aims at the first thing along the character's aim within 28 meters. This is the long range of KOTOR 2's powers and items.
 
-<sub>Source: TSL's spells.2da range L, ranges.2da row 4. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's spells.2da range L, ranges.2da row 4. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-speed-per-log"></a>**Speed by Distance** = **3 m/s** · `grenades.launched.speed_per_log`
 
 A launched shot flies faster at farther targets. Its speed in meters per second is 3 times the natural logarithm of the distance in meters, plus 2.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-speed-base"></a>**Base Speed** = **2 m/s** · `grenades.launched.speed_base`
 
 A launched shot flies 2 meters per second faster than the Speed by Distance rule alone allows.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-homing-times"></a>**Homing Speed** = **×2** · `grenades.launched.homing_times`
 
 A launched grenade, rocket or dart flies at 2 times the speed that the rules above work out.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 ## <a id="sabers"></a>Lightsabers and Melee Weapons
 
@@ -3709,23 +3790,41 @@ A blade's first cut on a target deals at least 50% of the damage roll. Further c
 
 <sub>Source: the owner's balance, 2026-10-15. Code: `sim::combat::saber::sweep::Contact::due_share`.</sub>
 
-<a id="sabers-sweep-pass-gap-ms"></a>**Swing Gap** = **0.15 seconds** (`150 ms`) · `sabers.sweep.pass_gap_ms`
+<a id="sabers-sweep-pass-exit-ms"></a>**Swing Exit Delay** = **0.024 seconds** (`24 ms`) · `sabers.sweep.pass_exit_ms`
 
-Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, each time the blade goes through a target counts as one pass. A blade that goes back into the target within 0.15 seconds of leaving it is still in the same pass.
+In a move of several swings, a blade counts as having left a target after 0.024 seconds without touching it. That short wait absorbs single-tick edge flicker while letting consecutive swings register promptly.
 
-<sub>Source: ours; JA hits again 100 ms after a hit. Code: `sim::combat::saber::sweep::Swing::pass_share`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (3 ticks at 125 Hz). Code: `combat_action::sabers::sweep::SwingActionExt::due_with_early`.</sub>
 
-<a id="sabers-sweep-pass-blows"></a>**Swing Damage** = **150%** (`1500 ‰`) · `sabers.sweep.pass_blows`
+<a id="sabers-sweep-pass-gap-ms"></a>**Swing Cooldown** = **0.1 seconds** (`100 ms`) · `sabers.sweep.pass_gap_ms`
 
-In a move of several swings, each pass of the blade through a target deals up to 150% of the damage of an ordinary attack. This way, every swing that hits the target deals damage.
+Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, the blade can deal damage to the same target again every 0.1 seconds, both on separate swings and while spinning continuously through the target.
 
-<sub>Source: the owner's balance, 2026-11-05 (JA: every hit of a kata is a whole hit). Code: `sim::combat::saber::sweep::Swing::pass_share`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (JA hits again 100 ms after a hit). Code: `combat_action::sabers::sweep::SwingActionExt::due_with_early`.</sub>
 
-<a id="sabers-sweep-several-budget"></a>**Combo Damage Limit** = **150%** (`1500 ‰`) · `sabers.sweep.several_budget`
+<a id="sabers-sweep-pass-blows"></a>**Swing Damage** = **200%** (`2000 ‰`) · `sabers.sweep.pass_blows`
 
-A move of several swings deals at most 150% of one ordinary attack's damage to each target, even when every swing hits. The extra damage makes up for the longer time the move keeps the attacker busy.
+In a move of several swings, each pass of the blade through a target deals up to 200% of the damage of an ordinary attack. Every swing that hits the target deals damage.
 
-<sub>Source: the owner's balance, 2026-11-05 (JA: katas hit harder and cost Force). Code: `sim::combat::saber::sweep::Swing::budget`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (JA: every hit of a kata is a whole hit). Code: `combat_action::sabers::sweep::SwingActionExt::pass_share`.</sub>
+
+<a id="sabers-sweep-spin-pass-blows"></a>**Spin Swing Damage** = **140%** (`1400 ‰`) · `sabers.sweep.spin_pass_blows`
+
+In a rapid spin attack (`SPINATTACK`, `SPINATTACK_DUAL`), each pass of the blade through a target deals up to 140% of the damage of an ordinary attack so damage stays spread across all rapid left-and-right hits while every hit still flinches.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: rapid multi-hit spins spread across every whirl). Code: `combat_action::sabers::sweep::SwingActionExt::pass_share`.</sub>
+
+<a id="sabers-sweep-several-budget"></a>**Combo Damage Limit** = **250%** (`2500 ‰`) · `sabers.sweep.several_budget`
+
+A butterfly, a spin or a two-bladed jump attack deals at most 250% of plain swinging's damage over its length to each target. The extra damage makes up for the longer time the move keeps the attacker busy and the cost to start it.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: specials hit harder and cost Force). Code: `combat_action::sabers::sweep::SwingActionExt::budget`.</sub>
+
+<a id="sabers-sweep-kata-budget"></a>**Kata Damage Limit** = **280%** (`2800 ‰`) · `sabers.sweep.kata_budget`
+
+A kata deals at most 280% of plain swinging's damage over its length to each target. The higher limit makes up for the kata's long animation and high cost.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: katas hit harder and cost half the bar). Code: `combat_action::sabers::sweep::SwingActionExt::budget`.</sub>
 
 <a id="sabers-sweep-melee-box"></a>**Blade Width** = **0.051 meters** (`2 units`) · `sabers.sweep.melee_box`
 
@@ -4721,8 +4820,11 @@ instead.
 [Strafe left] or [Strafe right] with [Jump] and [Attack] makes a cartwheel.
 A character with a double-bladed weapon makes a butterfly instead.
 
-A character with two blades or a double-bladed weapon who fights in a
-single-blade style can make only the lunge with [Forward].
+A character with a double-bladed lightsaber and one blade lit makes the
+special attacks of its single-blade style. A character with two lightsabers
+and one of them off makes no special attack except the fast style's lunge and
+the kata of the style it fights in. [Forward] with [Attack] then makes the
+plain downward swing.
 
 <a id="saber-moves-specials-jump-ground"></a>**Jump Attack Height** = **1 meter** (`40 units`) · `saber_moves.specials.jump_ground`
 
@@ -6809,7 +6911,15 @@ When a path becomes shorter than 1 meters, the creature stops trying and stays w
 
 A character with Force Camouflage and no ranks in Stealth counts as having 1 rank.
 
-<sub>Source: TSL's executable. Code: `sim::script::Engine::skill_rank`.</sub>
+<sub>Source: TSL's executable. Code: `sim::stealth::rank_with_rules`.</sub>
+
+<a id="force-routines-camouflage-bonus"></a>**Force Camouflage Stealth Bonus** = **4 points / 8 points** (`4 / 8 points`) · `force.routines.camouflage_bonus`
+
+Improved **4 points** · Master **8 points**
+
+Improved Force Camouflage adds +4 to Stealth and Master Force Camouflage adds +8. Only the highest rank applies.
+
+<sub>Source: TSL's descriptions. Code: `sim::stealth::rank_with_rules`.</sub>
 
 <a id="force-routines-shot-grace-ms"></a>**Cutscene Shot Delay** = **0.2 seconds** (`200 ms`) · `force.routines.shot_grace_ms`
 
@@ -9965,7 +10075,8 @@ mine's detection DC. A running character suffers a
 
 A creature does not search for mines set by its own faction or by a
 friendly faction. When one party member finds a mine, the whole party can
-see it.
+see it. The party always sees a mine of its own faction or of a faction
+friendly to the party, without searching for it.
 
 <a id="traps-detect-every-ms"></a>**Search Rate** = **0.1 seconds** (`100 ms`) · `traps.detect.every_ms`
 
@@ -9999,8 +10110,10 @@ A running character suffers a -5 penalty to Awareness checks to find mines.
 
 ### <a id="traps-disarm"></a>Disarm Mine
 
-When a character has ranks in Demolitions, a found mine offers the actions
-Disarm Mine and Recover Mine. Disarming a mine takes 4.5 seconds.
+When a character has ranks in Demolitions, a found mine offers the action
+Recover Mine. A hostile mine also offers Disarm Mine. A mine is hostile
+when its faction is neither the party's own nor friendly to the party.
+Disarming a mine takes 4.5 seconds.
 In combat, the character rolls Demolitions + 1d20.
 Out of combat, the character uses Demolitions +
 20 instead of a roll. The mine is disarmed if
@@ -10009,10 +10122,11 @@ above 35 can never be disarmed. If the total
 falls short of the DC by more than 10,
 the mine goes off.
 
-A character always disarms a mine that the party set. The attempt stops if the
-character moves away, attacks, is downed or dies. The character works on the mine
-for the whole attempt. As in KOTOR, the result appears over the mine. It
-reads *success* when the mine is disarmed. In combat, a failed attempt
+A mine that the party set can only be recovered, because it has the
+party's faction. The attempt stops if the character moves away, attacks,
+is downed or dies. The character works on the mine for the whole attempt.
+As in KOTOR, the result appears over the mine. It reads *success* when the
+mine is disarmed. In combat, a failed attempt
 reads *failure*. Out of combat, it reads *Skill Too Low*, because Demolitions
 + 20 is not enough. The character may try
 again after a failed attempt.
@@ -10062,14 +10176,20 @@ If a check to recover a mine falls short of the DC by more than 5, the mine goes
 
 ### <a id="traps-lay"></a>Set Mine
 
-Set Mine places the most powerful mine in the party's inventory. Setting a
-mine takes 2 seconds, and the character must stand still. The check
-is made the same way as for disarming, against the mine's set DC. A
-character with 5 or more ranks in
-Demolitions gains a +2 bonus. The total of the
-check is added to the mine's own detection and disarm DCs, so a well-set
+Set Mine places the most powerful mine in the party's inventory that the
+character can set. Setting a mine takes 2 seconds, and the character
+must stand still. The check is made the same way as for disarming, against
+the mine's set DC. A character with 5 or more
+ranks in Demolitions gains a +2 bonus. The total
+of the check is added to the mine's own detection and disarm DCs, so a well-set
 mine is harder to find and to disarm. The party may have at most
 15 mines set in one area.
+
+A character can set a mine when the character's best possible check equals
+or beats the mine's set DC. Out of combat, that check counts as a roll of
+20. In combat, it counts as the highest roll of
+the die. If the character can set none of the party's mines, Set Mine tries
+the most powerful one.
 
 A failed check sets nothing, and the mine stays in the inventory. In
 combat, however, a check that falls short by more than
@@ -10378,12 +10498,6 @@ door from up to 2 meters from its middle.
 A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
-
-<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
-
-Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
-
-<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
 
 ### <a id="interaction-bashing"></a>Bashing
 
@@ -11806,7 +11920,7 @@ A character stands in a crevice only if it is standing still, or moving within 6
 
 <a id="movement-fine-unbury-reach"></a>**Freed from a Wall** = **1.2 meters** (`48 units`) · `movement.fine.unbury_reach`
 
-A character that is pushed into a wall is moved to the nearest free spot within 1.2 meters. The free spot can be up to one step higher.
+A character whose body is stuck inside a wall or a ceiling is moved to the nearest free spot within 1.2 meters. This also happens when the body is only a fraction of a unit inside, if the character cannot move out of it. The free spot can be up to one step higher. When there is no such spot, it can be up to one step lower, so a character stuck in a ceiling is moved down under it. The character's middle must be able to reach the free spot in a straight line, so the character is not moved through a wall, a floor or a ceiling. A character whose middle is shut inside something, such as a ramp, can reach no spot. That character is moved to the nearest spot level with it or up to one step higher.
 
 <sub>Source: ours. Code: `sim::motion::Move::free_spot`.</sub>
 
@@ -14033,9 +14147,15 @@ A blow that hits lets the striker swing again sooner.
 
 <a id="duel-hits-confirm"></a>**Hit Confirm** = **×0.5** · `duel.hits.confirm`
 
-A blow that hits cuts the striker's wait before their next swing to 0.5 times the normal wait, but never below 50 ms. A blow on an enemy who is winding up a swing cancels that swing.
+A blow that hits cuts the striker's wait before their next swing to 0.5 times the time left in the swing, but never below 50 ms. The cut is limited by Hit Confirm Limit. A blow on an enemy who is winding up a swing cancels that swing.
 
 <sub>Source: docs/SABER-RULES.md 4.7. Code: `sim::world::sabers`.</sub>
+
+<a id="duel-hits-confirm-tail"></a>**Hit Confirm Limit** = **25%** · `duel.hits.confirm_tail`
+
+A hit can cut only the last 25% of the striker's swing. The rest of the swing always plays before the striker can swing again. When one swing hits several enemies, only the first hit cuts the wait.
+
+<sub>Source: the owner's decision (2026-12-17) after a report of Flurry swings cut short. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-hits-confirm-least"></a>**Hit Confirm Minimum** = **0.05 seconds** (`50 ms`) · `duel.hits.confirm_least`
 
@@ -14776,6 +14896,635 @@ With Targeted blocks on, a player's perfect block window lasts 150% of its norma
 The reticule shows the side of a swing by a hostile fighter in front of the player within 4 meters.
 
 <sub>Source: ours: the targeted blocks spec. Code: `sim::combat::saber::duel::aim::threat_range`.</sub>
+
+## <a id="rtwp"></a>Classic Combat Rules
+
+These rules apply when the session uses Classic KOTOR combat instead of real-time combat. They govern combat rounds, attack and damage rolls, active feats, party auras, and automatic pauses.
+
+Classic combat plays out in fixed-length rounds with d20 attack rolls and a
+4-slot action queue per character. Every character fights on its own round
+clock, and melee opponents stagger their rounds so their swings alternate.
+These rules apply only while the Classic combat mode is active.
+
+### <a id="rtwp-rounds"></a>Rounds and Timing
+
+Each character acts once every 3 seconds, with its blows delivered across the first 1.5 seconds of the round.
+
+<a id="rtwp-rounds-round-ms"></a>**Combat Round Length** = **3 seconds** (`3000 ms`) · `rtwp.rounds.round_ms`
+
+One Classic combat round lasts 3 seconds.
+
+When a character begins an action, the mode schedules all blows of that round and starts the next round once this interval has passed.
+
+<sub>Source: KOTOR and KOTOR 2 combat round clock (3.0 seconds). Code: `combat_rtwp::Rules::round_ms`.</sub>
+
+<a id="rtwp-rounds-swing-ms"></a>**Round Swing Window** = **1.5 seconds** (`1500 ms`) · `rtwp.rounds.swing_ms`
+
+The blows of one Classic combat round land spread across the first 1.5 seconds of the round.
+
+Multiple attacks in a round are spaced evenly inside this window, aligned to the combat animation's first hit moment.
+
+<sub>Source: KOTOR and KOTOR 2 half-round animation window (1.5 seconds). Code: `combat_rtwp::d20::roll_round`.</sub>
+
+<a id="rtwp-rounds-stagger-ms"></a>**Melee Duel Stagger** = **1.5 seconds** (`1500 ms`) · `rtwp.rounds.stagger_ms`
+
+When two characters fight each other in melee, the second character waits 1.5 seconds after the first character's round begins.
+
+Staggering melee opponents by half a round makes their attack animations alternate instead of colliding on the same tick.
+
+<sub>Source: KOTOR and KOTOR 2 melee duel round stagger (1.5 seconds). Code: `combat_rtwp::rounds::start_attack`.</sub>
+
+<a id="rtwp-rounds-combat-hold-ms"></a>**Combat State Hold** = **3.5 seconds** (`3500 ms`) · `rtwp.rounds.combat_hold_ms`
+
+A character stays in the combat state for 3.5 seconds after its latest combat round starts.
+
+Each 3-second round refreshes the timer, and the character leaves combat shortly after the final killing blow.
+
+<sub>Source: KOTOR and KOTOR 2 combat state expiry after the final round. Code: `combat_rtwp::Rules::combat_hold_ms`.</sub>
+
+<a id="rtwp-rounds-apr-cap-k1"></a>**Maximum Attacks per Round in KOTOR 1** = **5 count** · `rtwp.rounds.apr_cap_k1`
+
+In KOTOR 1, a character makes at most 5 attacks in a single combat round.
+
+Extra attacks from dual wielding, Flurry, Rapid Shot, and Force Speed stop adding swings once this cap is reached.
+
+<sub>Source: KOTOR 1 combat round attack limit. Code: `combat_rtwp::d20::attacks`.</sub>
+
+<a id="rtwp-rounds-apr-cap-tsl"></a>**Maximum Attacks per Round in KOTOR 2** = **6 count** · `rtwp.rounds.apr_cap_tsl`
+
+In KOTOR 2, a character makes at most 6 attacks in a single combat round.
+
+KOTOR 2 raises the attack limit by one swing so Juyo and Master Speed can stack with dual wielding and Flurry.
+
+<sub>Source: KOTOR 2 combat round attack limit. Code: `combat_rtwp::d20::attacks`.</sub>
+
+<a id="rtwp-rounds-out-of-sight-chase-m"></a>**Out of Sight Chase Range** = **1 m** · `rtwp.rounds.out_of_sight_chase_m`
+
+When a character chases a target it cannot see, its navigation goal approaches within 1 meter of the target.
+
+The round clock stops the chase as soon as the character gains line of sight within weapon range.
+
+<sub>Source: Classic combat navigation chase goal. Code: `combat_rtwp::rounds::start_attack`.</sub>
+
+<a id="rtwp-rounds-nav-patience"></a>**Navigation Start Patience** = **10 ticks** · `rtwp.rounds.nav_patience`
+
+A character waits up to 10 simulation ticks for an ordered walk to start moving before treating the walk as stalled.
+
+Clearing a stalled navigation flag lets the round clock issue a fresh movement order on the next tick.
+
+<sub>Source: Classic combat navigation watchdog. Code: `combat_rtwp::queue::follow_nav`.</sub>
+
+<a id="rtwp-rounds-object-melee-standing-extra-m"></a>**Standing Melee Reach Margin for Objects** = **0.5 m** · `rtwp.rounds.object_melee_standing_extra_m`
+
+A character standing still can make a melee attack against a door or placeable up to 0.5 meters farther than its approach range.
+
+KOTOR checks MaxAttackRange as DesiredAttackRange plus 0.5 meters before ordering an approach walk, while an approaching character walks to DesiredAttackRange.
+
+<sub>Source: KOTOR 1 executable (CSWSCreature::MaxAttackRange and AIActionPhysicalAttacks). Code: `combat_rtwp::rounds::attack_round`.</sub>
+
+### <a id="rtwp-pauses"></a>Automatic Pauses and Targeting
+
+Classic combat watches for nearby enemies within 30 meters and re-acquires targets within 20 meters.
+
+<a id="rtwp-pauses-enemy-sighted-m"></a>**Auto-Target Search Range** = **20 m** · `rtwp.pauses.enemy_sighted_m`
+
+When a character's target falls, the character picks the nearest visible enemy within 20 meters.
+
+Only living, hostile, non-stealthed characters with line of sight qualify as the next automatic target.
+
+<sub>Source: KOTOR and KOTOR 2 combat auto-target range. Code: `combat_rtwp::Rules::sighted_cm`.</sub>
+
+<a id="rtwp-pauses-enemy-sighted-pause-m"></a>**Enemy Sighted Pause Range** = **30 m** · `rtwp.pauses.enemy_sighted_pause_m`
+
+The Enemy Sighted pause triggers when a player-controlled character out of combat sees a hostile enemy strictly closer than 30 meters.
+
+In KOTOR 1, detected mines also use this distance for the Mine Sighted pause.
+
+<sub>Source: KOTOR 1 Enemy Sighted check (strictly less than 30 meters). Code: `combat_rtwp::sighted::sight`.</sub>
+
+<a id="rtwp-pauses-enemy-seen-ms"></a>**Enemy Sighted Memory** = **10 seconds** (`10000 ms`) · `rtwp.pauses.enemy_seen_ms`
+
+After seeing an enemy, the party suppresses repeat Enemy Sighted pauses until no enemy has been visible for 10 seconds.
+
+Leaving combat or entering a conversation clears this memory so a newly sighted enemy pauses the game again.
+
+<sub>Source: KOTOR 1 party enemy-sighted cooldown (10 seconds). Code: `combat_rtwp::sighted::tick`.</sub>
+
+<a id="rtwp-pauses-door-delay-ms"></a>**Door Action Pause Delay Window** = **5 seconds** (`5000 ms`) · `rtwp.pauses.door_delay_ms`
+
+Opening, unlocking, or bashing a door delays the next Enemy Sighted, Mine Sighted, Target Changed, or Menu Used pause for 5 seconds.
+
+A pause triggered inside this window is held instead of firing immediately while the door swings open.
+
+<sub>Source: KOTOR 1 door-action autopause deferral window (5 seconds). Code: `combat_rtwp::sighted::tick`.</sub>
+
+<a id="rtwp-pauses-door-recheck-ms"></a>**Held Door Pause Recheck Delay** = **1 second** (`1000 ms`) · `rtwp.pauses.door_recheck_ms`
+
+An automatic pause held back by a door action fires 1 second later if no player-controlled character is in combat.
+
+If a player-controlled character enters combat before the recheck expires, the held pause is dropped.
+
+<sub>Source: KOTOR 1 door-action autopause recheck delay (1 second). Code: `combat_rtwp::sighted::raise_or_hold`.</sub>
+
+### <a id="rtwp-rolls"></a>Attack, Defense, and Damage
+
+These rules govern attack caps, close-range bonuses, sneak attacks, deflection, Strength damage shares, and difficulty scaling in Classic combat.
+
+<a id="rtwp-rolls-max-blow-damage"></a>**Maximum Single Blow Damage** = **999 HP** · `rtwp.rolls.max_blow_damage`
+
+No single weapon blow in Classic combat deals more than 999 vitality points of damage.
+
+Final mitigated blow damage is clamped to this ceiling before it is sent to the simulation.
+
+<sub>Source: KOTOR and KOTOR 2 combat damage cap. Code: `combat_rtwp::rounds::deliver_blow`.</sub>
+
+<a id="rtwp-rolls-ranged-close-m"></a>**Ranged Close-Range Distance in KOTOR 1** = **5 m** · `rtwp.rolls.ranged_close_m`
+
+In KOTOR 1, a ranged attack receives the close-range bonus when the target stands at most 5 meters away.
+
+Distance is measured in three dimensions between attacker and target.
+
+<sub>Source: KOTOR 1 ranged close-proximity bonus distance (5 meters). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-rolls-ranged-close-tsl-m"></a>**Ranged Close-Range Distance in KOTOR 2** = **5 m** · `rtwp.rolls.ranged_close_tsl_m`
+
+In KOTOR 2, a ranged attack receives the close-range bonus when the target stands at most 5 meters away.
+
+Distance is measured in three dimensions between attacker and target.
+
+<sub>Source: KOTOR 2 ranged close-proximity bonus distance (5 meters). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-rolls-sneak-range-m"></a>**Ranged Sneak Attack Range** = **10 m** · `rtwp.rolls.sneak_range_m`
+
+A ranged sneak attack applies only when the target stands at most 10 meters away.
+
+Melee sneak attacks do not use this limit because melee reach is already shorter.
+
+<sub>Source: KOTOR and KOTOR 2 sneak attack maximum range (10 meters). Code: `combat_rtwp::d20::sneak_eligible`.</sub>
+
+<a id="rtwp-rolls-sneak-facing-deg"></a>**Sneak Attack Rear Angle** = **45°** · `rtwp.rolls.sneak_facing_deg`
+
+An attacker standing more than 45° off the target's facing direction qualifies for a flanking sneak attack.
+
+The facing check applies in both KOTOR 1 and KOTOR 2 alongside stealth and debilitated targets.
+
+<sub>Source: KOTOR and KOTOR 2 sneak attack flanking half-angle (45 degrees). Code: `combat_rtwp::d20::behind_target`.</sub>
+
+<a id="rtwp-rolls-dodge-cap"></a>**Dodge Bonus Cap** = **10 points** · `rtwp.rolls.dodge_cap`
+
+Dodge Defense bonuses from effects stack up to 10 points in both games.
+
+Negative dodge penalties are not capped and apply in full.
+
+<sub>Source: KOTOR and KOTOR 2 dodge Defense bonus limit (+10). Code: `combat_rtwp::d20::defense_against`.</sub>
+
+<a id="rtwp-rolls-crit-confirm-juyo-bonus-tsl"></a>**Juyo Critical Confirmation Bonus** = **4 points** · `rtwp.rolls.crit_confirm_juyo_bonus_tsl`
+
+In KOTOR 2, Form VII Juyo adds 4 points to critical hit confirmation rolls while wielding a lightsaber.
+
+This bonus applies only to the confirmation roll and not to the initial attack roll.
+
+<sub>Source: KOTOR 2 Form VII Juyo rules. Code: `combat_rtwp::forms_tsl::crit_confirm_bonus`.</sub>
+
+<a id="rtwp-rolls-strength-offhand-share"></a>**Off-Hand Strength Damage Share** = **50%** · `rtwp.rolls.strength_offhand_share`
+
+In KOTOR 2, an off-hand melee attack adds 50% of the character's positive Strength modifier to damage.
+
+A negative Strength modifier applies in full rather than being halved.
+
+<sub>Source: KOTOR 2 off-hand Strength damage rule (50%). Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-strength-two-hand-share"></a>**Two-Handed Strength Damage Share** = **150%** · `rtwp.rolls.strength_two_hand_share`
+
+In KOTOR 2, a single melee blade or two-handed weapon with an empty off-hand adds 150% of the character's positive Strength modifier to damage.
+
+Stun batons do not receive this multiplier.
+
+<sub>Source: KOTOR 2 single-blade and two-handed Strength damage rule (150%). Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-bbd-reflect-margin"></a>**Blaster Bolt Reflection Margin** = **6 points** · `rtwp.rolls.bbd_reflect_margin`
+
+A deflected blaster bolt reflects back at the shooter when the deflection roll beats the attack total by at least 6 points.
+
+This margin applies in both KOTOR 1 and KOTOR 2.
+
+<sub>Source: KOTOR and KOTOR 2 Blaster Bolt Deflection reflection threshold (+6). Code: `combat_rtwp::d20::try_deflect`.</sub>
+
+<a id="rtwp-rolls-bbd-force-redirection-bonus-tsl"></a>**Force Redirection Deflection Bonus** = **3 points** · `rtwp.rolls.bbd_force_redirection_bonus_tsl`
+
+In KOTOR 2, active Force Redirection adds 3 points to every blaster bolt deflection roll.
+
+The bonus helps both stop incoming bolts and exceed the reflection margin.
+
+<sub>Source: KOTOR 2 Force Redirection rules (+3). Code: `combat_rtwp::d20::try_deflect`.</sub>
+
+<a id="rtwp-rolls-attack-effect-cap-k1"></a>**Attack Effect Bonus Cap in KOTOR 1** = **20 points** · `rtwp.rolls.attack_effect_cap_k1`
+
+In KOTOR 1, weapon and effect attack bonuses cap at 20 points, and penalties cap separately at the same magnitude.
+
+Positive and negative attack effect totals are clamped independently before they are combined.
+
+<sub>Source: KOTOR 1 attack bonus effect cap (20). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-rolls-attack-effect-cap-tsl"></a>**Attack Effect Bonus Cap in KOTOR 2** = **60 points** · `rtwp.rolls.attack_effect_cap_tsl`
+
+In KOTOR 2, weapon and effect attack bonuses cap at 60 points, and penalties cap separately at the same magnitude.
+
+KOTOR 2 triples KOTOR 1's cap to accommodate high-level characters and upgrade bonuses.
+
+<sub>Source: KOTOR 2 attack bonus effect cap (60). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-rolls-damage-effect-cap-k1"></a>**Damage Effect Bonus Cap in KOTOR 1** = **36 points** · `rtwp.rolls.damage_effect_cap_k1`
+
+In KOTOR 1, miscellaneous damage effect bonuses cap at 36 points, and penalties cap separately at the same magnitude.
+
+Weapon base dice and Strength bonuses are added outside this cap.
+
+<sub>Source: KOTOR 1 damage effect cap (36). Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-damage-effect-cap-tsl"></a>**Damage Effect Bonus Cap in KOTOR 2** = **108 points** · `rtwp.rolls.damage_effect_cap_tsl`
+
+In KOTOR 2, miscellaneous damage effect bonuses cap at 108 points, and penalties cap separately at the same magnitude.
+
+KOTOR 2 triples KOTOR 1's damage effect cap for epic-level gear and powers.
+
+<sub>Source: KOTOR 2 damage effect cap (108). Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-misc-damage-crit-mult-k1"></a>**Critical Multiplies Effect Damage in KOTOR 1** = **true** · `rtwp.rolls.misc_damage_crit_mult_k1`
+
+In KOTOR 1, critical hits can multiply miscellaneous damage effect bonuses.
+
+When enabled, flat damage bonuses from effects scale with the weapon's critical multiplier.
+
+<sub>Source: KOTOR 1 critical damage calculation. Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-misc-damage-crit-mult-tsl"></a>**Critical Multiplies Effect Damage in KOTOR 2** = **false** · `rtwp.rolls.misc_damage_crit_mult_tsl`
+
+In KOTOR 2, critical hits cannot multiply miscellaneous damage effect bonuses.
+
+KOTOR 2 adds effect damage bonuses once after applying the critical multiplier.
+
+<sub>Source: KOTOR 2 critical damage calculation. Code: `combat_rtwp::d20::roll_damage`.</sub>
+
+<a id="rtwp-rolls-helpless-ac-penalty"></a>**Helpless Defender Defense Penalty** = **4 points** · `rtwp.rolls.helpless_ac_penalty`
+
+A stunned, paralyzed, sleeping, knocked-down, or otherwise debilitated defender suffers a 4-point Defense penalty.
+
+The defender also loses its Dexterity bonus to Defense while debilitated.
+
+<sub>Source: KOTOR and KOTOR 2 helpless target Defense penalty (-4). Code: `combat_rtwp::d20::defense_against`.</sub>
+
+<a id="rtwp-rolls-easy-min-pc-damage-pct"></a>**Easy Difficulty Party Minimum Damage Weight** = **50%** · `rtwp.rolls.easy_min_pc_damage_pct`
+
+On Easy difficulty, a party member's weapon damage dice roll at least 50% of each die's maximum value.
+
+This matches the Easy difficulty setting in diffsettings.2da.
+
+<sub>Source: KOTOR and KOTOR 2 diffsettings.2da Easy difficulty. Code: `combat_rtwp::d20::roll_weapon_dice`.</sub>
+
+<a id="rtwp-rolls-easy-max-npc-damage-pct"></a>**Easy Difficulty Enemy Maximum Damage Weight** = **50%** · `rtwp.rolls.easy_max_npc_damage_pct`
+
+On Easy difficulty, an enemy's weapon damage dice roll at most 50% of each die's maximum value.
+
+This matches the Easy difficulty setting in diffsettings.2da.
+
+<sub>Source: KOTOR and KOTOR 2 diffsettings.2da Easy difficulty. Code: `combat_rtwp::d20::roll_weapon_dice`.</sub>
+
+### <a id="rtwp-feats"></a>Combat Feats
+
+These rules specify the bonuses, penalties, and effect durations of Classic combat feats.
+
+<a id="rtwp-feats-ignore-pain-share-1"></a>**Ignore Pain Rank 1 Reduction** = **5%** · `rtwp.feats.ignore_pain_share_1`
+
+In KOTOR 2, Ignore Pain I or Inner Strength I reduces incoming damage by 5%.
+
+Ignore Pain and Inner Strength use the highest rank owned across both feat lines.
+
+<sub>Source: KOTOR 2 Ignore Pain I and Inner Strength I (5%). Code: `combat_rtwp::d20::mitigate`.</sub>
+
+<a id="rtwp-feats-ignore-pain-share-2"></a>**Ignore Pain Rank 2 Reduction** = **10%** · `rtwp.feats.ignore_pain_share_2`
+
+In KOTOR 2, Ignore Pain II or Inner Strength II reduces incoming damage by 10%.
+
+Ignore Pain and Inner Strength use the highest rank owned across both feat lines.
+
+<sub>Source: KOTOR 2 Ignore Pain II and Inner Strength II (10%). Code: `combat_rtwp::d20::mitigate`.</sub>
+
+<a id="rtwp-feats-ignore-pain-share-3"></a>**Ignore Pain Rank 3 Reduction** = **15%** · `rtwp.feats.ignore_pain_share_3`
+
+In KOTOR 2, Ignore Pain III or Inner Strength III reduces incoming damage by 15%.
+
+Ignore Pain and Inner Strength use the highest rank owned across both feat lines.
+
+<sub>Source: KOTOR 2 Ignore Pain III and Inner Strength III (15%). Code: `combat_rtwp::d20::mitigate`.</sub>
+
+<a id="rtwp-feats-force-jump-attack-1"></a>**Force Jump Rank 1 Attack Bonus** = **0 points** · `rtwp.feats.force_jump_attack_1`
+
+Force Jump I adds 0 points to the opening attack roll after a leap.
+
+Rank 1 grants the leap itself and sneak-attack eligibility without an extra attack bonus.
+
+<sub>Source: KOTOR and KOTOR 2 Force Jump I (+0 attack). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-force-jump-attack-2"></a>**Force Jump Rank 2 Attack Bonus** = **2 points** · `rtwp.feats.force_jump_attack_2`
+
+Improved Force Jump adds 2 points to the opening attack roll after a leap.
+
+The bonus applies to the first melee attack immediately following the Force Jump leap.
+
+<sub>Source: KOTOR and KOTOR 2 Improved Force Jump (+2 attack). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-force-jump-attack-3"></a>**Force Jump Rank 3 Attack Bonus** = **4 points** · `rtwp.feats.force_jump_attack_3`
+
+Master Force Jump adds 4 points to the opening attack roll after a leap.
+
+The bonus applies to the first melee attack immediately following the Force Jump leap.
+
+<sub>Source: KOTOR and KOTOR 2 Master Force Jump (+4 attack). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-force-jump-damage-1"></a>**Force Jump Rank 1 Damage Bonus** = **0 points** · `rtwp.feats.force_jump_damage_1`
+
+Force Jump I adds 0 points to the opening damage roll after a leap.
+
+Rank 1 grants the leap itself without extra flat weapon damage.
+
+<sub>Source: KOTOR and KOTOR 2 Force Jump I (+0 damage). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-force-jump-damage-2"></a>**Force Jump Rank 2 Damage Bonus** = **2 points** · `rtwp.feats.force_jump_damage_2`
+
+Improved Force Jump adds 2 points to the opening damage roll after a leap.
+
+The damage bonus applies to the first melee strike of the Force Jump round.
+
+<sub>Source: KOTOR and KOTOR 2 Improved Force Jump (+2 damage). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-force-jump-damage-3"></a>**Force Jump Rank 3 Damage Bonus** = **4 points** · `rtwp.feats.force_jump_damage_3`
+
+Master Force Jump adds 4 points to the opening damage roll after a leap.
+
+The damage bonus applies to the first melee strike of the Force Jump round.
+
+<sub>Source: KOTOR and KOTOR 2 Master Force Jump (+4 damage). Code: `combat_rtwp::feats::force_jump_bonuses`.</sub>
+
+<a id="rtwp-feats-special-attack-defense-1"></a>**Critical Strike Rank 1 Defense Penalty** = **5 points** · `rtwp.feats.special_attack_defense_1`
+
+Critical Strike and Sniper Shot lower the attacker's Defense by 5 points during the round.
+
+The penalty applies as a temporary round modifier for 3 seconds.
+
+<sub>Source: KOTOR and KOTOR 2 Critical Strike and Sniper Shot (-5 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-special-attack-defense-2"></a>**Critical Strike Rank 2 Defense Penalty** = **5 points** · `rtwp.feats.special_attack_defense_2`
+
+Improved Critical Strike and Improved Sniper Shot lower the attacker's Defense by 5 points during the round.
+
+The penalty applies as a temporary round modifier for 3 seconds.
+
+<sub>Source: KOTOR and KOTOR 2 Improved Critical Strike and Improved Sniper Shot (-5 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-special-attack-defense-3"></a>**Critical Strike Rank 3 Defense Penalty** = **5 points** · `rtwp.feats.special_attack_defense_3`
+
+Master Critical Strike and Master Sniper Shot lower the attacker's Defense by 5 points during the round.
+
+The penalty applies as a temporary round modifier for 3 seconds.
+
+<sub>Source: KOTOR and KOTOR 2 Master Critical Strike and Master Sniper Shot (-5 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-special-attack-defense-ms"></a>**Active Feat Defense Penalty Duration** = **3 seconds** (`3000 ms`) · `rtwp.feats.special_attack_defense_ms`
+
+Defense penalties from active combat feats last 3 seconds.
+
+This duration covers Flurry, Rapid Shot, Critical Strike, and Sniper Shot defense penalties.
+
+<sub>Source: KOTOR and KOTOR 2 active feat one-round defense penalty (3.0 seconds). Code: `combat_rtwp::rounds::start_attack`.</sub>
+
+<a id="rtwp-feats-stun-ms"></a>**Critical Strike Stun Duration** = **6 seconds** (`6000 ms`) · `rtwp.feats.stun_ms`
+
+A failed Fortitude save against Critical Strike or Sniper Shot stuns the target for 6 seconds.
+
+Only the first main-hand landed hit of a Critical Strike or Sniper Shot round tests for stun.
+
+<sub>Source: KOTOR and KOTOR 2 Critical Strike and Sniper Shot stun duration (6.0 seconds). Code: `combat_rtwp::rounds::deliver_blow`.</sub>
+
+<a id="rtwp-feats-knockdown-ms"></a>**Power Attack Critical Knockback Duration** = **3 seconds** (`3000 ms`) · `rtwp.feats.knockdown_ms`
+
+In KOTOR 2, a failed Fortitude save against a Power Attack or Power Blast critical hit knocks the target down for 3 seconds.
+
+Only the first main-hand critical hit of a Power Attack or Power Blast round tests for knockback.
+
+<sub>Source: KOTOR 2 Power Attack and Power Blast critical knockback (3.0 seconds). Code: `combat_rtwp::rounds::deliver_blow`.</sub>
+
+<a id="rtwp-feats-rapid-shot-defense-1"></a>**Rapid Shot Rank 1 Defense Penalty** = **4 points** · `rtwp.feats.rapid_shot_defense_1`
+
+Rapid Shot lowers the attacker's Defense by 4 points during the round.
+
+Weapon Rapid Shot properties do not reduce this Defense penalty.
+
+<sub>Source: KOTOR and KOTOR 2 Rapid Shot (-4 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-defense-2"></a>**Rapid Shot Rank 2 Defense Penalty** = **2 points** · `rtwp.feats.rapid_shot_defense_2`
+
+Improved Rapid Shot lowers the attacker's Defense by 2 points during the round.
+
+Weapon Rapid Shot properties do not reduce this Defense penalty.
+
+<sub>Source: KOTOR and KOTOR 2 Improved Rapid Shot (-2 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-defense-3"></a>**Rapid Shot Rank 3 Defense Penalty** = **1 points** · `rtwp.feats.rapid_shot_defense_3`
+
+Master Rapid Shot lowers the attacker's Defense by 1 point during the round.
+
+Weapon Rapid Shot properties do not reduce this Defense penalty.
+
+<sub>Source: KOTOR and KOTOR 2 Master Rapid Shot (-1 Defense). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-attack-1"></a>**Rapid Shot Rank 1 Attack Penalty** = **4 points** · `rtwp.feats.rapid_shot_attack_1`
+
+Rapid Shot lowers the attacker's attack rolls by 4 points during the round.
+
+A blaster with the Rapid Shot property eases this penalty by 1 point.
+
+<sub>Source: KOTOR and KOTOR 2 Rapid Shot (-4 attack). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-attack-2"></a>**Rapid Shot Rank 2 Attack Penalty** = **2 points** · `rtwp.feats.rapid_shot_attack_2`
+
+Improved Rapid Shot lowers the attacker's attack rolls by 2 points during the round.
+
+A blaster with the Rapid Shot property eases this penalty by 1 point.
+
+<sub>Source: KOTOR and KOTOR 2 Improved Rapid Shot (-2 attack). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-attack-3"></a>**Rapid Shot Rank 3 Attack Penalty** = **1 points** · `rtwp.feats.rapid_shot_attack_3`
+
+Master Rapid Shot lowers the attacker's attack rolls by 1 point during the round.
+
+A blaster with the Rapid Shot property eases this penalty by 1 point.
+
+<sub>Source: KOTOR and KOTOR 2 Master Rapid Shot (-1 attack). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-rapid-shot-property-ease"></a>**Rapid Shot Weapon Property Ease** = **1 points** · `rtwp.feats.rapid_shot_property_ease`
+
+A weapon with the Rapid Shot property reduces the Rapid Shot attack penalty by 1 point.
+
+The ease never turns the penalty into a positive attack bonus and does not alter the Defense penalty.
+
+<sub>Source: KOTOR and KOTOR 2 weapon Rapid Shot property (+1 attack ease). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-dual-strike-attack-1"></a>**Dual Strike Rank 1 Attack Bonus** = **2 points** · `rtwp.feats.dual_strike_attack_1`
+
+In KOTOR 2, Dual Strike adds 2 points to attacks when an ally targets the same enemy.
+
+The bonus applies whenever another living party member is actively targeting the same foe.
+
+<sub>Source: KOTOR 2 Dual Strike (+2 attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-feats-dual-strike-attack-2"></a>**Dual Strike Rank 2 Attack Bonus** = **4 points** · `rtwp.feats.dual_strike_attack_2`
+
+In KOTOR 2, Improved Dual Strike adds 4 points to attacks when an ally targets the same enemy.
+
+The bonus applies whenever another living party member is actively targeting the same foe.
+
+<sub>Source: KOTOR 2 Improved Dual Strike (+4 attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-feats-dual-strike-attack-3"></a>**Dual Strike Rank 3 Attack Bonus** = **6 points** · `rtwp.feats.dual_strike_attack_3`
+
+In KOTOR 2, Master Dual Strike adds 6 points to attacks when an ally targets the same enemy.
+
+The bonus applies whenever another living party member is actively targeting the same foe.
+
+<sub>Source: KOTOR 2 Master Dual Strike (+6 attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-feats-sniper-property-attack-tsl"></a>**Sniper Weapon Property Attack Bonus** = **4 points** · `rtwp.feats.sniper_property_attack_tsl`
+
+In KOTOR 2, using Sniper Shot with a weapon that carries the Sniper property adds 4 points to attack rolls.
+
+This bonus applies only in KOTOR 2 when the active feat is Sniper Shot.
+
+<sub>Source: KOTOR 2 Sniper weapon property (+4 attack with Sniper Shot). Code: `combat_rtwp::feats::feat_mods`.</sub>
+
+<a id="rtwp-feats-power-attack-shield-drain-tsl"></a>**Power Attack Extra Shield Drain** = **1 points** · `rtwp.feats.power_attack_shield_drain_tsl`
+
+In KOTOR 2, a Power Attack or Power Blast blow drains 1 extra shield point for each point an energy shield absorbs.
+
+This doubles energy shield depletion against Power Attack and Power Blast hits.
+
+<sub>Source: KOTOR 2 Power Attack energy shield drain rule. Code: `combat_rtwp::d20::mitigate`.</sub>
+
+### <a id="rtwp-party"></a>Party Auras and Items
+
+These rules cover KOTOR 2 passive party attack auras, leader Charisma bonuses, and the free combat item cooldown.
+
+<a id="rtwp-party-crush-opposition-passive-1"></a>**Crush Opposition Tier 1 Penalty** = **1 points** · `rtwp.party.crush_opposition_passive_1`
+
+In KOTOR 2, Crush Opposition III lowers enemies' attack rolls against the party by 1 point.
+
+Crush Opposition passive ranks do not stack with one another.
+
+<sub>Source: KOTOR 2 Crush Opposition III passive aura (-1 enemy attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-party-crush-opposition-passive-2"></a>**Crush Opposition Tier 2 Penalty** = **2 points** · `rtwp.party.crush_opposition_passive_2`
+
+In KOTOR 2, Crush Opposition VI lowers enemies' attack rolls against the party by 2 points.
+
+Crush Opposition passive ranks do not stack with one another.
+
+<sub>Source: KOTOR 2 Crush Opposition VI passive aura (-2 enemy attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-party-inspire-followers-passive-1"></a>**Inspire Followers Tier 1 Bonus** = **1 points** · `rtwp.party.inspire_followers_passive_1`
+
+In KOTOR 2, Inspire Followers III adds 1 point to party members' attack rolls.
+
+Inspire Followers passive ranks do not stack with one another.
+
+<sub>Source: KOTOR 2 Inspire Followers III passive aura (+1 party attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-party-inspire-followers-passive-2"></a>**Inspire Followers Tier 2 Bonus** = **2 points** · `rtwp.party.inspire_followers_passive_2`
+
+In KOTOR 2, Inspire Followers VI adds 2 points to party members' attack rolls.
+
+Inspire Followers passive ranks do not stack with one another.
+
+<sub>Source: KOTOR 2 Inspire Followers VI passive aura (+2 party attack). Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-party-pc-cha-attack-bonus-tsl"></a>**Leader Charisma Bonus to Companions** = **true** · `rtwp.party.pc_cha_attack_bonus_tsl`
+
+In KOTOR 2, the player character's signed Charisma modifier can apply to active companions' attack rolls.
+
+Both positive and negative Charisma modifiers apply to companions fighting alongside the player character.
+
+<sub>Source: KOTOR 2 party leader Charisma companion attack bonus. Code: `combat_rtwp::d20::attack_bonus`.</sub>
+
+<a id="rtwp-party-free-item-cooldown-ms"></a>**Free Inventory Item Cooldown** = **3 seconds** (`3000 ms`) · `rtwp.party.free_item_cooldown_ms`
+
+The free inventory item used during combat refreshes every 3 seconds.
+
+Each character may use one item from the inventory screen per round without spending its combat round.
+
+<sub>Source: KOTOR and KOTOR 2 one free inventory item per combat round (3.0 seconds). Code: `combat_rtwp::Rules::free_item_cooldown_ms`.</sub>
+
+<a id="rtwp-party-item-inject-impact-ms"></a>**Consumable Use Impact Delay** = **0.75 seconds** (`750 ms`) · `rtwp.party.item_inject_impact_ms`
+
+Medpacs, antidotes, stims, droid repair kits, and squad recovery stims used from the action bar apply their effect 0.75 seconds after the animation starts.
+
+If the user dies, is incapacitated, or cancels the action by moving before this threshold, the item is not consumed and its effect does not apply.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell threshold for medical, adrenaline, droid repair, and squad recovery items (750 ms). Code: `combat_rtwp::Rules::item_inject_impact_ms`.</sub>
+
+<a id="rtwp-party-item-inject-duration-ms"></a>**Consumable Use Animation Length** = **1.5 seconds** (`1500 ms`) · `rtwp.party.item_inject_duration_ms`
+
+The Classic action-bar item use animation for medpacs, stims, droid repair kits, squad recovery stims, and grenades runs for 1.5 seconds.
+
+The character finishes playing the animation after the effect or grenade release threshold.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell duration for medical, adrenaline, droid repair, squad recovery, and grenade items (1500 ms). Code: `combat_rtwp::Rules::item_inject_duration_ms`.</sub>
+
+<a id="rtwp-party-item-shield-impact-ms"></a>**Energy Shield Activation Delay** = **0.6 seconds** (`600 ms`) · `rtwp.party.item_shield_impact_ms`
+
+Energy shields activated from the action bar take effect 0.6 seconds after the activation animation starts.
+
+If the user is stopped before this threshold, the shield charge is not consumed.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell threshold for forearm energy shields (600 ms). Code: `combat_rtwp::Rules::item_shield_impact_ms`.</sub>
+
+<a id="rtwp-party-item-shield-duration-ms"></a>**Energy Shield Animation Length** = **1 second** (`1000 ms`) · `rtwp.party.item_shield_duration_ms`
+
+The Classic energy shield activation animation runs for 1 second.
+
+Energy shields play the activate clip for one second before returning to the ready stance.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell duration for forearm energy shields (1000 ms). Code: `combat_rtwp::Rules::item_shield_duration_ms`.</sub>
+
+<a id="rtwp-party-grenade-far-release-ms"></a>**Long Grenade Throw Release Delay** = **0.8 seconds** (`800 ms`) · `rtwp.party.grenade_far_release_ms`
+
+A grenade thrown at a target at least 10 meters away leaves the hand 0.8 seconds after the throw animation begins.
+
+The grenade is deducted from inventory and spawned as a ballistic projectile at this threshold.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell release threshold for throwgren (800 ms). Code: `combat_rtwp::Rules::grenade_far_release_ms`.</sub>
+
+<a id="rtwp-party-grenade-near-release-ms"></a>**Short Grenade Throw Release Delay** = **0.7 seconds** (`700 ms`) · `rtwp.party.grenade_near_release_ms`
+
+A grenade thrown at a target closer than 10 meters leaves the hand 0.7 seconds after the close throw animation begins.
+
+Targets closer than the near-range threshold use the shorter throwgren1 clip and release earlier.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell release threshold for throwgren1 (700 ms). Code: `combat_rtwp::Rules::grenade_near_release_ms`.</sub>
+
+<a id="rtwp-party-grenade-near-range-m"></a>**Short Grenade Throw Distance** = **10 m** · `rtwp.party.grenade_near_range_m`
+
+Grenade throws aimed at targets closer than 10 meters play the close throw animation.
+
+Throws at or beyond this distance play the long throw animation.
+
+<sub>Source: KOTOR 1 CSWSCreature::AIActionItemCastSpell near-throw distance cutoff (10.0 meters). Code: `combat_rtwp::Rules::grenade_near_range_cm`.</sub>
+
+<a id="rtwp-party-grenade-range-m"></a>**Grenade Throw Range** = **28 m** · `rtwp.party.grenade_range_m`
+
+A character walks within 28 meters with line of sight before throwing a grenade.
+
+This matches the long spell range row used by every grenade in spells.2da.
+
+<sub>Source: KOTOR 1 spells.2da range L and ranges.2da long range (28.0 meters). Code: `combat_rtwp::Rules::grenade_range_cm`.</sub>
 
 ## <a id="scripts"></a>Scripts
 

@@ -31,12 +31,10 @@ screenshot combat
 module = "danm13"
 at = "172,74,13.3,180"
 class = "jedi"
-profile = "profiles/classic-k1.toml"
 
 [stage.tsl]
 module = "102per"
 class = "jedi"
-profile = "profiles/classic-tsl.toml"
 
 [[expect]]
 at = "engaged"

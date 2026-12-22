@@ -250,6 +250,17 @@ fn class(tables: &mut Tables, classes: &TwoDa, row: usize) -> Class {
                 class.pc_granted.push(feat as u16);
             }
         }
+        // TSL also grants War Veteran to the player character at creation,
+        // even though `feat.2da` leaves its `*_pc_granted` cells at -1.
+        let war_veteran = sim::combat::sheet::feats::WAR_VETERAN;
+        if table.column(&format!("{feats}_pc_granted")).is_some()
+            && table
+                .text(usize::from(war_veteran), "label")
+                .is_some_and(|label| label.eq_ignore_ascii_case("WAR_VETERAN"))
+            && !class.pc_granted.contains(&war_veteran)
+        {
+            class.pc_granted.push(war_veteran);
+        }
         let list = format!("{feats}_list");
         let picked = rows.filter(|&feat| {
             table

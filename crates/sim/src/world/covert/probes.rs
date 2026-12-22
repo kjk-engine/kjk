@@ -144,9 +144,90 @@ pub(crate) fn stealth_mode() -> Vec<(&'static str, Result<String, String>)> {
         let mut k1_no_rank = world(with_feat(0, 97))?;
         let (k1_zero_told, k1_zero_last) = steps(&mut k1_no_rank, 1, 3, press(buttons::STEALTH), 0);
 
-        let mut tsl_no_rank = world_on(tsl_level, with_feat(0, 201))?;
+        let mut tsl_no_rank = world_on(tsl_level.clone(), with_feat(0, 201))?;
         let (tsl_zero_told, tsl_zero_last) =
             steps(&mut tsl_no_rank, 1, 3, press(buttons::STEALTH), 0);
+
+        let with_power = |stealth: u8, power: u16| {
+            let mut sheet = sneak(stealth, false);
+            sheet.powers = sheet.powers.with(power);
+            sheet
+        };
+        let mut tsl_camo = world_on(
+            tsl_level.clone(),
+            with_power(4, crate::combat::spells::FORCE_POWER_FORCE_CAMOUFLAGE),
+        )?;
+        let (tsl_camo_told, tsl_camo_last) = steps(&mut tsl_camo, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut tsl_camo_zero = world_on(
+            tsl_level.clone(),
+            with_power(0, crate::combat::spells::FORCE_POWER_FORCE_CAMOUFLAGE),
+        )?;
+        let (tsl_camo_zero_told, tsl_camo_zero_last) =
+            steps(&mut tsl_camo_zero, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut tsl_improved_camo = world_on(
+            tsl_level.clone(),
+            with_power(
+                0,
+                crate::combat::spells::FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE,
+            ),
+        )?;
+        let (tsl_imp_told, tsl_imp_last) =
+            steps(&mut tsl_improved_camo, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut tsl_master_camo = world_on(
+            tsl_level,
+            with_power(
+                0,
+                crate::combat::spells::FORCE_POWER_MASTER_FORCE_CAMOUFLAGE,
+            ),
+        )?;
+        let (tsl_master_told, tsl_master_last) =
+            steps(&mut tsl_master_camo, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut k1_camo_power = world(with_power(
+            5,
+            crate::combat::spells::FORCE_POWER_FORCE_CAMOUFLAGE,
+        ))?;
+        let (k1_camo_told, k1_camo_last) =
+            steps(&mut k1_camo_power, 1, 3, press(buttons::STEALTH), 0);
+
+        let imp_sheet = with_power(
+            3,
+            crate::combat::spells::FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE,
+        );
+        let master_sheet = with_power(
+            3,
+            crate::combat::spells::FORCE_POWER_MASTER_FORCE_CAMOUFLAGE,
+        );
+        let base_rank = crate::stealth::rank(
+            None,
+            &sneak(3, false),
+            &sneak(3, false),
+            skills::STEALTH,
+            true,
+        );
+        let imp_rank = crate::stealth::rank(None, &imp_sheet, &imp_sheet, skills::STEALTH, true);
+        let master_rank =
+            crate::stealth::rank(None, &master_sheet, &master_sheet, skills::STEALTH, true);
+        let bonus_ok = imp_rank == base_rank + rules::force::routines::CAMOUFLAGE_BONUS[0]
+            && master_rank == base_rank + rules::force::routines::CAMOUFLAGE_BONUS[1];
+
+        let empty_prereqs = std::collections::BTreeMap::new();
+        let no_hostile = |_: u16| false;
+        let bar_tsl = crate::combat::bar::assignable(
+            &with_power(0, crate::combat::spells::FORCE_POWER_FORCE_CAMOUFLAGE),
+            &crate::combat::bar::Rules {
+                hostile: &no_hostile,
+                prerequisites: &empty_prereqs,
+                library: None,
+                game: crate::combat::passive::Game::Tsl,
+                mines: false,
+                devices: &[],
+            },
+        )
+        .contains(&crate::combat::bar::Content::Stealth);
 
         Ok((
             on(&k1_last)
@@ -158,14 +239,33 @@ pub(crate) fn stealth_mode() -> Vec<(&'static str, Result<String, String>)> {
                 && !on(&k1_zero_last)
                 && refused(&k1_zero_told, lines::CANNOT_USE_SKILL)
                 && !on(&tsl_zero_last)
-                && refused(&tsl_zero_told, lines::CANNOT_USE_SKILL),
+                && refused(&tsl_zero_told, lines::CANNOT_USE_SKILL)
+                && on(&tsl_camo_last)
+                && refused(&tsl_camo_told, lines::STEALTH_ON)
+                && on(&tsl_camo_zero_last)
+                && refused(&tsl_camo_zero_told, lines::STEALTH_ON)
+                && on(&tsl_imp_last)
+                && refused(&tsl_imp_told, lines::STEALTH_ON)
+                && on(&tsl_master_last)
+                && refused(&tsl_master_told, lines::STEALTH_ON)
+                && !on(&k1_camo_last)
+                && refused(&k1_camo_told, lines::CANNOT_USE_SKILL)
+                && bonus_ok
+                && bar_tsl,
             format!(
-                "k1 {:?}, tsl {:?}, tsl row 97 {:?}, k1 rank 0 {:?}, tsl rank 0 {:?}",
+                "k1 {:?}, tsl {:?}, tsl row 97 {:?}, k1 rank 0 {:?}, tsl rank 0 {:?}, \
+                 tsl camo {:?}, tsl camo rank 0 {:?}, imp {:?}, master {:?}, k1 power 156 {:?}, \
+                 ranks {base_rank}/{imp_rank}/{master_rank}, bar_tsl {bar_tsl}",
                 on(&k1_last),
                 on(&tsl_last),
                 on(&cut_last),
                 on(&k1_zero_last),
-                on(&tsl_zero_last)
+                on(&tsl_zero_last),
+                on(&tsl_camo_last),
+                on(&tsl_camo_zero_last),
+                on(&tsl_imp_last),
+                on(&tsl_master_last),
+                on(&k1_camo_last),
             ),
         ))
     });
@@ -800,7 +900,7 @@ impl Keyed {
     }
 
     /// The command's buttons and holds on a step `ms` after the press.
-    fn keys(self, ms: u64) -> (u16, u8) {
+    fn keys(self, ms: u64) -> (u16, u16) {
         if self.held_ms.is_some_and(|held| ms >= held) {
             return (0, 0);
         }

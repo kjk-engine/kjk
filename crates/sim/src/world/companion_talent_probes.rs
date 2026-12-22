@@ -19,8 +19,16 @@
 //!
 //! The enemy's cases (`enemy_probes`, `kjk sim probes --only "enemy
 //! talents"`) are run the same way:
-//! - an enemy's generic combat script drops a Force power and a medpac,
-//!   because the engine chooses both for an enemy;
+//! - an enemy's generic combat script drops a Force power, because the
+//!   engine chooses it for an enemy; when the power targeted an enemy,
+//!   the creature queues an attack on that enemy so it enters combat even
+//!   without a prior fight target; when it targeted an ally, it does not
+//!   attack the ally;
+//! - the same script drops a medpac that an enemy fighting the player uses
+//!   on itself, because the engine chooses that too;
+//! - a hurt enemy that fights no one keeps the medpac it uses on itself,
+//!   and then carries one medpac fewer, because the engine chooses only for
+//!   an enemy that fights someone;
 //! - the same script's feat becomes an attack on the feat's target, and the
 //!   script keeps a droid's own weapon;
 //! - a feat from a script that is not in the list is kept;
@@ -77,14 +85,16 @@ const POWERS: i32 = 1;
 const HEALING: i32 = 2;
 const FEATS: i32 = 4;
 
-/// The medpacs the party carries at the start.
+/// The medpacs that the caller's side carries at the start. The party
+/// carries them for the companion, and the enemy carries its own.
 const MEDPACS: u16 = 3;
 
-/// The companion's hit points in the medpac case.
+/// The caller's hit points in a case where it is hurt.
 const HURT_HP: i32 = 5;
 
 const MATE: &str = "probe_mate";
 const FOE: &str = "probe_foe";
+const ALLY: &str = "probe_ally";
 
 /// The routines the scripts call. The talent types are needed. Without
 /// them, the excluded type -1 of `GetCreatureTalentBest` matches every
@@ -128,6 +138,7 @@ const SHIELD_ON_SELF: &str = "probe_shield_on_self";
 /// a boss's own scripts that the survey of 19 November 2026 found queuing
 /// a talent. Each uses a talent on the player or on the enemy itself.
 const GENERIC_POWER: &str = "k_def_probe_power";
+const GENERIC_POWER_ON_ALLY: &str = "k_def_probe_power_on_ally";
 const GENERIC_FEAT: &str = "k_def_probe_feat";
 const GENERIC_MEDPAC: &str = "k_def_probe_medpac";
 const GENERIC_STUN_RAY: &str = "k_def_probe_stun_ray";
@@ -160,6 +171,7 @@ fn scripts() -> Result<Vec<(&'static str, fmt_odyssey::ncs::Ncs)>, String> {
     };
     let named = |row: u16| call("TalentSpell", [Expr::Int(i32::from(row))]);
     let foe = || call("GetObjectByTag", [Expr::String(FOE.into()), Expr::Int(0)]);
+    let ally = || call("GetObjectByTag", [Expr::String(ALLY.into()), Expr::Int(0)]);
     let pc = || call("GetFirstPC", []);
     let used = |talent: Expr, on: Expr| vec![call("ActionUseTalentOnObject", [talent, on])];
     let cast = call(
@@ -193,6 +205,7 @@ fn scripts() -> Result<Vec<(&'static str, fmt_odyssey::ncs::Ncs)>, String> {
         (STUN_RAY_ON_FOE, used(named(STUN_RAY), foe())),
         (SHIELD_ON_SELF, used(named(SHIELD), Expr::Me)),
         (GENERIC_POWER, used(named(POWER), pc())),
+        (GENERIC_POWER_ON_ALLY, used(named(POWER), ally())),
         (GENERIC_FEAT, used(found(FEATS), pc())),
         (GENERIC_MEDPAC, used(named(MEDPAC), Expr::Me)),
         (GENERIC_STUN_RAY, used(named(STUN_RAY), pc())),
@@ -247,8 +260,9 @@ enum Caller {
 /// is the caller's AI hook (its heartbeat) or a plain script. It says
 /// whether the caller is hurt first and whether the caller is a droid. It
 /// says whether the caller holds a pistol (`gunner`), whether the enemy is
-/// hostile and aims at the player from the start (`aims`), and whether its scripts set it to attack with its weapon
-/// only. It says what the case must see.
+/// hostile (`hostile`), whether the enemy is hostile and aims at the player
+/// from the start (`aims`), and whether its scripts set it to attack with its
+/// weapon only. It says what the case must see.
 struct Case {
     name: &'static str,
     script: &'static str,
@@ -257,6 +271,7 @@ struct Case {
     hurt: bool,
     droid: bool,
     gunner: bool,
+    hostile: bool,
     aims: bool,
     attacks_only: bool,
     wanted: fn(&Seen) -> bool,
@@ -272,6 +287,7 @@ const PLAIN: Case = Case {
     hurt: false,
     droid: false,
     gunner: false,
+    hostile: false,
     aims: false,
     attacks_only: false,
     wanted: |_| false,
@@ -292,13 +308,13 @@ struct Seen {
     fired_with_talent: bool,
     /// The caller fired a gun's feat special.
     fired: bool,
-    /// The medpacs the party had at the end.
+    /// The medpacs the caller's side had at the end.
     medpacs: u16,
 }
 
 /// The proving ground with the companion `MATE` in the player's party and
-/// `FOE` beside it. Each knows `POWER`, and the party carries `MEDPACS`
-/// medpacs. The case's caller runs its script once at the start.
+/// `FOE` beside it. Each knows `POWER`, and the caller's side carries
+/// `MEDPACS` medpacs. The case's caller runs its script once at the start.
 fn run(case: &Case) -> Result<Seen, String> {
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
@@ -330,6 +346,16 @@ fn run(case: &Case) -> Result<Seen, String> {
             scripts: hooks,
             ..ObjectData::creature(tag, tag, at, sheet)
         }));
+    }
+    let with_ally = case.script == GENERIC_POWER_ON_ALLY;
+    if with_ally {
+        let at = [x + 4.5, y, z];
+        data.placements.push(Placement::Own(ObjectData::creature(
+            ALLY,
+            ALLY,
+            at,
+            jedi(false, false),
+        )));
     }
     let mut spells = vec![Talent::default(); size];
     spells[usize::from(POWER)] = Talent {
@@ -394,9 +420,6 @@ fn run(case: &Case) -> Result<Seen, String> {
     let fighter = mate.fighter.as_mut().ok_or("a companion without a fight")?;
     fighter.mind.leader = Some(Seat(0));
     fighter.faction = Some(crate::combat::sheet::factions::PLAYER);
-    if case.hurt {
-        fighter.hp = HURT_HP;
-    }
     let mate = mate.id;
     state.party.available.insert(
         0,
@@ -416,21 +439,40 @@ fn run(case: &Case) -> Result<Seen, String> {
         .iter_mut()
         .find(find(first + 1))
         .ok_or("no enemy")?;
-    if case.aims
+    if (case.aims || case.hostile)
         && let Some(fighter) = foe.fighter.as_mut()
     {
         fighter.faction = Some(factions::HOSTILE_1);
-        fighter.target = Some(player);
-        fighter.combat_until = u64::MAX / 2;
+        if case.aims {
+            fighter.target = Some(player);
+            fighter.combat_until = u64::MAX / 2;
+        }
     }
     let foe = foe.id;
-    let medpacs = state
-        .make_item(&items, "medpac", PARTY, MEDPACS, None)
-        .ok_or("no medpac")?;
-    let caller = match case.caller {
-        Caller::Mate => mate,
-        Caller::Foe => foe,
+    if with_ally {
+        let ally = start
+            .entities
+            .iter_mut()
+            .find(find(first + 2))
+            .ok_or("no ally")?;
+        if let Some(fighter) = ally.fighter.as_mut() {
+            fighter.faction = Some(factions::HOSTILE_1);
+        }
+    }
+    let (caller, holder) = match case.caller {
+        Caller::Mate => (mate, PARTY),
+        Caller::Foe => (foe, foe.0),
     };
+    if case.hurt {
+        let hurt = (start.entities.iter_mut())
+            .find(|entity| entity.id == caller)
+            .and_then(|entity| entity.fighter.as_mut())
+            .ok_or("a caller without a fight")?;
+        hurt.hp = HURT_HP;
+    }
+    let medpacs = state
+        .make_item(&items, "medpac", holder, MEDPACS, None)
+        .ok_or("no medpac")?;
     state
         .pending
         .push(Pending::new(case.script, ObjectId(caller.0)));
@@ -563,11 +605,25 @@ const ENEMY: Case = Case {
     caller: Caller::Foe,
     ..PLAIN
 };
-const ENEMY_CASES: [Case; 13] = [
+const ENEMY_CASES: [Case; 16] = [
     Case {
         name: "generic_power_dropped",
         script: GENERIC_POWER,
         wanted: |seen| !seen.talent,
+        ..ENEMY
+    },
+    Case {
+        name: "generic_power_attacks_without_a_target",
+        script: GENERIC_POWER,
+        hostile: true,
+        wanted: |seen| seen.attack && !seen.talent,
+        ..ENEMY
+    },
+    Case {
+        name: "generic_power_on_ally_does_not_attack_ally",
+        script: GENERIC_POWER_ON_ALLY,
+        hostile: true,
+        wanted: |seen| !seen.talent && !seen.attack,
         ..ENEMY
     },
     Case {
@@ -628,7 +684,15 @@ const ENEMY_CASES: [Case; 13] = [
     Case {
         name: "generic_medpac_dropped",
         script: GENERIC_MEDPAC,
-        wanted: |seen| !seen.talent,
+        aims: true,
+        wanted: |seen| !seen.talent && seen.medpacs == MEDPACS,
+        ..ENEMY
+    },
+    Case {
+        name: "generic_medpac_used_without_a_target",
+        script: GENERIC_MEDPAC,
+        hurt: true,
+        wanted: |seen| seen.talent && seen.medpacs + 1 == MEDPACS,
         ..ENEMY
     },
     Case {

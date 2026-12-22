@@ -17,6 +17,7 @@ use super::SimWorld;
 use crate::combat::Sheet;
 use crate::combat::ai::Mind;
 use crate::input::{Command, Seat, TickInput, buttons};
+use crate::math::{DetFloat as _, fmax};
 use crate::module::{Body, ObjectData, ObjectKind, Placement};
 use crate::probe::{Checks, check};
 use crate::snapshot::{Kind, SimId};
@@ -418,7 +419,7 @@ fn legless(put: &mut impl FnMut(&'static str, bool, String)) {
                     .iter()
                     .find(|entity| entity.id == run.host);
                 let ps = ps.and_then(|entity| entity.player);
-                highest = highest.max(ps.map_or(ground, |ps| ps.origin[2]));
+                highest = highest.fmax(ps.map_or(ground, |ps| ps.origin[2]));
                 crouched |= ps.is_some_and(|ps| ps.ducked());
             }
         }
@@ -515,7 +516,7 @@ fn keeps_pace(put: &mut impl FnMut(&'static str, bool, String)) {
             run.speed(run.buddy)
         })
         .collect();
-    let fastest = speeds.iter().copied().fold(0.0, f32::max);
+    let fastest = speeds.iter().copied().fold(0.0, fmax);
     let late = &speeds[speeds.len() / 2..];
     let pace = late.iter().sum::<f32>() / late.len() as f32;
     put(
@@ -561,7 +562,7 @@ fn follows_through_force_jump(put: &mut impl FnMut(&'static str, bool, String)) 
         let was = run.origin(run.buddy);
         run.hold(jump, STEP_MS);
         let height = run.origin(run.host).map_or(0.0, |at| at[2] - floor);
-        peak = peak.max(height);
+        peak = peak.fmax(height);
         if height > drop
             && let (Some(was), Some(now)) = (was, run.origin(run.buddy))
         {

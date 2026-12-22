@@ -206,6 +206,10 @@ should confirm this difference.
 | R21 | kjk-report-20261210-063157 | G | The action mode's roll attack snaps into the combat-ready stance | Checked |
 | R22 | kjk-report-20261210-063234 | A | The grenade icon over enemies has a blue outline | Checked |
 | R23 | kjk-report-20261210-063323 | A | The hover jumps between enemies in a crowd | Checked |
+| V1 | none | D | The Jedi of the end_cut04 duel never uses its medpac after an imported save | Checked and fixed |
+
+V1 is not one of the owner's reports. The work on importing original saves
+found it on 13 December 2026, and its section is the last one in this file.
 
 The areas are:
 - **A.** Targeting, the reticle and the HUD.
@@ -789,7 +793,7 @@ These changes belong in the engine, in `target_state` in `crates/ui/src/screens/
   - kjk already maps KOTOR 2's highlight colour to K1's yellow for layout colours (`recolour_palette_with`, `skin.rs` lines 155-173). It does not do this for texture pixels.
 - **Three columns.** A hostile should always get three columns. An empty column should be drawn at half opacity with no icon. `build_classic_hostile_actions` should keep empty columns in their place instead of dropping them.
 
-**Test.** A probe in `crates/ui/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
+**Test.** A probe in `crates/ui_probes/src/probes/hud.rs`, called from an approved test in `crates/approved_tests/tests/`, should render the target block of a hostile with three columns and no pointer over it.
 - It should check that the three frames use the same texture and the same tint.
 - A second case puts the pointer on column 1. It checks that only column 1 uses the highlight texture.
 - A third case has an empty power column. It checks that column 1 is drawn at half opacity and that column 2 shows the grenade.
@@ -995,7 +999,7 @@ The owner wrote "there is something about the door/footlocker ui tooltip that se
 - `floated` should also pass the plain-card rule into the block height (hud.rs:727). A block that shows no buttons then ends at the health bar, as K1's does.
 - If R5's change is made, an unlocked door or footlocker has no actions, and `floated` already ends the block at the health bar. This change to `floated` is needed only while the Classic mode keeps Open as a hidden action.
 - I checked only K1. I did not check TSL's layout or executable. A TSL decompilation would show whether TSL sizes its name bar the same way.
-- A test would be a UI probe in crates/ui/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
+- A test would be a UI probe in crates/ui_probes/src/probes/hud.rs, called from an approved test in crates/approved_tests/tests/. The probe lays out the block for a door named "Door" with one hidden action. It would check three things:
   - LBL_NAMEBG is one text line tall.
   - PB_HEALTH starts 1 layout pixel under it.
   - The floated block ends at the health bar, with its bottom edge 32 physical pixels above the menu point. The probe passes a pixel size of 1.0, as the existing probes do, so the test expects 32 layout pixels.
@@ -1205,7 +1209,7 @@ These tests would prove the fix. Each one is a case in an approved test in `crat
 - In the action combat, a lightsaber blocks the player's swing. Nothing floats.
 - An enemy misses the player, in melee or with a blaster. Nothing floats.
 - The player misses with a blaster. Nothing floats.
-- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/phase5_2_sim_abi_v7.rs` lines 817 and 966).
+- The approved tests that expect a mod miss float need to change (`crates/approved_tests/tests/suite/phase5_2_sim_abi_v7.rs` lines 817 and 966).
 
 ### R10. Sith troopers killed at once
 
@@ -1494,7 +1498,7 @@ How a scripted shot reaches kjk's combat:
 5. The attacker's AI presses ATTACK in `minds::scene_attack` (`minds.rs` 3135-3201, the button at lines 3194-3199). It presses on only one step for each shot (line 3151). That step is the one whose time falls between the shot time and one step later. A shot that the script marks as a hit is aimed at the target's chest. The other shots are aimed past the shoulder (lines 3170-3191). `minds` stores the command at line 2279.
 6. `move_actors` reads that command back (`crates/sim/src/world/movement.rs` 784-796, and `crates/sim/src/world.rs` 1821-1837). When the ground movement is on, it calls `sanitize_ground_nav_command` on the command (`movement.rs` 828-830). That function clears ATTACK, ALT_ATTACK and SABER_STYLE, and the BLOCK, KICK, GRAB and FEAT flags (`crates/sim/src/world/ground_nav.rs` 655-659). `move_actors` is its only caller. The cleared command is stored at `movement.rs` 910.
 7. The firing step (`crates/sim/src/world/firing.rs`) fires only when ATTACK is pressed in that stored command (lines 443 and 458). It has no check of its own on the combat mode. So it never sees the press, and it spawns no `Missile`. A scene attacker would otherwise fire whether or not its gun's own refire time has passed (lines 432-442).
-8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game/src/combat_fx.rs` 939-986).
+8. If a missile were spawned, the view would draw it, as it draws every missile in the snapshot that comes from a blaster (`crates/game_effects/src/combat_fx.rs` 939-986).
 
 The check for a put-away gun (`firing.rs` 386-390) is not the cause. `weapon_away` is true only when the fighter has no target and its combat timer has run out (`crates/sim/src/combat/fighter.rs` 862-873). In a scene, `minds` already sets each shooter's target and combat timer from its queued attack (step 4), so `weapon_away` is false.
 
@@ -1754,7 +1758,7 @@ So this was an ordinary fight in the Classic mode, not a scripted scene.
 In the Classic mode, a blaster shot is drawn from the Classic mode's record of the exchange of blows, and that code never asks for the shot sound. I am sure of this, because the code shows it plainly.
 
 **How kjk plays blaster sounds.**
-- The shot sound is asked for in one place only, the function `flash` (`crates/game/src/combat_fx.rs` 1409-1436).
+- The shot sound is asked for in one place only, the function `flash` (`crates/game_effects/src/combat_fx.rs` 1409-1436).
   - It plays the weapon's `shotsound0` on the weapon sound channel. A Power Blast uses `shotsound1`.
   - It also queues the muzzle flash.
 - `flash` is called in two places.
@@ -1814,7 +1818,7 @@ The fix belongs in the engine's view, in `combat_fx`, because that is where the 
 
 **The test.**
 - Add a probe to `combat_fx` behind the `probes` feature, in the same way as `floaty_view::damage_probes`. Call it from an approved test in `crates/approved_tests/tests/`. The probe passes the view a `BlasterFire` exchange fired by another character. The test checks that `cb_sh_blast1` is asked for on the weapon sound channel at the exchange's fire time.
-- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
+- Add a check to the Classic test of a sample fight (`crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`). A round of ranged attacks should ask for as many shot sounds as the attacker's discharge row has shots.
 
 **What kjk keeps, and where it differs on purpose.**
 - kjk keeps the small random changes it makes to the pitch and loudness of each shot (`FIRE_RATE`, `FIRE_GAIN`, `FIRE_SHARE`).
@@ -1975,8 +1979,8 @@ The kjk code explains why both things happened at once.
 
 - `cull_rooms` picks the visible rooms in the Update schedule, from the camera's transform (`crates/game/src/scene.rs` lines 452, 4243 and 4267 to 4273). The dialogue camera is moved later, in PostUpdate, by `place_camera` (`crates/game/src/play_view.rs` lines 663 to 729 and 4677 to 4741). So on the frame of a cut, the rooms are still the ones for the previous frame's camera. The bridge room is hidden on that frame, and Carth, who is not culled by rooms, is drawn against black.
 - A placed camera line cuts to its camera at once (`play_view.rs` lines 3405 to 3442 and 4659 to 4671). The video effect turns on with the line (`crates/game/src/video_effect.rs` lines 112 to 161). So the first frame of the cut is also the first frame that needs the video effect pipeline.
-- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
-- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
+- Carth is now the character nearest the camera, so his dangly mesh enters the shadow tiles (`crates/game_render/src/shadow_tiles.rs` lines 1 to 40 and line 1640). That needs the DANGLY pipeline.
+- On macOS, Bevy compiles a missing pipeline on the render thread, and the picture stops while it does (`crates/game_render/src/warmup.rs` lines 1 to 7). The warm-up did not include these two pipelines, so the log names them with the `LATE_PIPELINE` message (`warmup.rs` line 111 and lines 991 to 1060).
 - The next frame drew the bridge with the right rooms and the effect.
 
 Two other causes are ruled out. The room occlusion queries already reset on a camera cut (`crates/game/src/room_queries.rs` lines 1 to 37 and 75 to 80). Before the cut, Carth was about 141 m from the camera. That is inside the 150 m range in which kjk poses characters (`crates/game/src/cast.rs` lines 106 to 133), so his pose is updated.
@@ -2088,7 +2092,7 @@ The pause fix belongs in the Classic mod. The fix for the frozen pose belongs in
 
 1. Fix the Enemy Sighted pause with the one combined fix in R15 Part 4, which covers this report too.
 2. Fix the frozen hit reaction pose as described in R9.
-3. Add an approved test in `crates/approved_tests/tests/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
+3. Add an approved test in `crates/approved_tests/tests/suite/phase5_5_classic_rtwp_slice.rs`, or in a new test file next to it. It queues an attack on a Sith 21 m away, runs for 1 s with the pause rules on, and asserts that the player's distance to the target fell by at least 3 m. kjk's run speed is 4.0 m/s (`crates/sim/src/world/ground_nav.rs` lines 29 to 35). The tests of the Enemy Sighted pause are part of the test in R15 Part 4.
 4. To rule out the two other paths, replay this report's flight recording with a trace of the player's walk goal and the mod's NAV flag.
 
 kjk's own melee distances differ from the original by a few tenths of a metre. That difference is listed at the end of this section and is not part of this fix.
@@ -2214,7 +2218,7 @@ This matches the owner's report and the two reports that name Enemy Sighted.
 The mod's own text describes this behaviour on purpose.
 The setting's description in `mods/kotor-classic-rtwp/mod.toml` lines 230-234 says the pause fires "when a hostile character first comes within sight of the party".
 The design spec in `docs/rtwp-cleanroom-spec.md` line 386 says it "fires once per newly spotted hostile group/creature".
-The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
+The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
 
 I am highly confident in this cause. The code path is short, the two named reports show the pause in combat, and the pause timing in the log matches soldiers arriving.
 
@@ -2320,7 +2324,7 @@ This is the one combined fix for the Enemy Sighted pause. It also covers R14, wh
 6. When a conversation starts, clear the flag. The time stays as it is. An enemy still in view after the conversation then pauses the game once, if the character is out of combat.
 7. Store the flag and the time in a small party component that survives a save, a load and a co-op snapshot. The actor rows use a fixed encoding (`mods/kotor-classic-rtwp/wasm/src/state.rs` lines 200-225 and 348-372), so a new party component is the cleanest place. When the mode turns on, set the flag if an enemy is already in view, so that turning the mode on during a fight does not pause the game.
 8. Co-op is not settled by the original, which is single-player. The suggested rule is that any player-controlled character's sight counts, that the party shares the one memory, and that the in-combat test uses the character who sees the enemy.
-9. Fix the Enemy Sighted case in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
+9. Fix the Enemy Sighted case in `crates/approved_tests/tests/suite/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
    - The player character is out of combat and an enemy comes into view within 30 m. The game pauses once with reason 1.
    - The player character is in combat and a new enemy comes into view. The game does not pause.
    - A second enemy comes into view while the first is still in view. The game does not pause.
@@ -2500,3 +2504,630 @@ Tests:
   - The replay with screenshots is in `20261210-065506-74515`.
   - The Dantooine runs are in `20261210-070616-86384` (Classic on, then off), `20261210-070620-86412` (Classic never on) and `20261210-071023-90340` (weapons drawn in the Classic mode).
   - The run from the report's save is in `20261210-070437-83935`.
+
+## Edge of Darkness reports (13 December 2026)
+
+The mod author of KotOR IV: Edge of Darkness (EoD) sent two in-game bug reports from kjk v0.25.0 on Windows, in the Discord thread about the mod. Both come from module 091EBO, EoD's Ebon Hawk. EoD is a TSL mod, so both causes were checked in the Mac TSL binary, which keeps its symbol names. These two fixes are made on branch `fix/eod-hawk-dialogs-upcrystals`.
+
+### E1. Two conversations on the Ebon Hawk never start (kjk-report-20261213-204922)
+
+#### 1. Reported problem
+
+The player talks to Darth Tyrus, an NPC with a Sith head, and nothing happens. His conversation `dtyrus.dlg` should start. The mod author says that a second NPC on the Hawk has the same problem.
+
+#### 2. What we think the problem is
+
+Darth Tyrus is placed from EoD's `dtyrus.utc`. It is a copy of Kreia's template, with tag `dtyrus`, conversation `dtyrus` and TSL's own `k_hen_kreiadlg` as its dialogue script. That script checks whether `GetModuleName()` is "003EBO" and the global `262TEL_Escape_Telos` is 0. If both are true, it starts Kreia's conversation `003Kreia`. Otherwise it starts the creature's own conversation.
+
+EoD's module 091EBO reuses 003EBO's `module.ifo`. Its `Mod_Name` is talk table line 75791, which reads "003EBO". kjk's `GetModuleName` answered with `Mod_Name` in both games (`crates/sim/src/script/engine.rs`). So the script took the Kreia branch, and `003kreia.dlg` does not exist in 091EBO, so nothing started. EoD never sets `262TEL_Escape_Telos` before this point.
+
+The second NPC is Titus (`titus.utc`, tag `Atton`). His dialogue script is TSL's own `k_hen_attondlg`, which has the same check and asks for `003Atton` instead.
+
+The same cause explains the 13 December report of a player stuck on the Ravager after the Nihilus scene (TSLRCM traveled to a module the script built from `GetModuleName`).
+
+#### 3. How the original game does it
+
+- K1's `GetModuleName` answers with the module's localized `Mod_Name`. K1's `GetModuleFileName` answers with the module's resref.
+- TSL's `GetModuleName` asks `CServerExoApp::GetModuleName`, which reads the module name kept in the server info object. `CSWSModule::LoadModuleStart` sets that name from its own argument, which is the file name the module was loaded by. So TSL's routine answers with the file name, here "091EBO", and the script starts `dtyrus.dlg`.
+- TSL's script engine compares strings without regard to case (`CExoString::CompareNoCase`), as kjk's does.
+
+#### 4. How kjk does it now
+
+`GetModuleName` answers with the module's file name in TSL and with `Mod_Name` in K1. kjk keeps the file name in lower case, which makes no difference to a comparison. The probe `module_name_by_game` in the "mod routines" group runs a module whose IFO names another module, in each game.
+
+### E2. The workbench lists only some of EoD's lightsaber hilts (kjk-report-20261213-205242)
+
+#### 1. Reported problem
+
+The player opens the workbench with DupliSaber hilts in the inventory. The mod author says that the hilt list is shorter than EoD's `upcrystals.2da` allows, as if kjk does not read the whole table.
+
+#### 2. What we think the problem is
+
+kjk reads all 469 rows of EoD's `upcrystals.2da`. A console in EoD's DupliSaber adds hilt items to the player's inventory. Each hilt has a row whose three columns (`shortmdlvar`, `longmdlvar`, `doublemdlvar`) all name the same lightsaber. That lightsaber may be short, regular or double-bladed.
+
+kjk's `Catalog::recolour` (`crates/sim/src/inventory.rs`) looked for a template in the crystal's row with the same base item as the lightsaber on the bench. A hilt that makes a lightsaber of another kind never matched, so the workbench never listed it and a fit was refused.
+
+#### 3. How the original game does it
+
+K1 (`CSWGuiUpgrade::OnSlotSelected` and `OnUpgradeSelected` in the decompilation) and TSL (the same functions in the Mac binary) work the same way:
+- The colour slot lists every colour crystal in the party's inventory that has an `upcrystals.2da` row, except the one already fitted. Neither game checks what the row's columns name.
+- A fit picks the column by the bench lightsaber's base item `itemtype`. Type 39 picks `doublemdlvar`, 40 picks `shortmdlvar` and 41 picks `longmdlvar`. The game makes the item that column names and moves the upgrades across. It does not check the new item's base item.
+- TSL's `CSWGuiUpgradeItemSelect::FinishUpgrading` then checks with `CSWSCreature::CanEquipItem` whether the wearer may still equip the new item in its slot. If not, the item goes into the party's inventory.
+
+#### 4. How kjk does it now
+
+- `ItemFacts::hilt` tells the three kinds apart by the base item's `weaponwield` and `weaponsize`, which match `itemtype` 39, 40 and 41 in both games' `baseitems.2da`. Only items with those item types count as lightsabers.
+- A crystal's templates keep their column's place, with an empty string for a blank column.
+- `Catalog::recolour` returns the template in the column for the lightsaber's kind, with no check of its base item. The workbench lists every carried crystal for which it returns a template other than the lightsaber's own.
+- If the new lightsaber is of another base item and its wearer may no longer hold it in that hand, it goes back to the party. A new main hand lightsaber that the off hand's weapon no longer goes with sends that weapon back to the party, as an equip does. The original's own `CanEquipItem` check was not traced further, so this second part follows kjk's equip rules.
+- The probes `hilt_makes_double_in_main_hand` and `hilt_double_leaves_off_hand` in the item uses group cover both hands.
+
+## Talents that a creature uses on itself (V1)
+
+This section covers one problem, V1. The work on importing original K1 saves
+found it on 13 December 2026. The fix is made on the branch
+`fix/ai-self-talent-without-target`. The line numbers in this section are
+from that branch.
+
+### V1. The Jedi of the end_cut04 duel never uses its medpac after an imported save
+
+#### 1. Reported problem
+
+A worker on the importer took the owner's K1 save on the Endar Spire (the
+save "TEST", module end_m01aa), imported it into kjk and played the
+project's Endar Spire route from the bunk room, headless. The route met 21 of
+its 22 goals. It blocked at the `talk` that plays the conversation
+`end_cut04`, in which a Jedi duels a Sith Apprentice. The conversation stayed
+paused at entry 2 for 94 seconds, until the goal ran out of time.
+
+The game's data for this moment:
+- The Jedi is `n_sithappren002` with the tag `end_jedi01`. The Sith
+  Apprentice, called the dark Jedi below, is `n_sithappren001` with the tag
+  `end_darkjedi01`. Section R19 describes both templates.
+- Entry 2 of `end_cut04` runs `k_pend_cut19`. That script pauses the
+  conversation, waits 3 seconds, and then lets the dark Jedi drop below 1 hit
+  point (`SetMinOneHP` with FALSE). It does not resume the conversation.
+- The dark Jedi's death script is `k_pend_cut21`. It makes the scene object
+  `end_jedicut` resume the conversation.
+- So the conversation waits at entry 2 until the dark Jedi dies. The player
+  and Trask stand in the next room, so only the Jedi fights the dark Jedi.
+
+In the original save the Jedi has 1 of its 8 hit points, and the import keeps
+that. In a new game the Jedi has all 8 hit points when it first decides what
+to do.
+
+#### 2. What we think the problem is
+
+kjk leaves the Jedi's medpac to its own chooser, and the chooser never
+chooses for a creature that fights no one. A run proved this (see the trace
+below).
+
+**How kjk handles the script's choice.**
+- The Jedi's AI scripts are the generic ones (`k_def_combend01`,
+  `k_def_attacked01`, `k_def_damage01`). At 1 hit point they pick an
+  Advanced Med Pack (`spells.2da` row 65) and use it on the Jedi itself with
+  `ActionUseTalentOnObject`.
+- For a creature outside the party, kjk drops a Force power or an item that a
+  generic combat script queues, and leaves it to kjk's own chooser
+  (`leaves_talent_to_chooser`, `crates/sim/src/script/engine.rs` 1955-1989).
+  This was true whatever the talent's target was.
+- kjk's chooser runs only for a fighter whose mind is engaged with a target
+  (`chooses`, `crates/sim/src/world/minds.rs` 2290-2294). The mind is engaged
+  only while it has a fight target (`minds.rs` 1522-1527).
+- A creature whose AI scripts run gets a fight target only from its scripts.
+  That is an attack or a hostile talent the script queued, or the target the
+  creature kept while its fight goes on (`minds.rs` 1254-1310). A talent used
+  on the creature itself names no foe, so it never gives the creature a
+  target.
+
+**Why only the imported save stalls.**
+- In a new game the Jedi's first decision, at 8 of 8 hit points, is an attack
+  on the dark Jedi. From then on the Jedi has a fight target, and the chooser
+  can use the medpac for it later.
+- After the import the Jedi's first decision, at 1 of 8 hit points, is the
+  medpac. kjk drops it. The Jedi does not attack, so it never gets a fight
+  target, and the chooser never runs for it. Every round its scripts pick the
+  medpac again. The dark Jedi never dies, and the conversation never resumes.
+
+**The trace.** On 13 December 2026 the owner's save was imported again with
+the importer of phase 4b, which has no fix, and the same route was played
+headless. A temporary line in `minds.rs`, never committed, printed the
+chooser's inputs for the Jedi on every look, five times a second.
+- The route met 21 of its 22 goals and blocked at the same `talk`, with
+  `end_cut04` paused at entry 2.
+- The Jedi was looked at 936 times in 195 seconds. Each time, its mind's task
+  was Idle, it had no fight target and no intent from a script, and it had 1
+  hit point. The chooser never ran for it.
+- The choice log (`KJK_CHOICE_LOG=1`) showed the Jedi's scripts leaving the
+  Advanced Med Pack to the chooser about every 3 seconds, from
+  `k_def_combend01`, `k_def_attacked01` and `k_def_damage01`. It showed no
+  choice made for the Jedi.
+
+#### 3. How the original game does it
+
+**Confirmed.** In the original, a script's talent on an object goes straight
+into the user's action queue. Nothing checks the user's combat target.
+- The script command (`CSWVirtualMachineCommands::ExecuteCommandActionUseTalent`,
+  `matching/src/b/vm_commands_action.cpp`) takes the talent and the target
+  off the script's stack. It hands both to the creature's routine that adds
+  the talent's actions (`CSWSCreature::AddUseTalentOnObjectActions`,
+  `matching/src/a/sws_creature3.cpp`, NONMATCH).
+- That routine checks two things only. The target must be a creature, and the
+  user must take commands (the Commandable flag that the creature reads from
+  its template).
+- For a Force power or an item's spell, the routine first looks for an item
+  in the user's own inventory that casts it. If it finds one, it uses that
+  item on the target (`CSWSCreature::UseItem`,
+  `matching/src/a/sws_creature_use_item_s11.cpp`, NONMATCH). Otherwise it
+  adds the actions that cast the power.
+- `UseItem` checks that the user can use the item, that the item's property
+  casts a spell, and that the property has a use left. It then adds the
+  actions that cast the item's spell at the target.
+- Neither routine reads the user's attack target or whether it is in combat.
+
+So the original's Jedi uses its Advanced Med Pack on itself in the first
+round. With its hit points back, its scripts then attack the dark Jedi, as
+they do in a new game.
+
+The original has no chooser of its own. Its creatures do what their AI
+scripts pick. The decompilation covers K1 only, so the TSL behaviour is
+unchecked. kjk applies the fix to both games.
+
+#### 4. How kjk should do it
+
+The fix belongs where kjk decides whether the script or its own chooser picks
+a talent, `leaves_talent_to_chooser`.
+
+**The fix (made).**
+- A creature outside the party keeps a Force power or an item that its own AI
+  uses on the creature itself, while the creature has no fight target. kjk
+  then queues it, as K1 does (`engine.rs` 1985). The minds use a kept item
+  through the item, as they already do for a boss's own talent (`minds.rs`
+  2190, and `crates/sim/src/world/scripts.rs` 1353).
+- "Used on the creature itself" means `ActionUseTalentOnObject` with the
+  creature as its target (`engine.rs` 3089). `ActionUseTalentAtLocation` is
+  not included, because kjk uses such a talent at whom the creature fights.
+- A feat is not included. The chooser's feat lines are attacks, and a feat
+  used on the creature itself is already turned into an attack on whom it
+  fights.
+- While the creature has a fight target, the chooser still chooses its powers
+  and items, as before. The chooser uses a medpac for a hurt creature that
+  fights someone.
+- A party member is not changed. The approved test `companion_talents`
+  expects a droid companion to drop the energy shield that its own AI uses on
+  itself, because the engine chooses a party member's powers and items. A
+  companion that fights no one also never reaches the chooser, so the same
+  question applies to it. That is a decision for the owner.
+
+**What the fix does not cover.** A generic combat script of a creature with
+no fight target can also use a power on another creature, for example a heal
+on an ally or a power on a foe. kjk still drops such a talent, and the
+chooser still does not run for the creature. This fix does not change that,
+because it is not the cause of this stall.
+
+**The tests.** The probe group "enemy talents" (`kjk sim probes --only
+"enemy talents"`, `crates/sim/src/world/companion_talent_probes.rs`) has a
+new case, `generic_medpac_used_without_a_target`. A hurt enemy with no fight
+target runs a generic combat script that uses a medpac on the enemy itself.
+The enemy carries 3 medpacs of its own and ends the case with 2. The case
+`generic_medpac_dropped` now gives the enemy a fight target, the player, and
+still expects the medpac to be dropped and all 3 medpacs kept.
+
+**What changes in a new game.** A creature outside the party that fights no
+one now uses the medpac or the Force power that its generic combat script
+uses on itself. Before the fix it did nothing with it. This happens when the
+creature's combat script runs before the creature has attacked anyone, for
+example when another creature attacks or damages it first.
+
+**Checks run on 13 December 2026.** Every run was headless.
+- With the fix, the probe group "enemy talents" passed 15 of 15 probes.
+- Without the fix, the new probe failed. The enemy queued no talent and kept
+  all 3 of its medpacs.
+- The trace in part 2 was run on the importer of phase 4b without the fix.
+
+**Checks run on Colab on 13 December 2026.** The base was commit 396b2c1f3,
+the commit the branch starts from. Every run was headless.
+- The golden runs passed 25 of 25 on the branch and 25 of 25 on the base.
+- On the base, the K1 hybrid chain met all 29 routes. The TSL hybrid chain
+  met 65 of 68 routes. It blocked in `malachor_remote` at the exit
+  `TO_902MAL`, and the 2 routes after it were skipped.
+- On the branch with only the medpac fix, the K1 hybrid chain blocked in
+  `taris_sith_base`. Enemies now used their medpacs, so the fights went
+  differently, and the branch fought 11 fights in the Sith base where the
+  base fought 10. The
+  hybrid harness switches between the classic and the action mode at each
+  fight, so the branch walked out of the elevator in the classic mode. That
+  walk swung for good between a wall west of the elevator and its corner. The
+  walk stalled against the wall and stepped to the right, reached its corner,
+  and counted its stalls afresh. The side of a sidestep is read from that
+  count, so the rest of the sidestep turned to the left and took the body
+  0.9 m back east along the wall.
+- A walk now ends its sidestep when it reaches its corner
+  (`crates/sim/src/walk.rs`). The scene probe `sidestep_ends_at_the_corner`
+  checks it. The probe fails without the change, with the walk stepping to
+  the left at the corner.
+- With both changes, the K1 hybrid chain met all 29 routes, the same as the
+  base. The TSL hybrid chain met 65 of 68 routes, also the same as the base.
+  It blocked in `malachor_remote`, but at an earlier goal than the base. The
+  goal was a walk to (146, -95), and a storm beast kept the party in combat
+  there. Replayed alone
+  from the branch's own checkpoint, the route blocks at the same goal with
+  both changes, with the medpac fix only, and with neither change. So the
+  earlier block comes from the state the chain reaches before Malachor, not
+  from the route itself.
+- Without the walker change, the TSL hybrid chain also blocked in
+  `nar_shaddaa_goto`. The trigger by Goto's hub starts its conversation only
+  when T3-M4 or Mira stands near the Exile, and both were 13 m to 23 m behind.
+  With the walker change, that route met all 144 of its goals.
+
+## Star Forge report (15 December 2026)
+
+The owner sent one in-game bug report, kjk-report-20261215-195410, from kjk
+v0.26.0-rc.1 (commit 9686306e8) on macOS. It comes from K1's module
+`sta_m45ad`, the Star Forge room where Malak drains the captive Jedi. The owner
+played the Classic mode and used kjk's sandbox, which starts the module
+without its creatures, so Malak was not there. With the report the owner
+described three more problems from the same session. The fixes are made on
+branch `fix/classic-report-2026-12-15`. Report replays on Colab diverge at
+tick 0 unless the module's creatures are stripped as the sandbox does,
+because Colab's K1 install has another data hash than the owner's.
+
+### S1. The attack hits one captive Jedi and another one dies
+
+#### 1. Reported problem
+
+The note in the report: "when i in rtwp mode clicked attack it ran to another
+captive jedi but then it didnt kill that one it killed my target on the other
+side of the level?"
+
+The owner's words later: "I went up to one captive Jedi, but it showed the
+reticle on another, far, far away. I just pressed the attack button, and it
+attacked the one I was close to, not the one I was targeting. The one I was
+targeting, far away, was the one that died. It looked very weird."
+
+The captive Jedi are placeables named "Captive Jedi", one in each stasis
+pod. In the report's flight recording, these things happened:
+- At the first tick, the Classic selection chose the pod `sta_plc_captive1`
+  by itself. It was 19.6 m away and outside the player's view cone, and its
+  reticle was blue, the colour of a friendly object.
+- The player stood beside that pod and clicked it eight times. Nothing
+  happened.
+- The player walked to the pods `sta_plc_captive4` and `sta_plc_captive2` on
+  the other side of the room and pressed the attack button. `sta_plc_captive1`
+  was still selected. The character turned, ran 12 m back to it and struck
+  it from 3.9 m away.
+- On screen, the struck pod stayed as it was, and the pod
+  `sta_plc_captive2` on the far side of the room slumped dead.
+
+#### 2. What we think the problem is
+
+- **The pods were shown one place off.** The sandbox stage
+  (`Stage::without_creatures` in `crates/game/src/stage.rs`) deleted the
+  module's creatures from `ModuleData::placements`. A placement's number is
+  also its number in the collision level, the scene's models and the
+  placeable effects. Malak is placement 0 of `sta_m45ad`, so every other
+  object in the sim moved down by one. `sta_plc_captive1` (placement 30)
+  became sim object 29, and the client drew sim object 29 with the model of
+  placement 29, which is `sta_plc_captive2`. So the reticle of
+  `sta_plc_captive1` was drawn on `sta_plc_captive2`, and the open animation
+  that the attack script started on `sta_plc_captive1` played on
+  `sta_plc_captive2`. The sim itself always used one target.
+- **The selection chose a hostile placeable by itself.** `classic_select` in
+  `crates/session/src/view_rig.rs` selected any hostile object that came
+  into sight, including placeables.
+- **A hostile placeable was not marked as hostile.** `build_frame_world` in
+  `crates/game/src/view_mods.rs` set the hostile and targetable flags only
+  for creatures. So the reticle was blue, and a click on the selected pod
+  did not attack it (`handle_pointer` in
+  `crates/game_rtwp_hud/src/controls.rs` checked for a creature).
+- **The attack range for objects was wrong.** A melee attack on a door or a
+  placeable used the weapon's reach, measured from the object's action point,
+  so the character swung from 3.9 m. The approach to a door was capped at
+  0.8 m to make up for it.
+- **Old walk goals survived.** A cancelled, cleared or replaced Classic action
+  could leave the walk flag (`flags::NAV`) set, so a new attack did not walk
+  to its new target until the old walk ended.
+
+#### 3. How the original game does it
+
+- The attack script `k_psta_atkplace` runs on the pod that is hit. It runs
+  once per pod. It makes the pod neutral, destroys the nearest
+  `sta_malak_drain`, and plays the open animation on that same pod. On the
+  model `PLC_EndCorps`, `close2open` switches off the stasis beam and drops
+  the Jedi onto the base of the pod, and `open` shows the Jedi lying dead.
+- `CClientExoAppInternal::DoPassiveSelection`
+  (`src/units/1414/8c28d7f93b-selection.cpp`) selects a hostile creature that
+  comes into sight, and a detected hostile mine that comes into sight. Each
+  has its own 10-second timer. It never selects a placeable by itself.
+- `CSWCPlaceable::GetIsHostile`
+  (`matching/src/k/sw_c_placeable_door_lifecycle.cpp`) tells the client that
+  a placeable is hostile. A click on the selected hostile object attacks it
+  (`CClientExoAppInternal::HandleMouseClickInWorld`,
+  `matching/src/n/client_input_mouse_click.cpp`).
+- For a door or a placeable, `CSWSCreature::GetUseRange`
+  (`src/units/1429/6476b707d3-w5_open_door.cpp`) is the attacker's personal
+  space plus 0.75 m, measured to the object's nearest action point.
+  `CSWSCreature::AIActionPhysicalAttacks`
+  (`src/units/1669/bb1644ce9e-claude_combat_attack.cpp`) walks to that
+  distance, and a standing attacker may swing from up to 0.5 m farther
+  (`MaxAttackRange`). There is no other cap. The same target id drives the
+  walk, the facing, the range check and the attack.
+- The `preciseuse` range of 0.1 m applies to no placeable in K1 or TSL, and
+  to doors only when they are locked and used, not when they are attacked.
+
+#### 4. How kjk does it now
+
+- `Level::without_creatures` skips the creatures when the module is
+  installed (`install::anew`), and `ModuleData::placements` keeps every
+  placement. Every door, placeable and trigger keeps its own number in the
+  sim, the collision level, the scene and its effects. GPU pictures of the
+  sandbox show that hitting `sta_plc_captive1` now drops that pod's Jedi
+  dead, and that the other seven pods stay as they were.
+- The Classic selection selects a hostile creature or a detected hostile mine
+  that comes into sight, each with its own 10-second timer, and never a
+  placeable.
+- A hostile placeable has the hostile and targetable view flags. Its reticle
+  is red, and a click on it while it is selected attacks it.
+- A melee attack on a door or a placeable walks to the attacker's personal
+  space plus 0.75 m from the nearest action point, measured from the
+  attacker's soles, and a standing attacker swings from up to 0.5 m farther
+  (`rtwp.rounds.object_melee_standing_extra_m`). The 0.8 m cap is gone.
+- A cancelled, cleared, replaced or invalid Classic action stops the old walk
+  and clears its walk and Force Jump flags.
+- A walk to use an object no longer changes the Classic selection.
+- Only stages without creatures (the sandbox) change. A normal module
+  installs as before.
+
+### S2. The character stays in the fighting stance after a switch to the Classic mode
+
+#### 1. Reported problem
+
+The owner's words: "If I go into the Jedi Academy mode, punch out of
+combat, and then switch to the turn-based mode, I get stuck in combat. What
+I mean is, in a combat stance, to be specific. My character is just
+standing in a fighting stance, and nothing is disabling it, basically."
+
+The report shows the same state. When F12 was pressed, the Classic round and
+the sim both said that the party was out of combat. The player character
+still looped `g2r1`, the lightsaber ready stance, and its lightsaber was
+drawn and lit.
+
+#### 2. What we think the problem is
+
+The view adds the hold `sim::holds::KEEP_OUT` to every seat command, in both
+modes (`crates/game/src/play_view.rs`). That hold keeps a weapon out after a
+fight in the real-time mode. `strip_command` in `crates/sim/src/world/modes.rs`
+strips the real-time holds while a mode replaces combat actions, but it did
+not strip `KEEP_OUT` or `LOWERED`. So on every Classic step in which a
+character's combat timer ran, `move_actors` changed its sheath from
+`Sheath::Fight` to `Sheath::Drawn`. From then on, `Fighter::weapon_away` was
+false for good. The blade stayed lit, the animation code kept the ready
+stance, and the Classic mode ignores the holster key, so the player could
+not end it. An ordinary Classic fight did this too, and the report's save
+was in that state.
+
+A switch into the Classic mode also left the real-time weapon timer
+(`saber.out_until`), the out-of-combat attack timer from a real-time punch
+or shot (`combat_until`) and the client's low-ready stance in place.
+
+#### 3. How the original game does it
+
+- `CSWSCreature::SetCombatState` (`matching/src/a/sws_creature_combat_state.cpp`)
+  turns a creature's combat state on with an 8000 ms timer. Turning it off
+  clears the attack target, the round's attacks and actions, and the
+  current combat round, and tells the client.
+- `CSWSCreature::AIUpdate` (`src/units/0104/70cb3c1c31-creature_ai.cpp`)
+  counts the timer down and turns the combat state off at 0.
+  `CSWSCreature::CancelCombat` (`matching/src/a/sws_creature_combat_utilities.cpp`)
+  turns it off at once.
+- `CSWCCreature::SetCombatState` (`matching/src/c/sw_c_creature_combat_state_s11.cpp`)
+  powers the hand items on and off with the combat state. That is when a
+  lightsaber blade lights and goes out.
+- `CSWCCreature::AnimationUpdate` (`matching/src/c/sw_c_creature_s7.cpp`) and
+  `CSWSCreature::GetPauseReadyAnimation` (`matching/src/a/sws_creature.cpp`)
+  play the ready stance in combat and the normal pause animation out of it.
+- K1 has no way to keep a weapon drawn by hand.
+
+#### 4. How kjk does it now
+
+- `strip_command` strips `KEEP_OUT` and `LOWERED` while a mode replaces
+  combat actions, also while a cutscene fight holds the world.
+- In the Classic mode, `move_actors` ignores the holster key and does not let
+  Stealth Mode draw the weapon by hand. On a running Classic step outside
+  the party's restrict mode, a sheath of `Drawn`, `Holstered` or `Holstering`
+  goes back to `Fight`. That also mends older saves.
+- A switch into the Classic mode clears `saber.out_until`, ends an
+  out-of-combat attack timer, turns off the client's low-ready stance, and
+  sets each living character's blade to match its combat state at once.
+- The Classic mode keeps a carried-over target only if it is a valid attack
+  target, and a player's cancelled target is cleared when its combat timer
+  ends. The real-time mode drops a target carried over from the Classic mode
+  once that creature dies.
+- Headless runs on Colab checked a switch after a punch, after a lightsaber
+  swing, in the middle of a fight, from the low-ready stance, a plain Classic
+  fight, and the report's save. In each case the character went back to its
+  pause animation with its blade off, either at the switch or when the
+  8-second timer ended.
+
+### S3. Medpacs and stims take effect at once
+
+#### 1. Reported problem
+
+The owner's words: "I think there might be some timing issues with using
+medkits and stims. It seems to instantly apply, even though I think it should
+maybe be applied at the end of the animation, maybe even at the end of the
+turn. You should probably check the decomp and the original logic for how
+it's timed so it's correct, but we want it to be when the medkit hits, when
+the animation finishes, that moment, or when the hand hits the thigh or
+whatever."
+
+#### 2. What we think the problem is
+
+`trigger_consumable` in `crates/combat_rtwp/src/rounds.rs` sent one
+`UseConsumable` command when the round started. `exec_use_consumable` in
+`crates/sim/src/world/sim_v7.rs` then used up the item, ran its impact script
+and started the animation in the same tick. A use from the inventory screen
+went through the same path and played the animation, which the original
+does not do. The animation code also played `inject` for every item, kept the
+weapons in the hands, and never started the stim effect in the Classic mode.
+
+#### 3. How the original game does it
+
+- `CSWSCreature::UseItem` (`matching/src/a/sws_creature_use_item_s11.cpp`)
+  queues the item's spell, and `CSWSCreature::AIActionItemCastSpell`
+  (`src/units/1677/1903a94415-claude_combat_spell.cpp`) runs it.
+- That action does not wait for an event in the model. It chooses a fixed
+  duration and a fixed moment by the item's base item type. For medpacs,
+  stims and the like, the duration is 1500 ms and the moment is 750 ms. For
+  energy shields, the duration is 1000 ms and the moment is 600 ms.
+- At that moment it runs the spell's impact and uses up one charge of the
+  item. Before it, the action fails without using the item if the user dies,
+  is incapacitated or loses the item.
+- `animations.2da` marks `inject` with `hideequippeditems = 1`, so the
+  weapons are hidden while it plays. `activate`, `throwgren` and `throwgren1`
+  keep them.
+- A use from the inventory screen goes to `CSWSCreature::InstantUseItem`
+  (`matching/src/a/sws_creature.cpp`). It works once per round, uses up the
+  item at once and plays no animation.
+- When a medpac is used on another creature, the original plays the
+  animation on that target creature, not on the user.
+
+#### 4. How kjk does it now
+
+- The Classic mode stages an action bar item in `ActorState::pending_item`.
+  It plays `inject` for 1500 ms with the weapons hidden, and it uses up the
+  item and runs the script at 750 ms. An energy shield plays `activate` for
+  1000 ms and takes effect at 600 ms. The times are rules in
+  `data/rules/rtwp.toml`.
+- A move, death, incapacitation or conversation before that moment cancels
+  the use, and the item is not used up.
+- A use from the inventory screen takes effect at once, once per round, with
+  no animation.
+- The stim effect starts at the moment of use.
+- Open: kjk still plays the animation on the user when a medpac is used on
+  another party member.
+- Open: the real-time mode heals at 640 ms (`items.using.impact_ms`), when the
+  hand touches the thigh. The Classic mode keeps the original's 750 ms.
+
+### S4. The grenade throw animation does not play through
+
+#### 1. Reported problem
+
+The owner's words: "I think grenades might still be a bit bugged. I was
+trying to throw a grenade, and I don't think the animation played through
+properly."
+
+#### 2. What we think the problem is
+
+- In a build with both combat modes, `Stage::CombatBolts` ran only while the
+  real-time mode's combat actions ran (`build_schedule` in
+  `crates/sim/src/world/state.rs`). So in the Classic mode, a thrown grenade
+  was never moved. It fell through the floor and never exploded. A build
+  without the real-time mode already ran the stage in the Classic mode.
+- The `throwgren` clip has a transition time of 1.0 s in its model, and the
+  clip is 1.5 s long. The paired animation used that time to fade in, so the
+  clip never reached full weight.
+- At the release, the real-time `acting::Throw` overlay started a second
+  `throwgren` on top of the first one and hid the weapons for 700 ms.
+- kjk always played `throwgren`, released at 900 ms, used up the grenade when
+  the throw began, and let a hit on the thrower cut the throw.
+
+#### 3. How the original game does it
+
+`CSWSCreature::AIActionItemCastSpell` (the same function as in S3) times a
+grenade by the distance to the target.
+- Closer than 10 m, it plays `throwgren1` and releases the grenade at 700 ms.
+- From 10 m on, it plays `throwgren` and releases it at 800 ms.
+- Both throws last 1500 ms. The grenade is used up at the release.
+- `spells.2da` gives the frag grenade range `L`, which `ranges.2da` makes
+  28 m.
+- `CSWSObject::CalculateLastSpellProjectileTime`
+  (`matching/src/i/sws_object_spell.cpp`) gives the flight time, and the
+  impact script `k_sup_grenade` runs when the grenade lands.
+
+#### 4. How kjk does it now
+
+- `Stage::CombatBolts` runs in every combat mode, so a Classic grenade flies,
+  explodes and runs its script.
+- The Classic mode plays `throwgren1` with a release at 700 ms under 10 m, and
+  `throwgren` with a release at 800 ms from 10 m on. The grenade is used up
+  at the release and flies at the original's speed for its distance.
+  Grenades have the original's 28 m range.
+- A paired exchange fades in over at most 0.25 s. The real-time throw overlay
+  does not run in the Odyssey animation, and the thrower's own throw or item
+  use comes before a hit reaction.
+- The approved test `built_schedule_matches_stages` now expects
+  `combat.bolts` outside the real-time combat set.
+
+## Doors that stay shut after they open (GitHub #1259, 18 December 2026)
+
+A player sent one in-game bug report, kjk-report-20261216-200423, from kjk
+v0.26.0-rc.1 (commit 9686306e8) on Windows. It comes from K1's module
+`manm28ac`, the Hrakert Rift station under Manaan's sea. The fix is made on
+branch `fix/manaan-doors`.
+
+### M1. The underwater facility's doors block the player for seconds
+
+#### 1. Reported problem
+
+The note in the report: "Doors in the underwater facility on Manaan take a
+few seconds to be able to walk through after opening them". The screenshot
+shows the door `man28ac_door01` 1.5 m ahead of the player. It already looks
+open, and its menu offers Close.
+
+#### 2. What we think the problem is
+
+- Since PR #1056, an opening door keeps its closed collision and line of
+  sight for 75% of its `opening1` clip. That 75% was kjk's own guess, a rule
+  named `interaction.using.door_clear_fraction`.
+- The facility doors are generic door 13 (`genericdoors.2da`), whose model is
+  `dor_lma01`. Its `opening1` clip is 4.1 s long, so the door blocked for
+  about 3.1 s. The door's leaf is out of the way after about 0.7 s, so the
+  player ran into an empty doorway for more than 2 s.
+- A headless run of origin/main from the reporter's spot showed it. The
+  player held forward 0.4 s after the open, and moved only about 3.3 s after
+  the open.
+
+#### 3. How the original game does it
+
+- `CSWSDoor::OpenDoor` (`matching/src/f/door_s8.cpp`) calls
+  `CSWSDoor::SetOpenState` with its second argument set. That sets only the
+  door's next state (offset 0x2CD), not its current state (offset 0x2CC). The
+  door's walkmesh and the area's door state follow the current state.
+- `CSWSDoor::MoveToNextOpenState` (`matching/src/f/door_trigger.cpp`) makes
+  the next state current and tells the area through
+  `CSWSAreaGlue::SetDoorState`.
+- The only caller is the client door's model event callback
+  (`matching/src/k/sw_c_placeable_door_update.cpp`), which `CSWCDoor::LoadModel`
+  registers for every event of the door's model
+  (`matching/src/k/sw_c_door_model.cpp`). It acts on an event named `door`,
+  or on an event named `done` followed by `opening` or `closing`, in any
+  case.
+- The animation code sends `done` followed by a clip's name when the clip's
+  run ends (`src/units/0677/f91ea45a7d-anim_hierarchy.cpp`). Door clips play
+  with no blend time, so that event comes one frame after the clip ends.
+- So a door becomes passable at its opening clip's `door` event, or at the
+  end of the clip when it has none. `dor_lma01`'s `door` event is at 0.9 s.
+  K1 has 53 models with an `opening1` clip, and 11 of them have a `door`
+  event in it.
+- TSL does the same. Its Mac binary's `MoveNextDoorState` checks `door`,
+  `done`, `opening` and `closing` and calls
+  `CSWSDoor::MoveToNextOpenState`.
+
+#### 4. How kjk does it now
+
+- `session::door_open_ms` sets each door's `open_ms` to the time of its
+  `opening1` clip's first `door` (or `done…opening`/`done…closing`) event, or
+  to the clip's length when it has none.
+- `ObjectState::blocking_opening` blocks for all of `open_ms`, and the rule
+  `interaction.using.door_clear_fraction` is gone.
+- The Manaan facility doors now let a body through 0.9 s after they start to
+  open, as in K1. Doors with no `door` event now block for their whole
+  opening clip, as in K1, instead of 75% of it. A 1 s door blocks 1.0 s
+  instead of 0.75 s.
+- K1 also keeps an opened door's open walkmesh while it closes, until its
+  closing clip ends. kjk makes a closing door solid at once. That difference
+  is not part of this fix.
+- The approved tests `door_opens_at_its_door_event` and
+  `manaan_facility_doors_open_at_their_door_event` and the probe
+  `door_opening_blocks_until_clear` check it.

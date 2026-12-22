@@ -10,6 +10,8 @@ use std::process::ExitCode;
 use sim::trace::{Options, Source};
 
 fn main() -> ExitCode {
+    sim::set_default_stage_plugins([std::sync::Arc::new(combat_action::CombatActionPlugin)
+        as std::sync::Arc<dyn sim::StagePlugin>]);
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let emit = args.iter().position(|word| word == "--emit").map(|at| {
         let path = args.get(at + 1).cloned().unwrap_or_else(String::new);

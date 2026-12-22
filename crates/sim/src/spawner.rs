@@ -24,6 +24,7 @@
 //! saved (`Spawn`); the creature's link to its encounter is not, as in the
 //! games (QUIRKS.md Q-0261).
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
 use collision::nav::NavMesh;
@@ -38,72 +39,14 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// and places as its executable does, every other game as K1's.
 const TSL: &str = "tsl";
 
-/// What an encounter's UTE and GIT entry give it (the outline and faction
-/// are its `ObjectData`'s).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Encounter {
-    /// Spawns only while active (`Active`).
-    pub active: bool,
-    /// Exhausted, it may turn active again (`Reset`), after
-    /// `reset_time_s` seconds, when `spawn_option` is 1, `respawns` times
-    /// at most (-1: always).
-    pub reset: bool,
-    pub reset_time_s: i32,
-    pub respawns: i32,
-    pub spawn_option: i32,
-    /// How many it makes: TSL's range, K1's cap and recommended least.
-    pub max_creatures: i32,
-    pub rec_creatures: i32,
-    /// Only a player or party member starts it (`PlayerOnly`).
-    pub player_only: bool,
-    /// `encdifficulty.2da`'s value for its `DifficultyIndex` (the UTE's
-    /// `Difficulty` without the table): K1's budget adds it.
-    pub difficulty: i32,
-    /// Its `CreatureList`, by challenge rating, highest first (the
-    /// executables sort it so as they load it; equals keep their order).
-    pub creatures: Vec<Creature>,
-    /// Its `SpawnPointList` (absolute places).
-    pub points: Vec<Point>,
+pub use sim_world::object::{Encounter, EncounterCreature as Creature, EncounterPoint as Point};
+
+pub(crate) trait EncounterSimExt {
+    fn digest_into(&self, out: &mut Writer);
 }
 
-/// One creature an encounter may make.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Creature {
-    pub template: String,
-    /// Its challenge rating as the encounter counts it (`CR`).
-    pub cr: f32,
-    /// Made once a list at most (`SingleSpawn`).
-    pub single: bool,
-    /// TSL: made this many times a list (`GuaranteedCount`).
-    pub guaranteed: i32,
-}
-
-/// A spawn point: where (metres) and its `Orientation` (radians, as the
-/// GIT has it: the executables face a creature made there along
-/// `(sin o, cos o)`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Point {
-    pub at: [f32; 3],
-    pub orientation: f32,
-}
-
-impl Point {
-    /// The facing of a creature made here (degrees from +X): the angle of
-    /// `(cos(π/2 − o), sin(π/2 − o))`, which is `π/2 − o`.
-    pub fn yaw(&self) -> f32 {
-        90.0 - self.orientation.to_degrees()
-    }
-}
-
-impl Encounter {
-    /// `creatures` in the order the executables keep them: by challenge
-    /// rating, highest first, equals in their own order.
-    pub fn sorted(mut creatures: Vec<Creature>) -> Vec<Creature> {
-        creatures.sort_by(|a, b| b.cr.partial_cmp(&a.cr).unwrap_or(std::cmp::Ordering::Equal));
-        creatures
-    }
-
-    pub(crate) fn digest_into(&self, out: &mut Writer) {
+impl EncounterSimExt for Encounter {
+    fn digest_into(&self, out: &mut Writer) {
         out.u8(u8::from(self.active) | u8::from(self.reset) << 1 | u8::from(self.player_only) << 2);
         for value in [
             self.reset_time_s,
@@ -713,8 +656,8 @@ fn qualified(
         .iter()
         .fold((f32::MAX, f32::MIN), |(low, high), p| {
             (
-                low.min(p[0] + facts.position[0]),
-                high.max(p[0] + facts.position[0]),
+                low.fmin(p[0] + facts.position[0]),
+                high.fmax(p[0] + facts.position[0]),
             )
         });
     view.things.iter().any(|thing| {
@@ -935,7 +878,9 @@ impl Ground<'_> {
         let height =
             (collision::player::STAND_HEIGHT - collision::player::SOLE_Z) * collision::UNIT;
         let clear = self.bodies.iter().all(|body| {
-            let apart = ((body.soles[0] - x).powi(2) + (body.soles[1] - y).powi(2)).sqrt();
+            let dx = body.soles[0] - x;
+            let dy = body.soles[1] - y;
+            let apart = (dx * dx + dy * dy).sqrt();
             apart >= radius + body.radius || (body.soles[2] - floor).abs() >= height
         });
         (room && clear).then_some([x, y, floor])
@@ -1001,7 +946,7 @@ fn ring<T>(
     first_ring_m: f32,
     mut test: impl FnMut([f32; 3]) -> Option<T>,
 ) -> Option<T> {
-    let step = step.max(LEAST_STEP_M);
+    let step = step.fmax(LEAST_STEP_M);
     let [cx, cy, cz] = center;
     let mut r = first_ring_m;
     while reach > r {

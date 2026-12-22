@@ -7,6 +7,7 @@
 //! same for every seat, kept per module across module changes: in the
 //! snapshot, so in saves.
 
+use crate::math::DetFloat as _;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// How near (metres) a party member comes to a cell to explore it.
@@ -87,8 +88,8 @@ impl Chart {
                 return Vec::new();
             }
             let (from, to) = (point[axis] - reach * scale, point[axis] + reach * scale);
-            let first = (from * count).floor().max(0.0);
-            let last = (to * count).floor().min(count - 1.0);
+            let first = (from * count).floor().fmax(0.0);
+            let last = (to * count).floor().fmin(count - 1.0);
             if first > last {
                 return Vec::new();
             }
@@ -142,6 +143,25 @@ impl Explored {
             cells,
             bits: vec![0; count.div_ceil(8)],
         }
+    }
+
+    /// `module`'s grid of `cells` (columns, then rows), with each cell
+    /// explored where `explored` says so for its column and row. An import
+    /// of a saved map from the original games makes one this way.
+    pub fn from_cells(
+        module: &str,
+        cells: [u8; 2],
+        explored: impl Fn(usize, usize) -> bool,
+    ) -> Explored {
+        let mut grid = Explored::new(module, cells);
+        for row in 0..usize::from(cells[1]) {
+            for column in 0..usize::from(cells[0]) {
+                if explored(column, row) {
+                    grid.explore([column, row]);
+                }
+            }
+        }
+        grid
     }
 
     fn at(&self, [column, row]: [usize; 2]) -> usize {

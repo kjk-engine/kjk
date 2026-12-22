@@ -215,6 +215,11 @@ impl Bank {
         self.not_read.extend(other.not_read);
     }
 
+    /// Whether `name` is loaded in this sound bank.
+    pub fn has_clip(&self, name: &str) -> bool {
+        self.clips.contains_key(name)
+    }
+
     /// KOTOR 1's sounds by resref (WAVs), named `k1/<resref>`.
     pub fn load_kotor(
         &mut self,
@@ -404,6 +409,11 @@ pub struct Sounding(pub BTreeSet<String>);
 #[derive(Resource, Default)]
 pub struct Hush(pub Vec<(SimId, Channel)>);
 
+/// Slots to silence now for everyone, before this frame's cues: the barks'
+/// voices when a conversation's line begins (`Channel::Bark`).
+#[derive(Resource, Default)]
+pub struct HushAll(pub Vec<Channel>);
+
 /// Each part of the mix's volume (0 silent, 1 as mixed), as the options
 /// set them (`settings`); all 1 where there are no options.
 #[derive(Resource, Debug, Clone, PartialEq)]
@@ -464,7 +474,8 @@ fn install_menu(app: &mut World) {
 
 /// A mixer on `output`, or `None` with a warning when it cannot open. The
 /// sound device it opened is logged, so a player's report says which one
-/// it was and how it was fed.
+/// it was and how it was fed. A mixer that found no device still opens and
+/// logs why, and plays once a device appears.
 fn open_mixer(output: Output) -> Option<Mixer> {
     Mixer::new(output)
         .inspect(|mixer| {
@@ -474,6 +485,60 @@ fn open_mixer(output: Output) -> Option<Mixer> {
         })
         .inspect_err(|error| warn!(target: "sound", "no sound: {error}"))
         .ok()
+}
+
+/// Resets the sound mixer and clears all session clips/queues when returning
+/// to the main menu, keeping the audio output device stream alive on windowed
+/// runs so switching sessions never blocks re-opening the audio backend.
+pub(crate) fn uninstall(world: &mut World) {
+    let headless = world
+        .get_resource::<Headless>()
+        .is_some_and(|headless| headless.0);
+    if let Some(mut existing) = world.get_resource_mut::<Mixing>() {
+        if let Some(mixer) = &mut existing.mixer {
+            mixer.reset();
+        }
+        existing.bank = Bank::default();
+        existing.asked.clear();
+        existing.unknown.clear();
+        existing.cued.clear();
+        existing.started = Started::default();
+        existing.occlusion.clear();
+        if headless {
+            existing.capture = None;
+        }
+    }
+    if headless && let Some(mut marks) = world.get_resource_mut::<AudioMarks>() {
+        marks.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Cues>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Loops>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Beds>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Forget>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Added>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Hush>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<HushAll>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Now>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Sounding>() {
+        r.0.clear();
+    }
+    crate::ui_sounds::reset_bank(world);
 }
 
 /// A session's sounds, put into `app`: the mixer opens on the window's
@@ -528,6 +593,11 @@ pub fn install(app: &mut World, bank: Bank) {
                 }
             },
             |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<HushAll>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Now>() {
                     r.0.clear();
                 }
@@ -540,6 +610,7 @@ pub fn install(app: &mut World, bank: Bank) {
         ] {
             res(app);
         }
+        crate::ui_sounds::reset_bank(app);
         return;
     }
     let folder = app.resource::<RunFolder>().0.clone();
@@ -577,10 +648,11 @@ pub fn install(app: &mut World, bank: Bank) {
         one_shot: OneShotSlot::default(),
         occlusion: HoldOcclusion::default(),
     });
+    crate::ui_sounds::reset_bank(app);
 }
 
 #[derive(Resource)]
-struct Mixing {
+pub(crate) struct Mixing {
     /// `None` when no sound can be made (no device).
     mixer: Option<Mixer>,
     opening: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Mixer>>>>,
@@ -596,6 +668,13 @@ struct Mixing {
     started: Started,
     one_shot: OneShotSlot,
     occlusion: HoldOcclusion,
+}
+
+impl Mixing {
+    /// Whether clip `name` is loaded in the active session's sound bank.
+    pub(crate) fn has_clip(&self, name: &str) -> bool {
+        self.bank.has_clip(name)
+    }
 }
 
 /// How many of the sounds last started a dump lists (`Mixing::cued`).
@@ -695,6 +774,7 @@ impl Plugin for SoundPlugin {
             .init_resource::<Sounding>()
             .init_resource::<Added>()
             .init_resource::<Hush>()
+            .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
             // After the views have asked, in `PostUpdate`.
@@ -712,7 +792,7 @@ fn clock(
     clock.0 = presented.map(|presented| shown_ms(&presented.0, waited.as_deref()));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn mix(
     (presented, swap): (
         Option<Res<PresentedSnapshot>>,
@@ -721,7 +801,12 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
-    (mut cues, mut loops, mut beds): (ResMut<Cues>, ResMut<Loops>, ResMut<Beds>),
+    (mut cues, mut loops, mut beds, mut hush_all): (
+        ResMut<Cues>,
+        ResMut<Loops>,
+        ResMut<Beds>,
+        ResMut<HushAll>,
+    ),
     (mut added, mut hush, mut forget, mut sounding): (
         ResMut<Added>,
         ResMut<Hush>,
@@ -734,10 +819,11 @@ fn mix(
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
     (volumes, mut marks): (Res<Volumes>, ResMut<AudioMarks>),
-    (scene_clock, scene_time, held): (
+    (scene_clock, scene_time, held, origin): (
         Option<Res<SceneClock>>,
         Res<Time>,
         Option<Res<console::AnimationTime>>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
 ) {
     let mixing = &mut *mixing;
@@ -766,9 +852,15 @@ fn mix(
         loops.0.clear();
         beds.0.clear();
         hush.0.clear();
+        hush_all.0.clear();
         heard_now.0.clear();
         return;
     };
+    // The mix moves to a new default device by itself. Each move is logged,
+    // so a player's report says which device the sound went to and when.
+    if let Some(device) = mixer.device_changed() {
+        info!(target: "sound", "{device}");
+    }
     mixing.bank.clips.extend(added.0.drain(..));
     let muted = muted();
     for (bus, volume) in &volumes.0 {
@@ -776,6 +868,9 @@ fn mix(
     }
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
+    }
+    for channel in hush_all.0.drain(..) {
+        mixer.stop_channel(channel);
     }
     // The game's time and what the world waited for movies and breaks; a
     // viewer's, its scene's; the menu's, real time. A movie up, or a break,
@@ -803,7 +898,7 @@ fn mix(
     let mut listener_eye_m = None;
     let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_fx::eye_of(camera);
+        let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))
@@ -891,12 +986,15 @@ fn mix(
             mixing.unknown.insert(entry.name);
             continue;
         };
+        // Alike in both ears: heard everywhere from the world's origin,
+        // an interface sound came from wherever that origin lay from the
+        // camera, often in one ear alone.
         mixer.play_now(Sound {
             clip: clip.clone(),
             emitter: Emitter {
                 at: Vec3::ZERO,
                 entity: None,
-                falloff: Falloff::Everywhere,
+                falloff: Falloff::Unplaced,
             },
             channel: Channel::Auto,
             follows: false,

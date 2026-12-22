@@ -32,8 +32,8 @@
 //!   shields, blue for the rest).
 //! - Grenades, thrown as JA's thermal detonator: JA's sounds for what JA's
 //!   physics does and KOTOR has none for (`spells.2da` names no cast or
-//!   projectile sound for them): the charge's start `charge` (the arming
-//!   click, `EV_WEAPON_CHARGE`) and the throw `fire` in the thrower's
+//!   projectile sound for them): `charge` as the grenade is primed (the
+//!   arming click, `EV_WEAPON_CHARGE`) and the throw `fire` in the thrower's
 //!   weapon slot; the readying of one (`Pack::readied`) `select`, JA's
 //!   switch to the thermal detonator; while it lives `thermloop` held where it is, and
 //!   `warning` half a second before it bursts. Each bounce and its landing:
@@ -53,7 +53,7 @@ use sim::combat::force::{ForceState, Gesture, Power, Shapes};
 use sim::combat::{Missile, Outcome, grenades};
 use sim::{EntityState, SimId, Snapshot};
 
-use crate::combat_fx::FightDrawn;
+use crate::fight_effects::FightDrawn;
 use crate::grenade_view;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::sound::{Cue, Cues, Hold, Loops};
@@ -169,18 +169,26 @@ fn item_sound(row: u16) -> ItemSound {
 
 pub struct PowerFxPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut powers) = world.get_resource_mut::<Powers>() {
+        *powers = Powers::default();
+    }
+}
+
 /// What a character's Force and pack were at its last snapshot.
 #[derive(Clone, Copy)]
 struct Seen {
     force: ForceState,
     fp: i32,
     last_use: (u16, u64),
+    /// A grenade primed: its button held for the priming time
+    /// (`sim::combat::grenades::primed`).
+    primed: bool,
     /// The use under way (`Pack::using`): its row and when it ends.
     using: Option<(u16, u64)>,
     /// When that use lands (`items::lands_at`), and the snapshot's time.
     lands: Option<u64>,
     at: u64,
-    charging_from: Option<u64>,
     /// A grenade readied (`Pack::readied`).
     readied: bool,
     shield: Option<u16>,
@@ -386,17 +394,17 @@ fn changes(
     let now = snapshot.time_ms;
     let ms = now as f32;
     let force = f.force;
+    let rules = powers.rules.as_deref().unwrap_or(&rules::DEFAULTS);
     let mut seen = Seen {
         force,
         fp: f.fp,
         last_use: f.pack.last,
+        primed: (f.pack.charging_from).is_some_and(|from| {
+            sim::combat::grenades::primed_with_rules(now.saturating_sub(from), rules)
+        }),
         using: f.pack.using,
-        lands: sim::combat::items::lands_at_with_rules(
-            &f.pack,
-            powers.rules.as_deref().unwrap_or(&rules::DEFAULTS),
-        ),
+        lands: sim::combat::items::lands_at_with_rules(&f.pack, rules),
         at: now,
-        charging_from: f.pack.charging_from,
         readied: f.pack.readied == sim::combat::items::Readied::On,
         shield: f.pack.shield.filter(|s| s.until > now).map(|s| s.row),
         next_event: f.next_event,
@@ -554,8 +562,9 @@ fn changes(
     if seen.readied && !before.readied {
         cues.push(on(entity, SELECT.to_string(), Channel::Weapon, ms));
     }
-    // A grenade's charge and throw.
-    if seen.charging_from.is_some() && seen.charging_from != before.charging_from {
+    // A grenade's arming click, as the thumb flicks its switch on: the
+    // moment the grenade is primed.
+    if seen.primed && !before.primed {
         cues.push(on(entity, CHARGE.to_string(), Channel::Weapon, ms));
     }
     // Items.
@@ -570,10 +579,11 @@ fn changes(
             ItemSound::Shield([on_sound, ..]) => {
                 cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
             }
-            // Classic RTwP consumable uses land immediately without staging
-            // `pack.using`, so play their cast sound (`gui_inject` for medpacs
-            // and stims, `gui_upgrade` for repair kits) right when `pack.last`
-            // advances.
+            // Classic consumable uses stamp `pack.last` at their impact
+            // threshold (or immediately for inventory instant uses) without
+            // staging `pack.using`, so play their cast sound (`gui_inject` for
+            // medpacs and stims, `gui_upgrade` for repair kits) when
+            // `pack.last` advances.
             ItemSound::Cast(resref) if seen.using.is_none() => {
                 cues.push(on(entity, kotor(resref), Channel::Item, ms));
             }

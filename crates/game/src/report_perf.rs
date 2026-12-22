@@ -7,7 +7,7 @@
 //! Every number comes from something the game already keeps: the console's
 //! vitals (`console::recent_frames`), the GPU load check's timestamps
 //! (`prepasses::LoadCheck`), wgpu's allocator, ReShade's add-on events
-//! (`reshade::effects_seen`), the pacer (`display::paced_rates`) and the
+//! (`reshade::effects_seen`), the pacer (`crate::display::paced_rates`) and the
 //! anti-aliasing in use (`temporal::Temporal`). They are read once, when F12
 //! is pressed, or when a report is made without F12. A frame that makes no
 //! report runs nothing here.
@@ -61,11 +61,13 @@ pub struct Facts {
     pub vsync: bool,
     pub frame_limit: Option<u32>,
     /// The most frames a second the pacer lets the game draw, in play and while resting
-    /// (`display::paced_rates`).
+    /// (`crate::display::paced_rates`).
     pub paced: (Option<u32>, Option<u32>),
     pub temporal: Option<Temporal>,
     pub prepasses: Option<PrepassFacts>,
     pub frame_gen: Option<FrameGenFacts>,
+    /// Low latency mode and the measured input delay (`latency`).
+    pub latency: Option<crate::latency::LatencyFacts>,
 }
 
 /// FSR 3.1 frame generation facts for `performance.txt`.
@@ -197,6 +199,45 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
                     telemetry: status.telemetry(),
                 }
             }),
+        latency: Some(crate::latency::facts(display.low_latency)),
+    }
+}
+
+/// The low latency lines of `performance.txt`.
+fn latency_text(out: &mut String, latency: &crate::latency::LatencyFacts) {
+    let yes = |yes: bool| if yes { "offers" } else { "does not offer" };
+    let _ = writeln!(
+        out,
+        "Low latency mode is set to {}, and the game uses {}. The graphics driver {} AMD Anti-Lag and {} NVIDIA's low latency mode.",
+        latency.mode.name(),
+        latency.method.name(),
+        yes(latency.support.amd),
+        yes(latency.support.nvidia),
+    );
+    for (delay, frame_gen, spread) in &latency.spreads {
+        let Some(spread) = spread else {
+            continue;
+        };
+        let until = match delay {
+            crate::latency::Delay::GpuDone => "the graphics card finished it",
+            crate::latency::Delay::Present => "it was presented",
+        };
+        let frames = if *frame_gen {
+            "with frame generation"
+        } else {
+            "without frame generation"
+        };
+        let _ = writeln!(
+            out,
+            "In the last {} frames {frames}, the time from reading input until {until} was {:.2} ms at the median, {:.2} ms at the 95th percentile, {:.2} ms at the 99th percentile and {:.2} ms at most.",
+            spread.count, spread.p50, spread.p95, spread.p99, spread.max,
+        );
+    }
+    if let Some((present, gpu)) = latency.driver {
+        let _ = writeln!(
+            out,
+            "NVIDIA's driver timed a recent frame at {present:.2} ms from reading input to the end of its present, and {gpu:.2} ms to the end of the graphics card's work.",
+        );
     }
 }
 
@@ -216,6 +257,7 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
     let screen_open = world
         .get_resource::<crate::ui_view::UiOpen>()
         .is_some_and(|open| open.0);
+    let temporal = world.get_resource::<Temporal>().copied();
     let mut state = SystemState::<WindowQueries>::new(world);
     let (windows, monitors, cameras) = state.get(world).ok()?;
     let (window, on) = windows.single().ok()?;
@@ -223,9 +265,14 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
         .iter()
         .find(|(camera, _)| camera.is_active)
         .and_then(|(camera, main_pass)| {
-            main_pass
-                .map(|main_pass| main_pass.0)
-                .or_else(|| camera.physical_target_size())
+            main_pass.map(|main_pass| main_pass.0).or_else(|| {
+                let target = camera.physical_target_size()?;
+                if let Some(Antialias::Upscale(_, scale)) = temporal.map(|t| t.used) {
+                    Some(crate::upscale::drawn(target, scale.share()))
+                } else {
+                    Some(target)
+                }
+            })
         });
     Some(WindowFacts {
         present: format!("{:?}", window.present_mode),
@@ -245,7 +292,7 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
 /// as DXGI reports it. Windows reports it for a card that kjk draws with
 /// through Vulkan as well as through DirectX.
 #[cfg(windows)]
-fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
+pub(crate) fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
         IDXGIAdapter3, IDXGIFactory1,
@@ -611,6 +658,27 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
                 fps, p50, p95, p99, max,
             );
         }
+        if let (Some(p50), Some(p95), Some(max)) = (
+            fg.telemetry.fg_gpu_p50_ms,
+            fg.telemetry.fg_gpu_p95_ms,
+            fg.telemetry.fg_gpu_max_ms,
+        ) {
+            let _ = writeln!(
+                out,
+                "Frame generation GPU passes took {:.2} ms at the median, {:.2} ms at the 95th percentile, and {:.2} ms at most.",
+                p50, p95, max,
+            );
+        }
+        if let Some(pacer_ms) = fg.telemetry.pacer_interval_ms {
+            let _ = writeln!(
+                out,
+                "The frame generation pacer targeted a {:.2} ms half-frame interval and reset {} times.",
+                pacer_ms, fg.telemetry.pacer_resets,
+            );
+        }
+    }
+    if let Some(latency) = &facts.latency {
+        latency_text(out, latency);
     }
     let on = |on: bool| if on { "on" } else { "off" };
     let _ = match &facts.prepasses {
@@ -710,6 +778,7 @@ pub fn probes() -> sim::probe::Checks {
             why: "temporal".into(),
         }),
         frame_gen: None,
+        latency: None,
     };
     let headless = Facts {
         f12: false,

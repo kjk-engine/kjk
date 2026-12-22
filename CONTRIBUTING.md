@@ -88,17 +88,21 @@ From the repository (or worktree) root:
 ```bash
 cargo fmt --all -- --check \
   && cargo clippy -q --workspace --all-targets --all-features -- -D warnings \
-  && cargo test --release -p approved_tests -p launcher --test approved
+  && cargo test --release -p approved_tests --test approved
 ```
 
-Naming `launcher` builds the tests with the same dependency features as
-`kjk`, so they reuse its build instead of compiling the sim a second time.
-CI runs the plain `cargo test --release -p approved_tests`.
+The tests build the layers with the `probes` feature, and the default `kjk`
+builds them without it, so the two builds don't share the sim. CI runs the
+plain `cargo test --release -p approved_tests`.
 
 A change to what the verbs share with play also gets
 `cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings`.
 `cargo test --release -p approved_tests --features rig` adds the skeleton
-jolt ceilings, which need the game installs. Write files with LF endings.
+jolt ceilings, which need the game installs. The launcher's default build
+enables `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`)
+without `probes`; pass `--features probes` (or run `cargo probes …` /
+`cargo kjk-probes`) for `kjk sim probes`, `kjk gui probes` and the other
+probe verbs. Write files with LF endings.
 
 ## Tests, probes and the sim hash
 

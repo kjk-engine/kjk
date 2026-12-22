@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::combat::gesture::FighterGestureExt as _;
+use crate::walk::WalkerExt as _;
 
 /// Puts the scripts' changes into the world (jumps, facings, doors,
 /// animations, sounds, sheets), and what they tell players into the
@@ -388,7 +390,7 @@ pub(in crate::world) fn apply(
                     .iter()
                     .find(|(id, _)| id.0.0 == who.0)
                     .map(|(_, player)| player.0.origin);
-                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                let object_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
                     objects
                         .iter()
                         .filter(|(id, _)| !destroyed_now.contains(&id.0.0))

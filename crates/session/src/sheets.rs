@@ -143,8 +143,8 @@ impl<'a> Tables<'a> {
                 };
                 let all = bounds.get_or_insert(b);
                 for axis in 0..3 {
-                    all[axis] = all[axis].min(b[axis]);
-                    all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+                    all[axis] = sim::math::fmin(all[axis], b[axis]);
+                    all[axis + 3] = sim::math::fmax(all[axis + 3], b[axis + 3]);
                 }
             }
         }
@@ -391,7 +391,7 @@ fn body(tables: &mut Tables, row: usize, bag: u8, walk_rate: Option<i64>) -> sim
     let mut ms = |column: &str| {
         tables
             .float("appearance", row, column)
-            .map(|seconds| (seconds.max(0.0) * 1000.0).round() as u32)
+            .map(|seconds| (sim::math::fmax(seconds, 0.0) * 1000.0).round() as u32)
     };
     let (destroy_ms, fade_ms) = (ms("destroyobjectdelay"), ms("fadedelayondeath"));
     sim::module::Body {
@@ -546,12 +546,15 @@ pub(crate) fn bags(tables: &mut Tables, talk: Option<&Tlk>) -> Vec<sim::remains:
 }
 
 /// A creature's facts from its UTC's root: its items, sheet, senses,
-/// gender, subrace, personal space, challenge rating, name, classes and
-/// whether it is interruptable.
+/// gender, subrace, personal space, challenge rating, name, classes,
+/// portrait and whether it is interruptable.
 fn creature(tables: &mut Tables, root: &GffStruct, object: &mut ObjectData) {
     object.interruptable = root.int("Interruptable").is_none_or(|flag| flag != 0);
     object.not_reorienting = root.int("NotReorienting").is_some_and(|flag| flag != 0);
     object.will_not_render = root.int("WillNotRender").is_some_and(|flag| flag != 0);
+    object.portrait = root
+        .int("PortraitId")
+        .and_then(|row| u16::try_from(row).ok());
     object.inventory = items::held(tables, root, false);
     object.sheet = sheet(tables, root, &object.inventory);
     object.senses = senses(tables, root);
@@ -969,6 +972,7 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
         interruptable: true,
         not_reorienting: false,
         will_not_render: false,
+        portrait: None,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1060,6 +1064,7 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
         interruptable: true,
         not_reorienting: false,
         will_not_render: false,
+        portrait: None,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1131,6 +1136,7 @@ fn marker(kind: ObjectKind, template: &str, root: &GffStruct) -> ObjectData {
         interruptable: true,
         not_reorienting: false,
         will_not_render: false,
+        portrait: None,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1182,14 +1188,12 @@ fn walkmesh_footprint(tables: &mut Tables, appearance: Option<i64>) -> Vec<[f32;
     let (mut least, mut most) = ([f32::MAX; 3], [f32::MIN; 3]);
     for vertex in &walkmesh.vertices {
         for axis in 0..3 {
-            least[axis] = least[axis].min(vertex[axis]);
-            most[axis] = most[axis].max(vertex[axis]);
+            least[axis] = sim::math::fmin(least[axis], vertex[axis]);
+            most[axis] = sim::math::fmax(most[axis], vertex[axis]);
         }
     }
     let count = |axis: usize| {
-        ((most[axis] - least[axis]) / FOOTPRINT_CELL_M)
-            .ceil()
-            .max(1.0) as usize
+        sim::math::fmax(((most[axis] - least[axis]) / FOOTPRINT_CELL_M).ceil(), 1.0) as usize
     };
     let (across, along) = (count(0), count(1));
     let size = |axis: usize, n: usize| (most[axis] - least[axis]) / n as f32;
@@ -1286,7 +1290,7 @@ fn in_triangle(triangle: &[[f32; 2]; 3], point: [f32; 2]) -> bool {
 /// The table has no column for the player's own faction (row 0), so how a
 /// faction regards the player is how the player regards it (the player's
 /// row), and the player regards itself as friendly.
-fn repute(tables: &mut Tables) -> Repute {
+pub(crate) fn repute(tables: &mut Tables) -> Repute {
     let Some(table) = tables.table("repute") else {
         return Repute::default();
     };

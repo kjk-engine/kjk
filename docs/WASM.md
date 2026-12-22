@@ -483,7 +483,7 @@ approved test `phase2a3_wasm_host` builds only with the cargo feature
 `wasm` of `approved_tests`, so the `ci` workflow's tests job neither
 builds Wasmtime nor runs it. The workflow `wasm-determinism` (below) runs
 it with `--features wasm`. Locally it runs with
-`cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host`.
+`cargo test --release -p approved_tests --features wasm --test wasm phase2a3_wasm_host::`.
 The test builds the guests with
 `cargo build --release --locked --target wasm32-unknown-unknown` into its
 scratch folder (`target/tmp/wasm-guests`). `rust-toolchain.toml` lists the
@@ -726,7 +726,7 @@ and change it only by emitting commands. The imports are these:
   `has_los` traces a line of sight through the level.
 - `has_seen(observer, other)` returns 1 when the engine's perception says
   that `observer` sees `other` now, and 0 when it does not. A character
-  always counts as seeing itself. The Classic mod uses it for K1's rule
+  always counts as seeing itself. A combat mode can use it for K1's rule
   that a defender's Dexterity counts only against an attacker the defender
   has seen.
 - `query_round_anim` reads the combat round a character is playing, and
@@ -859,8 +859,11 @@ keys. `docs/UI-LAYOUTS.md` describes each layout key in full.
   moves to that point, or hides when the flag is off.
 - `unhide = true` shows a control of the game's own HUD again after a
   mod's layout hid it.
-- `when_mode_active = true` draws a control, and lets the player click it,
-  only while the mod's switchable `[sim]` mode is on.
+- `when_mode_active = true` (or a mod ID) draws a mod-added control, and
+  lets the player click it, only while the matching switchable `[sim]` mode
+  is on. When placed on a patched existing control, only the overlay's
+  bindings, `unhide`, and events turn off while the mode is off; the base
+  control keeps its normal visibility.
 - `on_right_click`, `on_wheel_up` and `on_wheel_down` send a right-click
   or a wheel tick over the control to one of the mod's declared inputs.
   The mod's view module also reads the event with `read_ui_events`.

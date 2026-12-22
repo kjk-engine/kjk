@@ -19,6 +19,7 @@
 //! an approved test. The dung heap's checks (`heap_probes`) run as their
 //! own approved test, `heap_flank_stops_a_walker`.
 
+use crate::math::{DetFloat as _, fmax};
 use collision::{Contents, Level, LevelBuilder, Masked, Tag, UNIT};
 
 use super::{
@@ -176,7 +177,7 @@ pub fn heap_probes() -> Checks {
         .iter()
         .filter(|p| p[1].abs() < 0.95)
         .map(|p| p[0])
-        .fold(f32::MIN, f32::max);
+        .fold(f32::MIN, fmax);
     let at_foot: Vec<&Vec3> = path.iter().filter(|p| p[0] > 1.55).collect();
     let along = match (at_foot.first(), at_foot.last()) {
         (Some(first), Some(last)) => last[1] - first[1],
@@ -252,7 +253,7 @@ fn walk(level: &Level, how: Walk) -> (Vec3, Option<f32>) {
         move_body(&mut ps, &command, 8, (step + 1) * 8, &world, &anims, None);
         if ps.ground == Some(Ground::Entity(PROP)) {
             let soles = (ps.origin[2] + SOLE_Z) * UNIT;
-            on_prop = Some(on_prop.map_or(soles, |high| high.max(soles)));
+            on_prop = Some(on_prop.map_or(soles, |high| high.fmax(soles)));
         }
     }
     (

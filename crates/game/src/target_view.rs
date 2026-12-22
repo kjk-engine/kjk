@@ -41,7 +41,7 @@ use crate::loot::{Outgoing, Told, words};
 use asset_odyssey::hooks;
 
 use crate::play_view::Aim;
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
@@ -134,7 +134,7 @@ const TURN_SETTLE_MS: u64 = 400;
 /// is how long the camera stays put where it should be once the turn has
 /// ended (ms, `SNAP_AFTER_MS`, `play_view::View::snap_camera`).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+pub struct LookTurn(pub Option<Turning>, pub f32);
 
 /// How long after a turn onto an object stepped to the camera keeps going
 /// straight to where it should be (ms, `LookTurn`), so that its chase and
@@ -143,7 +143,7 @@ pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Turning {
+pub struct Turning {
     /// The whole turn (degrees, as `pad::Actions::turn` takes them: x to
     /// the right, y down).
     pub total: Vec2,
@@ -190,7 +190,7 @@ const HALF_TURN_MS: f32 = 250.0;
 
 /// How long the view takes to make `turn` (degrees across and down,
 /// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
-pub(crate) fn turn_ms(turn: Vec2) -> f32 {
+pub fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
@@ -206,7 +206,7 @@ const AIM_PASSES: usize = 4;
 /// where the camera will stand when it ends, worked out again from each
 /// aim (`AIM_PASSES`), so that one turn lands on the object, with no
 /// correction after it. Without a pivot it is aimed from the camera.
-pub(crate) fn camera_turn(
+pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -363,9 +363,13 @@ fn sheet_of(
 
 /// Whether `entity` (placed with `facts`) is hostile to the player: a
 /// creature by its faction, as the standings scripts left are (Tatooine's
-/// Sand People at peace with the party are not), or a trap by its own
-/// faction. The target block draws such a target red, and the interaction
-/// reticle round it is the combat reticle. A party member is never hostile,
+/// Sand People at peace with the party are not), or a trap. A mine is
+/// hostile when the sim marks it hostile to the party (`sim::trap::HOSTILE`).
+/// The sim judges a mine by its real faction, which for a laid or
+/// script-made mine is its maker's and not its template's. A trapped door or
+/// placeable is hostile by its own faction, as a creature is, so a trapped
+/// neutral container can still be opened. The target block draws such a target
+/// red, and the interaction reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
 /// stepped to as an enemy.
@@ -392,7 +396,16 @@ fn hostile_to_player(
         level
             .module()
             .is_some_and(|module| module.traps.get(usize::from(trap.row)).is_some())
-    }) && against(facts.faction);
+    }) && match entity.kind {
+        sim::Kind::Object(ObjectKind::Trigger, _) => entity
+            .object
+            .is_some_and(|object| object.trap & sim::trap::HOSTILE != 0),
+        _ => against(
+            (entity.object)
+                .and_then(|object| object.faction)
+                .unwrap_or(facts.faction),
+        ),
+    };
     creature || trap
 }
 
@@ -476,7 +489,7 @@ fn emptied(
 }
 
 /// A body's name: a creature's, else "Player N" for a seat's avatar.
-fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
+pub(crate) fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
     instances
         .of_entity(entity)
         .map(|facts| facts.name.clone())
@@ -540,18 +553,20 @@ fn menu_model(
 /// dummy, is the model's look-at hook node. A model with neither node gives
 /// the middle of the box around its meshes, as they rest. `None` while the
 /// model is not drawn.
+#[allow(clippy::type_complexity)]
 fn model_point(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (root, model) = object_model(menu, scene, made, (models, children))?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let (root, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let ir = &scene.models.get(model.index)?.ir;
     match menu_node(ir, menu.corpse) {
         Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
         Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
@@ -560,13 +575,18 @@ fn model_point(
 
 /// The drawn model of the door or placeable `menu`: the entity that holds
 /// it and the model. `None` while it is not drawn.
+#[allow(clippy::type_complexity)]
 fn object_model<'a>(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
+    (models, children): (
+        &'a Query<(Entity, &SceneModel), Without<DormantCell>>,
+        &Query<&Children>,
+    ),
 ) -> Option<(Entity, &'a SceneModel)> {
-    let root = model_root(menu.object, scene, made, models)?;
+    let root = model_root(menu.object, scene, primary_cell, made, models)?;
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())
@@ -576,18 +596,20 @@ fn object_model<'a>(
 /// space): the middle of the box around its meshes as they rest, where the
 /// model stands now. `None` while the model is not drawn, or has no
 /// meshes (a corpse's remains, whose body lies under them).
+#[allow(clippy::type_complexity)]
 fn object_middle(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (entity, model) = object_model(menu, scene, made, (models, children))?;
-    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let (entity, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let bounds = scene.models.get(model.index)?.ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
     Some(globals.get(entity).ok()?.transform_point(middle))
 }
@@ -836,9 +858,9 @@ fn drawn_targets(
         Option<Res<crate::cast::BodyRoots>>,
         Option<Res<crate::cast::BodyHeights>>,
     ),
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -846,7 +868,9 @@ fn drawn_targets(
     mut drawn: ResMut<DrawnTargets>,
     mut radii: Local<BTreeMap<u16, Option<f32>>>,
 ) {
-    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+    let (Some(presented), Some(swap), Some((primary_cell, scene))) =
+        (presented, swap, primary.cell().zip(primary.get()))
+    else {
         if *drawn != DrawnTargets::default() {
             *drawn = DrawnTargets::default();
         }
@@ -870,7 +894,7 @@ fn drawn_targets(
             let irs = posed
                 .iter()
                 .enumerate()
-                .filter_map(|(at, model)| Some((&scene.0.models.get(model.index)?.ir, at)));
+                .filter_map(|(at, model)| Some((&scene.models.get(model.index)?.ir, at)));
             let point = reticle_node(irs)
                 .and_then(|(model, node)| at(*posed.get(model)?.nodes.get(node)?));
             if let (Some(point), Some(base)) = (point, at(root)) {
@@ -898,10 +922,11 @@ fn drawn_targets(
         let Some(menu) = menu_model(entity, facts, level) else {
             continue;
         };
-        let root = model_root(menu.object, &scene, made.as_deref(), &models);
+        let root = model_root(menu.object, scene, primary_cell, made.as_deref(), &models);
         let point = model_point(
             menu,
-            &scene,
+            scene,
+            primary_cell,
             made.as_deref(),
             (&models, &children, &globals),
         );
@@ -919,18 +944,18 @@ fn drawn_targets(
 /// object number `object`.
 fn model_root(
     object: u32,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
 ) -> Option<Entity> {
     scene
-        .0
         .instance_models
         .get(&object)
         .and_then(|&index| {
             models
                 .iter()
-                .find(|(_, model)| model.index == index)
+                .find(|(_, model)| model.cell == primary_cell && model.index == index)
                 .map(|(root, _)| root)
         })
         .or_else(|| made?.prop_root(object))
@@ -948,16 +973,16 @@ pub(crate) fn project(
     (mut targeted, mut look_turn, mut glow): (
         ResMut<Targeted>,
         ResMut<LookTurn>,
-        ResMut<crate::target_glow::GlowTarget>,
+        ResMut<GlowTarget>,
     ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made, roots): (
-        Option<Res<SceneContent>>,
+    (primary, made, roots): (
+        PrimaryScene,
         Option<Res<crate::made::Made>>,
         Option<Res<crate::cast::BodyRoots>>,
     ),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -967,7 +992,7 @@ pub(crate) fn project(
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
@@ -988,7 +1013,7 @@ pub(crate) fn project(
     let since_swap = match (*swap_seen, swaps) {
         (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
         (Some(_), Some(_)) => 0.0,
-        _ => crate::lock_on::PULSE_MS,
+        _ => crate::hud_api::LOCK_PULSE_MS,
     };
     *swap_seen = swaps.map(|swaps| (swaps, since_swap));
     // The point the camera swings round as the view turns: the own body's
@@ -999,9 +1024,9 @@ pub(crate) fn project(
         .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
         .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
     // A Classic KOTOR HUD mode draws KOTOR's own target ring, hover brackets,
-    // and off-screen edge arrow through its view mod (`LBL_RTWP_TARGET_RETICLE`
-    // / `LBL_RTWP_RETICLE`), so suppress the engine's interaction reticle,
-    // arrow, and target outline glow to avoid duplicate reticles.
+    // and off-screen edge arrow (`LBL_RTWP_TARGET_RETICLE` / `LBL_RTWP_RETICLE`),
+    // so suppress the engine's interaction reticle, arrow, and target outline
+    // glow to avoid duplicate reticles.
     let kotor_hud = modes
         .as_deref()
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_HUD));
@@ -1018,7 +1043,7 @@ pub(crate) fn project(
     // on enemies" says, centred on the lock point (`lock_on`).
     let lock_point = lock
         .as_deref()
-        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .filter(|lock| lock.object.is_some() && lock.object == targeted.object)
         .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
@@ -1035,9 +1060,15 @@ pub(crate) fn project(
     };
     let drawn = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     // Back in the game's space, for the dumps.
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
@@ -1061,13 +1092,20 @@ pub(crate) fn project(
     let drawn_body = targeted
         .creature
         .zip(roots.as_deref())
-        .zip(scene.as_deref())
+        .zip(primary.get())
         .and_then(|((id, roots), scene)| {
             body_middle(id, roots, scene, (&models, &children, &globals))
         })
         .or_else(|| {
-            let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-            object_middle(menu, scene, made.as_deref(), (&models, &children, &globals))
+            let (menu, (primary_cell, scene)) =
+                targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+            object_middle(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     let body = targeted
         .body
@@ -1129,7 +1167,7 @@ pub(crate) fn project(
         .and_then(|body| reticle_on_screen(body, &cameras))
         .map(|reticle| ui::vm::TargetReticle {
             style,
-            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
             locked: lock_point.is_some(),
             friendly: !target.hostile,
             ..reticle
@@ -1171,9 +1209,16 @@ pub(crate) fn project(
                 .zip(roots.as_deref())
                 .and_then(|(id, roots)| roots.0.get(&id).copied());
             body.or_else(|| {
-                let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-                object_model(menu, scene, made.as_deref(), (&models, &children))
-                    .map(|(entity, _)| entity)
+                let (menu, (primary_cell, scene)) =
+                    targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+                object_model(
+                    menu,
+                    scene,
+                    primary_cell,
+                    made.as_deref(),
+                    (&models, &children),
+                )
+                .map(|(entity, _)| entity)
             })
         })
         .map(|root| (root, target.hostile));
@@ -1248,11 +1293,12 @@ const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)
 /// it rests, where it stands now: the head on a body's `headhook`. It is
 /// the middle of the box round the model across, and `HUNG_HEAD_UP` of the
 /// way up it.
+#[allow(clippy::type_complexity)]
 fn hung_middle(
     node: Entity,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1260,7 +1306,7 @@ fn hung_middle(
     crate::first_person::hung(node, children, models)
         .into_iter()
         .find_map(|(entity, index)| {
-            let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
+            let bounds = scene.models.get(index)?.ir.rest_bounds()?;
             let (low, high) = (
                 Vec3::from_slice(&bounds[..3]),
                 Vec3::from_slice(&bounds[3..]),
@@ -1275,12 +1321,13 @@ fn hung_middle(
 /// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
 /// a beast), the middle of the box around its meshes as they rest, where
 /// the model stands now. `None` while the body is not drawn.
+#[allow(clippy::type_complexity)]
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1289,7 +1336,7 @@ fn body_middle(
     let (entity, model) = std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let ir = &scene.models.get(model.index)?.ir;
     // The head node, as it is posed now (`HEAD_NODES`, or the model's own,
     // `MODEL_HEAD_NODES`).
     let own = MODEL_HEAD_NODES
@@ -1354,10 +1401,22 @@ const SEEN_SHARE: f32 = 0.8;
 /// back and forth across the edge therefore does not make the arrow flicker.
 const ARROW_BUFFER_DEGREES: f32 = 2.0;
 
+/// How long the target's glow (`target_glow`) takes to fade in, and to fade
+/// out (seconds).
+pub const GLOW_FADE_SECONDS: f32 = 0.25;
+
+/// What the glow is drawn round this frame, which `project` works out: the
+/// entity whose descendants are the target's meshes, and whether the target
+/// is hostile. `None` while the target has no glow: there is no target, its
+/// reticle is off, or the reticle keeps the games' look. The target glow
+/// (`target_glow`) draws it.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub struct GlowTarget(pub Option<(Entity, bool)>);
+
 /// How long an enemy's Vanilla reticle takes to fade in, and the reticle of
 /// the target before to fade out (ms), as the target glow does
-/// (`target_glow::FADE_SECONDS`).
-const RETICLE_FADE_MS: f32 = crate::target_glow::FADE_SECONDS * 1000.0;
+/// (`GLOW_FADE_SECONDS`).
+const RETICLE_FADE_MS: f32 = GLOW_FADE_SECONDS * 1000.0;
 
 /// A point of the world a reticle is centred on and its width (the game's
 /// space, metres), as `reticle_on_screen` takes it.
@@ -1368,7 +1427,7 @@ type ReticleBody = ([f32; 3], f32);
 /// world it was on, and the reticle of the target before fading out on that
 /// point, with how much of it is left.
 #[derive(Default)]
-pub(crate) struct ReticleFade {
+pub struct ReticleFade {
     object: Option<u32>,
     shown: f32,
     last: Option<(ui::vm::TargetReticle, ReticleBody)>,
@@ -1430,7 +1489,7 @@ impl ReticleFade {
 
 /// What the off-screen arrow kept from the frame before (`offscreen_arrow`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct ArrowState {
+pub struct ArrowState {
     /// The target the rest is about. A new target starts afresh.
     object: Option<u32>,
     /// The arrow showed.
@@ -1577,9 +1636,9 @@ struct FloatCheck {
 fn float_check(
     targeted: Res<Targeted>,
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -1590,9 +1649,15 @@ fn float_check(
     let placed = ui.block_point();
     let over = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras));
     let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
@@ -1706,7 +1771,7 @@ fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
 /// The Classic mode's selected target and what its selection rules
 /// remember between frames (`session::view_rig::classic_select`).
 #[derive(Resource, Default)]
-pub(crate) struct ClassicSelection {
+pub struct ClassicSelection {
     /// The selected object's sim id, as `target` left it last frame. When
     /// `combat_modes::ClassicTarget` differs from it, Q or E changed the
     /// selection.
@@ -1714,8 +1779,8 @@ pub(crate) struct ClassicSelection {
     memory: session::view_rig::SelectionMemory,
 }
 
-/// Schedules `drawn_targets`. It runs only while a view mod is mounted,
-/// because only the view mods read `DrawnTargets`.
+/// Schedules `drawn_targets`. It runs only while a view mod is mounted or
+/// the Classic mode is active, because only those consumers read `DrawnTargets`.
 fn add_drawn_targets(app: &mut App) {
     app.init_resource::<DrawnTargets>().add_systems(
         PostUpdate,
@@ -1725,17 +1790,22 @@ fn add_drawn_targets(app: &mut App) {
     );
 }
 
-/// Whether any view mod is mounted (`view_mods::ViewModRuntime`).
-fn view_mod_mounted(runtime: Option<Res<crate::view_mods::ViewModRuntime>>) -> bool {
+/// Whether any view mod is mounted (`view_mods::ViewModRuntime`) or an active
+/// mode provides KOTOR's HUD (`ModeCaps::KOTOR_HUD`).
+fn view_mod_mounted(
+    runtime: Option<Res<crate::view_mods::ViewModRuntime>>,
+    caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+) -> bool {
     runtime.is_some_and(|runtime| !runtime.is_empty())
+        || caps.is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_HUD))
 }
 
-/// Finding 19 of the real-time regression review. The game measures the
-/// drawn models' reticle points only while a view mod is mounted to read
-/// them.
+/// The game measures the drawn models' reticle points only while a view mod is
+/// mounted or the Classic mode is active to read them.
 ///
-/// With no view mod mounted, a frame leaves `DrawnTargets` as it was. The
-/// measuring system would clear it on a frame with no presented snapshot.
+/// With neither active, a frame leaves `DrawnTargets` as it was. Once Classic
+/// mode turns on, the measuring system runs and clears stale offsets on a frame
+/// with no presented snapshot.
 #[cfg(feature = "probes")]
 pub fn drawn_targets_probes() -> sim::probe::Checks {
     let mut app = App::new();
@@ -1752,12 +1822,85 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     };
     app.insert_resource(kept.clone());
     app.world_mut().run_schedule(PostUpdate);
-    let after = app.world().resource::<DrawnTargets>();
-    vec![(
-        "the reticle points are not measured while no view mod is mounted",
-        sim::probe::check(*after == kept, format!("after one frame {after:?}")),
-    )]
+    let after_idle = app.world().resource::<DrawnTargets>().clone();
+
+    let mut mode_ids = crate::combat_modes::CombatModeIds::default();
+    mode_ids.0.insert(0, "test.kotor.hud".to_string());
+    let spec = sim::hooks::SimModeSpec {
+        mod_index: 0,
+        caps: sim::hooks::ModeCaps::COMBAT_ACTION | sim::hooks::ModeCaps::KOTOR_HUD,
+        ground_nav: true,
+        switchable: true,
+    };
+    app.insert_resource(crate::combat_modes::ActiveModeCapabilities::of(
+        &[spec],
+        &[0],
+        &mode_ids,
+    ));
+    app.world_mut().run_schedule(PostUpdate);
+    let after_classic = app.world().resource::<DrawnTargets>().clone();
+    vec![
+        (
+            "the reticle points are not measured while no view mod or Classic mode is active",
+            sim::probe::check(
+                after_idle == kept,
+                format!("after one frame {after_idle:?}"),
+            ),
+        ),
+        (
+            "the reticle points are measured while the Classic mode is active",
+            sim::probe::check(
+                after_classic == DrawnTargets::default(),
+                format!("after Classic frame {after_classic:?}"),
+            ),
+        ),
+    ]
 }
+
+/// System set containing the target-view update system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewUpdated;
+
+/// System set containing the target-view screen-projection system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewProjected;
+
+/// One non-combat engine action (Security or Lock Mine) forwarded to the
+/// Classic target menu for a bashable door or placeable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassicTargetChoice {
+    pub icon: String,
+    pub label: Vec<u8>,
+    pub menu_idx: usize,
+}
+
+/// Per-frame target state published by `target_view` for the Classic HUD crate.
+#[derive(Clone, Debug, Default)]
+pub enum ClassicTargetKind {
+    /// No active standing actor or no selected target this frame.
+    #[default]
+    Inactive,
+    /// A target is selected, but it does not use the Classic 3-column menu.
+    Cleared,
+    /// A hostile creature is targeted while the Classic HUD is active.
+    HostileCreature {
+        me_id: sim::SimId,
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+    },
+    /// A bashable door or attackable placeable is targeted while the Classic HUD is active.
+    BashableObject {
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+        primary_label: Vec<u8>,
+        extra_cols: [Vec<ClassicTargetChoice>; 2],
+        hostile: bool,
+    },
+}
+
+/// Resource written by `target_view::target` and consumed by `game_rtwp_hud`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ClassicTargetContext(pub ClassicTargetKind);
 
 pub struct TargetViewPlugin;
 
@@ -1768,21 +1911,23 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
-            .init_resource::<crate::kotor_hud_model::KotorHudModel>()
-            .init_resource::<ClassicSelection>();
+            .init_resource::<ClassicSelection>()
+            .init_resource::<ClassicTargetContext>();
         add_drawn_targets(app);
         app
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
                 target
+                    .in_set(TargetViewUpdated)
                     .run_if(crate::photo_mode::off)
                     .after(crate::play_view::Drawn),
             )
             .add_systems(
                 PostUpdate,
                 project
-                    .after(target)
+                    .in_set(TargetViewProjected)
+                    .after(TargetViewUpdated)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(crate::ui_view::Floated),
             )
@@ -1810,12 +1955,13 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
     ),
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel, pad_map): (
+    (mut wheel, actions, picking, power_wheel, pad_map, gun): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
-        Option<Res<crate::pick_view::Picking>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::hud_api::ActionPickState>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::pad::GunMode>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -1831,20 +1977,29 @@ fn target(
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread, mut shakes): (
+    (mut made, mut shakes): (
         Local<sim::walk::MadeWalls>,
-        Local<Option<f32>>,
-        MessageWriter<crate::pad::Rumble>,
+        MessageWriter<crate::pad::OwnRumble>,
     ),
-    (mod_cursor, modes, active_rules, mut classic_target, mut hud_model, mut heard, mut selection): (
+    (
+        mod_cursor,
+        modes,
+        active_rules,
+        mut classic_target,
+        mut classic_ctx,
+        native_kotor_hud,
+        mut heard,
+        mut selection,
+    ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
-        ResMut<crate::kotor_hud_model::KotorHudModel>,
+        ResMut<ClassicTargetContext>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -1870,9 +2025,9 @@ fn target(
     let cursor_pick = mod_cursor.as_deref().and_then(|c| c.pick);
     let world_click = mod_cursor.as_deref().is_some_and(|c| c.world_click);
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
-    // step keys and the mouse wheel step from enemy to enemy there, not
-    // through the target's interactions.
-    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
+    // step keys step from enemy to enemy there, not through the target's
+    // interactions.
+    let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| {
@@ -1880,20 +2035,26 @@ fn target(
         i8::from(actions.pressed(Action::NextInteraction))
             - i8::from(actions.pressed(Action::PreviousInteraction))
     });
-    let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
+    // Only the interaction swaps step to another object. The mouse wheel
+    // moves through the target's own interactions alone, because a wheel
+    // turned by accident changed the target (owner, 2026-12-21).
+    let keyed = cycled != 0;
+    let mouse: f32 = wheel.read().map(|event| event.y).sum();
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
     // (`wheel_view`).
-    let orbiting = actions
-        .as_ref()
-        .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
-    let taken = picking.is_some_and(|picking| picking.holding())
-        || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken || locked.is_some() || kotor_rig {
-        0.0
-    } else {
-        turned
+    let orbiting = actions.as_ref().is_some_and(|actions| {
+        actions.held(crate::settings::Action::Orbit)
+            || actions.held(crate::settings::Action::FreeLook)
+    });
+    let gates = InteractionGates {
+        held_off: orbiting
+            || picking.is_some_and(|picking| picking.holding)
+            || locked.is_some()
+            || kotor_rig,
+        wheel_open: power_wheel.is_some_and(|power_wheel| power_wheel.open),
     };
+    let turned = interaction_turn(mouse, cycled, gates);
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
@@ -1920,19 +2081,11 @@ fn target(
         && !crosshair_hidden;
     ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     ui.vm.dot_hidden = !reticle;
-    // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`), and hidden with the dot.
-    let dt_ms = time.delta_secs() * 1000.0;
+    // With a blaster in hand the crosshair is its reticle, eased by
+    // `game_action_hud::reticle_view`, and hidden with the dot.
     ui.vm.reticle = looking
         .filter(|_| reticle)
-        .and(fire.as_ref().and_then(|fire| fire.reticle))
-        .map(|reticle| ui::vm::ReticleView {
-            cone: spread.map_or(reticle.cone, |was| {
-                crate::reticle_view::ease(was, reticle.cone, dt_ms)
-            }),
-            ..reticle
-        });
-    *spread = ui.vm.reticle.map(|reticle| reticle.cone);
+        .and(fire.as_ref().and_then(|fire| fire.reticle));
     ui.vm.melee_out = looking.is_some()
         && !crosshair_hidden
         && hands == crate::play_view::Hands::Melee
@@ -1961,7 +2114,7 @@ fn target(
     let (Some(presented), Some(swap), Some(look), Some((me, ps))) =
         (&presented, &swap, looking, me)
     else {
-        hud_model.target_active = false;
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.hold = Hold::default();
         targeted.object = None;
         targeted.choices.clear();
@@ -2081,6 +2234,18 @@ fn target(
                 }
             };
 
+            // A detected hostile mine (`ObjectKind::Trigger` with the trap's
+            // hostile bit set). `sim::target::candidates` already filters
+            // triggers to active mines the party has detected.
+            let is_hostile_mine = |index: u32| -> bool {
+                sim::target::entity(snapshot, index).is_some_and(|entity| {
+                    matches!(entity.kind, sim::Kind::Object(ObjectKind::Trigger, _))
+                        && entity
+                            .object
+                            .is_some_and(|o| o.trap & sim::trap::HOSTILE != 0)
+                })
+            };
+
             let is_open_door = |index: u32| -> bool {
                 let Some(entity) = sim::target::entity(snapshot, index) else {
                     return false;
@@ -2159,8 +2324,10 @@ fn target(
                 .filter(|candidate| !is_open_door(candidate.index))
                 .filter_map(|candidate| {
                     let away = dist_of(candidate);
-                    let hostile = is_hostile_object(candidate.index);
-                    session::view_rig::in_selection_range(tsl, hostile, away).then_some(())?;
+                    let marked_hostile = is_hostile_object(candidate.index);
+                    let mine = is_hostile_mine(candidate.index);
+                    session::view_rig::in_selection_range(tsl, marked_hostile, away)
+                        .then_some(())?;
                     Some(session::view_rig::Selectable {
                         id: id_of(candidate.index)?,
                         angle_deg: session::view_rig::selection_angle(
@@ -2174,8 +2341,9 @@ fn target(
                             looker.facing,
                             candidate.feet,
                         ),
-                        hostile,
+                        hostile: marked_hostile || mine,
                         creature: candidate.kind == ObjectKind::Creature,
+                        mine,
                     })
                 })
                 .collect();
@@ -2224,45 +2392,58 @@ fn target(
         }
     };
     let now = time.elapsed().as_millis() as u64;
-    // A walk or a revive keeps its target, wherever the view turns.
+    // If Classic combat owns movement for the controlled character, drop any
+    // pending walk-to-use so the two walkers never compete.
+    if view_cursor_active && snapshot.mod_nav_goals.iter().any(|(id, _)| *id == me.id) {
+        targeted.walk = None;
+    }
+    // In Action mode, a walk or a revive keeps its target, wherever the view
+    // turns. In Classic mode, walking to use an object leaves the player's
+    // selection free so clicking another object, cycling with Q/E, or an
+    // enemy sighting can move the reticle without snapping back.
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
     // "Interaction Stepping" on the Reticle Settings page. Off (or under a
-    // view mod's free cursor), the keys and the mouse wheel only move through
-    // the target's own interactions, and no object stepped to is kept.
+    // view mod's free cursor), the keys only move through the target's own
+    // interactions, and no object stepped to is kept. The mouse wheel never
+    // steps to another object (`keyed`).
     let stepping_on = !view_cursor_active && ui::draw::interaction_stepping(&ui.vm.settings);
     if !stepping_on {
         targeted.stepped = None;
         targeted.look_due = false;
     }
+    let steps_away = stepping_on && keyed;
     // What the view picks, unless an object stepped to overrides it while
     // the view still picks what it did then.
     let mut natural = None;
-    let mut object = match walking.or(reviving) {
-        Some(object) => Some(object),
-        None if view_cursor_active => picked,
-        None => {
-            natural = targeted.hold.update(picked, now);
-            // While the view turns onto it, it stays, whatever the view
-            // sweeps past, and counts from what the view picks at the end.
-            if look_turn.0.is_some() {
-                targeted.anchored_until = now + TURN_SETTLE_MS;
+    let mut object = if view_cursor_active {
+        reviving.or(picked)
+    } else {
+        match walking.or(reviving) {
+            Some(object) => Some(object),
+            None => {
+                natural = targeted.hold.update(picked, now);
+                // While the view turns onto it, it stays, whatever the view
+                // sweeps past, and counts from what the view picks at the end.
+                if look_turn.0.is_some() {
+                    targeted.anchored_until = now + TURN_SETTLE_MS;
+                }
+                if now < targeted.anchored_until
+                    && let Some(stepped) = targeted.stepped.as_mut()
+                {
+                    stepped.from = natural;
+                }
+                targeted.stepped = targeted.stepped.filter(|stepped| {
+                    stepped.from == natural
+                        && candidates.iter().any(|candidate| {
+                            candidate.index == stepped.object
+                                && candidate.flat_distance(feet) <= sim::target::RANGE
+                        })
+                });
+                locked
+                    .or(targeted.stepped.map(|stepped| stepped.object))
+                    .or(natural)
             }
-            if now < targeted.anchored_until
-                && let Some(stepped) = targeted.stepped.as_mut()
-            {
-                stepped.from = natural;
-            }
-            targeted.stepped = targeted.stepped.filter(|stepped| {
-                stepped.from == natural
-                    && candidates.iter().any(|candidate| {
-                        candidate.index == stepped.object
-                            && candidate.flat_distance(feet) <= sim::target::RANGE
-                    })
-            });
-            locked
-                .or(targeted.stepped.map(|stepped| stepped.object))
-                .or(natural)
         }
     };
     let instances = sim::Instances::in_snapshot(level, snapshot);
@@ -2287,14 +2468,14 @@ fn target(
             })
         })
     };
-    // With no target, Swap to previous or next interaction (or the mouse
-    // wheel) takes the object nearest the way the view faces, as a step
-    // would (`sim::target::nearest_step`), and turns the view onto it when
-    // the camera does not see it. With Interaction Stepping off, they do
-    // nothing without a target, as on `main`.
+    // With no target, Swap to previous or next interaction takes the object
+    // nearest the way the view faces, as a step would
+    // (`sim::target::nearest_step`), and turns the view onto it when the
+    // camera does not see it. With Interaction Stepping off, the keys do
+    // nothing without a target, as on `main`. The mouse wheel never does.
     if object.is_none()
         && turned != 0.0
-        && stepping_on
+        && steps_away
         && walking.is_none()
         && reviving.is_none()
         && let Some(nearest) = sim::target::nearest_step(&steps())
@@ -2371,8 +2552,7 @@ fn target(
         let facts = instances.of_entity(entity)?;
         let fighter = entity.fighter.as_ref();
         // By the standings as scripts left them: Tatooine's Sand People at
-        // peace with the party are talked to, not fought. A trap is hostile
-        // by its own faction.
+        // peace with the party are talked to, not fought.
         let hostile = hostile_to_player(snapshot, level, entity, facts);
         // A door's or container's once blows have told on it (bashing,
         // `sim::objects`), over what it was placed with: KOTOR's doors are
@@ -2432,20 +2612,181 @@ fn target(
         }
         (kind, name, hp, choices, hostile)
     });
-    // A fallen enemy that stays selected for a moment is no candidate, so
-    // its block stands where its body lies.
-    let at = object.and_then(|index| {
+    let feet_of = |idx: u32| {
         candidates
             .iter()
-            .find(|candidate| candidate.index == index)
+            .find(|candidate| candidate.index == idx)
             .map(|candidate| candidate.feet)
-            .or_else(|| entity_of(index).map(session::view_rig::soles_of))
-    });
+            .or_else(|| entity_of(idx).map(session::view_rig::soles_of))
+    };
+    let choices_of = |idx: u32| -> Option<(ObjectKind, Vec<Choice>, [f32; 3])> {
+        let entity = entity_of(idx)?;
+        let to = feet_of(idx)?;
+        if sim::target::revivable(entity) {
+            return Some((ObjectKind::Creature, sim::target::body_choices(entity), to));
+        }
+        let facts = instances.of_entity(entity)?;
+        let fighter = entity.fighter.as_ref();
+        let state = entity.object.unwrap_or(sim::ObjectState::default());
+        let standing = level.module().map(|module| snapshot.standings(module));
+        let hostile = hostile_to_player(snapshot, level, entity, facts)
+            || sim::target::hostile_placeable(facts, &state, standing);
+        let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
+        let mut choices = sim::target::choices(
+            facts.kind,
+            facts,
+            state,
+            hostile,
+            stunned,
+            security,
+            demolitions.then(|| {
+                let row = facts
+                    .trap
+                    .as_ref()
+                    .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)));
+                sim::target::Demolitions {
+                    recover: row.is_some_and(|row| !row.kit.is_empty()),
+                    lock_mine: mine,
+                }
+            }),
+        );
+        choices = sim::target::kits(choices, &kit_ids);
+        choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        if hostile && facts.kind == ObjectKind::Creature {
+            choices.extend(worn.iter().map(|(choice, _)| *choice));
+        }
+        Some((facts.kind, choices, to))
+    };
+    // A fallen enemy that stays selected for a moment is no candidate, so
+    // its block stands where its body lies.
+    let at = object.and_then(feet_of);
+    let doors_fn = |number: u32| {
+        entity_of(number)
+            .and_then(|entity| entity.object)
+            .unwrap_or(sim::ObjectState::default())
+    };
+    let walled = sim::walk::Walled {
+        doors: &doors_fn,
+        walled: made.of_snapshot(level, snapshot),
+    };
+    let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
+    let specs = level.sim_mode_specs();
+    let ground_nav =
+        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), &specs).ground_nav();
+    let (link_caps, eff_run_mps) =
+        sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
+    let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
+    let sim_ms = snapshot.time_ms;
+    let step_walk = |targeted: &mut Targeted,
+                     autopilot: &mut Autopilot,
+                     outgoing: &mut Outgoing,
+                     told: &mut Told,
+                     ui: &mut Ui,
+                     selected_lock: Option<(u32, usize)>| {
+        autopilot.breaks = sim::target::WALK_BREAKS;
+        let Some(mut walk) = targeted.walk else {
+            return;
+        };
+        let Some((walk_kind, walk_choices, walk_to)) = choices_of(walk.object) else {
+            targeted.walk = None;
+            return;
+        };
+        if !walk.wanted(&walk_choices) {
+            targeted.walk = None;
+            return;
+        }
+        let walk_state = sim::target::KeptIn::new(level, &with_links, snapshot, walk.object);
+        let walk_spot = sim::target::Spot::in_snapshot(
+            level,
+            snapshot,
+            (walk.object, walk_kind),
+            walk.choice,
+            walk_to,
+            &ps,
+        );
+        let server_crossing = snapshot
+            .link_crossings
+            .iter()
+            .any(|(id, c)| *id == me.id && c.phase == sim::walk::LinkPhase::InTransit);
+        match walk.stride_with_rules(
+            level,
+            &walk_state,
+            &ps,
+            walk_spot,
+            sim_ms,
+            book,
+            server_crossing,
+        ) {
+            Stride::Steer(command) => {
+                if ground_nav
+                    && !server_crossing
+                    && let Some((link_index, reverse)) = walk.take_pending_link_cross()
+                {
+                    outgoing.0.push(sim::action::Action::CrossLink {
+                        link_index,
+                        reverse,
+                    });
+                }
+                autopilot.command = Some(command);
+                targeted.walk = Some(walk);
+            }
+            Stride::Arrived => {
+                targeted.walk = None;
+                match walk.choice {
+                    Choice::Revive => {
+                        targeted.reviving = Some(Reviving::new(walk.object, sim_ms));
+                        outgoing.0.extend(
+                            entity_of(walk.object).map(|b| sim::action::Action::Revive(b.id)),
+                        );
+                    }
+                    Choice::Item { item, .. } => {
+                        outgoing.0.extend(entity_of(walk.object).map(|foe| {
+                            sim::action::Action::UseItem {
+                                who: me.id.0,
+                                item,
+                                target: foe.id.0,
+                            }
+                        }));
+                    }
+                    _ => {
+                        outgoing
+                            .0
+                            .extend(sim::target::ask(walk.choice, walk.object, walk_kind));
+                        if matches!(walk.choice, Choice::Open) {
+                            targeted.tried_lock = Some(walk.object);
+                            if let Some((sel_obj, lock_idx)) = selected_lock
+                                && sel_obj == walk.object
+                            {
+                                targeted.selected = lock_idx;
+                            }
+                        }
+                    }
+                }
+            }
+            Stride::Unreachable => {
+                told.0
+                    .push(words(&sim::notice::Notice::OutOfReach, Some(ui)));
+                targeted.walk = None;
+            }
+        }
+    };
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
-        hud_model.target_active = false;
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.choices.clear();
-        targeted.stop();
+        if view_cursor_active && targeted.walk.is_some() {
+            targeted.reviving = None;
+            step_walk(
+                &mut targeted,
+                &mut autopilot,
+                &mut outgoing,
+                &mut told,
+                &mut ui,
+                None,
+            );
+        } else {
+            targeted.stop();
+        }
         ui.vm.target = None;
         note_aimed(None);
         if dump_due.0 {
@@ -2460,13 +2801,14 @@ fn target(
     // plays KOTOR's `Action_Menu_Use` (`gui_actuse`, `guisounds.2da` row
     // 6), as KOTOR's click in the world does. The default action is the
     // object's first choice: open a door or container, use a placeable,
-    // talk, or disarm a mine. The Classic mod's view module attacks a
+    // talk, or disarm a mine. The native Classic HUD attacks a
     // hostile creature.
     let default_action = view_cursor_active && default_action && object == Some(index);
     if default_action && let Some(heard) = heard.as_deref_mut() {
         heard.0.push(ui::intent::GuiSound::ActionMenuUse);
     }
-    let default_action = default_action && !(hostile && kind == ObjectKind::Creature);
+    let default_action = default_action
+        && !(hostile && matches!(kind, ObjectKind::Creature | ObjectKind::Placeable));
     // The choices the block's columns list, by their place in `choices`.
     // In the Classic mode a non-hostile object lists only KOTOR's target
     // actions (`classic_menu`), and Bash stands in the first column, as in
@@ -2495,17 +2837,17 @@ fn target(
     }
     // A target with no interactions (an enemy) steps straight on to the
     // next object, with Interaction Stepping on. With it off, as on `main`,
-    // the keys do nothing there.
-    if turned != 0.0 && (!choices.is_empty() || stepping_on) {
+    // the keys do nothing there. The mouse wheel does nothing there either.
+    if turned != 0.0 && (!choices.is_empty() || steps_away) {
         let step = if turned > 0.0 { -1 } else { 1 };
         let count = choices.len() as i64;
         let next = targeted.selected as i64 + step;
         // Past the first or the last interaction, the next object along
         // (left to right as the view sees them), else round again.
         let past = !(0..count).contains(&next);
-        // With Interaction Stepping off, round again within the target's
-        // own interactions, as on `main`.
-        let other = (past && stepping_on && walking.is_none() && reviving.is_none())
+        // With Interaction Stepping off, or for a turn of the mouse wheel,
+        // round again within the target's own interactions, as on `main`.
+        let other = (past && steps_away && walking.is_none() && reviving.is_none())
             .then(|| sim::target::step_order(&steps()))
             .and_then(|order| step_object(&order, index, step));
         match other {
@@ -2527,31 +2869,8 @@ fn target(
     }
     targeted.selected = targeted.selected.min(choices.len().saturating_sub(1));
     // The use key: the chosen action at once, or the walk there.
-    let doors = |number: u32| {
-        entity_of(number)
-            .and_then(|entity| entity.object)
-            .unwrap_or(sim::ObjectState::default())
-    };
-    // The walk keeps off the placeables play made, as the sim's do.
-    let walled = sim::walk::Walled {
-        doors: &doors,
-        walled: made.of_snapshot(level, snapshot),
-    };
-    let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
-    let specs = level.mods().map_or(&[][..], |mods| mods.sim_modes());
-    let ground_nav =
-        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), specs).ground_nav();
-    let (link_caps, eff_run_mps) =
-        sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
-    let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
     // Nor does it leave the area by a way out but its target.
     let state = sim::target::KeptIn::new(level, &with_links, snapshot, index);
-    // A walk is timed on the sim's clock, not the frame's.
-    let sim_ms = snapshot.time_ms;
-    // A target that no longer offers the walk's choice ends it.
-    if targeted.walk.is_some_and(|walk| !walk.wanted(&choices)) {
-        targeted.walk = None;
-    }
     // A choice done where the player stands: asked of the host, or a
     // revive of this body asked for and held.
     let mut act = |targeted: &mut Targeted, choice: Choice| match choice {
@@ -2578,9 +2897,13 @@ fn target(
             }
         }
     };
-    // E again while walking or reviving changes nothing, as a walk's
-    // ignores it: a second press does not undo the first.
-    let busy = targeted.walk.is_some() || targeted.reviving.is_some();
+    // E again while walking to the same object or reviving changes nothing: a
+    // second press does not undo the first. In Classic mode, acting on a
+    // different selected object replaces the previous walk.
+    let busy = targeted.reviving.is_some()
+        || targeted
+            .walk
+            .is_some_and(|walk| !view_cursor_active || walk.object == index);
     // Where the choice is done from: a door's action point on the player's
     // side, else the target's feet.
     let spot = |choice: Choice| {
@@ -2594,55 +2917,25 @@ fn target(
     if let (Some(at), false) = (chosen, busy)
         && let Some(&choice) = choices.get(at)
     {
-        // A soft tick in the pad as the press takes (`pad::USED`). Only a
+        // A soft tick in the pad that pressed (`pad::USED`, `pad::OwnRumble`). Only a
         // controller in play shakes, so a click of the mouse does not.
-        shakes.write(crate::pad::USED);
+        shakes.write(crate::pad::OwnRumble(crate::pad::USED));
         let spot = spot(choice);
         if Walk::near_on_level(level, &ps, spot, book) {
+            targeted.walk = None;
             act(&mut targeted, choice);
         } else {
             targeted.walk = Some(Walk::new(level, &state, &ps, index, spot, choice, sim_ms));
         }
     }
-    autopilot.breaks = sim::target::WALK_BREAKS;
-    if let Some(mut walk) = targeted.walk {
-        let server_crossing = snapshot
-            .link_crossings
-            .iter()
-            .any(|(id, c)| *id == me.id && c.phase == sim::walk::LinkPhase::InTransit);
-        match walk.stride_with_rules(
-            level,
-            &state,
-            &ps,
-            spot(walk.choice),
-            sim_ms,
-            book,
-            server_crossing,
-        ) {
-            Stride::Steer(command) => {
-                if ground_nav
-                    && !server_crossing
-                    && let Some((link_index, reverse)) = walk.take_pending_link_cross()
-                {
-                    outgoing.0.push(sim::action::Action::CrossLink {
-                        link_index,
-                        reverse,
-                    });
-                }
-                autopilot.command = Some(command);
-                targeted.walk = Some(walk);
-            }
-            Stride::Arrived => {
-                targeted.walk = None;
-                act(&mut targeted, walk.choice);
-            }
-            Stride::Unreachable => {
-                told.0
-                    .push(words(&sim::notice::Notice::OutOfReach, Some(&mut ui)));
-                targeted.walk = None;
-            }
-        }
-    }
+    step_walk(
+        &mut targeted,
+        &mut autopilot,
+        &mut outgoing,
+        &mut told,
+        &mut ui,
+        lock.map(|lock_idx| (index, lock_idx)),
+    );
     if let Some(hold) = targeted.reviving.as_mut() {
         match hold.keep(entity_of(index), me, sim_ms) {
             Some(command) => {
@@ -2662,7 +2955,7 @@ fn target(
         .map(|entity| entity.id);
     targeted.chest = candidate
         .filter(|_| targeted.creature.is_some())
-        .map(crate::lock_on::torso);
+        .map(crate::hud_api::lock_torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
@@ -2690,116 +2983,106 @@ fn target(
         _ => None,
     };
     // A pad's buttons for choosing among more than one action, shown beside
-    // the slots (the mouse wheel has no hint).
+    // the slots (the mouse wheel has no hint), with a gun in hand its
+    // "With guns" bindings (`pad::map_now`).
     let cycle = (choices.len() > 1 && !kotor_controls)
-        .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
+        .then(|| {
+            let gun = gun.as_ref().is_some_and(|gun| gun.0);
+            let map = crate::pad::map_now(pad_map.as_deref(), gun);
+            crate::pad::cycle_badges(actions.as_deref(), map.as_deref())
+        })
         .flatten();
+    let native_kotor_hud = native_kotor_hud.is_some();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
-    let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
+    let classic_cols = kotor_hud
+        && native_kotor_hud
+        && ((hostile && kind == ObjectKind::Creature) || bashable_object);
+    if kotor_hud && native_kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
-        let built = hud_model.rebuild_target_cols(
-            ui.assets.as_mut(),
-            snapshot,
-            level,
-            me,
-            sheet,
+        classic_ctx.0 = ClassicTargetKind::HostileCreature {
+            me_id: me.id,
             target_id,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
-    } else if kotor_hud && bashable_object {
-        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
-        let sheet = sheet_of(snapshot, level, me);
-        let (primary_label, extra_cols) = {
-            let assets = ui.assets.as_ref();
-            let say = |strref: u32| {
-                assets
-                    .and_then(|assets| assets.text(Source::Campaign, strref))
-                    .unwrap_or(Vec::new())
-            };
-            let party = Fill::party(snapshot);
-            let item_name = |strref: u32| said(&say(strref), party);
-            let spike_name = spike.as_ref().and_then(|(_, template)| {
-                let name = snapshot.goods.facts(catalog?, template)?.name;
-                (name != u32::MAX).then(|| item_name(name))
-            });
-            let primary_label = if hostile {
-                let text = say(375);
-                if text.is_empty() {
-                    b"Attack".to_vec()
-                } else {
-                    text
-                }
-            } else {
-                let text = say(lines::BASH);
-                if text.is_empty() {
-                    b"Bash".to_vec()
-                } else {
-                    text
-                }
-            };
-            let mut unlock_col = Vec::new();
-            let mut mine_col = Vec::new();
-            for (menu_idx, &at) in menu.iter().enumerate() {
-                let choice = choices[at];
-                match choice {
-                    Choice::Unlock { spike: has_spike } => {
-                        let mut label = say(lines::SECURITY);
-                        if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
-                            label.extend_from_slice(b": ");
-                            label.extend_from_slice(spike);
-                        }
-                        unlock_col.push(crate::kotor_hud_model::HudTargetEntry {
-                            icon: icon(choice, kind).into(),
-                            label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
-                            count: None,
-                        });
-                    }
-                    Choice::Mine { kit } => {
-                        let label = match kit {
-                            None => say(lines::SET_MINE),
-                            Some(kit) => {
-                                kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
-                            }
-                        };
-                        mine_col.push(crate::kotor_hud_model::HudTargetEntry {
-                            icon: look(choice).map_or_else(
-                                || icon(choice, kind).into(),
-                                |(_, icon, _)| icon.clone(),
-                            ),
-                            label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
-                            count: None,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            (primary_label, [unlock_col, mine_col])
+            sheet,
         };
-        let built = hud_model.rebuild_object_target_cols(
-            ui.assets.as_mut(),
-            sheet,
+    } else if kotor_hud && native_kotor_hud && bashable_object {
+        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
+        let sheet = sheet_of(snapshot, level, me);
+        let assets = ui.assets.as_ref();
+        let say = |strref: u32| {
+            assets
+                .and_then(|assets| assets.text(Source::Campaign, strref))
+                .unwrap_or(Vec::new())
+        };
+        let party = Fill::party(snapshot);
+        let item_name = |strref: u32| said(&say(strref), party);
+        let spike_name = spike.as_ref().and_then(|(_, template)| {
+            let name = snapshot.goods.facts(catalog?, template)?.name;
+            (name != u32::MAX).then(|| item_name(name))
+        });
+        let primary_label = if hostile {
+            let text = say(375);
+            if text.is_empty() {
+                b"Attack".to_vec()
+            } else {
+                text
+            }
+        } else {
+            let text = say(lines::BASH);
+            if text.is_empty() {
+                b"Bash".to_vec()
+            } else {
+                text
+            }
+        };
+        let mut unlock_col = Vec::new();
+        let mut mine_col = Vec::new();
+        for (menu_idx, &at) in menu.iter().enumerate() {
+            let choice = choices[at];
+            match choice {
+                Choice::Unlock { spike: has_spike } => {
+                    let mut label = say(lines::SECURITY);
+                    if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
+                        label.extend_from_slice(b": ");
+                        label.extend_from_slice(spike);
+                    }
+                    unlock_col.push(ClassicTargetChoice {
+                        icon: icon(choice, kind).into(),
+                        label,
+                        menu_idx,
+                    });
+                }
+                Choice::Mine { kit } => {
+                    let label = match kit {
+                        None => say(lines::SET_MINE),
+                        Some(kit) => {
+                            kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                        }
+                    };
+                    mine_col.push(ClassicTargetChoice {
+                        icon: look(choice)
+                            .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
+                        label,
+                        menu_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+        classic_ctx.0 = ClassicTargetKind::BashableObject {
             target_id,
+            sheet,
             primary_label,
-            extra_cols,
+            extra_cols: [unlock_col, mine_col],
             hostile,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
+        };
     } else {
-        hud_model.target_active = false;
-        hud_model.target_entity = mod_abi::NO_ID;
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
+        classic_ctx.0 = ClassicTargetKind::Cleared;
+    }
+    let actions = if classic_cols {
+        Vec::new()
+    } else {
         let assets = ui.assets.as_ref();
         let say = |strref: u32| {
             assets
@@ -2857,19 +3140,16 @@ fn target(
         actions,
         // The column of the chosen choice. A choice that no column lists,
         // such as the default action, leaves every column unhighlighted.
-        selected: match hud_model.target_active {
-            true => hud_model.selected_target_col,
-            false => (menu.iter())
-                .position(|&at| at == targeted.selected)
-                .unwrap_or(usize::MAX),
-        },
+        selected: (menu.iter())
+            .position(|&at| at == targeted.selected)
+            .unwrap_or(usize::MAX),
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
         reticle: None,
         arrow: None,
         cycle,
-        classic_columns: hud_model.target_active,
+        classic_columns: false,
     });
     targeted.choices = choices;
     let distance = ((to[0] - feet[0]).powi(2) + (to[1] - feet[1]).powi(2)).sqrt();
@@ -2966,5 +3246,32 @@ fn transition(
                 "words": ui.vm.transition.as_deref().map(fmt_odyssey::code_page),
             }))),
         );
+    }
+}
+
+/// What may stop the target's interactions turning this frame
+/// (`interaction_turn`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct InteractionGates {
+    /// Nothing turns them: the camera's orbit or an item key holds the
+    /// mouse wheel, a lock steps from enemy to enemy instead (`lock_on`),
+    /// or KOTOR's camera rig zooms with it.
+    pub held_off: bool,
+    /// The power wheel is open: the mouse wheel steps it (`wheel_view`),
+    /// and only the interaction swaps turn them. On a controller those are
+    /// the wheel's own two there (`pad::WHEEL_ONLY`).
+    pub wheel_open: bool,
+}
+
+/// How far the target's interactions turn this frame, from the mouse
+/// wheel's notches (`mouse`, up is positive) and the swaps pressed
+/// (`cycled`: Next interaction 1, Previous -1), as `gates` let them.
+pub(crate) fn interaction_turn(mouse: f32, cycled: i8, gates: InteractionGates) -> f32 {
+    if gates.held_off {
+        0.0
+    } else if gates.wheel_open {
+        -f32::from(cycled)
+    } else {
+        mouse - f32::from(cycled)
     }
 }

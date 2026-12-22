@@ -1,5 +1,6 @@
 //! Odyssey (KOTOR 1 and TSL) file formats. Pure parsers over `&[u8]`: this
-//! crate opens no files.
+//! crate opens no files, except the reader of the original games' saves
+//! (`save`), which reads a save folder or a `.zip` that contains one.
 
 pub mod bif;
 pub mod bwm;
@@ -7,6 +8,7 @@ pub mod dlg;
 pub mod dxt;
 pub mod erf;
 mod error;
+pub mod exe_cursor;
 pub mod gff;
 pub mod gff_audit;
 mod gff_write;
@@ -16,14 +18,17 @@ pub mod lip;
 pub mod ltr;
 pub mod lyt;
 pub mod mdl;
+pub mod mdl_write;
 pub mod ncs;
 mod reader;
 mod restype;
 pub mod rim;
+pub mod save;
 pub mod ssf;
 pub mod text;
 pub mod texture;
 pub mod tlk;
+pub mod tpc_write;
 pub mod twoda;
 pub mod txi;
 pub mod vis;
@@ -31,6 +36,94 @@ pub mod wav;
 
 pub use error::FormatError;
 pub use restype::{ResType, is_sim_restype};
+
+/// Deterministic maximum of two `f32` values using plain comparisons so
+/// `(-0.0, +0.0)` yields `+0.0` identically on x86_64 and aarch64.
+#[inline]
+pub fn fmax(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a > b {
+        a
+    } else if b > a || !a.is_sign_positive() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic minimum of two `f32` values using plain comparisons so
+/// `(-0.0, +0.0)` yields `-0.0` identically on x86_64 and aarch64.
+#[inline]
+pub fn fmin(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a < b {
+        a
+    } else if b < a || !a.is_sign_negative() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic maximum of two `f64` values using plain comparisons.
+#[inline]
+pub fn fmax_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a > b {
+        a
+    } else if b > a || !a.is_sign_positive() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic minimum of two `f64` values using plain comparisons.
+#[inline]
+pub fn fmin_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        b
+    } else if b.is_nan() || a < b {
+        a
+    } else if b < a || !a.is_sign_negative() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Extension methods providing deterministic `fmax`/`fmin` on `f32` and `f64`.
+pub trait DetFloat: Copy {
+    fn fmax(self, other: Self) -> Self;
+    fn fmin(self, other: Self) -> Self;
+}
+
+impl DetFloat for f32 {
+    #[inline]
+    fn fmax(self, other: f32) -> f32 {
+        fmax(self, other)
+    }
+
+    #[inline]
+    fn fmin(self, other: f32) -> f32 {
+        fmin(self, other)
+    }
+}
+
+impl DetFloat for f64 {
+    #[inline]
+    fn fmax(self, other: f64) -> f64 {
+        fmax_f64(self, other)
+    }
+
+    #[inline]
+    fn fmin(self, other: f64) -> f64 {
+        fmin_f64(self, other)
+    }
+}
 
 /// One resource in an ERF-family or RIM archive.
 #[derive(Debug, Clone)]

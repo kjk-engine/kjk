@@ -4,7 +4,8 @@
 //! chain, so a woman's are the female ones) laid over the JA pose that
 //! drives it everywhere else.
 //!
-//! - **When:** alive, its weapons away (`weapons::armed`), no script's
+//! - **When:** alive, its weapons away (`weapons::armed`) or its lightsaber
+//!   hilt in hand with no blade lit (`weapons::unlit_hilt`), no script's
 //!   animation playing, and its legs in JA's plain standing (its idle
 //!   too), walking or running, forwards or sideways (`BOTH_STAND1`,
 //!   `BOTH_STAND1IDLE1`, `BOTH_WALK1`, `BOTH_RUN1`) with the torso going
@@ -47,12 +48,19 @@ use crate::scene::Animator;
 /// Seconds the gait takes to take the body over from JA's pose, and to
 /// hand it back.
 const EASE_S: f32 = 0.25;
-/// Upper bound (seconds) on blending from a walk or run into a standing pause
-/// clip. KOTOR's MDL pause clips often carry a 0.5–1.0 s linear `transition`
-/// (which KOTOR's multiplicative `Gob::Animate` finishes in ~0.16 s); capping
-/// linear stop blends prevents a frozen mid-stride run pose from drifting in
-/// slow motion into idle when the character makes a full stop.
-const STOP_EASE_S: f32 = 0.16;
+/// Upper bound (seconds) on blending from a walk or run into a plain standing
+/// pause clip (`pause1`, `pause2`, etc.). KOTOR's MDL pause clips often carry
+/// a 0.5–1.0 s `transition`, so capping them prevents a decelerating stride
+/// from drifting in slow motion into idle.
+const STOP_EASE_S: f32 = 0.24;
+/// Minimum blend duration (seconds) when settling from locomotion into a
+/// weapon combat ready stance (`g1r1`–`g9r1`, `b1r1`–`b9r1`, `creadyr`),
+/// giving the arms and torso a full, smooth transition instead of snapping up.
+const COMBAT_STOP_EASE_S: f32 = 0.30;
+/// Gentle coast speed (m/s) carried by a fading-out walk or run layer while
+/// blending into a standing stance, so the outgoing stride settles naturally
+/// instead of freezing rigid mid-step once ground velocity reaches zero.
+const STOP_COAST_MPS: f32 = 0.85;
 /// How fast the body turns to where it goes (degrees a second).
 const TURN_DEG_S: f32 = 720.0;
 /// Within this many degrees of JA's legs, catch-up turning stops.
@@ -158,6 +166,30 @@ pub fn ease(weight: f32, target: f32, step: f32) -> f32 {
 /// stride, so the feet keep to the floor.
 pub fn by_stride(speed: f32, seconds: f32, stride: f32, length: f32) -> f32 {
     speed * seconds / stride.max(0.1) * length
+}
+
+/// Cubic Hermite smoothstep (`0..=1 -> 0..=1`) with zero start/end slope so
+/// pose blends ease in and settle cleanly without abrupt angular velocity
+/// snaps. For any two complementary linear weights (`w + (1 - w) = 1`),
+/// `smoothstep(w) + smoothstep(1 - w) == 1` identically.
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Whether `name` is an Odyssey weapon combat ready stance (`g1r1`..`g9r1`,
+/// `b1r1`..`b9r1`, or creature `creadyr`).
+fn is_ready_stance(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("creadyr") {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    bytes.len() == 4
+        && matches!(bytes[0], b'g' | b'G' | b'b' | b'B')
+        && (b'1'..=b'9').contains(&bytes[1])
+        && matches!(bytes[2], b'r' | b'R')
+        && bytes[3] == b'1'
 }
 
 /// `angle` (degrees) wrapped into −180 to 180.
@@ -296,11 +328,19 @@ impl Gait {
         let dominant = shown
             .filter(|&index| self.layers[index].role != PAUSE)
             .or_else(|| self.dominant_step());
+        let stopping_to_pause = shown.is_some_and(|index| self.layers[index].role == PAUSE);
         for (index, layer) in self.layers.iter_mut().enumerate() {
             let length = layer.clip.length().max(1e-3);
             let advance = match layer.role {
                 PAUSE => seconds,
-                role => by_stride(motion.speed, seconds, self.strides[role - 1], length),
+                role => {
+                    let speed = if stopping_to_pause && Some(index) != shown {
+                        motion.speed.max(STOP_COAST_MPS * layer.weight)
+                    } else {
+                        motion.speed
+                    };
+                    by_stride(speed, seconds, self.strides[role - 1], length)
+                }
             };
             let before = layer.at;
             layer.at = (layer.at + advance).rem_euclid(length);
@@ -367,7 +407,11 @@ impl Gait {
             .filter(|_| replaces)
             .map_or(EASE_S, |index| self.layers[index].clip.transition());
         if stopping {
-            seconds = seconds.min(STOP_EASE_S);
+            if name.is_some_and(is_ready_stance) {
+                seconds = seconds.clamp(COMBAT_STOP_EASE_S, 0.35);
+            } else {
+                seconds = seconds.min(STOP_EASE_S);
+            }
         }
         self.fade = Some((name.map(str::to_string), seconds));
         seconds
@@ -423,14 +467,22 @@ impl Gait {
 
     /// The clips to lay over the JA pose, in order, each with how far in it
     /// is and the share it takes of what is laid so far: together the
-    /// weighted mean of the JA pose and the clips.
+    /// smoothstep-eased weighted mean of the JA pose and the clips.
     pub fn shown(&self) -> Vec<(&Animator, f32, f32)> {
-        let total: f32 = self.layers.iter().map(|layer| layer.weight).sum();
+        let total: f32 = self
+            .layers
+            .iter()
+            .map(|layer| smoothstep(layer.weight))
+            .sum();
         let mut laid = (1.0 - total).max(0.0);
         let mut shown = Vec::new();
         for layer in self.layers.iter().filter(|layer| layer.weight > 0.0) {
-            laid += layer.weight;
-            shown.push((&layer.clip, layer.at, layer.weight / laid));
+            let weight = smoothstep(layer.weight);
+            if weight <= 0.0 {
+                continue;
+            }
+            laid += weight;
+            shown.push((&layer.clip, layer.at, weight / laid));
         }
         shown
     }

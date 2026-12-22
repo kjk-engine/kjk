@@ -21,6 +21,9 @@ audio.workspace = true
 movie.workspace = true
 bevy.workspace = true
 bevy_post_process.workspace = true
+# What the main shader is made of: its modules, its soft switches and its
+# spare slots (docs/MAIN-SHADER.md).
+main_shader.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
@@ -29,11 +32,13 @@ level_data.workspace = true
 record.workspace = true
 store.workspace = true
 ui.workspace = true
+perf_job.workspace = true
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true
+notify = { workspace = true, optional = true }
 commands.workspace = true
 console.workspace = true
 golden.workspace = true
@@ -50,11 +55,15 @@ rules.workspace = true
 net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The duel stances' table (`data/duel_stances.toml`).
+# The duel stances' table (`data/duel_stances.toml`) and the areas' look
+# files (`look_file`).
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The rooms' occlusion queries (`room_queries`) need wgpu's query set,
 # which Bevy does not re-export. This is the version Bevy itself uses.
 wgpu = { version = "30", default-features = false }
+# The perf server's timer of every pass (`perf_server`) opens and closes
+# a frame's queries in the vendored wgpu-core (`third_party/wgpu-core`).
+wgpu-core = { version = "30.0.1", default-features = false }
 saves.workspace = true
 image.workspace = true
 # The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
@@ -63,7 +72,6 @@ glam.workspace = true
 lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
-tracing-chrome.workspace = true
 rfd.workspace = true
 # AMD FSR 3.1 upscaling and frame generation (`src/fsr_pass.rs`,
 # `src/frame_gen`), a Rust and WGSL port of the FidelityFX SDK and its wgpu
@@ -72,15 +80,26 @@ rfd.workspace = true
 sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# The rule against shipped shaders that name a spare slot (`build.rs`).
+[build-dependencies]
+main_shader.workspace = true
+
+# The step thread's priority on macOS (`src/sim_worker.rs`), the local
+# time zone that the save screens show a save's time in (`src/save_view.rs`),
+# and the perf server's per-thread CPU time on macOS and Linux (`src/perf_server.rs`).
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-# Raw Vulkan init (`RawVulkanInitSettings`) for `KJK_VULKAN_EXTRA_EXTS`,
-# gated behind `dlss` so non-DLSS builds keep wgpu's normal backend selection
-# and `WGPU_BACKEND=dx12` / DX12 fallback.
-bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
+# Raw Vulkan init (`RawVulkanInitSettings`) in every Windows and Linux build:
+# low latency mode's device extensions (`src/latency/`) and
+# `KJK_VULKAN_EXTRA_EXTS`. kjk's `bevy_render` copy still honours
+# `WGPU_BACKEND=dx12` and falls back to DX12 when Vulkan has no usable card.
+bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"] }
+# Low latency mode's raw Vulkan calls (`VK_NV_low_latency2`, `VK_AMD_anti_lag`),
+# the version wgpu-hal 30 uses.
+ash = { version = "0.38", default-features = false, features = ["std"] }
 bevy_internal = { version = "0.20.1", default-features = false, features = ["dlss"], optional = true }
 # Direct access to `DlssSuperResolutionExposure::Manual` and `bias` (reactive
 # mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.20.1's version.
@@ -110,26 +129,46 @@ windows = { version = "0.62", default-features = false, features = [
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
+# Hosting and joining by short room code (`net/relay`).
+relay = ["net/relay"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac
 # the feature builds nothing (`build.rs`), so `--all-features` builds there.
-dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
+dlss = ["dep:bevy_internal", "dep:dlss_wgpu"]
 # AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
 # system and every graphics card that has the storage textures it needs.
 fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
+# Headless playthrough minigame driver (`minigame_bot`), enabled by
+# `launcher`'s default `checks` feature without pulling in layer probes.
+checks = []
+# Shaders read from this crate's source folder while kjk runs, instead of
+# built into the program, so that a change to a shader rebuilds nothing
+# (docs/BUILD.md). For look-dev builds alone, never a default: a copied
+# binary would read the checkout's shaders as they are now, not its own.
+# It also watches the shader files (`notify`). Without it, a program run
+# with KJK_SHADER_DIR checks the files every 250 ms.
+disk-shaders = ["dep:notify"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
-# the game alone. `launcher`'s own `probes` turns it on.
+# the game alone. `launcher`'s own `probes` turns it on. It also turns on
+# the probes of the layers that only the approved tests run (`audio`,
+# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game with
+# `--features rig` then has the same features as `cargo kjk-probes`, and
+# reuses its build instead of compiling the game again.
 probes = [
+    "checks",
+    "audio/probes",
     "collision/probes",
     "collision_odyssey/probes",
+    "loose/probes",
+    "movie/probes",
     "net/probes",
     "ragdoll/probes",
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
-    "ui/probes",
+    "vfs/probes",
 ]
 
 [lints]

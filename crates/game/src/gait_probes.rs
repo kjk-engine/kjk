@@ -164,6 +164,112 @@ pub fn fade_speed_probes() -> Checks {
     )]
 }
 
+/// Which bodies walk on KOTOR's own clips with a weapon in hand and no blade
+/// lit (`weapons::unlit_hilt`). A living body that holds a lightsaber hilt
+/// unlit does, whether it is one hilt or a double-bladed one. A body does
+/// not when its blade is lit, when it holds a sword or a vibroblade, when it
+/// holds a blaster in its other hand as well, when it holds only a blaster,
+/// or when it is dead.
+pub fn unlit_hilt_probes() -> Checks {
+    use sim::combat::fighter::Life;
+    use sim::combat::saber::Blade;
+    use sim::combat::{Fighter, Sheet};
+    let blade = |saber: bool, double: bool| {
+        Some(Blade {
+            saber,
+            double,
+            short: false,
+            proficient: true,
+        })
+    };
+    let mut unlit = Fighter::of(&Sheet::dev_jedi());
+    unlit.saber.on = false;
+    let mut lit = unlit;
+    lit.saber.on = true;
+    let mut dead = unlit;
+    dead.life = Life::Dead;
+    let cases = [
+        ("an unlit hilt", unlit, blade(true, false), false, true),
+        (
+            "an unlit double-bladed hilt",
+            unlit,
+            blade(true, true),
+            false,
+            true,
+        ),
+        ("a lit blade", lit, blade(true, false), false, false),
+        ("a vibroblade", unlit, blade(false, false), false, false),
+        (
+            "a hilt with a blaster",
+            unlit,
+            blade(true, false),
+            true,
+            false,
+        ),
+        ("a blaster alone", unlit, None, false, false),
+        ("a dead body's hilt", dead, blade(true, false), false, false),
+    ];
+    let wrong: Vec<&str> = cases
+        .iter()
+        .filter(|(_, fighter, blade, hybrid, wanted)| {
+            crate::weapons::unlit_hilt(fighter, *blade, *hybrid) != *wanted
+        })
+        .map(|(name, ..)| *name)
+        .collect();
+    vec![(
+        "an unlit lightsaber hilt in hand walks on KOTOR's clips",
+        check(wrong.is_empty(), format!("wrong: {wrong:?}")),
+    )]
+}
+
+/// Walk-to-combat-stance stop (`walkss` -> `g2r1`): uses smoothstep easing
+/// over the full combat-stance stop blend (`>= 0.28 s`) instead of snapping in
+/// one frame.
+pub fn combat_stop_probes() -> Checks {
+    let (stance, walk) = (clip("g2r1", 1.467), clip("walkss", 1.067));
+    let mut body = plain_gait();
+    let walking = Wanted {
+        role: gait::WALK,
+        clip: Some(&walk),
+    };
+    let standing = Wanted {
+        role: gait::PAUSE,
+        clip: Some(&stance),
+    };
+    follow(&mut body, walking, 1.8, 0..30);
+    let mut first_visual = 0.0f32;
+    let mut mid_visual = 0.0f32;
+    for step in 0..22u32 {
+        follow(&mut body, standing, 0.0, (30 + step)..(31 + step));
+        let visual = body
+            .shown()
+            .into_iter()
+            .find(|(clip, _, _)| clip.name() == "g2r1")
+            .map_or(0.0, |(_, _, weight)| weight);
+        if step == 0 {
+            first_visual = visual;
+        }
+        if step == 8 {
+            mid_visual = visual;
+        }
+    }
+    let end_visual = body
+        .shown()
+        .into_iter()
+        .find(|(clip, _, _)| clip.name() == "g2r1")
+        .map_or(0.0, |(_, _, weight)| weight);
+    vec![(
+        "walking into combat ready stance eases smoothly without snapping",
+        check(
+            first_visual > 0.0
+                && first_visual < 0.02
+                && (0.35..=0.65).contains(&mid_visual)
+                && (end_visual - 1.0).abs() < 1e-4,
+            format!("first={first_visual:.4} mid={mid_visual:.4} end={end_visual:.4}"),
+        ),
+    )]
+}
+
 /// A character runs with `run`, then becomes injured and runs with
 /// `runinj`. 0.25 s later only `runinj` shows.
 fn run_into_injured_run() -> Result<String, String> {

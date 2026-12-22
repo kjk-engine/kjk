@@ -1,0 +1,81 @@
+# Mouse and Keyboard: the key mapping's page with two tabs. The Bindings
+# tab is the key mapping's list of bindings. The Settings tab has the controls
+# of KOTOR's Mouse Settings page in the list's place: its box, its slider,
+# its check box and its description box. The screen shows the controls of
+# one tab at a time.
+# The screen crates/ui/src/screens/key_mapping.rs names it as
+# "kjk:mouse_keyboard". docs/UI-LAYOUTS.md describes the format.
+layout = "mouse_keyboard"
+frame = [800, 600]
+
+[root]
+like = "optkeymapping"
+
+[[control]]
+tag = "LBL_Title"
+part = "optkeymapping:LBL_Title"
+text = "Mouse and Keyboard"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optkeymapping:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optkeymapping:LBL_BAR2"
+
+# The two tabs, Bindings and Settings, as far apart as the controller
+# menu's tabs are and centred in the row. The bumpers step through them.
+[[control]]
+tag = "BTN_TAB_BINDINGS"
+part = "optkeymapping:BTN_Filter_Move"
+left = 237
+text = "Bindings"
+
+[[control]]
+tag = "BTN_TAB_SETTINGS"
+part = "optkeymapping:BTN_Filter_Game"
+left = 423
+text = "Settings"
+
+# The Bindings tab.
+[[control]]
+tag = "LST_EventList"
+part = "optkeymapping:LST_EventList"
+
+# The Settings tab.
+[[control]]
+tag = "LBL_MOUSE_BOX"
+part = "optmouse:LBL_BAR4"
+
+[[control]]
+tag = "LB_DESC"
+part = "optmouse:LB_DESC"
+
+[[control]]
+tag = "LBL_MOUSESEN"
+part = "optmouse:LBL_MOUSESEN"
+
+[[control]]
+tag = "SLI_MOUSESEN"
+part = "optmouse:SLI_MOUSESEN"
+
+[[control]]
+tag = "CB_REVBUTTONS"
+part = "optmouse:CB_REVBUTTONS"
+
+[[control]]
+tag = "LBL_BAR3"
+part = "optkeymapping:LBL_BAR3"
+
+[[control]]
+tag = "BTN_Cancel"
+part = "optkeymapping:BTN_Cancel"
+
+[[control]]
+tag = "BTN_Accept"
+part = "optkeymapping:BTN_Accept"
+
+[[control]]
+tag = "BTN_Default"
+part = "optkeymapping:BTN_Default"

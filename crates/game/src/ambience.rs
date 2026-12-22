@@ -65,7 +65,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::installs::Install;
-use crate::scene::SceneContent;
+use crate::scene::PrimaryScene;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Beds, Cue, Cues, Forget, Hold, Loops, Sounding};
 use collision::{Contents, Extents};
@@ -155,6 +155,38 @@ impl Plugin for AmbiencePlugin {
     }
 }
 
+/// Resets all area/session ambience state when returning to the main menu,
+/// keeping the background file-reader worker alive so `menu` resumes menu
+/// music immediately.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut ambience) = world.get_resource_mut::<Ambience>() {
+        let worker = ambience.worker.take();
+        *ambience = Ambience {
+            worker,
+            music_state: sound::AS_PLACED,
+            ..Ambience::default()
+        };
+    }
+    if let Some(mut heard) = world.get_resource_mut::<Heard>() {
+        *heard = Heard::default();
+    }
+    if let Some(mut heard_at) = world.get_resource_mut::<HeardAt>() {
+        *heard_at = HeardAt::default();
+    }
+    if let Some(mut exploded) = world.get_resource_mut::<crate::made::Exploded>() {
+        *exploded = Default::default();
+    }
+    if let Some(mut steps) = world.get_resource_mut::<ClipSteps>() {
+        *steps = ClipSteps::default();
+    }
+    if let Some(mut walkers) = world.get_resource_mut::<ClipStepWalkers>() {
+        *walkers = ClipStepWalkers::default();
+    }
+    if let Some(mut feet) = world.get_resource_mut::<PosedFeet>() {
+        *feet = PosedFeet::default();
+    }
+}
+
 /// The music of each game's main menu and of its character creation.
 /// KOTOR 2 plays `mus_sion` in its main menu. Its character creation plays
 /// the music of the `classsel` row of `loadscreens.2da` (`mus_main` in
@@ -212,6 +244,9 @@ fn menu(
     // The menu's files come from the campaign's install, told to the
     // thread before any file of it is asked for.
     if ambience.menu_game != Some(game) {
+        ambience.beds.clear();
+        ambience.asked.clear();
+        ambience.failed.clear();
         let _ = worker.ask.send(Ask::Menu(game));
         ambience.menu_game = Some(game);
     }
@@ -493,6 +528,7 @@ impl Worker {
                 let mut install: Option<Arc<Install>> = None;
                 let mut module: Option<Resolver> = None;
                 while let Ok(ask) = asked.recv() {
+                    let _audio_io = rules::task_budget::enter_audio_io();
                     match ask {
                         Ask::Module { game, module: name } => {
                             module = open(&mut install, &game, &name);
@@ -939,7 +975,7 @@ fn row(track: &Track, night: bool, day_row: u16, night_row: u16) -> u16 {
 
 #[allow(clippy::too_many_arguments)]
 fn play(
-    (swap, scene): (Res<SceneSwap>, Option<Res<SceneContent>>),
+    (swap, primary): (Res<SceneSwap>, PrimaryScene),
     presented: Res<PresentedSnapshot>,
     seat: Option<Res<OwnSeat>>,
     showing: Option<Res<crate::movie_view::Showing>>,
@@ -958,6 +994,7 @@ fn play(
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
+    mixing: Option<Res<crate::sound::Mixing>>,
     mut facts: ResMut<console::DumpFacts>,
     ui: Option<Res<crate::ui_view::Ui>>,
 ) {
@@ -973,11 +1010,12 @@ fn play(
         .filter(|entity| {
             entity
                 .player
+                .as_ref()
                 .is_some_and(|player| player.events & sim::motion::events::LAND != 0)
         })
         .map(|entity| entity.id)
         .collect();
-    let module = swap.level.module().cloned();
+    let module = swap.level.module();
     if ambience.generation != Some(swap.generation) {
         ambience.generation = Some(swap.generation);
         ambience.area = None;
@@ -1012,9 +1050,9 @@ fn play(
         // later are its (a TSL creature's sound-set row read in K1's
         // table is another character's voice).
         let worker = ambience.worker.as_ref().expect("started above");
-        let carried = scene
-            .as_ref()
-            .and_then(|scene| scene.0.sound.as_ref())
+        let carried = primary
+            .get()
+            .and_then(|scene| scene.sound.as_ref())
             .filter(|read| {
                 module
                     .as_ref()
@@ -1075,9 +1113,9 @@ fn play(
                 let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
                 (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
             }));
-        let views = scene
-            .as_ref()
-            .map_or(&[][..], |scene| &scene.0.creature_views[..]);
+        let views = primary
+            .get()
+            .map_or(&[][..], |scene| &scene.creature_views[..]);
         let instances = Instances::in_snapshot(&swap.level, current);
         scripted(ambience, (current, views, &instances), now, &mut cues);
         let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
@@ -1133,6 +1171,7 @@ fn play(
                 posed_feet: posed_feet.as_deref(),
                 clip_step_walkers: clip_step_walkers.as_deref(),
             },
+            mixing.as_deref(),
             (&mut loops, &mut cues),
         );
     }
@@ -1743,6 +1782,7 @@ fn footsteps(
     (level, instances): (&sim::Level, &Instances),
     current: &Snapshot,
     step_context: StepPoseContext<'_>,
+    mixing: Option<&crate::sound::Mixing>,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let StepPoseContext {
@@ -1874,10 +1914,12 @@ fn footsteps(
         });
         let (falloff, gain) = step_sound(entity);
         // JA's step files keep JA's mix (`STEP`) and are heard as far as
-        // KOTOR's steps are.
+        // KOTOR's steps are; when JA footsteps are not loaded in the sound
+        // bank, fall through to KOTOR's `footstepsounds.2da` below.
         if humanoid
             && let Some(name) =
                 crate::ja_footsteps::step(floor.surface.ground, running, rng.roll_between(1, 4))
+            && mixing.as_ref().is_none_or(|m| m.has_clip(&name))
         {
             cues.0.push(Cue {
                 entity: Some(entity.id),

@@ -228,6 +228,25 @@ pub(super) fn seat_actions(
                 }
                 Ok(())
             }
+            // The mine kit the mine key lays (`Picks::mine`): the seat's
+            // acting body's, at once. A row the party carries no kit of
+            // changes nothing.
+            Action::PickMine { row } => {
+                let body = acting(view, seat.0, player);
+                let carried =
+                    (crate::world::traps::kits(state, catalog).iter()).any(|(_, kit)| kit == row);
+                let character = view.thing(body).and_then(|thing| thing.character);
+                let Some(worn) = character.filter(|_| carried) else {
+                    continue;
+                };
+                let mut sheet = out.sheet(body, worn.worn);
+                if sheet.picks.mine == Some(*row) {
+                    continue;
+                }
+                sheet.picks.mine = Some(*row);
+                out.changes.push(Change::Sheet { who: body, sheet });
+                Ok(())
+            }
             // A power cast from KOTOR's power list: queued on the seat's
             // acting body as `ActionCastSpellAtObject` queues it, the cast's
             // step refusing one it does not know or cannot pay for.
@@ -316,7 +335,7 @@ pub(super) fn seat_actions(
                 upgrade,
                 replace,
             } => script::items::may_upgrade(view, state, *seat, player, *item)
-                .and_then(|()| state.fit(catalog, out, *item, *upgrade, *replace)),
+                .and_then(|()| state.fit(catalog, out, *item, *upgrade, *replace, book)),
             Action::Unfit { item, row } => {
                 script::items::may_upgrade(view, state, *seat, player, *item)
                     .and_then(|()| state.unfit(catalog, out, *item, *row))
@@ -331,7 +350,7 @@ pub(super) fn seat_actions(
                         .map(|held| {
                             script::items::wearer(library, view, state, out, ObjectId(held.holder))
                         });
-                    state.assemble(catalog, out, (*item, changes), wearer.as_ref())
+                    state.assemble(catalog, out, (*item, changes), (wearer.as_ref(), book))
                 })
             }
             // TSL's workbench: done, the bench told again as it stands, with
@@ -345,7 +364,7 @@ pub(super) fn seat_actions(
                 .map(|()| notices.extend(told(state, bench, player, script::workbench::MADE))),
             Action::UseItem { who, item, target } => {
                 // While `items.combat` is replaced, non-plot combat consumables
-                // were routed to the Classic combat mod in `Stage::ModCombat`.
+                // were routed to the active `items.combat` mode in `Stage::ModCombat`.
                 if items_combat_replaced
                     && state
                         .items
@@ -652,6 +671,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             owner: object,
             pc: player,
             asker: user,
+            partner: ObjectId::INVALID,
             dialog,
             bark: false,
             cue: None,
@@ -693,6 +713,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             owner: object,
             pc: player,
             asker: user,
+            partner: ObjectId::INVALID,
             dialog: dialog.to_string(),
             bark: false,
             cue: None,

@@ -1,6 +1,7 @@
-//! `kjk_game`, the runtime `kjk` plays in: the Bevy app (window, rendering,
-//! the play view, the screens, sound and movies), the sim's host, and the
-//! sessions it hosts or joins. The command line, the verbs that check and
+//! `kjk_game`, the runtime `kjk` plays in: the play view, the screens, sound
+//! and movies, the sim's host, and the sessions it hosts or joins. The
+//! rendering hub (`game_render`) sits above this crate. It holds the
+//! rendering, and it builds the Bevy app and runs it. The command line, the verbs that check and
 //! measure and the playthroughs are the binary's (`launcher`, library `kjk`),
 //! built on this one so that a change to them rebuilds only them.
 
@@ -21,9 +22,34 @@ macro_rules! outln {
 
 pub(crate) use sim::pending;
 
+/// The build's release tag and git commit, supplied once at startup by the
+/// binary (`launcher`) so `game`'s build script does not watch git state or
+/// sibling crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildStamp {
+    pub version: &'static str,
+    pub git_sha: &'static str,
+}
+
+static BUILD_STAMP: std::sync::OnceLock<BuildStamp> = std::sync::OnceLock::new();
+
+/// Sets the process's build stamp. Called once at startup by the launcher.
+pub fn set_build_stamp(stamp: BuildStamp) {
+    let _ = BUILD_STAMP.set(stamp);
+}
+
+/// The process's build stamp, or a placeholder (`dev` / `unknown`) when a
+/// test or tool runs `kjk_game` without the launcher.
+pub fn build_stamp() -> BuildStamp {
+    BUILD_STAMP.get().copied().unwrap_or(BuildStamp {
+        version: "dev",
+        git_sha: "unknown",
+    })
+}
+
 pub mod acting;
-pub mod aim_assist;
-mod aim_fx;
+pub mod active_scenes;
+mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
@@ -32,135 +58,133 @@ pub mod ambience;
 pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
+pub mod app_plugins;
+pub mod area_builds;
+pub mod area_data;
 pub mod arena;
 mod armory;
 pub mod bake_fingerprint;
-mod bar_setup_view;
-pub mod bar_view;
 pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
-mod blaster_view;
+pub mod blaster_view;
 mod blasts;
-pub mod block_reticle_view;
-pub mod block_verdict;
-pub mod body_marks;
 pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
 pub mod character;
 pub mod clip_events;
-mod combat_fx;
-/// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
-#[cfg(feature = "probes")]
-pub use combat_fx::exchange_shot_probes;
 pub mod combat_modes;
 pub mod console_view;
 pub mod course;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
+pub mod detail_normals;
 pub mod dialogue_view;
+pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
-pub mod duel_view;
-pub mod effects_quality;
-mod emitter_view;
+pub mod emitter_view;
 mod executors;
 pub mod exposure;
-mod extract_gates;
-mod face;
+pub mod face;
 mod fade_view;
-mod feat_view;
+pub mod fight_effects;
 pub mod fight_rooms;
-mod first_person;
-pub mod fitted_lights;
-mod fixed_bounds;
+pub mod first_person;
+pub mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
 pub mod foot_plant;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
-mod force_fx;
-mod force_view;
+pub mod force_fx;
 mod form_view;
+mod fp_block;
+pub mod fp_hands;
+#[cfg(feature = "probes")]
+pub mod fp_pose_probes;
+pub mod fp_tune;
 pub mod frame_gen;
+mod frames_in_flight;
 mod fsr_pass;
-mod fx_model;
+pub mod fx_model;
 mod gait;
 #[cfg(feature = "probes")]
 pub mod gait_probes;
-pub mod glow_shell;
 pub mod going_view;
 mod gpu_load;
+pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
-pub mod grass;
 mod grenade_view;
 mod ground_lean;
 pub mod grunts;
-mod gui_scene;
+pub mod gui_scene;
+pub mod hardware_budget;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
 pub mod headgear;
-mod heat_haze;
+pub mod heat_haze;
 pub mod hilt_stow;
-pub mod hitmarker_view;
 pub mod holdings;
-pub mod holo_view;
-mod holster_view;
+pub mod holster_view;
 mod hud;
+pub mod hud_api;
 pub mod import_verbs;
+pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
-pub mod kotor_hud_model;
 pub mod lamps;
 mod landing_fx;
+pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
 pub mod level_data;
 pub mod lifecycle;
-mod lifecycle_view;
+pub mod lifecycle_view;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
-mod legacy_blend;
-#[cfg(feature = "probes")]
-pub use legacy_blend::probes as legacy_blend_probes;
+pub mod light_mode;
 pub mod light_probes;
 pub mod lighting_bakes;
+pub mod lights;
 pub mod lobby_guest;
 pub mod lobby_host;
-pub mod lock_on;
 mod lock_view;
-mod loose_parts;
-mod loose_sim;
+pub mod look_file;
+pub mod loose_parts;
 pub mod loose_view;
 mod loot;
+pub mod model_file;
+pub mod speech;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
-mod made;
+pub mod made;
 mod map_view;
-pub mod material;
+pub mod material_maps;
 mod menu_figure;
+pub mod model_glb;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
-#[cfg(feature = "probes")]
+#[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
 pub mod mod_sync;
 pub mod model_fx;
+pub mod model_spawn;
 pub mod modules;
-mod motion_proxy;
 pub mod movie_verbs;
 mod movie_view;
 pub mod net_feel;
@@ -168,49 +192,60 @@ mod net_graph;
 pub mod net_join;
 mod net_thread;
 pub mod odyssey_anim;
-pub mod own_fx;
 pub mod pad;
 mod party_calls;
+pub mod passes;
 pub mod pazaak_view;
-mod perf;
+pub mod perf;
 pub mod persona;
 pub mod photo_mode;
-pub mod pick_view;
-mod pipeline_disk_cache;
+mod picture;
+pub mod pipeline_disk_cache;
+pub mod pipelines;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
-mod prepasses;
+pub mod preload;
+pub mod prepasses;
 #[cfg(feature = "probes")]
-mod probe_kit;
+pub mod probe_kit;
 pub mod profile;
 pub mod progress;
 pub mod project_props;
-mod quad_list;
-mod ragdolls;
+pub mod quad_batch;
+pub mod ragdolls;
 pub mod recoil;
+pub mod replacement;
 pub mod report;
 pub mod report_perf;
-pub mod reticle_view;
-pub mod rt_direct;
-pub mod rt_gi;
-pub mod rtwp_debug;
 mod rulebook_text;
+pub mod screens;
 pub mod scripted_input;
 pub mod splash;
-pub mod ssr;
+pub mod stream_loader;
+#[cfg(feature = "probes")]
+pub mod stream_probes;
 pub mod sun;
+pub mod surface;
+pub mod surroundings;
+pub mod systems;
+pub mod teardown;
+pub mod tone;
 pub mod view_mods;
-pub mod volumetrics;
+pub mod vram_pool;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
 #[cfg(feature = "probes")]
 pub use prepasses::load_check_probes;
-pub use ragdolls::doll_fits;
+pub use ragdolls::{
+    Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,
+    blade_severable_parts, build_blade_slice_plane, doll_fits, part_subtree_mask,
+    resolve_blade_local_plane,
+};
 #[cfg(feature = "probes")]
-pub use ui_view::{hide_probes, world_rest_probes};
+pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -218,44 +253,41 @@ pub mod story_watch;
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub use loose_parts::probes as loose_turn_probes;
+pub mod live_env;
 pub mod particle_light;
 mod particle_surfaces;
-mod pass_times;
-pub mod ray_structures;
-mod remote_view;
+pub mod pass_times;
+mod perf_server;
 pub mod render_facts;
+pub mod render_options;
 pub mod reshade;
 mod rig_ground;
 pub mod rig_timeline;
 #[cfg(feature = "probes")]
 pub mod rise_probes;
 pub mod rolloff;
-mod room_queries;
+pub mod room_queries;
 #[cfg(feature = "probes")]
 pub use room_queries::probes as room_query_probes;
-pub mod runtime;
-pub mod saber_capsule;
+pub mod run_files;
 mod saber_flight;
-mod saber_marks;
+pub mod save_shot;
 pub mod save_view;
 pub mod scene;
-mod scene_fx;
+pub mod scene_camera;
+pub mod scene_view;
 pub mod script_fx;
 mod script_screens;
 pub mod seat_tokens;
 pub mod session_flow;
 pub mod settings;
 pub mod setup;
+pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};
-pub use warmup::LATE_PIPELINE;
-mod sever_fx;
-mod severing;
 pub mod shader_checks;
-pub(crate) mod shader_data;
-pub mod shadow_tiles;
+pub mod shader_data;
 pub mod shadows;
 pub mod sharpen;
-mod shell;
 pub mod shot_fx;
 pub mod shots;
 mod sim_blades;
@@ -263,55 +295,52 @@ pub mod sim_host;
 mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
-mod skin_once;
-mod sky_box;
 pub mod solo;
 pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
-mod speed_blur;
+pub mod speed_blur;
 pub mod stage;
 mod stance;
 pub mod stance_sets;
-mod stealth_view;
 #[cfg(feature = "steam")]
 mod steam_join;
 pub mod store_verbs;
 pub mod stored_fill;
 pub mod story_stage;
 mod swallow;
-pub mod target_glow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;
 pub mod transcript;
-mod transforms;
+pub mod transforms;
 #[cfg(feature = "probes")]
 pub mod transition_probes;
-mod ui_composite;
+pub mod ui_composite;
 mod ui_input;
 pub mod ui_material;
 pub mod ui_sounds;
-mod ui_view;
+pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod video_memory;
+pub mod view_cache;
 pub mod view_clock;
-mod view_rng;
+pub mod view_material;
+pub mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
 pub mod viewer_rig;
 pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
-mod warmup;
 mod weapon_set_view;
-mod weapon_sounds;
+pub mod weapon_sounds;
 pub mod weapons;
-pub mod weather;
-pub mod wheel_view;
-mod wind;
+pub mod weather_data;
+pub mod wind;
 mod window_icon;
 pub mod workbench_view;
 
@@ -379,6 +408,8 @@ fn net_play_options<'a>(
         made: None,
         profile: None,
         bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
+        force_stand_in: false,
     }
 }
 
@@ -420,6 +451,10 @@ pub struct HostSpec<'a> {
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
+    /// Open a join-code room (STUN UDP hole-punching, no port forwarding).
+    pub relay: bool,
+    /// Optional signaling Worker URL override (otherwise `KJK_RELAY_URL` / default).
+    pub relay_url: Option<&'a str>,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
     /// The co-op lobby already listening, whose players are kept: no port
@@ -430,10 +465,16 @@ pub struct HostSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
     /// Overrides whether the host allows client-only mods (`None` defaults to
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
     pub allow_client_mods: Option<bool>,
+    /// Force this hosted session onto stand-in JA assets and locked Classic
+    /// KOTOR even when Jedi Academy is installed locally (e.g. a Classic-only
+    /// co-op lobby so JA-less friends can join).
+    pub force_stand_in: bool,
 }
 
 /// Default client-only mod policy for `level`: `false` on duel and other
@@ -444,12 +485,14 @@ pub fn default_allow_client_mods(level: &sim::Level) -> bool {
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
-/// beside it when `steam` asks and Steam is running.
+/// beside it when `steam` asks and Steam is running, and a join-code relay
+/// beside it when configured (menu hosting).
 pub fn listen_socket(
     address: std::net::SocketAddr,
     steam: bool,
 ) -> Result<net::io::Socket, String> {
-    listen_socket_for(address, steam, 3)
+    let socket = listen_socket_for(address, steam, 3)?;
+    beside_relay(socket, false, None, 3)
 }
 
 /// Like `listen_socket`, sizing socket buffers for `seats`.
@@ -483,10 +526,13 @@ pub fn host_session(
     }
     let socket = match spec.lobby {
         Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => solo::Listening::Socket(Box::new(net::netem::Netem::new(
-            listen_socket_for(spec.address, spec.steam, spec.seats)?,
-            spec.conditions,
-        ))),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let ByHandParty {
         followers,
@@ -513,20 +559,26 @@ pub fn host_session(
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
         bake: spec.bake.clone(),
+        combat_modes: spec.combat_modes.clone(),
+        force_stand_in: spec.force_stand_in,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
     // Players must have this build and the data the world is built from:
-    // JA's (the animations) and the module's game's.
+    // the module's game, plus JA only when this session uses JA assets.
     let module_game = loaded
         .sim
         .lifecycle
         .as_ref()
         .and_then(|lifecycle| lifecycle.first.as_ref())
         .and_then(|first| Game::from_key(&first.game));
-    let games: Vec<Game> = std::iter::once(Game::JediAcademy)
-        .chain(module_game)
-        .collect();
+    let mut games: Vec<Game> = Vec::new();
+    if !loaded.sim.level.odyssey_only() {
+        games.push(Game::JediAcademy);
+    }
+    if let Some(game) = module_game {
+        games.push(game);
+    }
     let allow_client_mods = spec
         .allow_client_mods
         .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
@@ -542,7 +594,8 @@ pub fn host_session(
         data,
         &active_rules,
         advertised_client_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can join",
@@ -609,6 +662,50 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
     #[cfg(not(feature = "steam"))]
     outln!("no Steam in this build: players join by address");
     socket
+}
+
+/// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
+/// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
+/// blocking local hosting.
+fn beside_relay(
+    socket: net::io::Socket,
+    required: bool,
+    url_override: Option<&str>,
+    seats: u8,
+) -> Result<net::io::Socket, String> {
+    #[cfg(feature = "relay")]
+    {
+        if !required && net::io::RelayConfig::disabled_by_env() {
+            return Ok(socket);
+        }
+        let config = match net::io::RelayConfig::resolve(url_override) {
+            Ok(cfg) => cfg,
+            Err(why) if required => return Err(why),
+            Err(_) => return Ok(socket),
+        };
+        let waker = socket.waker();
+        match net::io::Relay::host(config, seats, solo::clock(), waker) {
+            Ok(relay) => {
+                let code = relay.code().to_string();
+                outln!("join code: {code} (kjk join {code})");
+                Ok(socket.with_relay(relay))
+            }
+            Err(why) if required => Err(why),
+            Err(why) => {
+                outln!("join-code signaling unavailable ({why}): players join by address");
+                Ok(socket)
+            }
+        }
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = (url_override, seats);
+        if required {
+            Err("this build does not include join-code support (feature `relay`)".into())
+        } else {
+            Ok(socket)
+        }
+    }
 }
 
 /// The world data (`Fingerprint::world`) of each of `games` this machine
@@ -734,6 +831,8 @@ pub struct JoinSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -757,8 +856,8 @@ pub fn join_session(
     let (mut data, client_only_mods) =
         world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
-    // stance sets to compare with its own.
-    if stance_sets::wanted() {
+    // stance sets to compare with its own. Skip when JA is absent.
+    if discovery.get(Game::JediAcademy).is_some() && stance_sets::wanted() {
         (spec.status)("Reading the Movie Duels stance sets".to_string());
         let (anims, _) = stage::anims(discovery);
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
@@ -774,7 +873,8 @@ pub fn join_session(
         data,
         &active_rules,
         &client_only_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
@@ -815,6 +915,8 @@ pub fn join_session(
         sim_blades: spec.sim_blades,
         profile: spec.profile,
         bake: spec.bake,
+        combat_modes: spec.combat_modes,
+        force_stand_in: !joining.ja_assets,
         ..net_play_options(
             &stage,
             arrive.as_deref(),
@@ -823,10 +925,10 @@ pub fn join_session(
             sim::combat::Sheet::dev_soldier(),
         )
     };
-    // Without stance sets when the host plays none (under JA's rules, or
-    // under MDA without Movie Duels), so the fighters here stand in no set
-    // as the host's do.
-    let sets = joining.stances;
+    // Without stance sets when the host plays none (Classic-only session,
+    // under JA's rules, or under MDA without Movie Duels), so the fighters
+    // here stand in no set as the host's do.
+    let sets = joining.stances && joining.ja_assets;
     let mut loaded = play::load_for(discovery, &options, players, sets)?;
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)
@@ -861,7 +963,7 @@ pub fn fingerprint_cache(game: Game) -> std::path::PathBuf {
     let name = format!("{}.tsv", game.key());
     match store_verbs::opened() {
         Ok(store) => store.named("cache/fingerprint", &name),
-        Err(_) => crate::runtime::artifacts()
+        Err(_) => crate::run_files::artifacts()
             .join("cache/fingerprint")
             .join(name),
     }
@@ -909,24 +1011,49 @@ pub fn discover_as_player() -> vfs::Discovery {
     discover_with(|_| None)
 }
 
+/// Environment variable (`KJK_NO_JA=1`) and CLI flag (`--no-ja`) that hides
+/// any local Jedi Academy install so the session runs strictly in JA-free
+/// Classic KOTOR mode.
+pub const NO_JA_VAR: &str = "KJK_NO_JA";
+
+/// Whether `--no-ja` / `KJK_NO_JA=1` is active for this process.
+pub fn no_ja_enabled() -> bool {
+    std::env::var(NO_JA_VAR).is_ok_and(|value| {
+        let v = value.trim();
+        v == "1"
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+            || v.eq_ignore_ascii_case("on")
+    })
+}
+
 /// The installs, with `default` for a variable that nothing else sets.
 fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
     let chosen = settings::chosen_installs();
     let env_file = dotenv::load(Path::new(".env"));
-    vfs::discover(|name| {
+    let mut discovery = vfs::discover(|name| {
         std::env::var(name)
             .ok()
             .or_else(|| chosen.get(name).cloned())
             .or_else(|| env_file.get(name).cloned())
             .or_else(|| default(name))
-    })
+    });
+    if no_ja_enabled() {
+        discovery
+            .installs
+            .retain(|install| install.game != Game::JediAcademy);
+        discovery
+            .refusals
+            .retain(|refusal| refusal.game != Game::JediAcademy);
+    }
+    discovery
 }
 
 /// What a variable nothing sets is. The Steam Workshop items are the
-/// player's build's (`cargo xtask dist`, without `probes`): a build with the
-/// verbs that check plays the game folders alone, as the approved tests do,
-/// so a chain's or sweep's answer does not depend on what a machine is
-/// subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
+/// player's build's (`cargo xtask dist`, without `checks` or `probes`): a
+/// build with the verbs that check plays the game folders alone, as the
+/// approved tests do, so a chain's or sweep's answer does not depend on what
+/// a machine is subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
 fn default_var(name: &str) -> Option<String> {
-    (cfg!(feature = "probes") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
+    (cfg!(feature = "checks") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
 }

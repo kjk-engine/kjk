@@ -18,14 +18,14 @@ use crate::viewer::Placed;
 
 /// The model hung on body `body` (scene index) with a place of its own:
 /// its head (a weapon hangs by a hand bolt instead).
-pub(crate) fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
+pub fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
     models
         .iter()
         .position(|placed| placed.attach.is_some() && placed.hook.map(|(on, _)| on) == Some(body))
 }
 
 /// The models hung on body `body` with a place of their own, in order.
-pub(crate) fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize> + '_ {
+pub fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize> + '_ {
     models
         .iter()
         .enumerate()
@@ -38,9 +38,12 @@ pub(crate) fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize
 /// A body's hung head: its animated nodes at rest, its body's clips bound
 /// on them, and the clips it plays where the body plays none of KOTOR's (a
 /// JA pose or a ragdoll has no face): standing, and dead (the lids shut).
-pub(crate) struct Face {
+pub struct Face {
     rest: Vec<(Entity, Vec3, Quat)>,
-    clips: Vec<Animator>,
+    /// Each body clip bound on the head, by the body's clip it follows: the
+    /// same clip, or a copy that holds some rigid nodes at the head's rest
+    /// (`rigid` in `new`).
+    clips: Vec<(Arc<AnimationIr>, Animator)>,
     idle: [Option<Animator>; 2],
     /// Where in its idle loop it is (0 to 1), so heads do not blink as one.
     phase: f32,
@@ -48,15 +51,20 @@ pub(crate) struct Face {
 
 impl Face {
     /// The face of `head` with its body's `clips` and its standing and dead
-    /// clips (`idle`) bound; none when the head has no animated node. Any clip
-    /// that turns a node in `unsafe_nodes` (rigid head meshes whose rest frame
-    /// diverges from the body's supermodel) is skipped on the head while
-    /// preserving `Arc::ptr_eq` lookup for every safe clip.
-    pub(crate) fn new<'a>(
+    /// clips (`idle`) bound; none when the head has no animated node. When a
+    /// clip keys a node of `rigid.rest_turns` only at the rest of the model the
+    /// clip comes from, the head holds that node at its own rest instead
+    /// (`viewer::held_at_rest`). This keeps the teeth of a head under
+    /// `S_Male02` inside the mouth (https://github.com/kjk-engine/kjk/issues/1099).
+    /// Then any clip that still turns a node in `rigid.unsafe_nodes` (rigid head
+    /// meshes whose rest frame diverges from the body's supermodel) is
+    /// skipped on the head. Every bound clip stays found by `Arc::ptr_eq`
+    /// on the body's clip.
+    pub fn new<'a>(
         (head, nodes): (&Placed, &[Entity]),
         clips: impl IntoIterator<Item = &'a Arc<AnimationIr>>,
         idle: [Option<&Arc<AnimationIr>>; 2],
-        unsafe_nodes: Option<&std::collections::HashSet<String>>,
+        rigid: &crate::viewer::HeadRigid,
         phase: f32,
     ) -> Option<Face> {
         let rest: Vec<(Entity, Vec3, Quat)> = (head.ir.nodes.iter().zip(nodes))
@@ -74,31 +82,40 @@ impl Face {
             return None;
         }
         let safe = |clip: &AnimationIr| {
-            unsafe_nodes.is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
+            (rigid.unsafe_nodes.as_deref())
+                .is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
         };
-        let mut bound: Vec<Animator> = Vec::new();
+        let bind = |clip: &Arc<AnimationIr>| {
+            let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
+            safe(&held)
+                .then(|| {
+                    crate::scene::animator(
+                        head,
+                        &crate::model_file::lids(&held, &head.ir, rigid.lids),
+                        nodes,
+                    )
+                })
+                .flatten()
+        };
+        let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();
         for clip in clips {
-            if safe(clip)
-                && !bound.iter().any(|b| Arc::ptr_eq(b.clip(), clip))
-                && let Some(animator) = crate::scene::animator(head, clip, nodes)
+            if !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
+                && let Some(animator) = bind(clip)
             {
-                bound.push(animator);
+                bound.push((Arc::clone(clip), animator));
             }
         }
         Some(Face {
             rest,
             clips: bound,
-            idle: idle.map(|clip| {
-                clip.filter(|clip| safe(clip))
-                    .and_then(|clip| crate::scene::animator(head, clip, nodes))
-            }),
+            idle: idle.map(|clip| clip.and_then(&bind)),
             phase,
         })
     }
 
     /// The face as it is under no clip of the body's: its standing clip
     /// (`alive`) or its dead one looped on the clock (`ms`), else its rest.
-    pub(crate) fn stand(&self, (ms, alive): (f64, bool), transforms: &mut impl Transforms) {
+    pub fn stand(&self, (ms, alive): (f64, bool), transforms: &mut impl Transforms) {
         for &(entity, translation, rotation) in &self.rest {
             if let Some(t) = transforms.write(entity) {
                 t.translation = translation;
@@ -114,16 +131,14 @@ impl Face {
 
     /// The body's clip `shown` laid over the face `weight` of the way,
     /// `seconds` in, as it is over the body.
-    pub(crate) fn follow(
+    pub fn follow(
         &self,
         shown: &Animator,
         (seconds, weight): (f32, f32),
         transforms: &mut impl Transforms,
     ) {
-        if let Some(clip) = self
-            .clips
-            .iter()
-            .find(|b| Arc::ptr_eq(b.clip(), shown.clip()))
+        if let Some((_, clip)) =
+            (self.clips.iter()).find(|(body, _)| Arc::ptr_eq(body, shown.clip()))
         {
             clip.pose_over(seconds, weight, transforms);
         }

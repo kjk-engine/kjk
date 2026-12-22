@@ -44,12 +44,30 @@ pub struct KeyRow {
     pub label: String,
     /// The key's name (`KeyW`).
     pub key: String,
+    /// A controller action.s other buttons beside `key`, its second and
+    /// third (`key_mapping::MAX_BUTTONS`), in order: none where it has one.
+    /// The settings keep them all in one, joined with commas
+    /// (`pad.saber_style = DPadDown,RightThumb`).
+    pub more: Vec<String>,
     /// A movement key (the key mapping's first filter), else the game's.
     pub movement: bool,
     /// The actions that may keep the same binding (their moments never
     /// meet, or a screen takes one of them): a rebinding swaps with any
     /// other on it.
     pub shares: Vec<String>,
+    /// Its "With guns" bindings as the settings keep them: None where it
+    /// has none, else the bindings it has besides `key` with a gun, joined
+    /// with commas (`key_mapping::PAD_GUN_PREFIX`, `GUN_SEPARATOR`).
+    pub gun: Option<String>,
+    /// The bindings it acts on with a gun where those are others than
+    /// `key`, joined with commas, its own first where it keeps it: empty
+    /// where another's "With guns" binding takes its binding (that wins).
+    /// None where it acts on `key` alone with a gun too.
+    pub gun_key: Option<String>,
+    /// A row `key_mapping::gun_rows` adds for an action's second or more
+    /// binding with a gun, which the lists do not show.
+    #[serde(skip)]
+    pub also: bool,
 }
 
 /// An item in an open container: a stack of what is alike (as KOTOR's
@@ -450,8 +468,9 @@ pub struct WorkbenchView {
 
 /// An item the workbench may make: its table's row, the item, its tab
 /// (the table's `group`: armour, ranged, melee, lightsaber, other), its
-/// price, whether the maker's skill reaches it, the skill and the maker's
-/// total in it ("Repair: 5"), how many the party carries.
+/// price, whether the maker's skill reaches it, the skill with both the
+/// maker's rank and the required rank ("Repair: 5 / 12"), how many the party
+/// carries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeView {
@@ -561,8 +580,34 @@ pub struct UpgradeItem {
     pub kind: UpgradeKind,
     pub slots: Vec<UpgradeSlot>,
     /// The parts of its description, from which the bench writes it again
-    /// with the visit's changes.
+    /// with the visit's changes. Its requirements are the item's own,
+    /// without those of the upgrades in its slots.
     pub text: ItemText,
+    /// The headings of requirements in the order this game lists them
+    /// (`assets::with_fitted_requirements`).
+    pub headings: Vec<Vec<u8>>,
+    /// The name of the party member who has it equipped, as the party
+    /// screens show that member. It is `None` for an item that nobody has
+    /// equipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worn_by: Option<Vec<u8>>,
+}
+
+impl UpgradeItem {
+    /// The item's name as the bench shows it. When a party member has the
+    /// item equipped, the member's name follows in parentheses, as in
+    /// "Lightsaber (Visas Marr)". This is kjk's own addition, which a player
+    /// asked for. An empty name adds nothing.
+    pub fn label(&self) -> Vec<u8> {
+        let mut label = self.item.name.clone();
+        let wearer = self.worn_by.as_deref().map(<[u8]>::trim_ascii);
+        if let Some(wearer) = wearer.filter(|wearer| !wearer.is_empty()) {
+            label.extend_from_slice(b" (");
+            label.extend_from_slice(wearer);
+            label.push(b')');
+        }
+        label
+    }
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -620,8 +665,18 @@ impl ItemText {
         more: impl Iterator<Item = &'a [u8]>,
         added: &[crate::assets::Edge],
     ) -> Vec<u8> {
-        let mut out: Vec<u8> = self
-            .requirements
+        self.written_under(&self.requirements, fitted, more, added)
+    }
+
+    /// The same, with `requirements` listed in place of its own.
+    pub fn written_under<'a>(
+        &'a self,
+        requirements: &[crate::assets::Requirements],
+        fitted: u32,
+        more: impl Iterator<Item = &'a [u8]>,
+        added: &[crate::assets::Edge],
+    ) -> Vec<u8> {
+        let mut out: Vec<u8> = requirements
             .iter()
             .flat_map(|requirements| requirements.written(fitted))
             .collect();
@@ -686,6 +741,9 @@ pub struct UpgradePart {
     /// threat of the weapon it is fitted to.
     pub edges: Vec<crate::assets::Edge>,
     pub row: Option<u8>,
+    /// What a character needs to use the item it is fitted to, besides the
+    /// item's own requirements (KOTOR 2's upgrade items).
+    pub requirements: Vec<crate::assets::Requirements>,
 }
 
 /// An upgrade the party carries that a slot lists: its object id, how it
@@ -809,9 +867,13 @@ pub struct WheelView {
     pub pointer: [f32; 2],
     /// The stick selects arc items relative to where it entered the arc.
     pub stick_in_arc: bool,
-    /// While a controller plays, the bumpers that turn the ring back and
-    /// on (LB and RB), drawn as that controller's buttons.
+    /// While a controller plays, the buttons of Previous power and Next
+    /// power, which turn the ring back and on, drawn as that controller's
+    /// buttons (empty for one with none).
     pub bumpers: Option<[String; 2]>,
+    /// Whether each of `bumpers` is held, not clicked: the wheel says
+    /// "Hold" under it.
+    pub bumpers_held: [bool; 2],
 }
 
 /// An action bar slot as the HUD draws it.
@@ -842,6 +904,10 @@ pub struct BarSlot {
     /// while a blaster is in hand: the slot's own key (at its top) moves on
     /// to the next feat attack, and this one fires the feat attack shown.
     pub fire: Option<KeyLabel>,
+    /// While a controller plays, no binding of the controller's reaches
+    /// the slot (`game::pad::PadMap::reaches`): the HUD and the action bar
+    /// setup page leave it out, and keep what it holds.
+    pub unreached: bool,
 }
 
 /// The action bar setup screen (`screens::action_bar::ActionBar`): the bar of
@@ -869,6 +935,48 @@ pub struct BarSetupView {
     pub items: Vec<(crate::intent::BarContent, WheelEntry)>,
 }
 
+/// A long hold under way (`ViewModel::long_hold`): the chord's buttons by
+/// their settings names, the modifier first (`LeftTrigger`, `Start`), the
+/// action's name, and how far the hold has gone, 0 to 1.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LongHoldView {
+    pub buttons: Vec<String>,
+    pub words: Vec<u8>,
+    pub progress: f32,
+}
+
+/// While the seat watches (spectating), the line that teaches how to
+/// switch whom the camera follows (`hud_layer`'s, `Painter::follow_prompt`):
+/// "[D-pad left] Previous   Following: Bastila   Next [D-pad right]".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FollowPromptView {
+    /// Whom the camera follows.
+    pub name: Vec<u8>,
+    /// Follow previous's side, then Follow's (next).
+    pub sides: [FollowSide; 2],
+}
+
+/// A side of the follow line (`FollowPromptView`): what switches that way.
+/// A side with neither buttons nor a key is not drawn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FollowSide {
+    /// The buttons of its action's chord as the settings name them
+    /// (`DPadLeft`; the chord modifier first), with a pad playing: drawn as
+    /// the pictures of the pad's kind (`pad_kind`).
+    pub buttons: Vec<String>,
+    /// Its chord is a hold: "(hold)" is written after its buttons, as the
+    /// HUD's other prompts and the Bindings list name a hold.
+    pub held: bool,
+    /// Its key's name (`N`), with the keys playing.
+    pub key: Vec<u8>,
+    /// How lit it is just after a press, 1 to 0, as a pager's side is
+    /// (`paint::PRESSED`).
+    pub pressed: f32,
+}
+
 /// What KOTOR's HUD shows of the player in play.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -879,9 +987,18 @@ pub struct HudView {
     pub portrait: Option<String>,
     /// The action bar's slots, left to right. While the keyboard is in
     /// use there are six, and more when a slot after the sixth holds
-    /// something, up to that slot. While a controller is in use there are
-    /// four.
+    /// something, up to that slot. While a controller is in use, the slots
+    /// up to the last one its bindings reach (eight by default), those it
+    /// does not reach among them marked so (`BarSlot::unreached`).
     pub bar: Vec<BarSlot>,
+    /// How far a controller's two sets of slots are through swapping
+    /// (`screens::hud::two_sets`), eased: 0 at rest, the main set (slots 1
+    /// to 4) whole; 1 swapped, the second set (5 to 8) whole.
+    pub set_swap: f32,
+    /// How lit each of a controller's two sets of slots is (0 to 1), easing
+    /// (`screens::hud::HUD_CHORD_LIT`): the main set while the chord
+    /// modifier is held, the second set while Second set is.
+    pub set_lit: [f32; 2],
     /// The words over a bar slot, fading. They name the item that the slot
     /// moved on to. The tuple holds the slot, the words and their opacity.
     pub bar_label: Option<(usize, Vec<u8>, f32)>,
@@ -1114,6 +1231,12 @@ pub struct TargetAction {
 pub struct ComputerView {
     pub message: Vec<u8>,
     pub replies: Vec<Vec<u8>>,
+    /// Replies that only the host may take directly (story replies, R5):
+    /// shown dimmed to a guest, matching `DialogView::host_only`.
+    pub host_only: Vec<bool>,
+    /// True while a guest has clicked a host-only reply and is waiting for
+    /// the host to approve or decline the request (R5).
+    pub asking: bool,
     pub computer_use: i32,
     pub spikes: u32,
     pub repair: i32,
@@ -1161,6 +1284,35 @@ pub struct SaveView {
     /// A console command changed the game before this save
     /// (`saves::Meta::cheats`).
     pub cheats: bool,
+    /// The character it is of, as the save screens group the saves
+    /// (`saves::character_key`). None for a save that recorded no
+    /// character: those are grouped together. In play, `here` holds the
+    /// character played.
+    pub character: Option<String>,
+    /// The character's name, shown over the save's picture.
+    pub pc: String,
+    /// The player bookmarked it (`saves::Meta::bookmarked`).
+    pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first (`saves::Meta::party`). Empty for a save made before saves
+    /// recorded their party.
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds
+    /// (`saves::Meta::played`). None for a save made before saves recorded
+    /// it.
+    pub played: Option<u64>,
+    /// The texture of its screenshot (`assets::SHOT_PREFIX`), taken as it
+    /// was saved. None for an autosave, and for a save made before saves
+    /// kept screenshots: those show their area's loading picture.
+    pub shot: Option<String>,
+    /// The save's raw name from `meta.json` before display prefixes or
+    /// suffixes (such as `"Autosave: "` or `" (damaged)"`). Used when
+    /// renaming so prefixes are not duplicated on reload.
+    #[serde(default)]
+    pub raw_name: Option<String>,
+    /// Whether the save failed integrity verification and cannot be loaded.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status
@@ -1236,6 +1388,14 @@ pub struct LobbyView {
     pub save: Option<LobbySaveView>,
     /// The saber rules and the collision, by their settings values.
     pub saber_rules: String,
+    /// Whether this lobby's session requires Jedi Academy (`true`: Real-Time +
+    /// Classic; `false`: Classic KOTOR only, JA-free).
+    pub ja_assets: bool,
+    /// Whether the host has Jedi Academy installed (allows switching away from
+    /// Classic-only).
+    pub host_has_ja: bool,
+    /// Names of lobby players who do not have Jedi Academy installed.
+    pub missing_ja: Vec<String>,
     pub collision: String,
     /// Whether a reply a player takes is shown to the other players in a
     /// conversation before it runs ("Show chosen replies").
@@ -1250,8 +1410,10 @@ pub struct LobbyView {
     pub companions: Vec<LobbyCompanionView>,
     /// The three player slots, the host's first.
     pub slots: [Option<LobbySlotView>; 3],
-    /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
+    /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
+    /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
+    pub join_code: Option<String>,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
 }
@@ -1556,6 +1718,10 @@ pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
 #[serde(default)]
 pub struct RequestsView {
     pub asks: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Which of `asks` come from a computer's screen, in the same order (one
+    /// missing does not). Accepting such a request lets the guest's choice
+    /// run and brings the host nowhere, so the card says so.
+    pub computers: Vec<bool>,
     pub accept: Vec<u8>,
     pub end: Vec<u8>,
     #[serde(with = "answer_wait")]
@@ -1729,6 +1895,12 @@ pub struct CombatOptionsView {
     /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
     /// combat modes are greyed, and the first mod mode is the default.
     pub ja_missing: bool,
+    /// Real-time combat (`combat-action`) is not compiled into this build, so
+    /// Jedi Academy and Advanced are omitted from the combat mode choices.
+    pub action_combat_missing: bool,
+    /// A non-switchable combat mode is permanently active and no switchable
+    /// mode is available, so the Options page hides the Combat Mode row.
+    pub combat_mode_fixed: bool,
     /// Each switchable `[sim]` mode of the active profile, in load order.
     pub modes: Vec<CombatModeView>,
     /// The `[settings.<key>]` options of each mod that declares any.
@@ -1798,6 +1970,22 @@ impl Default for ModSettingKind {
     }
 }
 
+/// How a save on the controller menu went (`ViewModel::pad_saved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PadSaved {
+    /// A custom preset's edits into it.
+    To,
+    /// A built-in preset's edits, or bindings of no preset, into an empty
+    /// slot.
+    As,
+    /// A custom preset's edits into an empty slot (Save as new).
+    New,
+    /// Into a slot that held a preset, over it (the save box).
+    Over,
+    /// Mouse and Keyboard's bindings and mouse settings, by its Save.
+    Keys,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
@@ -1836,17 +2024,86 @@ pub struct ViewModel {
     /// keeps the rules it started with. None in the main menu.
     pub session_rules: Option<String>,
     pub keys: Vec<KeyRow>,
+    /// The keyboard's and the mouse's bindings as the defaults have them,
+    /// for Mouse and Keyboard's Default and its rows' colours.
+    pub key_defaults: Vec<KeyRow>,
+    /// The mouse's settings as the defaults have them (`mouse.sensitivity`,
+    /// `camera.invert`), for Mouse and Keyboard's Settings tab's Default.
+    pub mouse_defaults: Vec<(String, String)>,
     /// The pad's bindings (`key` a chord's name, `LB+South`; empty unbound),
     /// on the key mapping's controller tab.
     pub pad_keys: Vec<KeyRow>,
     /// Each pad button's name as the pad played with last names it
     /// (`South` as `A` or `Cross`), and that pad's kind as its icons are
-    /// named (`xbox`, `playstation`, `nintendo`, `deck`; `icons`).
+    /// named (`xbox`, `playstation`, `ps4`, `nintendo`, `deck`, `steam`;
+    /// `icons`). The kind is the one the controller type setting chooses
+    /// (`screens::options::PAD_TYPE`), else the pad's own.
     pub pad_names: Vec<(String, String)>,
     pub pad_kind: String,
+    /// The kind the pad played with last says it is, whatever the
+    /// controller type setting chooses (`icons::Kind::key`; `xbox` until a
+    /// pad plays, and where a pad says nothing of itself). The Layout page
+    /// names it while the setting is Automatic.
+    pub pad_detected: String,
     /// The controller preset the pad's bindings match (`default`,
-    /// `souls_like`; `key_mapping::PAD_PRESETS`), or empty when they match none.
+    /// `quick_saber_style`; `key_mapping::PAD_PRESETS`), or the saved custom
+    /// preset they match (`custom_1`), or empty when they match none.
     pub pad_preset: String,
+    /// Every preset the pad's bindings match, by its settings name, built-in
+    /// ones first and then saved ones in their slots' order. `pad_preset`
+    /// is the first. Two presets hold the same bindings when the player
+    /// saved the bindings of a built-in preset, or saved the same bindings
+    /// into two slots.
+    pub pad_matched: Vec<String>,
+    /// The controller preset the bindings in use come from: the one they
+    /// match, else the one they last matched before a binding was
+    /// changed, else Default. The presets screen shows the bindings in use
+    /// on this preset's page while they match none.
+    pub pad_base: String,
+    /// Each controller preset by its settings name, in the presets screen's
+    /// order, with the rows `pad_keys` would hold with that preset applied
+    /// (`screens::pad_presets`).
+    pub pad_presets: Vec<(String, Vec<KeyRow>)>,
+    /// The rows of each custom preset the player saved, in order: the
+    /// first is Custom #1 (`key_mapping::custom_name`).
+    pub pad_customs: Vec<Vec<KeyRow>>,
+    /// The name the player gave each custom preset's slot, in order, empty
+    /// where it has none and is shown by its slot's name ("Custom #2",
+    /// `key_mapping::custom_title`).
+    pub pad_custom_names: Vec<String>,
+    /// The controller's bindings match no preset and are not as they were
+    /// when the controller menu opened, or were last saved or applied: the
+    /// menu asks whether to save them before they are lost
+    /// (`screens::pad_unsaved`).
+    pub pad_unsaved: bool,
+    /// The Layout tab's edits not yet saved (`key_mapping::PAD_PRESET_EDIT`):
+    /// the preset edited, by its settings name, and the rows `pad_keys`
+    /// would hold with its bindings and the edits. Neither the preset nor
+    /// the bindings in use have them until they are saved.
+    pub pad_pending: Option<(String, Vec<KeyRow>)>,
+    /// The preset whose page the Layout tab shows (`key_mapping::PAD_PAGE`),
+    /// by its settings name, which the Bindings tab shows too: empty while
+    /// the Layout tab has not been stepped this visit, or shows an empty
+    /// slot.
+    pub pad_page: String,
+    /// The controller menu's last save, as a count of the saves this visit
+    /// (each tab notes a new one, `pad_presets::SavedNote`), how it saved
+    /// and the custom preset it saved into (`custom_1`).
+    pub pad_saved: Option<(u32, PadSaved, String)>,
+    /// The custom presets the Layout tab's edits were saved into while the
+    /// controller menu is open that the bindings in use did not take, by
+    /// their settings names, the last saved last. One applied since is not
+    /// among them (`screens::pad_unsaved`).
+    pub pad_unapplied: Vec<String>,
+    /// The bindings screens show the "With guns" bindings (`key_mapping::
+    /// GUN_VIEW`): the switch `[ All weapons | With guns ]` on the Layout
+    /// tab's picker, the Bindings list and Mouse and Keyboard's list.
+    pub gun_view: bool,
+    /// This is a copy of the view with every binding row's "With guns"
+    /// binding in its place (`key_mapping::gun_vm`): the screens edit the
+    /// "With guns" settings through it. Never set by the game.
+    #[serde(skip)]
+    pub gun_layer: bool,
     /// The player plays with a pad (last touched it, not a key or the
     /// mouse): the key mapping opens on the controller's tab.
     pub pad_playing: bool,
@@ -1858,6 +2115,10 @@ pub struct ViewModel {
     /// Shadows at Ultra is offered: the graphics card can trace rays
     /// (`display.shadows`).
     pub ultra_shadows: bool,
+    /// Volumetrics at Ultra is offered: the graphics card can trace rays,
+    /// and the area has a fog grid from its look file, which is the only
+    /// thing Ultra draws differently (`display.volumetrics`).
+    pub ultra_volumetrics: bool,
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,
@@ -1890,6 +2151,10 @@ pub struct ViewModel {
     pub catalogue: Vec<CatalogueScreen>,
     /// A new game's row: the module it starts in and that area's name.
     pub new_game: SaveView,
+    /// The screenshot taken as the screens opened in play, as a texture
+    /// (`assets::PICTURE_PREFIX`): what a save made now keeps. None while
+    /// no screen is open, or when none was taken.
+    pub shot_now: Option<String>,
     /// The campaigns a new game may begin: the games installed, K1's first
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]
@@ -1952,6 +2217,14 @@ pub struct ViewModel {
     /// (`BlockReticleView::marked`). Otherwise a ring around the centre of
     /// the screen shows it (`screens::hud::perfect_ring`).
     pub perfect_mark: bool,
+    /// A controller's long hold under way in play (`game::pad::LongHold`):
+    /// a ring fills round its button under the middle of the screen
+    /// (`hud_layer::long_hold`).
+    pub long_hold: Option<LongHoldView>,
+    /// While the seat watches (spectating, no body of its own or down), how
+    /// to switch whom the camera follows, at the bottom of the screen
+    /// (`hud_layer::FOLLOW_DOWN`). Never in ordinary play.
+    pub follow_prompt: Option<FollowPromptView>,
     /// A bark in play (`screens::bark`).
     pub bark: Option<BarkView>,
     /// Words floating over creatures in play (`screens::floaty`).
@@ -2012,6 +2285,23 @@ pub struct ViewModel {
     /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_markers: Vec<WorldMarkerView>,
+    /// The in-game screens, by name, that a game built on kjk leaves out
+    /// (`kjk_game::ui_view::InGameScreens`). No screen's button, tab or key
+    /// opens or switches to one of them (`ViewModel::shut`), and the bar
+    /// at the top of the in-game screens and the HUD show no button for
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shut_screens: Vec<String>,
+}
+
+impl ViewModel {
+    /// Whether the screen `name` is one that a game built on kjk leaves
+    /// out (`shut_screens`). A name with words after a colon
+    /// (`inventory:7`) counts as the screen before the colon.
+    pub fn shut(&self, name: &str) -> bool {
+        let name = name.split(':').next().unwrap_or(name);
+        self.shut_screens.iter().any(|shut| shut == name)
+    }
 }
 
 /// One projected screen-space marker emitted by a `[view_wasm]` mod.

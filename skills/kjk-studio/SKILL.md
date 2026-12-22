@@ -75,6 +75,17 @@ save
 
 When switching levels (`ui file level <module>`) or adding a new map (`ui file new <name>`), Studio switches in-process without restarting. Wait until `live.json`'s `module` matches the target level before sending edits for it.
 
+### Look at the Level as the Game Draws It
+
+`viewer on` (or F11, or Alt+V, because macOS takes F11 to show the desktop) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
+
+### Take a Picture
+
+- **From the running Studio.** Send `shot view <name>.png` through the agent link. It writes a picture of the view alone, without the panels, into the link folder. The picture is taken once every pipeline of the frame is compiled and the view has been drawn so for 10 frames in a row. `shot <name>.png` takes the whole window. `live.json`'s `pictures` lists the pictures written, so wait for the name there and not on a sleep.
+- **In one command, with no link.** `kjk-studio tsl <module> --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/<name>.png` opens the level at that camera, takes the picture of the view once it has settled, writes it and quits. The exit code says whether the picture was written. Two such pictures of an unchanged scene are nearly the same. They differ a little only where something moves with time, such as rain, plants in the wind or a flickering light.
+
+Use the same camera and the same size to compare a change.
+
 ### 3. Test Headlessly with `--profile`
 
 Write a clean-install profile (`override` and `workshop` disabled) pointing at your mod folder or packed `.kjkmod` archive:
@@ -132,7 +143,35 @@ kjk mod verify ./my-adventure.kjkmod
 - `kjk mod pack` strips `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and system files, blocks symlink cycles (depth limit 64), and enforces archive hard limits (128 MiB compressed, 256 MiB uncompressed, 32 MiB per entry, 8,192 entries, 240-byte paths).
 - If kept lightmap bakes push a redistributable mod near or over the 64 MiB co-op sync limit, split `bakes/` into a separate client-only lighting mod.
 
-### 5. Importing Legacy 0.20.x Projects
+### 5. Character Preview Mode & Live Asset Hot-Reload
+
+Preview characters, armor, headgear, weapons, clips, facial/speech rigs, and live mod-folder asset edits without cold-booting `kjk`:
+
+```sh
+# Launch persistent headless Character Preview with auto-watch + agent link
+KJK_HOME=/tmp/kjk-char-run KJK_EDITOR_LINK=char \
+  kjk-studio character k1 --mod ./my-char-mod --appearance 4 --stage neutral --watch --headless --viewer
+
+# Or preview on a canonical mannequin with custom equipment attached to hooks
+kjk-studio character tsl --mannequin female --mod ./my-armor-mod \
+  --armor my_armor_mdl --headgear my_mask_mdl --rhand w_lghtsbr_001 --watch --headless --viewer
+
+# Unpack a canonical Blender authoring mannequin kit (body + head .glb + .kjkmdl.toml + hooks)
+kjk mdl mannequin k1 female --out ./mannequin-kit
+```
+
+Over `inbox.txt`, Character Mode accepts:
+- `reload` (waits until remount + reload completes before `shot view` fires; exposes `reload_generation`, `last_reload_ms`, `last_reload_tier`, `reload_error` in `live.json`)
+- `camera preset front|back|flank|left|right|face|eyes|mouth|nape|hips|full`
+- `lighting enhanced|classic|baked`, `light_yaw <deg>`, `stage neutral|<module> [x y z yaw]`
+- `character mannequin|appearance|body|body_tex|head|head_tex|armor|headgear|rhand|lhand <val>`
+- `character hook <node> <mdl|none>`, `character compare on|off`
+- `clip <name> [time_s]`, `clip play|pause|speed <f>|rest`
+- `talk <vo_resref> [time_s]`, `talk off`, `speech coarticulation on|off`, `eyelids <gain> <max_turn_deg>`
+- `physics on|off|reset|wind <x>|impulse spin|hop|shake`
+- `debug off|wireframe|bones|dangly|capsules|channel <albedo|normal|roughness|metalness|cavity|coat>`
+
+### 6. Importing Legacy 0.20.x Projects
 
 To convert an old `kjk-editor` 0.20.x project or legacy export into an `engine_api = "0.4"` mod folder:
 

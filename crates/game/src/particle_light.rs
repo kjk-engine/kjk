@@ -21,7 +21,7 @@
 //!
 //! The effect sprites of `scene_fx` and `combat_fx` (smoke puffs, dust and
 //! scorch marks) are lit too, when they are alpha-blended and do not glow
-//! (`scene_fx::sprite_takes_light`). All the sprites of one shader are one
+//! (`sprite_takes_light`). All the sprites of one shader are one
 //! mesh with one material, so each quad takes the light at its own middle
 //! (`SpriteLight`). A sprite lives a short time, so its light is read where
 //! it is now, with no easing. A quad with no probe near takes the shader's
@@ -39,10 +39,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::light_probes::{self, AreaProbes, Mode};
-use crate::material::{AreaLights, GpuLight};
+use crate::lights::{AreaLights, GpuLight};
 use crate::model_fx::{ModelFx, RoomLightAt, Spray};
-use crate::scene::{Culling, SceneContent, SceneLights};
-use crate::viewer::LoadedScene;
+use crate::scene::{Culling, PrimaryScene, RenderOrigin, SceneLights, to_game_world};
+use crate::viewer::{EffectBlend, LoadedScene};
 
 /// `KJK_PARTICLE_LIGHT`, read once. Any value but `off` leaves the room's
 /// light on.
@@ -67,8 +67,9 @@ pub fn eased(now: Vec3, target: Vec3, dt: f32) -> Vec3 {
 
 /// What the scene's emitters read the room's light from.
 #[derive(SystemParam)]
-pub(crate) struct ParticleLight<'w> {
-    scene: Option<Res<'w, SceneContent>>,
+pub struct ParticleLight<'w> {
+    primary: PrimaryScene<'w>,
+    origin: Option<Res<'w, RenderOrigin>>,
     culling: Option<Res<'w, Culling>>,
     area: Option<Res<'w, AreaLights>>,
     lamps: Option<Res<'w, SceneLights>>,
@@ -77,6 +78,7 @@ pub(crate) struct ParticleLight<'w> {
 /// The room's light of a scene whose particles take it this frame.
 struct Lookup<'a> {
     loaded: &'a LoadedScene,
+    origin: Option<&'a RenderOrigin>,
     culling: &'a Culling,
     lamps: &'a [GpuLight],
 }
@@ -85,7 +87,10 @@ impl Lookup<'_> {
     /// The room's light on a particle at `at` (Bevy space), or `None` where
     /// no probe with light is near.
     fn at(&self, at: Vec3) -> Option<Vec3> {
-        let at = light_probes::to_game(at);
+        let at = match self.origin {
+            Some(origin) => to_game_world(at, Some(origin)),
+            None => light_probes::to_game(at),
+        };
         let room = self.culling.fight.room_of(&self.loaded.rooms, at);
         light_probes::particle_light(
             &self.loaded.probes,
@@ -100,10 +105,11 @@ impl Lookup<'_> {
 impl ParticleLight<'_> {
     /// The scene's room light, when its particles take it this frame.
     fn lookup(&self) -> Option<Lookup<'_>> {
-        let loaded = &self.scene.as_ref()?.0;
+        let loaded = self.primary.get()?;
         let enhanced = self.area.as_ref()?.0.enhanced != 0;
         lit(enhanced, &loaded.probes).then_some(Lookup {
             loaded,
+            origin: self.origin.as_deref(),
             culling: self.culling.as_ref()?,
             lamps: self
                 .lamps
@@ -117,7 +123,7 @@ impl ParticleLight<'_> {
     /// emitter is at the origin of its transform in `spaces`, which is in
     /// the space of the entity the spray hangs from (`Spray::parent`).
     /// `globals` says where that entity is.
-    pub(crate) fn light_sprays(
+    pub fn light_sprays(
         &self,
         (fx, sprays, spaces): (&ModelFx, &mut [Spray], &[Mat4]),
         globals: &Query<&GlobalTransform>,
@@ -136,7 +142,7 @@ impl ParticleLight<'_> {
     }
 
     /// What lights the effect sprites drawn this frame (`SpriteLight`).
-    pub(crate) fn sprites(&self) -> SpriteLight<impl Fn(Vec3) -> Option<Vec3> + '_> {
+    pub fn sprites(&self) -> SpriteLight<impl Fn(Vec3) -> Option<Vec3> + '_> {
         let lookup = self.lookup();
         let bits = self.area.as_ref().map_or(0, |area| area.0.enhanced);
         SpriteLight::new(
@@ -170,7 +176,7 @@ const OLD_TINT_MIX: f32 = 0.45;
 /// made from the decoded ambient. A vertex colour is decoded by the power
 /// 2.2, so the factor goes into the vertex colour encoded by 1 / 2.2.
 pub(crate) fn old_tint(ambient: Vec3, bits: u32) -> Vec3 {
-    use crate::material::{LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
+    use crate::render_options::{LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
     if bits & SOFT_PARTICLES_BIT == 0 {
         return Vec3::ONE;
     }
@@ -196,7 +202,7 @@ pub(crate) fn old_tint(ambient: Vec3, bits: u32) -> Vec3 {
 /// light at a point (Bevy space). It is `None` where sprites keep the
 /// area's flat ambient, as they did before. Lookups are kept for the frame
 /// by cell (`SPRITE_CELL`).
-pub(crate) struct SpriteLight<F> {
+pub struct SpriteLight<F> {
     light: Option<F>,
     bits: u32,
     cells: std::collections::HashMap<IVec3, Option<Vec3>>,
@@ -204,7 +210,7 @@ pub(crate) struct SpriteLight<F> {
 
 impl SpriteLight<fn(Vec3) -> Option<Vec3>> {
     /// Sprites that keep the area's flat ambient, as they did before.
-    pub(crate) fn unlit() -> SpriteLight<fn(Vec3) -> Option<Vec3>> {
+    pub fn unlit() -> SpriteLight<fn(Vec3) -> Option<Vec3>> {
         SpriteLight::new(None, 0)
     }
 }
@@ -225,7 +231,7 @@ impl<F: Fn(Vec3) -> Option<Vec3>> SpriteLight<F> {
     /// batch's one material then skips that tint for all its quads. Whether
     /// the batch was lit, which is what its material must say
     /// (`OdysseyMaterial::room_lit`). An unlit batch is left as it was.
-    pub(crate) fn light_quads(
+    pub fn light_quads(
         &mut self,
         positions: &[[f32; 3]],
         colours: &mut [[f32; 4]],
@@ -387,16 +393,14 @@ pub fn probes() -> crate::probe_kit::Checks {
     checks
 }
 
-/// The effect sprites (`SpriteLight`, `scene_fx::sprite_takes_light`): an
+/// The effect sprites (`SpriteLight`, `sprite_takes_light`): an
 /// alpha-blended sprite in a room at 0.1, added, modulating and glowing
 /// sprites, Classic lighting, a sprite with no probe near, and two sprites
 /// of one batch in two rooms.
 #[cfg(feature = "probes")]
 fn sprite_probes() -> crate::probe_kit::Checks {
-    use crate::material::{ENHANCED_BIT, LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
     use crate::probe_kit::check;
-    use crate::scene_fx::sprite_takes_light;
-    use crate::viewer::EffectBlend;
+    use crate::render_options::{ENHANCED_BIT, LINEAR_MAIN_BIT, SOFT_PARTICLES_BIT};
 
     // A dark room round x = 0 and a bright one round x = 10 (game space).
     let area = probed_area(&[(0.0, 0.1), (10.0, 0.8)]);
@@ -481,4 +485,14 @@ fn sprite_probes() -> crate::probe_kit::Checks {
         ),
     ));
     checks
+}
+
+/// Whether an effect shader's sprites take the room's light under Enhanced
+/// lighting (`particle_light`): alpha-blended ones that do not glow
+/// (`glow`, the material's `glow.x`, at most 1). Smoke puffs, dust and
+/// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
+/// shine by their own light. A modulating sprite (a saber's burn mark)
+/// multiplies the lit wall behind it already.
+pub fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
+    blend == EffectBlend::Alpha && glow <= 1.0
 }

@@ -1,0 +1,67 @@
+[package]
+name = "kjk_studio"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "kjk Studio, the visual editor of the kjk Modding SDK (docs/modding-sdk/studio/GUIDE.md). Changes KOTOR areas, builds new maps, writes scripts and conversations, and saves directly into a mod folder."
+
+# kjk Studio's library. The program `kjk-studio` is the package `studio`
+# (`crates/studio`), so that a crate only the program depends on (a
+# rendering system's, `crates/game_grass`) is not a dependency of this
+# library. The package is named after its library, which the hot-patching
+# tool needs.
+[lib]
+name = "kjk_studio"
+path = "src/lib.rs"
+
+[dependencies]
+asset_ja.workspace = true
+asset_odyssey.workspace = true
+bevy.workspace = true
+blake3.workspace = true
+clap.workspace = true
+collision.workspace = true
+collision_odyssey.workspace = true
+console.workspace = true
+fmt_ja.workspace = true
+fmt_odyssey.workspace = true
+fonts.workspace = true
+game.workspace = true
+game_render.workspace = true
+glam.workspace = true
+level_data.workspace = true
+map_build.workspace = true
+notify.workspace = true
+record.workspace = true
+rfd.workspace = true
+script_ncs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+session.workspace = true
+sim.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
+store.workspace = true
+studio_core.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+vfs.workspace = true
+# The window's panels: egui on Bevy 0.20 (bevy_egui 0.43 is the release for
+# it), without egui's own fonts, whose licences are not kjk's.
+bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "manage_clipboard"] }
+# The move, rotate and scale handles, drawn with egui (0.11 matches egui 0.36).
+transform-gizmo-egui = "0.11.0"
+# The markers' icons (`markers`), drawn from SVG once as the window opens.
+resvg = { version = "0.49", default-features = false }
+
+# A release build started from a terminal with CLI or headless flags writes to
+# that terminal's console (`main.rs`, `attach_console`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+[features]
+# Shaders read from disk instead of built in (`game/disk-shaders`).
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

@@ -1,9 +1,11 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
 //! kept outside the book. A literal constant in `crates/sim`,
-//! `crates/sim_core` or `crates/mod_abi` is either a rule's alias or listed in
-//! `data/rules/not-rules.txt` with why it is no rule (a table's row, a bit
-//! flag, a format's version).
+//! `crates/sim_core`, `crates/mod_abi`, `crates/combat_api`,
+//! `crates/combat_rules`, `crates/combat_rtwp_types`, or `crates/combat_rtwp`
+//! is either a rule's
+//! alias or listed in `data/rules/not-rules.txt` with why it is no rule (a
+//! table's row, a bit flag, a format's version).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,8 +18,22 @@ use crate::{BOOK, Kind};
 pub const SIM: &str = "crates/sim/src";
 /// Where the sources of the sim's core crate are, below the workspace root.
 pub const SIM_CORE: &str = "crates/sim_core/src";
+/// Where the sources of the shared sim world crate are, below the workspace root.
+pub const SIM_WORLD: &str = "crates/sim_world/src";
 /// Where the sources of the mods' value types are, below the workspace root.
 pub const MOD_ABI: &str = "crates/mod_abi/src";
+/// Where the sources of the real-time combat crate are, below the workspace root.
+pub const COMBAT_ACTION: &str = "crates/combat_action/src";
+/// Where the sources of the combat mode contract crate are, below the workspace root.
+pub const COMBAT_API: &str = "crates/combat_api/src";
+/// Where the sources of the built-in combat wiring crate are, below the workspace root.
+pub const COMBAT_BUILTIN: &str = "crates/combat_builtin/src";
+/// Where the sources of the shared combat rules crate are, below the workspace root.
+pub const COMBAT_RULES: &str = "crates/combat_rules/src";
+/// Where the sources of the Classic combat types crate are, below the workspace root.
+pub const COMBAT_RTWP_TYPES: &str = "crates/combat_rtwp_types/src";
+/// Where the sources of the Classic combat mode are, below the workspace root.
+pub const COMBAT_RTWP: &str = "crates/combat_rtwp/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
 /// The workspace's own manifest, below the workspace root.
@@ -40,7 +56,19 @@ pub struct Firewall {
 /// game crate would tie the mod host to the game (`docs/SIM.md`, section
 /// "The core crate"). `sim_core` may depend only on `mod_abi`. A mod
 /// depends on `mod_abi`, so `mod_abi` may depend on nothing (`docs/WASM.md`).
-pub const FIREWALLS: [Firewall; 2] = [
+/// Both `sim` and every native combat mode depend on `combat_api`, so it may
+/// depend only on `sim_core`, `rules`, and `mod_abi`. Both `sim` and
+/// `combat_rtwp` depend on `combat_rules`, so it may depend only on `rules`
+/// and `sim_core`. Both `combat_rtwp` and `game_rtwp_hud` depend on
+/// `combat_rtwp_types`, so it may depend only on `sim_core`. Both `sim` and
+/// extracted combat crates depend on `sim_world`, so it may depend only on
+/// `bevy_ecs`, `collision`, `combat_rules`, `rules`, and `sim_core`.
+/// `combat_action` registers into `sim`'s schedule through `sim_world`, so it
+/// may depend only on `bevy_ecs`, `collision`, `combat_rules`, `rules`,
+/// `sim_core`, and `sim_world`, and never on `sim`.
+/// `combat_builtin` lists the built-in combat crates without depending on
+/// `sim`, `game`, or `launcher`.
+pub const FIREWALLS: [Firewall; 9] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -48,6 +76,59 @@ pub const FIREWALLS: [Firewall; 2] = [
     Firewall {
         manifest: "crates/mod_abi/Cargo.toml",
         allowed: &[],
+    },
+    Firewall {
+        manifest: "crates/combat_api/Cargo.toml",
+        allowed: &["sim_core", "rules"],
+    },
+    Firewall {
+        manifest: "crates/combat_rules/Cargo.toml",
+        allowed: &["rules", "sim_core"],
+    },
+    Firewall {
+        manifest: "crates/combat_rtwp_types/Cargo.toml",
+        allowed: &["sim_core"],
+    },
+    Firewall {
+        manifest: "crates/sim_world/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "blake3",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "rules",
+            "sim_core",
+        ],
+    },
+    Firewall {
+        manifest: "crates/combat_action/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "collision",
+            "combat_rules",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
+    },
+    Firewall {
+        manifest: "crates/combat_rtwp/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "combat_rtwp_types",
+            "mod_abi",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
+    },
+    Firewall {
+        manifest: "crates/combat_builtin/Cargo.toml",
+        allowed: &["combat_action", "combat_api", "combat_rtwp", "sim_world"],
     },
 ];
 
@@ -111,14 +192,26 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim`, `crates/sim_core` and `crates/mod_abi` write
-/// as a literal number (or an array or tuple of them), their probes left
-/// out.
+/// The constants `crates/sim`, `crates/sim_core`, `crates/mod_abi`,
+/// `crates/combat_api`, `crates/combat_rules`, `crates/combat_rtwp_types`,
+/// and `crates/combat_rtwp` write as a literal number (or an array or tuple of
+/// them), their probes left out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
-    for path in [SIM, SIM_CORE, MOD_ABI]
-        .iter()
-        .flat_map(|dir| sources(&root.join(dir)))
+    for path in [
+        SIM,
+        SIM_CORE,
+        SIM_WORLD,
+        COMBAT_ACTION,
+        MOD_ABI,
+        COMBAT_API,
+        COMBAT_BUILTIN,
+        COMBAT_RULES,
+        COMBAT_RTWP_TYPES,
+        COMBAT_RTWP,
+    ]
+    .iter()
+    .flat_map(|dir| sources(&root.join(dir)))
     {
         let file = path
             .strip_prefix(root)

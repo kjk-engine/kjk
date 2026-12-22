@@ -1,6 +1,9 @@
 //! A model as the renderer needs it: a flat node list with world
 //! transforms, and drawable meshes with their own vertex and index buffers.
 
+use fmt_odyssey::DetFloat as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use fmt_odyssey::mdl::{self, Model, Node};
 use mdl::{
     CONTROLLER_ALPHA as ALPHA, CONTROLLER_LIGHT_COLOR as LIGHT_COLOR,
@@ -18,8 +21,16 @@ pub const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Clone)]
 pub struct ModelIr {
+    /// Unique non-zero identity assigned when a model is converted from a parsed
+    /// Odyssey `.mdl` (`ModelIr::from_model`). Clones keep the same identity so
+    /// derived clip and rigid-node caches stay bound to the exact source model
+    /// across campaigns, mod profiles, and module overrides. Zero marks a
+    /// synthetic model that does not share global caches.
+    pub id: u64,
     pub name: String,
     pub supermodel: Option<String>,
     pub nodes: Vec<NodeIr>,
@@ -459,8 +470,8 @@ impl ModelIr {
     pub fn bounds(&self, worlds: &[Matrix]) -> Option<[f32; 6]> {
         self.mesh_bounds(worlds).into_iter().reduce(|mut all, b| {
             for axis in 0..3 {
-                all[axis] = all[axis].min(b[axis]);
-                all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+                all[axis] = all[axis].fmin(b[axis]);
+                all[axis + 3] = all[axis + 3].fmax(b[axis + 3]);
             }
             all
         })
@@ -482,8 +493,8 @@ impl ModelIr {
             let mut take = |at: [f32; 3]| {
                 let b = bounds.get_or_insert([at[0], at[1], at[2], at[0], at[1], at[2]]);
                 for axis in 0..3 {
-                    b[axis] = b[axis].min(at[axis]);
-                    b[axis + 3] = b[axis + 3].max(at[axis]);
+                    b[axis] = b[axis].fmin(at[axis]);
+                    b[axis + 3] = b[axis + 3].fmax(at[axis]);
                 }
             };
             match &mesh.skin {
@@ -540,6 +551,7 @@ impl ModelIr {
 
     pub fn from_model(model: &Model) -> ModelIr {
         let mut ir = ModelIr {
+            id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
             name: model.name.clone(),
             supermodel: model.supermodel.clone(),
             nodes: Vec::new(),
@@ -558,9 +570,6 @@ impl ModelIr {
         };
         let mut built = Built::default();
         ir.add(&model.root, None, &IDENTITY, 1.0, (0, &mut built));
-        for animation in &mut ir.animations {
-            animation.strip_rest_orientations(&ir.nodes);
-        }
         for (mesh, source, owner) in built.skins {
             let node = ir.meshes[mesh].node;
             ir.meshes[mesh].skin = skin(&ir.nodes, &built.models[owner], node, source);

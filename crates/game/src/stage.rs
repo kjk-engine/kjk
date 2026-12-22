@@ -15,7 +15,7 @@ use asset_odyssey::texture::TextureIr;
 use fmt_ja::animation_cfg::AnimationConfig;
 use fmt_ja::ghoul2::Gla;
 use sim::combat::sheet::factions;
-use sim::motion::{AnimInfo, AnimTable};
+use sim::motion::AnimTable;
 use sim::{Announcement, SimWorld, WorldConfig};
 use vfs::Discovery;
 
@@ -124,14 +124,13 @@ impl Stage {
         seats: u8,
     ) -> Result<Stage, String> {
         let parts = crate::viewer_ja::level_parts(discovery, name)?;
-        let (spawn, facing) = parts
-            .start
+        let (spawn, yaw) = asset_ja::level::start_pose(&parts.bsp)
             .ok_or(format!("{}: the level has no player start", parts.path))?;
         let built = asset_ja::level_collision::collision(&parts.bsp);
         let nav = built.nav(sim::walk::CLEARANCE * collision::UNIT);
         let name = format!("ja:{name}");
         let movers = asset_ja::movers::movers(&parts.bsp);
-        let module = ja_module(&name, &movers, (spawn, facing), seats);
+        let module = ja_module(&name, &movers, (spawn, yaw), seats);
         // The level and its sky are drawn as the viewer draws them: the
         // stage's scene, as a module's is.
         let scene = crate::viewer_ja::level_scene(
@@ -149,7 +148,7 @@ impl Stage {
                 .with_module(module),
             name,
             spawn,
-            yaw: facing[1].atan2(facing[0]).to_degrees(),
+            yaw,
             model: None,
             scene: Some(Box::new(scene)),
             plan: None,
@@ -193,13 +192,22 @@ impl Stage {
         seats: u8,
         players: u8,
     ) -> Result<Stage, String> {
-        Self::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, players, None, None,
+        Self::module_with_profile_and_modes(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            players,
+            None,
+            None,
+            &sim::CombatModeRegistry::new(),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn module_with_profile(
+    fn module_with_profile_and_modes(
         discovery: &Discovery,
         module: &str,
         arrival: Option<&str>,
@@ -209,11 +217,15 @@ impl Stage {
         players: u8,
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module_for(discovery, module, profile);
-            Installer::open_with_profile(discovery, game, anims, true, profile)
-                .map(|installer| installer.with_bake_folder(bake.map(std::path::Path::to_path_buf)))
+            Installer::open_with_profile(discovery, game, anims, true, profile).map(|installer| {
+                installer
+                    .with_bake_folder(bake.map(std::path::Path::to_path_buf))
+                    .with_combat_modes(combat_modes.clone())
+            })
         })?;
         let installer = Arc::new(installer);
         let request = installer
@@ -251,25 +263,30 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::arena_with_profile(discovery, module, anims, seats, None)
+        Self::arena_with_profile_and_modes(
+            discovery,
+            module,
+            anims,
+            seats,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
-    fn arena_with_profile(
+    fn arena_with_profile_and_modes(
         discovery: &Discovery,
         module: &str,
         anims: Arc<AnimTable>,
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         use crate::arena;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
-        let installer = Arc::new(Installer::open_with_profile(
-            discovery,
-            game,
-            anims.clone(),
-            true,
-            profile,
-        )?);
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let level = arena::level(&prepared.plan.level, anims)?;
         let sheet = arena::sheet_for(&level);
@@ -297,25 +314,29 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::floors_with_profile(discovery, anims, seats, None)
+        Self::floors_with_profile_and_modes(
+            discovery,
+            anims,
+            seats,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
-    fn floors_with_profile(
+    fn floors_with_profile_and_modes(
         discovery: &Discovery,
         anims: Arc<AnimTable>,
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         use crate::{arena, floor_arena};
         let module = arena::BASE_MODULE;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
-        let installer = Arc::new(Installer::open_with_profile(
-            discovery,
-            game,
-            anims.clone(),
-            true,
-            profile,
-        )?);
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let world = floor_arena::collision();
         let mut notes = Vec::new();
@@ -359,7 +380,17 @@ impl Stage {
         scene: bool,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::module_arena_with_profile(discovery, module, arrival, anims, scene, seats, None, None)
+        Self::module_arena_with_profile(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            None,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -372,9 +403,19 @@ impl Stage {
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
-        let mut stage = Stage::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, 1, profile, bake,
+        let mut stage = Stage::module_with_profile_and_modes(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            1,
+            profile,
+            bake,
+            combat_modes,
         )?;
         let mut data = stage
             .level
@@ -446,19 +487,49 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
     ) -> Result<Stage, String> {
-        match name {
+        Self::named_with_profile_and_modes(
+            discovery,
+            name,
+            arrival,
+            anims,
+            scene,
+            seats,
+            players,
+            profile,
+            bake,
+            &sim::CombatModeRegistry::new(),
+        )
+    }
+
+    /// [`Self::named_with_profile_and_bake`] attaching built-in native
+    /// `combat_modes` to the stage's level and installer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn named_with_profile_and_modes(
+        discovery: &Discovery,
+        name: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        let mut stage = match name {
             "course" => Ok(Stage::course(anims, seats)),
             "duel" => Ok(Stage::duel(anims, seats)),
             "ring" => Ok(Stage::ring(anims, seats)),
-            "arena" => Stage::arena_with_profile(
+            "arena" => Stage::arena_with_profile_and_modes(
                 discovery,
                 crate::arena::BASE_MODULE,
                 anims,
                 seats,
                 profile,
+                combat_modes,
             ),
             crate::floor_arena::NAME => {
-                Stage::floors_with_profile(discovery, anims, seats, profile)
+                Stage::floors_with_profile_and_modes(discovery, anims, seats, profile, combat_modes)
             }
             crate::arena::SANDBOX => Stage::module_arena_with_profile(
                 discovery,
@@ -469,6 +540,7 @@ impl Stage {
                 seats,
                 profile,
                 bake,
+                combat_modes,
             )
             .map(Stage::without_creatures)
             .and_then(|stage| stage.with_debug_terminal_with_profile(discovery, profile)),
@@ -476,17 +548,50 @@ impl Stage {
                 Stage::ja_level(discovery, level, anims, seats)
             }
             _ if let Some(base) = name.strip_prefix("arena:") => {
-                Stage::arena_with_profile(discovery, base, anims, seats, profile)
+                Stage::arena_with_profile_and_modes(
+                    discovery,
+                    base,
+                    anims,
+                    seats,
+                    profile,
+                    combat_modes,
+                )
             }
             _ if let Some(module) = name.strip_prefix("arena@") => {
                 Stage::module_arena_with_profile(
-                    discovery, module, arrival, anims, scene, seats, profile, bake,
+                    discovery,
+                    module,
+                    arrival,
+                    anims,
+                    scene,
+                    seats,
+                    profile,
+                    bake,
+                    combat_modes,
                 )
             }
-            module => Stage::module_with_profile(
-                discovery, module, arrival, anims, scene, seats, players, profile, bake,
+            module => Stage::module_with_profile_and_modes(
+                discovery,
+                module,
+                arrival,
+                anims,
+                scene,
+                seats,
+                players,
+                profile,
+                bake,
+                combat_modes,
             ),
+        }?;
+        if (!combat_modes.is_empty() || combat_modes.has_builtin_modes())
+            && !stage.level.combat_modes().has_builtin_modes()
+        {
+            stage.level = stage.level.with_combat_modes(combat_modes.clone());
+            if let Some(plan) = &mut stage.plan {
+                plan.level = stage.level.clone();
+            }
         }
+        Ok(stage)
     }
 
     /// The stage with the module's creatures tagged in `hostile` and
@@ -499,18 +604,32 @@ impl Stage {
         self
     }
 
+    /// Marks this stage (and its installer, for future area transitions) as
+    /// running under a JA-free session policy that locks Odyssey-native combat
+    /// modes non-switchable in the simulation.
+    pub fn with_odyssey_only(mut self, odyssey_only: bool) -> Stage {
+        self.level = self.level.with_odyssey_only(odyssey_only);
+        if let Some(plan) = &mut self.plan {
+            plan.level = self.level.clone();
+        }
+        if let Some(installer) = &self.installer {
+            installer.set_odyssey_only(odyssey_only);
+        }
+        self
+    }
+
     /// The stage with none of its module's own creatures: an empty floor
     /// to call foes onto (the sandbox; Malak waits in his hall otherwise).
+    ///
+    /// Creature placements are skipped when the module is installed rather
+    /// than removed from `ModuleData::placements`, so every door, placeable,
+    /// and trigger keeps the placement index that matches the collision level
+    /// and scene models.
     pub fn without_creatures(mut self) -> Stage {
-        let Some(module) = self.level.module() else {
+        if self.level.module().is_none() {
             return self;
-        };
-        let mut data = module.as_ref().clone();
-        data.placements.retain(|placement| match placement {
-            sim::module::Placement::Own(object) => object.kind != sim::module::ObjectKind::Creature,
-            sim::module::Placement::Template { .. } => false,
-        });
-        self.level = self.level.clone().with_module(data);
+        }
+        self.level = self.level.clone().without_creatures();
         if let Some(plan) = &mut self.plan {
             plan.level = self.level.clone();
         }
@@ -655,7 +774,7 @@ impl Stage {
 pub fn ja_module(
     name: &str,
     movers: &[asset_ja::movers::Mover],
-    (start, facing): ([f32; 3], [f32; 2]),
+    (start, yaw): ([f32; 3], f32),
     players: u8,
 ) -> sim::module::ModuleData {
     use sim::module::{ModuleData, ObjectData, ObjectKind, Opens, Placement, Spot};
@@ -687,7 +806,7 @@ pub fn ja_module(
         area_tag: String::new(),
         entry: Spot {
             position: start,
-            yaw: facing[1].atan2(facing[0]).to_degrees(),
+            yaw,
         },
         placements,
         templates: Default::default(),
@@ -866,67 +985,14 @@ pub fn anim_table(files: &Files, gla: &Gla, cfg: &AnimationConfig) -> Result<Ani
 
 /// `anim_table` from a loaded skeleton and its `animation.cfg`.
 pub fn table_of(gla: &Gla, cfg: &AnimationConfig) -> AnimTable {
-    let feet = [
-        gla.bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case("ltalus")),
-        gla.bones
-            .iter()
-            .position(|b| b.name.eq_ignore_ascii_case("rtalus")),
-    ];
-    let root = gla
-        .bones
-        .iter()
-        .position(|b| b.name.eq_ignore_ascii_case("model_root"));
-    AnimTable::from_lookup(|name| {
-        let sequence = cfg
-            .sequences
-            .iter()
-            .find(|s| s.name.eq_ignore_ascii_case(name))?;
-        let timed = sim_sequence(sequence);
-        let feet = match (feet, root) {
-            ([Some(left), Some(right)], Some(root)) => {
-                let mut player = asset_ja::g2::Player::new(gla);
-                player.set(root, sequence, 0.0, 0.0, 1.0);
-                let pose = player.pose(0.0);
-                let sole = |bone| {
-                    let p = player.bone_point(&pose, bone) / asset_ja::UNIT;
-                    // JA's model space faces −Y with its left at +X.
-                    [-p.y, p.x]
-                };
-                Some([sole(left), sole(right)])
-            }
-            _ => None,
-        };
-        Some(AnimInfo {
-            first_frame: timed.first_frame,
-            frames: timed.frames,
-            frame_lerp: timed.frame_lerp,
-            feet,
-            looping: timed.looping,
-        })
-    })
+    session::ja_anims::table_of(gla, cfg)
 }
 
 /// An `animation.cfg` sequence as a part is handed it: its frames, its
 /// milliseconds a frame (`ceil(1000 / fps)`, `floor` backward; a rate of
 /// 0 read as 1), and whether it loops (a loop frame other than -1).
 pub fn sim_sequence(sequence: &fmt_ja::animation_cfg::Sequence) -> sim::skeleton::Sequence {
-    let fps = match sequence.frames_per_second {
-        0 => 1.0,
-        fps => fps as f32,
-    };
-    let frame_lerp = if fps < 0.0 {
-        (1000.0 / fps).floor()
-    } else {
-        (1000.0 / fps).ceil()
-    } as i32;
-    sim::skeleton::Sequence {
-        first_frame: sequence.first_frame,
-        frames: sequence.frame_count,
-        frame_lerp,
-        looping: sequence.loop_frame != -1,
-    }
+    session::ja_anims::sim_sequence(sequence)
 }
 
 /// JA's player skeleton and its `animation.cfg`, from the install.

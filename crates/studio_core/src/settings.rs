@@ -3,7 +3,7 @@
 //! weather and scripts (the ARE), and a new map's module scripts (its
 //! `module.ifo`).
 //!
-//! The weather is TSL's (`game::weather`): a chance of rain, of snow and
+//! The weather is TSL's (`game_render::weather`): a chance of rain, of snow and
 //! of lightning, each from 0 to 100, and a wind of 0, 1 or 2
 //! (`WEATHER_CHANCES`, `WIND`). An area marked as indoors (`Flags`' first
 //! bit, `INDOORS`) has none. A room of the area's `Rooms` list keeps the

@@ -83,7 +83,7 @@ pub(super) fn perceive(
             true_seeing: body.traits & crate::combat::gear::traits::TRUE_SEEING != 0,
         };
         let range = if body.in_combat {
-            senses.sight.max(view.module.ranges.party_combat_m)
+            senses.sight.fmax(view.module.ranges.party_combat_m)
         } else {
             senses.sight
         };

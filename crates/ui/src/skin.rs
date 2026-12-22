@@ -172,6 +172,17 @@ pub fn recolour_palette_with(
         .map(|(_, to)| to)
 }
 
+/// Whether `color` is a highlight colour of the stock palettes: KOTOR 2's
+/// pale highlight (any of `tsl`, `tsl_layout` or `tsl_engine`), or KOTOR
+/// 1's yellow. A layout writes a selected or a lit button's words so.
+pub fn is_hilight(color: [f32; 3]) -> bool {
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.03);
+    let stock = crate::tokens::UiTokens::embedded();
+    [stock.tsl, stock.tsl_layout, stock.tsl_engine, stock.k1]
+        .into_iter()
+        .any(|palette| near(color, palette.hilight))
+}
+
 /// `recolour` over RGBA bytes.
 pub fn recolour_pixels(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {

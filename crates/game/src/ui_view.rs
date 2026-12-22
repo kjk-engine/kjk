@@ -54,7 +54,7 @@ use crate::ui_input::{Held, gather};
 use crate::ui_material::{UiMaterial, UiMaterialPlugin, UiParams};
 
 /// The screens' render layer: nothing else is on it.
-pub(crate) const LAYER: usize = 9;
+pub const LAYER: usize = 9;
 
 /// The open screens, what they draw with and what they show.
 #[derive(Resource)]
@@ -70,6 +70,8 @@ pub struct Ui {
     /// Where the console's `ui down` and `ui drag` hold the main button
     /// down, until `ui up` lets it go.
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     /// What is drawn over play: KOTOR's HUD as last drawn, the floating
     /// target block's hold, and the layouts of barks, the conversation, the
     /// status summary and the area transition panel, once read.
@@ -116,6 +118,9 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// Built-in native combat modes available in this build, used when
+    /// populating `vm.combat` on campaign switches and startup.
+    pub(crate) combat_modes: sim::CombatModeRegistry,
     /// The player pressed a key, a pad's button, the mouse's button or its
     /// wheel this frame, typed, or holds the mouse's button down
     /// (`rest_scene`).
@@ -151,7 +156,7 @@ struct Floating {
 
 impl Ui {
     /// Tag of the HUD control currently hovered by the free pointer, if any.
-    pub(crate) fn hovered_hud_tag(&self) -> Option<String> {
+    pub fn hovered_hud_tag(&self) -> Option<String> {
         self.over.hud.hovered().map(str::to_string)
     }
 
@@ -167,9 +172,9 @@ impl Ui {
     }
 
     /// Synchronous HUD pointer capture check for the current frame's cursor
-    /// position, so view mods never see a 1-frame-stale capture flag.
-    #[cfg(feature = "wasm-mods")]
-    pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
+    /// position, so view mods and the Classic HUD never see a 1-frame-stale
+    /// capture flag.
+    pub fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
         if !self.floating.shown || self.stack.is_open() {
             return false;
         }
@@ -185,12 +190,7 @@ impl Ui {
 
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
-    pub(crate) fn new(
-        stack: Stack,
-        assets: Option<GuiAssets>,
-        vm: ViewModel,
-        headless: bool,
-    ) -> Ui {
+    pub fn new(stack: Stack, assets: Option<GuiAssets>, vm: ViewModel, headless: bool) -> Ui {
         Ui {
             stack,
             assets,
@@ -199,6 +199,7 @@ impl Ui {
             layer_roles: Vec::new(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             over: ui::over_play::OverPlay::default(),
             settings_revision: 0,
             datapad_up: None,
@@ -215,6 +216,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            combat_modes: sim::CombatModeRegistry::new(),
             pressed: false,
         }
     }
@@ -304,6 +306,12 @@ struct ScreensCamera;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stepped;
 
+/// Runs after [`Stepped`] and before `Outgoing` action senders so external
+/// HUD plugins can dispatch click events in the same relative order as clicks
+/// handled inside `ui_view::step`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudEventsDispatched;
+
 /// The floating target block and the floating words are placed with the
 /// frame's camera and drawn (`float_layers`). What projects their points
 /// onto the screen runs before this set.
@@ -316,23 +324,227 @@ type Buttons<'w> = (
     Option<Res<'w, ButtonInput<MouseButton>>>,
 );
 
-/// A game's state the screens read: its snapshots, the keys.
+/// A game's state the screens read: its snapshots, the keys, which of the
+/// screens the keys may open, and where Escape goes when the menu may not
+/// open.
 type InGame<'w> = (
     Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
     Option<Res<'w, crate::pad::Actions>>,
+    Option<Res<'w, InGameScreens>>,
+    MessageWriter<'w, MenuKeyPressed>,
 );
+
+/// Which of kjk's own in-game screens the player may open in play. A game
+/// built on kjk that draws its own menu and its own play screens inserts
+/// this resource, so that the player sees only one set of screens.
+///
+/// Without the resource, or with its default, every screen opens. The
+/// setting covers the menu that Escape (or a pad's Start) opens, and the
+/// nine screens of `InGameScreen`.
+///
+/// A screen left out does not open from its key or from the HUD. The
+/// HUD's minimap, its menu buttons and the leader's portrait follow the
+/// setting. The HUD hides its menu buttons for the screens left out. The
+/// minimap and the leader's portrait stay shown, but they no longer light
+/// up or make a sound when the pointer is over them.
+///
+/// A button that a view mod makes with `@hud:open:<screen>` is different.
+/// It stays drawn and still lights up under the pointer, because kjk does
+/// not know which of a view mod's controls open a screen. Only its click
+/// follows the setting. A click on it for a screen left out opens nothing
+/// and makes no sound.
+///
+/// A screen left out also does not open from another of kjk's screens.
+/// The stack refuses every open and every swap to it that a screen asks
+/// for (`ui::screen::Stack::follow`). That covers the bar at the top of
+/// kjk's in-game screens, the journal's Messages button and the abilities
+/// page's Action bar button. The bar and those two buttons hide their
+/// buttons for a screen left out, and the bar's shoulder buttons (a pad's
+/// LB and RB) pass over it. With `menu` false, kjk's menu is left out in
+/// the same way, but the HUD's options button stays shown. Back on the
+/// action bar setup closes it when the abilities page is left out. A key
+/// whose screen is left out still closes that screen when it is open.
+///
+/// kjk does not clear the keys' presses. `pad::Actions` keeps the screens'
+/// keys while a screen, a movie or a conversation has the keys, so a game
+/// that reads them must check for itself whether kjk's screens are open
+/// (`UiOpen`), a movie plays, or a conversation runs.
+///
+/// The setting does not cover any other screen. That includes the
+/// settings screens, the save and load screens, and any other screen that
+/// a view mod's HUD button opens with `@hud:open:<name>`. It also does not
+/// cover the console, conversations, loading screens, or a screen that a
+/// script or the game itself opens.
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct InGameScreens {
+    /// Whether Escape (or a pad's Start), with no screen open, opens kjk's
+    /// menu, and whether the HUD's options button and the bar's options
+    /// tab open it. When this is false, none of them opens the menu.
+    /// Instead, each press of Escape or Start and each click on the HUD's
+    /// options button sends `MenuKeyPressed` once. Escape during a
+    /// conversation sends the message too, so the game decides what Escape
+    /// does there. A press sends the message only when no screen is open.
+    /// It sends nothing in photo mode, while the console is open, or during
+    /// a movie or the startup splash.
+    pub menu: bool,
+    /// The screens that may open. A screen not in this set opens neither
+    /// from its key nor from the HUD, and has no tab on the bar.
+    pub screens: std::collections::BTreeSet<InGameScreen>,
+}
+
+/// One of kjk's in-game screens that a key of play opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InGameScreen {
+    Inventory,
+    Equipment,
+    Character,
+    Messages,
+    Journal,
+    Map,
+    Party,
+    Abilities,
+    /// The action bar setup.
+    ActionBar,
+}
+
+impl InGameScreen {
+    /// Every one of the screens, in the order of the keys.
+    pub const ALL: [InGameScreen; 9] = [
+        InGameScreen::Inventory,
+        InGameScreen::Equipment,
+        InGameScreen::Character,
+        InGameScreen::Messages,
+        InGameScreen::Journal,
+        InGameScreen::Map,
+        InGameScreen::Party,
+        InGameScreen::Abilities,
+        InGameScreen::ActionBar,
+    ];
+
+    /// The screen named `name` in kjk's screens (`map`, `equip`), if it is
+    /// one of these.
+    fn named(name: &str) -> Option<InGameScreen> {
+        HOTKEYS
+            .iter()
+            .find(|(_, _, key_screen)| *key_screen == name)
+            .map(|(_, screen, _)| *screen)
+    }
+}
+
+impl Default for InGameScreens {
+    /// Every screen opens.
+    fn default() -> InGameScreens {
+        InGameScreens {
+            menu: true,
+            screens: InGameScreen::ALL.into_iter().collect(),
+        }
+    }
+}
+
+impl InGameScreens {
+    /// No screen opens from the keys of play, and Escape sends
+    /// `MenuKeyPressed`.
+    pub fn none() -> InGameScreens {
+        InGameScreens {
+            menu: false,
+            screens: Default::default(),
+        }
+    }
+
+    /// Whether `screen` may open.
+    pub fn opens(&self, screen: InGameScreen) -> bool {
+        self.screens.contains(&screen)
+    }
+}
+
+/// Whether the screen named `screen` may open from a HUD button or the
+/// bar's tab. kjk's menu follows `InGameScreens::menu`, and the screens of
+/// `InGameScreen` follow `InGameScreens::screens`. Any other screen opens,
+/// and so does every screen when there is no setting.
+fn hud_opens(screens: Option<&InGameScreens>, screen: &str) -> bool {
+    let Some(screens) = screens else {
+        return true;
+    };
+    let name = screen.split(':').next().unwrap_or(screen);
+    if name == "options_in_game" {
+        return screens.menu;
+    }
+    InGameScreen::named(name).is_none_or(|screen| screens.opens(screen))
+}
+
+/// Whether the screen named `screen` is kjk's menu.
+fn is_menu(screen: &str) -> bool {
+    screen.split(':').next() == Some("options_in_game")
+}
+
+/// The screens that the setting leaves out, by name
+/// (`ViewModel::shut_screens`). They are the screens of `InGameScreen`
+/// that it does not allow, then kjk's menu (`options_in_game`) when
+/// `menu` is false. There are none without the setting.
+fn shut_screens(screens: Option<&InGameScreens>) -> impl Iterator<Item = &'static str> + '_ {
+    let keys: &'static [(crate::settings::Action, InGameScreen, &'static str)] = &HOTKEYS;
+    screens.into_iter().flat_map(move |screens| {
+        (keys.iter())
+            .filter(move |(_, screen, _)| !screens.opens(*screen))
+            .map(|(_, _, name)| *name)
+            .chain((!screens.menu).then_some("options_in_game"))
+    })
+}
+
+/// What a click on the HUD does under the setting (`hud_click`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HudClick {
+    /// The click opens the screen with this name, with the click's sound.
+    Open(String),
+    /// The click is on a button for a screen left out. Nothing opens, and
+    /// no sound plays.
+    Silent,
+    /// The click is on the HUD's options button while kjk's menu is left
+    /// out. It plays the click's sound and sends `MenuKeyPressed` once.
+    AskMenu,
+    /// The click opens no screen, and `step` carries it out with its sound.
+    Other,
+}
+
+/// What the HUD click `click` does under `screens`. The minimap opens the
+/// map. A menu button, the leader's portrait and a view mod's
+/// `@hud:open:<screen>` button open their screen (`HudAction::Open`).
+/// Each of them opens its screen only if `hud_opens` allows it.
+fn hud_click(screens: Option<&InGameScreens>, click: &ui::hud_layer::Click) -> HudClick {
+    use ui::bus::HudAction;
+    use ui::hud_layer::Click;
+    let screen = match click {
+        Click::Map | Click::Hud(HudAction::Minimap) => "map",
+        Click::Hud(HudAction::Open(screen)) => screen.as_str(),
+        _ => return HudClick::Other,
+    };
+    if hud_opens(screens, screen) {
+        HudClick::Open(screen.to_string())
+    } else if is_menu(screen) {
+        HudClick::AskMenu
+    } else {
+        HudClick::Silent
+    }
+}
+
+/// The player pressed Escape (or a pad's Start) in play with no screen
+/// open, or clicked the HUD's options button, while `InGameScreens::menu`
+/// keeps kjk's menu from opening. A game built on kjk that draws its own
+/// menu opens it on this message. It is sent once per press or click, and
+/// also for a press during a conversation. A press of Escape or Start sends
+/// it only when no screen is open. It sends nothing in photo mode, while the
+/// console is open, or during a movie or the startup splash.
+///
+/// kjk cannot tell whether the game's own menu is open, so it also sends
+/// the message for a press while that menu is open. The game should treat
+/// the message as a toggle: it opens its menu when the menu is shut, and
+/// closes it when it is open.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuKeyPressed;
 
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
-/// pazaak icon or the solo mode button goes.
-type ClassicHudDispatch<'w> = (
-    Option<ResMut<'w, crate::target_view::Acted>>,
-    Option<ResMut<'w, crate::kotor_hud_model::KotorHudModel>>,
-    Option<Res<'w, crate::settings::ActiveModInputs>>,
-    Option<ResMut<'w, crate::loot::Outgoing>>,
-    Option<Res<'w, crate::sim_host::OwnSeat>>,
-);
-
+/// pazaak icon, the solo mode button, or a target action goes.
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
     Option<Res<'w, crate::splash::SplashShowing>>,
@@ -343,7 +555,7 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::SoloAsked>,
         ResMut<'w, crate::view_mods::HudEvents>,
     ),
-    ClassicHudDispatch<'w>,
+    Option<ResMut<'w, crate::target_view::Acted>>,
 );
 
 /// Quads that share a texture, in draw order: positions, texture
@@ -421,10 +633,108 @@ impl Transition {
 /// Coordinates a zero-stutter, single-frame-capture campaign switch on the
 /// main menu (`waiting` -> GPU snapshot -> `captured` -> swap + `active` wipe).
 #[derive(Resource, Default)]
-struct CampaignSwitch {
+pub(crate) struct CampaignSwitch {
     waiting: Option<vfs::Game>,
     captured: Option<vfs::Game>,
     active: Option<Transition>,
+}
+
+impl CampaignSwitch {
+    pub(crate) fn busy(&self) -> bool {
+        self.waiting.is_some() || self.captured.is_some() || self.active.is_some()
+    }
+}
+
+/// Resets play-scoped UI state and re-opens the main menu (and an optional
+/// disconnect/error message over it) when returning to the main menu in-process.
+pub(crate) fn return_to_menu(world: &mut World, notice: Option<String>) {
+    if let Some(mut intents) = world.get_resource_mut::<UiIntents>() {
+        intents.0.clear();
+    }
+    if let Some(mut switch) = world.get_resource_mut::<CampaignSwitch>() {
+        *switch = CampaignSwitch::default();
+    }
+    if let Some(mut kotor) = world.get_resource_mut::<KotorHud>() {
+        kotor.0 = false;
+    }
+    if let Some(mut open) = world.get_resource_mut::<UiOpen>() {
+        open.0 = true;
+    }
+    if let Some(mut drawn) = world.get_resource_mut::<Drawn>() {
+        drawn.fresh = REDRAWN;
+    }
+    {
+        let mut composites = world.query::<&mut UiComposite>();
+        for mut composite in composites.iter_mut(world) {
+            composite.keep_world = false;
+            composite.show_still = false;
+            composite.docked = false;
+            composite.capture = false;
+            composite.progress = -1.0;
+        }
+    }
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        let ui = &mut *ui;
+        if let Some(assets) = ui.assets.as_mut() {
+            assets.leave_module();
+        }
+        let prev = std::mem::take(&mut ui.vm);
+        ui.vm = ViewModel {
+            settings: prev.settings,
+            movie_duels: prev.movie_duels,
+            movie_duels_incomplete: prev.movie_duels_incomplete,
+            keys: prev.keys,
+            pad_keys: prev.pad_keys,
+            pad_names: prev.pad_names,
+            pad_kind: prev.pad_kind,
+            pad_playing: prev.pad_playing,
+            displays: prev.displays,
+            antialias: prev.antialias,
+            ultra_shadows: prev.ultra_shadows,
+            baked_lighting: crate::lighting_bakes::offered(),
+            fsr_failed: prev.fsr_failed,
+            frame_gen_available: prev.frame_gen_available,
+            frame_gen_failed: prev.frame_gen_failed,
+            graphics_reverted: prev.graphics_reverted,
+            saves: prev.saves,
+            catalogue: prev.catalogue,
+            new_game: prev.new_game,
+            campaigns: prev.campaigns,
+            credits: prev.credits,
+            combat: prev.combat,
+            session: ui::vm::SessionView {
+                version: prev.session.version,
+                campaign: ui.assets.as_ref().map(|a| a.game).or(prev.session.campaign),
+                ..ui::vm::SessionView::default()
+            },
+            ..ViewModel::default()
+        };
+        ui.layers.clear();
+        ui.layer_roles.clear();
+        ui.scripted.clear();
+        ui.scripted_hold = None;
+        ui.scripted_turn = 0.0;
+        ui.over = ui::over_play::OverPlay::default();
+        ui.datapad_up = None;
+        ui.datapad_read = None;
+        ui.hotkeys.clear();
+        ui.float_pointer = None;
+        ui.floating = Floating::default();
+        ui.summary_ok = None;
+        ui.summary_hover = false;
+        ui.summary_closed = false;
+        ui.hud_hidden = false;
+        ui.photo = None;
+        ui.saves_for = None;
+        ui.pressed = false;
+        ui.stack.veil_world = false;
+        ui.stack.clear();
+        ui.stack.open("main_menu", &ui.vm);
+        if let Some(notice) = notice {
+            ui.vm.session.error = Some(notice);
+            ui.stack.open("message", &ui.vm);
+        }
+    }
 }
 
 /// The GPU side: the camera, each run's entity and mesh, and the images
@@ -469,22 +779,24 @@ const REDRAWN: u8 = 3;
 /// leaves for play (`ui::motion`). No screen of the stack has this name.
 const PAGE_FADING: &str = "page_fading";
 
-pub struct UiViewPlugin {
+pub struct UiViewPlugin<H> {
     assets: std::sync::Mutex<Option<GuiAssets>>,
     pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
     start: Option<&'static str>,
+    hub: std::marker::PhantomData<fn() -> H>,
 }
 
 #[derive(Resource)]
 struct PendingScreens(std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>);
 
-impl UiViewPlugin {
+impl<H> UiViewPlugin<H> {
     /// Screens drawn from `assets`, opening `start` first.
-    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin {
+    pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(assets),
             pending: std::sync::Mutex::new(None),
             start,
+            hub: std::marker::PhantomData,
         }
     }
 
@@ -493,19 +805,63 @@ impl UiViewPlugin {
     pub fn pending(
         handle: std::thread::JoinHandle<Result<GuiAssets, String>>,
         start: Option<&'static str>,
-    ) -> UiViewPlugin {
+    ) -> UiViewPlugin<H> {
         UiViewPlugin {
             assets: std::sync::Mutex::new(None),
             pending: std::sync::Mutex::new(Some(handle)),
             start,
+            hub: std::marker::PhantomData,
         }
     }
+}
+
+/// Built-in UI layout layers registered by client HUD plugins.
+#[derive(Resource, Default, Clone, Debug)]
+pub(crate) struct BuiltinUiLayers(pub(crate) Vec<ui::assets::BuiltinUiLayer>);
+
+/// Registers a built-in UI layer on `app` and applies it immediately if `Ui`
+/// assets are already loaded.
+pub fn register_builtin_ui_layer(app: &mut App, layer: ui::assets::BuiltinUiLayer) {
+    app.init_resource::<BuiltinUiLayers>();
+    let layers = {
+        let mut reg = app.world_mut().resource_mut::<BuiltinUiLayers>();
+        if !reg.0.contains(&layer) {
+            reg.0.push(layer);
+        }
+        reg.0.clone()
+    };
+    if let Some(mut ui) = app.world_mut().get_resource_mut::<Ui>() {
+        let filtered = builtin_ui_layers_for(&ui.combat_modes, &layers);
+        let Ui { assets, stack, .. } = &mut *ui;
+        if let Some(assets) = assets.as_mut()
+            && assets.set_builtin_ui_layers(filtered)
+        {
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
+        }
+    }
+}
+
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+    registered: &[ui::assets::BuiltinUiLayer],
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    registered
+        .iter()
+        .filter(|layer| {
+            combat_modes
+                .entries()
+                .iter()
+                .any(|entry| entry.description().id == layer.mod_id)
+        })
+        .cloned()
+        .collect()
 }
 
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
     pending: Option<ResMut<PendingScreens>>,
+    builtin_layers: Option<Res<BuiltinUiLayers>>,
 ) {
     let Some(pending) = pending else {
         return;
@@ -526,8 +882,12 @@ fn poll_screens(
     drop(guard);
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
-        Ok(Ok(assets)) => {
-            ui.stack.palette = ui::paint::Palette::of(assets.game);
+        Ok(Ok(mut assets)) => {
+            let registered = builtin_layers
+                .as_deref()
+                .map_or(&[][..], |layers| layers.0.as_slice());
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes, registered));
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
         }
@@ -541,27 +901,49 @@ fn poll_screens(
     }
 }
 
-impl Plugin for UiViewPlugin {
+impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        let (run_profile, combat_modes) = app
+            .world()
+            .get_resource::<crate::session_flow::RunContext>()
+            .map(|ctx| {
+                (
+                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
+                    ctx.combat_modes.clone(),
+                )
+            })
+            .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
+        let registered_layers = app
+            .world()
+            .get_resource::<BuiltinUiLayers>()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new);
         let mut stack = Stack::new(ui::screens::open);
-        if let Some(assets) = &assets {
-            stack.palette = ui::paint::Palette::of(assets.game);
+        if let Some(assets) = assets.as_mut() {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes, &registered_layers));
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
         let mut vm = ViewModel::default();
+        let stamp = crate::build_stamp();
         vm.session.version = format!(
             "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+            stamp.version,
+            &stamp.git_sha[..8.min(stamp.git_sha.len())]
         );
         // NVIDIA's DLSS licence: the SDK credited where the game names itself.
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
+        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+            run_profile.as_deref(),
+            &combat_modes,
+            crate::combat_modes::ja_missing(),
+        );
         vm.session.campaign = assets.as_ref().map(|assets| assets.game);
         if let Some(start) = self.start
             && !stack.open(start, &vm)
@@ -572,13 +954,15 @@ impl Plugin for UiViewPlugin {
             .world()
             .get_resource::<crate::scene::Headless>()
             .is_some_and(|headless| headless.0);
+        let mut ui = Ui::new(stack, assets, vm, headless);
+        ui.combat_modes = combat_modes;
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
-            crate::gui_scene::GuiScenePlugin,
+            crate::gui_scene::GuiScenePlugin::<H>::default(),
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
-        .insert_resource(Ui::new(stack, assets, vm, headless))
+        .insert_resource(ui)
         .init_resource::<crate::progress::SummaryHold>()
         .init_resource::<UiIntents>()
         .init_resource::<crate::leader_view::Picked>()
@@ -586,46 +970,50 @@ impl Plugin for UiViewPlugin {
         .init_resource::<crate::pazaak_view::WatchAsked>()
         .init_resource::<KotorHud>()
         .init_resource::<UiOpen>()
+        .add_message::<MenuKeyPressed>()
         .init_resource::<Drawn>()
         .init_resource::<CampaignSwitch>();
         if let Some(pending) = pending {
             app.insert_resource(PendingScreens(std::sync::Mutex::new(Some(pending))));
         }
-        app.add_systems(
-            Update,
-            (
-                poll_screens,
-                requests,
-                step,
-                draw,
-                sync_switch,
-                rest_screens,
-                rest_scene,
-                shift_scene,
-                datapad_art,
+        app.configure_sets(Update, HudEventsDispatched.after(Stepped))
+            .add_systems(
+                Update,
+                (
+                    poll_screens,
+                    requests,
+                    step,
+                    draw,
+                    sync_switch,
+                    sync_campaign_mod_inputs,
+                    rest_screens,
+                    rest_scene,
+                    shift_scene,
+                    datapad_art,
+                )
+                    .chain()
+                    .in_set(Stepped)
+                    .after(console::ConsoleQueue),
             )
-                .chain()
-                .in_set(Stepped)
-                .after(console::ConsoleQueue),
-        )
-        .add_systems(
-            PostUpdate,
-            // After the scene's camera has its place for the frame. Before
-            // the renderer learns of the changed meshes and of what shows,
-            // so the frame draws the layers as placed here.
-            (float_layers, draw.run_if(floated), rest_screens)
-                .chain()
-                .in_set(Floated)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            PostUpdate,
-            host_composite.after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-        )
-        .add_systems(Last, unclaimed);
+            .add_systems(
+                PostUpdate,
+                // After the scene's camera has its place for the frame. Before
+                // the renderer learns of the changed meshes and of what shows,
+                // so the frame draws the layers as placed here.
+                (float_layers, draw.run_if(floated), rest_screens)
+                    .chain()
+                    .in_set(Floated)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                host_composite
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(Last, unclaimed);
     }
 }
 
@@ -661,13 +1049,15 @@ fn host_composite(
         Option<&RenderTarget>,
         Option<&UiComposite>,
         Has<CompositeHost>,
+        Has<crate::pipelines::PrewarmCamera>,
+        Has<crate::pipelines::MenuPrewarmCamera>,
     )>,
     shown: Query<(&RenderLayers, &InheritedVisibility), With<Mesh3d>>,
 ) {
     let Some(ui) = drawn.camera else {
         return;
     };
-    let Ok((_, camera, layers, target, Some(composite), _)) = cameras.get(ui) else {
+    let Ok((_, camera, layers, target, Some(composite), _, _, _)) = cameras.get(ui) else {
         return;
     };
     let (order, target, composite) = (camera.order, target.cloned(), composite.clone());
@@ -679,8 +1069,10 @@ fn host_composite(
         .then(|| {
             cameras
                 .iter()
-                .filter(|(entity, camera, _, at, ..)| {
+                .filter(|(entity, camera, _, at, _, _, prewarm, menu_prewarm)| {
                     *entity != ui
+                        && !prewarm
+                        && !menu_prewarm
                         && camera.is_active
                         && camera.order < order
                         && same_target(*at, target.as_ref())
@@ -689,7 +1081,7 @@ fn host_composite(
                 .map(|(entity, ..)| entity)
         })
         .flatten();
-    for (entity, mut camera, _, _, held, hosting) in &mut cameras {
+    for (entity, mut camera, _, _, held, hosting, _, _) in &mut cameras {
         if entity == ui {
             let active = host.is_none();
             if camera.is_active != active {
@@ -757,13 +1149,13 @@ fn requests(
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
         Option<ResMut<crate::dialogue_view::Called>>,
         ResMut<crate::pazaak_view::WatchAsked>,
-        ResMut<crate::pick_view::Picking>,
+        ResMut<crate::scripted_input::ScriptedPlayInput>,
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
     (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
-        ResMut<crate::wheel_view::Wheel>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
@@ -780,7 +1172,7 @@ fn requests(
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
-        Option<ResMut<crate::rtwp_debug::RtwpDebugRequests>>,
+        Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
@@ -842,7 +1234,11 @@ fn requests(
                 }
             }
             ["powerwheel", ..] => {
-                if !power_wheel.script(&words) {
+                if let Some(wheel) = power_wheel.as_deref_mut() {
+                    wheel
+                        .scripted_commands
+                        .push(words.iter().map(|word| (*word).to_string()).collect());
+                } else {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
                 }
             }
@@ -877,7 +1273,8 @@ fn requests(
                 None => warn!(target: "console", "ui script: {what:?} is not a script's screen"),
             },
             [
-                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up",
+                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up"
+                | "turn",
                 ..,
             ] => {
                 ui.scripted.push(request);
@@ -886,7 +1283,8 @@ fn requests(
             ["security", spike] => security.0.push(Some(spike.to_string())),
             ["act"] => acted.0 = true,
             ["hotkey", name]
-                if *name == HIDE_INTERFACE || HOTKEYS.iter().any(|(_, screen)| screen == name) =>
+                if *name == HIDE_INTERFACE
+                    || HOTKEYS.iter().any(|(_, _, screen)| screen == name) =>
             {
                 ui.hotkeys.push(name.to_string());
             }
@@ -970,7 +1368,11 @@ fn requests(
                     req.0.push((*cmd).to_string());
                 }
             }
-            words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
+            words @ (["cursor", ..]
+            | ["mouse", ..]
+            | ["keys", ..]
+            | ["padbutton", ..]
+            | ["padstick", ..]) => {
                 if let (Some(ptr), Some(q)) =
                     (scripted_ptr.as_deref_mut(), scripted_q.as_deref_mut())
                     && !crate::scripted_input::handle_ui_words(words, ptr, q, &mut picking)
@@ -1046,12 +1448,27 @@ fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
 /// Y` moves the held pointer, and `ui up X Y` lets the button go there. The
 /// pointer stays where the button is held, frame after frame, until `ui up`
 /// (`held`), so a drag can be pictured halfway.
+///
+/// `ui turn X` pushes the right stick sideways, from -1 (left) to 1
+/// (right), frame after frame until `ui turn 0` (`turn`).
 pub(crate) fn console_input(
     pending: &[Vec<String>],
     input: &mut ui::input::UiInput,
-    held: &mut Option<[f32; 2]>,
+    (held, turn): (&mut Option<[f32; 2]>, &mut f32),
 ) {
     use ui::input::Key;
+    for words in pending {
+        if let [verb, x] = words.as_slice()
+            && verb == "turn"
+            && let Ok(x) = x.parse::<f32>()
+            && x.is_finite()
+        {
+            *turn = x.clamp(-1.0, 1.0);
+        }
+    }
+    if *turn != 0.0 {
+        input.turn = *turn;
+    }
     if let Some(at) = *held {
         input.pointer = Some(at);
         input.held = true;
@@ -1081,81 +1498,14 @@ pub(crate) fn console_input(
             ["nav", "activate"] => keys.push(Key::Activate),
             ["nav", "primary"] => keys.push(Key::Primary),
             ["nav", "second"] => keys.push(Key::Second),
+            ["nav", "third"] => keys.push(Key::Third),
+            ["nav", "selectall"] => keys.push(Key::SelectAll),
             ["raw", key] => input.raw.push(key.to_string()),
             ["back"] => keys.push(Key::Back),
             ["type", rest @ ..] => text.push_str(&rest.join(" ")),
             _ => {}
         }
     }
-}
-
-/// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
-/// through the unified [`crate::kotor_hud_model::KotorHudModel`], returning
-/// `true` when handled.
-#[allow(clippy::too_many_arguments)]
-fn handle_classic_hud_view_event(
-    kind: ui::bus::UiEventKind,
-    (input_id, arg): (&str, i32),
-    hud_mod: Option<&str>,
-    hud_model: Option<&mut crate::kotor_hud_model::KotorHudModel>,
-    acted: Option<&mut crate::target_view::Acted>,
-    bus: &mut ui::bus::UiDataBus,
-    presented: Option<&crate::sim_host::PresentedSnapshot>,
-    own_seat: Option<&crate::sim_host::OwnSeat>,
-    mod_inputs: Option<&crate::settings::ActiveModInputs>,
-    mut outgoing: Option<&mut crate::loot::Outgoing>,
-) -> bool {
-    let Some(model) = hud_model else {
-        return false;
-    };
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    let own_entity = presented
-        .zip(own_seat)
-        .and_then(|(p, seat)| p.0.current().standing(seat.0))
-        .map_or(mod_abi::NO_ID, |e| e.id.0);
-
-    // Clicking a non-combat engine choice column (e.g. Security or Lock Mine)
-    // on a bashable door/placeable dispatches directly to `target_view::Acted`.
-    if kind == ui::bus::UiEventKind::Click
-        && input_id == "rtwp_target_slot"
-        && let Ok(col) = usize::try_from(arg)
-        && let Some(menu_idx) = model.selected_engine_choice(col)
-    {
-        if col < 3 {
-            model.selected_target_col = col;
-        }
-        if let Some(acted) = acted {
-            acted.0 = true;
-            acted.1 = Some(menu_idx);
-        }
-        if let Some(mod_id) = hud_mod {
-            model.publish_to_bus(bus, mod_id);
-        }
-        return true;
-    }
-
-    let send = |name: &str, payload: Vec<u8>| {
-        // `menu_used` exists only to trigger the optional "Auto-Pause: Menu Used"
-        // pause; skipping it while already paused avoids waking the paused sim
-        // for zero-time steps on every target/action arrow click.
-        if paused && name == "menu_used" {
-            return;
-        }
-        if let (Some(inputs), Some(out), Some(hud_mod)) =
-            (mod_inputs, outgoing.as_deref_mut(), hud_mod)
-            && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
-        {
-            out.0.extend(session::mod_hooks::mod_input_actions(
-                resolved, payload, paused,
-            ));
-        }
-    };
-
-    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
-    if handled && let Some(mod_id) = hud_mod {
-        model.publish_to_bus(bus, mod_id);
-    }
-    handled
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1168,7 +1518,12 @@ fn step(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Camera, With<UiCamera>>,
     time: Res<Time>,
-    (mut held, mut last, mut sized): (Local<Held>, Local<Option<Vec2>>, Local<Option<(Vec2, f32)>>),
+    (mut held, mut last, mut sized, reading): (
+        Local<Held>,
+        Local<Option<Vec2>>,
+        Local<Option<(Vec2, f32)>>,
+        Option<Res<crate::input_devices::Reading>>,
+    ),
     (mut intents, mut open, mut states, mut kotor_hud, mut switch): (
         ResMut<UiIntents>,
         ResMut<UiOpen>,
@@ -1187,15 +1542,16 @@ fn step(
     ),
     mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
     mut last_hud_hover: Local<Option<String>>,
-    (presented, actions): InGame,
+    (presented, actions, screens, mut menu_key): InGame,
     (
         showing,
         splash,
         cursors,
         (mut picked, mut watch, mut solo, mut hud_events),
-        (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat),
+        classic_dispatch,
     ): HudPointer,
 ) {
+    let mut acted = classic_dispatch;
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
         if crumbs.screen.as_deref() != top {
@@ -1262,6 +1618,7 @@ fn step(
         time.delta_secs(),
         &mut held,
         &mut last,
+        (reading.as_deref().copied()).unwrap_or(crate::input_devices::Reading::ALL),
     );
     // The held main menu takes no typed key either (Enter on Solo).
     if blind && !movie {
@@ -1271,6 +1628,16 @@ fn step(
             ..ui::input::UiInput::default()
         };
     }
+    // The Escape that skips a movie is the movie's (`movie_view`, which
+    // runs after this). It neither opens kjk's menu nor asks for the
+    // game's. Back is removed for every screen while a movie or the startup
+    // splash plays, not only for play, so a screen that is open at that
+    // moment does not get Back either. This holds with or without
+    // `InGameScreens`, so in kjk's own game too the Escape that skips a
+    // movie no longer opens the menu behind it.
+    if movie {
+        input.keys.retain(|key| *key != ui::input::Key::Back);
+    }
     input.scale_factor = scale_factor;
     let scripted_free = headless.as_deref().is_some_and(|h| h.0)
         && scripted_ptr
@@ -1279,9 +1646,15 @@ fn step(
     if scripted_free && input.pointer.is_none() {
         input.pointer = scripted_ptr.as_deref().and_then(|p| p.resolved);
     }
+    // A free pointer the pad hid (`sim_host::pad_hides_pointer`) points at
+    // nothing: no hover under it, and the focus stays where the pad put it.
+    if pointer_hidden(cursors.iter()) {
+        input.pointer = None;
+        input.moved = false;
+    }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
-        crate::runtime::set_campaign(ui, target);
+        crate::screens::set_campaign(ui, target);
         switch.active = Some(Transition::for_campaign(target));
     } else if let Some(active) = &mut switch.active {
         // Clamp dt so first-switch texture/mipmap upload cannot eat the whole
@@ -1295,7 +1668,7 @@ fn step(
     console_input(
         &std::mem::take(&mut ui.scripted),
         &mut input,
-        &mut ui.scripted_hold,
+        (&mut ui.scripted_hold, &mut ui.scripted_turn),
     );
     ui.summary_hover = false;
     if waiting {
@@ -1309,15 +1682,25 @@ fn step(
     if photo {
         input.keys.retain(|key| *key != ui::input::Key::Back);
     } else if presented.is_some() {
-        play_keys(
+        let menu_asked = play_keys(
             ui,
             &mut input,
             actions
                 .as_deref()
                 .filter(|_| !movie && !waiting && !console),
+            screens.as_deref(),
         );
+        if menu_asked {
+            menu_key.write(MenuKeyPressed);
+        }
     }
     ui.stack.veil_world = presented.is_some();
+    // The screens that the setting leaves out. The list is compared in
+    // place and rebuilt only when it differs.
+    let shut = || shut_screens(screens.as_deref());
+    if !shut().eq(ui.vm.shut_screens.iter().map(String::as_str)) {
+        ui.vm.shut_screens = shut().map(str::to_string).collect();
+    }
     ui.pressed = !input.keys.is_empty()
         || !input.raw.is_empty()
         || !input.text.is_empty()
@@ -1369,7 +1752,7 @@ fn step(
                     switch.waiting = None;
                     switch.captured = None;
                     switch.active = None;
-                    crate::runtime::set_campaign(ui, campaign);
+                    crate::screens::set_campaign(ui, campaign);
                 }
             }
             other => intents.0.push(other),
@@ -1524,17 +1907,6 @@ fn step(
                     (ui::bus::UiEventKind::Click, "rtwp_target_slot" | "rtwp_action_slot") => {
                         ui::intent::GuiSound::ActionMenuUse
                     }
-                    (
-                        ui::bus::UiEventKind::RightClick
-                        | ui::bus::UiEventKind::WheelUp
-                        | ui::bus::UiEventKind::WheelDown,
-                        "rtwp_target_slot" | "rtwp_action_slot",
-                    )
-                    | (
-                        ui::bus::UiEventKind::Click,
-                        "rtwp_target_up" | "rtwp_target_down" | "rtwp_action_up"
-                        | "rtwp_action_down",
-                    ) => ui::intent::GuiSound::Clicked,
                     _ => ui::intent::GuiSound::Clicked,
                 },
                 ui::hud_layer::Click::Solo
@@ -1545,20 +1917,37 @@ fn step(
                 ) => ui::intent::GuiSound::Check,
                 _ => ui::intent::GuiSound::Clicked,
             };
+            // A HUD button for a screen the setting leaves out opens nothing
+            // and makes no sound. The options button with kjk's menu left
+            // out asks for the game's own menu instead, once per click,
+            // with the click's sound.
+            let decided = hud_click(screens.as_deref(), &click);
+            if decided == HudClick::Silent {
+                continue;
+            }
             if let Some(heard) = heard.as_deref_mut() {
                 heard.0.push(hud_sound);
+            }
+            match decided {
+                HudClick::AskMenu => {
+                    menu_key.write(MenuKeyPressed);
+                    continue;
+                }
+                HudClick::Open(screen) => {
+                    ui.stack.open(&screen, &ui.vm);
+                    continue;
+                }
+                HudClick::Silent | HudClick::Other => {}
             }
             match click {
                 ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
                 ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
                 ui::hud_layer::Click::Solo => solo.0 = true,
+                // Opened above (`hud_click`).
                 ui::hud_layer::Click::Map
-                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
-                    ui.stack.open("map", &ui.vm);
-                }
-                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
-                    ui.stack.open(&screen, &ui.vm);
-                }
+                | ui::hud_layer::Click::Hud(
+                    ui::bus::HudAction::Minimap | ui::bus::HudAction::Open(_),
+                ) => {}
                 ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
                     picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
                 }
@@ -1570,22 +1959,7 @@ fn step(
                     }
                 }
                 ui::hud_layer::Click::View { input_id, arg } => {
-                    let hud_mod = ui.vm.bus.hud_mod();
-                    let handled = handle_classic_hud_view_event(
-                        kind,
-                        (&input_id, arg),
-                        hud_mod.as_deref(),
-                        hud_model.as_deref_mut(),
-                        acted.as_deref_mut(),
-                        &mut ui.vm.bus,
-                        presented.as_deref(),
-                        own_seat.as_deref(),
-                        mod_inputs.as_deref(),
-                        outgoing.as_deref_mut(),
-                    );
-                    if !handled {
-                        hud_events.push_view(kind, input_id, arg);
-                    }
+                    hud_events.push_view(kind, input_id, arg);
                 }
                 ui::hud_layer::Click::ModInput { mod_id, input_id } => {
                     intents
@@ -1772,19 +2146,24 @@ fn summary_input(ui: &mut Ui, input: &mut ui::input::UiInput) {
 /// the Hide interface key, which hides the HUD or shows it again. Any open
 /// screen (the menu that Escape opens, a page, a store) shows the HUD
 /// again, so a player who forgets the key gets it back from the menu.
+/// `screens` says which screens the keys may open (all of them when it is
+/// `None`). It returns whether Escape asked for a menu that `screens` keeps
+/// from opening (`MenuKeyPressed`).
 pub(crate) fn play_keys(
     ui: &mut Ui,
     input: &mut ui::input::UiInput,
     actions: Option<&crate::pad::Actions>,
-) {
+    screens: Option<&InGameScreens>,
+) -> bool {
     let hide = ui.vm.dialog.is_none()
         && actions.is_some_and(|actions| {
             actions.pressed(crate::settings::Action::HideInterface)
                 || ui.hotkeys.iter().any(|name| name == HIDE_INTERFACE)
         });
-    in_game(ui, input, actions);
+    let menu_asked = in_game(ui, input, actions, screens);
     ui.hud_hidden ^= hide;
     ui.hud_hidden &= !ui.stack.is_open();
+    menu_asked
 }
 
 /// The console's name of the Hide interface key (`ui hotkey
@@ -1796,11 +2175,29 @@ const HIDE_INTERFACE: &str = "hide_interface";
 /// their screens, or switch the open tab to theirs, or close theirs, but
 /// not during a conversation. The equipment, character and messages pages
 /// have keys of their own once the player binds them.
-fn in_game(ui: &mut Ui, input: &mut ui::input::UiInput, actions: Option<&crate::pad::Actions>) {
+///
+/// A screen that `screens` does not allow does not open from its key, and
+/// its key does not switch the open tab to it. Its key still closes it when
+/// it is open. When the menu is not allowed, Escape with no screen open
+/// opens nothing and the function returns true, so that `step` sends
+/// `MenuKeyPressed`. That happens during a conversation too.
+fn in_game(
+    ui: &mut Ui,
+    input: &mut ui::input::UiInput,
+    actions: Option<&crate::pad::Actions>,
+    screens: Option<&InGameScreens>,
+) -> bool {
+    use crate::settings::Action;
     use ui::input::Key;
+    let opens = |screen: InGameScreen| screens.is_none_or(|screens| screens.opens(screen));
+    let mut menu_asked = false;
     if !ui.stack.is_open() && input.keys.contains(&Key::Back) {
         input.keys.retain(|key| *key != Key::Back);
-        ui.stack.open("options_in_game", &ui.vm);
+        if screens.is_none_or(|screens| screens.menu) {
+            ui.stack.open("options_in_game", &ui.vm);
+        } else {
+            menu_asked = true;
+        }
     }
     // A conversation takes the screen, as in KOTOR: no key opens a screen
     // over it, and the map open when one begins closes (its return to the
@@ -1809,58 +2206,67 @@ fn in_game(ui: &mut Ui, input: &mut ui::input::UiInput, actions: Option<&crate::
         if ui.stack.top().is_some_and(|top| top.0 == "map") {
             ui.stack.clear();
         }
-        return;
+        return menu_asked;
     }
     let scripted = std::mem::take(&mut ui.hotkeys);
     let Some(actions) = actions else {
-        return;
+        return menu_asked;
     };
     let pressed =
         |action, name: &str| actions.pressed(action) || scripted.iter().any(|s| s == name);
     // A datapad's box up: the journal key opens the inventory's datapads
-    // with that one chosen, its words beside the list.
-    if pressed(crate::settings::Action::Journal, "journal")
+    // with that one chosen, its words beside the list. That needs both the
+    // journal's key and the inventory allowed.
+    if pressed(Action::Journal, "journal")
+        && opens(InGameScreen::Journal)
+        && opens(InGameScreen::Inventory)
         && !ui.stack.is_open()
         && let Some(item) = ui.datapad_up.take()
     {
         ui.stack.open(&format!("inventory:{item}"), &ui.vm);
         ui.datapad_read = Some(item);
-        return;
+        return menu_asked;
     }
-    for (action, name) in HOTKEYS {
+    for (action, screen, name) in HOTKEYS {
         if !pressed(action, name) {
             continue;
         }
+        // A screen left out neither opens nor takes the tab, but its key
+        // still closes it.
+        let allowed = opens(screen);
         // The action bar setup and the messages are pages under a tab (the
         // abilities' and the journal's), so their keys turn the menu to
         // them as a tab's key does.
         let tab = ui::screens::tabs::under_tabs;
         match ui.stack.top() {
-            None => {
+            None if allowed => {
                 ui.stack.open(name, &ui.vm);
             }
+            None => {}
             Some(top) if top.0 == name => ui.stack.clear(),
-            Some(top) if tab(top.0) && tab(name) => {
+            Some(top) if allowed && tab(top.0) && tab(name) => {
                 ui.stack.switch(name, &ui.vm);
             }
             Some(_) => {}
         }
     }
+    menu_asked
 }
 
-/// The screens a key opens in a game.
-const HOTKEYS: [(crate::settings::Action, &str); 9] = {
+/// The screens a key opens in a game: the key, the screen, and the
+/// screen's name.
+const HOTKEYS: [(crate::settings::Action, InGameScreen, &str); 9] = {
     use crate::settings::Action;
     [
-        (Action::Inventory, "inventory"),
-        (Action::Equipment, "equip"),
-        (Action::Character, "character"),
-        (Action::Messages, "messages"),
-        (Action::Journal, "journal"),
-        (Action::Map, "map"),
-        (Action::Party, "party"),
-        (Action::Abilities, "abilities"),
-        (Action::BarSetup, ActionBar::NAME),
+        (Action::Inventory, InGameScreen::Inventory, "inventory"),
+        (Action::Equipment, InGameScreen::Equipment, "equip"),
+        (Action::Character, InGameScreen::Character, "character"),
+        (Action::Messages, InGameScreen::Messages, "messages"),
+        (Action::Journal, InGameScreen::Journal, "journal"),
+        (Action::Map, InGameScreen::Map, "map"),
+        (Action::Party, InGameScreen::Party, "party"),
+        (Action::Abilities, InGameScreen::Abilities, "abilities"),
+        (Action::BarSetup, InGameScreen::ActionBar, ActionBar::NAME),
     ]
 };
 
@@ -2018,7 +2424,7 @@ fn sync_switch(
     if let Some(target) = switch.waiting {
         if drawn.camera.is_none() {
             switch.waiting = None;
-            crate::runtime::set_campaign(&mut ui, target);
+            crate::screens::set_campaign(&mut ui, target);
         } else if scenes.main_menu_ready(target) {
             switch.waiting = None;
             switch.captured = Some(target);
@@ -2041,6 +2447,30 @@ fn sync_switch(
     }
 }
 
+/// Rebuilds built-in combat mode input bindings when the UI campaign changes.
+/// K1 screens then omit TSL-only default bindings such as weapon swap.
+fn sync_campaign_mod_inputs(
+    ui: Res<Ui>,
+    mut mod_inputs: Option<ResMut<crate::settings::ActiveModInputs>>,
+    mut last_campaign: Local<Option<vfs::Game>>,
+) {
+    if ui.combat_modes.is_empty() {
+        return;
+    }
+    let Some(campaign) = ui.vm.session.campaign else {
+        return;
+    };
+    if *last_campaign == Some(campaign) {
+        return;
+    }
+    *last_campaign = Some(campaign);
+    if let Some(mod_inputs) = mod_inputs.as_mut() {
+        mod_inputs
+            .0
+            .merge_combat_modes(&ui.combat_modes, campaign == vfs::Game::Kotor2);
+    }
+}
+
 /// The screens' camera draws their image only while it changes (`fresh`)
 /// or shows a 3D view; the rest of the time the image keeps what it shows,
 /// and the frame pays for no camera to draw it again. It also draws while a
@@ -2048,7 +2478,7 @@ fn sync_switch(
 fn rest_screens(
     mut drawn: ResMut<Drawn>,
     mut cameras: Query<&mut Camera, (With<ScreensCamera>, Without<UiCamera>)>,
-    warmup: Option<Res<crate::warmup::Warmup>>,
+    warmup: Option<Res<crate::pipelines::WarmingUp>>,
 ) {
     let draws = drawn.fresh > 0 || drawn.live || warmup.is_some();
     drawn.fresh = drawn.fresh.saturating_sub(1);
@@ -2136,6 +2566,10 @@ struct WorldRest {
     /// The settings and the window of the last frame. A change to either
     /// draws the world again.
     stamp: Stamp,
+    /// A menu was open in the last frame, over the world or docked beside
+    /// it. The frame a menu opens during play is captured for a save's
+    /// screenshot (`save_shot`).
+    menu_last: bool,
 }
 
 /// The settings' revision and the window's size in one frame.
@@ -2364,12 +2798,40 @@ fn rest_scene(
     ui: Res<Ui>,
     time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    world: Option<Res<crate::sim_host::WorldHere>>,
+    mut taking: Option<ResMut<crate::save_shot::Taking>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
-    mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+    mut cameras: Query<
+        &mut Camera,
+        (
+            crate::lifecycle_view::SceneCamera,
+            Without<crate::pipelines::MenuPrewarmCamera>,
+        ),
+    >,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
     measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,
 ) {
+    // The frame a menu opens during play, over the world or docked beside
+    // it, is captured for a save's screenshot, and so is the frame after a
+    // quick save's key (`save_shot`). The world is drawn under the menu for
+    // that frame. A popup over play, such as a container's, takes none.
+    let menu = ui.stack.covers_world() || ui.stack.docked_width(ui.floating.window).is_some();
+    let opened = menu && !rest.menu_last && world.is_some();
+    rest.menu_last = menu;
+    let fresh = shot
+        .as_deref_mut()
+        .is_some_and(crate::save_shot::SaveShot::take_fresh);
+    // A run with no window, such as a headless one, takes no screenshot,
+    // and its frames keep their interface.
+    let shooting = (opened || fresh) && taking.is_some() && !windows.is_empty();
+    if let Some(taking) = taking.as_deref_mut()
+        && taking.0 != shooting
+    {
+        taking.0 = shooting;
+    }
     let held = scene_hold.is_some_and(|hold| hold.0);
     let motion = ui.stack.motion();
     let docked = !held
@@ -2394,10 +2856,12 @@ fn rest_scene(
     } = rest.note_frame(dt, stamp, docked, &measuring);
     let (active, keep, still) = if !docked {
         rest.stop_resting();
-        let active = !(ui.stack.covers_world() && !held);
+        // The frame captured for a save's screenshot draws the world under
+        // the menu that opened over it.
+        let active = !(ui.stack.covers_world() && !held) || shooting;
         rest.drew_last = active;
         (active, false, false)
-    } else if rest.judge() {
+    } else if shooting || rest.judge() {
         rest.stop_resting();
         rest.drew_last = true;
         (true, false, false)
@@ -2496,6 +2960,7 @@ fn shift_scene(
     mut commands: Commands,
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
+    taking: Option<Res<crate::save_shot::Taking>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2509,7 +2974,14 @@ fn shift_scene(
     >,
 ) {
     let window = ui.floating.window;
-    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    // On a frame captured for a save screenshot (`save_shot::Taking`), the UI
+    // is hidden (`bare_shot`); keep the scene camera unshifted so the shot is
+    // framed normally rather than offset for the hidden docked panel.
+    let docked = if taking.is_some_and(|taking| taking.0) {
+        None
+    } else {
+        ui.stack.docked_width(window).filter(|width| *width > 0.0)
+    };
     let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
     let aim = shot
         .as_ref()
@@ -2682,8 +3154,12 @@ fn draw(
     };
     // The screens' image the window's pixels, laid out in its points.
     if let Some((screens, image, previous)) = &drawn.screens {
-        if let Some(mut image) = images.get_mut(image)
-            && let Some(pixels) = screens_image(image.size(), pixels)
+        // `get_mut` marks an image changed, and a changed image is sent to
+        // the GPU again, so it is taken only when its size is wrong.
+        if let Some(pixels) = images
+            .get(image)
+            .and_then(|image| screens_image(image.size(), pixels))
+            && let Some(mut image) = images.get_mut(image)
         {
             image.resize(Extent3d {
                 width: pixels.x,
@@ -2692,8 +3168,10 @@ fn draw(
             });
             drawn.fresh = REDRAWN;
         }
-        if let Some(mut prev) = images.get_mut(previous)
-            && let Some(pixels) = screens_image(prev.size(), pixels)
+        if let Some(pixels) = images
+            .get(previous)
+            .and_then(|prev| screens_image(prev.size(), pixels))
+            && let Some(mut prev) = images.get_mut(previous)
         {
             prev.resize(Extent3d {
                 width: pixels.x,
@@ -2721,25 +3199,55 @@ fn draw(
     }
     // A minimized window keeps the screens' meshes made for the last size
     // it had, rather than laying them out 0 points wide.
-    if minimized(pixels) || !drawn.remake(&ui.layers, size) {
-        return;
+    if !minimized(pixels) && drawn.remake(&ui.layers, size) {
+        drawn.fresh = REDRAWN;
+        if let Some(assets) = &ui.assets {
+            drawn.paint_runs(
+                &mut commands,
+                &ui.layers,
+                (size, assets),
+                (&mut *meshes, &mut *materials, &mut *images),
+                Some(&mut *scenes),
+                &mut visibility,
+                LAYER,
+            );
+        }
     }
-    drawn.fresh = REDRAWN;
-    let Some(assets) = &ui.assets else {
-        return;
-    };
-    drawn.paint_runs(
-        &mut commands,
-        &ui.layers,
-        (size, assets),
-        (&mut *meshes, &mut *materials, &mut *images),
-        Some(&mut *scenes),
-        &mut visibility,
-        LAYER,
-    );
+    drawn.show_views(&mut materials, &scenes);
+}
+
+/// Where a run of quads is drawn (`gui_scene::Place`): the box around its
+/// corners, rounded to logical pixels.
+fn place_of(positions: &[[f32; 3]]) -> crate::gui_scene::Place {
+    let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    for &[x, y, _] in positions {
+        low = low.min(Vec2::new(x, y));
+        high = high.max(Vec2::new(x, y));
+    }
+    let size = high - low;
+    [low.x, low.y, size.x, size.y].map(|at| at.round() as i32)
 }
 
 impl Drawn {
+    /// Each 3D view's material samples the image its control shows this
+    /// frame (`GuiScenes::shown`): the view's own, or while the view
+    /// waits for its first whole picture, the picture shown in its place
+    /// before it. `get_mut` marks a material changed, so a material is
+    /// taken only when its image changes.
+    fn show_views(&self, materials: &mut Assets<UiMaterial>, scenes: &crate::gui_scene::GuiScenes) {
+        let views = (self.materials.iter()).filter(|(key, _)| key.0.0 >= TextureId::SCENES);
+        for (key, material) in views {
+            let Some(image) = scenes.shown(key.0) else {
+                continue;
+            };
+            if (materials.get(material)).is_some_and(|shown| shown.texture.as_ref() != Some(&image))
+                && let Some(mut shown) = materials.get_mut(material)
+            {
+                shown.texture = Some(image);
+            }
+        }
+    }
+
     /// Every image and material forgotten, and the meshes made again: the
     /// assets they were made from were replaced by others. The new assets
     /// number their textures from the start again, so each run is given its
@@ -2838,6 +3346,16 @@ impl Drawn {
         }
         let count = runs.len();
         drawn.live = runs.iter().any(|run| assets.scene_of(run.key.0).is_some());
+        // Where each 3D view is laid out: a new view shows the picture
+        // shown there before it until its own is whole (`GuiScenes::place`).
+        if let Some(scenes) = scenes.as_deref_mut() {
+            for run in runs
+                .iter()
+                .filter(|run| assets.scene_of(run.key.0).is_some())
+            {
+                scenes.place(run.key.0, place_of(&run.positions), images);
+            }
+        }
         for (at, run) in runs.into_iter().enumerate() {
             let Run {
                 key,
@@ -2963,7 +3481,7 @@ pub fn hide_probes() -> sim::probe::Checks {
             keys: keys.to_vec(),
             ..ui::input::UiInput::default()
         };
-        play_keys(ui, &mut input, Some(&actions));
+        play_keys(ui, &mut input, Some(&actions), None);
         ui.hud_hidden
     };
     let top = |ui: &Ui| ui.stack.top().map(|screen| screen.0.to_string());
@@ -3019,6 +3537,533 @@ pub fn hide_probes() -> sim::probe::Checks {
             ui.vm.dialog = Some(ui::vm::DialogView::default());
             let hidden = frame(&mut ui, &hide, &[]);
             sim::probe::check(!hidden, format!("hidden in a conversation {hidden}"))
+        }),
+    ]
+}
+
+/// The probes of the setting that says which in-game screens the player
+/// may open in play (`InGameScreens`; `kjk sim probes`, group "in-game
+/// screens"). With the default every screen opens. Without the menu,
+/// Escape asks the game for its own menu once per press and opens nothing.
+/// A screen left out opens neither from its key, nor from the HUD, nor
+/// from the bar's tabs. Its key still closes it, and the other keys still
+/// work.
+#[cfg(feature = "probes")]
+pub fn in_game_screens_probes() -> sim::probe::Checks {
+    use crate::settings::Action;
+    use ui::input::Key;
+    let fresh = || {
+        Ui::new(
+            Stack::new(ui::screens::open),
+            None,
+            ViewModel::default(),
+            true,
+        )
+    };
+    // One frame of play's keys from `from` open (or no screen), with
+    // `pressed` down and the screens' `keys` pressed. It gives the screen
+    // on top after it, whether Escape asked for the game's own menu, and
+    // whether Escape is still in the frame's keys.
+    let frame_from =
+        |from: Option<&str>, screens: Option<&InGameScreens>, pressed: &[Action], keys: &[Key]| {
+            let mut ui = fresh();
+            if let Some(from) = from {
+                ui.stack.open(from, &ui.vm);
+            }
+            let mut actions = crate::pad::Actions::default();
+            for action in pressed {
+                actions.set_pressed(*action);
+            }
+            let mut input = ui::input::UiInput {
+                keys: keys.to_vec(),
+                ..ui::input::UiInput::default()
+            };
+            let asked = play_keys(&mut ui, &mut input, Some(&actions), screens);
+            let top = ui.stack.top().map(|screen| screen.0.to_string());
+            (top, asked, input.keys.contains(&Key::Back))
+        };
+    let frame = |screens: Option<&InGameScreens>, pressed: &[Action], keys: &[Key]| {
+        frame_from(None, screens, pressed, keys)
+    };
+    // The screen each key opens on its own, from no open screen.
+    let opened = |screens: Option<&InGameScreens>| -> Vec<(Action, Option<String>)> {
+        HOTKEYS
+            .iter()
+            .map(|(action, _, _)| (*action, frame(screens, &[*action], &[]).0))
+            .collect()
+    };
+    let named: Vec<(Action, Option<String>)> = HOTKEYS
+        .iter()
+        .map(|(action, _, name)| (*action, Some(name.to_string())))
+        .collect();
+    let default = InGameScreens::default();
+    let mut no_map = InGameScreens::default();
+    no_map.screens.remove(&InGameScreen::Map);
+    let no_menu = InGameScreens {
+        menu: false,
+        ..InGameScreens::default()
+    };
+    // The view model with the screens that `screens` leaves out, as `step`
+    // writes it.
+    let vm_of = |screens: Option<&InGameScreens>| ViewModel {
+        shut_screens: shut_screens(screens).map(str::to_string).collect(),
+        ..ViewModel::default()
+    };
+    let button = |tag: &str| fmt_odyssey::gui::Control {
+        tag: tag.to_string(),
+        ..fmt_odyssey::gui::Control::default()
+    };
+    // The screen on top after the stack, with `from` open, follows the
+    // intents `out` that a screen asked for (`Stack::follow`).
+    let followed = |from: &str, vm: &ViewModel, out: Vec<Intent>| {
+        let mut stack = Stack::new(ui::screens::open);
+        stack.open(from, vm);
+        let mut frame = ui::screen::Frame::default();
+        stack.follow(out, vm, &mut frame);
+        stack.top().map(|screen| screen.0.to_string())
+    };
+    vec![
+        ("the default lets every key open its screen", {
+            let without = opened(None);
+            let with = opened(Some(&default));
+            sim::probe::check(
+                without == named && with == named,
+                format!("without the setting {without:?}, with its default {with:?}"),
+            )
+        }),
+        ("the default lets Escape open the menu", {
+            let without = frame(None, &[], &[Key::Back]);
+            let with = frame(Some(&default), &[], &[Key::Back]);
+            let menu = (Some("options_in_game".to_string()), false, false);
+            sim::probe::check(
+                without == menu && with == menu,
+                format!("without the setting {without:?}, with its default {with:?}"),
+            )
+        }),
+        (
+            "without the menu, Escape asks for the game's menu and opens nothing",
+            {
+                let escape = frame(Some(&no_menu), &[], &[Key::Back]);
+                let quiet = frame(Some(&no_menu), &[], &[]);
+                sim::probe::check(
+                    escape == (None, true, false) && !quiet.1,
+                    format!("Escape {escape:?}, no key {quiet:?}"),
+                )
+            },
+        ),
+        (
+            "without the menu, the other keys still open their screens",
+            {
+                let opened = opened(Some(&no_menu));
+                sim::probe::check(opened == named, format!("{opened:?}"))
+            },
+        ),
+        (
+            "a screen left out stays shut and the other keys still work",
+            {
+                let map = frame(Some(&no_map), &[Action::Map], &[]);
+                let others = opened(Some(&no_map));
+                let expected: Vec<_> = named
+                    .iter()
+                    .map(|(action, name)| {
+                        (*action, name.clone().filter(|_| *action != Action::Map))
+                    })
+                    .collect();
+                sim::probe::check(
+                    map == (None, false, false) && others == expected,
+                    format!("the map key {map:?}, every key {others:?}"),
+                )
+            },
+        ),
+        ("no screen opens from the keys of play with none allowed", {
+            let opened = opened(Some(&InGameScreens::none()));
+            let escape = frame(Some(&InGameScreens::none()), &[], &[Key::Back]);
+            sim::probe::check(
+                opened.iter().all(|(_, top)| top.is_none()) && escape == (None, true, false),
+                format!("keys {opened:?}, Escape {escape:?}"),
+            )
+        }),
+        (
+            "a datapad's box opens no inventory when the inventory is left out",
+            {
+                let mut no_inventory = InGameScreens::default();
+                no_inventory.screens.remove(&InGameScreen::Inventory);
+                let mut ui = fresh();
+                ui.datapad_up = Some(7);
+                let mut actions = crate::pad::Actions::default();
+                actions.set_pressed(Action::Journal);
+                let mut input = ui::input::UiInput::default();
+                play_keys(&mut ui, &mut input, Some(&actions), Some(&no_inventory));
+                let top = ui.stack.top().map(|screen| screen.0.to_string());
+                sim::probe::check(
+                    top.as_deref() == Some("journal") && ui.datapad_up == Some(7),
+                    format!("on top {top:?}, the box's datapad {:?}", ui.datapad_up),
+                )
+            },
+        ),
+        (
+            "a screen left out still closes from its key, and takes no tab",
+            {
+                // The map open (a script opened it), and its key pressed.
+                let map = frame_from(Some("map"), Some(&no_map), &[Action::Map], &[]);
+                // The journal open, and the messages key pressed while the
+                // messages are left out: the journal stays on top.
+                let mut no_messages = InGameScreens::default();
+                no_messages.screens.remove(&InGameScreen::Messages);
+                let messages = frame_from(
+                    Some("journal"),
+                    Some(&no_messages),
+                    &[Action::Messages],
+                    &[],
+                );
+                // With the messages allowed, the same key turns the tab.
+                let turned = frame_from(Some("journal"), Some(&default), &[Action::Messages], &[]);
+                sim::probe::check(
+                    map.0.is_none()
+                        && messages.0.as_deref() == Some("journal")
+                        && turned.0.as_deref() == Some("messages"),
+                    format!(
+                        "the map key {map:?}, messages left out {messages:?}, allowed {turned:?}"
+                    ),
+                )
+            },
+        ),
+        ("the HUD's clicks open only the screens allowed", {
+            // Each click `step` sends through `hud_click`: the minimap (as
+            // its own click and as `@hud:minimap`), the menu buttons, the
+            // leader's portrait (`@hud:open:character`) and kjk's menu.
+            use ui::bus::HudAction;
+            use ui::hud_layer::Click;
+            let names = [
+                "character",
+                "inventory",
+                "equip",
+                "abilities",
+                "party",
+                "journal",
+                "options_in_game",
+            ];
+            let clicks = || {
+                let mut clicks = vec![Click::Map, Click::Hud(HudAction::Minimap)];
+                clicks.extend(
+                    names
+                        .iter()
+                        .map(|name| Click::Hud(HudAction::Open(name.to_string()))),
+                );
+                clicks
+            };
+            let decide = |screens: Option<&InGameScreens>| -> Vec<HudClick> {
+                clicks()
+                    .iter()
+                    .map(|click| hud_click(screens, click))
+                    .collect()
+            };
+            let opens: Vec<HudClick> = ["map", "map"]
+                .iter()
+                .chain(names.iter())
+                .map(|name| HudClick::Open(name.to_string()))
+                .collect();
+            let without = decide(None);
+            let with = decide(Some(&default));
+            let none = decide(Some(&InGameScreens::none()));
+            let map_out = decide(Some(&no_map));
+            let menu_out = decide(Some(&no_menu));
+            let mut none_expected = vec![HudClick::Silent; opens.len() - 1];
+            none_expected.push(HudClick::AskMenu);
+            let mut map_expected = opens.clone();
+            map_expected[0] = HudClick::Silent;
+            map_expected[1] = HudClick::Silent;
+            let mut menu_expected = opens.clone();
+            if let Some(last) = menu_expected.last_mut() {
+                *last = HudClick::AskMenu;
+            }
+            // A screen with no key opens. A click that opens no screen is
+            // left to `step`.
+            let store = hud_click(
+                Some(&InGameScreens::none()),
+                &Click::Hud(HudAction::Open("store".to_string())),
+            );
+            let other = hud_click(Some(&InGameScreens::none()), &Click::Solo);
+            sim::probe::check(
+                without == opens
+                    && with == opens
+                    && none == none_expected
+                    && map_out == map_expected
+                    && menu_out == menu_expected
+                    && store == HudClick::Open("store".to_string())
+                    && other == HudClick::Other,
+                format!(
+                    "without {without:?}, default {with:?}, none {none:?}, no map {map_out:?}, no menu {menu_out:?}, a store {store:?}, solo {other:?}"
+                ),
+            )
+        }),
+        ("the HUD hides its buttons for the screens left out", {
+            use ui::screens::hud;
+            let hidden = |vm: &ViewModel, tag: &str| hud::state(&button(tag), vm).hidden;
+            let tags = ["BTN_MAP", "BTN_JOU", "BTN_OPT"];
+            let shown = |vm: &ViewModel| tags.map(|tag| hidden(vm, tag));
+            let all = shown(&vm_of(None));
+            let map_menu = vm_of(Some(&InGameScreens {
+                menu: false,
+                ..no_map.clone()
+            }));
+            let left_out = shown(&map_menu);
+            // The minimap and the leader's portrait stay shown, but no
+            // longer light up (`hud::opens_shut` keeps them from the hover).
+            let quiet = ["LBL_MAPBORDER", "BTN_CHAR1", "BTN_OPT"]
+                .map(|tag| hud::opens_shut(tag, &map_menu));
+            let character_out = vm_of(Some(&InGameScreens {
+                screens: [InGameScreen::Character].into_iter().collect(),
+                ..InGameScreens::default()
+            }));
+            let portrait = hud::opens_shut("BTN_CHAR1", &character_out);
+            // A click on the place of a button hidden for a screen left out
+            // finds no button, so it is not eaten as a click on the HUD
+            // (`menu_button_at`). The options button is still found with
+            // kjk's menu left out, because its click asks for the game's
+            // menu. Three buttons sit side by side, 10 pixels wide each.
+            let gui = fmt_odyssey::gui::Gui {
+                tag: "top".to_string(),
+                extent: fmt_odyssey::gui::Rect::default(),
+                border: None,
+                color: None,
+                alpha: None,
+                controls: ["BTN_MAP", "BTN_JOU", "BTN_OPT"]
+                    .iter()
+                    .enumerate()
+                    .map(|(n, tag)| fmt_odyssey::gui::Control {
+                        extent: fmt_odyssey::gui::Rect {
+                            left: n as i32 * 10,
+                            top: 0,
+                            width: 10,
+                            height: 10,
+                        },
+                        ..button(tag)
+                    })
+                    .collect(),
+                unread: Vec::new(),
+            };
+            let found = |vm: &ViewModel| {
+                [[5.0, 5.0], [15.0, 5.0], [25.0, 5.0]]
+                    .map(|point| hud::menu_button_at(&gui, vm, point))
+            };
+            let found_all = found(&vm_of(None));
+            let found_left_out = found(&map_menu);
+            sim::probe::check(
+                all == [false, false, false]
+                    && left_out == [true, false, false]
+                    && quiet == [true, false, false]
+                    && !portrait
+                    && hud::opens_shut("BTN_CHAR1", &vm_of(Some(&InGameScreens::none())))
+                    && found_all == [Some("map"), Some("journal"), Some("options_in_game")]
+                    && found_left_out == [None, Some("journal"), Some("options_in_game")],
+                format!(
+                    "hidden by default {all:?}, with the map and menu left out {left_out:?}, quiet {quiet:?}, the portrait with only the character allowed {portrait}, buttons found by default {found_all:?}, with the map and menu left out {found_left_out:?}"
+                ),
+            )
+        }),
+        (
+            "the journal's Messages button opens no messages left out",
+            {
+                let mut no_messages = InGameScreens::default();
+                no_messages.screens.remove(&InGameScreen::Messages);
+                let run = |vm: &ViewModel| {
+                    let mut journal = ui::screens::journal::Journal::default();
+                    let mut out = Vec::new();
+                    journal.press("BTN_MESSAGES", vm, &mut out);
+                    let hidden = journal.state(&button("BTN_MESSAGES"), vm).hidden;
+                    (followed("journal", vm, out), hidden)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_messages)));
+                sim::probe::check(
+                    allowed == (Some("messages".to_string()), false)
+                        && shut == (Some("journal".to_string()), true),
+                    format!("allowed {allowed:?}, left out {shut:?}"),
+                )
+            },
+        ),
+        (
+            "the abilities page's Action bar button opens no setup left out",
+            {
+                let mut no_bar = InGameScreens::default();
+                no_bar.screens.remove(&InGameScreen::ActionBar);
+                let run = |vm: &ViewModel| {
+                    let mut abilities = ui::screens::pages::Abilities::default();
+                    let mut out = Vec::new();
+                    abilities.press("BTN_ACTIONBAR", vm, &mut out);
+                    let hidden = abilities.state(&button("BTN_ACTIONBAR"), vm).hidden;
+                    (followed("abilities", vm, out), hidden)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_bar)));
+                sim::probe::check(
+                    allowed == (Some(ActionBar::NAME.to_string()), false)
+                        && shut == (Some("abilities".to_string()), true),
+                    format!("allowed {allowed:?}, left out {shut:?}"),
+                )
+            },
+        ),
+        (
+            "Back on the action bar setup closes it when the abilities are left out",
+            {
+                let mut no_abilities = InGameScreens::default();
+                no_abilities.screens.remove(&InGameScreen::Abilities);
+                let run = |vm: &ViewModel| {
+                    let mut setup = ActionBar::default();
+                    let mut out = Vec::new();
+                    setup.key(ui::input::Key::Back, vm, &mut out);
+                    followed(ActionBar::NAME, vm, out)
+                };
+                let allowed = run(&vm_of(Some(&default)));
+                let shut = run(&vm_of(Some(&no_abilities)));
+                // A swap to the abilities page that a screen asks for is
+                // refused in the stack, whichever screen asks.
+                let swap = followed(
+                    ActionBar::NAME,
+                    &vm_of(Some(&no_abilities)),
+                    vec![Intent::Swap("abilities")],
+                );
+                sim::probe::check(
+                    allowed == Some("abilities".to_string())
+                        && shut.is_none()
+                        && swap == Some(ActionBar::NAME.to_string()),
+                    format!("allowed {allowed:?}, left out {shut:?}, a swap {swap:?}"),
+                )
+            },
+        ),
+        ("a held Escape asks for the game's menu once per press", {
+            // The keyboard's own presses go through `ui_input::gather`, as
+            // in `step`. Frames: the press, three repeats from the
+            // operating system, the release, a second press, then its
+            // release. Each frame's keys then go to `play_keys`.
+            use bevy::ecs::system::SystemState;
+            use bevy::input::keyboard::{Key as Logical, KeyboardInput};
+            use bevy::input::mouse::MouseWheel;
+            let mut world = World::new();
+            world.init_resource::<Messages<KeyboardInput>>();
+            world.init_resource::<Messages<MouseWheel>>();
+            let mut readers: SystemState<(
+                MessageReader<KeyboardInput>,
+                MessageReader<MouseWheel>,
+            )> = SystemState::new(&mut world);
+            let mut held = crate::ui_input::Held::default();
+            let mut ui = fresh();
+            let frames = [
+                Some((bevy::input::ButtonState::Pressed, false)),
+                Some((bevy::input::ButtonState::Pressed, true)),
+                Some((bevy::input::ButtonState::Pressed, true)),
+                Some((bevy::input::ButtonState::Pressed, true)),
+                Some((bevy::input::ButtonState::Released, false)),
+                Some((bevy::input::ButtonState::Pressed, false)),
+                Some((bevy::input::ButtonState::Released, false)),
+            ];
+            let asked: Vec<bool> = frames
+                .iter()
+                .map(|event| {
+                    if let Some((state, repeat)) = event {
+                        world.write_message(KeyboardInput {
+                            key_code: KeyCode::Escape,
+                            logical_key: Logical::Escape,
+                            state: *state,
+                            text: None,
+                            repeat: *repeat,
+                            window: Entity::PLACEHOLDER,
+                        });
+                    }
+                    world.resource_mut::<Messages<KeyboardInput>>().update();
+                    let Ok((mut typed, mut wheel)) = readers.get_mut(&mut world) else {
+                        return false;
+                    };
+                    let mut input = crate::ui_input::gather(
+                        None,
+                        None,
+                        &mut typed,
+                        &mut wheel,
+                        None,
+                        None,
+                        None,
+                        Vec2::ZERO,
+                        0.0,
+                        &mut held,
+                        &mut None,
+                        crate::input_devices::Reading::ALL,
+                    );
+                    let actions = crate::pad::Actions::default();
+                    play_keys(&mut ui, &mut input, Some(&actions), Some(&no_menu))
+                })
+                .collect();
+            sim::probe::check(
+                asked == [true, false, false, false, false, true, false]
+                    && ui.stack.top().is_none(),
+                format!("asked {asked:?}, on top {:?}", ui.stack.top()),
+            )
+        }),
+        ("the bar's tabs pass over the screens left out", {
+            use ui::screens::tabs;
+            let shut = vm_of;
+            let without = shut(None);
+            let all = shut(Some(&default));
+            let map_menu = shut(Some(&InGameScreens {
+                menu: false,
+                ..no_map.clone()
+            }));
+            let none = shut(Some(&InGameScreens::none()));
+            // The shoulders from the journal and from the equipment, and the
+            // map's and the options' buttons from the journal.
+            let swaps = |vm: &ViewModel| {
+                let mut next = Vec::new();
+                tabs::key(Key::NextTab, "journal", vm, &mut next);
+                let mut back = Vec::new();
+                tabs::key(Key::PrevTab, "equip", vm, &mut back);
+                let mut map = Vec::new();
+                tabs::press("BTN_MAP", "journal", vm, &mut map);
+                let mut options = Vec::new();
+                tabs::press("BTN_OPT", "journal", vm, &mut options);
+                let swapped = |out: &[ui::intent::Intent]| {
+                    out.iter().find_map(|intent| match intent {
+                        ui::intent::Intent::Swap(screen) => Some(*screen),
+                        _ => None,
+                    })
+                };
+                [
+                    swapped(&next),
+                    swapped(&back),
+                    swapped(&map),
+                    swapped(&options),
+                ]
+            };
+            let open = swaps(&without);
+            let left_out = swaps(&map_menu);
+            let alone = swaps(&none);
+            // The map's button and icon hidden, the journal's shown.
+            let hidden = |tag| tabs::state(tag, "journal", &map_menu).is_some_and(|s| s.hidden);
+            let buttons = [
+                hidden("BTN_MAP"),
+                hidden("LBLH_MAP"),
+                hidden("BTN_OPT"),
+                hidden("BTN_JOU"),
+            ];
+            sim::probe::check(
+                without.shut_screens.is_empty()
+                    && all.shut_screens.is_empty()
+                    && map_menu.shut_screens == ["map", "options_in_game"]
+                    && none.shut_screens.len() == HOTKEYS.len() + 1
+                    && open
+                        == [
+                            Some("map"),
+                            Some("options_in_game"),
+                            Some("map"),
+                            Some("options_in_game"),
+                        ]
+                    && left_out == [Some("equip"), Some("journal"), None, None]
+                    && alone == [None, None, None, None]
+                    && buttons == [true, true, true, false],
+                format!(
+                    "shut {:?}, swaps without the setting {open:?}, with the map and menu left out {left_out:?}, with none {alone:?}, hidden {buttons:?}",
+                    map_menu.shut_screens
+                ),
+            )
         }),
     ]
 }
@@ -3227,4 +4272,12 @@ pub fn world_rest_probes() -> sim::probe::Checks {
         ),
     ]);
     checks
+}
+
+/// A free pointer hidden: the pad hid it (`sim_host::pad_hides_pointer`),
+/// as no other owner hides a pointer it leaves free.
+pub(crate) fn pointer_hidden<'a>(cursors: impl IntoIterator<Item = &'a CursorOptions>) -> bool {
+    cursors
+        .into_iter()
+        .any(|cursor| cursor.grab_mode == bevy::window::CursorGrabMode::None && !cursor.visible)
 }

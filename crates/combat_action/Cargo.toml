@@ -1,0 +1,21 @@
+[package]
+name = "combat_action"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy_ecs.workspace = true
+collision.workspace = true
+combat_rules.workspace = true
+rules.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+
+[features]
+probes = ["sim_world/probes"]
+
+[lints]
+workspace = true

@@ -14,6 +14,10 @@ use wgpu::{BindingResource, BufferAddress, BufferUsages};
 
 use super::GpuArrayBufferable;
 
+// kjk: every buffer here is made with `RenderDevice::create_buffer_freeing`,
+// which frees the spare buffer and tries again when the driver refuses it,
+// so that a buffer is never smaller than its users count on (issue 1310).
+
 /// A structure for storing raw bytes that have already been properly formatted
 /// for use by the GPU.
 ///
@@ -157,7 +161,7 @@ impl<T: NoUninit> RawBufferVec<T> {
         let size = self.item_size * capacity;
         if capacity > self.capacity || (self.changed && size > 0) {
             self.capacity = capacity;
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.buffer = Some(device.create_buffer_freeing(&wgpu::BufferDescriptor {
                 label: make_buffer_label::<Self>(&self.label),
                 size: size as BufferAddress,
                 usage: BufferUsages::COPY_DST | self.buffer_usage,
@@ -386,7 +390,7 @@ where
         let size = size_of::<T::Blob>() * capacity;
         if capacity > self.capacity || (self.changed && size > 0) {
             self.capacity = capacity;
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.buffer = Some(device.create_buffer_freeing(&wgpu::BufferDescriptor {
                 label: make_buffer_label::<Self>(&self.label),
                 size: size as BufferAddress,
                 usage: BufferUsages::COPY_DST | self.buffer_usage,
@@ -612,7 +616,7 @@ where
 
         self.capacity = capacity;
         let size = u64::from(T::min_size()) as usize * capacity;
-        self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        self.buffer = Some(device.create_buffer_freeing(&wgpu::BufferDescriptor {
             label: make_buffer_label::<Self>(&self.label),
             size: size as BufferAddress,
             usage: BufferUsages::COPY_DST | self.buffer_usage,
@@ -796,7 +800,7 @@ where
 
         self.capacity = capacity;
         let size = self.item_size * capacity;
-        self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        self.buffer = Some(device.create_buffer_freeing(&wgpu::BufferDescriptor {
             label: make_buffer_label::<Self>(&self.label),
             size: size as BufferAddress,
             usage: BufferUsages::COPY_DST | self.buffer_usage,
@@ -886,12 +890,14 @@ where
 
         let size = size_of::<T>() * capacity;
         self.capacity = capacity;
-        self.buffer = Some(render_device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(&self.label),
-            size: size as u64,
-            usage: self.buffer_usages,
-            mapped_at_creation: false,
-        }));
+        self.buffer = Some(
+            render_device.create_buffer_freeing(&wgpu::BufferDescriptor {
+                label: Some(&self.label),
+                size: size as u64,
+                usage: self.buffer_usages,
+                mapped_at_creation: false,
+            }),
+        );
     }
 
     /// Writes the buffer to the GPU.

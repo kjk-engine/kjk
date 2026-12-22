@@ -1,23 +1,16 @@
 name: wasm-determinism
 
 # The WASM mod host on Linux, Windows and macOS (docs/WASM.md). Each system
-# builds the test guests and the sample mods Sith Bleed and Sith Bleed HUD from
-# source and runs the approved tests `phase2a3_wasm_host`, `phase2a3_wasm_mods`,
-# `phase2a3_mod_abi_layout`, `phase2a3_wasm_timing`, `phase3_handshake`,
-# `phase3_mod_notices`, `phase3_view_wasm` and `phase3_sample_view_mod`. It
-# then times the arena's step with WASM hooks and writes the times into the
-# job's summary. The tests pin the digests of the modules' bytes and of the
-# outputs and fuel of fixed calls, so each system fails on its own when its
-# outputs differ. The last job also compares the digest files of the three
-# systems line by line. `phase3_handshake` runs here too so the Windows path
-# and symbolic link checks run on all three operating systems. The `ci`
-# workflow's tests job does not build Wasmtime and skips the `wasm`-gated
-# targets, so this workflow runs them whenever the WASM host, ABI types,
-# sample mod files, sim hook and notice sources, manifest reader, test crate
-# helpers, trig imports, Rust toolchain, locked crate versions or this file
-# change, because a macOS minute counts ten times on GitHub's free plan. The
-# runners have no game data, so the probe group `sith bleed`, which needs a
-# KOTOR 2 install, does not run here.
+# builds the test guests and sample mods from source and runs the approved
+# WASM and script determinism tests. Because the tests pin the exact digests
+# of the modules' bytes, outputs and fuel, Linux alone catches digest
+# regressions on PRs in a few minutes; pushes to `main`, manual dispatches,
+# and PRs carrying the `cross-os` label run all three operating systems and
+# diff their digest files line by line.
+#
+# The non-gating timing benchmark (`phase2a3_wasm_timing::`) is opt-in via
+# `workflow_dispatch` (`timing: true`) instead of spending 9-13 minutes per
+# runner on every PR and push.
 on:
   push:
     branches: [main]
@@ -39,10 +32,11 @@ on:
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
-      - "crates/approved_tests/tests/phase2a3_*"
-      - "crates/approved_tests/tests/phase3_*"
-      - "crates/approved_tests/tests/phase4_*"
-      - "crates/approved_tests/tests/mod_*"
+      - "crates/approved_tests/tests/**/phase2a3_*"
+      - "crates/approved_tests/tests/**/phase3_*"
+      - "crates/approved_tests/tests/**/phase4_*"
+      - "crates/approved_tests/tests/**/mod_*"
+      - "crates/approved_tests/tests/wasm/main.rs"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
@@ -55,7 +49,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, closed, labeled]
     paths:
       - "crates/wasm_host/**"
       - "crates/script_host/**"
@@ -74,10 +68,11 @@ on:
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
-      - "crates/approved_tests/tests/phase2a3_*"
-      - "crates/approved_tests/tests/phase3_*"
-      - "crates/approved_tests/tests/phase4_*"
-      - "crates/approved_tests/tests/mod_*"
+      - "crates/approved_tests/tests/**/phase2a3_*"
+      - "crates/approved_tests/tests/**/phase3_*"
+      - "crates/approved_tests/tests/**/phase4_*"
+      - "crates/approved_tests/tests/**/mod_*"
+      - "crates/approved_tests/tests/wasm/main.rs"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
@@ -90,47 +85,101 @@ on:
       - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   workflow_dispatch:
+    inputs:
+      timing:
+        description: Run the step-time benchmark with WASM hooks (writes summary table)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
 
 concurrency:
   group: wasm-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
   # A missing wasm32-unknown-unknown target fails the test here instead of
   # skipping it.
   KJK_WASM_TESTS: required
 
 jobs:
+  plan:
+    name: select platforms
+    if: github.event.action != 'closed' && (github.event.action != 'labeled' || github.event.label.name == 'cross-os')
+    runs-on: ubuntu-latest
+    outputs:
+      os_matrix: ${{ steps.pick.outputs.os_matrix }}
+      cross_os: ${{ steps.pick.outputs.cross_os }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ contains(github.event.pull_request.labels.*.name, 'cross-os') }}" = "true" ]; then
+            echo 'os_matrix=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'cross_os=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os_matrix=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'cross_os=false' >> "$GITHUB_OUTPUT"
+          fi
+
   host:
     name: wasm host (${{ matrix.os }})
+    needs: plan
     if: github.event.action != 'closed'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJson(needs.plan.outputs.os_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # The order the pending bump files reached main numbers them.
           fetch-depth: 0
 
       # rust-toolchain.toml pins the version and lists the WASM target.
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      # Cache `target/` on Linux; Windows/macOS share the registry cache so we
+      # stay comfortably below GitHub's 10 GB repository cache limit.
+      - name: Restore cache
+        id: cache
+        uses: ./.github/actions/rust-target-restore
         with:
-          key: wasm-determinism
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm
+          restore-target: ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       # The approved tests' crate builds the audio crate, whose sound
-      # output links ALSA on Linux.
+      # output links ALSA on Linux; mold speeds up linking.
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      - name: Build WASM host and mod test binaries
+        run: cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test wasm --test phase4_script_determinism --test suite --no-run
 
       - name: WASM host and mod tests
         shell: bash
@@ -140,33 +189,41 @@ jobs:
           KJK_SCRIPT_DIGESTS: ${{ runner.temp }}/digests/scripts.txt
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          cargo test --release -p approved_tests --features wasm,script-mods --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 --test mod_hybrid_saber_blaster --test mod_predicted_motion_abi_v5 --test phase4_mod_rpc_determinism --test phase4_script_determinism --test phase4_interop_events --test phase4_save_lifecycle --test phase4_kjkmod_security --test phase4_net_mod_sync -- --nocapture
+          cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test wasm --test phase4_script_determinism -- --nocapture
+          cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test suite -- --nocapture phase2a3_mod_abi_layout:: phase3_handshake:: phase4_interop_events:: phase4_save_lifecycle:: phase4_kjkmod_security:: phase4_net_mod_sync::
 
-      # The step and rewind time of the proving ground with 40 and 160
-      # characters, with no hooks, a native hook and a WASM guest: a status
-      # hook on every character, Sith Bleed's damage hook in a lightsaber
-      # fight, and a lightsaber move hook in a fight and rewind
-      # (docs/wasm-host-findings.md). The tables go into the job's summary.
-      # A slow runner never fails the run, so this step may fail without
-      # failing the job.
+      # Opt-in timing table (`workflow_dispatch` with `timing: true`). Uses the
+      # exact same `--features wasm,script-mods` feature set as the step above
+      # so it never triggers a second compilation of `approved_tests`.
       - name: Step time with WASM hooks
+        if: github.event_name == 'workflow_dispatch' && inputs.timing
         continue-on-error: true
         shell: bash
         env:
           KJK_WASM_TIMING: ${{ runner.temp }}/timing.md
         run: |
-          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_timing -- --nocapture --test-threads=1
+          cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test wasm -- phase2a3_wasm_timing:: --nocapture --test-threads=1
           cat "$KJK_WASM_TIMING" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.cross_os == 'true'
         with:
           name: digests-${{ matrix.os }}
           path: ${{ runner.temp }}/digests
 
+      - name: Save target cache
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && runner.os == 'Linux'
+        uses: ./.github/actions/rust-target-save
+        with:
+          cache-key: ${{ steps.cache.outputs.cache-key }}
+          cache-prefix: ${{ steps.cache.outputs.cache-prefix }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   compare:
     name: equal digests on three systems
-    needs: host
-    if: github.event.action != 'closed'
+    needs: [plan, host]
+    if: github.event.action != 'closed' && needs.plan.outputs.cross_os == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -20,9 +20,9 @@ use asset_ja::fx::{self, Rng, Spawned};
 use bevy::prelude::*;
 use level_data::area::Effect as AreaEffect;
 
-use crate::combat_fx::{Burst, Bursts, FightDrawn};
+use crate::fight_effects::{Burst, Bursts, FightDrawn};
 use crate::level_data::LevelData;
-use crate::scene::SceneContent;
+use crate::scene::PrimaryScene;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{Effect, Effects, LoadedScene};
 use crate::viewer_ja::Files;
@@ -220,15 +220,16 @@ struct Paced {
 fn play(
     presented: Res<PresentedSnapshot>,
     swap: Option<Res<SceneSwap>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     cameras: Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
     mut paced: ResMut<Paced>,
     mut bursts: ResMut<Bursts>,
 ) {
-    let (Some(scene), Some(last)) = (scene, presented.1.last()) else {
+    let (Some(scene), Some(last)) = (primary.get(), presented.1.last()) else {
         return;
     };
-    let effects = &scene.0.ambient_effects;
+    let effects = &scene.ambient_effects;
     let generation = swap.as_ref().map(|swap| swap.generation);
     if paced.generation != generation || paced.next.len() != effects.len() {
         *paced = Paced {
@@ -246,7 +247,7 @@ fn play(
     let eye = cameras
         .iter()
         .next()
-        .map(|camera| crate::scene::game_to_bevy().inverse() * camera.translation());
+        .map(|camera| crate::scene::to_game_world(camera.translation(), origin.as_deref()));
     let Paced { next, names, .. } = &mut *paced;
     for ((effect, next), &name) in effects.iter().zip(next.iter_mut()).zip(names.iter()) {
         let near = eye.is_none_or(|eye| eye.distance(Vec3::from_array(effect.at)) <= REACH);

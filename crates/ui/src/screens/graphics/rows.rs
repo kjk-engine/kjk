@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 13] = [
+pub(super) const QUALITY: [Row; 14] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -143,6 +143,12 @@ pub(super) const QUALITY: [Row; 13] = [
         strings::FRAME_GEN,
         strings::FRAME_GEN_HELP,
         Kind::Step(Values::Choice(FRAME_GEN_CHOICES, "off")),
+    ),
+    row(
+        LOW_LATENCY_KEY,
+        strings::LOW_LATENCY,
+        strings::LOW_LATENCY_HELP,
+        Kind::Step(Values::Choice(LOW_LATENCY_CHOICES, "on")),
     ),
     row(
         SHADOWS_KEY,
@@ -309,15 +315,23 @@ const _: () = {
 };
 
 pub const FRAME_GEN_KEY: &str = "display.frame_gen";
+pub const LOW_LATENCY_KEY: &str = "display.low_latency";
 
 pub(super) const FRAME_GEN_CHOICES: &[(&str, &str)] = &[
     ("off", strings::FRAME_GEN_OFF),
     ("fsr3", strings::FRAME_GEN_FSR3),
 ];
 
+pub(super) const LOW_LATENCY_CHOICES: &[(&str, &str)] = &[
+    ("off", strings::LOW_LATENCY_OFF),
+    ("on", strings::LOW_LATENCY_ON),
+    ("boost", strings::LOW_LATENCY_BOOST),
+];
+
 /// The frame rate limits offered, from none up to the refresh rates of
 /// common screens.
-pub(super) const FRAME_LIMITS: &[&str] = &["0", "30", "60", "90", "120", "144", "165", "240"];
+pub(super) const FRAME_LIMITS: &[&str] =
+    &["0", "30", "60", "90", "120", "144", "165", "180", "240"];
 
 pub(super) const OVERLAY_KEYS: &[(&str, &str)] = &[
     ("off", strings::OVERLAY_OFF),
@@ -494,10 +508,13 @@ pub(super) const SSRS: &[(&str, &str)] = &[
     ("full", strings::SSR_FULL),
 ];
 
+/// Volumetrics. Ultra is offered only on a card that traces rays, in an area
+/// with a fog grid (`offered`).
 pub(super) const VOLUMETRICS: &[(&str, &str)] = &[
     ("off", strings::VOLUMETRICS_OFF),
     ("low", strings::VOLUMETRICS_LOW),
     ("high", strings::VOLUMETRICS_HIGH),
+    (ULTRA, strings::VOLUMETRICS_ULTRA),
 ];
 
 /// The anti-aliasing's methods, as the Anti-Aliasing row names them.

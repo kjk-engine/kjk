@@ -311,6 +311,10 @@ pub(crate) struct StimFx {
     using: Option<(u16, u64)>,
     lands: Option<u64>,
     seen_ms: u64,
+    /// Last `Pack::last` seen on the current character so Classic consumable
+    /// impacts (which stamp `pack.last` without staging `pack.using`) trigger
+    /// the screen effect once at their impact moment without firing on load.
+    last_use: Option<(u16, u64)>,
     /// The player's hit points and vitality on the last snapshot seen
     /// (hundredths).
     health: Option<i32>,
@@ -449,6 +453,7 @@ impl StimFx {
             self.using = None;
             self.lands = None;
             self.rose_at = None;
+            self.last_use = None;
         }
         self.watch(fighter, now_ms, on, casts);
     }
@@ -471,7 +476,19 @@ impl StimFx {
                     && (fighter.pack.using == self.using
                         || (fighter.pack.using.is_none() && until <= now_ms))
             })
-            .and_then(|((row, _), _)| use_of(row));
+            .and_then(|((row, _), _)| use_of(row))
+            .or_else(|| {
+                let prev = self.last_use?;
+                if fighter.alive()
+                    && fighter.pack.using.is_none()
+                    && fighter.pack.last != prev
+                    && fighter.pack.last.1 != 0
+                {
+                    use_of(fighter.pack.last.0)
+                } else {
+                    None
+                }
+            });
         let health = fighter.hp + fighter.pack.vitality.max(0);
         let hurt = self.health.is_some_and(|was| health < was);
         if hurt {
@@ -530,12 +547,13 @@ impl StimFx {
             &fighter.pack,
             self.rules.as_deref().unwrap_or(&rules::DEFAULTS),
         );
+        self.last_use = Some(fighter.pack.last);
         self.seen_ms = now_ms;
         self.health = Some(health);
     }
 }
 
-pub(crate) struct StimFxPlugin;
+pub struct StimFxPlugin;
 
 impl Plugin for StimFxPlugin {
     fn build(&self, app: &mut App) {

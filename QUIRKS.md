@@ -892,7 +892,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Status:     fixed (owner policy on net feel, 2026-10-01)
 - Ours:       `game::shots` (the own bolts from the predictions, their
   handover to the host's copy, their end on a body or wall), drawn by
-  `game::combat_fx`; the sim is unchanged.
+  `game_effects::combat_fx`; the sim is unchanged.
 - Evidence:   the same scene before and after at
   80, 150 and 250 ms round trip, and the joined player's counts (own bolts
   drawn, handed over, met, unfired).
@@ -907,7 +907,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   key; the hand comes up late with them.
 - Expected:   the effect at the key, as the cast's animation is.
 - Status:     fixed (owner policy on net feel, 2026-10-01)
-- Ours:       `game::force_view`, from the own character's predictions
+- Ours:       `game_effects::force_view`, from the own character's predictions
   (`shots::OwnFire::own`); its effect on others stays the authority's.
 - Evidence:   push and lightning from the joined
   player's own view at 80, 150 and 250 ms round trip, and on main (none
@@ -1047,7 +1047,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   fire sound) is left out. The one sound plays at gain 1.4
   (`combat_fx::FIRE_GAIN`), as loud as JA's stack at 60 frames a second,
   at any frame rate.
-- Ours:       `game::combat_fx` (`flash`, `place_flashes`); shots found
+- Ours:       `game_effects::combat_fx` (`flash`, `place_flashes`); shots found
   by `shots::shots` (`game::shot_fx` draws the ends and beams)
 - Evidence:   the player's Bryar fired five times on the course, recorded at 60 and 120
   frames a second: `sound.asked` 15 fire sounds for 5
@@ -1076,7 +1076,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   level's traces are already at hand in the view, cost about a microsecond,
   and need no render readback. Bodies are not collided with.
 - Ours:       `asset_ja::fx` (`Spawned::collide`, `Path`), called by
-  `game::combat_fx` (`draw`, its impacts)
+  `game_effects::combat_fx` (`draw`, its impacts)
 - Evidence:   a `kjk combat duel --only blocks` bout (saber defence 0) drawn back from
   a low camera, the same moment before and after (the sparks gone
   under the floor before, lying and hopping on it after). Cost, the bout's 4 hits each forced to the heaviest blood
@@ -1107,7 +1107,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   to that aim and kept upright, the other hand under it at the foregrip,
   each shot kicking as its blaster does; with it put away the torso
   plays the legs' part. Where bolts fly and hit is the sim's, unchanged.
-- Ours:       `game::combat_fx` (`Path::launch`), `cast::Guns`,
+- Ours:       `game_effects::combat_fx` (`Path::launch`), `cast::Guns`,
   `cast::gun_aim`, `weapons::GunShape`, `asset_ja::rig::Aim`
 - Evidence:   hold fire from the side, before
   and after, at quarter speed;
@@ -1858,7 +1858,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   the burn stays whole for ten seconds and then goes at once.
 - Expected:   the burn fading out over its last second, as the glow does.
 - Status:     reproduced
-- Ours:       `game::saber_marks::Marks::draw`
+- Ours:       `game_effects::saber_marks::Marks::draw`
 
 ### Q-0305 — a room the VIS leaves out is not drawn, even in plain sight
 
@@ -2083,7 +2083,18 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   TSL's astromech set attacks with the assassin droid's grunt. Each of
   these droids has its own recordings in the talk table, which no set
   plays.
-- Expected:   each set says its own recordings.
+  Some creature templates also name a whole set recorded for another
+  kind of body. K1's executable plays that set as it is and never
+  compares it with the body. TSL's executable was not checked. K1's insane
+  Selkath in the Hrakert Station (`man28_inssel` and its copies) name the
+  war droid's set (`c_drdwar`), so they shout, grunt and die like war
+  droids. A player reported this on Discord on 17 December 2026. K1's
+  generic war droids and Taris's rakghouls name the bantha's set. TSL's
+  astromechs on Peragus, the Harbinger, Telos and Nar Shaddaa name the
+  assassin droid's set. In all, 113 of K1's templates and 24 of TSL's do
+  this.
+- Expected:   each set says its own recordings, and each creature speaks
+  with the set recorded for its own body.
 - Status:     fixed (divergence, which the owner confirmed on 2026-11-12;
   the owner reported the Vulkar droids in GitHub issue 332): a set says
   each line in its own voice. The voice is the name its recordings share
@@ -2093,10 +2104,28 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   in order. A line in another voice plays the recording of the same kind
   in the set's voice, where the talk table has one. Every other set of
   both games is unchanged.
-- Ours:       `asset_odyssey::creature` (`own_line`, `sound_set_line`)
+  The template part is a second divergence, proposed on 2026-12-18 and
+  waiting on the owner's confirmation. A set is recorded for the bodies
+  whose model (`appearance.2da` `race` or `modela`) is its file's name.
+  A body's kinds are the `soundapptype` cells of every `appearance.2da`
+  row drawn with its models (humanoid, droid of each size, beast, and so
+  on). When a template's set is recorded for bodies of other kinds only,
+  the creature speaks with the set named after its own model, if that set
+  says any line. A set named after no body, a set recorded for a body of
+  the same kind (a human with another human's voice, a Mandalorian with a
+  dark Jedi's), a body with no set of its own (K1's Wookiees, Gizka and
+  turrets) and an own set with no line keep the template's set.
+- Ours:       `asset_odyssey::creature` (`own_line`, `sound_set_line`,
+  `body_sound_set`)
 - Evidence:   `kjk sim probes --only "sound sets"`: on K1's data sound set
   3 says `c_drdasasin_bat1`, `_atk1`, `_hit1` and `_dead`, and no line of
-  any set of either game plays a recording in another set's voice.
+  any set of either game plays a recording in another set's voice. K1's
+  `g_wardroid01` speaks with `c_drdwar`, `g_kinrath02` with `c_kinrath`
+  and `n_selkath` keeps `n_selkath`. TSL's `g_combatdroid01` speaks with
+  `c_drdsentry`. The approved test `creatures_speak_with_their_own_bodys_set`
+  checks K1's insane Selkath (`n_selkath`, pain grunts `n_selkath_hit1`
+  and `_hit2`, death cry `n_selkath_dead`), the war droid `man28_pdroid`
+  (`c_drdwar`) and TSL's Kelborn (keeps `n_darkjedim`).
 
 ### Q-0363 — KOTOR 2's dark body column for letter N
 
@@ -2564,7 +2593,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Expected:   K1 party members pay the truncated `forceadjust.2da` product without TSL's Charisma discount or minimum-1 floor; non-party casters pay the listed cost.
 - Status:     matched (Phase G, F4). K1 loads `forceadjust.2da` and applies it to party members only, truncates, and uses `world.force_costs.charisma_ease_k1` and `world.force_costs.least_k1` without TSL's Charisma ease, room rating, or Form multipliers.
 - Ours:       `fill` and `force_rules` in `session::sheets`, `ForceRules::cost_with_rules` in `sim::module`
-- Evidence:   `crates/approved_tests/tests/phase5_9g_force_rules.rs` (K1 and TSL alignment-cost rows).
+- Evidence:   `crates/approved_tests/tests/suite/phase5_9g_force_rules.rs` (K1 and TSL alignment-cost rows).
 
 ### Q-0743 — A Jedi's lightsaber specials are charged as if the pool were at most 40 points
 
@@ -3023,7 +3052,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Ours:       `game::scene::cull_rooms_at_cut`, `game::scene::cull_rooms`,
   `game::room_queries::is_cut`
 - Evidence:   `PARITY-FIXES.md` R4. The approved test `camera_cut_rooms` in
-  `crates/approved_tests/tests/phase5_8_parity_render.rs` runs the cut pass
+  `crates/approved_tests/tests/suite/phase5_8_parity_render.rs` runs the cut pass
   in a headless app. A camera moved 20 metres in the frame's late update
   shows the new view's rooms on that same frame, and a move of 0.8 metres
   leaves the rooms to the next frame.
@@ -3046,12 +3075,62 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Enemy Sighted or Mine Sighted pause within 5 seconds. The held pause
   fires 1 second later if no character that a player controls is in
   combat. Otherwise kjk drops it, and the next enemy or mine pauses the
-  game as usual. The numbers are `door_delay_ms` and `door_recheck_ms` in
-  the Classic mod's `rules/rtwp.toml`.
-- Ours:       `mods/kotor-classic-rtwp/wasm/src/sighted.rs`,
+  game as usual. The numbers are `rtwp.pauses.door_delay_ms` and
+  `rtwp.pauses.door_recheck_ms` in `data/rules/rtwp.toml`.
+- Ours:       `crates/combat_rtwp/src/sighted.rs`,
   `sim::world::sim_v7::door_used` (`combat_ctx_flags::DOOR_USED`)
 - Evidence:   `PARITY-FIXES.md` R15, "Door actions delay the pause" and
   "Other differences". The approved test `enemy_sighted_table` in
-  `crates/approved_tests/tests/phase5_8_parity_combat.rs` checks that a
+  `crates/approved_tests/tests/suite/phase5_8_parity_combat.rs` checks that a
   held pause fires after 1 second out of combat, that it is dropped in
   combat, and that the next enemy then pauses the game.
+
+### Q-NNNN — The Handmaiden's surrender reply leads to the imprisonment
+
+- Reference:  TSL (Obsidian's data in `data/dialogs.bif`, conversation
+  `handmaiden.dlg`). The executable plays that data as it is. Aspyr's
+  Steam release for macOS also has a corrected copy of this conversation,
+  `handmaiden.DLG`, in the game's `override` folder. kjk reads that folder,
+  so an install with the corrected copy never meets this block. An install
+  without it, or whose `override` folder was emptied, plays the data in
+  `dialogs.bif`.
+- Behaviour:  when the party first enters the Telos academy (`262tel`), the
+  Handmaiden says "Lay down your weapons and you shall not be harmed."
+  (entry 310). One of the player's replies is "All right - we mean no
+  harm." (reply 464, talk-table line 132352). That reply runs
+  `a_262imprison` with its first parameter at 0, a step the script does
+  nothing for, and it links to no entry. The conversation then ends. The
+  two other replies that give up the weapons, "Very well. I did not come
+  here to do battle." (reply 467) and "I'll play along... for now."
+  (reply 470), run the script's step 1 (a fade out) and lead to entry 314.
+  That entry runs step 2. Step 2 puts Atton and Kreia in their cells and
+  sets the global `262TEL_Atton_Talk` to 1. Its silent reply runs step 3,
+  in which Atton starts his conversation `262atton`. After reply 464 none
+  of this happens. `262TEL_Atton_Talk` stays 0, so Atton's conversation
+  only offers its two "[Cheat Node]" replies. Kreia's conversation in the
+  prison (`262kreia`) begins only when `262TEL_Atton_Talk` is 2, and it is
+  the only way to free the party (`262TEL_CNPC_Freed`). The Ebon Hawk's
+  ramp refuses to take off without the party ("You'll need your companions
+  to fly the ship."). The game cannot go on.
+- Expected:   reply 464 imprisons the party as replies 467 and 470 do.
+  In Aspyr's corrected copy, this reply calls `a_262imprison` at step 1,
+  keeps its light-side point and links to entry 314. TSLRCM's copy of
+  `handmaiden.dlg` does the same.
+- Status:     proposed, waiting on the owner's approval. kjk copies the
+  script call and the link of reply 467 onto reply 464, as Aspyr's and
+  TSLRCM's copies do. The reply keeps its light-side point (`a_givelight`). The
+  change is made only on a conversation named `handmaiden` whose replies
+  464 and 467 and entry 314 have the talk-table lines, scripts and links
+  described above. Aspyr's copy, TSLRCM's copy and any other mod's file
+  under that name keep their own data.
+- Ours:       `sim::script::dialogue::fixes` (`surrender_leads_to_imprisonment`),
+  applied by `Library::with_dialogues`
+- Evidence:   `kjk sim probes --only "academy surrender"`, and the approved
+  test `academy_surrender`. In `handmaiden`, the reply leads to entry 314
+  and the imprisonment runs its steps 1, 2 and 3. Under another name the
+  conversation ends after the reply with step 0. Discord report
+  1583052303894847599 (17 December 2026): the player's save has no
+  `262TEL_Atton_Talk` and no `262TEL_CNPC_Freed` among its globals,
+  Atton offers only the "[Cheat Node]" replies, and the party is empty.
+  Players of the original game report the same block on the Obsidian
+  forums and on Steam.

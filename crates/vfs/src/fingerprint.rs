@@ -5,7 +5,8 @@
 //! Covered: exactly the files the resolvers read (see `covered`), the
 //! Steam Workshop items' with the game folder's (`covered_in_item`), and
 //! the items' load order. Player data, configs and executables are not game
-//! data here and are left out.
+//! data here and are left out. So is a Jedi Academy archive that holds only
+//! menus (`menus_archive`).
 //! Every covered file is hashed whole with BLAKE3. The per-file hash is
 //! cached by (path, size, modification time), so a second run reads only
 //! what changed.
@@ -65,6 +66,15 @@ pub fn covered(game: Game, key: &str) -> bool {
         }
         Game::JediAcademy => key.strip_prefix("base/").is_some_and(crate::ja::game_data),
     }
+}
+
+/// Whether the file at `key` is a Jedi Academy archive that holds only
+/// menus (`ja::menus_only`). Such an archive is left out of the
+/// fingerprint, so a Mac and a Windows install of the game match.
+fn menus_archive(game: Game, key: &str, path: &Path) -> bool {
+    game == Game::JediAcademy
+        && key.strip_prefix("base/").is_some_and(crate::ja::root_pk3)
+        && crate::ja::menus_only(path)
 }
 
 /// Whether a lowercased path inside a Workshop item's folder is game data
@@ -897,7 +907,8 @@ pub fn world_fingerprint(
 }
 
 /// The fingerprint from the cache alone, or `None` when any covered file is
-/// missing from it or has changed. Reads no file contents.
+/// missing from it or has changed. Reads no file contents, except the file
+/// lists of Jedi Academy's archives (`menus_archive`).
 pub fn fingerprint_cached(
     game: Game,
     index: &DirIndex,
@@ -1015,6 +1026,7 @@ fn compute(
         .map(|(key, path, size, modified)| (key.to_string(), path, size, modified))
         .chain(items)
         .filter(|(key, _, _, _)| scope != Scope::World || in_world(game, key))
+        .filter(|(key, path, _, _)| !menus_archive(game, key, path))
     {
         let (size, modified) = resolve_meta(path, size, modified)?;
         let hash = old

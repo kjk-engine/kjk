@@ -5,6 +5,7 @@ pub mod action_bar;
 pub mod arena_line;
 pub mod arena_panel;
 pub mod bark;
+pub mod bind_more;
 pub mod campaign;
 pub mod catalogue_list;
 pub mod chargen;
@@ -36,12 +37,17 @@ pub mod message;
 pub mod new_or_load;
 pub mod options;
 pub mod options_in_game;
+pub mod pad_menu;
+pub mod pad_presets;
+pub mod pad_unsaved;
 pub mod pages;
 pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
+pub mod save_groups;
 pub mod save_load;
+pub mod section_filter;
 pub mod status_summary;
 pub mod store;
 pub mod tab;
@@ -170,6 +176,12 @@ pub const SCREENS: &[Registered] = &[
     worded("save_name", |then, _| {
         boxed(save_load::SaveName::new(then?))
     }),
+    worded("save_delete", |then, _| {
+        boxed(save_groups::DeleteSaves::new(then?))
+    }),
+    worded("save_rename", |then, _| {
+        boxed(save_groups::RenameBox::new(then?)?)
+    }),
     worded("inventory", |then, _| match then {
         Some(item) => boxed(tab::Tab::new(pages::Inventory::at_datapad(
             item.parse().ok()?,
@@ -179,14 +191,44 @@ pub const SCREENS: &[Registered] = &[
     worded("key_entry", |then, vm| {
         boxed(key_mapping::KeyEntry::new(then?, vm))
     }),
+    worded(bind_more::ASK, |then, _| boxed(bind_more::Ask::new(then?)?)),
+    worded(bind_more::CHOOSE, |then, vm| {
+        boxed(bind_more::Choose::new(then?, vm)?)
+    }),
     worded(key_mapping::DISCARD, |then, _| {
-        boxed(key_mapping::Discard::new(then?))
+        boxed(pad_unsaved::Ask::keys(then?))
     }),
     screen(combat_options::NAME, |_| {
         boxed(combat_options::CombatOptions::default())
     }),
-    screen("options_keymap", |vm| {
+    screen(key_mapping::NAME, |vm| {
         boxed(key_mapping::KeyMapping::new(vm))
+    }),
+    screen(key_mapping::MOUSE, |vm| {
+        boxed(key_mapping::KeyMapping::mouse(vm))
+    }),
+    // The controller menu's Bindings and Layout tabs, by their names
+    // alone, or showing an action the other tab showed (`pad_menu::show`).
+    worded(pad_menu::BINDINGS, |then, vm| {
+        boxed(key_mapping::KeyMapping::pad_showing(vm, then))
+    }),
+    worded(pad_presets::NAME, |then, vm| {
+        boxed(pad_presets::PadPresets::showing(vm, then))
+    }),
+    worded(pad_presets::CONFIRM, |then, vm| {
+        boxed(pad_presets::Confirm::new(then?, vm)?)
+    }),
+    worded(pad_presets::RENAME, |then, vm| {
+        boxed(pad_presets::Rename::new(then?, vm)?)
+    }),
+    worded(pad_unsaved::SAVE_AS, |then, vm| {
+        boxed(pad_unsaved::SaveAs::new(then.unwrap_or(""), vm))
+    }),
+    worded(pad_unsaved::PENDING, |then, vm| {
+        boxed(pad_unsaved::Ask::pending(then.unwrap_or(""), vm)?)
+    }),
+    worded(pad_unsaved::UNAPPLIED, |then, vm| {
+        boxed(pad_unsaved::Ask::unapplied(then?, vm)?)
     }),
     screen(graphics::GRAPHICS, |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),
@@ -248,6 +290,18 @@ pub const SCREENS: &[Registered] = &[
     screen("loading", |_| boxed(loading::Loading)).stands_in(loading::stand_in),
     screen("lobby", |vm| boxed(lobby::Lobby::new(vm))).stands_in(lobby::stand_in),
     screen("report", |_| boxed(report::Report::default())),
+    // The box that says which controller actions an update left without a
+    // button (`pad_menu::UNBOUND_NOTICE`), over the controller menu.
+    // The box that says once, over the main menu, that an update made the
+    // controller's bindings Default (`pad_menu::ORIGINAL_NOTICE`).
+    screen(pad_menu::ORIGINAL_BOX, |_| {
+        boxed(message::Message::new(&pad_menu::original_words()))
+    }),
+    screen(pad_menu::UNBOUND_BOX, |vm| {
+        boxed(message::Message::new(&pad_menu::unbound_words(
+            &pad_menu::unbound_labels(vm),
+        )))
+    }),
     screen("message", |vm| {
         boxed(message::Message::new(
             vm.session.error.as_deref().unwrap_or(""),
@@ -255,7 +309,6 @@ pub const SCREENS: &[Registered] = &[
     }),
     page("options"),
     page("options_gameplay"),
-    page("options_mouse"),
     page("options_controller"),
     page("options_aim_assist"),
     page("options_aim_hip"),
@@ -468,15 +521,68 @@ pub(crate) fn as_tall(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str
     }
 }
 
-/// `gui`'s control `tag` made shorter by the height of the control `like`
-/// and `gap`: room under it for one such control. Nothing without either.
-pub(crate) fn shorter_by(gui: &mut fmt_odyssey::gui::Gui, tag: &str, like: &str, gap: i32) {
-    let Some(by) = gui.find(like).map(|like| like.extent.height + gap) else {
+/// `gui`'s controls `pairs` two to a row (left, right) between the
+/// controls `after` and `before`: each row as wide as `after`, its two
+/// controls `gap` apart, and each as tall as it was. The rows share the
+/// room from `gap` under `after` to `gap` over `before`, each in the
+/// middle of its share. Nothing without both.
+pub(crate) fn pairs_between(
+    gui: &mut fmt_odyssey::gui::Gui,
+    pairs: &[(&str, &str)],
+    (after, before): (&str, &str),
+    gap: i32,
+) {
+    let (Some(after), Some(before)) = (
+        gui.find(after).map(|after| after.extent),
+        gui.find(before).map(|before| before.extent),
+    ) else {
+        return;
+    };
+    let start = after.top + after.height + gap;
+    let foot = before.top - gap;
+    let rows = pairs.len().max(1) as i32;
+    let share = (foot - start + gap) / rows;
+    let half = (after.width - gap) / 2;
+    for (row, (left, right)) in (0..).zip(pairs) {
+        for (tag, at) in [(left, after.left), (right, after.left + half + gap)] {
+            if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == *tag) {
+                let height = control.extent.height;
+                control.extent.top = start + row * share + (share - gap - height).max(0) / 2;
+                control.extent.left = at;
+                control.extent.width = half;
+            }
+        }
+    }
+}
+
+/// `gui`'s control `tag` made taller or shorter, its top kept, so that its
+/// foot stands `gap` over the top of the control `to`: a box grown down to
+/// the control under it. Nothing without both.
+pub(crate) fn reach_to(gui: &mut fmt_odyssey::gui::Gui, (tag, to): (&str, &str), gap: i32) {
+    let Some(to) = gui.find(to).map(|to| to.extent.top) else {
         return;
     };
     if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == tag) {
-        control.extent.height -= by;
+        control.extent.height = to - gap - control.extent.top;
     }
+}
+
+/// `gui`'s controls `tags` moved up or down together, so that the last of
+/// them ends at the foot of the box `within`, as far above it as the
+/// box's first control `top` is under its top. Nothing without them.
+pub(crate) fn to_foot(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], (within, top): (&str, &str)) {
+    let (Some(last), Some(within), Some(top)) = (
+        tags.last()
+            .and_then(|tag| gui.find(tag))
+            .map(|last| last.extent),
+        gui.find(within).map(|within| within.extent),
+        gui.find(top).map(|top| top.extent),
+    ) else {
+        return;
+    };
+    let margin = top.top - within.top;
+    let by = within.top + within.height - margin - (last.top + last.height);
+    shift(gui, tags, by);
 }
 
 /// `gui`'s controls `tags` moved `by` pixels down (up below 0).
@@ -573,5 +679,44 @@ pub(crate) fn look_like(gui: &mut fmt_odyssey::gui::Gui, (tag, like): (&str, &st
             moveto: control.moveto.take(),
             ..like
         };
+    }
+}
+
+/// How tall the rows of the item lists are drawn, as a share of the height
+/// their layout gives them: seven ninths. Five ninths (the share measured
+/// on KOTOR 2's save list) made them too short, and the full height too
+/// tall, so the share is halfway between. kjk's save list keeps the row
+/// height its layout gives it.
+pub(crate) const ITEM_ROW_SHARE: f32 = 7.0 / 9.0;
+
+/// Makes the rows of the item lists named `tags` in `gui`
+/// `ITEM_ROW_SHARE` of the height their layout gives them.
+/// The icon beside each row's words is as tall as its row, so it shrinks
+/// with it. A KOTOR 1 item row (`ProtoItem`) keeps its height.
+pub fn fit_item_rows(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str]) {
+    use fmt_odyssey::gui::{Control, Kind};
+    fn find<'a>(controls: &'a mut [Control], tag: &str) -> Option<&'a mut Control> {
+        for control in controls {
+            if control.tag == tag {
+                return Some(control);
+            }
+            if let Some(found) = find(&mut control.children, tag) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for tag in tags {
+        let Some(proto) = find(&mut gui.controls, tag).and_then(|list| list.proto.as_deref_mut())
+        else {
+            continue;
+        };
+        if proto.kind == Kind::ProtoItem {
+            continue;
+        }
+        let tall = (proto.extent.height as f32 * ITEM_ROW_SHARE).round() as i32;
+        if tall > 0 {
+            proto.extent.height = tall;
+        }
     }
 }

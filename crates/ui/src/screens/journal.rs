@@ -7,7 +7,8 @@
 //! KOTOR 2's journal sets up only its Time, Name and Planet buttons: the
 //! layout's Priority button is never shown. Its sort by planet puts the
 //! higher `planetary.2da` rows first, and quests of one planet the latest
-//! updated first.
+//! updated first. A pad's triggers step its sorts, as they step the
+//! Abilities page's Skills, Powers and Feats.
 
 use fmt_odyssey::gui::Control;
 
@@ -36,6 +37,10 @@ enum Sort {
 }
 
 impl Sort {
+    /// Its buttons, in the order the triggers step them (`Page::tabs`), as
+    /// they step the Abilities page's Skills, Powers and Feats.
+    const BUTTONS: [&'static str; 3] = ["BTN_FILTER_TIME", "BTN_FILTER_NAME", "BTN_FILTER_PLANET"];
+
     fn of(tag: &str) -> Option<Sort> {
         match tag {
             "BTN_FILTER_TIME" => Some(Sort::Time),
@@ -89,6 +94,12 @@ impl Page for Journal {
     const NAME: &'static str = "journal";
     const LAYOUT: &'static str = "journal";
 
+    /// The sorts: the triggers (L2, R2) step Time, Name and Planet,
+    /// around.
+    fn tabs(&self) -> Vec<&'static str> {
+        Sort::BUTTONS.to_vec()
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let listed = self.listed(vm);
         // It opens on the first quest listed until another is chosen.
@@ -121,6 +132,9 @@ impl Page for Journal {
             "BTN_FILTER_NAME" => self.sort_button(Sort::Name, None),
             "BTN_FILTER_PLANET" => self.sort_button(Sort::Planet, Some(lines::PLANET)),
             "BTN_FILTER_PRIORITY" => hidden(),
+            // A game built on kjk that leaves the messages out hides their
+            // button.
+            "BTN_MESSAGES" if vm.shut("messages") => hidden(),
             _ => ControlState::default(),
         }
     }
@@ -153,5 +167,12 @@ impl Page for Journal {
 
     fn first_focus(&self) -> Option<&str> {
         Some("LB_ITEMS")
+    }
+
+    /// The first quest; with none, Messages Log, else Close.
+    fn first_focuses(&self, _: &ViewModel) -> Vec<String> {
+        ["LB_ITEMS", "BTN_MESSAGES", "BTN_EXIT"]
+            .map(str::to_string)
+            .to_vec()
     }
 }

@@ -251,6 +251,16 @@ impl Screen for Workbench {
         if self.lab { "chemical" } else { "component" }
     }
 
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[RECIPES, CARRIED]);
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match &vm.workbench {
             Some(bench) => self.state_in(&control.tag, bench),

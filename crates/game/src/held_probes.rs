@@ -42,12 +42,7 @@ fn moving_shot_keeps_legs() -> Result<String, String> {
     };
     let resolver = crate::k1_open(&index, None)?;
     let ir = viewer::model(&resolver, HK)?.ok_or(format!("{HK}: no model"))?;
-    let clips = viewer::scripted_clips(
-        &mut BTreeMap::new(),
-        &resolver,
-        (vfs::Game::Kotor1, false),
-        &ir,
-    )?;
+    let clips = viewer::scripted_clips(&mut BTreeMap::new(), &resolver, false, &ir)?;
     let node = |name: &str| {
         ir.nodes
             .iter()
@@ -117,12 +112,7 @@ fn clips_handed_on_cover() -> Result<String, String> {
     };
     let resolver = crate::k1_open(&index, None)?;
     let ir = viewer::model(&resolver, BODY)?.ok_or(format!("{BODY}: no model"))?;
-    let clips = viewer::scripted_clips(
-        &mut BTreeMap::new(),
-        &resolver,
-        (vfs::Game::Kotor1, false),
-        &ir,
-    )?;
+    let clips = viewer::scripted_clips(&mut BTreeMap::new(), &resolver, false, &ir)?;
     let once = (clips.iter())
         .map(|&(animation, _)| animation)
         .find(|&animation| {

@@ -392,9 +392,20 @@ pub struct PhotoMode {
     /// The seconds a resume owed for a break photo mode called has waited
     /// for the break to show (`break_on_leave`), while one is owed.
     owed: Option<f32>,
+    /// A run's commands hide the player's own character, photo mode on or
+    /// off (`ui photo own hide`), for a film the camera makes alone.
+    own_hidden: bool,
+    /// The corner line is never shown (`set_quiet`).
+    quiet: bool,
 }
 
 impl PhotoMode {
+    /// The perf server's pictures: no corner line, as after it has faded,
+    /// so a picture needs no wait for it.
+    pub(crate) fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+
     pub fn is_on(&self) -> bool {
         self.on.is_some()
     }
@@ -425,7 +436,7 @@ impl PhotoMode {
 
     /// Whether the player's own character is hidden.
     pub(crate) fn hides_own(&self) -> bool {
-        self.on.is_some_and(|photo| photo.hide_own)
+        self.own_hidden || self.on.is_some_and(|photo| photo.hide_own)
     }
 
     /// The frame's actions while photo mode is on: play has none then.
@@ -464,10 +475,11 @@ impl PhotoMode {
     /// A run's request (`ui photo …`): `on`, `on X Y Z PITCH YAW [FOV]`
     /// (metres in game space, degrees), `off`, `speed
     /// stopped|tenth|quarter|normal`, `hide` (the own character hidden or
-    /// shown), `step` (one tick of a stopped replay), and `fly FORWARD
-    /// RIGHT UP [TURN_RIGHT TURN_DOWN]` (the move held, each from -1 to 1,
-    /// and the turn in degrees a second; `fly 0 0 0` lets go). False for
-    /// anything else.
+    /// shown), `own hide` and `own show` (the own character hidden or shown
+    /// whether photo mode is on or not), `step` (one tick of a stopped
+    /// replay), and `fly FORWARD RIGHT UP [TURN_RIGHT TURN_DOWN]` (the move
+    /// held, each from -1 to 1, and the turn in degrees a second; `fly 0 0
+    /// 0` lets go). False for anything else.
     pub(crate) fn script(&mut self, words: &[&str]) -> bool {
         let numbers: Option<Vec<f32>> = words
             .iter()
@@ -486,6 +498,10 @@ impl PhotoMode {
             }
             (["off"], _) => Ask::Off,
             (["hide"], _) => Ask::HideOwn,
+            (["own", "hide" | "show"], _) => {
+                self.own_hidden = words[1] == "hide";
+                return true;
+            }
             (["step"], _) => Ask::Step,
             (["speed", word], _) => match Speed::named(word) {
                 Some(speed) => Ask::Speed(speed),
@@ -572,6 +588,15 @@ pub fn off(photo: Option<Res<PhotoMode>>) -> bool {
     photo.is_none_or(|photo| !photo.is_on())
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut r) = world.get_resource_mut::<PhotoMode>() {
+        *r = PhotoMode::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Replay>() {
+        *r = Replay::default();
+    }
+}
+
 /// One replay tick asked for by the step control, and whether a replay
 /// plays (`sim_host` says so each frame).
 #[derive(Resource, Default)]
@@ -617,7 +642,7 @@ impl Controls<'_, '_> {
             })
         };
         let pad = |button: GamepadButton| {
-            (self.pads.iter()).any(|(pad, _)| {
+            (self.pads.iter()).any(|(_, pad, _)| {
                 if just {
                     pad.just_pressed(button)
                 } else {
@@ -645,7 +670,7 @@ impl Controls<'_, '_> {
         let bound_held = |action: Action| read.iter().any(|(of, on, _)| *of == action && *on);
         let axis = |plus: bool, minus: bool| f32::from(i8::from(plus) - i8::from(minus));
         let either = |key: f32, other: f32| if key != 0.0 { key } else { other };
-        let wheel = crate::pick_view::turned(&mut self.wheel);
+        let wheel = crate::hud_api::wheel_turned(&mut self.wheel);
         let mouse = crate::sim_host::mouse_look(
             self.motion.as_deref(),
             self.feel.as_deref(),
@@ -688,7 +713,7 @@ pub(crate) struct Play<'w> {
     loading: Option<Res<'w, crate::sim_host::Loading>>,
     picture: Option<Res<'w, crate::lifecycle_view::Picture>>,
     culling: Option<Res<'w, crate::scene::Culling>>,
-    scene: Option<Res<'w, crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene<'w>,
 }
 
 impl Play<'_> {
@@ -724,8 +749,8 @@ impl Play<'_> {
         let area = self
             .culling
             .as_ref()
-            .zip(self.scene.as_ref())
-            .and_then(|(culling, scene)| culling.area(&scene.0.rooms));
+            .zip(self.primary.get())
+            .and_then(|(culling, scene)| culling.area(&scene.rooms));
         Limits {
             area,
             soles: self
@@ -950,7 +975,7 @@ pub(crate) fn photo_keys(
     let fade = ((on.idle - LINE_AFTER) / LINE_FADE).clamp(0.0, 1.0);
     ui.photo = Some(ui::screens::photo::Lines {
         words: line_words(on.speed, state, keys.device),
-        alpha: if photo.shot == Shot::None {
+        alpha: if photo.shot == Shot::None && !photo.quiet {
             1.0 - fade
         } else {
             0.0
@@ -990,10 +1015,18 @@ pub(crate) fn hide_own(
 /// corner line is already hidden for that frame, but the screens' image can
 /// still hold what an earlier frame drew, and a notice or a screen could be
 /// up. Nothing of the interface is in the picture.
-fn bare_shot(photo: Res<PhotoMode>, mut composites: Query<&mut crate::ui_composite::UiComposite>) {
+///
+/// The frame captured for a save's screenshot (`save_shot::Taking`) shows
+/// the world alone too.
+fn bare_shot(
+    photo: Res<PhotoMode>,
+    saving: Option<Res<crate::save_shot::Taking>>,
+    mut composites: Query<&mut crate::ui_composite::UiComposite>,
+) {
+    let bare = photo.taking || saving.is_some_and(|taking| taking.0);
     for mut composite in &mut composites {
-        if composite.bare != photo.taking {
-            composite.bare = photo.taking;
+        if composite.bare != bare {
+            composite.bare = bare;
         }
     }
 }

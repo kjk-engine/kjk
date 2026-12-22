@@ -246,6 +246,29 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (`launcher/build.rs`); `--no-default-features --features probes` builds
   without it, and so does the release (`cargo xtask dist`, docs/RELEASE.md),
   which ships no Valve code.
+- **By join code (`io::relay`, the `relay` feature, on by default and included in release packages)**:
+  beside UDP and Steam, a host opens a short room code (`XXX-XXX`, e.g.
+  `K7P-4MX`) backed by the $0 Cloudflare STUN-only signaling Worker in
+  `services/relay-signal/` (`https://relay.kjkengine.com`, running on
+  Cloudflare Workers Free Plan). The Worker only swaps STUN/LAN UDP candidates
+  and ephemeral X25519 public keys. The host keeps a WebSocket open to its
+  room, and the room sends each guest over it the moment the guest is ready
+  (`services/relay-signal/README.md` explains the steps and the free plan's
+  limits). Zero gameplay traffic touches the Worker, and no TURN relay is
+  used. Both peers discover their public UDP endpoint through two STUN
+  servers, `stun.cloudflare.com:3478` and `stun.l.google.com:19302` (no port
+  forwarding required). The host asks again every 20 seconds, which keeps its
+  NAT mapping open, and publishes a changed address. A guest waits 20 seconds
+  for the host to answer. Both perform directional challenge-nonce UDP hole-punching (`KJKP`),
+  with challenged address migration if a NAT mapping rebinds mid-session. Every
+  `Peer::Relay` datagram (`KJKE`) is encrypted (`X25519` + full-transcript
+  `BLAKE3` KDF + `ChaCha20-Poly1305` with a 64-packet anti-replay window).
+  Because public keys are exchanged via the signaling Worker without
+  out-of-band verification, encryption protects against network eavesdroppers
+  rather than a compromised signaling Worker, and joining reveals the host's
+  public/LAN IP candidates to anyone with the code. Override the signaling URL
+  with `KJK_RELAY_URL` / `--relay-url`, or disable automatic menu-lobby join
+  codes with `KJK_RELAY=0`.
 - Refused players are told why: another build, "Your KOTOR files do not match
   the host's. The override folder differs.", "the host's 3 seats are all taken". The data
   compared is each game's world groups alone
@@ -277,7 +300,7 @@ Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame i
 
 At runtime, the host emits a rate-limited `ServerEvent::ModComponentBudget` warning (at occurrences 1, 10, 100, ...) whenever a single mod's changed component sections exceed 1,024 bytes on a snapshot frame (`MOD_COMPONENT_FRAME_WARN_BYTES`). `kjk net bandwidth` reports each mod's component sections under its own `mod component: <mod_id>` group.
 
-Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/phase2b_bandwidth.rs`):
+Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/suite/phase2b_bandwidth.rs`):
 
 | Case | Entities | Downlink (mean / max) | Added by mod | Avg frags/frame | Single-datagram |
 |---|---:|---:|---:|---:|---:|
@@ -299,6 +322,8 @@ In `PROTOCOL_VERSION = 17`, the co-op handshake compares only simulation-affecti
 
 `Welcome` includes `allow_client_mods: bool`. The host defaults `allow_client_mods` to `false` on duel and other player-against-player stages (`FriendlyFire::Full`) and to `true` on co-op stages (`FriendlyFire::Off` and `FriendlyFire::Area`). A host can override the default with `kjk host --allow-client-mods=true` or `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host refuses any remote guest whose `ClientModsSummary::count` is above 0 with `Refusal::ClientMods` (wire code 15, with the count), the refused guest lists its own active client-only mods in the refusal message, and the host does not mount its own `[view_wasm]` mods.
 
+In `PROTOCOL_VERSION = 22`, `Welcome` also carries `ja_assets: bool`, `Lobby` carries `ja_assets: bool`, and each lobby `Slot` carries `has_ja: bool`. The lobby itself never requires Jedi Academy so players with and without Jedi Academy can gather together. A host with Jedi Academy can cycle Combat Rules between Jedi Academy, Advanced, and Classic KOTOR (No JA); a host without Jedi Academy is locked to Classic KOTOR (No JA). If a JA-enabled mode is selected while any joined guest lacks Jedi Academy, Start is blocked until the host switches to Classic KOTOR (No JA). When the session begins, `Server::begin` re-checks every lobby guest's stored credentials against the session's final credentials (which include Jedi Academy only when `ja_assets` is `true`). When `ja_assets` is `false`, both the host and every guest load strictly JA-free Classic KOTOR stand-ins so their animation digests and presentation match.
+
 Authority-only discrete mod events (`Notice::Mod`) are packed per seat per tick into one reliable `Message::ModNotices` (wire ID 24, exempt from `needs_settled_ring`) that includes the tick, the scene epoch, and up to 16 notices. The host checks per-mod notice payload bytes per seat per tick against `MOD_COMPONENT_FRAME_WARN_BYTES` (1,024 bytes) for `ServerEvent::ModComponentBudget`. While a seat's connection has queued control messages, at least 128 reliable messages in flight (half of `MAX_IN_FLIGHT`), or at least half of `MAX_WINDOW_BYTES` in flight, the host drops that seat's mod notices, counts the drops in `ConnectionStats::mod_notices_dropped`, and emits `ServerEvent::ModNoticesDropped` at most once per second per seat. Every server control message (`Welcome`, `Level`, `Installing`, `Hold`, `Installed`, `Resume`, `Notice`, `Screen`, `Sound`, `Explosion`, `Lobby`, `Start`, `Closed`) uses a 64-entry per-connection FIFO queue flushed ahead of keyframes, save copies, and mod notices when the reliable window is full, and the host disconnects the peer if its control queue stays blocked for 4 seconds or overflows. On the guest side, `Client` drops any `Message::ModNotices` whose epoch does not match the current scene epoch, and `IncomingModNotices` releases each current-epoch batch when the presented snapshot reaches that batch's tick.
 
 ## Commands
@@ -312,6 +337,8 @@ kjk host --stage end_m01aa --arrive wp_player01 [--seats 3] [--guests companions
 kjk host --load 0001 [--seats 3]   # host a save (`KJK_SAVES`) instead of a stage; its guests take its companions
 kjk host --stage end_m01aa --steam   # Steam friends join too, no port forwarded
 kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join "Bastila"
+kjk host --stage end_m01aa --relay [--relay-url URL]  # short join code (`XXX-XXX`), direct UDP hole-punching
+kjk join K7P-4MX [--relay-url URL]                     # or `code:K7P-4MX`
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo

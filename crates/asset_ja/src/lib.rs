@@ -178,6 +178,7 @@ pub fn model(glm: &Glm, gla: &Gla, skin: &BTreeMap<String, String>) -> ModelIr {
         });
     }
     ModelIr {
+        id: 0,
         name: glm.name.clone(),
         supermodel: None,
         nodes,

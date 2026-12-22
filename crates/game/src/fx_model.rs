@@ -18,9 +18,9 @@ use sim::minigame::Anim;
 use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
-use crate::material::{AreaLight, OdysseyMaterial, Surface};
-use crate::model_fx::{self, Chunk, Lit, ModelFx, Spray};
-use crate::scene::{SceneModel, Spawner, Stores};
+use crate::model_fx::{self, Chunk, FxLooks, Lit, ModelFx, Spray};
+use crate::model_spawn::SpawnModel;
+use crate::scene::SceneModel;
 use crate::transforms::Transforms;
 use crate::viewer::{self, Placed};
 
@@ -231,16 +231,14 @@ impl Spawned {
     }
 }
 
-/// What spawning needs: the spawner (its textures), the model stores, the
-/// heat hazes' materials, the textures read, the area's light, whether the
-/// scene is lit, the root to spawn under, and the emitters' seeds, drawn
-/// on.
-pub(crate) struct Spawning<'a, 'w, 's> {
-    pub spawner: Spawner<'a>,
-    pub stores: Stores<'a>,
+/// What spawning needs: the spawner of the batch (its textures and the
+/// area's light, `model_spawn::SpawnModels::spawner`), the heat hazes'
+/// materials, the textures read, whether the scene is lit, the root to spawn
+/// under, and the emitters' seeds, drawn on.
+pub struct Spawning<'a, 'w, 's> {
+    pub spawner: Box<dyn SpawnModel + 'a>,
     pub hazes: &'a mut Assets<HeatHazeMaterial>,
     pub textures: &'a BTreeMap<String, TextureIr>,
-    pub area: AreaLight,
     pub lit: bool,
     pub root: Entity,
     pub seed: u32,
@@ -252,7 +250,6 @@ impl Spawning<'_, '_, '_> {
     pub fn spawn(&mut self, model: Model, hidden: bool) -> Spawned {
         let (entity, nodes) = self.spawner.model(
             self.commands,
-            &mut self.stores,
             (&model.placed, usize::MAX, !self.lit),
             (self.root, Transform::IDENTITY),
         );
@@ -261,12 +258,10 @@ impl Spawning<'_, '_, '_> {
         if hidden {
             self.commands.entity(entity).insert(Visibility::Hidden);
         }
-        let sprays = model_fx::sprays(
-            (&model.fx, &model.placed.ir, &model.chunks),
-            (&self.spawner.textures, self.textures, &self.area),
-            &mut self.stores,
-            self.hazes,
+        let sprays = self.spawner.sprays(
             self.commands,
+            (&model.fx, &model.placed.ir, &model.chunks),
+            self.hazes,
             self.root,
             &mut self.seed,
         );
@@ -553,15 +548,24 @@ pub fn node_matrix(
     model_fx::node_matrix((&spawned.model.placed.ir, &spawned.nodes), index, local)
 }
 
-/// What drawing a model's effects reads and writes.
+/// How far a call to `Drawing::sides` got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SidesSet {
+    /// The model's meshes do not stand yet, or no material plugin runs, so
+    /// nothing changed.
+    Waiting,
+    /// The meshes have materials of their own, but at least one of them
+    /// found no slot and kept the sides it had.
+    Partly,
+    /// Every mesh has a material of its own and took the sides.
+    All,
+}
+
+/// What drawing a model's effects reads and writes, beside its materials,
+/// which it changes through `model_fx::FxLooks`.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Drawing<'w, 's> {
     pub transforms: Query<'w, 's, &'static Transform>,
-    children: Query<'w, 's, &'static Children>,
-    mesh_materials: Query<'w, 's, &'static mut MeshMaterial3d<OdysseyMaterial>>,
-    materials: ResMut<'w, Assets<OdysseyMaterial>>,
-    animated: Option<ResMut<'w, crate::material::Animated>>,
-    moving: Option<ResMut<'w, crate::scene::AnimatedMaterials>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
     pub visibility: Query<'w, 's, &'static mut Visibility>,
@@ -572,28 +576,30 @@ impl Drawing<'_, '_> {
     /// what they were, blended (a co-op race's ghosts, M10); its keyed
     /// meshes made after take theirs from these. Whether its meshes stood
     /// yet: none the frame it is spawned.
-    pub fn fade(&mut self, spawned: &Spawned, alpha: f32) -> bool {
-        let meshes: Vec<Entity> = spawned
-            .nodes
-            .iter()
-            .filter_map(|node| self.children.get(*node).ok())
-            .flat_map(|kids| kids.iter())
-            .filter(|kid| self.mesh_materials.contains(*kid))
-            .collect();
-        for entity in &meshes {
-            let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
-                continue;
-            };
-            let Some(mut faded) = self.materials.get(&handle.0).cloned() else {
-                continue;
-            };
-            faded.params.tint.w *= alpha;
-            if faded.surface.is_opaque() {
-                faded.surface = Surface::Blend;
-            }
-            handle.0 = self.materials.add(faded);
-        }
-        !meshes.is_empty()
+    pub fn fade(&mut self, looks: &mut dyn FxLooks, spawned: &Spawned, alpha: f32) -> bool {
+        looks.fade(&spawned.nodes, alpha)
+    }
+
+    /// `spawned`'s meshes drawn from both sides. Their front faces are
+    /// drawn at `front` times their alpha, and their back faces at `back`
+    /// times theirs (`game_render::material::GpuAnimated::sides`). On the `first` call
+    /// each mesh takes a material of its own, so the other copies of the
+    /// model are drawn as before. A mesh whose clips key its alpha already
+    /// has a material of its own (`Lit`), and it keeps it, so its clips
+    /// must have begun (`begin_effects`) before the first call. A mesh is
+    /// drawn from both sides only once its sides are set. Where no material
+    /// plugin runs, or no slot is left, the mesh stays as it was, and a
+    /// later call sets it. The meshes do not stand on the frame the model
+    /// is spawned.
+    pub fn sides(
+        &mut self,
+        looks: &mut dyn FxLooks,
+        spawned: &Spawned,
+        first: bool,
+        sides: (f32, f32),
+    ) -> SidesSet {
+        let keyed = spawned.lit.as_deref().unwrap_or(&[]);
+        looks.sides(&spawned.nodes, keyed, first, sides)
     }
 
     /// What `spawned`'s clips key beyond places and turns at `now_ms`, `dt`
@@ -607,31 +613,34 @@ impl Drawing<'_, '_> {
     /// space (`facing`).
     pub fn effects(
         &mut self,
+        looks: &mut dyn FxLooks,
         spawned: &mut Spawned,
         surfaces: Option<model_fx::Surfaces>,
         (now_ms, dt): (f64, f32),
         facing: (Vec3, Vec3),
     ) {
-        let mut begun = self.begin_effects(spawned, (now_ms, dt));
+        let mut begun = self.begin_effects(looks, spawned, (now_ms, dt));
         step_sprays(&mut begun, surfaces, dt, facing);
-        self.finish_effects(begun);
+        self.finish_effects(looks, begun);
     }
 
     /// Does the first part of `effects`. It keys the clips on the model's
     /// meshes and emitters, and it finds where each emitter stands.
     pub fn begin_effects<'a>(
         &mut self,
+        looks: &mut dyn FxLooks,
         spawned: &'a mut Spawned,
         (now_ms, dt): (f64, f32),
     ) -> Begun<'a> {
         spawned.with_anims(|spawned, anims| {
-            self.begin_effects_of(spawned, anims, (now_ms, dt));
+            self.begin_effects_of(looks, spawned, anims, (now_ms, dt));
         });
         Begun { spawned }
     }
 
     fn begin_effects_of(
         &mut self,
+        looks: &mut dyn FxLooks,
         spawned: &mut Spawned,
         anims: &[Anim],
         (now_ms, dt): (f64, f32),
@@ -645,22 +654,16 @@ impl Drawing<'_, '_> {
             .is_ok_and(|v| *v != Visibility::Hidden);
         if spawned.lit.is_none() {
             let model = &spawned.model;
-            spawned.lit = model_fx::own_materials(
+            spawned.lit = looks.own_materials(
                 (&model.fx, &model.placed.ir, &spawned.nodes),
                 &spawned.glows,
-                &self.children,
-                (
-                    &mut self.mesh_materials,
-                    &mut self.materials,
-                    self.moving.as_deref_mut(),
-                ),
             );
         }
         for lit in spawned.lit.iter_mut().flatten() {
             for playing in ended.iter().chain(&playing) {
                 lit.key(&spawned.model.fx, playing.name, playing.at);
             }
-            lit.show(&mut self.materials, self.animated.as_deref_mut());
+            looks.show(lit);
         }
         let transforms = &self.transforms;
         let local = |e: Entity| transforms.get(e).ok().map(|t| t.to_matrix());
@@ -706,14 +709,14 @@ impl Drawing<'_, '_> {
     /// Does the last part of `effects`. It puts each spray's mesh in
     /// place, keeps what its glowing particles light, and shows or hides
     /// the spray.
-    pub fn finish_effects(&mut self, Begun { spawned }: Begun) {
+    pub fn finish_effects(&mut self, looks: &mut dyn FxLooks, Begun { spawned }: Begun) {
         spawned.glowing.clear();
         for (spray, step) in spawned.sprays.iter_mut().zip(&mut spawned.steps) {
-            if let Some(laid) = step.laid.take() {
-                spray.put(
-                    laid,
-                    (&mut self.meshes, &mut self.buffers, &mut self.materials),
-                );
+            if let Some(laid) = step.laid.take()
+                && let Some((material, change)) =
+                    spray.put(laid, (&mut self.meshes, &mut self.buffers))
+            {
+                looks.change_spray(material, change);
             }
             spawned.glowing.extend(step.glow.take());
             let drawn = if step.runs && !spray.is_empty() {
@@ -737,6 +740,10 @@ pub struct Begun<'a> {
 }
 
 impl Begun<'_> {
+    pub fn spawned(&self) -> &Spawned {
+        self.spawned
+    }
+
     /// Its sprays lit by the room's light at their emitters, `dt` seconds
     /// on (`particle_light`). `globals` says where the entities its sprays
     /// hang from are.

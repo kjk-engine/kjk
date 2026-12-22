@@ -50,6 +50,7 @@
 //!   K1's handler asks `k_ai_master` for the round; its `ActionAttack`
 //!   becomes the mind's target for a round (`Intent`, `world::minds`).
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
@@ -130,11 +131,7 @@ pub(crate) struct Clicked(pub Vec<(SimId, SimId)>);
 #[derive(Resource, Default)]
 pub(crate) struct Used(pub Vec<(SimId, SimId)>);
 
-/// Whom the step's powers reached (`world::powers`): the caster, the one
-/// reached, the `spells.2da` row, whether harmful; for `ScriptSpellAt`
-/// (what KOTOR's impact script signals, `EventSpellCastAt`). Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct SpellsAt(pub Vec<SpellAt>);
+pub(crate) use sim_world::{SpellAt, SpellsAt};
 
 /// The powers cast this step whose rows have impact scripts (C10): they
 /// run first in the scripts' step (`script::run_due`). Authority only.
@@ -241,16 +238,7 @@ impl MoveMeter {
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
 /// Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct Spent(pub Vec<(crate::snapshot::SimId, u16)>);
-
-#[derive(Clone, Copy)]
-pub(crate) struct SpellAt {
-    pub caster: SimId,
-    pub target: SimId,
-    pub row: u16,
-    pub harmful: bool,
-}
+pub(crate) use sim_world::Spent;
 
 /// The scripts' state, what they did, and what they want of the world.
 #[derive(Resource, Default)]
@@ -412,12 +400,34 @@ fn struck_with(state: &mut State, by: u32) {
     };
 }
 
-/// Whether a script's attack waits in `who`'s action queue (`ActionAttack`).
-fn attacking(state: &State, who: ObjectId) -> bool {
+/// Whether a script's attack in `who`'s action queue (`ActionAttack`) is
+/// under way, so that a use by `who` waits behind it. A player's body that
+/// a script told to strike a door or placeable strikes it only while it
+/// stands within reach of it (`View::strikes_object`). Farther away, that
+/// attack waits until the player walks back. A use does not wait behind
+/// such an attack, because the use would then wait as long as the attack
+/// does, which may be for good. On TSL's Peragus, a player who picked
+/// "[Destroy the console]" at the shift console and walked off before the
+/// hidden object beside it broke could use no console or workbench in the
+/// area again (issue 1267).
+fn attacking(view: &View, state: &State, who: ObjectId, book: &rules::RuleBook) -> bool {
     use script::actions::Action;
+    let body = view.thing(who);
+    let waits_for_legs = |target: ObjectId| {
+        body.is_some_and(|body| {
+            body.kind.is_none()
+                && view
+                    .thing(target)
+                    .is_some_and(script::Thing::struck_as_object)
+                && !view.strikes_object(body, target, book)
+        })
+    };
     state.actions.get(&who.0).is_some_and(|queue| {
-        (queue.iter())
-            .any(|queued| matches!(queued.action, Action::Attack { .. } | Action::Bash { .. }))
+        queue.iter().any(|queued| match queued.action {
+            Action::Attack { target, .. } => !waits_for_legs(target),
+            Action::Bash { .. } => true,
+            _ => false,
+        })
     })
 }
 
@@ -557,8 +567,10 @@ pub(super) fn scripts(
         ResMut<MoveMeter>,
         Res<super::minigame::Struck>,
     ),
-    (casts, presses, begun, ordered, let_go, mut shot): (
+    (casts, mut bolt_casts, mut scene_strikes, presses, begun, ordered, let_go, mut shot): (
         Res<Casts>,
+        ResMut<sim_world::Casts>,
+        ResMut<sim_world::SceneStrikes>,
         Res<super::covert::Presses>,
         Res<Rounds>,
         Res<Ordered>,
@@ -597,7 +609,39 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Drain combat-stage impact casts and replay any scripted strike removals
+    // performed during `combat.bolts` before early-returning on scriptless levels.
+    let bolt_casts: Vec<script::Cast> = bolt_casts
+        .0
+        .drain(..)
+        .map(|cast| script::Cast {
+            caster: ObjectId(cast.caster.0),
+            row: cast.row,
+            target: cast.target.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+            at: cast.at,
+            caught: cast.caught.into_iter().map(|id| ObjectId(id.0)).collect(),
+            rolled: Vec::new(),
+            from_item: cast.from_item,
+            area_effect: None,
+        })
+        .collect();
+    for idx in scene_strikes.removed.drain(..) {
+        if idx < scripts.state.strikes.len() {
+            scripts.state.strikes.remove(idx);
+        }
+    }
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
+        // Run power hooks on scriptless or arena casts (such as Classic casts
+        // and shaped mod powers) even when no module script library is loaded.
+        if !hooks.power.is_empty() && !shaped.0.is_empty() {
+            crate::hooks::run_power(
+                &hooks.power,
+                &shaped.0,
+                |_| true,
+                &mut scripts.state,
+                clock.time_ms,
+            );
+        }
         return;
     };
     let scripts = &mut *scripts;
@@ -669,7 +713,19 @@ pub(super) fn scripts(
                     .filter(|fighting| {
                         fighting.0.covert.stealth || fighting.0.covert.opener_until >= now
                     })
-                    .map(|_| skill(crate::combat::sheet::skills::STEALTH).unwrap_or(0)),
+                    .map(|_| {
+                        let tsl = crate::combat::passive::Game::named(&module.game)
+                            == crate::combat::passive::Game::Tsl;
+                        crate::stealth::rank_with_rules(
+                            Some(library),
+                            &worn,
+                            &now_sheet,
+                            crate::combat::sheet::skills::STEALTH,
+                            tsl,
+                            book,
+                        )
+                        .clamp(i16::MIN as i32, i16::MAX as i32) as i16
+                    }),
                 awareness: skill(crate::combat::sheet::skills::AWARENESS).unwrap_or(0),
                 in_combat: fighting.is_some_and(|fighting| fighting.0.combat_until > now),
                 still,
@@ -1383,6 +1439,7 @@ pub(super) fn scripts(
         .0
         .iter()
         .cloned()
+        .chain(bolt_casts)
         .chain(used_items)
         .chain(talents)
         .collect();
@@ -1459,7 +1516,7 @@ pub(super) fn scripts(
                     .fraction
             })
         });
-        (1.0 - there - back).max(0.0) * length
+        (1.0 - there - back).fmax(0.0) * length
     };
     perceive(
         &view,
@@ -1607,10 +1664,12 @@ pub(super) fn scripts(
         }
         if view.thing(object).and_then(|thing| thing.kind) == Some(ObjectKind::Door) {
             doors.push((object, player));
-        } else if attacking(state, player) {
+        } else if attacking(&view, state, player, book) {
             // A use while a script has the user attacking waits behind the
             // attack, as KOTOR queues a click behind the character's
             // actions. The script that hears the blow can then clear it.
+            // An attack the player stands too far away to strike does not
+            // count (`attacking`).
             // Peragus's turbolift console is destroyed by an attack on a
             // hidden object beside it (`a_bash_console`). The blow's script
             // (`k_destroytu`) clears the player's actions and starts the
@@ -1955,6 +2014,9 @@ pub(super) fn scripts(
         move_meter.swap_into(&mut scripts.report);
         move_meter.finish(&mut scripts.report, &scripts.state);
     }
+    // A story restore's load is over once its first step's scripts have
+    // run: from now on `GetLoadFromSaveGame` returns 0 again.
+    scripts.state.load_from_save = false;
     // The power hooks on the casts of mod rows that have a shape and no
     // impact script. Each such row is a Force power, since its shape is one.
     if !hooks.power.is_empty() && !shaped.0.is_empty() {
@@ -2639,6 +2701,7 @@ impl SimWorld {
                 }
             }
         }
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// Where scripted moves route objects now (units), by id.
@@ -2795,7 +2858,7 @@ impl SimWorld {
                     .filter_map(|(number, facts)| Some((*ids.get(&number)?, facts)))
                     .collect();
                 let book = self.world.resource::<super::RuleBookRes>().0.clone();
-                let balanced = come_alive(state, library, &placed, &book);
+                let balanced = come_alive(state, library, &placed, &book, true);
                 self.balance(balanced);
             }
             let mut players: Vec<(u8, ObjectId)> = self
@@ -2852,6 +2915,7 @@ impl SimWorld {
             }
         }
         self.world.insert_resource(carried);
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// The creatures `come_alive` found scaled take their scaled sheets,
@@ -2890,27 +2954,53 @@ impl SimWorld {
 
     /// The module's saved objects reconciled with its data (`report`): its
     /// new placements come alive, in their order, as on a first arrival.
+    /// The creatures a story restore kept (`Report::resumed`) take their
+    /// templates' items and KOTOR II's enemy scaling, but run no spawn
+    /// script, and then the hit points the story gave them.
     pub(crate) fn reconciled_with(&mut self, report: crate::reconcile::Report) {
         let level = self.level().clone();
         if let Some(library) = level.scripts() {
-            let mut added: Vec<(u32, u32, std::sync::Arc<crate::module::ObjectData>)> = self
-                .world
-                .query::<(&Id, &Object)>()
-                .iter(&self.world)
-                .filter(|(id, _)| report.added.contains(&id.0))
-                .filter_map(|(id, object)| Some((object.index, id.0.0, object.facts.clone()?)))
-                .collect();
-            added.sort_by_key(|(number, _, _)| *number);
-            let placed: Vec<(u32, &crate::module::ObjectData)> = added
-                .iter()
-                .map(|(_, id, facts)| (*id, facts.as_ref()))
-                .collect();
+            let resumed: Vec<SimId> = report.resumed.iter().map(|(id, _)| *id).collect();
+            let added = self.facts_of(&report.added);
+            let kept = self.facts_of(&resumed);
             let book = self.world.resource::<super::RuleBookRes>().0.clone();
             let state = &mut self.world.resource_mut::<Scripts>().into_inner().state;
-            let balanced = come_alive(state, library, &placed, &book);
+            let mut balanced = come_alive(state, library, &placed_of(&added), &book, true);
+            balanced.extend(come_alive(state, library, &placed_of(&kept), &book, false));
             self.balance(balanced);
+            let hurt: Vec<(SimId, i32)> = report
+                .resumed
+                .iter()
+                .filter_map(|(id, hp)| Some((*id, (*hp)?)))
+                .collect();
+            for (id, mut fighting) in self
+                .world
+                .query::<(&Id, &mut Fighting)>()
+                .iter_mut(&mut self.world)
+            {
+                if let Some(&(_, hp)) = hurt.iter().find(|(of, _)| *of == id.0) {
+                    fighting.0.hp = hp;
+                }
+            }
         }
         self.world.resource_mut::<super::Module>().reconciled = Some(report);
+    }
+
+    /// The facts of the objects `ids` names, with each one's number and
+    /// id, in their numbers' order.
+    fn facts_of(
+        &mut self,
+        ids: &[SimId],
+    ) -> Vec<(u32, u32, std::sync::Arc<crate::module::ObjectData>)> {
+        let mut found: Vec<_> = self
+            .world
+            .query::<(&Id, &Object)>()
+            .iter(&self.world)
+            .filter(|(id, _)| ids.contains(&id.0))
+            .filter_map(|(id, object)| Some((object.index, id.0.0, object.facts.clone()?)))
+            .collect();
+        found.sort_by_key(|(number, _, _)| *number);
+        found
     }
 
     /// The saved continuations dropped as this world loaded or entered its
@@ -2938,22 +3028,33 @@ impl SimWorld {
     }
 }
 
+/// Each object of `found` (`SimWorld::facts_of`) as its id and facts.
+fn placed_of(
+    found: &[(u32, u32, std::sync::Arc<crate::module::ObjectData>)],
+) -> Vec<(u32, &crate::module::ObjectData)> {
+    found
+        .iter()
+        .map(|(_, id, facts)| (*id, facts.as_ref()))
+        .collect()
+}
+
 /// Placements come alive (each its entity's id and facts): every one's
-/// starting items (I19), then the creatures' spawn scripts. What it gives
-/// back is each creature KOTOR II's enemy scaling grows, with its sheet so
-/// scaled (`combat::balance`), for the caller to put on it before those
-/// scripts run (`SimWorld::balance`).
+/// starting items (I19), then, with `spawns`, the creatures' spawn
+/// scripts. What it gives back is each creature KOTOR II's enemy scaling
+/// grows, with its sheet so scaled (`combat::balance`), for the caller to
+/// put on it before those scripts run (`SimWorld::balance`).
 fn come_alive(
     state: &mut State,
     library: &crate::script::Library,
     placed: &[(u32, &crate::module::ObjectData)],
     book: &rules::RuleBook,
+    spawns: bool,
 ) -> Vec<(u32, Sheet, u8)> {
     for (id, facts) in placed {
         let creature = facts.kind == crate::module::ObjectKind::Creature;
         state.stock(library, *id, &facts.inventory, creature);
     }
-    for (id, facts) in placed {
+    for (id, facts) in placed.iter().filter(|_| spawns) {
         if let Some(script) = Hook::Spawn.of(facts) {
             state.pending.push(Pending::new(script, ObjectId(*id)));
         }

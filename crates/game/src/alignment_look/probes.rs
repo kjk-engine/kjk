@@ -165,7 +165,7 @@ fn placed() -> Result<String, String> {
     let mut models = Vec::new();
     let view = CreatureLoad::default()
         .place_appearance(
-            (&resolver, game),
+            &resolver,
             (
                 K1_PLAYER,
                 (Some(CLOTHES), creature::Dressing::Changed),

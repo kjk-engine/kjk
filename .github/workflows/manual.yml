@@ -1,9 +1,8 @@
 name: manual
 
-# Started by hand: Actions → manual → Run workflow. macOS minutes count ten
-# times and Windows minutes twice against a private repo's allowance, so
-# the monthly run (the 1st) is the approved tests alone: the sim's hash and
-# the network on Windows and macOS (Decision 3), without clippy.
+# Started by hand: Actions -> manual -> Run workflow. The monthly run (the 1st)
+# runs the approved tests alone on Windows and macOS (Decision 3), without
+# clippy, using `--profile ci-test` so determinism results match Linux `ci.yml`.
 on:
   schedule:
     - cron: "0 6 1 * *"
@@ -22,6 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   # Each job builds once (as ci.yml).
   CARGO_INCREMENTAL: 0
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
   platforms:
@@ -41,15 +41,38 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      # Share only the cargo registry cache so manual runs never evict CI's
+      # Linux target caches under GitHub's 10 GB cache limit.
+      - name: Restore registry cache
+        uses: ./.github/actions/rust-target-restore
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: manual-platforms
+          restore-target: "false"
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
 
       # The sim must reach the same state on every platform (Decision 3):
-      # sim_determinism requires bumps/SIM_HASH. No Bevy is built here; the
-      # screenshot job builds and links kjk on each platform.
+      # sim_determinism requires bumps/SIM_HASH. Uses `--profile ci-test` to
+      # match Linux `ci.yml`.
       - name: approved tests
-        run: cargo test --release -p approved_tests
+        run: cargo test --profile ci-test -p approved_tests
 
       # On Windows `--all-features` takes in `dlss`, which builds against
       # NVIDIA's SDK; on macOS the feature builds nothing.
@@ -80,19 +103,39 @@ jobs:
       - name: Linux packages
         if: runner.os == 'Linux'
         run: >
-          sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev
+          sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev
           libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libudev-dev mesa-vulkan-drivers xvfb
 
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore registry cache
+        uses: ./.github/actions/rust-target-restore
         with:
-          key: screenshot
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: manual-screenshot
+          restore-target: "false"
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
 
       - name: build
-        run: cargo build -p launcher --features bevy/bevy_ci_testing,bevy/png
+        run: cargo build --profile ci-smoke -p launcher --features bevy/bevy_ci_testing,bevy/png
 
       - name: run (Linux)
         if: runner.os == 'Linux'
@@ -100,14 +143,14 @@ jobs:
         env:
           CI_TESTING_CONFIG: .github/ci-screenshot.ron
           KJK_SOFTWARE_RENDERER: "1"
-        run: xvfb-run -s "-screen 0 1280x720x24" ./target/debug/kjk 2>&1 | tee kjk.log
+        run: xvfb-run -s "-screen 0 1280x720x24" ./target/ci-smoke/kjk 2>&1 | tee kjk.log
 
       - name: run
         if: runner.os != 'Linux'
         shell: bash
         env:
           CI_TESTING_CONFIG: .github/ci-screenshot.ron
-        run: ./target/debug/kjk 2>&1 | tee kjk.log
+        run: ./target/ci-smoke/kjk 2>&1 | tee kjk.log
 
       - uses: actions/upload-artifact@v4
         if: always()

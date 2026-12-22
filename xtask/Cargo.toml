@@ -11,7 +11,7 @@ blake3.workspace = true
 bumps.workspace = true
 # `cargo xtask console` writes docs/CONSOLE.md from the table of commands.
 commands.workspace = true
-image = { workspace = true, features = ["ico"] }
+image.workspace = true
 # `cargo xtask publish-lights`: reads a mod's lighting and area files.
 level_data.workspace = true
 # `cargo xtask replay-corpus`: its list, manifest and verdict.

@@ -19,7 +19,7 @@
 //! and plans the module on a thread of its own (the sim's level and the
 //! scene: `lifecycle::Installer`). Once it is ready the plan is committed
 //! (the world swaps in one call, recorded as an install), the new scene
-//! replaces the old (`SceneContent`, `SceneSwap`), and stepping goes on
+//! replaces the old (`ActiveScenes`, `SceneSwap`), and stepping goes on
 //! from the tick it stopped at. A transition that fails to plan (its
 //! module, arriving at its tag) is not asked for again; the world goes on
 //! where it is. A replay installs the modules its recording did, after
@@ -55,7 +55,7 @@ use sim::{
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
-use crate::scene::{Headless, SceneContent};
+use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
@@ -488,10 +488,70 @@ impl Waited {
     }
 }
 
-/// The world waits this frame (a movie up, a break): every sound but the
-/// beds is paused where it was (`sound`).
+/// The world waits this frame (a movie up, a break), or a menu that holds
+/// the world is on screen: every sound but the beds is paused where it was
+/// (`sound`). A menu pauses the sounds from the frame it opens, even while
+/// the world still steps to take an action that was waiting.
 #[derive(Resource, Default)]
 pub struct Frozen(pub bool);
+
+/// Where a menu that holds the world is in its opening (`advance`). The
+/// step that its opening sends (`ScreenOpened`) is heard, as the world's
+/// sounds of the same moment are: a container's lid opening as its screen
+/// comes up. Once that step has landed, the menu keeps the world's sounds
+/// paused through every step a later action of the menu takes (a page
+/// turned to, an item equipped), which is not heard.
+#[derive(Resource, Default)]
+pub struct MenuHush {
+    /// An action of the menu has waited for its step since it opened.
+    waited: bool,
+    /// That step has landed: the world's sounds stay paused from here.
+    settled: bool,
+}
+
+impl MenuHush {
+    /// Notes this frame's menu, `shown` (one that holds the world is
+    /// open) with an action of it waiting for its step or not, and gives
+    /// whether the menu keeps the world's sounds paused this frame.
+    pub(crate) fn step(&mut self, shown: bool, action_waiting: bool) -> bool {
+        if !shown {
+            *self = MenuHush::default();
+        } else if action_waiting {
+            self.waited = true;
+        } else if self.waited {
+            self.settled = true;
+        }
+        shown && self.settled
+    }
+
+    /// The probe of `step`: a menu opened, its opening's step, two pages
+    /// turned to and the menu closed, then opened again.
+    #[cfg(feature = "probes")]
+    pub(crate) fn probe() -> Result<String, String> {
+        let mut hush = MenuHush::default();
+        // (shown, an action waiting, the world's sounds paused by the menu)
+        let frames = [
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ];
+        let wrong: Vec<usize> = (frames.iter().enumerate())
+            .filter(|(_, (shown, waiting, paused))| hush.step(*shown, *waiting) != *paused)
+            .map(|(frame, _)| frame)
+            .collect();
+        sim::probe::check(
+            wrong.is_empty(),
+            format!("the opening's step heard, later steps paused; wrong frames {wrong:?}"),
+        )
+    }
+}
 
 /// The moment heard and shown (ms): the game's (`view_ms`) plus the time
 /// the world waited for movies.
@@ -507,9 +567,15 @@ pub fn shown_ms(presented: &Presented, waited: Option<&Waited>) -> f64 {
 #[derive(Resource)]
 pub struct SceneSwap {
     pub generation: u32,
+    /// Monotonic session counter: increments ONLY on a true session reset
+    /// (new game, save reload, menu return), NOT on ordinary module transitions.
+    pub session_generation: u32,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
+    /// Module archive resolver already opened off-thread by `Installer::prepare`,
+    /// handed straight to `dialogue_view` to avoid main-thread archive opens.
+    pub resolver: Option<Arc<vfs::resolver::Resolver>>,
 }
 
 /// The loading screen's state, for the view that draws it
@@ -680,6 +746,14 @@ pub fn sync_look_to_rig(look: &mut Look, rig_yaw_deg: f32, view_offset_deg: [f32
     }
     look.yaw = rig_yaw_deg - view_offset_deg[1];
     look.pitch = (-view_offset_deg[0]).clamp(-pitch_limit(), pitch_limit());
+}
+
+/// Computes world view angles `[pitch, yaw, roll]` from `look` and the body's
+/// `view_offset_deg`, matching `sim::motion::view_of`.
+pub fn look_view_angles(look: Look, view_offset_deg: [f32; 2]) -> [f32; 3] {
+    let pitch = (look.pitch + view_offset_deg[0]).clamp(-pitch_limit(), pitch_limit());
+    let yaw = (look.yaw + view_offset_deg[1]).rem_euclid(360.0);
+    [pitch, yaw, 0.0]
 }
 
 /// Applies a `[view_wasm]` look-steering request (`set_look_steer`) onto `look`
@@ -873,6 +947,7 @@ enum JobMessage {
 pub(crate) struct Job {
     pub request: Request,
     receiver: Mutex<Receiver<JobMessage>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     pub started: Instant,
     /// A `module` command asked for it.
     commanded: bool,
@@ -884,10 +959,17 @@ pub(crate) struct Job {
     hints: Mutex<Option<sim::script::Hints>>,
 }
 
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Job {
-    /// Starts planning `request` with `installer` on a thread of its own
-    /// (with its scene when `scene`, `delay` late), and shows the loading
-    /// screen for it, with a hint when `ask` is given.
+    /// Starts planning `request` with `installer` through `StreamLoader` at
+    /// `P0Critical` (with its scene when `scene`, `delay` late), and shows the
+    /// loading screen for it, with a hint when `ask` is given.
     pub(crate) fn spawn(
         installer: Arc<Installer>,
         request: Request,
@@ -898,18 +980,51 @@ impl Job {
     ) -> Job {
         let (sender, receiver) = channel();
         let job_request = request.clone();
-        std::thread::spawn(move || {
-            let mut ask = ask;
-            let screen = installer.loading_screen(&job_request.module, ask.as_mut());
-            let hints = ask.map(|ask| ask.hints);
-            let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
-            let progress = sender.clone();
-            std::thread::sleep(delay);
-            let prepared = installer.prepare_with(&job_request, scene, &move |done| {
-                let _ = progress.send(JobMessage::Progress(done));
-            });
-            let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
-        });
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = crate::stream_loader::CellKey::module(installer.game, &request.module);
+        let loader = Arc::clone(crate::stream_loader::StreamLoader::global());
+        let cancel_worker = Arc::clone(&cancel);
+        let loader_for_work = Arc::clone(&loader);
+        loader.spawn_foreground(
+            key,
+            Duration::ZERO,
+            Arc::clone(&cancel),
+            move |warm, _budget| {
+                let mut ask = ask;
+                // Always compute loading screen and hints fresh from live world
+                // state at transition start (never from a speculative preload),
+                // and send Screen BEFORE any non-zero delay (L1).
+                let screen = installer.loading_screen(&job_request.module, ask.as_mut());
+                let hints = ask.map(|ask| ask.hints);
+                let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
+                if !delay.is_zero() {
+                    let deadline = Instant::now() + delay;
+                    while Instant::now() < deadline {
+                        if cancel_worker.load(std::sync::atomic::Ordering::Acquire) {
+                            if let Some(w) = warm {
+                                crate::stream_loader::drop_off_thread(w);
+                            }
+                            return;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        std::thread::sleep(rem.min(Duration::from_millis(5)));
+                    }
+                }
+                let progress = sender.clone();
+                let prepared = crate::stream_loader::prepare_foreground(
+                    &loader_for_work,
+                    &installer,
+                    &job_request,
+                    scene,
+                    warm,
+                    &cancel_worker,
+                    &move |done| {
+                        let _ = progress.send(JobMessage::Progress(done));
+                    },
+                );
+                let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
+            },
+        );
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
         *loading = Loading {
             active: true,
@@ -927,6 +1042,7 @@ impl Job {
         Job {
             request,
             receiver: Mutex::new(receiver),
+            cancel,
             started: Instant::now(),
             commanded: false,
             expect: None,
@@ -1032,6 +1148,7 @@ struct Authority {
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
+    preload: crate::preload::PreloadController,
     /// Transitions that failed to plan, as (module, arrival): not asked
     /// for again while the step still asks for one, so a player pressing
     /// into a door does not reload it every step. A step that asks for none
@@ -1040,6 +1157,7 @@ struct Authority {
     declined: Vec<(String, Option<String>)>,
     installs: Vec<Installed>,
     generation: u32,
+    session_generation: u32,
     /// The session: the server, the player's client, the loopback.
     solo: Solo,
     /// A live world's ticks streamed to the run's folder (a replay's are
@@ -1163,8 +1281,9 @@ pub(crate) struct Slowed {
 
 impl Slowed {
     /// Follows `seat`'s body in `snapshot` at `now` (real seconds): a
-    /// perfect block of its own new since the last look slows the world
-    /// from now, when `on`.
+    /// perfect block of its own later than the last one seen slows the
+    /// world from now, when `on`. A save loaded in place sets the block
+    /// back to the save's, which is no new block.
     fn follow(&mut self, snapshot: &Snapshot, seat: Seat, on: bool, now: f64) {
         let seen = snapshot
             .body(seat)
@@ -1173,7 +1292,7 @@ impl Slowed {
             at != 0
                 && self
                     .seen
-                    .is_some_and(|(was, before)| was == id && before != at)
+                    .is_some_and(|(was, before)| was == id && before < at)
         });
         if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
@@ -1279,18 +1398,22 @@ impl Plugin for SimHostPlugin {
         // The keys and the pads play reads (`pad::Actions`), with or
         // without the screens (`kjk sim view` drives seat 0 by them).
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
-            .add_plugins(crate::aim_assist::AimAssistPlugin)
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
+            .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
             .init_resource::<Frozen>()
+            .init_resource::<MenuHush>()
             .init_resource::<crate::swallow::Swallowed>()
             .init_resource::<PresentedDoors>()
             .init_resource::<DismemberSlowRequest>()
             .init_resource::<crate::net_graph::HostGraph>()
+            .init_resource::<CursorState>()
+            .init_resource::<AutosaveDue>()
+            .init_resource::<TranscriptWritten>()
             .add_systems(
                 Update,
                 publish_host_net_graph.run_if(resource_exists::<Authority>),
@@ -1308,12 +1431,13 @@ impl Plugin for SimHostPlugin {
                             .run_if(crate::net_join::joined),
                     )
                         .after(crate::pad::Sampled)
-                        .after(crate::pick_view::Picked)
+                        .after(crate::hud_api::Picked)
                         // The camera's input (and the lock's, before it) is read first,
                         // so the command takes its run and its turn once a frame.
                         .after(crate::camera_tune::Steered)
-                        .after(crate::bar_view::Used)
-                        .after(crate::wheel_view::Released),
+                        .after(crate::hud_api::BarUsed)
+                        .after(crate::holster_view::Holstered)
+                        .after(crate::hud_api::WheelReleased),
                     note_doors,
                     forget_world_tick,
                 )
@@ -1328,7 +1452,20 @@ impl Plugin for SimHostPlugin {
                     crate::net_join::flush.run_if(crate::net_join::joined),
                 ),
             )
-            .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
+            .add_systems(
+                Update,
+                (
+                    grab_cursor,
+                    // After every owner has set the cursor for the frame
+                    // (so a screen opened by the pad never shows it), and
+                    // before the screens read the pointer.
+                    pad_hides_pointer
+                        .after(grab_cursor)
+                        .after(crate::dialogue_view::Answered)
+                        .before(crate::ui_view::Stepped),
+                )
+                    .run_if(resource_exists::<PlayerCursor>),
+            );
         let setup = self.0.lock().expect("the host's setup lock").take();
         if let Some(setup) = setup
             && let Err(error) = install(app.world_mut(), setup)
@@ -1357,13 +1494,18 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             mod_inputs,
             view_profile,
         } = setup;
+        let tsl = level.module().is_some_and(|m| m.game == "tsl");
+        let mut mod_inputs = mod_inputs;
+        mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         app.insert_resource(LiveRules(Arc::clone(&rulebook)));
-        app.insert_resource(crate::combat_modes::CombatModeIds::of_profile(
+        app.insert_resource(crate::combat_modes::CombatModeIds::of(
             view_profile.as_deref(),
+            level.combat_modes(),
         ));
-        app.insert_resource(crate::kotor_hud_model::KotorHudLayouts::of_profile(
+        app.insert_resource(crate::hud_api::KotorHudLayouts::of(
             view_profile.as_deref(),
+            level.combat_modes(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
@@ -1421,7 +1563,8 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         if let (Some(campaign), Some(mut ui)) =
             (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
         {
-            crate::runtime::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
+            ui.combat_modes = level.combat_modes().builtin_only();
+            crate::screens::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
         }
         let player = matches!(driver, Driver::Player(_));
         if player {
@@ -1491,10 +1634,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         }
         // Synchronize persisted `[settings.<key>]` options into `SimWorld::mod_settings_mut()`
         // so ABI v7 `read_mod_setting` sees configured Options values immediately.
-        let mod_setting_defaults = view_profile
-            .as_deref()
-            .map(|p| p.mod_settings.clone())
-            .unwrap_or_else(Vec::new);
+        let mod_setting_defaults = world.hooks().mod_settings.clone();
         let last_mod_settings = if recording.is_none() && !mod_setting_defaults.is_empty() {
             let values = app
                 .get_resource::<crate::settings::Settings>()
@@ -1564,11 +1704,21 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Presented::shared(last.clone()),
             vec![last.clone()],
         ));
+        // The first module's resolver, as a later area change hands in its
+        // own. Without it, the video memory pressure system could not read a
+        // texture of the first area again, and dialogue would open the
+        // module's archives on the main thread at its first line.
+        let resolver = (lifecycle.as_ref())
+            .zip(world.level().module())
+            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
+            .map(Arc::new);
         app.insert_resource(SceneSwap {
             generation: 0,
+            session_generation: 1,
             body: None,
             level: world.level().clone(),
             scene: false,
+            resolver,
         });
         app.get_resource_or_insert_with(States::default)
             .0
@@ -1605,9 +1755,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
+            preload: crate::preload::PreloadController::new(),
             declined: Vec::new(),
             installs: Vec::new(),
             generation: 0,
+            session_generation: 1,
             solo,
             flight,
             autosave_asked: false,
@@ -1642,23 +1794,26 @@ pub(crate) struct PlayerInput<'w, 's> {
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
     showing: Option<Res<'w, crate::movie_view::Showing>>,
     feel: Option<Res<'w, MouseFeel>>,
-    picking: Option<Res<'w, crate::pick_view::Picking>>,
+    scripted: Option<Res<'w, crate::scripted_input::ScriptedPlayInput>>,
     orbit: Option<Res<'w, crate::camera_tune::Orbit>>,
     /// The guns camera's field of view, which the aimed turn follows
     /// (`camera_tune::aimed_zoom`).
     camera: Option<Res<'w, crate::camera_tune::CameraTune>>,
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
-    wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
+    wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     pad_feel: Option<Res<'w, crate::pad::PadFeel>>,
-    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
-    aim: (
-        Option<Res<'w, crate::aim_assist::AimLock>>,
-        Option<Res<'w, crate::aim_assist::AimAssistTune>>,
-    ),
+    aim: AimAssistParams<'w>,
 }
+
+type AimAssistParams<'w> = (
+    Option<Res<'w, crate::hud_api::AimLock>>,
+    Option<Res<'w, crate::hud_api::AimAssistTune>>,
+    Option<Res<'w, crate::hud_api::AimAssistApply>>,
+);
 
 /// A frame's `PlayerInput`.
 pub(crate) struct Read {
@@ -1696,7 +1851,8 @@ impl PlayerInput<'_, '_> {
         (mouse, look): (Vec2, Look),
         headless: bool,
     ) -> Vec2 {
-        let (Some(actions), (Some(aim), Some(tune)), Some(time)) = (actions, &self.aim, &self.time)
+        let (Some(actions), (Some(aim), Some(tune), Some(apply)), Some(time)) =
+            (actions, &self.aim, &self.time)
         else {
             return pad;
         };
@@ -1707,7 +1863,7 @@ impl PlayerInput<'_, '_> {
         {
             return pad;
         }
-        crate::aim_assist::assist(
+        (apply.0)(
             pad,
             actions.aim.length(),
             actions.stick.length(),
@@ -1741,15 +1897,17 @@ impl PlayerInput<'_, '_> {
             .filter(|_| {
                 !headless
                     || self
-                        .picking
+                        .scripted
                         .as_ref()
-                        .is_some_and(|picking| picking.keys_scripted())
+                        .is_some_and(|scripted| scripted.keys_scripted())
             })
             .map(|actions| if held { Actions::default() } else { *actions });
         // Running with Always Face Forward off, the character faces the way
         // the keys point (`camera_tune::Orbit::running`), so it runs that
-        // way forward: never backward or aside.
-        let running = !held && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
+        // way forward: never backward or aside. Minigames own their own
+        // camera and steering, so they always receive raw directional input.
+        let minigame = snapshot.minigame.is_some();
+        let running = !held && !minigame && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
         let actions = actions.map(|actions| {
             if running {
                 forward_only(actions)
@@ -1778,9 +1936,13 @@ impl PlayerInput<'_, '_> {
         // off, turns the camera, not the player (`camera_tune`). As the
         // player moves, it turns to face where the camera looks (`hand`).
         let orbit = self.orbit.as_deref();
-        let standing = orbit.is_some_and(|orbit| orbit.standing);
-        let orbiting = orbit.is_some_and(|orbit| orbit.held) || standing;
-        let hand = orbit.map_or(Vec2::ZERO, |orbit| orbit.hand);
+        let standing = !minigame && orbit.is_some_and(|orbit| orbit.standing);
+        let orbiting = !minigame && (orbit.is_some_and(|orbit| orbit.held) || standing);
+        let hand = if minigame {
+            Vec2::ZERO
+        } else {
+            orbit.map_or(Vec2::ZERO, |orbit| orbit.hand)
+        };
         // The power wheel open takes the mouse and the right stick for its
         // pointer (`wheel_view`).
         let wheeling = self.wheel.as_ref().is_some_and(|wheel| wheel.open);
@@ -1797,10 +1959,10 @@ impl PlayerInput<'_, '_> {
         // only by its commands (`ui key hold lock_on`), and follows too.
         let locked = (self.lock.as_deref())
             .and_then(|lock| lock.aim)
-            .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
+            .filter(|_| !self.movie_up() && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
-                Some(crate::lock_on::follow(
+                Some(crate::hud_api::lock_follow(
                     view,
                     aim,
                     self.time.as_deref().map_or(0.0, Time::delta_secs),
@@ -1866,6 +2028,14 @@ pub(crate) fn photo_cursor(photo: bool, was_photo: &mut bool, talking: bool) -> 
     (photo || was && talking).then_some(photo)
 }
 
+/// Tracks cursor-grab transitions across frames, reset when returning to menu.
+#[derive(Resource, Default)]
+pub(crate) struct CursorState {
+    was_open: Option<bool>,
+    was_photo: bool,
+    was_overlay: bool,
+}
+
 /// In a window, the mouse turns the player: the cursor is held and hidden;
 /// a screen opening lets it go, the last one closing (or a click) takes it
 /// again; a conversation's screen frees it meanwhile (`dialogue_view`).
@@ -1876,7 +2046,7 @@ pub(crate) fn grab_cursor(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     replies: Option<Res<crate::dialogue_view::ReplyInput>>,
     mut swallowed: ResMut<crate::swallow::Swallowed>,
-    (mut was_open, mut was_photo, mut was_overlay): (Local<Option<bool>>, Local<bool>, Local<bool>),
+    mut cursor_state: ResMut<CursorState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
     (photo, overlay, mod_cursor, presented): (
         Option<Res<crate::photo_mode::PhotoMode>>,
@@ -1884,6 +2054,7 @@ pub(crate) fn grab_cursor(
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<PresentedSnapshot>>,
     ),
+    actions: Option<Res<crate::pad::Actions>>,
 ) {
     if headless.0 {
         return;
@@ -1892,7 +2063,7 @@ pub(crate) fn grab_cursor(
     // and shown. As it closes, play decides the cursor again from scratch,
     // so a screen or a conversation that opened meanwhile keeps it free.
     let overlay = overlay.is_some_and(|overlay| overlay.0);
-    match crate::reshade::overlay_cursor(overlay, &mut was_overlay) {
+    match crate::reshade::overlay_cursor(overlay, &mut cursor_state.was_overlay) {
         crate::reshade::OverlayCursor::Free => {
             for mut cursor in &mut windows {
                 if cursor.grab_mode != CursorGrabMode::None || !cursor.visible {
@@ -1902,14 +2073,14 @@ pub(crate) fn grab_cursor(
             }
             return;
         }
-        crate::reshade::OverlayCursor::Decide => *was_open = None,
+        crate::reshade::OverlayCursor::Decide => cursor_state.was_open = None,
         crate::reshade::OverlayCursor::Leave => {}
     }
     // Photo mode holds the cursor, so the mouse looks with no button held,
     // in a conversation too; one left in a conversation frees it again.
     let photo = photo.is_some_and(|photo| photo.is_on());
     let talking = replies.is_some_and(|input| input.active);
-    if let Some(held) = photo_cursor(photo, &mut was_photo, talking) {
+    if let Some(held) = photo_cursor(photo, &mut cursor_state.was_photo, talking) {
         for mut cursor in &mut windows {
             cursor.grab_mode = if held {
                 CursorGrabMode::Locked
@@ -1947,23 +2118,27 @@ pub(crate) fn grab_cursor(
         } else {
             CursorGrabMode::Locked
         };
+        let pad =
+            actions.is_some_and(|actions| matches!(actions.device, crate::pad::Device::Pad(_)));
         for mut cursor in &mut windows {
-            if cursor.grab_mode != grab || cursor.visible != shown {
+            // A free cursor the pad hid (`pad_hides_pointer`) stays hidden.
+            let hidden_by_pad = shown && pad && cursor.grab_mode == grab && !cursor.visible;
+            if cursor.grab_mode != grab || (cursor.visible != shown && !hidden_by_pad) {
                 cursor.grab_mode = grab;
                 cursor.visible = shown;
             }
         }
-        *was_open = None;
+        cursor_state.was_open = None;
         return;
     }
-    let release = open && *was_open != Some(true);
+    let release = open && cursor_state.was_open != Some(true);
     let clicked = buttons
         .as_ref()
         .is_some_and(|b| b.just_pressed(MouseButton::Left));
     let free = windows
         .iter()
         .any(|cursor| cursor.grab_mode == CursorGrabMode::None);
-    let take = !open && (*was_open != Some(false) || clicked);
+    let take = !open && (cursor_state.was_open != Some(false) || clicked);
     if let Some(buttons) = buttons.as_deref().filter(|_| take && clicked && free) {
         swallowed.button(MouseButton::Left, buttons);
     }
@@ -1972,13 +2147,13 @@ pub(crate) fn grab_cursor(
     // click): the press was the screen's, not play's (`swallow`).
     if let Some(buttons) = buttons
         .as_deref()
-        .filter(|_| !open && *was_open == Some(true))
+        .filter(|_| !open && cursor_state.was_open == Some(true))
     {
         for button in [MouseButton::Left, MouseButton::Right] {
             swallowed.button(button, buttons);
         }
     }
-    *was_open = Some(open);
+    cursor_state.was_open = Some(open);
     for mut cursor in &mut windows {
         if release {
             cursor.grab_mode = CursorGrabMode::None;
@@ -1987,6 +2162,45 @@ pub(crate) fn grab_cursor(
             cursor.grab_mode = CursorGrabMode::Locked;
             cursor.visible = false;
         }
+    }
+}
+
+/// Whether the pad in use hides a free pointer: the pad has the device
+/// (`pad::Actions::device`), the pointer is free (a screen, a
+/// conversation, the minigame, a view mod's free cursor), and neither
+/// ReShade's overlay nor photo mode has it. The mouse moved, clicked or
+/// wheeled takes the device back (`pad::pointer_used`), and the pointer
+/// shows again at once, where it was.
+pub(crate) fn pad_hides(pad: bool, free: bool, overlay: bool, photo: bool) -> bool {
+    pad && free && !overlay && !photo
+}
+
+/// The pad hides the pointer while it is free and the pad plays
+/// (`pad_hides`), the grab left free, so the mouse brings it back at
+/// once; and shows it again, where this hid it, once the mouse plays or
+/// the rule no longer holds. A held (locked) pointer is its owners' alone
+/// (`grab_cursor`): hidden already.
+pub(crate) fn pad_hides_pointer(
+    actions: Option<Res<crate::pad::Actions>>,
+    (overlay, photo): (
+        Option<Res<crate::reshade::Overlay>>,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
+    mut hid: Local<bool>,
+    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    let pad = actions.is_some_and(|actions| matches!(actions.device, crate::pad::Device::Pad(_)));
+    let overlay = overlay.is_some_and(|overlay| overlay.0);
+    let photo = photo.is_some_and(|photo| photo.is_on());
+    for mut cursor in &mut windows {
+        let free = cursor.grab_mode == CursorGrabMode::None;
+        let hide = pad_hides(pad, free, overlay, photo);
+        if hide && cursor.visible {
+            cursor.visible = false;
+        } else if !hide && *hid && free && !cursor.visible {
+            cursor.visible = true;
+        }
+        *hid = hide;
     }
 }
 
@@ -2010,7 +2224,7 @@ pub(crate) fn keyboard(actions: &Actions) -> Command {
 /// `sim::script::dialogue::answer`). The power the force button casts
 /// comes from the action bar each frame (`bar_view::BarUse`).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Controls {
+pub struct Controls {
     pub weapon: u8,
     pub reply: u8,
     /// The `--moves` script's last answer byte, and the byte last sent
@@ -2064,8 +2278,15 @@ impl Controls {
 /// (`Command::aim`, set by `play_view` from its camera's ray; none while no
 /// camera of the player's looks): every own command carries it, so its
 /// shots go where the screen's middle looks.
+///
+/// The second number is the hold bits the view adds to every own command
+/// (`sim::holds`, `play_view::own_holds`). `KEEP_OUT` is always held, so
+/// the weapon in hand is not put away after a fight. `LOWERED` is held in
+/// the low ready (`holster_view`). `EYES` is held while the player looks
+/// through the character's own eyes, so a gun raised to the eye fires along
+/// its sights.
 #[derive(Resource, Default)]
-pub struct CameraAim(pub [i8; 3]);
+pub struct CameraAim(pub [i8; 3], pub u16);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
@@ -2086,10 +2307,10 @@ pub struct CameraAim(pub [i8; 3]);
 /// (`Actions::feat_under_block`) makes only a blaster's feat attack. What is
 /// in hand is read at most once, and only when the shared button, the stick,
 /// R or the next-feat key needs it.
-pub(crate) fn player_command(
+pub fn player_command(
     actions: &Actions,
     look: Look,
-    (controls, bar): (&Controls, &crate::bar_view::BarUse),
+    (controls, bar): (&Controls, &crate::hud_api::BarUse),
     hand: impl FnOnce() -> InHand,
 ) -> Command {
     let hand = std::cell::LazyCell::new(hand);
@@ -2107,8 +2328,13 @@ pub(crate) fn player_command(
         (held(Action::Attack), buttons::ATTACK),
         (held(Action::AltAttack), buttons::ALT_ATTACK),
         // With a single blade, the next-feat key is the saber style key.
+        // While Orbit is held on a gamepad chord (`LB + DPadLeft`), defer
+        // `SABER_STYLE` until `pressed` fires on release so free-look doesn't
+        // cycle saber styles on frame 1.
         (
-            held(Action::SaberStyle) || held(Action::NextFeat) && hand.single_blade,
+            actions.pressed(Action::SaberStyle)
+                || (held(Action::SaberStyle) && !held(Action::Orbit))
+                || held(Action::NextFeat) && hand.single_blade,
             buttons::SABER_STYLE,
         ),
         (held(Action::Stealth), buttons::STEALTH),
@@ -2164,7 +2390,7 @@ pub(crate) fn player_command(
 /// What the button Block shares decides by: the session's saber rules and
 /// what the body the seat moves holds.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct InHand {
+pub struct InHand {
     pub rules: sim::combat::saber::SaberRules,
     /// What it holds is a blade the sim lets a block be held with
     /// (`sim::combat::saber::duel::can_hold`): a lightsaber, lit or put
@@ -2198,7 +2424,7 @@ impl InHand {
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
     /// character, or the companion it drives or leads with). A seat with no
     /// living body holds nothing.
-    pub(crate) fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
+    pub fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
         use sim::combat::Delivery;
         let body = last
             .body(seat)
@@ -2332,6 +2558,19 @@ impl Authority {
     fn script_runs(&mut self) -> std::collections::BTreeMap<String, usize> {
         self.settle();
         self.world.script_report().runs.clone()
+    }
+
+    /// Each script error of the run so far, and each script stopped for
+    /// running too long, as `script name: error`.
+    fn script_faults(&mut self) -> Vec<String> {
+        self.settle();
+        let report = self.world.script_report();
+        report
+            .faults
+            .iter()
+            .chain(&report.runaways)
+            .cloned()
+            .collect()
     }
 
     fn is_checked_in(&self) -> bool {
@@ -2548,6 +2787,7 @@ impl Authority {
         if !commanded && expect.is_none() && self.declined.contains(&key) {
             return false;
         }
+        self.preload.on_transition(&request.module);
         let installer = lifecycle.installer.clone();
         let scene = lifecycle.body.is_some();
         info!(
@@ -2558,18 +2798,17 @@ impl Authority {
             "planning"
         );
         self.solo.installing(&request);
-        self.job = Some(Job {
-            commanded,
-            expect,
-            ..Job::spawn(
-                installer,
-                request,
-                Some(ask),
-                scene,
-                Duration::ZERO,
-                loading,
-            )
-        });
+        let mut job = Job::spawn(
+            installer,
+            request,
+            Some(ask),
+            scene,
+            Duration::ZERO,
+            loading,
+        );
+        job.commanded = commanded;
+        job.expect = expect;
+        self.job = Some(job);
         true
     }
 
@@ -2615,7 +2854,10 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    made: Option<Res<crate::character::Made>>,
+    (made, played): (
+        Option<Res<crate::character::Made>>,
+        Option<Res<crate::save_view::Played>>,
+    ),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2633,7 +2875,12 @@ fn save_world(
         Slot::Named(asked.slot),
         asked.name,
         asked.area,
-        character,
+        Recorded {
+            character,
+            party: asked.party,
+            played: played.and_then(|played| played.now()),
+            shot: asked.shot,
+        },
         movie,
         seat,
     )
@@ -2679,6 +2926,18 @@ enum Slot {
     Auto,
 }
 
+/// What a save records of the player's game beside the world: the
+/// character made in character creation, and the portraits of the party
+/// members, the leader's first (`saves::Meta::party`).
+struct Recorded {
+    character: Option<ui::intent::CharacterDesc>,
+    party: Vec<String>,
+    /// The time played, in seconds (`saves::Meta::played`).
+    played: Option<u64>,
+    /// The screenshot written beside the save (`save_shot`).
+    shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+}
+
 /// The world saved into `slot`, named `name`, in the area called `area`,
 /// stamped with this build; its id, meta and bytes. Refused as KOTOR
 /// refuses (`saves::refusal` for `seat`), while a module loads and during a
@@ -2688,7 +2947,7 @@ fn store(
     slot: Slot,
     name: String,
     area: String,
-    character: Option<ui::intent::CharacterDesc>,
+    made: Recorded,
     movie: bool,
     seat: Seat,
 ) -> Result<(String, saves::Meta, Vec<u8>), String> {
@@ -2714,9 +2973,11 @@ fn store(
         area,
         saved: saves::now(),
         seats: snapshot.seats(),
-        character,
-        build: Some(env!("KJK_GIT_SHA").into()),
-        version: Some(env!("KJK_VERSION").into()),
+        character: made.character,
+        party: made.party,
+        played: made.played,
+        build: Some(crate::build_stamp().git_sha.into()),
+        version: Some(crate::build_stamp().version.into()),
         game: snapshot
             .place
             .as_ref()
@@ -2757,6 +3018,14 @@ fn store(
         }
         Slot::Auto => saves::write_auto(&root, &world, &meta, Some(&story))?,
     };
+    // The screenshot beside the save, which the save screens show. The
+    // save's folder is new, so a screenshot of an earlier save in the same
+    // slot is gone.
+    if let Some(shot) = made.shot.as_deref()
+        && let Err(why) = saves::write_shot(&root, &id, ui::assets::SHOT_FILE, &shot.png)
+    {
+        warn!(target: "saves", id, "the save's screenshot is not written: {why}");
+    }
     // The whole save's hash (the VM's state too): a load of it says the
     // same (`play::load`).
     let bytes = blake3::hash(&world);
@@ -2777,7 +3046,7 @@ pub struct FromSave;
 /// A module that came from a save owes none: a game loaded from the menu,
 /// or a save loaded in place (issue 643). The autosave is tried each second
 /// until nothing refuses it.
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct AutosaveDue {
     installs: Option<usize>,
     owed: bool,
@@ -2900,8 +3169,10 @@ fn probe_host_clock_offset(
         .init_resource::<ModuleRequest>()
         .init_resource::<Waited>()
         .init_resource::<Frozen>()
+        .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
         .insert_resource(RunFolder(dir.clone()));
 
@@ -3054,7 +3325,7 @@ pub fn autosave_probes() -> sim::probe::Checks {
 /// is the authority), live, not an arena, with Autosave on.
 fn autosave(
     mut authority: ResMut<Authority>,
-    mut due: Local<AutosaveDue>,
+    mut due: ResMut<AutosaveDue>,
     (player, settings): (
         Option<Res<crate::crash::PlayerRun>>,
         Option<Res<crate::settings::Settings>>,
@@ -3068,6 +3339,10 @@ fn autosave(
         Option<Res<crate::character::Made>>,
         Option<Res<FromSave>>,
         Commands,
+    ),
+    (ui, played): (
+        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<crate::save_view::Played>>,
     ),
 ) {
     // The newest module came from a save: the game's first, loaded from
@@ -3116,12 +3391,25 @@ fn autosave(
     let movie = showing.is_some_and(|showing| showing.0);
     let seat = own.map_or(Seat(0), |own| own.0);
     let character = made.and_then(|made| made.0.clone());
+    let party = ui
+        .as_deref()
+        .map_or_else(Vec::new, |ui| crate::save_view::party_now(&ui.vm));
+    // An autosave is named after the planet alone, as a save made on the
+    // screens is.
+    let name = ui::screens::save_groups::planet_and_area(&area)
+        .0
+        .to_string();
     match store(
         &mut authority,
         Slot::Auto,
-        area.clone(),
+        name,
         area,
-        character,
+        Recorded {
+            character,
+            party,
+            played: played.and_then(|played| played.now()),
+            shot: None,
+        },
         movie,
         seat,
     ) {
@@ -3143,9 +3431,14 @@ fn autosave(
 /// The reload of the save `id` starts: its module planned as an install
 /// for the session's seats and the players it was planned for; or why not,
 /// for the host (the save does not read or decode, a module is loading,
-/// this run plans none).
-fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> Result<(), String> {
-    let (save, _) =
+/// this run plans none). It gives the save's time played
+/// (`saves::Meta::played`), which the game counts on from.
+fn reload_start(
+    authority: &mut Authority,
+    id: &str,
+    loading: &mut Loading,
+) -> Result<Option<u64>, String> {
+    let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
     let request = authority
         .lifecycle
@@ -3163,6 +3456,8 @@ fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> R
          or the save is not in one.",
     )?;
     info!(target: "saves", id, module = %request.module, "reloading");
+    authority.preload.clear();
+    crate::stream_loader::StreamLoader::global().cancel_all();
     let ask = HintAsk {
         hints: save.script.hints,
         visited: save.snapshot.visited(&request.module),
@@ -3172,7 +3467,7 @@ fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> R
     {
         job.reload = Some(Box::new(save));
     }
-    Ok(())
+    Ok(meta.played)
 }
 
 /// A save just written goes to every player as a copy (I30 P17), saying
@@ -3187,7 +3482,7 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
             .filter(|name| !name.is_empty())
             .map_or_else(|| solo.name(), str::to_string),
         slot: id.to_string(),
-        build: env!("KJK_GIT_SHA").to_string(),
+        build: crate::build_stamp().git_sha.to_string(),
     };
     let copy = saves::copies::pack(meta, world, &received);
     match solo.save_copy(&copy) {
@@ -3357,12 +3652,13 @@ fn advance(
         Option<ResMut<SelectedPower>>,
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
     ),
-    (mut waited, mut autopilot, mut frozen, mut reload, folder): (
+    (mut waited, mut autopilot, (mut frozen, mut menu_hush), mut reload, folder, mut played): (
         ResMut<Waited>,
         Option<ResMut<crate::target_view::Autopilot>>,
-        ResMut<Frozen>,
+        (ResMut<Frozen>, ResMut<MenuHush>),
         ResMut<ReloadRequest>,
         Res<RunFolder>,
+        Option<ResMut<crate::save_view::Played>>,
     ),
     (
         mut outgoing,
@@ -3375,7 +3671,7 @@ fn advance(
             mut mod_look_steer,
             camera_taken,
             watching,
-            host_rig,
+            mut host_rig,
         ),
         mut ui,
         camera_aim,
@@ -3391,19 +3687,32 @@ fn advance(
             Option<ResMut<crate::view_mods::ModLookSteer>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
-            Option<Res<crate::combat_modes::HostCameraRig>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::ui_view::Ui>>,
         Res<CameraAim>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
-        Option<Res<crate::bar_view::BarUse>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+    (
+        bar_use,
+        wheel,
+        mut replay,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        last_cam,
+        mod_cursor,
+        preload_intent,
+    ): (
+        Option<Res<crate::hud_api::BarUse>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<Res<crate::view_mods::LastSceneCamera>>,
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::preload::PreloadIntent>>,
     ),
 ) {
     let authority = &mut *authority;
@@ -3481,12 +3790,20 @@ fn advance(
     // A save loaded in place (the party fell, or a load during play): its
     // module planned as an install, the world made from the save at its
     // commit; or why not, in a message.
-    if let Some(id) = reload.0.take()
-        && let Err(why) = reload_start(authority, &id, &mut loading)
-    {
-        warn!(target: "saves", id, "not reloaded: {why}");
-        if let Some(ui) = ui.as_deref_mut() {
-            crate::save_view::refuse_on_screen(ui, why);
+    if let Some(id) = reload.0.take() {
+        match reload_start(authority, &id, &mut loading) {
+            // The time played counts on from the save's.
+            Ok(then) => {
+                if let Some(played) = played.as_deref_mut() {
+                    *played = crate::save_view::Played::from(then);
+                }
+            }
+            Err(why) => {
+                warn!(target: "saves", id, "not reloaded: {why}");
+                if let Some(ui) = ui.as_deref_mut() {
+                    crate::save_view::refuse_on_screen(ui, why);
+                }
+            }
         }
     }
     // A module being planned: its loading screen, then its commit.
@@ -3674,6 +3991,9 @@ fn advance(
                 authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
+                if was_reload {
+                    authority.session_generation += 1;
+                }
                 let mut body = None;
                 let scene = prepared.scene.is_some();
                 if let Some(scene) = prepared.scene {
@@ -3685,13 +4005,19 @@ fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
+                commands.insert_resource(crate::made::Forecast::new(
+                    authority.world.level().name(),
+                    prepared.plan.facts.made,
+                ));
                 *swap = SceneSwap {
                     generation: authority.generation,
+                    session_generation: authority.session_generation,
                     body,
                     level: authority.world.level().clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -3750,12 +4076,20 @@ fn advance(
     let live = matches!(authority.source, Source::Live { .. });
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
-    let menu_up = live
+    // A menu that holds the world lets it run while an action the menu
+    // sent waits (a page turned to, an item equipped), so that the action
+    // lands. After the step its opening sends, its sounds stay paused all
+    // the same (`Frozen`, `MenuHush`): the one step a later action takes is
+    // not heard. In a game others can join, no menu holds the world, and
+    // none hushes it.
+    let menu_shown = live
         && matches!(authority.driver, Driver::Player(None))
         && ui
             .as_deref()
-            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
-        && !authority.solo.action_waiting();
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack));
+    let action_waiting = authority.solo.action_waiting();
+    let menu_up = menu_shown && !action_waiting;
+    let menu_hushed = menu_hush.step(menu_shown, action_waiting);
     let unseen = picture
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
@@ -3806,7 +4140,7 @@ fn advance(
     }
     let installing = authority.job.is_some();
     authority.solo.hold(waiting);
-    frozen.0 = waiting;
+    frozen.0 = waiting || menu_hushed;
     authority.solo.pump();
     let playing = authority.solo.playing();
     if !playing && authority.is_checked_in() {
@@ -3885,7 +4219,7 @@ fn advance(
     states.0.insert("arrived".into(), arrived);
     let scale = {
         let open = wheel.as_ref().is_some_and(|wheel| wheel.open);
-        let wheel = crate::wheel_view::time_scale(open, authority.last.seats());
+        let wheel = crate::hud_api::wheel_time_scale(open, authority.last.seats());
         let photo = photo.map_or(1.0, crate::photo_mode::PhotoMode::scale);
         (authority.slowed.scale(time.elapsed_secs_f64()))
             .min(wheel)
@@ -4021,6 +4355,17 @@ fn advance(
             is_steer_protected,
         );
     }
+    if let Some(rig) = host_rig.as_deref_mut() {
+        let paused_fp = rig.is_first_person()
+            && authority.last.paused_by.is_some()
+            && !is_steer_protected
+            && matches!(authority.driver, Driver::Player(None));
+        rig.set_paused_first_person_view(
+            paused_fp.then(|| {
+                look_view_angles(authority.look, view_offset_deg(&authority.last, own_seat))
+            }),
+        );
+    }
     let picked = replies.as_deref_mut().and_then(|input| input.pick.take());
     let scripted = matches!(authority.driver, Driver::Player(Some(_))) || actions.is_none();
     if let Some(pick) = picked
@@ -4039,7 +4384,7 @@ fn advance(
     let bar = bar_use
         .as_deref()
         .cloned()
-        .unwrap_or(crate::bar_view::BarUse::default());
+        .unwrap_or(crate::hud_api::BarUse::default());
     if let (Some(selected), Some(power)) = (selected.as_deref_mut(), bar.force) {
         selected.0 = power;
     }
@@ -4065,7 +4410,6 @@ fn advance(
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
-    let module = authority.world.level().name().to_owned();
     let queued = matches!(step_mode, StepMode::Queued);
     for (tick, msec) in due {
         let start_ms = rate.time_ms(tick - 1);
@@ -4100,7 +4444,7 @@ fn advance(
                         // A minigame's bot (`race`, `turrets`; the probes'),
                         // else a creature.
                         let level = authority.world.level();
-                        #[cfg(feature = "probes")]
+                        #[cfg(feature = "checks")]
                         let steered = crate::minigame_bot::drive(
                             tag,
                             command,
@@ -4117,7 +4461,7 @@ fn advance(
                             &crate::minigame_bot::area_foes(&authority.last),
                         )
                         .unwrap_or_else(|| aimed(command, &authority.last, level, tag));
-                        #[cfg(not(feature = "probes"))]
+                        #[cfg(not(feature = "checks"))]
                         let steered = aimed(command, &authority.last, level, tag);
                         steered
                     }
@@ -4168,6 +4512,7 @@ fn advance(
         let own = match (&authority.source, &authority.driver, own) {
             (Source::Live { .. }, Driver::Player(_), Some(command)) => Some(Command {
                 aim: camera_aim.0,
+                holds: command.holds | camera_aim.1,
                 ..command
             }),
             (_, _, own) => own,
@@ -4197,7 +4542,7 @@ fn advance(
                 // seats no client drives.
                 let mut input = authority
                     .solo
-                    .commands_for(tick, crate::solo::Break::of(&authority.last));
+                    .commands_for(tick, &crate::solo::Break::of(&authority.last));
                 // Never the first seat: while its player is away, the main
                 // character waits for them, or for the host to take it.
                 for (seat, command) in pilot_input.iter().flat_map(TickInput::iter) {
@@ -4387,23 +4732,62 @@ fn advance(
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
+    // Opportunistic KOTOR transition preloading (PR 1.3 + Guardrail): disabled
+    // during replays, paused in combat on Potato, respects low-memory floor,
+    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), live
+    // `LastSceneCamera` yaw/pitch in radians (`High #4`), and explicit RTwP
+    // cursor hover (`ModCursor::pick`, `High #5`, `Medium #6`, `Low #15`).
+    if authority.job.is_none()
+        && let Some(lifecycle) = &authority.lifecycle
+    {
+        let is_replay = matches!(authority.source, Source::Replay { .. });
+        // Under video memory pressure, the next area's scene is not built
+        // ahead: its textures would only be freed again (`video_memory`).
+        let want_scene = lifecycle.body.is_some()
+            && crate::video_memory::pressure() == crate::video_memory::Pressure::Normal;
+        let installer = lifecycle.installer.clone();
+        let seat = authority.seat;
+        let cam_angles = last_cam
+            .as_deref()
+            .filter(|c| c.viewport_w > 0.0)
+            .map(|c| (c.yaw.to_radians(), c.pitch.to_radians()));
+        // When `ModCursor` is present (live play), cursor pick is authoritative
+        // (`None` when not hovering anything, avoiding stale fallback hover, `Low #15`).
+        // Automatic crosshair targeting (`Targeted::object`) is intentionally NOT
+        // treated as an explicit hover so walk-past `DWELL_SECS` stays intact (`Medium #6`).
+        let hovered_entity = match mod_cursor.as_deref() {
+            Some(cursor) => cursor
+                .pick
+                .filter(|p| p.entity_id != mod_abi::NO_ID)
+                .map(|p| sim::SimId(p.entity_id)),
+            None => preload_intent.as_deref().and_then(|i| i.hovered_entity),
+        };
+        let intent = crate::preload::PreloadIntent {
+            camera_yaw: cam_angles
+                .map(|(yaw, _)| yaw)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_yaw)),
+            camera_pitch: cam_angles
+                .map(|(_, pitch)| pitch)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_pitch)),
+            hovered_entity,
+        };
+        authority.preload.tick_with_intent(
+            &installer,
+            &authority.last,
+            &swap.level,
+            seat,
+            is_replay,
+            want_scene,
+            time.delta_secs(),
+            &intent,
+        );
+    }
     // Where the play is, for a crash's report.
-    let last = &authority.last;
-    crate::crash::note(|crumbs| {
-        crumbs.tick = last.tick;
-        if crumbs.module != module {
-            module.clone_into(&mut crumbs.module);
-        }
-        let talk = last.talk.conversations.first();
-        if crumbs
-            .conversation
-            .as_ref()
-            .map(|(dialog, entry)| (dialog.as_str(), *entry))
-            != talk.map(|talk| (talk.dialog.as_str(), talk.entry))
-        {
-            crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
-        }
-    });
+    crate::crash::note_play(
+        &authority.last,
+        authority.world.level(),
+        Some(authority.seat),
+    );
     let tick_ms = 1000.0 / f64::from(rate.hz());
     let dt_ms = time.delta_secs_f64() * 1000.0;
     let issued_tick = authority
@@ -4554,6 +4938,7 @@ fn advance(
             "module": last.place.as_ref().map(|place| place.module.clone()),
             "census": { "live": census.live, "left_behind": census.stashed },
             "script_runs": authority.script_runs(),
+            "script_faults": authority.script_faults(),
             "frames": authority.frames,
             "frames_without_tick": authority.idle_frames,
             "frames_without_new_tick_while_due": authority.metrics.frames_without_new_tick_while_due,
@@ -4609,17 +4994,10 @@ fn advance(
     );
 }
 
-/// The conversations' lines as they happen, to `transcript.txt` in the run
-/// folder (the authority's own, resolved against the level they were said
-/// in).
-fn write_transcript(
-    authority: Option<Res<Authority>>,
-    folder: Res<RunFolder>,
-    mut written: Local<usize>,
-) {
-    let Some(authority) = authority else {
-        return;
-    };
+#[derive(Resource, Default)]
+struct TranscriptWritten(usize);
+
+fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written: &mut usize) {
     let talk = authority.world.talk();
     if talk.len() < *written {
         *written = 0;
@@ -4651,7 +5029,7 @@ fn write_transcript(
         .code_page()
         .readable(&fmt_odyssey::code_page_bytes(&text));
     *written = talk.len();
-    let path = folder.0.join("transcript.txt");
+    let path = folder.join("transcript.txt");
     let appended = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -4662,19 +5040,26 @@ fn write_transcript(
     }
 }
 
-/// When the run ends: a live session's recording (`inputs.kjkr`) and a save
-/// of where it stopped (`end.kjkv`) go into the run folder.
-fn write_session(
-    mut exits: MessageReader<AppExit>,
-    mut authority: ResMut<Authority>,
+/// The conversations' lines as they happen, to `transcript.txt` in the run
+/// folder (the authority's own, resolved against the level they were said
+/// in).
+fn write_transcript(
+    authority: Option<Res<Authority>>,
     folder: Res<RunFolder>,
+    mut written: ResMut<TranscriptWritten>,
 ) {
-    if exits.read().next().is_none() {
+    let Some(authority) = authority else {
         return;
-    }
-    let authority = &mut *authority;
+    };
+    write_transcript_for(&authority, &folder.0, &mut written.0);
+}
+
+/// Settles the sim worker, shuts down solo/flight writers, and writes
+/// `inputs.kjkr` / `end.kjkv` into `folder`. Shared between `AppExit` and
+/// in-process return to the main menu (`uninstall`).
+fn flush_authority(authority: &mut Authority, folder: &std::path::Path) {
     authority.settle();
-    authority.solo.shutdown(&folder.0);
+    authority.solo.shutdown(folder);
     // The flight recorder's last ticks, waited for on the disk.
     if let Some(mut flight) = authority.flight.take() {
         flight.flush(&authority.last);
@@ -4697,10 +5082,242 @@ fn write_session(
         mods: authority.world.saved_mods(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
-        let path = folder.0.join(name);
+        let path = folder.join(name);
         match std::fs::write(&path, bytes) {
             Ok(()) => info!(target: "sim", "wrote {}", path.display()),
             Err(error) => error!(target: "sim", "{}: {error}", path.display()),
         }
     }
+}
+
+/// The pad hides a free pointer (`pad_hides_pointer`), a frame of
+/// `grab_cursor` and then the pad's rule each frame, as the game orders
+/// them. Each case: frames of (a screen open, the pad playing, ReShade's
+/// overlay open), and the cursor after each (its grab, shown).
+#[cfg(feature = "probes")]
+fn pad_pointer_frames(frames: &[(bool, bool, bool)]) -> Vec<(CursorGrabMode, bool)> {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(Headless(false))
+        .init_resource::<crate::swallow::Swallowed>()
+        .init_resource::<crate::ui_view::UiOpen>()
+        .init_resource::<crate::dialogue_view::ReplyInput>()
+        .init_resource::<crate::reshade::Overlay>()
+        .init_resource::<crate::pad::Actions>()
+        .init_resource::<CursorState>()
+        .add_systems(Update, (grab_cursor, pad_hides_pointer.after(grab_cursor)));
+    let window = app
+        .world_mut()
+        .spawn((
+            CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                visible: false,
+                ..default()
+            },
+            PrimaryWindow,
+        ))
+        .id();
+    let mut after = Vec::new();
+    for (open, pad, overlay) in frames {
+        let world = app.world_mut();
+        world.resource_mut::<crate::ui_view::UiOpen>().0 = *open;
+        world.resource_mut::<crate::reshade::Overlay>().0 = *overlay;
+        world.resource_mut::<crate::pad::Actions>().device = if *pad {
+            crate::pad::Device::Pad(crate::pad::PadKind::default())
+        } else {
+            crate::pad::Device::Keys
+        };
+        app.update();
+        if let Some(cursor) = app.world().get::<CursorOptions>(window) {
+            after.push((cursor.grab_mode, cursor.visible));
+        }
+    }
+    after
+}
+
+/// Using the controller hides the pointer where it is free, and the mouse
+/// brings it back (`pad_hides_pointer`, `pad::pointer_used`).
+#[cfg(feature = "probes")]
+pub fn pad_pointer_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let free = (CursorGrabMode::None, true);
+    let hidden = (CursorGrabMode::None, false);
+    let held = (CursorGrabMode::Locked, false);
+    let says = |frames: &[(CursorGrabMode, bool)]| format!("{frames:?}");
+    // A menu open with the mouse, then a pad press, then the mouse again.
+    let menu = pad_pointer_frames(&[
+        (true, false, false),
+        (true, true, false),
+        (true, false, false),
+    ]);
+    // The pad opens a menu from play: never shown, never held.
+    let opened = pad_pointer_frames(&[
+        (false, true, false),
+        (true, true, false),
+        (true, true, false),
+    ]);
+    // The pad in a menu, and ReShade's overlay opens and closes.
+    let overlay =
+        pad_pointer_frames(&[(true, true, false), (true, true, true), (true, true, false)]);
+    // The pad closes the menu: play holds the pointer, hidden.
+    let closed = pad_pointer_frames(&[(true, true, false), (false, true, false)]);
+    // The mouse's motion takes the device past a few counts, its wheel at
+    // once, and neither while the pointer is held (it turns the view).
+    let mut travelled = 0.0;
+    let jitter = (0..3)
+        .map(|_| {
+            crate::pad::pointer_used(true, true, Vec2::new(1.0, 1.0), Vec2::ZERO, &mut travelled)
+        })
+        .collect::<Vec<_>>();
+    let pushed =
+        crate::pad::pointer_used(true, true, Vec2::new(4.0, 0.0), Vec2::ZERO, &mut travelled);
+    let mut fresh = 0.0;
+    let wheeled = crate::pad::pointer_used(true, true, Vec2::ZERO, Vec2::new(0.0, 1.0), &mut fresh);
+    let locked = crate::pad::pointer_used(false, true, Vec2::new(50.0, 0.0), Vec2::ONE, &mut fresh);
+    let pointer = |grab_mode, visible| CursorOptions {
+        grab_mode,
+        visible,
+        ..default()
+    };
+    vec![
+        (
+            "a pad press with a menu open hides the pointer, a mouse move shows it",
+            check(menu == [free, hidden, free], says(&menu)),
+        ),
+        (
+            "the pad opening a menu never shows the pointer",
+            check(opened == [held, hidden, hidden], says(&opened)),
+        ),
+        (
+            "ReShade's overlay shows the pointer the pad hid",
+            check(overlay == [hidden, free, hidden], says(&overlay)),
+        ),
+        (
+            "play holds the pointer the pad hid, as before",
+            check(closed == [hidden, held], says(&closed)),
+        ),
+        (
+            "the mouse's motion past a few counts, or its wheel, takes the device",
+            check(
+                jitter == [false; 3] && pushed && wheeled && !locked,
+                format!("jitter {jitter:?}, pushed {pushed}, wheeled {wheeled}, held {locked}"),
+            ),
+        ),
+        (
+            "photo mode keeps its own pointer rule",
+            check(
+                !pad_hides(true, true, false, true) && pad_hides(true, true, false, false),
+                "the pad hides no pointer while photo mode is on".to_string(),
+            ),
+        ),
+        (
+            "the screens ignore the pointer the pad hid",
+            check(
+                crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::None, false)])
+                    && !crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::None, true)])
+                    && !crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::Locked, false)]),
+                "a free pointer hidden points at nothing; a shown or held one as before"
+                    .to_string(),
+            ),
+        ),
+    ]
+}
+
+/// When the run ends: a live session's recording (`inputs.kjkr`) and a save
+/// of where it stopped (`end.kjkv`) go into the run folder.
+fn write_session(
+    mut exits: MessageReader<AppExit>,
+    mut authority: ResMut<Authority>,
+    folder: Res<RunFolder>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    flush_authority(&mut authority, &folder.0);
+}
+
+/// Flushes and removes the active sim authority, snapshots, and session-scoped
+/// host resources on in-process return to the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    let folder = world
+        .get_resource::<RunFolder>()
+        .map(|folder| folder.0.clone());
+    if let Some(mut authority) = world.remove_resource::<Authority>() {
+        if let Some(folder) = folder.as_deref() {
+            let mut written = world.get_resource::<TranscriptWritten>().map_or(0, |w| w.0);
+            write_transcript_for(&authority, folder, &mut written);
+            flush_authority(&mut authority, folder);
+        } else {
+            authority.settle();
+        }
+    }
+    world.remove_resource::<AuthoritySnapshot>();
+    world.remove_resource::<PresentedSnapshot>();
+    world.remove_resource::<SceneSwap>();
+    world.remove_resource::<OwnSeat>();
+    world.remove_resource::<WorldHere>();
+    world.remove_resource::<PlayerCursor>();
+    world.remove_resource::<SelectedPower>();
+    world.remove_resource::<Loading>();
+    world.remove_resource::<FromSave>();
+    world.remove_resource::<crate::settings::ActiveModInputs>();
+    if let Some(mut r) = world.get_resource_mut::<Waited>() {
+        *r = Waited::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CameraAim>() {
+        *r = CameraAim::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<ReloadRequest>() {
+        *r = ReloadRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Frozen>() {
+        *r = Frozen::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<MenuHush>() {
+        *r = MenuHush::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::swallow::Swallowed>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<PresentedDoors>() {
+        *r = PresentedDoors::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DismemberSlowRequest>() {
+        *r = DismemberSlowRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<CursorState>() {
+        *r = CursorState::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<AutosaveDue>() {
+        *r = AutosaveDue::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<TranscriptWritten>() {
+        *r = TranscriptWritten::default();
+    }
+    if let Some(mut states) = world.get_resource_mut::<console::States>() {
+        states.0.clear();
+    }
+    if let Some(mut tick) = world.get_resource_mut::<console::WorldTick>() {
+        tick.0 = None;
+    }
+    if let Some(mut held) = world.get_resource_mut::<console::HeldTick>() {
+        held.0 = None;
+    }
+    if let Some(mut req) = world.get_resource_mut::<console::ModuleRequest>() {
+        *req = console::ModuleRequest::default();
+    }
+    if let Some(mut clock) = world.get_resource_mut::<console::GameClock>() {
+        clock.0 = None;
+    }
+    let headless = world
+        .get_resource::<Headless>()
+        .is_some_and(|headless| headless.0);
+    if !headless {
+        let mut windows = world.query_filtered::<&mut CursorOptions, With<PrimaryWindow>>();
+        for mut cursor in windows.iter_mut(world) {
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+    }
+    crate::pad::reset_session(world);
 }

@@ -16,6 +16,7 @@
 //!   Whirlwind, or stunned by an effect of Force Whirlwind's script takes no
 //!   damage from Force Wave, and the Jedi is still charged.
 
+use crate::math::DetFloat as _;
 use script_ncs::asm::{Expr, call, script};
 use script_ncs::catalog::Catalog;
 
@@ -394,7 +395,7 @@ fn jump_cost(rank: u8, pool: u16) -> Result<(i32, f32), String> {
         for _ in 0..ms / u64::from(MSEC) {
             ground.no_regeneration(me);
             ground.step(command);
-            peak = peak.max(ground.body(me)?.origin[2] - floor);
+            peak = peak.fmax(ground.body(me)?.origin[2] - floor);
         }
     }
     Ok((full - ground.fighter(me)?.fp, peak))
@@ -703,6 +704,10 @@ pub fn probes() -> Checks {
             hostile_placeable_takes_powers_and_throw(),
         ),
         ("object_faction_round_trips", object_faction_round_trips()),
+        (
+            "aimed_power_follows_crosshair",
+            aimed_power_follows_crosshair(),
+        ),
     ];
     checks.extend(downs.map(|(name, down)| (name, no_second_throw(down))));
     checks
@@ -1014,5 +1019,57 @@ fn object_faction_round_trips() -> Result<String, String> {
         husk_state == Some((Some(factions::HOSTILE_1), true, Vec::new()))
             && calm_state == Some((None, false)),
         format!("husk {husk_state:?}, calm {calm_state:?}"),
+    )
+}
+
+/// An aimed single-target Force power (`Force Kill` / `Grip`) traces along the
+/// player's third-person crosshair line (`mind::crosshair`) so an enemy centred
+/// under an offset crosshair is hit even when the eye ray passes beside them.
+fn aimed_power_follows_crosshair() -> Result<String, String> {
+    let run = |aim: Option<()>| -> Result<bool, String> {
+        let mut ground = Ground::with(
+            jedi(200, &[FORCE_POWER_KILL]),
+            Some(target(0, 0, 0)),
+            &[(FORCE_POWER_KILL, 10)],
+            None,
+        )?;
+        let foe = ground.foe()?;
+        // Shift the foe 0.65 m (+25.6 JA units) to the Jedi's left (+Y), well
+        // outside the zero-width eye ray along +X (`HALF_WIDTH = 15 units`).
+        let mut bodies = ground.world.world.query::<(&Id, &mut Player)>();
+        let mut jedi_ps = None;
+        let mut foe_chest = None;
+        for (id, mut body) in bodies.iter_mut(&mut ground.world.world) {
+            if id.0 == foe {
+                let at = origin((FOE_AT.0, FOE_AT.1 + 0.65));
+                body.0.origin[0] = at[0];
+                body.0.origin[1] = at[1];
+                foe_chest = Some(crate::combat::mind::chest(&body.0));
+            } else if id.0 == ground.jedi {
+                jedi_ps = Some(body.0);
+            }
+        }
+        let aim = match aim {
+            Some(()) => {
+                crate::combat::mind::aim_for(&jedi_ps.ok_or("no jedi")?, foe_chest.ok_or("no foe")?)
+            }
+            None => [0, 0, 0],
+        };
+        let cmd = Command {
+            buttons: buttons::FORCE_POWER,
+            force: FORCE_POWER_KILL,
+            aim,
+            ..Command::default()
+        };
+        ground.hold(cmd, 64);
+        Ok(ground.fighter(foe)?.force.gripped_by == Some(ground.jedi))
+    };
+    let missed_without_offset = !run(None)?;
+    let hit_with_crosshair = run(Some(()))?;
+    check(
+        missed_without_offset && hit_with_crosshair,
+        format!(
+            "without offset missed={missed_without_offset}, with crosshair hit={hit_with_crosshair}"
+        ),
     )
 }

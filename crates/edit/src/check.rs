@@ -40,13 +40,22 @@ pub fn load_and_step(
     discovery: &vfs::Discovery,
     ticks: u64,
 ) -> Result<Checked, String> {
+    let level = level_of(save, discovery)?;
+    step_in(save, &level, ticks).map(|_| Checked::Stepped { ticks })
+}
+
+/// Whether `save` reads back, then loads in `level` (its module, planned
+/// already) and steps `ticks` ticks with its queued party changes made. The
+/// world after the steps, whose script report says what the scripts did,
+/// or why not, naming what failed.
+pub fn step_in(save: &Save, level: &Level, ticks: u64) -> Result<SimWorld, String> {
     round_trip(save)?;
-    let world = stepped(save, discovery, ticks)?;
+    let world = stepped_in(save, level, ticks)?;
     match crate::party::unmade(save, &world.script_state().party) {
         Some(change) => Err(format!(
             "the queued change \"{change}\" did not happen as the save loaded"
         )),
-        None => Ok(Checked::Stepped { ticks }),
+        None => Ok(world),
     }
 }
 
@@ -68,15 +77,20 @@ pub fn level_of(save: &Save, discovery: &vfs::Discovery) -> Result<Level, String
 }
 
 /// `save` loaded in its module and stepped `ticks` ticks: the world then.
+#[cfg(feature = "probes")]
 pub(crate) fn stepped(
     save: &Save,
     discovery: &vfs::Discovery,
     ticks: u64,
 ) -> Result<SimWorld, String> {
-    let level = level_of(save, discovery)?;
+    stepped_in(save, &level_of(save, discovery)?, ticks)
+}
+
+/// `save` loaded in `level` and stepped `ticks` ticks: the world then.
+fn stepped_in(save: &Save, level: &Level, ticks: u64) -> Result<SimWorld, String> {
     caught("loading and stepping it", || {
         let rate = TickRate::new(save.hz).ok_or(format!("the save's {} Hz", save.hz))?;
-        let mut world = save.world(&level, 1, None)?;
+        let mut world = save.world(level, 1, None)?;
         let (seats, from) = (save.seats_for(1), world.snapshot().tick);
         for tick in from + 1..=from + ticks {
             let input = sim::determinism::pilot(1, tick, seats);
@@ -89,6 +103,20 @@ pub(crate) fn stepped(
             );
         }
         Ok(world)
+    })
+}
+
+/// Module `module` of `game` planned as `discovery`'s install has it, for
+/// (`seats`, `players`): the level a save of that module loads in. A panic
+/// while planning is told as an error.
+pub fn plan_module(
+    discovery: &vfs::Discovery,
+    game: vfs::Game,
+    module: &str,
+    seats: (u8, u8),
+) -> Result<Level, String> {
+    caught("planning its module", || {
+        planned(discovery, game, module, seats)
     })
 }
 
@@ -106,7 +134,7 @@ pub(crate) fn planned(
     let anims = Arc::new(sim::motion::AnimTable::stand_in());
     let request = session::Request::new(game.key(), module, None, seats).with_players(players);
     session::plan(&source, &request, anims)
-        .map(|plan| plan.level)
+        .map(|plan| plan.level.with_combat_modes(combat_builtin::combat_modes()))
         .map_err(|error| format!("{module}: {error}"))
 }
 

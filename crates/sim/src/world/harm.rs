@@ -34,6 +34,7 @@ pub(super) fn hurt(
         mut progressed,
         hooks,
         mut mod_components,
+        sim_modes,
     ): (
         Res<scene::Held>,
         Res<Talking>,
@@ -43,6 +44,7 @@ pub(super) fn hurt(
         ResMut<super::Progressed>,
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -77,7 +79,7 @@ pub(super) fn hurt(
     }
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
-    // Pending grapple finishers (set by `grapples::Step::finish` or a mode
+    // Pending grapple finishers (set by `combat_action::grapples` or a mode
     // switch during a grapple): turn each into the grabber's script hit for
     // the HP the victim has left, and clear the field.
     for (id, .., fighting) in actors.iter_mut() {
@@ -362,7 +364,7 @@ pub(super) fn hurt(
                             at: now,
                             third: 0,
                         };
-                        effects::add(fighter, lasting, now);
+                        effects::add_with_rules(fighter, lasting, now, rulebook);
                     }
                 }
                 // One of three integers (a damage reduction, a damage
@@ -385,7 +387,7 @@ pub(super) fn hurt(
                             at: now,
                             third,
                         };
-                        effects::add(&mut actors[at].5.0, lasting, now);
+                        effects::add_with_rules(&mut actors[at].5.0, lasting, now, rulebook);
                     }
                 }
                 // Taken above, before what is linked to it.
@@ -416,7 +418,7 @@ pub(super) fn hurt(
                                 at: now,
                                 third: 0,
                             };
-                            effects::add(fighter, lasting, now);
+                            effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
                     }
                 }
@@ -434,7 +436,28 @@ pub(super) fn hurt(
                         continue;
                     }
                     let until = shown;
-                    let ms = until.map_or(0, |until| {
+                    let clamped_until = if let (Some(at), Some(until)) = (at, until) {
+                        let lasting = effects::Lasting {
+                            modifies: effects::Modifies::Visual,
+                            amount: *row as i16,
+                            of: 0,
+                            until,
+                            spell: applied.spell,
+                            by: by.0,
+                            id: applied.id,
+                            at: now,
+                            third: 0,
+                        };
+                        Some(effects::add_with_rules(
+                            &mut actors[at].5.0,
+                            lasting,
+                            now,
+                            rulebook,
+                        ))
+                    } else {
+                        until
+                    };
+                    let ms = clamped_until.map_or(0, |until| {
                         until.saturating_sub(now).min(u64::from(u32::MAX)) as u32
                     });
                     let visual = crate::combat::fighter::Visual {
@@ -453,20 +476,6 @@ pub(super) fn hurt(
                         });
                     }
                     if let Some(at) = at {
-                        if let Some(until) = until {
-                            let lasting = effects::Lasting {
-                                modifies: effects::Modifies::Visual,
-                                amount: *row as i16,
-                                of: 0,
-                                until,
-                                spell: applied.spell,
-                                by: by.0,
-                                id: applied.id,
-                                at: now,
-                                third: 0,
-                            };
-                            effects::add(&mut actors[at].5.0, lasting, now);
-                        }
                         let place = applied.at.map(|p| {
                             crate::combat::fighter::Event::units(scale(p, 1.0 / collision::UNIT))
                         });
@@ -546,7 +555,7 @@ pub(super) fn hurt(
                                 let dz = dest_origin[2] - player.0.origin[2];
                                 let min_lift = force_jump.min_lift_mps / collision::UNIT;
                                 let vz = (dz / t + 0.5 * rulebook.movement.air.gravity * t)
-                                    .max(min_lift);
+                                    .fmax(min_lift);
                                 player.0.velocity =
                                     [delta[0] * (span / t), delta[1] * (span / t), vz];
                                 player.0.ground = None;
@@ -844,6 +853,7 @@ pub(super) fn hurt(
     let mut spent = Vec::new();
     let mut broken = Vec::new();
     let mut shield_broken = Vec::new();
+    let stage_plugins = level.0.stage_plugins();
     // Each hit in turn, a damage shield's blow back (`shields`) after the
     // rest.
     let mut next = 0;
@@ -899,7 +909,7 @@ pub(super) fn hurt(
             };
             *weapon = set.weapon_with_rules(*weapon, spawn_level, rulebook);
             // A beast's attack deals the beasts' own damage a round
-            // (`strikes::cadence`), scaled or not.
+            // (`combat_action::strikes`), scaled or not.
             if !strike {
                 *cadence_ms = crate::combat::balance::cadence_with_rules(*cadence_ms, rulebook);
             }
@@ -1136,14 +1146,14 @@ pub(super) fn hurt(
         fighting.0.mind.aware_at = fighting.0.mind.aware_at.min(clock.time_ms);
         let saved = assessed.saved;
         let mut assessed = assessed;
-        // A blade turns a beast's attack (`sabers::strike_block`): no
+        // A blade turns a beast's attack (`StagePlugin::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
         if let (true, Some(by), Some(from), Some(weapon)) =
             (strike, attacker, attacker_origin, hit.source.weapon())
             && assessed.outcome != crate::combat::Outcome::Refused
         {
             let rules = scene_held.saber_rules(&talking.0, hit.target, saber_rules.0);
-            let blow = super::sabers::StrikeBlow {
+            let blow = sim_world::StrikeBlow {
                 from,
                 at: hit.point.unwrap_or(from),
                 stronger: who[by].0.modifier(crate::combat::sheet::Ability::Strength)
@@ -1157,16 +1167,18 @@ pub(super) fn hurt(
                     rulebook,
                 ),
             };
-            if super::sabers::strike_block_with_rules(
-                (rules, played),
-                &mut fighting.0,
-                ps,
-                &target_sheet,
-                blow,
-                clock.time_ms,
-                &mut streams.authority,
-                rulebook,
-            ) {
+            if stage_plugins.iter().any(|plugin| {
+                plugin.strike_block(
+                    (rules, played),
+                    &mut fighting.0,
+                    ps,
+                    &target_sheet,
+                    blow,
+                    clock.time_ms,
+                    &mut streams.authority,
+                    rulebook,
+                )
+            }) {
                 assessed.outcome = crate::combat::Outcome::Parried;
                 assessed.damage = 0;
                 assessed.push = None;
@@ -1572,6 +1584,8 @@ pub(super) fn hurt(
             fighting.0.acting = Some(death::dying(clock.time_ms));
         }
         // A fall plays a death; a downed body that dies already lies.
+        let skip_ja_flinch =
+            sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
         if resolved.downed || (resolved.died && !was_down) {
             ps.flags |= motion::motion_flags::DEAD;
             let equivalent = resolved.damage / i32::from(target_sheet.max_hp.max(1));
@@ -1586,15 +1600,24 @@ pub(super) fn hurt(
             motion::react(ps, &level.0.anims, anim, false);
         } else if !played
             && !staged
+            && !skip_ja_flinch
             && resolved.damage > 0
             && clock.time_ms >= fighting.0.pain_until + footing_ms
         {
             // Under the duel modes a blade's graze flinches by the chance
             // alone (`rules::combat::flinch::BLADE_SHARE`); JA's every blade
-            // blow flinches, and a scene plays by JA's.
+            // blow flinches, and a scene plays by JA's. For multi-swing moves
+            // whose cadence is longer than a whole roll, scale `share` by
+            // `pace(cadence_ms).max(1000)` so a full kata/spin pass counts as a
+            // real cut rather than a graze.
             let cut = match hit.source {
-                Source::Weapon { share, .. } if saber_rules.0.duel() && !scene => {
-                    share >= rulebook.combat.flinch.blade_share
+                Source::Weapon {
+                    cadence_ms, share, ..
+                } if saber_rules.0.duel() && !scene => {
+                    let effective = i64::from(share)
+                        * crate::combat::damage::pace_with_rules(cadence_ms, rulebook).max(1000)
+                        / 1000;
+                    effective >= i64::from(rulebook.combat.flinch.blade_share)
                 }
                 _ => true,
             };

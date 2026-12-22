@@ -21,6 +21,7 @@
 //! as it is then, but for the holster key, which the moves take before the
 //! body moves.
 
+use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// A module object (a container) by its index in `ModuleData::objects`.
@@ -213,6 +214,11 @@ pub enum Action {
     /// (`combat::picks`); no action, no cost, in a fight too. A grenade
     /// picked while the key is held drops the charge (`Pack::charge_off`).
     PickItem { row: u16 },
+    /// The mine kit of `traps.2da` row `row` picked for the mine key, as
+    /// both games' mine menu lists each kit the party carries
+    /// (`Picks::mine`, `traps::chosen_kit`); no action, no cost, in a fight
+    /// too. A row the party carries no kit of changes nothing.
+    PickMine { row: u8 },
     /// A change to the action bar of party member `who` (`combat::bar`), by
     /// the equipping rule (`items::may_dress`). A content is put on the bar
     /// only when the character may put it there (`bar::assignable`).
@@ -694,6 +700,7 @@ const RETIRED_UNPAUSE: u8 = 83;
 const AI_STYLE: u8 = 84;
 const BASH: u8 = 85;
 const CROSS_LINK: u8 = 86;
+const PICK_MINE: u8 = 87;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1053,6 +1060,10 @@ impl Action {
                 out.u8(PICK_ITEM);
                 out.u16(*row);
             }
+            Action::PickMine { row } => {
+                out.u8(PICK_MINE);
+                out.u8(*row);
+            }
             Action::Bar { who, edit } => {
                 out.u8(BAR);
                 out.u32(*who);
@@ -1370,6 +1381,7 @@ impl Action {
             FORM => Action::Form(input.u16()?),
             NEXT_FEAT => Action::NextFeat { hand: input.u8()? },
             PICK_ITEM => Action::PickItem { row: input.u16()? },
+            PICK_MINE => Action::PickMine { row: input.u8()? },
             BAR => Action::Bar {
                 who: input.u32()?,
                 edit: BarEdit::decode(input)?,
@@ -1552,6 +1564,7 @@ impl Action {
             | Action::Form(_)
             | Action::NextFeat { .. }
             | Action::PickItem { .. }
+            | Action::PickMine { .. }
             | Action::Bar { .. }
             | Action::Feat { .. }
             | Action::Grenade(_)

@@ -2,6 +2,7 @@
 //! moved (`move_actors`).
 
 use super::*;
+use crate::walk::WalkerExt as _;
 
 /// A player held in a conversation stands still and does nothing else:
 /// its command keeps where it looks, its selections and its answer, its
@@ -15,7 +16,7 @@ use super::*;
 /// ends its watching. A watching seat has no body, and keeps its command.
 pub(super) fn hold_talkers(
     (talking, tabled): (Res<Talking>, Res<Tabled>),
-    mut inputs: ResMut<Inputs>,
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<(&Id, &Avatar, &Player)>,
     others: Query<(&Id, Option<&Player>, Option<&Placed>)>,
     scripts: Res<scripts::Scripts>,
@@ -76,6 +77,7 @@ pub(super) fn hold_talkers(
             ..Command::default()
         };
         inputs.0.insert(avatar.0, held);
+        seat_inputs.insert(avatar.0, held);
     }
 }
 
@@ -129,7 +131,7 @@ pub(super) fn restrict_seats(
         Res<scene::Held>,
         Res<remote::Remotes>,
     ),
-    mut inputs: ResMut<Inputs>,
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<&Avatar>,
 ) {
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
@@ -148,6 +150,7 @@ pub(super) fn restrict_seats(
             super::modes::strip_command(&mut command, &modes, held.world);
             if command != before {
                 inputs.0.insert(seat, command);
+                seat_inputs.insert(seat, command);
             }
         }
     }
@@ -166,6 +169,7 @@ pub(super) fn restrict_seats(
         };
         restricted.drop_attacks();
         inputs.0.insert(avatar.0, restricted);
+        seat_inputs.insert(avatar.0, restricted);
     }
 }
 
@@ -192,24 +196,7 @@ const ATTACKS: u16 = buttons::ATTACK | buttons::ALT_ATTACK;
 #[derive(Resource, Default)]
 pub(crate) struct GrenadeHolsterKeys(pub Vec<SimId>);
 
-/// Puts `fighter`'s readied grenade away, readied now as `to` (off, or
-/// stowing while an attack button is held), and drops a charge under way:
-/// nothing is thrown. The weapon that readying holstered (`Pack::redraw`)
-/// is drawn again, unless `keep_holstered`.
-pub(crate) fn stow_grenade(
-    fighter: &mut crate::combat::Fighter,
-    to: crate::combat::items::Readied,
-    keep_holstered: bool,
-) {
-    use crate::combat::items::Readied;
-    if fighter.pack.readied == Readied::On {
-        fighter.pack.charging_from = None;
-    }
-    fighter.pack.readied = to;
-    if std::mem::take(&mut fighter.pack.redraw) && !keep_holstered {
-        fighter.sheath = Sheath::Drawn;
-    }
-}
+pub(crate) use sim_world::combat::items::stow_grenade;
 
 /// Each seat's readied grenade (`items::Readied`), on the body its commands
 /// act through. It runs before the moves, wherever the step runs, so a
@@ -232,7 +219,11 @@ pub(crate) fn stow_grenade(
 /// and when the body has no grenade left (`firing::fire`).
 pub(super) fn ready_grenades(
     (module, clock): (Res<Module>, Res<Clock>),
-    (mut inputs, mut holster_keys): (ResMut<Inputs>, ResMut<GrenadeHolsterKeys>),
+    (mut inputs, mut seat_inputs, mut holster_keys): (
+        ResMut<Inputs>,
+        ResMut<sim_world::SeatInputs>,
+        ResMut<GrenadeHolsterKeys>,
+    ),
     (level, personas, scripts): (Res<Static>, Res<Personas>, Res<scripts::Scripts>),
     (held, remotes, modes): (
         Res<scene::Held>,
@@ -343,6 +334,7 @@ pub(super) fn ready_grenades(
             command.buttons |= buttons::GRENADE;
         }
         inputs.0.insert(seat, command);
+        seat_inputs.insert(seat, command);
     }
 }
 
@@ -370,10 +362,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mut mod_components, modes): (
+    (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
+        Res<sim_world::SaberMoveHooks>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
     ),
@@ -637,6 +630,10 @@ pub(super) fn move_actors(
             .unwrap_or(crate::snapshot::ObjectState::GONE)
     };
     bumped.0.clear();
+    let stage_plugins = level.0.stage_plugins();
+    let action_motion = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
@@ -710,13 +707,29 @@ pub(super) fn move_actors(
                 .iter()
                 .any(|strike| strike.by.0 == id.0.0);
         let restricted = scripts.state.party.restrict || screen_blacked_out(&module, clock.time_ms);
+        let classic_combat = modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, held);
+        // Classic combat follows the combat state rather than manual real-time
+        // draw or holster overrides. Heal any stale manual sheath on running
+        // steps after a mode switch or save load, leaving scripted overrides
+        // and restricted suit holstering alone.
+        if classic_combat
+            && !restricted
+            && modes.transitions.is_empty()
+            && matches!(
+                fighting.0.sheath,
+                Sheath::Drawn | Sheath::Holstered | Sheath::Holstering
+            )
+        {
+            fighting.0.sheath = Sheath::Fight;
+        }
         // Its seat's draw or holster key puts its weapon away when it is out
         // (`Sheath::Holstering`) and draws it when it is away
         // (`Sheath::Drawn`). Its weapon step plays either. The key draws
         // nothing in a conversation or in the player restrict mode, nor when
         // it put a readied grenade away (`ready_grenades`).
         let mut drew = false;
-        if let Some(seat) = seat
+        if !classic_combat
+            && let Some(seat) = seat
             && fighting.0.alive()
             && !grenade_keys.0.contains(&id.0)
             && inputs.0.actions().contains(&(seat.0, Action::Holster))
@@ -727,6 +740,24 @@ pub(super) fn move_actors(
                 fighting.0.sheath = Sheath::Drawn;
                 drew = true;
             }
+        }
+        // A seat that keeps its weapon out (`holds::KEEP_OUT`, held by the
+        // player's view in first and third person alike): a weapon the game's
+        // rule has out stays out as one its player drew does. The holster key
+        // still puts it away, and it is not drawn again until the key or a
+        // fight draws it.
+        let keeps_out = seat.is_some_and(|seat| {
+            (inputs.0.get(seat.0))
+                .is_some_and(|command| command.holds & crate::input::holds::KEEP_OUT != 0)
+        });
+        if keeps_out
+            && !in_talk
+            && !restricted
+            && fighting.0.alive()
+            && fighting.0.sheath == Sheath::Fight
+            && !fighting.0.weapon_away(clock.time_ms)
+        {
+            fighting.0.sheath = Sheath::Drawn;
         }
         // In a conversation such a party member puts its weapon away and
         // stands in the conversation's pose: a blade to its sheath
@@ -1190,7 +1221,32 @@ pub(super) fn move_actors(
             && command.right == 0
             && command.up == 0;
         let actor_sheet = sheet_of(sheet, object);
-        let kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        let mut kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        // The throw costs what the bar shows for it and any other power would
+        // (`ModuleData::power_cost`: TSL's Forms and rooms change it), and
+        // the items worn may bar it. Asked only while a button that throws is
+        // held.
+        if let Some(throw) = kit.throw
+            && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
+            && let Some(module) = level.0.module()
+        {
+            let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
+            let caster = crate::combat::effects::sheet_now_with_rules(
+                actor_sheet,
+                &fighting.0,
+                clock.time_ms,
+                rulebook,
+            );
+            let cost = module.power_cost_with_rules(
+                throw.row,
+                &caster,
+                super::in_party(avatar, &fighting.0),
+                scale(player.0.origin, UNIT),
+                crate::combat::force::Shapes::of(level.0.scripts().map(|library| &**library)),
+                rulebook,
+            );
+            kit.resolve_throw(barred, cost);
+        }
         let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
             use crate::hooks::motion_cc_flags;
             let mut cc_flags = 0u16;
@@ -1266,7 +1322,7 @@ pub(super) fn move_actors(
             fighter: &mut fighting.0,
             kit: &kit,
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
-            keyed: seat.is_some(),
+            keyed: seat.is_some() && !classic_combat,
             others: &others,
             is_hostile: &is_hostile,
             rng: &mut rolls,
@@ -1277,13 +1333,14 @@ pub(super) fn move_actors(
             targeted,
             id: id.0,
             moves: crate::hooks::MoveSite {
-                hooks: &hooks.saber_move,
+                hooks: &saber_move_hooks.hooks,
                 styles: level.0.styles(),
                 unlocks: level.0.style_unlocks(),
-                input_ranges: &hooks.input_ranges,
-                components: Some(&mod_components),
+                input_ranges: &saber_move_hooks.input_ranges,
+                components: Some(&*mod_components),
             },
             motion_out,
+            action: action_motion,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.
@@ -2035,7 +2092,7 @@ pub(super) fn move_actors(
             let at_goal = fighting.0.mind.walker.is_some_and(|w| w.arrived_beside)
                 || scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
                     let target = walk::on_floor_with_rules(&level.0, goal.point, rulebook);
-                    let reach = goal.range.max(rulebook.scripts.moves.arrival_floor / UNIT);
+                    let reach = goal.range.fmax(rulebook.scripts.moves.arrival_floor / UNIT);
                     math::flat_distance(player.0.origin, target) <= reach
                 });
             if at_door {
@@ -2056,7 +2113,7 @@ pub(super) fn move_actors(
                 &player.0,
                 super::bulk_of(placed_object.and_then(|o| o.facts.as_deref())),
             );
-            let radius = space.min(rulebook.movement.body.half_width * UNIT);
+            let radius = space.fmin(rulebook.movement.body.half_width * UNIT);
             let chest_box = Extents {
                 mins: [-radius, -radius, -0.1],
                 maxs: [radius, radius, 0.1],
@@ -2181,15 +2238,7 @@ pub(crate) struct Inside<'b> {
 
 /// A body's round seen from above (units): its box's middle, and half its
 /// width, as a body moving round across meets it (`collision::Bodies`).
-pub(super) fn round_of(body: &Body) -> ([f32; 2], f32) {
-    (
-        [
-            (body.min[0] + body.max[0]) * 0.5 / UNIT,
-            (body.min[1] + body.max[1]) * 0.5 / UNIT,
-        ],
-        (body.max[0] - body.min[0]) * 0.5 / UNIT,
-    )
-}
+pub(super) use sim_world::round_of;
 
 /// Whether a creature no seat moves opens the doors it runs into: only
 /// while it walks a route (KOTOR's open the doors their path goes
@@ -2301,7 +2350,10 @@ impl Inside<'_> {
             .map(|(centre, entity)| {
                 let rel = [before[0] - centre[0], before[1] - centre[1]];
                 let near = rel[0] * rel[0] + rel[1] * rel[1];
-                let near = spaces.map_or(near, |spaces| near.min(spaces(*entity).powi(2)));
+                let near = spaces.map_or(near, |spaces| {
+                    let s = spaces(*entity);
+                    near.fmin(s * s)
+                });
                 (rel, near)
             })
             .collect();

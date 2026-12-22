@@ -10,6 +10,11 @@
 //! each. Both hold their item by
 //! its id: the list is the goods' as each frame has them, which another
 //! seat's trade may reorder.
+//!
+//! A party member's equipped item shows the member's name after its own
+//! name, in the list and in the slot screen's title (`UpgradeItem::label`).
+//! Neither game does this. kjk adds it because a player who keeps many
+//! lightsabers could not tell which one each companion holds.
 
 use std::collections::BTreeMap;
 
@@ -32,9 +37,9 @@ const KINDS: [(&str, UpgradeKind); 4] = [
 
 const ITEMS: &str = "LB_UPGRADELIST";
 
-/// `item`'s description as the bench tells it: its stats with the
-/// `upgrade.2da` bits `fitted`, then the stats of what `holds` puts in
-/// TSL's slots, then its text.
+/// `item`'s description as the bench tells it: its requirements with those
+/// of what `holds` puts in TSL's slots, its stats with the `upgrade.2da`
+/// bits `fitted`, then the stats of what is in the slots, then its text.
 fn written<'a>(
     item: &'a UpgradeItem,
     holds: impl Fn(usize) -> Option<&'a UpgradePart>,
@@ -44,6 +49,16 @@ fn written<'a>(
         .filter(|at| item.slots[*at].at.is_some())
         .filter_map(holds)
         .collect();
+    let text = &item.text;
+    let needs = parts.iter().flat_map(|part| &part.requirements);
+    let requirements = match needs.clone().next() {
+        Some(_) => std::borrow::Cow::Owned(crate::assets::with_fitted_requirements(
+            &text.requirements,
+            needs,
+            &item.headings,
+        )),
+        None => std::borrow::Cow::Borrowed(&text.requirements),
+    };
     let added = parts
         .iter()
         .flat_map(|part| part.stats.iter().map(Vec::as_slice));
@@ -51,7 +66,7 @@ fn written<'a>(
         .iter()
         .flat_map(|part| part.edges.iter().cloned())
         .collect();
-    item.text.written(fitted, added, &edges)
+    text.written_under(&requirements, fitted, added, &edges)
 }
 
 /// A label showing `words`.
@@ -127,6 +142,16 @@ impl Screen for UpgradeSelect {
         "upgradesel"
     }
 
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[ITEMS]);
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
         if let Some((_, kind)) = KINDS.iter().find(|(button, _)| *button == tag) {
@@ -144,7 +169,13 @@ impl Screen for UpgradeSelect {
                 ..ControlState::default()
             },
             ITEMS => {
-                let items: Vec<Entry> = listed.iter().map(|item| item.item.clone()).collect();
+                let items: Vec<Entry> = listed
+                    .iter()
+                    .map(|item| Entry {
+                        name: item.label(),
+                        ..item.item.clone()
+                    })
+                    .collect();
                 rows(&items, row)
             }
             "LB_DESCRIPTION" => {
@@ -496,6 +527,16 @@ impl Screen for Upgrade {
         "upgrade"
     }
 
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[FITTING]);
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let item = self.item(vm);
         let saber = item.is_some_and(|item| item.kind == UpgradeKind::Lightsaber);
@@ -536,7 +577,7 @@ impl Screen for Upgrade {
             "LB_DESC" => description(&item.map_or(Vec::new(), |item| self.described(item))),
             "LBL_SLOTNAME" => text(told().0),
             "LBL_PROPERTY" => text(told().1),
-            "LBL_TITLE" => text(item.map_or(Vec::new(), |item| item.item.name.clone())),
+            "LBL_TITLE" => text(item.map_or(Vec::new(), UpgradeItem::label)),
             "3D_MODEL" if saber => hidden(),
             "3D_MODEL_LS" if !saber => hidden(),
             // Armour has no model of its own to show.

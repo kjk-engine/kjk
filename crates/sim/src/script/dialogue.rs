@@ -14,6 +14,7 @@
 //! for the conversation's owner. The end runs `EndConversation`, an end
 //! cut short `EndConverAbort`.
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -81,6 +82,26 @@ fn skippable(dlg: &Dlg, entry: u32) -> bool {
             .is_none_or(|node| !node.unskippable)
 }
 
+/// Whether a skip that arrives at `now` (ms) ends the line `c` shows, as
+/// the conversations' pass takes one. The line must be up and not yet
+/// played out, it must have shown for `skip_after_ms`, and its node must
+/// be skippable (`skippable`). A reply shown before it runs (`chosen`) is
+/// another matter: a skip runs it. A view that sends a skip which ends the
+/// line stops the line's voice at once, before the world has ended it.
+pub fn skip_ends_line(
+    library: &super::Library,
+    c: &Conversation,
+    now: u64,
+    skip_after_ms: u64,
+) -> bool {
+    c.chosen.is_none()
+        && c.until_ms != u64::MAX
+        && now >= c.shown_ms + skip_after_ms
+        && library
+            .dialogue(&c.dialog)
+            .is_some_and(|dlg| skippable(dlg, c.entry))
+}
+
 /// How long a line a seat's body says waits on that seat's locked
 /// conversation (ms) before it plays without it (R4): a tenth of K1's
 /// lines have a party member speaking, so the wait must never stall.
@@ -122,6 +143,9 @@ pub struct Start {
     /// guest clicked, the PC itself when its own player did; `INVALID`
     /// when a script asked.
     pub asker: ObjectId,
+    /// The other party when no player takes part (`Conversation::partner`),
+    /// else `INVALID`.
+    pub partner: ObjectId,
     pub dialog: String,
     /// Only bark its first line (`SpeakOneLinerConversation`).
     pub bark: bool,
@@ -146,6 +170,15 @@ pub struct Conversation {
     /// store or a pazaak match it opens for its player opens for this body
     /// instead (I30 P8).
     pub asker: ObjectId,
+    /// The other party when two non-players converse. TSL's
+    /// `BeginConversation` passes it to `CSWSObject::StartDialog`, and
+    /// `HandleDialogEntry` falls back to it. It is the one who asked when
+    /// the one asked is the `owner`, and the companion asked when the asker
+    /// is the `owner`. A line with no `Listener` is said to it, not to
+    /// `pc`, at the first line or when its speaker talks twice running
+    /// (`Step::listener_for`). It is `INVALID` when a player takes part,
+    /// because the player is then the other party.
+    pub partner: ObjectId,
     /// The entry shown, and who says it.
     pub entry: u32,
     pub speaker: ObjectId,
@@ -396,7 +429,7 @@ fn fade_ms_with_rules(fade: &NodeFade, book: &rules::RuleBook) -> u64 {
         NodeFade::COVER | NodeFade::UNCOVER => 0.0,
         _ => fade.length,
     };
-    let ms = ((fade.delay + length).max(0.0) * 1000.0) as u64;
+    let ms = ((fade.delay + length).fmax(0.0) * 1000.0) as u64;
     ms.saturating_sub(book.dialogue.lines.fade_starts_ms)
 }
 
@@ -600,6 +633,7 @@ impl Default for Conversation {
             owner: ObjectId::INVALID,
             pc: ObjectId::INVALID,
             asker: ObjectId::INVALID,
+            partner: ObjectId::INVALID,
             entry: 0,
             speaker: ObjectId::INVALID,
             replies: Vec::new(),
@@ -662,13 +696,8 @@ pub const REPLY_ANGLE: u16 = 0x8000;
 /// the games divide; an odd hash walks forward.
 fn angle_walk(name: &str) -> (i8, u8, bool) {
     let name = name.to_ascii_lowercase();
-    let hash = name.bytes().zip(0..).fold(0i32, |hash, (c, i)| {
-        let power = 10f64.powi(i);
-        let power = if power < 2_147_483_648.0 {
-            power as i32
-        } else {
-            i32::MIN
-        };
+    let hash = name.bytes().zip(0u32..).fold(0i32, |hash, (c, i)| {
+        let power = 10i32.checked_pow(i).unwrap_or(i32::MIN);
         let c = i32::from(c as i8);
         hash.wrapping_add(c.wrapping_mul(power.wrapping_add(1)))
     });
@@ -990,6 +1019,7 @@ impl Talk {
             out.u8(u8::from(start.bark));
             super::state::encode_cue(out, start.cue);
             out.u32(start.after_talk.unwrap_or(u32::MAX));
+            out.u32(start.partner.0);
         }
         out.u32(self.next);
         out.u32(self.heard.len() as u32);
@@ -1021,6 +1051,7 @@ impl Talk {
             input,
             crate::since::save::REEL_NOTES,
             crate::since::save::FEAT_COOP_SHARED_TALK,
+            crate::since::save::FIX_NPC_CONVERSATION_CAMERA,
         )?;
         let mut talk = Talk {
             conversations: told.conversations,
@@ -1040,6 +1071,12 @@ impl Talk {
                     Some(input.u32()?).filter(|id| *id != u32::MAX)
                 } else {
                     None
+                },
+                // Older saves: a player takes part, as every start was read.
+                partner: if input.since(crate::since::save::FIX_NPC_CONVERSATION_CAMERA) {
+                    ObjectId(input.u32()?)
+                } else {
+                    ObjectId::INVALID
                 },
             });
         }
@@ -1177,23 +1214,56 @@ pub const STORY_ROUTINES: &[&str] = &[
     "ModifyWillSavingThrowBase",
 ];
 
+/// Item and credit routines exempt from host approval on computer screens, so
+/// a guest's companion can spend computer spikes or repair parts and take
+/// strongbox loot directly while globals, quests, alignment, faction changes,
+/// party changes and area travel still ask the host.
+const COMPUTER_EXEMPT_ROUTINES: &[&str] = &[
+    "ActionGiveItem",
+    "ActionTakeItem",
+    "CreateItemOnFloor",
+    "CreateItemOnObject",
+    "GiveGoldToCreature",
+    "GiveItem",
+    "SetItemStackSize",
+    "TakeGoldFromCreature",
+];
+
+/// The routines that move the story on a computer screen: [`STORY_ROUTINES`]
+/// minus [`COMPUTER_EXEMPT_ROUTINES`], derived once so additions to
+/// [`STORY_ROUTINES`] are never missed.
+static COMPUTER_STORY_ROUTINES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        STORY_ROUTINES
+            .iter()
+            .copied()
+            .filter(|name| !COMPUTER_EXEMPT_ROUTINES.contains(name))
+            .collect()
+    });
+
 /// The routines of a minigame anyone may sit down to: a script that may
 /// call one is not the story's, whatever else it calls (K1's pazaak
 /// launchers set their wager's global, `k_ptar_pazup`).
 const OWN_GAME: &[&str] = &["PlayPazaak"];
 
-/// Whether `script` may move the story: it may call one of
-/// `STORY_ROUTINES`, and none of `OWN_GAME`.
-fn moves(library: &super::Library, script: &str) -> bool {
-    library.may_call(script, STORY_ROUTINES) && !library.may_call(script, OWN_GAME)
+/// Whether `script` may move the story in `dlg`: it may call one of the
+/// story routines for `dlg` (`COMPUTER_STORY_ROUTINES` for a computer
+/// screen, `STORY_ROUTINES` otherwise), and none of `OWN_GAME`.
+fn moves(library: &super::Library, dlg: &Dlg, script: &str) -> bool {
+    let routines: &[&str] = if is_computer(dlg) {
+        &COMPUTER_STORY_ROUTINES
+    } else {
+        STORY_ROUTINES
+    };
+    library.may_call(script, routines) && !library.may_call(script, OWN_GAME)
 }
 
-/// Whether `node` moves the story as it plays: a script of its own that
-/// may (`moves`), its quest, or its plot's XP.
-fn node_moves(library: &super::Library, node: &Node) -> bool {
+/// Whether `node` moves the story as it plays in `dlg`: a script of its own
+/// that may (`moves`), its quest, or its plot's XP.
+fn node_moves(library: &super::Library, dlg: &Dlg, node: &Node) -> bool {
     [&node.script, &node.script2]
         .iter()
-        .any(|call| moves(library, &call.script))
+        .any(|call| moves(library, dlg, &call.script))
         || !node.quest.is_empty()
         || node.plot_index >= 0 && node.plot_xp > 0.0
 }
@@ -1219,7 +1289,7 @@ pub fn story_with_rules(
 ) -> bool {
     // A node that moves it, or the last before an end script that does.
     let acts = |node: &&Node| {
-        node_moves(library, node) || node.links.is_empty() && moves(library, &dlg.on_end)
+        node_moves(library, dlg, node) || node.links.is_empty() && moves(library, dlg, &dlg.on_end)
     };
     let Some(node) = dlg.replies.get(reply as usize) else {
         return false;
@@ -1263,13 +1333,13 @@ pub fn story_with_rules(
 pub fn story_line(library: &super::Library, dlg: &Dlg, entry: u32) -> bool {
     dlg.entries
         .get(entry as usize)
-        .is_some_and(|node| node_moves(library, node))
+        .is_some_and(|node| node_moves(library, dlg, node))
 }
 
 /// Its `EndConverAbort` may call one of `STORY_ROUTINES` (R6): leaving
 /// would move the story itself.
 pub fn story_abort(library: &super::Library, dlg: &Dlg) -> bool {
-    moves(library, &dlg.on_abort)
+    moves(library, dlg, &dlg.on_abort)
 }
 
 /// Whether a conversation with the character `id` is the party's. It is when

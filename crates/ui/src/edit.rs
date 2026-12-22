@@ -5,7 +5,7 @@ use fmt_odyssey::CodePage;
 /// Whether the fonts draw `byte` as a letter: ASCII from the space to `~`,
 /// and every byte from 0xA0 up. The bytes 0x80 to 0x9F hold punctuation in
 /// both code pages and no Russian letter, so a name box leaves them out.
-fn printable(byte: u8) -> bool {
+pub fn printable(byte: u8) -> bool {
     (32..127).contains(&byte) || byte >= 0xA0
 }
 
@@ -18,6 +18,8 @@ pub struct EditBox {
     /// Where the next letter goes, as a count of the bytes before it. A box
     /// whose caret was never moved keeps it at the end of the text.
     caret: usize,
+    /// Every letter from a to z is typed as a capital (`capitals`).
+    capitals: bool,
 }
 
 impl EditBox {
@@ -27,7 +29,16 @@ impl EditBox {
             max,
             fresh: false,
             caret: 0,
+            capitals: false,
         }
+    }
+
+    /// The same box, but every letter from a to z the player types goes in
+    /// as a capital. The join screen's address box uses it, because join
+    /// codes are written in capitals.
+    pub fn capitals(mut self) -> EditBox {
+        self.capitals = true;
+        self
     }
 
     /// A box that starts with `text`, a `String` with one character for
@@ -68,10 +79,19 @@ impl EditBox {
 
     /// Typed letters as the bytes `page` writes them, put in at the caret,
     /// up to `max`. A letter the code page has no byte for, and a control
-    /// character, is left out.
+    /// character, is left out. In a box of capitals (`capitals`), the
+    /// letters a to z go in as A to Z.
     pub fn type_text(&mut self, text: &str, page: CodePage) {
         self.touch();
-        for byte in text.chars().filter_map(|character| page.byte(character)) {
+        let capitals = self.capitals;
+        let typed = text.chars().map(|character| {
+            if capitals {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            }
+        });
+        for byte in typed.filter_map(|character| page.byte(character)) {
             if printable(byte) && self.text.len() < self.max {
                 self.text.insert(self.caret, byte);
                 self.caret += 1;

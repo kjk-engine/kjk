@@ -373,14 +373,31 @@ impl Folds {
     }
 }
 
-/// `sine.atan2(cosine)` in the first `lanes` lanes, and the first lane's
-/// angle in the others.
+/// `sine.atan2(cosine)` across all four SIMD lanes (octant-reduced degree-17
+/// odd minimax polynomial, max error < 2e-7 rad, eliminating scalar `libm::atan2f`).
 #[inline]
-fn angles(sine: f32x4, cosine: f32x4, lanes: usize) -> f32x4 {
-    let (sine, cosine) = (sine.to_array(), cosine.to_array());
-    let mut angle = [sine[0].atan2(cosine[0]); 4];
-    for lane in 1..lanes {
-        angle[lane] = sine[lane].atan2(cosine[lane]);
-    }
-    f32x4::new(angle)
+fn angles(y: f32x4, x: f32x4, _lanes: usize) -> f32x4 {
+    let ax = x.abs();
+    let ay = y.abs();
+    let mn = ax.min(ay);
+    let mx = ax.max(ay);
+    let zero = mx.simd_eq(f32x4::ZERO);
+    let t = zero.select(f32x4::ZERO, mn / mx);
+    let t2 = t * t;
+    let mut r = f32x4::splat(0.002_866_225_7);
+    r = r * t2 + f32x4::splat(-0.016_165_737);
+    r = r * t2 + f32x4::splat(0.042_909_614);
+    r = r * t2 + f32x4::splat(-0.075_289_64);
+    r = r * t2 + f32x4::splat(0.106_562_64);
+    r = r * t2 + f32x4::splat(-0.142_089);
+    r = r * t2 + f32x4::splat(0.199_935_51);
+    r = r * t2 + f32x4::splat(-0.333_331_45);
+    r = t + t * t2 * r;
+    let swap = ay.simd_gt(ax);
+    r = swap.select(f32x4::splat(std::f32::consts::FRAC_PI_2) - r, r);
+    let neg_x = x.simd_lt(f32x4::ZERO);
+    r = neg_x.select(f32x4::splat(PI) - r, r);
+    let neg_y = y.simd_lt(f32x4::ZERO);
+    let signed = neg_y.select(-r, r);
+    zero.select(f32x4::ZERO, signed)
 }

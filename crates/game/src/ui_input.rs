@@ -15,8 +15,14 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use ui::input::{Key, UiInput};
 
+use crate::input_devices::{Echoes, Reading, Source};
+
 /// A stick past this counts as a press.
 const STICK: f32 = 0.5;
+/// The right stick's sideways push inside this is no push: a stick at rest
+/// seldom sits at its exact middle. The triggers' pull inside it is none
+/// either.
+const TURN_DEAD: f32 = 0.2;
 /// A held direction, on the D-pad or the left stick, repeats after this
 /// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
@@ -57,7 +63,8 @@ impl Repeat {
     }
 }
 
-/// Both sticks' repeats.
+/// Both sticks' repeats, and the moves of the last moment, for telling a
+/// press from its echo (`input_devices::Echoes`).
 #[derive(Default)]
 pub(crate) struct Held {
     moves: Repeat,
@@ -68,6 +75,9 @@ pub(crate) struct Held {
     /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
     /// once (`HELD_RAW`).
     pad_down: std::collections::HashMap<GamepadButton, f32>,
+    /// Y was down on a pad, the window focused, at the last frame.
+    north: bool,
+    echoes: Echoes<Key>,
 }
 
 /// The direction opposite `key`'s, for a move of the focus.
@@ -119,7 +129,12 @@ fn stick_key(stick: Vec2) -> Option<Key> {
     })
 }
 
-/// This frame's input for the screens.
+/// This frame's input for the screens. A move one device makes is kept out
+/// when another device made the same move a moment before
+/// (`input_devices::Echoes`). The keyboard and the mouse move nothing while
+/// the game does not read them (`Reading`, "Controller only"), but text
+/// typed into a text box still arrives, because Steam's on-screen keyboard
+/// types as a keyboard does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     keys: Option<&ButtonInput<KeyCode>>,
@@ -133,17 +148,40 @@ pub(crate) fn gather(
     dt: f32,
     held: &mut Held,
     last_pointer: &mut Option<Vec2>,
+    reading: Reading,
 ) -> UiInput {
     let shift =
         keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
     // Alt+Enter is the window's (`display`), not the screens'.
     let alt = keys.is_some_and(|keys| keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]));
+    // Ctrl with a click picks a save, and Ctrl+A picks every save
+    // (`ui::screens::save_groups`).
+    let ctrl =
+        keys.is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let mut input = UiInput {
         window: (window_size.x, window_size.y),
         dt,
+        ctrl,
         ..UiInput::default()
     };
+    held.echoes.tick(dt);
+    // This frame's moves, each with the device that made it, in the order
+    // they are sent.
+    let mut moves: Vec<(Key, Source)> = Vec::new();
     for event in typed.read() {
+        if !reading.keys {
+            // Text and Backspace still reach a text box.
+            if event.state == ButtonState::Pressed {
+                if event.key_code == KeyCode::Backspace {
+                    moves.push((Key::Backspace, Source::Keys));
+                } else if let Some(text) = &event.text {
+                    input
+                        .text
+                        .extend(text.chars().filter(|character| !character.is_control()));
+                }
+            }
+            continue;
+        }
         if event.state != ButtonState::Pressed {
             // A key let go, for binding a modifier key alone (`KeyEntry`).
             input.raw.push(format!(
@@ -159,8 +197,20 @@ pub(crate) fn gather(
         if alt && matches!(event.key_code, KeyCode::Enter | KeyCode::NumpadEnter) {
             continue;
         }
+        if ctrl && event.key_code == KeyCode::KeyA {
+            if !event.repeat {
+                moves.push((Key::SelectAll, Source::Keys));
+            }
+            continue;
+        }
+        // A held Escape goes back once. The operating system repeats it,
+        // and each repeat would close another screen, or open kjk's menu
+        // again, or ask the game for its own menu again.
+        if event.repeat && event.key_code == KeyCode::Escape {
+            continue;
+        }
         if let Some(key) = key_of(event.key_code, shift) {
-            input.keys.push(key);
+            moves.push((key, Source::Keys));
             continue;
         }
         if let Some(text) = &event.text {
@@ -175,7 +225,9 @@ pub(crate) fn gather(
             MouseScrollUnit::Pixel => event.y / 40.0,
         };
     }
-    let pointer = window.and_then(Window::cursor_position);
+    let pointer = window
+        .and_then(Window::cursor_position)
+        .filter(|_| reading.keys);
     input.moved = pointer.is_some() && pointer != *last_pointer;
     *last_pointer = pointer;
     input.pointer = pointer.map(|at| [at.x, at.y]);
@@ -197,37 +249,44 @@ pub(crate) fn gather(
     };
     let pad_map = pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults());
     // A held D-pad direction moves the focus as the held left stick does,
-    // and wins over the stick while both are held.
-    let mut dpad = None;
+    // and wins over the stick while both are held. Each is kept with the
+    // pad whose D-pad is pressed.
+    let mut dpad: Option<(Key, Entity)> = None;
+    let (mut stick_pad, mut flick_pad, mut scroll_pad) = (None, None, None);
     // A slow frame can hold a whole press of the D-pad or a flick of the
     // stick, pressed and let go before the frame reads them. Each still
     // moves the focus once. A D-pad direction let go and pressed again
     // within one frame moves it again.
     let (mut tapped, mut pressed_again, mut flick) = (Vec::new(), false, Vec2::ZERO);
-    for (gamepad, sticks) in gamepads.into_iter().flatten() {
+    for (entity, gamepad, sticks) in gamepads.into_iter().flatten() {
+        let source = Source::Pad(entity);
         let start_chord = pad_map.is_start_chord_held(gamepad);
+        let view_chord = pad_map.is_chord_held(gamepad, GamepadButton::Select);
         dpad = dpad.or_else(|| {
             (DPAD.iter())
                 .find(|(button, _)| gamepad.pressed(*button))
-                .map(|(_, key)| *key)
+                .map(|(_, key)| (*key, entity))
         });
         for (button, key) in DPAD {
             if gamepad.just_pressed(button) && gamepad.just_released(button) {
                 if gamepad.pressed(button) {
                     pressed_again = true;
                 } else {
-                    tapped.push(key);
+                    tapped.push((key, source));
                 }
             }
         }
         if flick.length() < sticks.left_reach.length() {
             flick = sticks.left_reach;
+            flick_pad = Some(entity);
         }
         for (button, key) in [
             (GamepadButton::South, Key::Activate),
             (GamepadButton::East, Key::Back),
             (GamepadButton::West, Key::Primary),
             (GamepadButton::North, Key::Second),
+            // View (Back, Select, Share) is a screen's own: a save's rename.
+            (GamepadButton::Select, Key::Third),
             // Menu opens the menu in play, and accepts a screen open.
             (
                 GamepadButton::Start,
@@ -238,13 +297,16 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches. A Start chord (LB+Menu for Quick save, or
-            // LT+Menu with LT as the modifier) never sends Menu, whether or
-            // not a menu is open.
-            let play = !open && button == GamepadButton::East
-                || start_chord && button == GamepadButton::Start;
+            // In play B crouches, and View is play's own. A Start chord
+            // (LB+Menu for Quick save, or LT+Menu with LT as the modifier)
+            // never sends Menu, whether or not a menu is open. View with
+            // the chord modifier (LB+View for Ready, which answers a join
+            // request, `settings::SHARES`) never sends View.
+            let play = !open && matches!(button, GamepadButton::East | GamepadButton::Select)
+                || start_chord && button == GamepadButton::Start
+                || view_chord && button == GamepadButton::Select;
             if gamepad.just_pressed(button) && !play {
-                input.keys.push(key);
+                moves.push((key, source));
             }
         }
         // Each bindable button pressed and released by its raw name
@@ -300,12 +362,48 @@ pub(crate) fn gather(
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
+            stick_pad = Some(entity);
         }
         if scroll.abs() < right.y.abs() {
             scroll = right.y;
+            scroll_pad = Some(entity);
+        }
+        if input.turn.abs() < right.x.abs() && right.x.abs() > TURN_DEAD {
+            input.turn = right.x.clamp(-1.0, 1.0);
+        }
+        // The triggers turn as the right stick does, as far as each is
+        // pulled: the right one to the right, the left one to the left.
+        let pulled = |button: GamepadButton| {
+            (gamepad.get(button))
+                .unwrap_or(if gamepad.pressed(button) { 1.0 } else { 0.0 })
+                .clamp(0.0, 1.0)
+        };
+        let triggers = pulled(GamepadButton::RightTrigger2) - pulled(GamepadButton::LeftTrigger2);
+        if input.turn.abs() < triggers.abs() && triggers.abs() > TURN_DEAD {
+            input.turn = triggers;
         }
     }
-    let moving = dpad.or_else(|| stick_key(stick));
+    // Y held down ends without a press let go where its pad is unplugged
+    // or the window loses the focus: the screens are told it was let go,
+    // so that a hold of it (the controller menu's Discard changes, its
+    // rumble with it) stops at once.
+    let focused = window.is_none_or(|window| window.focused);
+    let north_raw = format!("{}North", ui::screens::key_mapping::PAD_RAW);
+    let north_up = format!("{}{north_raw}", ui::screens::key_mapping::RELEASED_RAW);
+    let north = focused
+        && (gamepads.into_iter().flatten())
+            .any(|(_, gamepad, _)| gamepad.pressed(GamepadButton::North));
+    if held.north && !north && !input.raw.contains(&north_up) {
+        input.raw.push(north_up);
+    }
+    if !focused {
+        input.raw.retain(|raw| *raw != north_raw);
+    }
+    held.north = north;
+    let (moving, mover) = match dpad {
+        Some((key, pad)) => (Some(key), Some(pad)),
+        None => (stick_key(stick), stick_pad),
+    };
     if pressed_again {
         held.moves = Repeat::default();
     }
@@ -316,18 +414,30 @@ pub(crate) fn gather(
             .filter(|(_, since)| *since < BOUNCE),
     };
     let bounce = held.let_go.and_then(|(key, _)| opposite(key));
+    // The pad a merged move came from (a held direction, a flick, a
+    // scroll), for its echo.
+    let from = |pad: Option<Entity>| pad.map_or(Source::Keys, Source::Pad);
     if held.moves.key.is_none() && moving.is_none() && tapped.is_empty() {
-        input
-            .keys
-            .extend(stick_key(flick).filter(|key| Some(*key) != bounce));
+        let flicked = stick_key(flick).filter(|key| Some(*key) != bounce);
+        moves.extend(flicked.map(|key| (key, from(flick_pad))));
     }
-    input.keys.extend(tapped);
-    held.moves.hold(moving, dt, &mut input.keys);
+    moves.extend(tapped);
+    let mut repeated = Vec::new();
+    held.moves.hold(moving, dt, &mut repeated);
+    moves.extend(repeated.into_iter().map(|key| (key, from(mover))));
     let scrolling = (scroll.abs() > STICK).then_some(if scroll > 0.0 {
         Key::ScrollUp
     } else {
         Key::ScrollDown
     });
-    held.scroll.hold(scrolling, dt, &mut input.keys);
+    let mut scrolled = Vec::new();
+    held.scroll.hold(scrolling, dt, &mut scrolled);
+    moves.extend(scrolled.into_iter().map(|key| (key, from(scroll_pad))));
+    input.keys.extend(
+        moves
+            .into_iter()
+            .filter(|(key, source)| held.echoes.fresh(*key, *source))
+            .map(|(key, _)| key),
+    );
     input
 }

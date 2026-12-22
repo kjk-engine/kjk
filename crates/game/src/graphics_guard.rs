@@ -219,7 +219,7 @@ const WINDOW_KEYS: [&str; 2] = ["display.mode", "display.size"];
 
 /// The graphics menu's rows that change how often frames are drawn, or
 /// nothing that costs a frame. While a menu is open, frames are held to at
-/// most 60 a second (`display::paced_rate`), so a limit of 30 doubles a
+/// most 60 a second (`crate::display::paced_rate`), so a limit of 30 doubles a
 /// frame's time without the world costing more to draw.
 const NOT_JUDGED: [&str; 4] = [
     "display.frame_limit",
@@ -316,22 +316,47 @@ fn forget_undo() -> Intent {
     Intent::Setting(crate::settings::UNDO_ON_START.into(), String::new())
 }
 
-/// The game stopping while the box asks undoes the change, as Undo does.
-fn undo_at_exit(
-    mut exits: MessageReader<AppExit>,
-    guard: Res<Guard>,
-    settings: Option<ResMut<crate::settings::Settings>>,
-) {
-    if exits.read().count() == 0 || guard.asking.is_none() {
+fn undo_change(guard: &Guard, settings: &mut crate::settings::Settings) {
+    if guard.asking.is_none() {
         return;
     }
-    let (Some(change), Some(mut settings)) = (guard.change.as_ref(), settings) else {
+    let Some(change) = guard.change.as_ref() else {
         return;
     };
     if let Some(values) = put_back(change.before.clone(), &settings.values_shown()) {
         settings.apply(crate::settings::RESTORE, &values);
     }
     settings.apply(crate::settings::UNDO_ON_START, "");
+}
+
+/// Reverts any unsettled graphics trial and resets the guard when returning
+/// to the main menu in-process.
+pub(crate) fn undo_pending(world: &mut World) {
+    let guard = world
+        .get_resource_mut::<Guard>()
+        .map(|mut guard| std::mem::take(&mut *guard));
+    if let (Some(guard), Some(mut settings)) =
+        (guard, world.get_resource_mut::<crate::settings::Settings>())
+    {
+        undo_change(&guard, &mut settings);
+    }
+    if let Some(mut measuring) = world.get_resource_mut::<Measuring>() {
+        *measuring = Measuring::default();
+    }
+}
+
+/// The game stopping while the box asks undoes the change, as Undo does.
+fn undo_at_exit(
+    mut exits: MessageReader<AppExit>,
+    guard: Res<Guard>,
+    settings: Option<ResMut<crate::settings::Settings>>,
+) {
+    if exits.read().count() == 0 {
+        return;
+    }
+    if let Some(mut settings) = settings {
+        undo_change(&guard, &mut settings);
+    }
 }
 
 /// Whether `times` are enough to judge by: `FRAMES` of them, or

@@ -221,18 +221,20 @@ impl Dialog {
                 .saturating_sub(if rows.is_empty() { 0 } else { padding })
         };
         let mut overflows = answering && needed(&rows) > room;
-        if let Some(bar) = &mut list.scrollbar {
-            if overflows {
-                bar.extent.left = left + width - bar.extent.width;
-                bar.extent.top = floor + PAD;
-                bar.extent.height = (bottom - 2 * PAD).max(1);
-                proto.extent.width = (proto.extent.width - bar.extent.width - PAD).max(1);
-                rows = measure(textures, &proto);
-                overflows = needed(&rows) > room;
-            } else {
-                bar.extent.left += dx;
-                bar.extent.top += dy;
-            }
+        if let Some(bar) = &mut list.scrollbar
+            && overflows
+        {
+            bar.extent.left = left + width - bar.extent.width;
+            bar.extent.top = floor + PAD;
+            bar.extent.height = (bottom - 2 * PAD).max(1);
+            proto.extent.width = (proto.extent.width - bar.extent.width - PAD).max(1);
+            rows = measure(textures, &proto);
+            overflows = needed(&rows) > room;
+        }
+        // The replies' bar shows only while they overflow, though the bar of
+        // a list of rows to pick shows at all times.
+        if !overflows {
+            list.scrollbar = None;
         }
         let max_scroll = if !overflows || rows.is_empty() {
             0
@@ -329,14 +331,23 @@ impl Dialog {
         let font = message.text.as_ref()?.font.clone();
         let bar = larger(message.extent.height) as f32;
         let (_, measured) = textures.font(self.source, &font)?;
+        let at_computer = |nth: usize| view.computers.get(nth).copied().unwrap_or(false);
         let keys = match view.waiting {
             Some(why) => strings::bytes(why),
+            None if at_computer(0) => strings::answers_computer(&view.accept, &view.end),
             None => strings::answers(&view.accept, &view.end),
         };
         let lines: Vec<Vec<u8>> = view
             .asks
             .iter()
-            .map(|(name, npc)| strings::asks(name, npc))
+            .enumerate()
+            .map(|(nth, (name, owner))| {
+                if at_computer(nth) {
+                    strings::asks_computer(name, owner)
+                } else {
+                    strings::asks(name, owner)
+                }
+            })
             .chain([keys])
             .collect();
         let (wide, tall) = self.frame(window);

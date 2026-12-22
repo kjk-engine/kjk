@@ -92,7 +92,6 @@ pub fn effects(
                 }
             }
             PowerKind::Grip => {
-                use crate::force_view::{PUFF_MS, grip_pair, grip_red};
                 for t in frames(power.start, power.end) {
                     let origin = units((player.left_hand)(t)).to_array();
                     let red = grip_red(t);
@@ -189,3 +188,75 @@ pub fn blends(
     names.dedup();
     crate::viewer_ja::effect_blends(files, names, notes)
 }
+
+/// A grip's puffs in the rig viewer (`force_fx`): how long each lives, how
+/// fast it drifts (units a second, along the view's left), and its two
+/// shaders.
+pub(crate) const PUFF_MS: f32 = 120.0;
+pub(crate) const PUFF_SPEED: f32 = 55.0;
+pub(crate) const GRIP_SHADERS: [&str; 2] = ["gfx/effects/forcePush", "gfx/effects/sabers/red_glow"];
+
+/// The grip's tint at the client's clock `t` (ms): a slow pulse of red.
+pub(crate) fn grip_red(t: f32) -> u8 {
+    let wave = (t * 0.004).sin() * 0.08 + 0.1;
+    (200.0 + wave * 255.0).min(255.0) as u8
+}
+
+/// The two puffs a grip adds each time, in order: (speed along the view's
+/// left in units a second, rotation in degrees, colour, shader). The first
+/// drifts left tinted `red`, the second right, white and turned over.
+pub(crate) fn grip_pair(red: u8) -> [(f32, f32, [u8; 3], &'static str); 2] {
+    [
+        (PUFF_SPEED, 0.0, [red, 0, 0], GRIP_SHADERS[0]),
+        (-PUFF_SPEED, 180.0, [255, 255, 255], GRIP_SHADERS[1]),
+    ]
+}
+
+/// The effects' files, read from JA's.
+#[derive(Default)]
+pub struct Setup {
+    /// Lightning at levels 1 and 2, and at 3.
+    pub lightning: [fx::Effect; 2],
+    pub textures: BTreeMap<String, asset_odyssey::texture::TextureIr>,
+    pub blends: BTreeMap<String, EffectBlend>,
+}
+
+/// Reads the powers' effects; what is missing goes to the notes.
+pub fn load(files: &Files, notes: &mut Vec<String>) -> Setup {
+    let lightning = [
+        "effects/force/lightning.efx",
+        "effects/force/lightningwide.efx",
+    ]
+    .map(|path| crate::viewer_ja::effect_file(files, path, notes));
+    let mut shaders: Vec<String> = lightning
+        .iter()
+        .flat_map(|effect| &effect.templates)
+        .flat_map(|template| &template.shaders)
+        .map(|shader| shader.to_ascii_lowercase())
+        .collect();
+    shaders.sort();
+    shaders.dedup();
+    let (textures, missing) = crate::viewer_ja::textures(files, &shaders);
+    if !missing.is_empty() {
+        notes.push(format!(
+            "force effects: no texture for {}",
+            missing.join(", ")
+        ));
+    }
+    let blends = crate::viewer_ja::effect_blends(files, shaders, notes);
+    Setup {
+        lightning,
+        textures,
+        blends,
+    }
+}
+
+/// A session's powers' effects, put into `app`: their meshes are made on
+/// the next frame by the Force effects' drawing (`force_view`).
+pub fn install(app: &mut bevy::prelude::World, setup: Setup) {
+    app.insert_resource(Pending(Some(setup)));
+}
+
+/// The setup until the first frame builds the meshes.
+#[derive(bevy::prelude::Resource)]
+pub struct Pending(pub Option<Setup>);

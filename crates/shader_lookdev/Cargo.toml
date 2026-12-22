@@ -1,0 +1,20 @@
+[package]
+name = "shader_lookdev"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The look-dev build's rewrite of a WESL module's text: soft switches tested at run time, and the numbers of armed functions read from a table."
+
+# No Bevy. The game hands this crate's rewrite to the copied shader cache
+# through its hook (`bevy_shader::SourceHook`, third_party/README.md). The
+# versions of `wesl` and `wgsl-parse` are the copy's, so that the syntax
+# trees the hook passes are the same types.
+[dependencies]
+main_shader.workspace = true
+wesl = "0.6.0"
+wgsl-parse = "0.6.0"
+
+[lints]
+workspace = true

@@ -42,7 +42,7 @@ pub struct PlayerRun(pub bool);
 impl PlayerRun {
     /// A probe's run plays a player's with `KJK_PLAYER_RUN=1`.
     pub fn of(headless: bool, script: &str, tool_window: bool) -> Self {
-        let forced = cfg!(feature = "probes")
+        let forced = cfg!(feature = "checks")
             && std::env::var("KJK_PLAYER_RUN").is_ok_and(|value| value == "1");
         Self(forced || !headless && !tool_window && script.trim().is_empty())
     }
@@ -114,6 +114,89 @@ pub fn note(change: impl FnOnce(&mut Breadcrumbs)) {
     }
 }
 
+/// Updates session breadcrumbs (`tick`, `module`, `area`, `conversation`, and
+/// `party`) from a live snapshot and level. Called by both the host/solo loop
+/// (`sim_host`) and the co-op client loop (`net_join`).
+pub(crate) fn note_play(snapshot: &sim::Snapshot, level: &sim::Level, seat: Option<sim::Seat>) {
+    let module = level.name();
+    let area = level.module().map_or("", |m| m.area.as_str());
+    let talk = seat
+        .and_then(|seat| snapshot.talk_for(seat))
+        .or_else(|| snapshot.talk.conversations.first());
+    if let Ok(crumbs) = CRUMBS.lock()
+        && snapshot.tick != 0
+        && crumbs.tick == snapshot.tick
+        && crumbs.module == module
+        && crumbs.area == area
+        && crumbs
+            .conversation
+            .as_ref()
+            .map(|(dialog, entry)| (dialog.as_str(), *entry))
+            == talk.map(|talk| (talk.dialog.as_str(), talk.entry))
+    {
+        return;
+    }
+    let objects = sim::Instances::in_snapshot(level, snapshot);
+    let party: Vec<String> = snapshot
+        .entities
+        .iter()
+        .filter(|entity| snapshot.in_party(entity))
+        .map(|entity| match entity.kind {
+            sim::Kind::Avatar(s) => sim::persona::of(&snapshot.personas, s)
+                .map(|p| p.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("player {}", s.0 + 1)),
+            sim::Kind::Object(..) => objects
+                .of_entity(entity)
+                .map(|facts| {
+                    if !facts.tag.is_empty() {
+                        facts.tag.clone()
+                    } else if !facts.template.is_empty() {
+                        facts.template.clone()
+                    } else {
+                        format!("#{}", entity.id.0)
+                    }
+                })
+                .unwrap_or_else(|| format!("#{}", entity.id.0)),
+            _ => format!("#{}", entity.id.0),
+        })
+        .collect();
+    note(|crumbs| {
+        crumbs.tick = snapshot.tick;
+        if crumbs.module != module {
+            module.clone_into(&mut crumbs.module);
+        }
+        if crumbs.area != area {
+            area.clone_into(&mut crumbs.area);
+        }
+        if crumbs
+            .conversation
+            .as_ref()
+            .map(|(dialog, entry)| (dialog.as_str(), *entry))
+            != talk.map(|talk| (talk.dialog.as_str(), talk.entry))
+        {
+            crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
+        }
+        if crumbs.party != party {
+            crumbs.party = party;
+        }
+    });
+}
+
+/// Clears session-specific breadcrumbs when returning to the main menu.
+pub(crate) fn clear_session() {
+    note(|crumbs| {
+        crumbs.tick = 0;
+        crumbs.module.clear();
+        crumbs.area.clear();
+        crumbs.conversation = None;
+        crumbs.script = None;
+        crumbs.party.clear();
+        crumbs.target = None;
+        crumbs.screen = None;
+    });
+}
+
 /// The breadcrumbs, or none while they are being changed (a panic inside
 /// `note` must not wait on itself).
 pub fn crumbs() -> Option<Breadcrumbs> {
@@ -153,10 +236,11 @@ pub fn facts() -> String {
     let learned = LEARNED
         .lock()
         .map_or_else(|_| String::new(), |learned| learned.clone());
+    let stamp = crate::build_stamp();
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
-        env!("KJK_VERSION"),
-        env!("KJK_GIT_SHA"),
+        stamp.version,
+        stamp.git_sha,
         std::env::consts::OS,
         std::env::consts::ARCH,
     )
@@ -303,9 +387,13 @@ pub fn lost_device_in(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join(CRASH)).is_ok_and(|text| text.contains(LOST_MARK))
 }
 
-/// Ends the game when the render device is lost. Bevy's own callback for a
-/// lost device is replaced by `watch_device`, which writes the report and
-/// ends the process before anything calls the driver again.
+/// Ends the game when the render device is lost or reports a fatal render
+/// error. Bevy's own callback for a lost device is replaced by `watch_device`,
+/// which writes `crash.txt` and ends the process before anything calls the
+/// driver again; Bevy's default `RenderErrorHandler` is replaced by
+/// `on_render_error`, which writes `crash.txt` before asking Bevy to exit so
+/// fatal wgpu errors (`Validation`, `OutOfMemory`, `Internal`) surface on the
+/// next launch and are attached to F12 bug reports.
 pub struct DeviceLostPlugin;
 
 /// How long the main thread must fail to tick before the hang watchdog writes
@@ -419,6 +507,9 @@ impl bevy::app::Plugin for DeviceLostPlugin {
             render_app.add_systems(bevy::render::RenderStartup, (watch_device, hold_queue));
             #[cfg(feature = "probes")]
             render_app.add_systems(bevy::render::Render, probe_lose_device);
+            app.insert_resource(bevy::render::error_handler::RenderErrorHandler(
+                on_render_error,
+            ));
         }
     }
 }
@@ -489,28 +580,139 @@ impl Drop for QueueAtExit {
     }
 }
 
+/// Formats a non-device-lost `RenderError` for `crash.txt`, falling back to
+/// `source` when `description` is empty (as Bevy leaves `OutOfMemory`).
+pub(crate) fn render_error_line(
+    ty: bevy::render::error_handler::ErrorType,
+    description: &str,
+    source: Option<&str>,
+) -> String {
+    let detail = description.trim();
+    let detail = if !detail.is_empty() {
+        detail
+    } else {
+        source
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("(no details)")
+    };
+    format!("render error ({ty:?}): {detail}")
+}
+
+/// Writes a render crash into `folder` if `crash.txt` does not already exist.
+pub(crate) fn write_render_crash_in(
+    folder: &Path,
+    facts: &str,
+    message: &str,
+    crumbs: Option<&Breadcrumbs>,
+) -> std::io::Result<bool> {
+    if folder.join(CRASH).exists() {
+        return Ok(false);
+    }
+    let thread = std::thread::current();
+    write_crash(
+        folder,
+        message,
+        "the render device",
+        thread.name().unwrap_or("unnamed"),
+        "",
+        &with_render_facts(facts),
+        crumbs,
+    )?;
+    Ok(true)
+}
+
+fn write_render_crash(message: &str) {
+    let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
+    if let Some((folder, facts)) = hooked
+        && let Err(error) = write_render_crash_in(&folder, &facts, message, crumbs().as_ref())
+    {
+        eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
+    }
+}
+
+/// The count of frames with an out-of-memory error that the game forgives.
+/// Each such error makes the video memory authority free what the player
+/// cannot see (`video_memory::record_refusal`), so the memory is usually
+/// there again within a few frames.
+pub const OUT_OF_MEMORY_FRAMES: u32 = 8;
+
+/// The frames without an out-of-memory error after which the count of
+/// frames with one drops by 1. At 60 frames a second, errors that come
+/// more than half a second apart never end the game.
+pub const OUT_OF_MEMORY_FORGET_EVERY: u64 = 30;
+
+/// The main world's frame of the last out-of-memory error that reached the
+/// program, and the count of frames with one.
+static OUT_OF_MEMORY_COUNT: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
+
+/// Whether an out-of-memory error that reached the program in the main
+/// world's frame `frame` is forgiven. Each frame with such an error adds 1 to
+/// a count, and every `OUT_OF_MEMORY_FORGET_EVERY` frames without one take 1
+/// away. The game goes on while the count is at most `OUT_OF_MEMORY_FRAMES`.
+/// Several errors in one frame count once. Before, one frame without an
+/// error started the count again, so an error every second frame never
+/// ended the game.
+pub fn forgive_out_of_memory(frame: u64) -> bool {
+    let mut stored = OUT_OF_MEMORY_COUNT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (last, count) = *stored;
+    let count = if frame == last && count > 0 {
+        count
+    } else {
+        let clean = frame.saturating_sub(last).saturating_sub(1);
+        let forgotten = u32::try_from(clean / OUT_OF_MEMORY_FORGET_EVERY).unwrap_or(u32::MAX);
+        count.saturating_sub(forgotten) + 1
+    };
+    *stored = (frame, count);
+    count <= OUT_OF_MEMORY_FRAMES
+}
+
+fn on_render_error(
+    error: &bevy::render::error_handler::RenderError,
+    main_world: &mut bevy::ecs::world::World,
+    _render_world: &mut bevy::ecs::world::World,
+) -> bevy::render::error_handler::RenderErrorPolicy {
+    if matches!(error.ty, bevy::render::error_handler::ErrorType::DeviceLost) {
+        on_device_lost(error.description.clone());
+    }
+    // An allocation the renderer did not catch, such as wgpu's own staging
+    // memory, does not end the game at once. The video memory authority
+    // frees memory, and only refusals in more than `OUT_OF_MEMORY_FRAMES`
+    // frames close together end it (`forgive_out_of_memory`). Validation and
+    // internal errors still end it.
+    let source = error.source.as_deref().map(ToString::to_string);
+    if matches!(
+        error.ty,
+        bevy::render::error_handler::ErrorType::OutOfMemory
+    ) {
+        crate::video_memory::record_refusal();
+        if forgive_out_of_memory(crate::video_memory::frame()) {
+            // wgpu leaves the description of an out-of-memory error empty
+            // and puts its text in the source.
+            bevy::log::warn!(
+                target: "video_memory",
+                "the graphics card refused memory outside the renderer's checks, so the game frees memory and goes on: {}",
+                source.as_deref().unwrap_or(&error.description)
+            );
+            return bevy::render::error_handler::RenderErrorPolicy::Ignore;
+        }
+    }
+    let message = render_error_line(error.ty, &error.description, source.as_deref());
+    bevy::log::error!("Quitting the application due to {:?} RenderError", error.ty);
+    bevy::log::error!("{}", crate::render_facts::text());
+    write_render_crash(&message);
+    main_world.write_message(bevy::app::AppExit::error());
+    bevy::render::error_handler::RenderErrorPolicy::StopRendering
+}
+
 fn on_device_lost(reason: String) -> ! {
     bevy::log::error!("Caught DeviceLost error: {reason}");
     bevy::log::error!("{}", crate::render_facts::text());
     lose_device(reason.clone());
     bevy::log::error!("the render device was lost, so the game ends");
-    let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
-    if let Some((folder, facts)) = hooked
-        && !folder.join(CRASH).exists()
-    {
-        let thread = std::thread::current();
-        if let Err(error) = write_crash(
-            &folder,
-            &lost_line(&reason),
-            "the render device",
-            thread.name().unwrap_or("unnamed"),
-            "",
-            &with_render_facts(&facts),
-            crumbs().as_ref(),
-        ) {
-            eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
-        }
-    }
+    write_render_crash(&lost_line(&reason));
     end_process()
 }
 
@@ -665,8 +867,8 @@ pub struct BackupFailed(pub String);
 /// (`session_flow::back_to_menu_saying`, any run given `kjk --notice`);
 /// and on a player's, of the last run that ended unexpectedly, once
 /// (`unexpected_end`, then `SEEN`), of saves not backed up, and of a
-/// display put back to a window (`display::recover`).
-pub(crate) fn notice(
+/// display put back to a window (`crate::display::recover`).
+pub fn notice(
     mut commands: bevy::prelude::Commands,
     player: bevy::prelude::Res<PlayerRun>,
     folder: bevy::prelude::Res<console::RunFolder>,
@@ -680,7 +882,7 @@ pub(crate) fn notice(
     };
     let mut told: Vec<String> = crate::session_flow::take_notice().into_iter().collect();
     if player.0 {
-        if let Some(previous) = unexpected_end(&crate::runtime::runs(), &folder.0) {
+        if let Some(previous) = unexpected_end(&crate::run_files::runs(), &folder.0) {
             mark(&previous, SEEN);
             let key = map.shown(crate::settings::Action::Report);
             let notice = if lost_device_in(&previous) {

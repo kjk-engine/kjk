@@ -38,7 +38,7 @@ use super::{
     Avatar, Clock, Fighting, Id, Object, PlayerSheet, Static, keyed_by, scripts, sheet_of,
 };
 use crate::combat::passive;
-use crate::combat::sheet::{flags, skills};
+use crate::combat::sheet::flags;
 use crate::input::{Seat, buttons};
 use crate::notice::{Notice, Notices};
 use crate::snapshot::SimId;
@@ -123,7 +123,7 @@ pub(super) fn covert(
             // here: `firing` set `combat_until` on that step, and opened the
             // Sneak Attack Window (`Covert::attacked`).
             let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
-                || passive::stealth_without_unit(&sheet.feats, game);
+                || passive::stealth_without_unit(&sheet, game);
             if attacked
                 || fighter.combat_until > now
                 || !has_unit
@@ -133,11 +133,9 @@ pub(super) fn covert(
                 tell(lines::STEALTH_OFF);
             }
         } else if pressed & buttons::STEALTH != 0 {
-            let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
-                || passive::stealth_without_unit(&sheet.feats, game);
             if fighter.combat_until > now {
                 tell(lines::STEALTH_IN_COMBAT);
-            } else if sheet.skills[skills::STEALTH] == 0 || !has_unit || restricted {
+            } else if !passive::can_enter_stealth(&sheet, game) || restricted {
                 tell(lines::CANNOT_USE_SKILL);
             } else {
                 fighter.covert.stealth = true;

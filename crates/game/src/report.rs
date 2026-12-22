@@ -48,6 +48,23 @@ pub struct Part {
     pub text: bool,
 }
 
+/// Function building an extra text attachment `(file_name, bytes)` for an F12
+/// bug report.
+pub type ReportPartGather = fn(&World) -> Option<(&'static str, Vec<u8>)>;
+
+/// Extra text files registered by client HUD plugins for F12 bug reports.
+#[derive(Resource, Default)]
+pub(crate) struct ExtraReportParts(pub(crate) Vec<ReportPartGather>);
+
+/// Registers a bug-report attachment builder on `app`.
+pub fn register_report_part(app: &mut App, gather: ReportPartGather) {
+    app.init_resource::<ExtraReportParts>();
+    app.world_mut()
+        .resource_mut::<ExtraReportParts>()
+        .0
+        .push(gather);
+}
+
 /// What names this machine's player: scrubbed from every text.
 #[derive(Default, Clone)]
 pub struct Identity {
@@ -378,10 +395,14 @@ fn tail(bytes: Vec<u8>, most: usize) -> Vec<u8> {
 ///   restart after an earlier freeze), the most recent earlier un-ended player
 ///   run's `kjk.log`, `breadcrumbs.txt`, `hang.txt`, and `crash.txt` are also
 ///   attached with a `previous-` prefix.
+///
+/// When `earlier` names a run that crashed before this one (`EarlierCrash`),
+/// that run's same four files are attached with the `previous-` prefix.
 pub fn gather_for_run(
     run: &Path,
     current_run: Option<&Path>,
     is_crashed: bool,
+    earlier: Option<&Path>,
     note: &str,
     now: Option<Vec<u8>>,
     settings: Option<&crate::settings::Settings>,
@@ -404,6 +425,23 @@ pub fn gather_for_run(
         if let Ok(bytes) = std::fs::read(run.join(name)) {
             parts.push(text(name, tail(bytes, LOG_KEPT)));
         }
+    }
+    let mut mismatches: Vec<(String, Vec<u8>)> = std::fs::read_dir(run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            if !(name.starts_with("coop-mismatch-") && name.ends_with(".txt")) {
+                return None;
+            }
+            let bytes = std::fs::read(entry.path()).ok()?;
+            Some((name, tail(bytes, LOG_KEPT)))
+        })
+        .collect();
+    mismatches.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (name, bytes) in mismatches {
+        parts.push(text(&name, bytes));
     }
     let mut segments: Vec<Part> = std::fs::read_dir(run)
         .into_iter()
@@ -461,13 +499,13 @@ pub fn gather_for_run(
             .unwrap_or_else(String::new)
     };
     parts.push(text("breadcrumbs.txt", crumbs.into_bytes()));
-    if is_crashed
-        && !has_segments
-        && !run.join(crate::crash::CRASH).exists()
-        && let Some(earlier) = run
-            .parent()
+    let earlier = earlier.map(Path::to_path_buf).or_else(|| {
+        let killed = is_crashed && !has_segments && !run.join(crate::crash::CRASH).exists();
+        run.parent()
+            .filter(|_| killed)
             .and_then(|runs| crate::crash::earlier_unexpected_end(runs, run))
-    {
+    });
+    if let Some(earlier) = earlier {
         for (src, dst) in [
             ("kjk.log", "previous-kjk.log"),
             (crate::crash::BREADCRUMBS, "previous-breadcrumbs.txt"),
@@ -483,15 +521,27 @@ pub fn gather_for_run(
 }
 
 /// A game started: a report now is of it, not of a run that crashed
-/// before.
+/// before. The run that crashed is kept as `EarlierCrash`, so the next
+/// report still contains its crash.
 pub fn game_started(world: &mut World) {
-    world.remove_resource::<CrashedRun>();
+    if let Some(CrashedRun(crashed)) = world.remove_resource::<CrashedRun>() {
+        world.insert_resource(EarlierCrash(crashed));
+    }
 }
 
 /// The run a report is of when it is not this one: the one that crashed
 /// (`crash::notice`), until a report of it is made.
 #[derive(Resource)]
 pub struct CrashedRun(pub PathBuf);
+
+/// The run that crashed before this one, when the player started a game
+/// instead of reporting it from the main menu. The next report of this run
+/// also contains that run's crash, hang report, breadcrumbs and log, each
+/// with the `previous-` prefix (`gather_for_run`). A player who crashed
+/// often loads the save again and presses F12 there. Without this, that
+/// report would contain no crash at all.
+#[derive(Resource)]
+pub struct EarlierCrash(pub PathBuf);
 
 pub struct ReportPlugin;
 
@@ -507,6 +557,15 @@ impl Plugin for ReportPlugin {
                     .before(crate::photo_mode::PhotoKeys)
                     .run_if(resource_exists::<Ui>),
             );
+    }
+}
+
+/// Clears any in-flight F12 bug-report capture state when returning to menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<ShotCamera>();
+    world.remove_resource::<ShotPerformance>();
+    if let Some(mut r) = world.get_resource_mut::<ScriptedReport>() {
+        r.0 = false;
     }
 }
 
@@ -588,7 +647,7 @@ fn ask(
 /// `screenshots`.
 fn screenshots() -> PathBuf {
     crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("screenshots"),
+        || crate::run_files::artifacts().join("screenshots"),
         |folder| folder.join("screenshots"),
     )
 }
@@ -718,33 +777,49 @@ fn tell(shots: Res<Shots>, mut ui: ResMut<Ui>, mut told: Option<ResMut<crate::pr
     }
 }
 
-/// The box's Make report: the report made and kept, the folder and the
-/// new-issue page opened, and a message saying where it is.
-fn make(world: &mut World) {
-    let Some(note) = take_report(world) else {
-        return;
+/// The run a report is of and its files, and whether that run is one that
+/// crashed (`CrashedRun`). A report of this run takes the world now, and
+/// the crash of the run before when one waits (`EarlierCrash`). Each of the
+/// two is reported once.
+fn gather_report(world: &mut World, note: &str) -> (Vec<Part>, bool) {
+    let crashed = world
+        .remove_resource::<CrashedRun>()
+        .map(|crashed| crashed.0);
+    let earlier = match crashed {
+        Some(_) => None,
+        None => world
+            .remove_resource::<EarlierCrash>()
+            .map(|earlier| earlier.0),
     };
-    let crashed = world.remove_resource::<CrashedRun>();
     let current_run = world.resource::<console::RunFolder>().0.clone();
-    let run = crashed
-        .as_ref()
-        .map_or_else(|| current_run.clone(), |crashed| crashed.0.clone());
+    let run = crashed.clone().unwrap_or_else(|| current_run.clone());
     // The world now, unless the report is of a run that crashed.
     let now = crashed
         .is_none()
         .then(|| crate::sim_host::current_save(world))
         .flatten();
     let settings = world.get_resource::<crate::settings::Settings>().cloned();
-    let me = Identity::here();
-    let mut parts = gather_for_run(
+    let parts = gather_for_run(
         &run,
         Some(&current_run),
         crashed.is_some(),
-        &note,
+        earlier.as_deref(),
+        note,
         now,
         settings.as_ref(),
     );
-    if crashed.is_none()
+    (parts, crashed.is_some())
+}
+
+/// The box's Make report: the report made and kept, the folder and the
+/// new-issue page opened, and a message saying where it is.
+fn make(world: &mut World) {
+    let Some(note) = take_report(world) else {
+        return;
+    };
+    let (mut parts, crashed) = gather_report(world, &note);
+    let me = Identity::here();
+    if !crashed
         && !parts.iter().any(|part| part.name == "net.json")
         && let Some(report) = crate::sim_host::live_net_json(world)
         && let Ok(bytes) = serde_json::to_vec_pretty(&report)
@@ -778,14 +853,17 @@ fn make(world: &mut World) {
     let performance = world
         .remove_resource::<ShotPerformance>()
         .map(|shot| shot.0);
-    if crashed.is_none() {
-        let rtwp = crate::rtwp_debug::gather_now(world);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&rtwp) {
-            parts.push(Part {
-                name: "rtwp.json".into(),
-                bytes,
-                text: true,
-            });
+    if !crashed {
+        if let Some(extra) = world.get_resource::<ExtraReportParts>() {
+            for gather_part in &extra.0 {
+                if let Some((name, bytes)) = gather_part(world) {
+                    parts.push(Part {
+                        name: name.into(),
+                        bytes,
+                        text: true,
+                    });
+                }
+            }
         }
         let performance = performance
             .unwrap_or_else(|| crate::report_perf::text(&crate::report_perf::gather(world, false)));
@@ -812,7 +890,7 @@ fn make(world: &mut World) {
         warn!(target: "report", ?dropped, "left out of the report to fit");
     }
     let reports = crate::settings::folder().map_or_else(
-        || crate::runtime::artifacts().join("reports"),
+        || crate::run_files::artifacts().join("reports"),
         |folder| folder.join("reports"),
     );
     // Only a player's game opens anything on the desktop.
@@ -824,8 +902,9 @@ fn make(world: &mut World) {
             info!(target: "report", path = %path.display(), bytes = zipped.len(), "report made");
             if player {
                 show_file(&path);
-                let version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")");
-                open_page(&issue_url(&note, version, &me));
+                let stamp = crate::build_stamp();
+                let version = format!("{} ({})", stamp.version, stamp.git_sha);
+                open_page(&issue_url(&note, &version, &me));
             }
             format!(
                 "The report is saved as {}. Drag it onto the issue's box opened in your browser.",

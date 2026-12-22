@@ -23,18 +23,38 @@ pub struct LockViewPlugin;
 
 impl Plugin for LockViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Asked>()
-            .add_systems(Update, (key, send).chain().after(crate::ui_view::Stepped));
+        app.init_resource::<Asked>().add_systems(
+            Update,
+            (key, send)
+                .chain()
+                .after(crate::ui_view::HudEventsDispatched),
+        );
     }
 }
 
-/// The Security key in play, with no screen open.
-fn key(actions: Option<Res<crate::pad::Actions>>, ui: Res<Ui>, mut asked: ResMut<Asked>) {
-    if actions.is_some_and(|actions| actions.pressed(crate::settings::Action::Security))
-        && !ui.stack.is_open()
-    {
+/// The Security key in play, with no screen open. A press ticks the pad
+/// softly, as Use's does (`pad::USED`, `security_tick`): its own binding or
+/// Use's button held on a lock (`pad::SECURITY_HOLD`) alike, on the pad
+/// that pressed (`pad::OwnRumble`). Only a
+/// controller in play with Vibration on shakes (`pad::rumble`), so a key
+/// does not.
+fn key(
+    actions: Option<Res<crate::pad::Actions>>,
+    ui: Res<Ui>,
+    mut asked: ResMut<Asked>,
+    mut shakes: MessageWriter<crate::pad::OwnRumble>,
+) {
+    let pressed = actions.is_some_and(|actions| actions.pressed(crate::settings::Action::Security));
+    if let Some(shake) = security_tick(pressed, ui.stack.is_open()) {
         asked.0.push(None);
+        shakes.write(crate::pad::OwnRumble(shake));
     }
+}
+
+/// The tick of a Security press in play (`key`): Use's (`pad::USED`), while
+/// no screen is open (`open`), else none.
+pub(crate) fn security_tick(pressed: bool, open: bool) -> Option<crate::pad::Rumble> {
+    (pressed && !open).then_some(crate::pad::USED)
 }
 
 /// The module object index of the nearest locked door or placeable within

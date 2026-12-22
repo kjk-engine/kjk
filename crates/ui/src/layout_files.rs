@@ -28,7 +28,7 @@ pub const OVERRIDES: &str = "ui.layout_overrides";
 /// layout has unless it says otherwise.
 const FRAME: [i32; 2] = [800, 600];
 
-/// The layout files' folder in the checkout this was built from.
+/// The layout files' folder in the checkout (`catalogue::root`).
 pub fn folder() -> PathBuf {
     crate::catalogue::root().join(LAYOUTS)
 }
@@ -51,7 +51,7 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
 /// The standalone layouts that the game's own screens draw, as they were
 /// when this was built. A build that runs away from its checkout has no
 /// folder of layout files, and reads these copies instead.
-const BUILT_IN: [(&str, &str); 3] = [
+const BUILT_IN: [(&str, &str); 5] = [
     (
         "graphics_datapad",
         include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
@@ -63,6 +63,14 @@ const BUILT_IN: [(&str, &str); 3] = [
     (
         "layout_test",
         include_str!("../../../data/ui/layouts/layout_test.toml"),
+    ),
+    (
+        "mouse_keyboard",
+        include_str!("../../../data/ui/layouts/mouse_keyboard.toml"),
+    ),
+    (
+        "pad_presets",
+        include_str!("../../../data/ui/layouts/pad_presets.toml"),
     ),
 ];
 
@@ -86,7 +94,7 @@ pub fn standalone_text(name: &str) -> Option<Result<(String, String), String>> {
 }
 
 /// Embedded first-party layout TOML text for shipped binaries that lack a
-/// `CARGO_MANIFEST_DIR` checkout on disk.
+/// checkout on disk.
 pub fn embedded_layout(name: &str) -> Option<&'static str> {
     let key = name.trim_start_matches(PREFIX).to_ascii_lowercase();
     match key.as_str() {
@@ -95,6 +103,8 @@ pub fn embedded_layout(name: &str) -> Option<&'static str> {
         )),
         "graphics_page" => Some(include_str!("../../../data/ui/layouts/graphics_page.toml")),
         "layout_test" => Some(include_str!("../../../data/ui/layouts/layout_test.toml")),
+        "mouse_keyboard" => Some(include_str!("../../../data/ui/layouts/mouse_keyboard.toml")),
+        "pad_presets" => Some(include_str!("../../../data/ui/layouts/pad_presets.toml")),
         "optionsmain" => Some(include_str!("../../../data/ui/layouts/optionsmain.toml")),
         _ => None,
     }
@@ -250,7 +260,7 @@ impl Tokens {
 
     /// A font as a file writes it: a token (`font.body`) or the name of
     /// KOTOR's font resource (`dialogfont16x16`).
-    fn font(&self, name: &str) -> Result<String, String> {
+    pub(crate) fn font(&self, name: &str) -> Result<String, String> {
         if name.starts_with("font.") {
             return self.fonts.get(name).cloned().ok_or_else(|| {
                 format!(

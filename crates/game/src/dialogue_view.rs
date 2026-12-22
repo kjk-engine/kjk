@@ -40,6 +40,7 @@
 //!   shapes spaced evenly over the clip, the line's LIP keys picking two
 //!   and the blend between them as the voice goes (reone's reading),
 //!   held at the first and last keys; the head rests when the line ends.
+//!   A profile model can opt into the human speech rig in `speech`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -63,13 +64,14 @@ use ui::vm::{DialogView, RequestsView};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
+use crate::input_devices::{Echoes, Source};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
-use crate::scene::{Animator, SceneContent, SceneModel};
+use crate::scene::{Animator, DormantCell, PrimaryScene, SceneModel};
 use crate::settings::{Action as KeyAction, KeyMap};
 use crate::sim_host::{AuthoritySnapshot, OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
-use crate::sound::{Added, Cue, Cues, Forget, Hush};
+use crate::sound::{Added, Cue, Cues, Forget, Hush, HushAll};
 use crate::ui_view::{Ui, UiOpen};
 
 const DIGITS: [(KeyCode, KeyCode); 9] = [
@@ -84,6 +86,16 @@ const DIGITS: [(KeyCode, KeyCode); 9] = [
     (KeyCode::Digit9, KeyCode::Numpad9),
 ];
 pub(crate) const CONFIRM: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
+
+/// What a press does in a conversation, as `Echoes` tells a press from its
+/// echo: confirm (an answer, or a skip), leave, or a move of the highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Confirm,
+    Leave,
+    Up,
+    Down,
+}
 
 /// Whether the conversation screen reads `key` itself: a reply's number,
 /// a key that picks the reply in focus or moves on the line (`CONFIRM`),
@@ -101,29 +113,60 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 /// (`sim_host::Controls` takes it); in a session of more than one seat,
 /// the reply last pointed at, the line last answered (a line is its
 /// conversation and when it was shown), which takes no more, and the
-/// line's replies this player only points at (`host_only`).
+/// line's replies this player only points at (`host_only`). The lines are
+/// forgotten when no conversation shows. A save loaded in place numbers
+/// its conversations and sets its clock back to the save's, so a line
+/// remembered from before the load could match a new one.
 #[derive(Resource, Default)]
-pub(crate) struct ReplyInput {
+pub struct ReplyInput {
     pub active: bool,
     pub focus: u8,
     pub scroll: usize,
     pub pick: Option<Pick>,
+    /// The line (its conversation, entry and the moment it was shown) that
+    /// this player's last skip ends: its voice stops at once (`show`).
+    skipped: Option<(u32, u32, u64)>,
     line: Option<Line>,
     wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
-    host_only: Option<(Line, Vec<bool>)>,
+    host_only: Option<(Offer, Vec<bool>)>,
 }
 
 /// A line: its conversation, and when it was shown.
 type Line = (u32, u64);
 
+/// The replies a line offers: the line, and the replies themselves. A line
+/// is shown with none and offers them once it has played, or once a party
+/// member it waited on is free, so what is worked out for its replies is
+/// worked out anew when they change.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Offer {
+    line: Line,
+    replies: Vec<u32>,
+}
+
+impl Offer {
+    pub(crate) fn of(talk: &Conversation) -> Offer {
+        Offer {
+            line: (talk.id, talk.shown_ms),
+            replies: talk.replies.clone(),
+        }
+    }
+
+    /// Whether `talk` still offers these.
+    pub(crate) fn is(&self, talk: &Conversation) -> bool {
+        self.line == (talk.id, talk.shown_ms) && self.replies == talk.replies
+    }
+}
+
 impl ReplyInput {
     /// The replies of the line `talk` shows that this player only points
-    /// at, as last worked out for it (`answer` works it out once a line).
+    /// at, as last worked out for them (`answer` works it out once an
+    /// offer).
     fn host_only(&self, talk: &Conversation) -> &[bool] {
         match &self.host_only {
-            Some((line, only)) if *line == (talk.id, talk.shown_ms) => only,
+            Some((offer, only)) if offer.is(talk) => only,
             _ => &[],
         }
     }
@@ -133,7 +176,6 @@ impl ReplyInput {
 /// lips.
 pub struct Setup {
     tlk: Option<Arc<Tlk>>,
-    game: Game,
     install: Option<Arc<Installer>>,
 }
 
@@ -149,7 +191,7 @@ pub fn load(discovery: &Discovery, game: Game, installer: Option<Arc<Installer>>
         .as_ref()
         .and_then(|install| install.base_resolver().ok())
         .and_then(|resolver| resolver.talk.get());
-    Setup { tlk, game, install }
+    Setup { tlk, install }
 }
 
 impl Setup {
@@ -163,13 +205,17 @@ impl Setup {
 /// HUD (`install`).
 pub struct DialogueViewPlugin;
 
+/// The conversation freeing the pointer as it starts and holding it as it
+/// ends (`answer`): the pad's hiding comes after (`sim_host::pad_hides_pointer`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Answered;
+
 /// A session's conversation screen, put into `app`.
 pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Screen {
         tlk: setup.tlk,
         showing: None,
         marks: None,
-        game: setup.game,
         install: setup.install,
         module: None,
         voiced: VecDeque::new(),
@@ -183,6 +229,39 @@ pub fn install(app: &mut World, setup: Setup) {
     });
 }
 
+/// Removes dialogue session resources and resets dialogue state on return to
+/// the main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Screen>();
+    if let Some(mut r) = world.get_resource_mut::<ReplyInput>() {
+        *r = ReplyInput::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Watching>() {
+        *r = Watching::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Called>() {
+        *r = Called::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SendTalkOptions>() {
+        r.0 = true;
+    }
+    if let Some(mut r) = world.get_resource_mut::<TalkOptionsSent>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<DialogueLogState>() {
+        *r = DialogueLogState::default();
+    }
+}
+
+#[derive(Resource, Default)]
+struct TalkOptionsSent(Option<(bool, bool, u32)>);
+
+#[derive(Resource, Default)]
+struct DialogueLogState {
+    logged: Option<(u32, u32, bool)>,
+    logged_pick: LoggedPick,
+}
+
 impl Plugin for DialogueViewPlugin {
     fn build(&self, app: &mut App) {
         let in_play = resource_exists::<PresentedSnapshot>;
@@ -190,13 +269,16 @@ impl Plugin for DialogueViewPlugin {
             .init_resource::<Watching>()
             .init_resource::<Called>()
             .init_resource::<SendTalkOptions>()
+            .init_resource::<TalkOptionsSent>()
+            .init_resource::<DialogueLogState>()
             .add_systems(
                 Update,
                 // Photo mode takes the conversation's keys and pointer.
                 (
                     item_words,
-                    answer.run_if(crate::photo_mode::off),
+                    answer.run_if(crate::photo_mode::off).in_set(Answered),
                     requests_keys,
+                    note_asked,
                     talk_options,
                     show,
                 )
@@ -224,16 +306,15 @@ pub(crate) struct Screen {
     /// The seats' marks (the conversation, the line shown, the marks) and
     /// their names by reply, as last shown.
     marks: Option<(Marked, Names)>,
-    game: Game,
     install: Option<Arc<Installer>>,
     /// The module's resolver (its voices' lips), by scene swap.
     module: Option<(u32, Resolver)>,
     /// Voices read into the sound bank, the oldest first (`VOICES_KEPT`),
     /// and who speaks the one playing.
-    voiced: VecDeque<String>,
+    voiced: VecDeque<crate::speech::Voice>,
     speaking: Option<SimId>,
     /// The line's mouth shapes, from when it was shown (ms).
-    lip: Option<(Lip, u64)>,
+    lip: Option<(Lip, u64, String)>,
     /// In-flight background read + decode for the active line's voice/lip.
     pending_voice: Option<PendingVoice>,
     /// Voice keys already logged as missing/undecodable this session.
@@ -357,7 +438,7 @@ struct Face {
     /// Its head's talk clip; looked for again while there is none and the
     /// scene gains models (a creature made in play spawns frames after it
     /// came, `made`).
-    talk: Option<Animator>,
+    talk: Option<(Animator, Option<crate::speech::Rig>)>,
     models: usize,
     /// The head's pose is the clip's (not its rest's).
     posed: bool,
@@ -610,7 +691,7 @@ fn words(
 /// (`Snapshot::takes_story`: the conversation's player, or the host); else
 /// the story's (`dialogue::story`), and every one for a seat with no body
 /// (watching).
-fn host_only(
+pub(crate) fn host_only(
     talk: &Conversation,
     snapshot: &Snapshot,
     seat: sim::Seat,
@@ -693,6 +774,14 @@ fn requests(
             .iter()
             .map(|talk| (name(talk.asking), name(talk.owner)))
             .collect(),
+        computers: asking
+            .iter()
+            .map(|talk| {
+                (swap.level.scripts())
+                    .and_then(|library| library.dialogue(&talk.dialog))
+                    .is_some_and(|dlg| dlg.kind == fmt_odyssey::dlg::Kind::Computer)
+            })
+            .collect(),
         accept: map.shown(KeyAction::AcceptCall),
         end: map.shown(KeyAction::EndCall),
         waiting: snapshot.request_wait().map(|wait| match wait {
@@ -763,6 +852,27 @@ fn requests_keys(
     }
 }
 
+/// Notes for the pad whether a join request asks this player now, which
+/// its answers' keys would answer (`pad::Asked`): the host's request card
+/// is up and nothing keeps the answer waiting (`Snapshot::request_wait`).
+/// While one does, the answers' chords win on their buttons over what
+/// comes through the block.
+fn note_asked(
+    (presented, authority): (Res<PresentedSnapshot>, Option<Res<AuthoritySnapshot>>),
+    own: Option<Res<OwnSeat>>,
+    asked: Option<ResMut<crate::pad::Asked>>,
+) {
+    let Some(mut asked) = asked else {
+        return;
+    };
+    let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    let now = own.is_some_and(|own| !asking(snapshot, own.0).is_empty())
+        && snapshot.request_wait().is_none();
+    if asked.0 != now {
+        asked.0 = now;
+    }
+}
+
 /// The host must hear this player's conversation options again: this game
 /// joined it, or joined it again after a drop (`net_join`).
 #[derive(Resource, Default)]
@@ -785,8 +895,9 @@ fn talk_options(
     swap: Option<Res<SceneSwap>>,
     mut again: ResMut<SendTalkOptions>,
     outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut sent: Local<Option<(bool, bool, u32)>>,
+    mut sent_res: ResMut<TalkOptionsSent>,
 ) {
+    let sent = &mut sent_res.0;
     let Some(mut outgoing) = outgoing else {
         return;
     };
@@ -838,10 +949,14 @@ fn show(
         ResMut<Forget>,
         ResMut<Hush>,
     ),
+    mut hush_all: ResMut<HushAll>,
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
-    mut logged: Local<Option<(u32, u32, bool)>>,
-    mut logged_pick: Local<LoggedPick>,
+    mut log_state: ResMut<DialogueLogState>,
 ) {
+    let DialogueLogState {
+        logged,
+        logged_pick,
+    } = &mut *log_state;
     let (Some(mut screen), Some(own), Some(swap)) = (screen, own, swap) else {
         return;
     };
@@ -1014,20 +1129,28 @@ fn show(
         return;
     };
     // A line played or skipped: its voice and lips stop, including any
-    // in-flight decode that has not yet started playing.
-    if talk.until_ms == u64::MAX {
+    // in-flight decode that has not yet started playing. A skip this player
+    // sent that ends the line stops them at once, before the world has
+    // ended the line and the next one arrives.
+    if talk.until_ms == u64::MAX || input.skipped == Some((talk.id, talk.entry, talk.shown_ms)) {
         stop_active_line(&mut screen, &mut hush.0);
     }
     if let Some(mut pending) = screen.pending_voice.take() {
         match block_on(poll_once(&mut pending.task)) {
             Some((clip, lip)) if screen.showing == Some(pending.key) => {
                 if let Some(clip) = clip {
-                    if !screen.voiced.iter().any(|voiced| voiced == &pending.name) {
+                    if !screen
+                        .voiced
+                        .iter()
+                        .any(|voiced| voiced.name == pending.name)
+                    {
+                        screen
+                            .voiced
+                            .push_back(crate::speech::Voice::new(pending.name.clone(), &clip));
                         added.0.push((pending.cue.clone(), clip));
-                        screen.voiced.push_back(pending.name);
                         while screen.voiced.len() > VOICES_KEPT {
                             let old = screen.voiced.pop_front().expect("more than kept");
-                            forget.0.push(format!("vo/{old}"));
+                            forget.0.push(format!("vo/{}", old.name));
                         }
                     }
                     cues.0.push(Cue {
@@ -1054,10 +1177,10 @@ fn show(
                         "dialogue voice failed to load or decode"
                     );
                 }
-                screen.lip = lip.map(|lip| (lip, pending.shown_ms));
+                screen.lip = lip.map(|lip| (lip, pending.shown_ms, pending.name));
                 if let Some(fact) = facts.0.get_mut("dialogue") {
                     fact["lip_keys"] =
-                        serde_json::json!(screen.lip.as_ref().map(|(lip, _)| lip.keys.len()));
+                        serde_json::json!(screen.lip.as_ref().map(|(lip, ..)| lip.keys.len()));
                 }
             }
             Some(_) => {}
@@ -1079,6 +1202,9 @@ fn show(
         return;
     }
     screen.showing = Some(key);
+    // A conversation's line cuts off a bark's voice when it begins, as in
+    // both games: the newest line is the one heard (`bark_view`).
+    hush_all.0.push(Channel::Bark);
     // The line's voice and lips.
     let speaker = SimId(talk.speaker.0);
     let voice = swap.level.scripts().and_then(|library| {
@@ -1104,7 +1230,7 @@ fn show(
         stop_active_line(&mut screen, &mut hush.0);
     }
     if let (Some((name, other)), Some(resolver)) = (&voice, module_resolver(&mut screen, &swap)) {
-        let already_voiced = screen.voiced.iter().any(|voiced| voiced == name);
+        let already_voiced = screen.voiced.iter().any(|voiced| &voiced.name == name);
         let cue = format!("vo/{name}");
         let speaker_pos = speaker_at(snapshot, speaker);
         if already_voiced {
@@ -1126,6 +1252,7 @@ fn show(
         let resolver = resolver.clone();
         let other = other.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
+            let _audio_io = rules::task_budget::enter_audio_io();
             let clip = if load_clip {
                 voice_clip(&resolver, &task_name)
             } else {
@@ -1189,7 +1316,7 @@ fn show(
             "host_only": input.host_only(talk),
             "leave": leaves,
             "voiced": screen.speaking.is_some(),
-            "lip_keys": screen.lip.as_ref().map(|(lip, _)| lip.keys.len()),
+            "lip_keys": screen.lip.as_ref().map(|(lip, ..)| lip.keys.len()),
         }),
     );
 }
@@ -1264,7 +1391,11 @@ fn answer(
         With<bevy::window::PrimaryWindow>,
     >,
     (presented, authority): (Res<PresentedSnapshot>, Option<Res<AuthoritySnapshot>>),
-    (own, swap): (Option<Res<OwnSeat>>, Option<Res<SceneSwap>>),
+    (own, swap, rules): (
+        Option<Res<OwnSeat>>,
+        Option<Res<SceneSwap>>,
+        Option<Res<crate::profile::ActiveRules>>,
+    ),
     watching: Res<Watching>,
     map: Option<Res<KeyMap>>,
     (mut ui, open, mut intents): (
@@ -1281,20 +1412,25 @@ fn answer(
     mut wheel: MessageReader<MouseWheel>,
     mut last: Local<Option<Vec2>>,
     pad: Res<PadPresses>,
+    (reading, time, mut echoes): (
+        Option<Res<crate::input_devices::Reading>>,
+        Res<Time>,
+        Local<Echoes<Reply>>,
+    ),
 ) {
+    echoes.tick(time.delta_secs());
     let Some(own) = own else {
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
     let talk = shown(snapshot, own.0, watching.0);
     let active = talk.is_some();
-    // The line's replies this player only points at, once a line.
+    // The line's replies this player only points at, once an offer.
     let shared = snapshot.seats() > 1;
-    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared) {
-        let line = (talk.id, talk.shown_ms);
-        if input.host_only.as_ref().is_none_or(|(of, _)| *of != line) {
-            input.host_only = Some((line, host_only(talk, snapshot, own.0, swap)));
-        }
+    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared)
+        && (input.host_only.as_ref()).is_none_or(|(offer, _)| !offer.is(talk))
+    {
+        input.host_only = Some((Offer::of(talk), host_only(talk, snapshot, own.0, swap)));
     }
     if active != input.active {
         input.active = active;
@@ -1303,6 +1439,10 @@ fn answer(
         input.wheel_accum = 0.0;
         if !active {
             input.line = None;
+            input.skipped = None;
+            input.pointed = None;
+            input.answered = None;
+            input.host_only = None;
         }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.
@@ -1328,9 +1468,19 @@ fn answer(
     }
     // A pad's A confirms, B leaves, the D-pad or the stick moves the
     // highlight (what it held is taken as the conversation lets it go,
-    // `pad::sample`).
+    // `pad::sample`). One press heard from the keyboard and from a pad is
+    // one press (`input_devices::Echoes`). `PadPresses` has already merged
+    // the pads into one.
+    let pads = Source::Pad(Entity::PLACEHOLDER);
+    let mut once = |reply: Reply, by_keys: bool, by_pad: bool| {
+        (by_keys && echoes.fresh(reply, Source::Keys)) | (by_pad && echoes.fresh(reply, pads))
+    };
     let pressed = |codes: &[KeyCode]| codes.iter().any(|code| keys.just_pressed(*code));
-    let confirmed = pressed(&CONFIRM) || pad.any(&[GamepadButton::South]);
+    let confirmed = once(
+        Reply::Confirm,
+        pressed(&CONFIRM),
+        pad.any(&[GamepadButton::South]),
+    );
     let clicked = buttons
         .as_ref()
         .is_some_and(|b| b.just_pressed(MouseButton::Left));
@@ -1346,8 +1496,12 @@ fn answer(
     };
     // The screen as it was last drawn, and the pointer in window pixels.
     let window_size = windows.iter().next().map(|(window, _)| window.size());
+    // "Controller only" leaves the pointer out too, so a trackpad that
+    // moves the mouse does not move the highlight.
+    let pointing = reading.as_deref().is_none_or(|reading| reading.keys);
     let pointer = windows
         .iter()
+        .filter(|_| pointing)
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
     let custom_dialog = ui
         .as_deref()
@@ -1382,9 +1536,11 @@ fn answer(
     let leave_key = map.key(KeyAction::LeaveTalk);
     let on_leave = pointer_hit == Some(ui::over_play::DialogHit::Leave);
     if snapshot.may_leave(own.0, talk) == Some(true)
-        && (map.key_pressed(KeyAction::LeaveTalk, &keys)
-            || pad.any(&[GamepadButton::East])
-            || clicked && on_leave)
+        && (once(
+            Reply::Leave,
+            map.key_pressed(KeyAction::LeaveTalk, &keys),
+            pad.any(&[GamepadButton::East]),
+        ) || clicked && on_leave)
     {
         input.pick = Some(Pick::Leave);
         take(&mut swallowed);
@@ -1400,6 +1556,32 @@ fn answer(
         if clicked || confirmed || (clicked && pointer_hit == Some(ui::over_play::DialogHit::Skip))
         {
             input.pick = Some(Pick::Skip);
+            // A skip the world will take stops the line's voice now, not
+            // when the next line arrives (`show`). One it will not hear (a
+            // conversation this seat only watches, or one a script has
+            // paused while its camera moves) or will not let end the line
+            // (an unskippable line) leaves the voice playing: the line
+            // plays out as it would have.
+            let skip_after_ms = rules
+                .as_deref()
+                .map_or(rules::DEFAULTS.dialogue.lines.skip_after_ms, |rules| {
+                    rules.0.dialogue.lines.skip_after_ms
+                });
+            let ends = snapshot.hears_skip(own.0, talk)
+                && swap
+                    .as_deref()
+                    .and_then(|swap| swap.level.scripts())
+                    .is_some_and(|library| {
+                        sim::script::dialogue::skip_ends_line(
+                            library,
+                            talk,
+                            snapshot.time_ms,
+                            skip_after_ms,
+                        )
+                    });
+            if ends {
+                input.skipped = Some((talk.id, talk.entry, talk.shown_ms));
+            }
             take(&mut swallowed);
         }
         return;
@@ -1462,10 +1644,17 @@ fn answer(
         take(&mut swallowed);
         return;
     }
-    let step =
-        i32::from(keys.just_pressed(KeyCode::ArrowDown) || pad.any(&[GamepadButton::DPadDown]))
-            - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
-            - pad.flick.y;
+    let down = once(
+        Reply::Down,
+        keys.just_pressed(KeyCode::ArrowDown),
+        pad.any(&[GamepadButton::DPadDown]),
+    );
+    let up = once(
+        Reply::Up,
+        keys.just_pressed(KeyCode::ArrowUp),
+        pad.any(&[GamepadButton::DPadUp]),
+    );
+    let step = i32::from(down) - i32::from(up) - pad.flick.y;
     input.focus = (i32::from(input.focus) + step).rem_euclid(i32::from(offered)) as u8;
     if step != 0
         && let Some((placed, _)) = &placed
@@ -1551,27 +1740,50 @@ impl Screen {
         forget: &mut Forget,
     ) -> Option<String> {
         let cue = format!("vo/{name}");
-        if !self.voiced.iter().any(|voiced| voiced == name) {
+        if !self.voiced.iter().any(|voiced| voiced.name == name) {
             let resolver = module_resolver(self, swap)?;
-            added.0.push((cue.clone(), voice_clip(&resolver, name)?));
-            self.voiced.push_back(name.to_string());
+            let clip = voice_clip(&resolver, name)?;
+            self.voiced
+                .push_back(crate::speech::Voice::new(name.to_string(), &clip));
+            added.0.push((cue.clone(), clip));
             while self.voiced.len() > VOICES_KEPT {
                 let old = self.voiced.pop_front().expect("more than kept");
-                forget.0.push(format!("vo/{old}"));
+                forget.0.push(format!("vo/{}", old.name));
             }
         }
         Some(cue)
     }
 }
 
-/// The module's resolver for the scene swap shown, made once a swap.
-fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
+/// Counts fallback main-thread archive opens in [`module_resolver`] (when
+/// `swap.resolver` was not pre-opened off-thread). Used by M3-3 probes to prove
+/// zero main-thread archive opening during module transitions.
+static MAIN_THREAD_RESOLVER_OPENS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns how many times `dialogue_view::module_resolver` fell back to opening
+/// module archives on the main thread.
+pub fn main_thread_resolver_opens() -> u64 {
+    MAIN_THREAD_RESOLVER_OPENS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The module's resolver for the scene swap shown, reused from the off-thread
+/// `Prepared::resolver` handed in via `SceneSwap` without opening archives on
+/// the main thread.
+pub(crate) fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
     if let Some((generation, resolver)) = &screen.module
         && *generation == swap.generation
     {
         return Some(resolver.clone());
     }
+    if let Some(resolver) = &swap.resolver {
+        let cloned = (**resolver).clone();
+        screen.models.clear();
+        screen.module = Some((swap.generation, cloned.clone()));
+        return Some(cloned);
+    }
     let module = swap.level.module()?;
+    MAIN_THREAD_RESOLVER_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let resolver = screen.install.as_ref()?.resolver(&module.name).ok()?;
     // What was read through another module's resources is not kept.
     screen.models.clear();
@@ -1604,30 +1816,35 @@ fn lips(
     screen: Option<ResMut<Screen>>,
     presented: Res<PresentedSnapshot>,
     (own, watching): (Option<Res<OwnSeat>>, Res<Watching>),
-    (scene, swap, made): (Option<Res<SceneContent>>, Res<SceneSwap>, Option<Res<Made>>),
-    models: Query<(Entity, &SceneModel)>,
+    (primary, swap, made): (PrimaryScene, Res<SceneSwap>, Option<Res<Made>>),
+    models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
-    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, scene) else {
+    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, primary.get()) else {
         return;
     };
     // The speaker's mouth as last bound and posed, for dumps.
     if let (Some(fact), Some(face)) = (facts.0.get_mut("dialogue"), screen.face.as_ref()) {
         fact["mouth"] = serde_json::json!({
             "speaker": face.speaker.0, "bound": face.talk.is_some(), "posed": face.posed,
+            "coarticulation": face.talk.as_ref().is_some_and(|(_, rig)| rig.is_some()),
         });
     }
     let screen = &mut *screen;
     let snapshot = presented.0.current();
     let speaker = shown(snapshot, own.0, watching.0).map(|talk| SimId(talk.speaker.0));
-    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), &scene.0, snapshot, speaker));
+    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), scene, snapshot, speaker));
     if screen.face.as_ref().map(|face| (face.speaker, face.body)) != speaker.map(|s| (s, body)) {
         if let Some(Face {
-            talk: Some(talk), ..
+            talk: Some((talk, rig)),
+            ..
         }) = screen.face.take()
         {
             talk.rest(&mut transforms);
+            if let Some(rig) = rig {
+                rig.rest(&mut transforms);
+            }
         }
         screen.face = speaker.map(|speaker| Face {
             speaker,
@@ -1640,10 +1857,10 @@ fn lips(
     if let Some(face) = screen.face.as_ref()
         && let Some(body) = face.body
         && face.talk.is_none()
-        && face.models != scene.0.models.len()
+        && face.models != scene.models.len()
     {
-        let count = scene.0.models.len();
-        let talk = head_talk(screen, (&scene.0, &swap), &models, body);
+        let count = scene.models.len();
+        let talk = head_talk(screen, (scene, &swap), &models, body);
         if let Some(face) = screen.face.as_mut() {
             face.talk = talk;
             face.models = count;
@@ -1652,22 +1869,35 @@ fn lips(
     let Some(face) = screen.face.as_mut() else {
         return;
     };
-    let Some(talk) = &face.talk else {
+    let Some((talk, rig)) = &face.talk else {
         return;
     };
     let now = view_ms(&presented.0);
-    let shapes = screen.lip.as_ref().and_then(|(lip, from)| {
+    let shapes = screen.lip.as_ref().and_then(|(lip, from, name)| {
         let at = ((now - *from as f64) / 1000.0) as f32;
-        (at >= 0.0 && at <= lip.length).then(|| lip.shapes_at(at))
+        (at >= 0.0 && at <= lip.length).then_some((lip, at, name))
     });
     match shapes {
-        Some((a, b, blend)) => {
-            let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
-            talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
+        Some((line, at, name)) => {
+            if let Some(rig) = rig {
+                let voice = screen
+                    .voiced
+                    .iter()
+                    .find(|v| &v.name == name)
+                    .map(|v| v.envelope());
+                rig.pose(line, at, voice, &mut transforms);
+            } else {
+                let (a, b, blend) = line.shapes_at(at);
+                let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
+                talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
+            }
             face.posed = true;
         }
         None if face.posed => {
             talk.rest(&mut transforms);
+            if let Some(rig) = rig {
+                rig.rest(&mut transforms);
+            }
             face.posed = false;
         }
         None => {}
@@ -1704,9 +1934,9 @@ fn drawn_body(
 fn head_talk(
     screen: &mut Screen,
     (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
     body: usize,
-) -> Option<Animator> {
+) -> Option<(Animator, Option<crate::speech::Rig>)> {
     let resolver = module_resolver(screen, swap)?;
     // What is hung on its head need not be one (a hood, a mask): the mouth is
     // the first of them with a `talk`, else the body's own (the Handmaiden's
@@ -1719,8 +1949,12 @@ fn head_talk(
             .1
             .nodes;
         let placed = &scene.models[mouth];
-        let clip = mouth_clip(&mut screen.models, &resolver, screen.game, &placed.ir)?;
-        crate::scene::animator(placed, &clip, nodes)
+        let clip = mouth_clip(&mut screen.models, &resolver, &placed.ir)?;
+        let animator = crate::scene::animator(placed, &clip, nodes)?;
+        let rig = crate::model_file::load(&resolver, &placed.ir.name)
+            .filter(|s| s.speech)
+            .and_then(|_| crate::speech::Rig::bind(&placed.ir, nodes, &clip));
+        Some((animator, rig))
     })
 }
 
@@ -1736,10 +1970,9 @@ const MOUTH_CLIP: &str = "talk";
 pub(crate) fn mouth_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     mouth: &ModelIr,
 ) -> Option<Arc<AnimationIr>> {
-    let clip = crate::viewer::clip(cache, resolver, game, mouth, MOUTH_CLIP).ok()??;
+    let clip = crate::viewer::clip(cache, resolver, mouth, MOUTH_CLIP).ok()??;
     clip.bind(mouth).iter().any(Option::is_some).then_some(clip)
 }
 
@@ -1751,10 +1984,9 @@ pub(crate) fn mouth_clip(
 pub fn lips_unmoved(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     (head, body): (Option<&ModelIr>, &ModelIr),
 ) -> Option<bool> {
-    let mut binds = |model: &ModelIr| mouth_clip(cache, resolver, game, model).is_some();
+    let mut binds = |model: &ModelIr| mouth_clip(cache, resolver, model).is_some();
     (!(head.is_some_and(&mut binds) || binds(body))).then_some(false)
 }
 
@@ -1904,7 +2136,6 @@ pub fn stop_line_probes() -> sim::probe::Checks {
         tlk: None,
         showing: Some((1, 0, 100, false)),
         marks: None,
-        game: Game::Kotor1,
         install: None,
         module: None,
         voiced: VecDeque::new(),
@@ -1915,6 +2146,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
                 keys: Vec::new(),
             },
             100,
+            "test".into(),
         )),
         pending_voice: Some(PendingVoice {
             key: (1, 0, 100, false),

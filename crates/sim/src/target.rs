@@ -21,12 +21,14 @@
 //! following close behind, only in front of the player (`Candidate::ahead`).
 //! Seats' avatars are not: they have no conversation.
 
+use crate::math::{DetFloat as _, fmin};
 use collision::{Contents, Extents, UNIT};
 
 use crate::instance::Instances;
 use crate::math::{self, Vec3};
 use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
+use crate::walk::WalkerExt as _;
 use crate::world::Level;
 use crate::{Kind, Snapshot};
 
@@ -159,8 +161,8 @@ impl Drawn {
                         continue;
                     }
                     let (low, high) = ((b.min[axis] - o) / d, (b.max[axis] - o) / d);
-                    near = near.max(low.min(high));
-                    far = far.min(low.max(high));
+                    near = near.fmax(low.fmin(high));
+                    far = far.fmin(low.fmax(high));
                 }
                 (near > 0.0 && near <= far).then_some(near)
             })
@@ -174,10 +176,14 @@ impl Drawn {
         self.boxes
             .iter()
             .map(|b| {
-                let off = |axis: usize| (b.min[axis] - p[axis]).max(p[axis] - b.max[axis]).max(0.0);
+                let off = |axis: usize| {
+                    (b.min[axis] - p[axis])
+                        .fmax(p[axis] - b.max[axis])
+                        .fmax(0.0)
+                };
                 (off(0) * off(0) + off(1) * off(1)).sqrt()
             })
-            .fold(f32::INFINITY, f32::min)
+            .fold(f32::INFINITY, fmin)
     }
 }
 
@@ -188,7 +194,7 @@ impl Candidate {
         let own = math::flat_distance(self.feet, feet);
         self.drawn
             .as_ref()
-            .map_or(own, |drawn| own.min(drawn.flat_distance(feet)))
+            .map_or(own, |drawn| own.fmin(drawn.flat_distance(feet)))
     }
 
     fn middle(&self) -> Vec3 {
@@ -522,7 +528,7 @@ fn enters(look: &Look, candidate: &Candidate) -> Option<f32> {
             } else {
                 o[2] - candidate.feet[2] - candidate.height
             };
-            t.max(0.0)
+            t.fmax(0.0)
         });
     }
     let disc = b * b - 4.0 * a * c;
@@ -587,8 +593,8 @@ pub fn pick(
                     .drawn
                     .as_ref()
                     .and_then(|drawn| drawn.entered(look))
-                    .filter(|t| *t <= solid.min(length));
-                volume.into_iter().chain(drawn).reduce(f32::min)?
+                    .filter(|t| *t <= solid.fmin(length));
+                volume.into_iter().chain(drawn).reduce(fmin)?
             };
             Some((at, candidate.index))
         })
@@ -603,7 +609,7 @@ pub fn pick(
         .filter(near)
         .filter_map(|candidate| {
             let to = math::sub(candidate.middle(), look.from);
-            let cos = math::dot(to, look.forward) / math::length(to).max(1e-6);
+            let cos = math::dot(to, look.forward) / math::length(to).fmax(1e-6);
             (cos >= cone && seen(level, states, look.from, looker.feet, candidate))
                 .then_some((cos, candidate.index))
         })
@@ -670,7 +676,7 @@ fn stepping_placed(
     candidates: &[Candidate],
 ) -> Vec<(f32, u32)> {
     let flat = [look.forward[0], look.forward[1]];
-    let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
+    let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().fmax(1e-6);
     let (ahead, right) = (
         [flat[0] / norm, flat[1] / norm],
         [flat[1] / norm, -flat[0] / norm],
@@ -815,9 +821,11 @@ pub fn hostile_placeable(
 /// (`uses::closable`), and used; a useable placeable used; a creature not
 /// hostile and not stunned that speaks (a conversation or a dialogue hook)
 /// talked to; by a character with `demolitions`, a disarmable trap the party
-/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
-/// set on a locked door or placeable a mine may blast (`traps::blastable`)
-/// where the party carries one. Nothing else.
+/// sees recovered where its row has a kit, and in TSL a mine set on a
+/// locked door or placeable a mine may blast (`traps::blastable`) where the
+/// party carries one. Nothing else. Such a trap is also disarmed when it is
+/// hostile to the party (`trap::HOSTILE`). Recovering asks nothing of the
+/// trap's faction.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
@@ -866,7 +874,10 @@ pub fn choices(
                 && state.trap & crate::snapshot::trap::PARTY_SEES != 0
                 && facts.trap.as_ref().is_some_and(|trap| trap.disarmable) =>
         {
-            let mut all = vec![Choice::Disarm];
+            let mut all = Vec::new();
+            if state.trap & crate::snapshot::trap::HOSTILE != 0 {
+                all.push(Choice::Disarm);
+            }
             if recover {
                 all.push(Choice::Recover);
             }
@@ -1311,7 +1322,7 @@ impl Walk {
         let to = spot.at;
         let feet = feet_of(player);
         let (dx, dy) = (feet[0] - to[0], feet[1] - to[1]);
-        let length = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let length = (dx * dx + dy * dy).sqrt().fmax(1e-3);
         let stand = spot.stand_off(self.choice);
         let goal = math::scale(
             [

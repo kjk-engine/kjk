@@ -3,6 +3,7 @@
 use super::super::SimWorld;
 use super::super::drivers::probes::{party_world, poke, run, scripts_of};
 use crate::combat::Fighter;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::input::Seat;
 use crate::motion::MotionState;
 use crate::probe::{Checks, check};
@@ -148,7 +149,10 @@ fn launches() -> Result<String, String> {
     let near = at.is_some_and(|at| {
         let wanted = [stood[0], stood[1], stood[2] + 1.5];
         (0..3)
-            .map(|i| (at[i] - wanted[i]).powi(2))
+            .map(|i| {
+                let d = at[i] - wanted[i];
+                d * d
+            })
             .sum::<f32>()
             .sqrt()
             <= 1.0

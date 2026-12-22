@@ -25,7 +25,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -244,15 +245,17 @@ fn sharpen(
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
     active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     images: Res<RenderAssets<GpuImage>>,
-    compiled: Res<crate::warmup::Compiled>,
+    compiled: Res<crate::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSharpenCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, sharpen, id, ui, has_video_grade) = view.into_inner();
-    if sharpen.strength <= 0.0 || crate::material::overdraw_debug() != 0 {
+    if sharpen.strength <= 0.0 || crate::render_options::overdraw_debug() != 0 {
         return;
     }
     let Some(pipeline) = pipeline else {

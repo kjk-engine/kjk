@@ -49,14 +49,19 @@ merges it. What has gone wrong before, and the rule that prevents it:
 * **The gate before every commit**, run from the worktree root:
   `cargo fmt --all -- --check && cargo clippy -q --workspace --all-targets
   --all-features -- -D warnings`, then `cargo test --release -p approved_tests
-  -p launcher --test approved` (the owner-approved scenarios; `--features
-  rig` adds the timeline jolt ceilings, which need the game installs).
-  Naming `launcher` builds the tests with the same dependency features as
-  `kjk`, so they reuse its build instead of compiling the sim a second
-  time. CI runs the plain `-p approved_tests`. A change to what the verbs
+  --test approved` (the owner-approved scenarios; `--features rig` adds the
+  timeline jolt ceilings, which need the game installs). The tests build the
+  layers with `probes`, and the default `kjk` builds them without it, so the
+  two builds don't share the sim. CI runs the plain `-p approved_tests`.
+  The launcher's default
+  features include `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`,
+  `kjk report replay`) without `probes`; verbs that run the layers' probes
+  (`kjk sim probes`, `kjk gui probes`, `kjk combat …`, `kjk script …`,
+  `kjk bench`) need `--features probes` (`cargo probes …` or
+  `cargo kjk-probes`). A change to what the verbs
   share with play also gets `cargo clippy -q -p launcher --all-targets
-  --no-default-features -- -D warnings`: the game without the `probes`
-  feature (the verbs that check and measure, and the layers' probes).
+  --no-default-features -- -D warnings`: the game without `checks` or
+  `probes`.
   Chain them so a failure stops the commit. Write files with LF endings: a
   CRLF edit once failed the fmt check after it was committed.
 * **The sim hash and format versions are numbered at merge.** Never edit
@@ -71,6 +76,29 @@ merges it. What has gone wrong before, and the rule that prevents it:
   not reach.
 * **Never push, never merge.** Report branch, commits, evidence, decisions
   made, quirks, and what is not done.
+* **Look work builds with `cargo kjk-dev` and `cargo studio-dev`.** They
+  build our crates without ThinLTO into `target/dev/` and read the shaders
+  from disk (`docs/BUILD.md`).
+  Measurements, pictures for a pull request, and anything compared with an
+  earlier build use the plain release build.
+* **See a change without a restart when you can.** Pick the loop by what
+  you changed. Each row names the doc that explains it.
+
+  | What you changed | What to do | Doc |
+  |---|---|---|
+  | A shader file (`.wesl`) | Save it while a look-dev build runs. The running program compiles it again and draws with it. Do not restart for a shader. | `docs/BUILD.md`, "Shaders read from disk" |
+  | Only float numbers inside a function of the main shader, not in a `const` declaration | Save it in a look-dev build. The first such edit of a function compiles once. Later ones compile nothing. | `docs/MAIN-SHADER.md`, "Numbers read from a table" |
+  | A value, a texture or a switch you want to try in the main shader | Name it in `lookdev.toml` in the shader folder and read it in the shader. No Rust build. Give it a real field before it ships. | `docs/MAIN-SHADER.md`, "Spare slots" |
+  | Rust in a rendering system that has its own crate | Build with `cargo studio-dev` or `cargo kjk-dev` and start again. Only that crate and the program you build compile. A new rendering system goes into a crate of its own when it can. | `docs/SYSTEM-CRATES.md`, and its section "What is not open yet" for a system that cannot have its own crate yet |
+  | Any other Rust | Build with `cargo studio-dev` or `cargo kjk-dev` and start again. | `docs/BUILD.md`, "A build for look work" |
+
+  To look at the result, ask the running kjk Studio for a picture with
+  `shot view` through its agent link, or take one picture in one command
+  with `kjk-studio ... --shot <file>.png`
+  (`docs/modding-sdk/studio/AGENT.md`). Two pictures of the same scene
+  taken with `--shot` can be compared pixel by pixel. They still differ a
+  little between runs where something moves with time, such as rain,
+  plants in the wind or a flickering light.
 * **A worktree's own build folder, seeded.** A new worktree's `target/`
   starts as a clone of the shared build seed (`docs/BUILD.md`), made
   before its first `cargo` command.

@@ -1,11 +1,11 @@
 use crate::renderer::wgpu_wrapper;
 use crate::sync_world::{MainEntity, RenderEntity, SyncToRenderWorld};
-use crate::{camera::extract_cameras, renderer::RenderQueue};
 use crate::{
+    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     render_resource::{SurfaceTexture, TextureView},
     renderer::{RenderAdapter, RenderDevice, RenderInstance},
-    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
+use crate::{camera::extract_cameras, renderer::RenderQueue};
 use bevy_app::{App, Plugin};
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::RunSystemOnce;
@@ -318,10 +318,8 @@ pub fn prepare_windows(
             && presenter.active()
         {
             drop(window.swap_chain_texture.take());
-            let (tex, view, view_format) = presenter.prepare_offscreen_target(
-                render_device.wgpu_device(),
-                &surface_data.configuration,
-            );
+            let (tex, view, view_format) = presenter
+                .prepare_offscreen_target(render_device.wgpu_device(), &surface_data.configuration);
             window.swap_chain_texture_view = Some(TextureView::from(view));
             window.swap_chain_texture_format = Some(surface_data.configuration.format);
             window.swap_chain_texture_view_format = Some(view_format);
@@ -443,11 +441,20 @@ pub fn create_surfaces(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut presenter: Option<ResMut<PrimaryWindowPresenter>>,
+    latency_hooks: Option<Res<frame_gen::PrimaryWindowLatencyHooks>>,
 ) {
+    let latency_hooks = latency_hooks
+        .as_deref()
+        .and_then(|hooks| hooks.0.as_deref());
     let wants_fg = presenter
         .as_deref()
         .and_then(|p| p.0.as_deref())
         .is_some_and(|p| p.wants_fg_surface_config());
+    let fg_owns_swapchain = wants_fg
+        && presenter
+            .as_deref()
+            .and_then(|p| p.0.as_deref())
+            .is_some_and(|p| p.owns_swapchain());
     for (entity, mut window, handle, mut maybe_surface_data, is_primary) in &mut windows {
         let Some(data) = maybe_surface_data.as_mut() else {
             let surface_target = SurfaceTargetUnsafe::RawHandle {
@@ -455,13 +462,13 @@ pub fn create_surfaces(
                 raw_window_handle: handle.get_window_handle(),
             };
             // SAFETY: The window handles in ExtractedWindows will always be valid objects to create surfaces on
-            let surface = unsafe {
+            let surface = alloc::sync::Arc::new(unsafe {
                 // NOTE: On some OSes this MUST be called from the main thread.
                 // As of wgpu 0.15, only fallible if the given window is a HTML canvas and obtaining a WebGPU or WebGL2 context fails.
                 render_instance
                     .create_surface_unsafe(surface_target)
                     .expect("Failed to create wgpu surface")
-            };
+            });
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
             let formats = &caps.formats;
@@ -524,17 +531,28 @@ pub fn create_surfaces(
                 "Configured window swapchain surface"
             );
 
-            render_device.configure_surface(&surface, &configuration);
+            let hooks = latency_hooks.filter(|_| is_primary);
+            if let Some(hooks) = hooks {
+                hooks.surface_configuring(&surface);
+            }
+            if !(is_primary && fg_owns_swapchain) {
+                render_device.configure_surface(&surface, &configuration);
+            }
             window.surface_fg_configured = fg_here;
             window.surface_needs_reconfigure = false;
-            if is_primary
-                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            if is_primary && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
             {
-                p.on_surface_configured(&configuration);
+                p.on_surface_configured(render_device.wgpu_device(), &surface, &configuration);
+                if fg_owns_swapchain && !p.owns_swapchain() {
+                    render_device.configure_surface(&surface, &configuration);
+                }
+            }
+            if let Some(hooks) = hooks {
+                hooks.surface_configured(&surface);
             }
 
             commands.entity(entity).insert(SurfaceData {
-                surface: WgpuSurface::new(alloc::sync::Arc::new(surface)),
+                surface: WgpuSurface::new(surface),
                 configuration,
                 texture_view_format,
             });
@@ -547,8 +565,7 @@ pub fn create_surfaces(
             || window.surface_needs_reconfigure
             || fg_changed
         {
-            if is_primary
-                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            if is_primary && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
             {
                 p.before_surface_reconfigure(render_device.wgpu_device(), &render_queue);
             }
@@ -579,13 +596,37 @@ pub fn create_surfaces(
             if fg_here {
                 frame_gen::apply_fg_surface_config(&mut data.configuration, &caps);
             }
-            render_device.configure_surface(&data.surface, &data.configuration);
+            let hooks = latency_hooks.filter(|_| is_primary);
+            let surface = data.surface_arc();
+            if let Some(hooks) = hooks {
+                hooks.surface_configuring(&surface);
+            }
+            if is_primary && fg_owns_swapchain {
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                unsafe {
+                    if let (Some(hal_surface), Some(hal_device)) = (
+                        data.surface.as_hal::<wgpu::hal::api::Vulkan>(),
+                        render_device
+                            .wgpu_device()
+                            .as_hal::<wgpu::hal::api::Vulkan>(),
+                    ) {
+                        hal_surface.unconfigure_native(&hal_device);
+                    }
+                }
+            } else {
+                render_device.configure_surface(&data.surface, &data.configuration);
+            }
             window.surface_fg_configured = fg_here;
             window.surface_needs_reconfigure = false;
-            if is_primary
-                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            if is_primary && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
             {
-                p.on_surface_configured(&data.configuration);
+                p.on_surface_configured(render_device.wgpu_device(), &surface, &data.configuration);
+                if fg_owns_swapchain && !p.owns_swapchain() {
+                    render_device.configure_surface(&data.surface, &data.configuration);
+                }
+            }
+            if let Some(hooks) = hooks {
+                hooks.surface_configured(&surface);
             }
         }
     }
@@ -663,7 +704,9 @@ fn present_mode(window: &ExtractedWindow, caps: &wgpu::SurfaceCapabilities) -> w
             );
         });
     if new_present_mode != present_mode && fallbacks.contains(&present_mode) {
-        info!("PresentMode {present_mode:?} requested but not available. Falling back to {new_present_mode:?}");
+        info!(
+            "PresentMode {present_mode:?} requested but not available. Falling back to {new_present_mode:?}"
+        );
     }
     new_present_mode
 }

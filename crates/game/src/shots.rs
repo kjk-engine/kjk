@@ -210,6 +210,16 @@ pub fn fired_bolts(now: &Snapshot, me: SimId) -> Vec<Missile> {
 /// the last frame (`play_view`), how far ahead of the view's time they are
 /// shown, the others' bodies as drawn now (`combat_fx` meets the own bolts
 /// with them), and the own character at own time (`force_view`).
+/// Compact inputs for the own blaster crosshair (`game_action_hud::reticle_view`).
+#[derive(Debug, Clone, Copy)]
+pub struct ReticleInput {
+    pub ps: sim::motion::MotionState,
+    pub shooting: sim::combat::specials::Shooting,
+    pub blaster: Blaster,
+    pub now_ms: u64,
+    pub fov: f32,
+}
+
 #[derive(Resource, Default)]
 pub struct OwnFire {
     pub me: Option<SimId>,
@@ -222,6 +232,8 @@ pub struct OwnFire {
     /// The own character at own time, as its newest prediction by then has
     /// it (its Force effects show from it).
     pub own: Option<sim::EntityState>,
+    /// Compact inputs for the own blaster crosshair (`game_action_hud::reticle_view`).
+    pub reticle_input: Option<ReticleInput>,
     /// The own blaster's crosshair as the own time shows it, before easing
     /// (`reticle_view::of`).
     pub reticle: Option<ui::vm::ReticleView>,

@@ -1,8 +1,16 @@
 name: studio
 
-# kjk Studio's checks (`crates/studio`, `crates/studio_core`, `crates/level_data`,
-# `crates/map_build`, and the proving-ground headless short demo on Linux and
-# Windows), kept separate from `ci.yml` so engine-only PRs do not build Bevy+egui.
+# kjk Studio's proving-ground headless short demo.
+#
+# Studio clippy (`-p studio -p kjk_studio`) is folded into `ci.yml`'s `clippy`
+# job, and `studio_editor::` tests already run inside `ci.yml`'s `tests` job,
+# removing a duplicate runner and an 833 MB cache.
+#
+# Here we build `kjk` and `kjk-studio` with `--profile ci-smoke` (deps at
+# opt-level 3, workspace crates at opt-level 1 without thin-local LTO or debug
+# info) and `mold` / `lld-link`: Linux runs on every matching PR and push to
+# main (acting as the PR smoke test for `kjk play --headless`), while Windows
+# runs nightly, on manual dispatch, or when a PR carries the `windows` label.
 on:
   push:
     branches: [main]
@@ -10,11 +18,16 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/studio/**"
+      - "crates/kjk_studio/**"
       - "crates/studio_core/**"
       - "crates/level_data/**"
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      # The rendering systems in crates of their own, which kjk-studio links.
+      - "crates/game_*/**"
+      - "crates/launcher/**"
+      - "crates/kjk/**"
       - "crates/vfs/**"
       - "crates/record/**"
       - "crates/console/**"
@@ -26,20 +39,25 @@ on:
       - "crates/fmt_ja/**"
       - "crates/script_ncs/**"
       - "crates/store/**"
-      - "crates/approved_tests/tests/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
       - ".github/workflows/studio.yml"
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/studio/**"
+      - "crates/kjk_studio/**"
       - "crates/studio_core/**"
       - "crates/level_data/**"
       - "crates/map_build/**"
       - "crates/fonts/**"
       - "crates/game/**"
+      # The rendering systems in crates of their own, which kjk-studio links.
+      - "crates/game_*/**"
+      - "crates/launcher/**"
+      - "crates/kjk/**"
       - "crates/vfs/**"
       - "crates/record/**"
       - "crates/console/**"
@@ -51,23 +69,31 @@ on:
       - "crates/fmt_ja/**"
       - "crates/script_ncs/**"
       - "crates/store/**"
-      - "crates/approved_tests/tests/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
       - ".github/workflows/studio.yml"
+  schedule:
+    # Nightly Windows proving-ground smoke run.
+    - cron: "0 5 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
 
 concurrency:
   group: studio-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
-  studio-checks:
-    name: studio checks (ubuntu-latest)
+  studio-short-demo-linux:
+    name: proving-ground short demo (ubuntu-latest)
+    if: github.event_name != 'schedule' && github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,66 +103,19 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore target cache
+        id: cache
+        uses: ./.github/actions/rust-target-restore
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: studio-demo
 
       - name: Linux packages
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
-
-      - name: clippy
-        run: cargo clippy -p studio -p studio_core -p level_data -p map_build --all-targets -- -D warnings
-
-      - name: studio_editor tests
-        run: cargo test --release -p approved_tests --test studio_editor
-
-  studio-short-demo:
-    name: proving-ground short demo (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Toolchain
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
-
-      - name: Windows Defender exclusions
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
-
-      - name: Use lld-link on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
-          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
-            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
-          }
-          if ($lld) {
-            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            Write-Host "Using lld-link: $lld"
-          }
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
 
       - name: Build kjk and kjk-studio
-        run: cargo build --release -p launcher -p studio --no-default-features --features launcher/editor_tools
+        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools
 
       - name: Run proving-ground headless short demo (Linux)
-        if: runner.os == 'Linux'
         env:
           KJK_RAYS: "off"
         shell: bash
@@ -146,7 +125,7 @@ jobs:
           trap 'rm -rf "$WORK"' EXIT
           export KJK_HOME="$WORK/kjk-home"
           MOD="$WORK/demo-course"
-          ./target/release/kjk-studio k1 course \
+          ./target/ci-smoke/kjk-studio k1 course \
             --project "$MOD" \
             --headless \
             --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
@@ -154,9 +133,9 @@ jobs:
           test -f "$MOD/areas/course.toml"
           grep -q 'demo-course.box-1' "$MOD/areas/course.toml"
           grep -q '\[\[light\]\]' "$MOD/areas/course.toml"
-          ./target/release/kjk mod check "$MOD"
-          ./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
-          ./target/release/kjk mod verify "$WORK/demo-course.kjkmod"
+          ./target/ci-smoke/kjk mod check "$MOD"
+          ./target/ci-smoke/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
+          ./target/ci-smoke/kjk mod verify "$WORK/demo-course.kjkmod"
           PROFILE="$WORK/demo-profile.toml"
           cat > "$PROFILE" <<EOF
           schema_version = 1
@@ -169,10 +148,63 @@ jobs:
           path = "$MOD"
           EOF
           KJK_SAVES="$KJK_HOME/studio/test-saves/demo-course" \
-            ./target/release/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
+            ./target/ci-smoke/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
+
+      - name: Save target cache
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: ./.github/actions/rust-target-save
+        with:
+          cache-key: ${{ steps.cache.outputs.cache-key }}
+          cache-prefix: ${{ steps.cache.outputs.cache-prefix }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  studio-short-demo-windows:
+    name: proving-ground short demo (windows-latest)
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'windows'))
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      # Shares the registry cache without saving an ~800 MB Windows target
+      # cache against GitHub's 10 GB repository cache limit.
+      - name: Restore registry cache
+        uses: ./.github/actions/rust-target-restore
+        with:
+          key: studio-demo-win
+          restore-target: "false"
+
+      - name: Windows Defender exclusions
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      - name: Build kjk and kjk-studio
+        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools
 
       - name: Run proving-ground headless short demo (Windows)
-        if: runner.os == 'Windows'
         env:
           KJK_RAYS: "off"
         shell: pwsh
@@ -184,7 +216,7 @@ jobs:
           $env:KJK_HOME = Join-Path $work "kjk-home"
           $mod = Join-Path $work "demo-course"
           $modPosix = $mod -replace '\\', '/'
-          & .\target\release\kjk-studio.exe k1 course `
+          & .\target\ci-smoke\kjk-studio.exe k1 course `
             --project $mod `
             --headless `
             --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
@@ -195,12 +227,12 @@ jobs:
           $areaText = Get-Content -Raw $areaPath
           if ($areaText -notmatch 'demo-course\.box-1') { throw "missing demo-course.box-1 in areas/course.toml" }
           if ($areaText -notmatch '\[\[light\]\]') { throw "missing light in areas/course.toml" }
-          & .\target\release\kjk.exe mod check $mod
+          & .\target\ci-smoke\kjk.exe mod check $mod
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $archive = Join-Path $work "demo-course.kjkmod"
-          & .\target\release\kjk.exe mod pack $mod --out $archive
+          & .\target\ci-smoke\kjk.exe mod pack $mod --out $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\target\release\kjk.exe mod verify $archive
+          & .\target\ci-smoke\kjk.exe mod verify $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $profile = Join-Path $work "demo-profile.toml"
           @"
@@ -214,5 +246,5 @@ jobs:
           path = "$modPosix"
           "@ | Set-Content -Encoding UTF8 $profile
           $env:KJK_SAVES = Join-Path $env:KJK_HOME "studio\test-saves\demo-course"
-          & .\target\release\kjk.exe "--profile=$profile" play --stage=course --headless --cmds "wait 30f; quit"
+          & .\target\ci-smoke\kjk.exe "--profile=$profile" play --stage=course --headless --cmds "wait 30f; quit"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -63,6 +63,7 @@ pub struct LobbyHost {
     port: u16,
     steam: bool,
     address: String,
+    join_code: Option<String>,
     /// The state last sent to the guests.
     sent: Option<Lobby>,
     /// A save being read after Change Save.
@@ -365,7 +366,8 @@ pub fn open(
     port: u16,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
-    open_with_profile(discovery, chosen, port, None, true, status)
+    let empty = sim::CombatModeRegistry::new();
+    open_with_profile(discovery, chosen, port, None, &empty, true, status)
 }
 
 /// Like [`open`], staging `profile` (for runtime rules and client-only mod
@@ -375,13 +377,17 @@ pub fn open_with_profile(
     chosen: Chosen,
     port: u16,
     profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
     let active_rules = profile
         .map(|loaded| std::sync::Arc::clone(&loaded.rules))
         .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
-    let games = [Install::JediAcademy, chosen.game];
+    // Open the lobby with the KOTOR campaign install alone so guests without
+    // Jedi Academy can join. JA credentials are enforced at `Server::begin`
+    // only when the host starts in a Real-Time + Classic session.
+    let games = [chosen.game];
     let (data, client_only_mods) =
         crate::world_data_and_client_mods(discovery, &games, profile, status)?;
     let advertised = if allow_client_mods {
@@ -394,7 +400,8 @@ pub fn open_with_profile(
         data,
         &active_rules,
         advertised,
-    );
+    )
+    .with_combat_modes(combat_modes.mode_versions());
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
@@ -403,7 +410,8 @@ pub fn open_with_profile(
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
-        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip} : {port}"));
+        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip}:{port}"));
+    let join_code = net.relay_code().map(str::to_string);
     info!(
         target: "lobby",
         party = ?chosen.current,
@@ -425,6 +433,11 @@ pub fn open_with_profile(
             plan
         });
     let mut lobby = lobby_of(&chosen);
+    let host_has_ja = discovery.get(Install::JediAcademy).is_some();
+    if let Some(slot) = lobby.slots[0].as_mut() {
+        slot.has_ja = host_has_ja;
+    }
+    lobby.ja_assets = host_has_ja;
     lobby.allow_client_mods = allow_client_mods;
     lobby.set_client_mods(0, advertised.to_vec());
     Ok(LobbyHost {
@@ -434,6 +447,7 @@ pub fn open_with_profile(
         port,
         steam,
         address,
+        join_code,
         sent: None,
         changing: None,
         notice: None,
@@ -519,12 +533,18 @@ impl LobbyHost {
         use net::session::ServerEvent as Event;
         match event {
             Event::LobbyJoined { slot, name } => {
-                let mods = self.net.as_ref().map_or_else(Vec::new, |net| {
-                    net.with_server(|server| server.slot_client_mods(slot))
-                });
-                self.lobby.join_at_with_mods(slot, name.clone(), mods);
+                let (mods, has_ja) = self.net.as_ref().map_or_else(
+                    || (Vec::new(), true),
+                    |net| {
+                        net.with_server(|server| {
+                            (server.slot_client_mods(slot), server.slot_has_ja(slot))
+                        })
+                    },
+                );
+                self.lobby
+                    .join_at_with_peer(slot, name.clone(), mods, has_ja);
                 let playing = self.lobby.playing(slot);
-                info!(target: "lobby", slot, name, ?playing, "a player joined the lobby");
+                info!(target: "lobby", slot, name, has_ja, ?playing, "a player joined the lobby");
             }
             Event::LobbyClientMods { slot, mods } => {
                 self.lobby.set_client_mods(slot, mods);
@@ -558,9 +578,14 @@ impl LobbyHost {
 
     /// The lobby as this host's screen shows it.
     pub fn view(&self) -> LobbyView {
+        let join_code = self.net.as_ref().map_or_else(
+            || self.join_code.clone(),
+            |net| net.relay_code().map(str::to_string),
+        );
         LobbyView {
             host: true,
             address: self.address.clone(),
+            join_code,
             steam: self.steam,
             ..view(&self.lobby, 0)
         }
@@ -739,6 +764,9 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         own_slot,
         save,
         saber_rules: lobby.saber_rules.clone(),
+        ja_assets: lobby.ja_assets,
+        host_has_ja: lobby.slots[0].as_ref().is_some_and(|slot| slot.has_ja),
+        missing_ja: lobby.missing_ja_players(),
         collision: collision_key(lobby.collision),
         show_replies: lobby.show_replies,
         cheats: crate::console_view::rule_key(lobby.cheats).to_string(),
@@ -746,6 +774,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         companions,
         slots,
         address: String::new(),
+        join_code: None,
         steam: false,
     }
 }
@@ -758,8 +787,13 @@ fn apply(host: &mut LobbyHost, intent: &LobbyIntent, intents: &mut Vec<Intent>) 
             host.lobby.fill(*npc);
         }
         LobbyIntent::SaberRules(rules) => {
-            host.lobby.saber_rules = rules.clone();
-            intents.push(Intent::Setting("game.saber_rules".into(), rules.clone()));
+            if rules == "classic" {
+                host.lobby.ja_assets = false;
+            } else if host.lobby.slots[0].as_ref().is_some_and(|slot| slot.has_ja) {
+                host.lobby.ja_assets = true;
+                host.lobby.saber_rules = rules.clone();
+                intents.push(Intent::Setting("game.saber_rules".into(), rules.clone()));
+            }
         }
         LobbyIntent::Collision(mode) => {
             if let Some(collision) = Collision::named(mode) {
@@ -835,7 +869,23 @@ pub(crate) fn frame(world: &mut World) {
     world.resource_mut::<UiIntents>().0 = rest;
     host.send();
     match ended {
-        Some(LobbyIntent::Start) => start(world, host),
+        Some(LobbyIntent::Start) => {
+            let missing = host.lobby.missing_ja_players();
+            if host.lobby.ja_assets && !missing.is_empty() {
+                host.notice = Some(format!(
+                    "{} does not have Jedi Academy. Switch Combat Mode to Classic KOTOR (No JA) to start.",
+                    missing.join(", ")
+                ));
+                let mut ui = world.resource_mut::<Ui>();
+                ui.vm.lobby = Some(host.view());
+                if let Some(why) = host.notice.take() {
+                    ui.vm.feedback.push(why);
+                }
+                world.insert_resource(host);
+            } else {
+                start(world, host);
+            }
+        }
         Some(_) => leave(world, host),
         None => {
             let mut ui = world.resource_mut::<Ui>();
@@ -879,6 +929,16 @@ fn change_save(
 /// The screens Change Save opens on the way to a save or a new game, closed
 /// again once one is chosen.
 const CHANGE_SAVE_SCREENS: [&str; 3] = ["host", "campaign", "chargen"];
+
+/// Closes any open host lobby when tearing down a session back to the menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut host) = world.remove_resource::<LobbyHost>()
+        && let Some(net) = host.net.take()
+    {
+        net.with_server(|server| server.close_lobby(crate::solo::now(), CLOSED));
+        net.flush();
+    }
+}
 
 /// The host left: every guest is told the lobby closed, and the main menu
 /// opens.
@@ -936,6 +996,7 @@ fn start(world: &mut World, mut host: LobbyHost) {
         host.port,
         net,
         context,
+        host.lobby.ja_assets,
     );
     crate::session_flow::show_job(world, job, image);
 }
@@ -947,6 +1008,7 @@ pub struct Started {
     pub save: Option<sim::Save>,
     pub character: Option<CharacterDesc>,
     pub net: OpenNet,
+    pub ja_assets: bool,
 }
 
 /// How long a lobby with no player waits for its guests.
@@ -963,21 +1025,32 @@ pub fn headless(
     guests: usize,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
-    headless_with_profile(discovery, id, port, guests, None, true, status)
+    let empty = sim::CombatModeRegistry::new();
+    headless_with_profile(discovery, id, port, guests, None, &empty, true, status)
 }
 
-/// Like [`headless`], passing `profile` and `allow_client_mods` to the lobby.
+/// Like [`headless`], passing `profile`, `combat_modes`, and `allow_client_mods` to the lobby.
+#[allow(clippy::too_many_arguments)]
 pub fn headless_with_profile(
     discovery: &vfs::Discovery,
     id: &str,
     port: u16,
     guests: usize,
     profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
     let chosen = choose(discovery, Some(id.to_string()), None, None)?;
-    let mut host = open_with_profile(discovery, chosen, port, profile, allow_client_mods, status)?;
+    let mut host = open_with_profile(
+        discovery,
+        chosen,
+        port,
+        profile,
+        combat_modes,
+        allow_client_mods,
+        status,
+    )?;
     outln!("lobby open on {}", host.address);
     let started = std::time::Instant::now();
     loop {
@@ -1008,10 +1081,20 @@ pub fn headless_with_profile(
         host.lobby.party(),
         host.lobby.seats()
     );
+    let missing_ja = host.lobby.missing_ja_players();
+    if host.lobby.ja_assets && !missing_ja.is_empty() {
+        info!(
+            target: "lobby",
+            players = ?missing_ja,
+            "switching headless lobby to Classic KOTOR (No JA) because guests lack Jedi Academy"
+        );
+    }
+    let ja_assets = host.lobby.ja_assets && missing_ja.is_empty();
     Ok(Started {
         save,
         character: host.chosen.character.clone(),
         net,
+        ja_assets,
     })
 }
 
@@ -1054,6 +1137,7 @@ mod probes {
             skills: [0; 8],
             name: "Dax Tyrell".into(),
             feats: Vec::new(),
+            id: None,
         }
     }
 

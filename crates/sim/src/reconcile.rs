@@ -22,6 +22,9 @@
 //!   after the placements in their order, so their numbers move with the
 //!   placements' count (`Renumber::made_shift`); the list itself holds no
 //!   number. A party member kept is added to its end.
+//! - `Stashed::awaited`, the creatures a story restore kept in a module
+//!   left: renumbered as an entity is, then made from their templates
+//!   (`make_awaited`).
 //! - The world's own tables, made again from the two at every load and
 //!   install: `world::Object::index`, `Instances`, the collision's door
 //!   slots (`Level::states`). Nothing to rewrite.
@@ -45,7 +48,7 @@
 //! them; a dropped entity's are left as a destroyed object's are (its queue
 //! goes at the next step, its locals and goods are not read again).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -58,7 +61,7 @@ use crate::module::{ObjectData, ObjectKind};
 use crate::motion::{self, MotionState, motion_flags};
 use crate::script::actions::{Action, Queued};
 use crate::script::{self, Delayed, Library};
-use crate::snapshot::{EntityState, Kind, SimId, Spawned};
+use crate::snapshot::{Awaited, EntityState, Kind, SimId, Spawned};
 use crate::wire::{DecodeError, Reader, Writer};
 use crate::world::Level;
 
@@ -130,14 +133,14 @@ fn key(kind: ObjectKind, template: &str, tag: &str) -> (ObjectKind, String, Stri
 /// n-th of it in `new`, so two alike keep their order. One marked `ANEW`
 /// counts among its alike but maps to nothing: its match is added.
 pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
-    let mut found: HashMap<_, Vec<u32>> = HashMap::new();
+    let mut found: BTreeMap<_, Vec<u32>> = BTreeMap::new();
     for (at, object) in new.iter().enumerate() {
         found
             .entry(key(object.kind, &object.template, &object.tag))
             .or_default()
             .push(at as u32);
     }
-    let mut seen: HashMap<_, usize> = HashMap::new();
+    let mut seen: BTreeMap<_, usize> = BTreeMap::new();
     let map: Vec<Option<u32>> = old
         .iter()
         .map(|origin| {
@@ -149,7 +152,7 @@ pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
             matched.filter(|_| !anew)
         })
         .collect();
-    let taken: HashSet<u32> = map.iter().flatten().copied().collect();
+    let taken: BTreeSet<u32> = map.iter().flatten().copied().collect();
     Renumber {
         added: (0..new.len() as u32)
             .filter(|at| !taken.contains(at))
@@ -164,6 +167,9 @@ pub struct Held<'a> {
     pub entities: &'a mut Vec<EntityState>,
     pub spawned: &'a mut Vec<Spawned>,
     pub roster: &'a mut Option<Vec<Origin>>,
+    /// The creatures a story restore kept, which reconciling makes
+    /// (`make_awaited`) and empties.
+    pub awaited: &'a mut Vec<Awaited>,
     /// The world's next id, which the new placements' entities take.
     pub next_id: &'a mut u32,
     /// Whether the level's data moved since the objects were saved
@@ -186,6 +192,12 @@ pub struct Report {
     /// The entities of the placements new in the data, which come alive as
     /// on a first arrival (`SimWorld::reconciled_with`).
     pub added: Vec<SimId>,
+    /// The creatures a story restore kept (`Stashed::awaited`), made from
+    /// their templates, with the hit points the story gave each. They do
+    /// not run their spawn scripts, as they ran before the story was
+    /// written, but they take their templates' items and KOTOR II's enemy
+    /// scaling (`SimWorld::reconciled_with`).
+    pub resumed: Vec<(SimId, Option<i32>)>,
     /// The entities moved onto walkable ground.
     pub snapped: usize,
     /// One line for each of them, who and from where to where, and for each
@@ -209,6 +221,13 @@ impl fmt::Display for Report {
                 self.moved,
                 self.added.len(),
                 self.snapped
+            )?;
+        }
+        if !self.resumed.is_empty() {
+            write!(
+                f,
+                ", {} creatures kept by a story made from their templates",
+                self.resumed.len()
             )?;
         }
         write!(f, ", {} dropped", self.dropped.len())?;
@@ -267,13 +286,18 @@ impl Party<'_> {
 /// kind (`trust`). Its roster is `level`'s from then on.
 pub fn reconcile(mut held: Held, level: &Level, party: &Party) -> Report {
     let placed = level.placed();
-    let mut report = match held.roster.take() {
-        Some(old) => apply(&renumber(&old, placed), &old, level, &mut held, party),
-        None => trust(level, &mut held, party),
+    let (mut report, moved) = match held.roster.take() {
+        Some(old) => {
+            let moved = renumber(&old, placed);
+            (apply(&moved, &old, level, &mut held, party), Some(moved))
+        }
+        None => (trust(level, &mut held, party), None),
     };
+    make_awaited(level, &mut held, moved.as_ref(), &mut report);
     if held.snap {
-        // What `apply` just placed stands as a first install stands it.
-        let settled = held.entities.len() - report.added.len();
+        // What `apply` and `make_awaited` just placed stands as a first
+        // install stands it.
+        let settled = held.entities.len() - report.added.len() - report.resumed.len();
         let grounding = onto_ground(level, &mut held.entities[..settled], party.members);
         report.snapped = grounding.moved;
         report.snaps = grounding.lines;
@@ -443,6 +467,72 @@ pub fn apply(
     report.added = anew.iter().map(|entity| entity.id).collect();
     held.entities.extend(anew);
     report
+}
+
+/// `held`'s awaited creatures (`Stashed::awaited`), made from their
+/// templates as a module's first install places a creature
+/// (`install::placed`), each as the entity its id names, put at the end of
+/// `held`'s entities and settled there as new placements are. Each keeps
+/// where the story put it, its hit points and its faction. Its number is
+/// renumbered as `moved` says (none for a stash without a roster). One
+/// whose number names no creature in `level` is dropped.
+fn make_awaited(level: &Level, held: &mut Held, moved: Option<&Renumber>, report: &mut Report) {
+    let awaited = std::mem::take(held.awaited);
+    if awaited.is_empty() {
+        return;
+    }
+    let instances = Instances::of(level, held.spawned);
+    let mut made = Vec::new();
+    for creature in awaited {
+        let now = match moved {
+            None => Some(creature.number),
+            Some(moved) => match moved.map.get(creature.number as usize) {
+                Some(now) => *now,
+                None => Some((i64::from(creature.number) + moved.made_shift) as u32),
+            },
+        };
+        let facts = now
+            .and_then(|now| Some((now, instances.get(now)?)))
+            .filter(|(_, facts)| facts.kind == ObjectKind::Creature);
+        let Some((now, facts)) = facts else {
+            report.dropped.push(format!(
+                "creature {} kept by a story, no such creature here",
+                creature.number
+            ));
+            continue;
+        };
+        let entity = awaited_creature(
+            facts,
+            &Awaited {
+                number: now,
+                ..creature
+            },
+        );
+        report.moved += usize::from(now != creature.number);
+        report.resumed.push((creature.id, creature.hp));
+        made.push(entity);
+    }
+    let made = crate::install::settled(level, &instances, made, held.entities);
+    held.entities.extend(made);
+}
+
+/// Creature `facts` as `creature` says (its id, number, place, hit points
+/// and faction), placed as a module's first install places a creature
+/// (`install::placed`) where `creature` says nothing. A story restore makes
+/// the creatures scripts made in the module the party is in with it
+/// (`saves::Story::restore`).
+pub fn awaited_creature(facts: &ObjectData, creature: &Awaited) -> EntityState {
+    let mut entity = crate::install::placed(creature.id, creature.number, facts);
+    if let (Some((origin, yaw)), Some(player)) = (creature.at, entity.player.as_mut()) {
+        player.origin = origin;
+        player.set_view([0.0, yaw, 0.0]);
+        entity.position = math::scale(origin, UNIT);
+    }
+    if let Some(fighter) = entity.fighter.as_mut() {
+        fighter.hp = creature.hp.unwrap_or(fighter.hp);
+        fighter.faction = creature.faction.or(fighter.faction);
+    }
+    entity
 }
 
 /// `held`'s objects whose number names no object of their kind in `level`

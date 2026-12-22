@@ -2,137 +2,294 @@ name: ci
 
 # Pushes to main and pull requests: Linux only. Windows and macOS and the
 # screenshot runs are in manual.yml, started by hand from the Actions tab.
-# The repo is on GitHub's free plan, whose monthly minutes are few (Windows
-# costs double, macOS ten times): docs-only changes do not run CI, a newer
-# push cancels the run it overtakes, and so does a pull request's closing
-# (merged or not), whose own run skips every job. Only main saves the
-# rust caches; a pull request reads main's and never leaves its own behind.
-# Only the build job links Bevy, and it runs on main alone: clippy checks
-# every crate without code generation, and the approved tests build the sim,
-# collision and net alone (docs/TESTS.md).
+#
+# Required status checks (`Main ruleset`): `tests (ubuntu-latest)` and
+# `clippy (ubuntu-latest)`. Workflow-level `paths-ignore` is intentionally
+# omitted so docs-only and site-only PRs still report both required checks
+# (fast path in seconds) instead of hanging as "Expected", and still run
+# `publish-check` and doc-reading approved tests.
+#
+# Only `main` saves the Cargo target caches (including `third_party/*` and
+# workspace crates, synchronized via `.github/scripts/target-cache.py`), and
+# each save deletes its superseded entry to stay comfortably under GitHub's
+# 10 GB repository cache limit.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
   pull_request:
     types: [opened, synchronize, reopened, closed]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
   # pin.yml starts it on its `pin` branch, whose pull request starts none.
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: write
+
 # A merged pull request's closing run has main as its ref: keyed on the
 # event and the pull request's branch, it cancels that pull request's runs
-# and not the push to main beside it.
+# and not the push to main beside it. Never cancel consecutive pushes to
+# main so every main commit finishes its checks and saves its caches.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  # Each job builds once: the release profile's incremental cache
-  # (Cargo.toml) would only slow it and fill the rust cache.
+  # Each job builds once: incremental compilation only slows single-shot CI
+  # builds and bloats the target cache.
   CARGO_INCREMENTAL: 0
+  # Fast Linux host linker (scoped to the Linux host target so wasm32 guest
+  # builds are unaffected).
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
   # The sim must reach the same state on every platform (Decision 3): the
   # approved test sim_determinism requires the hash pinned in
   # bumps/SIM_HASH. Branches never edit it: a bump file says the sim moves,
   # and the pin before a release writes it (bumps/README.md, pin.yml).
 
 jobs:
-  # The approved tests and clippy are jobs of their own, side by side:
-  # each ~5 minutes, where one after the other took ~10 before a pull
-  # request could merge. Their rust caches are their own (the job is in
-  # the key).
+  # Fast (~4s) change classifier using `cargo metadata --no-deps` so PRs skip
+  # unreachable heavy checks (e.g. the 5 multi-minute sim/net stress tests on
+  # render-only PRs, or launcher feature matrices on studio/test-only PRs)
+  # while keeping all fast tests and required status checks green.
+  scope:
+    name: scope
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    outputs:
+      run_clippy: ${{ steps.classify.outputs.run_clippy }}
+      run_launcher_matrix: ${{ steps.classify.outputs.run_launcher_matrix }}
+      run_studio_clippy: ${{ steps.classify.outputs.run_studio_clippy }}
+      run_approved_tests: ${{ steps.classify.outputs.run_approved_tests }}
+      run_heavy_tests: ${{ steps.classify.outputs.run_heavy_tests }}
+      run_bevy_shader_tests: ${{ steps.classify.outputs.run_bevy_shader_tests }}
+      run_cargo_deny: ${{ steps.classify.outputs.run_cargo_deny }}
+      run_relay_signal: ${{ steps.classify.outputs.run_relay_signal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # PR merge commits have HEAD^1 (base) and HEAD^2 (PR head).
+          fetch-depth: 2
+
+      - name: Classify changed files
+        id: classify
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            python3 .github/scripts/ci-scope.py --all
+          else
+            python3 .github/scripts/ci-scope.py --base "${{ github.event.pull_request.base.sha }}"
+          fi
+
   tests:
     name: tests (ubuntu-latest)
+    needs: scope
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        if: >-
+          needs.scope.outputs.run_approved_tests == 'true' ||
+          needs.scope.outputs.run_bevy_shader_tests == 'true' ||
+          needs.scope.outputs.run_relay_signal == 'true'
+        with:
+          # The order the pending bump files reached main numbers them, and
+          # target-cache.py diffs against target/.cache-sha.
+          fetch-depth: 0
+
+      - name: Toolchain
+        if: >-
+          needs.scope.outputs.run_approved_tests == 'true' ||
+          needs.scope.outputs.run_bevy_shader_tests == 'true'
+        run: rustup toolchain install
+
+      - name: Restore target cache
+        id: cache
+        if: >-
+          needs.scope.outputs.run_approved_tests == 'true' ||
+          needs.scope.outputs.run_bevy_shader_tests == 'true'
+        uses: ./.github/actions/rust-target-restore
+        with:
+          key: tests
+
+      # The sound device probes build the audio crate, whose sound output
+      # links ALSA on Linux; mold links the test binaries 5-10x faster.
+      - name: Linux packages
+        if: >-
+          needs.scope.outputs.run_approved_tests == 'true' ||
+          needs.scope.outputs.run_bevy_shader_tests == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
+
+      # Determinism, collision probes, movement measures, the network, the
+      # sound device's stream, and the main shader's links (bevy_shader, but
+      # no Bevy rendering crate).
+      #
+      # Uses `--profile ci-test` (engine crates stay at opt-level 3 with
+      # release thin-local LTO so `sim_determinism` matches `bumps/SIM_HASH`;
+      # only `approved_tests` compiles at opt-level 1). When the 5 heavy
+      # sim/net stress tests run, `session_64p_battle` starts immediately at
+      # t=0 in parallel with the remaining tests to eliminate single-core tail
+      # latency.
+      - name: approved tests
+        if: needs.scope.outputs.run_approved_tests == 'true'
+        shell: bash
+        env:
+          RUN_HEAVY: ${{ needs.scope.outputs.run_heavy_tests }}
+        run: |
+          set -euo pipefail
+          cargo test --profile ci-test -p approved_tests --no-run
+          if [ "$RUN_HEAVY" = "true" ]; then
+            LOG64="${RUNNER_TEMP}/session_64p_battle.log"
+            cargo test --profile ci-test -p approved_tests --test approved -- --exact session_64p_battle >"$LOG64" 2>&1 &
+            PID64=$!
+            STATUS_MAIN=0
+            cargo test --profile ci-test -p approved_tests -- --skip session_64p_battle --test-threads=3 || STATUS_MAIN=$?
+            STATUS_64=0
+            wait "$PID64" || STATUS_64=$?
+            echo "=== session_64p_battle ==="
+            cat "$LOG64"
+            if [ "$STATUS_MAIN" -ne 0 ] || [ "$STATUS_64" -ne 0 ]; then
+              exit 1
+            fi
+          else
+            echo "Skipping 5 heavy sim/net tests (sim/net/approved.rs closure untouched on PR); running all fast approved & suite tests."
+            cargo test --profile ci-test -p approved_tests -- \
+              --skip dialogue_coop \
+              --skip duel_rules \
+              --skip net_core \
+              --skip net_codec \
+              --skip session_64p_battle
+          fi
+
+      # The copied bevy_shader's own tests (third_party/README.md), which
+      # cover which pipelines a shader edit queues again. Reuses `--profile
+      # ci-test` crates such as bevy_ecs.
+      - name: bevy_shader tests
+        if: needs.scope.outputs.run_bevy_shader_tests == 'true'
+        run: cargo test --profile ci-test -p bevy_shader --lib
+
+      # Join-code signaling Worker unit tests (Node 24 strips TypeScript natively).
+      - uses: actions/setup-node@v4
+        if: needs.scope.outputs.run_relay_signal == 'true'
+        with:
+          node-version: "24"
+      - name: relay-signal tests
+        if: needs.scope.outputs.run_relay_signal == 'true'
+        run: node --test services/relay-signal/src/worker.test.mjs
+
+      - name: Save target cache
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' &&
+          (needs.scope.outputs.run_approved_tests == 'true' || needs.scope.outputs.run_bevy_shader_tests == 'true')
+        uses: ./.github/actions/rust-target-save
+        with:
+          cache-key: ${{ steps.cache.outputs.cache-key }}
+          cache-prefix: ${{ steps.cache.outputs.cache-prefix }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          keep-test-bins: "true"
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  clippy:
+    name: clippy (ubuntu-latest)
+    needs: scope
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          # The order the pending bump files reached main numbers them.
+          # Needed for publish-check and target-cache.py.
           fetch-depth: 0
 
-      # rust-toolchain.toml pins the version; this installs it.
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore target cache
+        id: cache
+        uses: ./.github/actions/rust-target-restore
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: clippy
+
+      # mold is installed whenever cargo runs (including `cargo xtask publish-check`).
+      # Bevy's window/audio crates only need dev headers when clippy runs.
+      - name: Linux packages
+        run: |
+          sudo apt-get update -qq
+          if [ "${{ needs.scope.outputs.run_clippy }}" = "true" ]; then
+            sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+          else
+            sudo apt-get install -y -qq mold
+          fi
+
+      - name: fmt
+        run: cargo fmt --all -- --check
 
       - name: publish-check
         run: cargo xtask publish-check
 
       # Every dependency's licence on deny.toml's list, from crates.io only.
+      # Installs the prebuilt binary (~2s) instead of rebuilding a Docker image.
+      - name: Install cargo-deny
+        if: needs.scope.outputs.run_cargo_deny == 'true'
+        uses: taiki-e/install-action@cargo-deny
       - name: licences
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check licenses bans sources
-
-      - name: fmt
-        run: cargo fmt --all -- --check
-
-      # The sound device probes build the audio crate, whose sound output
-      # links ALSA on Linux.
-      - name: Linux packages
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
-
-      # Determinism, collision probes, movement measures, the network, the
-      # sound device's stream; no Bevy.
-      - name: approved tests
-        run: cargo test --release -p approved_tests
-
-  clippy:
-    name: clippy (ubuntu-latest)
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The order the pending bump files reached main numbers them.
-          fetch-depth: 0
-
-      - name: Toolchain
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # Bevy's window crates want these to type-check; the sound device
-      # (cpal) wants ALSA's.
-      - name: Linux packages
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+        if: needs.scope.outputs.run_cargo_deny == 'true'
+        run: cargo deny check licenses bans sources
 
       # `--all-features` takes in `dlss`, whose bindings are made from
       # NVIDIA's SDK headers (a checkout of about 60 MB, cached).
       - name: DLSS SDK
+        if: needs.scope.outputs.run_clippy == 'true'
         uses: ./.github/actions/dlss-sdk
 
-      # The save editor's window (`save_editor`, eframe) and kjk Studio
-      # (`studio`, bevy_egui + resvg) are linted in editor.yml and studio.yml
-      # alone, so the engine's runs never build them.
+      # The save editor's window (`save_editor`, eframe) is linted in
+      # editor.yml alone. kjk Studio (`studio` and `kjk_studio`) is linted in
+      # the next step when touched, reusing Bevy's cached metadata here instead
+      # of maintaining a separate runner and 833 MB cache.
       - name: clippy
-        run: cargo clippy --workspace --exclude save_editor --exclude studio --all-targets --all-features -- -D warnings
+        if: needs.scope.outputs.run_clippy == 'true'
+        run: cargo clippy --workspace --exclude save_editor --exclude studio --exclude kjk_studio --all-targets --all-features -- -D warnings
 
-      # The game without the verbs that check and measure and the layers'
-      # probes (the `probes` feature, on by default).
+      - name: clippy (kjk Studio)
+        if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_studio_clippy == 'true'
+        run: cargo clippy -p studio -p kjk_studio --all-targets -- -D warnings
+
+      # The game without `checks`, `probes`, or any optional feature.
       - name: clippy (no probes)
-        run: cargo clippy -p launcher --all-targets --no-default-features -- -D warnings
+        if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
+        run: cargo clippy -p launcher --bins --no-default-features -- -D warnings
+
+      # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
+      # `relay`, `steam`, `wasm-mods`, without `probes`).
+      - name: clippy (default features)
+        if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
+        run: cargo clippy -p launcher --bins -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
-      # (`wasm-mods`), FSR (`fsr`) and the four verbs that kjk Studio runs
-      # (`editor_tools`).
+      # (`wasm-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # FSR (`fsr`), join-code relay (`relay`), and the four verbs that kjk Studio
+      # runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
-        run: cargo clippy -p launcher --all-targets --no-default-features --features wasm-mods,editor_tools,fsr -- -D warnings
+        if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
+        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
 
-  # kjk itself (the launcher, which links Bevy), so a change that only
-  # breaks the link or the binary is caught; it starts and prints its help.
-  # On main alone: a Bevy build costs ~20 minutes cold.
+      # Classic-only build without real-time combat (`combat-action`). Passes
+      # `-- -D warnings` like the steps above so rustc flags match and Cargo
+      # reuses the cached Bevy/workspace clippy-driver fingerprints.
+      - name: clippy (Classic-only)
+        if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
+        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods -- -D warnings
+
+      - name: Save target cache
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: ./.github/actions/rust-target-save
+        with:
+          cache-key: ${{ steps.cache.outputs.cache-key }}
+          cache-prefix: ${{ steps.cache.outputs.cache-prefix }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # kjk itself (default features + DLSS link check), merged into one job on
+  # main push using `--profile ci-smoke` and one shared cache so we verify
+  # both links (`kjk --help`) without maintaining two separate Bevy caches.
   build:
     name: build kjk (ubuntu-latest)
     if: github.event_name == 'push'
@@ -140,55 +297,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The order the pending bump files reached main numbers them.
           fetch-depth: 0
 
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore target cache
+        id: cache
+        uses: ./.github/actions/rust-target-restore
         with:
           key: build
 
       - name: Linux packages
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
-
-      - name: build
-        run: cargo build -p launcher
-
-      - name: kjk --help
-        run: ./target/debug/kjk --help
-
-  # kjk as `cargo xtask dist --dlss` builds it, with DLSS (the `dlss`
-  # feature, NVIDIA's static library linked in), beside `build` so it adds
-  # no time to it; it starts and prints its help, which needs no NVIDIA
-  # card. Pull requests have the `dlss` code type-checked by clippy
-  # (`--all-features`); the link, on main alone, as `build`'s.
-  dlss:
-    name: build kjk with DLSS (ubuntu-latest)
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The order the pending bump files reached main numbers them.
-          fetch-depth: 0
-
-      - name: Toolchain
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: dlss
-
-      - name: Linux packages
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
 
       - name: DLSS SDK
         uses: ./.github/actions/dlss-sdk
 
-      - name: build
-        run: cargo build -p launcher --no-default-features --features dlss
+      - name: build (default features)
+        run: cargo build --profile ci-smoke -p launcher
 
-      - name: kjk --help
-        run: ./target/debug/kjk --help
+      - name: kjk --help (default features)
+        run: ./target/ci-smoke/kjk --help
+
+      # A release build of the launcher needs at least one combat mode
+      # (`compile_error!` in crates/kjk/src/lib.rs), so the DLSS build turns
+      # on both.
+      - name: build (DLSS)
+        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp
+
+      - name: kjk --help (DLSS)
+        run: ./target/ci-smoke/kjk --help
+
+      - name: Save target cache
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: ./.github/actions/rust-target-save
+        with:
+          cache-key: ${{ steps.cache.outputs.cache-key }}
+          cache-prefix: ${{ steps.cache.outputs.cache-prefix }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -58,7 +58,7 @@
 //!             it is coded against: angles as zigzag varints of the
 //!             wrapping difference, axes a byte each, buttons u16, the
 //!             selection (weapon a byte, force u16, reply a byte), the
-//!             aim three bytes, the duel holds a byte
+//!             aim three bytes, the duel holds u16
 //! ```
 //!
 //! A snapshot's seat commands are coded against the commands of the
@@ -207,6 +207,11 @@ pub struct Welcome {
     /// Whether the host allows client-only mods (`true` in co-op, `false` in
     /// duels unless overridden).
     pub allow_client_mods: bool,
+    /// Whether the host's session uses Jedi Academy assets (`true`) or runs
+    /// strictly JA-free on `AnimTable::stand_in()` (`false`).
+    pub ja_assets: bool,
+    /// Operating system and processor architecture of the host machine.
+    pub host_target: wire::PeerTarget,
 }
 
 /// The level a client builds to join: a stage by its id, or the current
@@ -349,6 +354,9 @@ impl Message<'_> {
                 out.push(u8::from(welcome.stances));
                 out.push(welcome.collision);
                 out.push(u8::from(welcome.allow_client_mods));
+                out.push(u8::from(welcome.ja_assets));
+                out.push(welcome.host_target.os);
+                out.push(welcome.host_target.arch);
             }
             Message::Level(LevelRequest::Stage(id)) => {
                 out.extend_from_slice(&[LEVEL, 0]);
@@ -505,6 +513,15 @@ impl Message<'_> {
                             what: "allow client mods",
                         });
                     }
+                },
+                ja_assets: match input.u8("ja assets")? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::Invalid { what: "ja assets" }),
+                },
+                host_target: wire::PeerTarget {
+                    os: input.u8("host target os")?,
+                    arch: input.u8("host target arch")?,
                 },
             }),
             LEVEL => match input.u8("level kind")? {
@@ -718,7 +735,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     }
     if holds != before.holds {
         mask |= HOLDS;
-        body.push(holds);
+        put_u16(&mut body, holds);
     }
     if extra != before.extra {
         mask |= EXTRA;
@@ -790,7 +807,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
     }
     let mut holds = before.holds;
     if mask & HOLDS != 0 {
-        holds = input.u8("holds")?;
+        holds = input.u16("holds")?;
         if holds == before.holds {
             return Err(WireError::Invalid { what: "holds" });
         }
