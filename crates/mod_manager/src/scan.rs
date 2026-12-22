@@ -50,6 +50,10 @@ pub struct Scan {
     /// When the check started, in seconds since the Unix epoch. Checks
     /// before 19 December 2026 kept the time when they ended.
     pub time: u64,
+    /// When the check started, in microseconds since the Unix epoch. A
+    /// check that an older kjk stored has 0.
+    #[serde(default)]
+    pub started: u64,
     /// The stamp of each enabled mod layer ([`stamp`]).
     pub stamps: BTreeMap<String, String>,
     issues: Vec<Kept>,
@@ -107,12 +111,23 @@ fn stamp(layer: &ProfileLayer) -> String {
     blake3::hash(text.as_bytes()).to_hex()[..16].to_string()
 }
 
-/// A check of a profile with the game install: the revision of the
-/// profile, and when the check started.
+/// A check of a profile with the game install.
 #[derive(Clone, Copy, Debug)]
 pub struct Checked {
+    /// The revision of the profile that the check read.
     pub rev: u64,
+    /// When the check read the profile, in microseconds since the Unix
+    /// epoch.
     pub started: u64,
+}
+
+impl Checked {
+    /// Whether the stored check `stored` read the profile later than this
+    /// check did. A start time that is still to come is from a clock that
+    /// was set back, so such a stored check counts as older.
+    pub fn is_older_than(&self, stored: &Scan) -> bool {
+        (self.started + 1..=fsio::now_micros()).contains(&stored.started)
+    }
 }
 
 /// Keeps `found`, the issues that a check of the profile `slug` found.
@@ -127,7 +142,8 @@ pub fn save(
     let scan = Scan {
         rev: checked.rev,
         digest: digest(profile),
-        time: checked.started,
+        time: checked.started / 1_000_000,
+        started: checked.started,
         stamps: profile
             .layers
             .iter()

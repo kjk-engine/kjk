@@ -164,9 +164,18 @@ impl Drop for Lock {
     }
 }
 
-/// Seconds since the Unix epoch.
-pub fn now() -> u64 {
+fn since_epoch() -> std::time::Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
+        .unwrap_or_default()
+}
+
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    since_epoch().as_secs()
+}
+
+/// Microseconds since the Unix epoch.
+pub fn now_micros() -> u64 {
+    u64::try_from(since_epoch().as_micros()).unwrap_or(u64::MAX)
 }

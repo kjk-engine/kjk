@@ -1859,34 +1859,44 @@ fn a_stored_warning_ends_when_its_fix_is_followed() {
 }
 
 /// A full check that another check overtakes: a second check of the same
-/// profile starts a second later, finds that alpha's installer failed, and
-/// ends first.
-struct Overtaken<'a>(&'a Kjk);
+/// profile starts later, finds that alpha's installer failed, and ends
+/// first.
+struct Overtaken<'a> {
+    kjk: &'a Kjk,
+    /// Whether the player also adds a mod before the second check.
+    changed: bool,
+}
 
 impl Checks for Overtaken<'_> {
     fn install_issues(
         &self,
-        paths: &Paths,
-        slug: &str,
+        _: &Paths,
+        _: &str,
         _: &vfs::profile::Profile,
     ) -> mod_manager::Result<Vec<Issue>> {
-        let target = self.0.request(Vec::new()).target;
+        if self.changed {
+            self.kjk.add("beta");
+        }
+        let target = self.kjk.request(Vec::new()).target;
         let newer = Found(vec![failed_patcher("alpha")]);
-        query::issues(&self.0.service, &target, Some(&newer as &dyn Checks))?;
-        edit_json(&paths.scan(slug), |scan| {
-            scan["time"] = json!(scan["time"].as_u64().expect("a time") + 1);
-        });
+        query::issues(&self.kjk.service, &target, Some(&newer as &dyn Checks))?;
         Ok(Vec::new())
     }
 }
 
 #[test]
 fn a_slower_full_check_keeps_the_newer_one() {
-    let kjk = with_alpha("m2-overtaken");
-    let target = kjk.request(Vec::new()).target;
-    let slow = Overtaken(&kjk);
-    query::issues(&kjk.service, &target, Some(&slow as &dyn Checks)).expect("checks");
-    assert_eq!(health_line(&kjk), "Ready · 1 paused");
+    for changed in [false, true] {
+        let kjk = with_alpha(&format!("m2-overtaken-{changed}"));
+        let target = kjk.request(Vec::new()).target;
+        let slow = Overtaken { kjk: &kjk, changed };
+        query::issues(&kjk.service, &target, Some(&slow as &dyn Checks)).expect("checks");
+        assert_eq!(health_line(&kjk), "Ready · 1 paused", "{changed}");
+        // The next check is newer than both.
+        let next = Found(Vec::new());
+        query::issues(&kjk.service, &target, Some(&next as &dyn Checks)).expect("checks");
+        assert_eq!(health_line(&kjk), "Ready", "{changed}");
+    }
 }
 
 #[test]

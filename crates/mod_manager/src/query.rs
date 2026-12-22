@@ -182,19 +182,21 @@ pub fn issues(
     let paths = &service.paths;
     let slug = service.resolve(target)?;
     if let Some(checks) = checks {
-        // The revision and the profile are read together under the lock,
-        // so that the stored check names the revision of the profile that
-        // it checked.
-        let started = fsio::now();
-        let (rev, profile) = {
+        // The time, the revision and the profile are read together under the
+        // lock, so that the stored check names the revision of the profile
+        // that it checked, and a later time means a newer profile.
+        let (checked, profile) = {
             let _lock = store::lock(paths)?;
-            (State::read(paths)?.rev, store::read_profile(paths, &slug)?)
+            let checked = scan::Checked {
+                rev: State::read(paths)?.rev,
+                started: fsio::now_micros(),
+            };
+            (checked, store::read_profile(paths, &slug)?)
         };
         let found = checks.install_issues(paths, &slug, &profile)?;
         let _lock = store::lock(paths)?;
         // A check that started later and ended first is newer, so it stays.
-        if scan::load(paths, &slug).is_none_or(|stored| stored.time <= started) {
-            let checked = scan::Checked { rev, started };
+        if !scan::load(paths, &slug).is_some_and(|stored| checked.is_older_than(&stored)) {
             scan::save(paths, &slug, &profile, checked, &found)?;
             let _ = live::write_locked(paths);
         }
