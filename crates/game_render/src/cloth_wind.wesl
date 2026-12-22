@@ -9,11 +9,42 @@
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-@if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
-@if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, decompress_vertex};
+@if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, decompress_vertex};
 import kjk::sway::{SwayVertex, last_slot};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(19) var<storage, read> sway: array<SwayVertex>;
+
+// Bevy's own `VertexOutput` of each pass, with an invariant position. The
+// main pass draws only where its depth is at least the prepass's. Without
+// `@invariant` the two pipelines rounded the moving position differently,
+// and the clear colour showed through the cloth in patches.
+@if(PREPASS_PIPELINE)
+struct Placed {
+    @builtin(position) @invariant position: vec4<f32>,
+    @if(VERTEX_UVS_A) @location(0) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(1) uv_b: vec2<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) @location(2) world_normal: vec3<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS) @location(3) world_tangent: vec4<f32>,
+    @location(4) world_position: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(5) previous_world_position: vec4<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) @location(6) unclipped_depth: f32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(7) @interpolate(flat) instance_index: u32,
+    @if(VERTEX_COLORS) @location(8) color: vec4<f32>,
+    @if(VISIBILITY_RANGE_DITHER) @location(9) @interpolate(flat) visibility_range_dither: i32,
+}
+@if(!PREPASS_PIPELINE)
+struct Placed {
+    @builtin(position) @invariant position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A) @location(2) uv: vec2<f32>,
+    @if(VERTEX_UVS_B) @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS) @location(4) world_tangent: vec4<f32>,
+    @if(VERTEX_COLORS) @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER) @location(7) @interpolate(flat) visibility_range_dither: i32,
+}
 
 // `cloth_wind::MOST_WAIT_S`.
 const MOST_WAIT_S: f32 = 300.0;
@@ -24,8 +55,8 @@ const FADE_FAR_M: f32 = 160.0;
 
 // One beat of a free edge: it lifts, shakes, and falls back within it.
 const BEAT_S: f32 = 2.7;
-// How many beats out of ten pass with hardly any movement.
-const STILL_BEATS: f32 = 0.42;
+// The share of the beats that pass with hardly any movement.
+const STILL_BEATS: f32 = 0.16;
 // How fast the edge shakes while it is up, in turns a second.
 const SHAKE_HZ: f32 = 2.3;
 // A gust's length and its speed over the area.
@@ -56,7 +87,7 @@ fn flap(time: f32, gust: f32) -> f32 {
     let beat = floor(time / BEAT_S);
     let u = time / BEAT_S - beat;
     let chance = hash(i32(beat) + 7919);
-    let force = smoothstep(STILL_BEATS, 1.0, chance);
+    let force = smoothstep(STILL_BEATS, STILL_BEATS + 0.30, chance);
     // It goes up fast, hangs for a moment, and its weight takes it down.
     let up = smoothstep(0.0, 0.17, u);
     let down = 1.0 - smoothstep(0.30, 0.72, u);
@@ -64,9 +95,11 @@ fn flap(time: f32, gust: f32) -> f32 {
     let bounce = 0.14 * smoothstep(0.70, 0.80, u) * (1.0 - smoothstep(0.80, 0.98, u));
     let shake = 0.5 + 0.5 * cos(6.2831853 * (time * SHAKE_HZ + chance * 5.0));
     let body = up * down;
-    // Between the gusts the edge still breathes a little.
-    let rest = 0.07 * (0.5 + 0.5 * sin(time * 1.7 + 2.0 * sin(time * 0.61)));
-    return clamp((body * (1.0 - 0.30 * shake) + bounce) * force * mix(0.30, 1.0, gust) + rest, 0.0, 1.0);
+    let lift = (body * (1.0 - 0.30 * shake) + bounce) * force * mix(0.45, 1.0, gust);
+    // Between the gusts a loose edge is never quite still. It breathes by a
+    // few centimetres, and a gust takes over from that.
+    let breath = 0.03 + 0.09 * (0.5 + 0.5 * sin(time * 1.7 + 2.0 * sin(time * 0.61)));
+    return clamp(lift + breath * (1.0 - lift), 0.0, 1.0);
 }
 
 struct Moved {
@@ -86,7 +119,9 @@ fn moved(at: vec3<f32>, seconds: f32, wait: f32, swell_part: f32, wind: vec3<f32
     // Squared, so that most of a sheet lies still between two swells.
     let swell = wave.x * wave.x * mix(0.35, 1.0, gust);
     var out: Moved;
-    out.share = mix(edge, swell, swell_part);
+    // In whole steps of a tenth of a millimetre or less, so that what is left
+    // of the rounding does not reach the position.
+    out.share = round(mix(edge, swell, swell_part) * 8192.0) / 8192.0;
     out.slope = way * (swell_part * 2.0 * wave.x * wave.y * mix(0.35, 1.0, gust) / SWELL_M);
     return out;
 }
@@ -96,8 +131,8 @@ fn vertex(
     raw: Vertex,
     @location(constants::CLOTH_WIND_REACH) reach: vec4<f32>,
     @location(constants::CLOTH_WIND_TILT) tilt: vec4<f32>,
-) -> VertexOutput {
-    var out: VertexOutput;
+) -> Placed {
+    var out: Placed;
     let vertex = decompress_vertex(raw, raw.instance_index);
     let clock = sway[min(constants::CLOTH_WIND_CLOCK, last_slot(arrayLength(&sway)))];
     let world_from_local = mesh_functions::get_world_from_local(raw.instance_index);
