@@ -167,7 +167,7 @@ impl Drop for Lock {
 fn since_epoch() -> std::time::Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
+        .unwrap_or(Duration::ZERO)
 }
 
 /// Seconds since the Unix epoch.
