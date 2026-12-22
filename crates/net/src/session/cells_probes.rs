@@ -1,0 +1,654 @@
+//! The evidence for sessions with several active cells (`cells_msg`), part of
+//! `kjk net probes`: every new message and frame written and read again,
+//! damaged bytes in every new reader, and the actions that a host refuses.
+
+use std::panic::AssertUnwindSafe;
+use std::thread;
+use std::time::Instant;
+
+use sim::action::Action;
+use sim::determinism as pinned;
+use sim::{
+    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, PortalSpec, SimId,
+    SimRng, SimWorld,
+};
+
+use super::cells_msg::{
+    ActionRefusal, CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellLoaded,
+    CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun, MAX_CELLS,
+    MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
+};
+use super::msg::{CommandRun, InstallRequest, MAX_COMMANDS, Message};
+use super::probes::loaded_host;
+use crate::NetTime;
+use crate::codec::Check;
+use crate::probes::{Probes, mutate, quietly};
+use crate::wire::{MAX_TEXT, WireError};
+
+/// Random values of each kind that are written and read again.
+const TRIPS: u64 = 100_000;
+/// Damaged byte strings for each reader.
+const DAMAGED: u64 = 10_000_000;
+
+pub(crate) fn probes() -> Probes {
+    let mut probes = Probes::default();
+    round_trips(&mut probes);
+    damaged_bytes(&mut probes);
+    classic_in_cell_action(&mut probes);
+    refused_actions(&mut probes);
+    longest_commands(&mut probes);
+    probes
+}
+
+// ---------------------------------------------------------------------------
+// Random values.
+
+/// A number of a random length, so that varints of every length come up.
+fn number(rng: &mut SimRng) -> u64 {
+    let wide = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
+    wide >> rng.below(64)
+}
+
+fn number32(rng: &mut SimRng) -> u32 {
+    rng.next_u32() >> rng.below(32)
+}
+
+fn signed(rng: &mut SimRng) -> i64 {
+    (number(rng) as i64).wrapping_mul(if rng.below(2) == 0 { 1 } else { -1 })
+}
+
+fn yes(rng: &mut SimRng) -> bool {
+    rng.below(2) == 0
+}
+
+fn text(rng: &mut SimRng) -> String {
+    let letters = ['a', '_', '7', 'é', '漢'];
+    let mut text = String::new();
+    for _ in 0..rng.below(40) {
+        text.push(letters[rng.below(letters.len() as u32) as usize]);
+    }
+    text
+}
+
+fn cell(rng: &mut SimRng) -> CellId {
+    CellId(number32(rng))
+}
+
+fn epoch(rng: &mut SimRng) -> u16 {
+    1 + rng.below(u32::from(u16::MAX)) as u16
+}
+
+/// `count` cells that differ.
+fn cells(rng: &mut SimRng, count: usize) -> Vec<CellId> {
+    let mut cells: Vec<CellId> = Vec::new();
+    while cells.len() < count {
+        let next = cell(rng);
+        if !cells.contains(&next) {
+            cells.push(next);
+        }
+    }
+    cells
+}
+
+fn place(rng: &mut SimRng) -> CellPlace {
+    match rng.below(3) {
+        0 => CellPlace::Module(InstallRequest {
+            game: text(rng),
+            module: text(rng),
+            arrival: text(rng),
+            seats: rng.next_u32() as u8,
+            players: rng.next_u32() as u8,
+        }),
+        1 => CellPlace::Record(text(rng)),
+        _ => CellPlace::Space {
+            system: text(rng),
+            sector: std::array::from_fn(|_| signed(rng)),
+        },
+    }
+}
+
+fn frame(rng: &mut SimRng) -> CellFrame {
+    let kinds = [
+        CellKind::Module,
+        CellKind::Space,
+        CellKind::Interior,
+        CellKind::Transit,
+    ];
+    let mut frame = CellFrame::at_mm(cell(rng), std::array::from_fn(|_| signed(rng)))
+        .of_kind(kinds[rng.below(4) as usize]);
+    if yes(rng) {
+        frame.parent = Some(cell(rng));
+        frame.motion = FrameMotion::Anchored {
+            cell: cell(rng),
+            entity: SimId(number32(rng)),
+        };
+    }
+    frame.rebase_count = number32(rng);
+    frame
+}
+
+fn portal(rng: &mut SimRng) -> PortalSpec {
+    let place =
+        |rng: &mut SimRng| -> [f32; 3] { std::array::from_fn(|_| rng.range(-5000.0, 5000.0)) };
+    PortalSpec {
+        id: number32(rng),
+        cell_a: cell(rng),
+        cell_b: cell(rng),
+        a_to_b_min_units: place(rng),
+        a_to_b_max_units: place(rng),
+        b_to_a_min_units: place(rng),
+        b_to_a_max_units: place(rng),
+        band_half_depth_units: rng.range(0.0, 200.0),
+        open: yes(rng),
+    }
+}
+
+fn action(rng: &mut SimRng) -> Action {
+    match rng.below(4) {
+        0 => Action::TakeAll(number32(rng)),
+        1 => Action::Lead(SimId(number32(rng))),
+        2 => Action::Holster,
+        _ => Action::Break,
+    }
+}
+
+/// The announcement of a real install, with random numbers in it.
+fn level(rng: &mut SimRng, sample: Option<&Announcement>) -> Option<Announcement> {
+    let mut level = sample.filter(|_| yes(rng))?.clone();
+    level.module = text(rng);
+    level.tick = number(rng);
+    level.seats = rng.next_u32() as u8;
+    Some(level)
+}
+
+/// A message of one of the new kinds.
+fn message(rng: &mut SimRng, sample: Option<&Announcement>) -> Message<'static> {
+    let (cell, epoch) = (cell(rng), epoch(rng));
+    match rng.below(5) {
+        0 => Message::CellPrepare(CellPrepare {
+            cell,
+            urgent: yes(rng),
+            place: place(rng),
+        }),
+        1 => Message::CellActivate(Box::new(CellActivate {
+            cell,
+            epoch,
+            adopt: yes(rng),
+            tick: number(rng),
+            frame: frame(rng),
+            portals: (0..rng.below(MAX_GATES as u32 + 1))
+                .map(|_| portal(rng))
+                .collect(),
+            level: level(rng, sample),
+        })),
+        2 => Message::CellLoaded(CellLoaded {
+            cell,
+            epoch,
+            tick: number(rng),
+            check: Check(number(rng).to_le_bytes()),
+        }),
+        3 => Message::CellDeactivate(CellDeactivate {
+            cell,
+            epoch: yes(rng).then_some(epoch),
+        }),
+        _ => Message::CellAction(CellAction {
+            cell,
+            epoch,
+            action: action(rng),
+        }),
+    }
+}
+
+fn universe(rng: &mut SimRng) -> UniversePart {
+    let tick = number(rng);
+    let mut gates: Vec<u32> = (0..rng.below(MAX_GATES as u32 + 1))
+        .map(|_| number32(rng))
+        .collect();
+    gates.sort_unstable();
+    gates.dedup();
+    // Few enough that the longest ones fit.
+    let mut entries: Vec<Crossing> = (0..rng.below(9))
+        .map(|_| {
+            let ends = cells(rng, 2);
+            Crossing {
+                tick: tick.saturating_sub(u64::from(rng.below(300))),
+                source: ends[0],
+                target: ends[1],
+                entity: SimId(number32(rng)),
+                portal: yes(rng).then(|| number32(rng)),
+            }
+        })
+        .collect();
+    entries.sort_by_key(|crossing| crossing.tick);
+    UniversePart {
+        tick,
+        since_us: number(rng),
+        every: rng.next_u32() as u8,
+        time_ms: number(rng),
+        gates,
+        crossings: CrossingRun {
+            first: match entries.is_empty() {
+                true => 0,
+                false => 1 + (number(rng) >> 1),
+            },
+            entries,
+        },
+    }
+}
+
+/// A `CELLS` frame whose pieces are parts of `noise`.
+fn snapshots<'a>(rng: &mut SimRng, noise: &'a [u8]) -> Cells<'a> {
+    let count = rng.below(MAX_CELLS as u32 + 1) as usize;
+    let pieces = (cells(rng, count).into_iter())
+        .map(|cell| {
+            let count = 1 + rng.below(16) as usize;
+            let from = rng.below(noise.len() as u32 / 2) as usize;
+            let len = 1 + rng.below(ROOM as u32) as usize;
+            CellPiece {
+                cell,
+                epoch: epoch(rng),
+                index: rng.below(count as u32) as usize,
+                count,
+                bytes: &noise[from..from + len],
+            }
+        })
+        .collect();
+    Cells {
+        universe: universe(rng),
+        pieces,
+    }
+}
+
+fn command(rng: &mut SimRng) -> Command {
+    Command {
+        angles: std::array::from_fn(|_| rng.next_u32() as i16),
+        forward: rng.next_u32() as i8,
+        buttons: rng.next_u32() as u16,
+        force: rng.next_u32() as u16,
+        aim: std::array::from_fn(|_| rng.next_u32() as i8),
+        ..Command::default()
+    }
+}
+
+/// `count` commands for the ticks up to a random one.
+fn run(rng: &mut SimRng, count: usize, command: impl Fn(&mut SimRng) -> Command) -> CommandRun {
+    let mut run = CommandRun::default();
+    let first = number(rng) >> 1;
+    for at in 0..count as u64 {
+        run.push(first + at, command(rng), rng.next_u32() as u16);
+    }
+    run
+}
+
+fn commands(rng: &mut SimRng) -> CellCommands {
+    let count = rng.below(MAX_CELLS as u32 + 1) as usize;
+    let confirms = (cells(rng, count).into_iter())
+        .map(|cell| {
+            let tick = yes(rng).then(|| number(rng) >> 1);
+            CellConfirm {
+                cell,
+                epoch: epoch(rng),
+                tick,
+                mask: tick.map_or(0, |_| rng.next_u32() as u8),
+            }
+        })
+        .collect();
+    // The longest command needs less than 45 bytes, so 20 always fit.
+    let count = rng.below(21) as usize;
+    CellCommands {
+        crossings: number(rng),
+        confirms,
+        cell: cell(rng),
+        run: run(rng, count, command),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The checks.
+
+/// What the readers are given: one row for each kind of bytes.
+struct Kind {
+    name: &'static str,
+    /// Writes a random value, reads it, and says whether both are equal.
+    trip: fn(&mut SimRng, &Sample) -> (Vec<u8>, bool),
+    /// Reads any bytes. None when the reader refuses them. Otherwise whether
+    /// the value is within the limits and survives being written and read.
+    read: fn(&[u8]) -> Option<bool>,
+}
+
+/// What the random values are made from.
+struct Sample {
+    noise: Vec<u8>,
+    announcement: Option<Announcement>,
+}
+
+impl Sample {
+    fn new(rng: &mut SimRng) -> Sample {
+        let ground = pinned::proving_ground();
+        let announcement = SimWorld::new(pinned::Setup::pinned().world, Level::arena())
+            .ok()
+            .and_then(|mut world| world.install(ground.clone(), None).ok())
+            .and_then(|after| Announcement::new(&ground, None, &after));
+        Sample {
+            noise: (0..4 * ROOM).map(|_| rng.next_u32() as u8).collect(),
+            announcement,
+        }
+    }
+}
+
+/// Writes `value` and reads it again.
+fn trip<'a, T: PartialEq>(
+    value: &T,
+    bytes: &'a [u8],
+    read: impl Fn(&'a [u8]) -> Result<T, WireError>,
+) -> bool {
+    read(bytes).is_ok_and(|again| again == *value)
+}
+
+fn frame_bytes(put: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut out = Vec::new();
+    put(&mut out);
+    out
+}
+
+fn small_texts(texts: &[&String]) -> bool {
+    texts.iter().all(|text| text.len() <= MAX_TEXT)
+}
+
+const KINDS: [Kind; 3] = [
+    Kind {
+        name: "messages 26 to 28, 30 and 31",
+        trip: |rng, sample| {
+            let message = message(rng, sample.announcement.as_ref());
+            let bytes = message.to_bytes();
+            let same = trip(&message, &bytes, Message::decode);
+            (bytes, same)
+        },
+        read: |bytes| {
+            let message = Message::decode(bytes).ok()?;
+            let small = match &message {
+                Message::CellPrepare(prepare) => match &prepare.place {
+                    CellPlace::Module(request) => {
+                        small_texts(&[&request.game, &request.module, &request.arrival])
+                    }
+                    CellPlace::Record(key) => small_texts(&[key]),
+                    CellPlace::Space { system, .. } => small_texts(&[system]),
+                },
+                Message::CellActivate(activate) => activate.portals.len() <= MAX_GATES,
+                _ => true,
+            };
+            // A portal can have a number that is not equal to itself.
+            let portals = matches!(&message, Message::CellActivate(a) if !a.portals.is_empty());
+            let again = message.to_bytes();
+            Some(small && (portals || trip(&message, &again, Message::decode)))
+        },
+    },
+    Kind {
+        name: "CELLS",
+        trip: |rng, sample| {
+            let cells = snapshots(rng, &sample.noise);
+            let bytes = frame_bytes(|out| cells.put(out));
+            let same = trip(&cells, &bytes, Cells::read);
+            (bytes, same)
+        },
+        read: |bytes| {
+            let cells = Cells::read(bytes).ok()?;
+            let small = cells.universe.gates.len() <= MAX_GATES
+                && cells.universe.crossings.entries.len() <= MAX_CROSSINGS
+                && cells.pieces.len() <= MAX_CELLS
+                && cells.pieces.iter().all(|piece| piece.bytes.len() <= ROOM);
+            let again = frame_bytes(|out| cells.put(out));
+            Some(small && again == bytes)
+        },
+    },
+    Kind {
+        name: "CELL_COMMANDS",
+        trip: |rng, _| {
+            let commands = commands(rng);
+            let bytes = frame_bytes(|out| commands.put(out));
+            let same = trip(&commands, &bytes, CellCommands::read);
+            (bytes, same)
+        },
+        read: |bytes| {
+            let commands = CellCommands::read(bytes).ok()?;
+            let small = commands.confirms.len() <= MAX_CELLS && commands.run.len() <= MAX_COMMANDS;
+            let again = frame_bytes(|out| commands.put(out));
+            Some(small && (bytes.len() > ROOM || again == bytes))
+        },
+    },
+];
+
+fn round_trips(probes: &mut Probes) {
+    let mut rng = SimRng::new(61, 0x6365_6c6c);
+    let sample = Sample::new(&mut rng);
+    for kind in &KINDS {
+        let mut longest = 0;
+        let wrong = (0..TRIPS)
+            .filter(|_| {
+                let (bytes, same) = (kind.trip)(&mut rng, &sample);
+                longest = longest.max(bytes.len());
+                !same
+            })
+            .count();
+        probes.check(
+            &format!("cells: {} read back", kind.name),
+            "random values, written and read again, are equal",
+            wrong == 0,
+            format!("{wrong} of {TRIPS} differ, the longest has {longest} bytes"),
+        );
+    }
+    probes.check(
+        "cells: a level in an activation",
+        "the random activations contain the announcement of a real install",
+        sample.announcement.is_some(),
+        format!("made: {}", sample.announcement.is_some()),
+    );
+}
+
+/// What damaged bytes did in one reader.
+#[derive(Default)]
+struct Damage {
+    accepted: u64,
+    panics: u64,
+    wrong: u64,
+}
+
+fn damaged_bytes(probes: &mut Probes) {
+    let started = Instant::now();
+    let found: Vec<Damage> = thread::scope(|scope| {
+        let readers: Vec<_> = KINDS
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| scope.spawn(move || damage(kind, index as u64, DAMAGED)))
+            .collect();
+        (readers.into_iter())
+            .map(|reader| {
+                reader.join().unwrap_or(Damage {
+                    panics: 1,
+                    ..Damage::default()
+                })
+            })
+            .collect()
+    });
+    for (kind, found) in KINDS.iter().zip(&found) {
+        probes.check(
+            &format!("cells: damaged bytes in {}", kind.name),
+            "no reader panics, and what a reader accepts is within the limits and can be written and read again",
+            found.panics == 0 && found.wrong == 0 && found.accepted > 0,
+            format!(
+                "{DAMAGED} inputs, {} accepted, {} panics, {} outside the limits",
+                found.accepted, found.panics, found.wrong
+            ),
+        );
+    }
+    probes.measure(
+        "cells.damaged.seconds",
+        started.elapsed().as_secs_f64(),
+        "s",
+    );
+}
+
+fn damage(kind: &Kind, stream: u64, count: u64) -> Damage {
+    let mut rng = SimRng::new(62, stream);
+    let sample = Sample::new(&mut rng);
+    let corpus: Vec<Vec<u8>> = (0..200).map(|_| (kind.trip)(&mut rng, &sample).0).collect();
+    let mut found = Damage::default();
+    let mut bytes = Vec::new();
+    for at in 0..count {
+        // Every tenth input is random from its first byte.
+        if at % 10 == 0 {
+            let len = rng.below(200) as usize;
+            bytes.clear();
+            bytes.extend((0..len).map(|_| rng.next_u32() as u8));
+        } else {
+            mutate(&mut rng, &corpus, &mut bytes);
+        }
+        match quietly(AssertUnwindSafe(|| (kind.read)(&bytes))) {
+            Ok(None) => {}
+            Ok(Some(good)) => {
+                found.accepted += 1;
+                found.wrong += u64::from(!good);
+            }
+            Err(_) => found.panics += 1,
+        }
+    }
+    found
+}
+
+/// Message 7 has no cell, so it must not contain one either. `Action::route`
+/// returns the named cell before it looks at the inner action, and a client
+/// could otherwise act in any active cell.
+fn classic_in_cell_action(probes: &mut Probes) {
+    let taken = loaded_host().map(|(mut server, mut hand, _)| {
+        let plain = Action::TakeAll(3);
+        for action in [plain.clone().in_cell(CellId(2)), plain] {
+            hand.send(&mut server, NetTime(0), &Message::Action(action));
+        }
+        let connected = server.stats().connections.len();
+        (server.actions(), connected)
+    });
+    probes.check(
+        "cells: an action for a named cell in message 7",
+        "the host refuses it, takes the next action without a cell, and keeps the player",
+        taken.as_ref().is_some_and(|(actions, connected)| {
+            *connected == 1 && matches!(actions[..], [(_, Action::TakeAll(3))])
+        }),
+        format!("{taken:?}"),
+    );
+}
+
+/// Every rule for an action of a client in the cell form, one action that
+/// breaks each, and one that breaks none.
+fn refused_actions(probes: &mut Probes) {
+    use ActionRefusal as Refusal;
+    let now = CellStay {
+        epoch: 7,
+        loaded: true,
+    };
+    let coming = CellStay {
+        loaded: false,
+        ..now
+    };
+    let take = || Action::TakeAll(3);
+    let wrapped = || take().in_cell(CellId(2));
+    let told = |epoch, action| CellAction {
+        cell: CellId(2),
+        epoch,
+        action,
+    };
+    let of_a_cell = [
+        (told(7, take()), Some(now), true, Ok(wrapped())),
+        (told(7, take()), None, true, Err(Refusal::Cell)),
+        (told(6, take()), Some(now), true, Err(Refusal::Epoch)),
+        (told(7, take()), Some(coming), true, Err(Refusal::NotLoaded)),
+        (told(7, wrapped()), Some(now), true, Err(Refusal::Nested)),
+        (
+            told(7, Action::Break),
+            Some(now),
+            true,
+            Err(Refusal::Universe),
+        ),
+        (told(7, take()), Some(now), false, Err(Refusal::Full)),
+    ];
+    let without_cell = [
+        (Action::Break, true, Ok(())),
+        (take(), true, Err(Refusal::OneCell)),
+        (wrapped(), true, Err(Refusal::Nested)),
+        (Action::Break, false, Ok(())),
+        (take(), false, Ok(())),
+        (wrapped(), false, Err(Refusal::Nested)),
+    ];
+    let mut wrong = Vec::new();
+    for (action, stay, room, expected) in of_a_cell {
+        let found = action.clone().admit(stay, room);
+        if found != expected {
+            wrong.push(format!("{action:?}: {found:?}, not {expected:?}"));
+        }
+    }
+    for (action, cell_form, expected) in without_cell {
+        let found = admit_without_cell(&action, cell_form);
+        if found != expected {
+            wrong.push(format!(
+                "{action:?} in message 7: {found:?}, not {expected:?}"
+            ));
+        }
+    }
+    probes.check(
+        "cells: actions that the host refuses",
+        "message 31 with an old epoch, an unknown cell, a cell that is not loaded, a cell inside the action, an action for the universe, or too many waiting ones is refused, and nothing reaches the universe; message 7 takes only actions for the universe in the cell form",
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => "7 actions in message 31 and 6 in message 7 were judged right".to_string(),
+            false => wrong.join("; "),
+        },
+    );
+}
+
+/// 48 commands in which every field changes need more than one datagram.
+fn longest_commands(probes: &mut Probes) {
+    let mut rng = SimRng::new(63, 1);
+    let everything = |rng: &mut SimRng| Command {
+        right: rng.next_u32() as i8,
+        up: rng.next_u32() as i8,
+        weapon: rng.next_u32() as u8,
+        reply: rng.next_u32() as u8,
+        holds: rng.next_u32() as u16,
+        extra: u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32()),
+        ..command(rng)
+    };
+    let sent = CellCommands {
+        crossings: u64::MAX,
+        confirms: (0..MAX_CELLS as u32)
+            .map(|at| CellConfirm {
+                cell: CellId(u32::MAX - at),
+                epoch: u16::MAX,
+                tick: Some(1 << 62),
+                mask: u8::MAX,
+            })
+            .collect(),
+        cell: CellId(u32::MAX),
+        run: run(&mut rng, MAX_COMMANDS, everything),
+    };
+    let bytes = frame_bytes(|out| sent.put(out));
+    let read = CellCommands::read(&bytes).ok();
+    let came = read.as_ref().map_or(0, |read| read.run.len());
+    let newest = |commands: &CellCommands| {
+        let skip = commands.run.len() - came;
+        let list = commands.run.iter().skip(skip);
+        list.map(|(tick, command, lag)| (tick, *command, lag))
+            .collect::<Vec<_>>()
+    };
+    probes.check(
+        "cells: the longest commands frame",
+        "4 cells and 48 commands with every field changed go in one datagram, without the oldest commands",
+        bytes.len() <= ROOM
+            && came >= 20
+            && read.as_ref().is_some_and(|read| {
+                read.confirms == sent.confirms && newest(read) == newest(&sent)
+            }),
+        format!(
+            "{} of {ROOM} bytes, the newest {came} of {MAX_COMMANDS} commands",
+            bytes.len()
+        ),
+    );
+}

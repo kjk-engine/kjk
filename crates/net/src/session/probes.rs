@@ -1699,7 +1699,7 @@ const HOST: Peer = Peer::Local(0);
 
 /// A peer driven by hand: its handshake, then a link of its own; what the
 /// host's welcome said.
-struct Hand {
+pub(super) struct Hand {
     at: Peer,
     link: Link,
     seat: Option<Seat>,
@@ -1786,7 +1786,7 @@ impl Hand {
     }
 
     /// Sends `message` reliably, straight into `server`.
-    fn send(&mut self, server: &mut Server, now: NetTime, message: &Message<'_>) {
+    pub(super) fn send(&mut self, server: &mut Server, now: NetTime, message: &Message<'_>) {
         let _ = self.link.send_reliable(&message.to_bytes());
         self.keep(server, now);
     }
@@ -1996,7 +1996,7 @@ fn host_of(seats: u8) -> (Server, Snapshot) {
 }
 
 /// A one-seat host with a player in it, loaded in its epoch.
-fn loaded_host() -> Option<(Server, Hand, Snapshot)> {
+pub(super) fn loaded_host() -> Option<(Server, Hand, Snapshot)> {
     let (mut server, snapshot) = one_seat();
     let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
     let check = crate::codec::Stepped::new(&snapshot).check();

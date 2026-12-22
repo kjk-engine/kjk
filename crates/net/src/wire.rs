@@ -156,6 +156,13 @@ pub mod frame {
     /// Either side: the session ends, for this reason (a `Refusal`); sent
     /// in three packets of its own, as nothing answers it.
     pub const DISCONNECT: u8 = 5;
+    /// Host to client: the state of the universe and the changes of the
+    /// player's cells, in a session with several active cells
+    /// (`session::cells_msg`).
+    pub const CELLS: u8 = 6;
+    /// Client to host: commands, and the newest snapshot of each cell, in a
+    /// session with several active cells.
+    pub const CELL_COMMANDS: u8 = 7;
 }
 
 /// Why bytes could not be decoded (or encoded). Received bytes that fail
@@ -279,6 +286,15 @@ impl<'a> Reader<'a> {
         Ok(self.take(1, what)?[0])
     }
 
+    /// A byte that is 0 for no and 1 for yes.
+    pub fn flag(&mut self, what: &'static str) -> Result<bool, WireError> {
+        match self.u8(what)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WireError::Invalid { what }),
+        }
+    }
+
     pub fn u16(&mut self, what: &'static str) -> Result<u16, WireError> {
         Ok(u16::from_le_bytes(self.array(what)?))
     }
@@ -299,6 +315,11 @@ impl<'a> Reader<'a> {
         })?;
         self.at += len;
         Ok(value)
+    }
+
+    /// A varint that fits a u32.
+    pub fn varint32(&mut self, what: &'static str) -> Result<u32, WireError> {
+        u32::try_from(self.varint(what)?).map_err(|_| WireError::Invalid { what })
     }
 
     /// A zigzag-coded signed varint.

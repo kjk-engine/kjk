@@ -45,6 +45,7 @@
 //!                all discrete mod notices for one seat on one tick)
 //!  25 ClientMods count varint, (mod_id text)*  (client to host: active
 //!                client-only mod IDs for lobby display)
+//!  26 to 28, 30, 31   a session with several active cells (`cells_msg`)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -70,8 +71,11 @@
 //! frame's baseline (both sides keep them by tick), so an unchanged seat
 //! costs its seat byte and a zero mask.
 
+use std::ops::{Deref, DerefMut};
+
 use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
 
+use super::cells_msg::{CellAction, CellActivate, CellDeactivate, CellLoaded, CellPrepare};
 use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
 use crate::codec::{Check, Form, FrameHeader};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
@@ -108,7 +112,12 @@ const CLOSED: u8 = 20;
 // Tags 21..=23 are reserved for PR #883 (Multi-PC co-op lobby messages).
 const MOD_NOTICES: u8 = 24;
 const CLIENT_MODS: u8 = 25;
+const CELL_PREPARE: u8 = 26;
+const CELL_ACTIVATE: u8 = 27;
+const CELL_LOADED: u8 = 28;
 const CELL_SNAPSHOT: u8 = 29;
+const CELL_DEACTIVATE: u8 = 30;
+const CELL_ACTION: u8 = 31;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -252,11 +261,28 @@ impl InstallRequest {
     pub fn arrival(&self) -> Option<&str> {
         (!self.arrival.is_empty()).then_some(self.arrival.as_str())
     }
+
+    pub(super) fn put(&self, out: &mut Vec<u8>) {
+        for text in [&self.game, &self.module, &self.arrival] {
+            put_text(out, text);
+        }
+        out.extend_from_slice(&[self.seats, self.players]);
+    }
+
+    pub(super) fn read(input: &mut Reader<'_>) -> Result<InstallRequest, WireError> {
+        Ok(InstallRequest {
+            game: input.text("game")?,
+            module: input.text("module")?,
+            arrival: input.text("arrival")?,
+            seats: input.u8("seats")?,
+            players: input.u8("players")?,
+        })
+    }
 }
 
 /// A reliable message, borrowing its payloads from the bytes it was read
 /// from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message<'a> {
     Welcome(Welcome),
     Level(LevelRequest),
@@ -337,6 +363,16 @@ pub enum Message<'a> {
     ClientMods(Vec<String>),
     /// A part of a snapshot too large for `Snapshot`.
     CellSnapshot(CellPart<'a>),
+    /// A cell that the player may need (host to client).
+    CellPrepare(CellPrepare),
+    /// A cell that is now in the player's set (host to client).
+    CellActivate(Box<CellActivate>),
+    /// A cell that the client loaded (client to host).
+    CellLoaded(CellLoaded),
+    /// A cell that left the player's set (host to client).
+    CellDeactivate(CellDeactivate),
+    /// Something the player asks of a cell (client to host).
+    CellAction(CellAction),
 }
 
 impl Message<'_> {
@@ -374,11 +410,7 @@ impl Message<'_> {
             }
             Message::Installing { request, payload } => {
                 out.push(INSTALLING);
-                put_text(out, &request.game);
-                put_text(out, &request.module);
-                put_text(out, &request.arrival);
-                out.push(request.seats);
-                out.push(request.players);
+                request.put(out);
                 out.extend_from_slice(payload);
             }
             Message::Installed {
@@ -484,6 +516,26 @@ impl Message<'_> {
                 put_varint(out, part.tick);
                 part.part.put(out);
             }
+            Message::CellPrepare(prepare) => {
+                out.push(CELL_PREPARE);
+                prepare.put(out);
+            }
+            Message::CellActivate(activate) => {
+                out.push(CELL_ACTIVATE);
+                activate.put(out);
+            }
+            Message::CellLoaded(loaded) => {
+                out.push(CELL_LOADED);
+                loaded.put(out);
+            }
+            Message::CellDeactivate(deactivate) => {
+                out.push(CELL_DEACTIVATE);
+                deactivate.put(out);
+            }
+            Message::CellAction(action) => {
+                out.push(CELL_ACTION);
+                action.put(out);
+            }
         }
     }
 
@@ -501,32 +553,15 @@ impl Message<'_> {
             WELCOME => Message::Welcome(Welcome {
                 seat: Seat(input.u8("seat")?),
                 seats: input.u8("seats")?,
-                hz: u32::try_from(input.varint("hz")?)
-                    .map_err(|_| WireError::Invalid { what: "hz" })?,
+                hz: input.varint32("hz")?,
                 every: input.u8("every")?,
                 tick: input.varint("tick")?,
                 epoch: input.u16("epoch")?,
                 token: input.u64("token")?,
-                stances: match input.u8("stances")? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(WireError::Invalid { what: "stances" }),
-                },
+                stances: input.flag("stances")?,
                 collision: input.u8("collision")?,
-                allow_client_mods: match input.u8("allow client mods")? {
-                    0 => false,
-                    1 => true,
-                    _ => {
-                        return Err(WireError::Invalid {
-                            what: "allow client mods",
-                        });
-                    }
-                },
-                ja_assets: match input.u8("ja assets")? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(WireError::Invalid { what: "ja assets" }),
-                },
+                allow_client_mods: input.flag("allow client mods")?,
+                ja_assets: input.flag("ja assets")?,
                 host_target: wire::PeerTarget {
                     os: input.u8("host target os")?,
                     arch: input.u8("host target arch")?,
@@ -547,22 +582,12 @@ impl Message<'_> {
             },
             SNAPSHOT => Message::Snapshot(input.rest()),
             INSTALLING => Message::Installing {
-                request: InstallRequest {
-                    game: input.text("game")?,
-                    module: input.text("module")?,
-                    arrival: input.text("arrival")?,
-                    seats: input.u8("seats")?,
-                    players: input.u8("players")?,
-                },
+                request: InstallRequest::read(&mut input)?,
                 payload: input.rest(),
             },
             INSTALLED => Message::Installed {
                 epoch: input.u16("epoch")?,
-                keyframe: match input.u8("keyframe")? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(WireError::Invalid { what: "keyframe" }),
-                },
+                keyframe: input.flag("keyframe")?,
                 announcement: announcement(input.rest())?,
             },
             RESUME => Message::Resume {
@@ -593,8 +618,7 @@ impl Message<'_> {
                     .map_err(|_| WireError::Invalid { what: "explosion" })?,
             ),
             SAVE_COPY => {
-                let copy = u32::try_from(input.varint("copy")?)
-                    .map_err(|_| WireError::Invalid { what: "copy" })?;
+                let copy = input.varint32("copy")?;
                 let Part { part, parts, bytes } = Part::read(&mut input, "save part")?;
                 Message::SaveCopy(SavePart {
                     copy,
@@ -652,12 +676,16 @@ impl Message<'_> {
                 Message::ClientMods(mods)
             }
             CELL_SNAPSHOT => Message::CellSnapshot(CellPart {
-                cell: u32::try_from(input.varint("cell")?)
-                    .map_err(|_| WireError::Invalid { what: "cell" })?,
+                cell: input.varint32("cell")?,
                 epoch: input.u16("epoch")?,
                 tick: input.varint("tick")?,
                 part: Part::read(&mut input, "snapshot part")?,
             }),
+            CELL_PREPARE => Message::CellPrepare(CellPrepare::read(&mut input)?),
+            CELL_ACTIVATE => Message::CellActivate(Box::new(CellActivate::read(&mut input)?)),
+            CELL_LOADED => Message::CellLoaded(CellLoaded::read(&mut input)?),
+            CELL_DEACTIVATE => Message::CellDeactivate(CellDeactivate::read(&mut input)?),
+            CELL_ACTION => Message::CellAction(CellAction::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -670,7 +698,7 @@ impl Message<'_> {
     }
 }
 
-fn announcement(bytes: &[u8]) -> Result<Announcement, WireError> {
+pub(super) fn announcement(bytes: &[u8]) -> Result<Announcement, WireError> {
     Announcement::decode(bytes).map_err(|_| WireError::Invalid {
         what: "announcement",
     })
@@ -845,18 +873,11 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
     })
 }
 
-/// A client's commands frame: its commands by tick, each with its view lag
-/// (how far behind the tick its player saw the world when it was made,
-/// ms: C18's view stamp, which the authority rewinds shots by), and what
-/// the client confirms.
+/// A player's commands by tick, each with its view lag (how far behind the
+/// tick its player saw the world when it was made, ms: C18's view stamp,
+/// which the authority rewinds shots by).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Commands {
-    /// The install epoch the commands are for.
-    pub epoch: u16,
-    /// The newest snapshot the client rebuilt and verified.
-    pub confirmed: Option<u64>,
-    /// Bit `i` set when the client also holds `confirmed - (i + 1)`.
-    pub confirmed_mask: u8,
+pub struct CommandRun {
     /// The tick of the last command.
     pub newest: u64,
     count: usize,
@@ -864,20 +885,18 @@ pub struct Commands {
     lags: [u16; MAX_COMMANDS],
 }
 
-impl Commands {
-    /// A frame with no commands yet.
-    pub fn new(epoch: u16, confirmed: Option<u64>) -> Commands {
-        Commands {
-            epoch,
-            confirmed,
-            confirmed_mask: 0,
+impl Default for CommandRun {
+    fn default() -> CommandRun {
+        CommandRun {
             newest: 0,
             count: 0,
             list: [Command::default(); MAX_COMMANDS],
             lags: [0; MAX_COMMANDS],
         }
     }
+}
 
+impl CommandRun {
     /// Adds the command of the tick after the last one (the first may be
     /// any tick) with its view lag (ms); false when full.
     pub fn push(&mut self, tick: u64, command: Command, lag: u16) -> bool {
@@ -914,32 +933,20 @@ impl Commands {
         self.count == 0
     }
 
-    /// Appends the frame's payload.
-    pub fn encode(&self, out: &mut Vec<u8>) {
-        put_u16(out, self.epoch);
-        put_varint(out, self.confirmed.map_or(0, |tick| tick + 1));
-        out.push(self.confirmed_mask);
+    /// Appends the newest tick and all commands but the `skip` oldest.
+    pub(super) fn put(&self, skip: usize, out: &mut Vec<u8>) {
         put_varint(out, self.newest);
-        out.push(self.count as u8);
+        out.push(self.count.saturating_sub(skip) as u8);
         let (mut before, mut lag) = (Command::default(), 0i64);
-        for (command, &next) in self.list[..self.count].iter().zip(&self.lags) {
+        let commands = self.list[..self.count].iter().zip(&self.lags);
+        for (command, &next) in commands.skip(skip) {
             put_command(out, &before, command);
             put_zigzag(out, i64::from(next) - lag);
             (before, lag) = (*command, i64::from(next));
         }
     }
 
-    /// Reads a frame's payload.
-    pub fn decode(payload: &[u8]) -> Result<Commands, WireError> {
-        let mut input = Reader::new(payload);
-        let epoch = input.u16("epoch")?;
-        let confirmed = input.varint("confirmed")?.checked_sub(1);
-        let confirmed_mask = input.u8("confirmed mask")?;
-        if confirmed.is_none() && confirmed_mask != 0 {
-            return Err(WireError::Invalid {
-                what: "confirmed mask",
-            });
-        }
+    pub(super) fn read(input: &mut Reader<'_>) -> Result<CommandRun, WireError> {
         let newest = input.varint("newest")?;
         let count = usize::from(input.u8("count")?);
         if count > MAX_COMMANDS {
@@ -955,21 +962,86 @@ impl Commands {
                 what: "command ticks",
             });
         }
-        let mut commands = Commands::new(epoch, confirmed);
-        commands.confirmed_mask = confirmed_mask;
+        let mut run = CommandRun::default();
         let (mut before, mut lag) = (Command::default(), 0i64);
         for index in 0..count {
-            let command = read_command(&mut input, &before)?;
+            let command = read_command(input, &before)?;
             lag = lag
                 .checked_add(input.zigzag("view lag")?)
                 .filter(|lag| (0..=i64::from(u16::MAX)).contains(lag))
                 .ok_or(WireError::Invalid { what: "view lag" })?;
-            commands.list[index] = command;
-            commands.lags[index] = lag as u16;
+            run.list[index] = command;
+            run.lags[index] = lag as u16;
             before = command;
         }
-        commands.count = count;
-        commands.newest = newest;
+        run.count = count;
+        run.newest = newest;
+        Ok(run)
+    }
+}
+
+/// A client's commands frame: its commands, and what the client confirms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commands {
+    /// The install epoch the commands are for.
+    pub epoch: u16,
+    /// The newest snapshot the client rebuilt and verified.
+    pub confirmed: Option<u64>,
+    /// Bit `i` set when the client also holds `confirmed - (i + 1)`.
+    pub confirmed_mask: u8,
+    run: CommandRun,
+}
+
+impl Deref for Commands {
+    type Target = CommandRun;
+
+    fn deref(&self) -> &CommandRun {
+        &self.run
+    }
+}
+
+impl DerefMut for Commands {
+    fn deref_mut(&mut self) -> &mut CommandRun {
+        &mut self.run
+    }
+}
+
+impl Commands {
+    /// A frame with no commands yet.
+    pub fn new(epoch: u16, confirmed: Option<u64>) -> Commands {
+        Commands {
+            epoch,
+            confirmed,
+            confirmed_mask: 0,
+            run: CommandRun::default(),
+        }
+    }
+
+    /// Appends the frame's payload.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        put_u16(out, self.epoch);
+        put_varint(out, self.confirmed.map_or(0, |tick| tick + 1));
+        out.push(self.confirmed_mask);
+        self.run.put(0, out);
+    }
+
+    /// Reads a frame's payload.
+    pub fn decode(payload: &[u8]) -> Result<Commands, WireError> {
+        let mut input = Reader::new(payload);
+        let epoch = input.u16("epoch")?;
+        let confirmed = input.varint("confirmed")?.checked_sub(1);
+        let confirmed_mask = input.u8("confirmed mask")?;
+        if confirmed.is_none() && confirmed_mask != 0 {
+            return Err(WireError::Invalid {
+                what: "confirmed mask",
+            });
+        }
+        let commands = Commands {
+            epoch,
+            confirmed,
+            confirmed_mask,
+            run: CommandRun::read(&mut input)?,
+        };
         input.finish()?;
         Ok(commands)
     }

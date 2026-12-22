@@ -64,6 +64,7 @@ use std::sync::Arc;
 
 use sim::{Announcement, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
+use super::cells_msg::admit_without_cell;
 use super::msg::{
     ClockReport, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest, MAX_FRAGMENTS,
     MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart, Welcome,
@@ -569,7 +570,8 @@ pub struct ConnectionStats {
     /// room in the reliable window.
     pub effects_dropped: u64,
     /// Actions of this player's dropped because `MAX_WAITING_ACTIONS` waited
-    /// for the next tick already.
+    /// for the next tick already, or because they named a cell
+    /// (`admit_without_cell`).
     pub actions_dropped: u64,
 }
 
@@ -1777,7 +1779,7 @@ impl Server {
             {
                 let seat = connection.seat;
                 let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
-                if waiting < MAX_WAITING_ACTIONS {
+                if waiting < MAX_WAITING_ACTIONS && admit_without_cell(&action, false).is_ok() {
                     self.actions.push((seat, action));
                 } else {
                     connection.stats.actions_dropped += 1;

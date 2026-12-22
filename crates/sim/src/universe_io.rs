@@ -1035,3 +1035,43 @@ fn decode_crossing(r: &mut Reader<'_>) -> Result<CrossingEntry, DecodeError> {
         portal_id: r.u32()?,
     })
 }
+
+// ---------------------------------------------------------------------------
+// Frames and portals in co-op messages. They have the bytes of a save.
+
+/// `frame` as a save stores it.
+pub fn cell_frame_bytes(frame: &CellFrame) -> Vec<u8> {
+    let mut out = Writer::default();
+    encode_cell_frame(frame, &mut out);
+    out.0
+}
+
+/// Reads what `cell_frame_bytes` wrote.
+pub fn read_cell_frame(bytes: &[u8]) -> Result<CellFrame, DecodeError> {
+    let mut input = Reader::new("CellFrame", bytes);
+    let frame = decode_cell_frame(&mut input)?;
+    input.finish()?;
+    Ok(frame)
+}
+
+/// `portals` as a save stores them, one after the other.
+pub fn portal_specs_bytes(portals: &[PortalSpec]) -> Vec<u8> {
+    let mut out = Writer::default();
+    for portal in portals {
+        encode_portal_spec(portal, &mut out);
+    }
+    out.0
+}
+
+/// Reads `count` portals from the start of `bytes`. Returns them and the
+/// number of bytes they took.
+pub fn read_portal_specs(
+    bytes: &[u8],
+    count: usize,
+) -> Result<(Vec<PortalSpec>, usize), DecodeError> {
+    let mut input = Reader::new("PortalSpec", bytes);
+    let portals = (0..count)
+        .map(|_| decode_portal_spec(&mut input))
+        .collect::<Result<_, _>>()?;
+    Ok((portals, input.at()))
+}

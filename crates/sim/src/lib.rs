@@ -142,7 +142,8 @@ pub use universe::{StashedCell, Universe, UniverseStep};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
-    UniverseRecordedTick, UniverseRecording,
+    UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portal_specs_bytes, read_cell_frame,
+    read_portal_specs,
 };
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use wire::{Since, Stored};

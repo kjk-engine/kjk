@@ -13,6 +13,8 @@
 //! result is computed, not sent.
 //!
 //! - `msg`: the session's messages and frames;
+//! - `cells_msg`: the messages and frames of a session with several active
+//!   cells; `cells_probes` its evidence;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
@@ -24,6 +26,9 @@
 //! - `sessions`: the sessions it plays on the determinism world and the
 //!   checks every session's report must pass.
 
+pub mod cells_msg;
+#[cfg(feature = "probes")]
+pub(crate) mod cells_probes;
 pub mod client;
 pub mod clock;
 #[cfg(feature = "probes")]

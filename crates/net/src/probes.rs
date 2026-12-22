@@ -130,6 +130,7 @@ pub fn groups() -> Vec<Group> {
             crate::session::probes::transport_fix_probes,
         ),
         ("rewinds", crate::session::rewind_probes::probes),
+        ("cells", crate::session::cells_probes::probes),
     ];
     #[cfg(feature = "relay")]
     list.push(("relay", crate::relay_probes::probes));
@@ -2475,7 +2476,7 @@ fn corpus() -> Vec<Vec<u8>> {
 const NONCE: u64 = 0x0bad_c0ff_ee00_d00d;
 
 /// One corruption of a corpus packet.
-fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
+pub(crate) fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
     let pick = |rng: &mut SimRng| &corpus[rng.below(corpus.len() as u32) as usize];
     out.clear();
     out.extend_from_slice(pick(rng));

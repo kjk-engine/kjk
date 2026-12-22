@@ -1674,6 +1674,11 @@ impl Client {
             Message::Loaded { .. }
             | Message::Resync
             | Message::Action(_)
+            | Message::CellPrepare(_)
+            | Message::CellActivate(_)
+            | Message::CellLoaded(_)
+            | Message::CellDeactivate(_)
+            | Message::CellAction(_)
             | Message::Choose { .. }
             | Message::Ready(_)
             | Message::ClientMods(_) => {}
