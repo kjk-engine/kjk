@@ -219,6 +219,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("profile index 0 first");
     assert_eq!(order1.mods[0].manifest.id, "zeta");
@@ -239,6 +240,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("profile index 2 first");
     assert_eq!(order2.mods[0].manifest.id, "alpha");
@@ -261,6 +263,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("optional_after enforces second before first");
     assert_eq!(dep_order.mods[0].manifest.id, "second");
@@ -274,6 +277,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("missing dep");
     assert!(matches!(err_missing, SolveError::MissingDependency { .. }));
@@ -293,6 +297,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("conflict");
     assert!(matches!(err_conflict, SolveError::Conflict { .. }));
@@ -312,6 +317,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("cycle");
     assert!(matches!(err_cycle, SolveError::Cycle(_)));
@@ -324,6 +330,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("wrong game");
     assert!(matches!(err_game, SolveError::WrongGame { .. }));
@@ -1254,6 +1261,7 @@ engine_api = "0.1"
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("missing hard `after` must fail");
     assert!(matches!(
@@ -1276,6 +1284,7 @@ engine_api = "0.1"
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("optional_after cycle against hard edge must be skipped cleanly");
     assert_eq!(order.mods[0].manifest.id, "b");
@@ -1296,6 +1305,7 @@ engine_api = "0.1"
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("mutual optional_after must not fail");
     assert_eq!(mutual.mods.len(), 2);

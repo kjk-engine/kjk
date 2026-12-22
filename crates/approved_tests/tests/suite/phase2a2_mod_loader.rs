@@ -691,7 +691,8 @@ mod scripts {
             .map_err(|err| err.to_string())?;
         let base = Resolver::base_with_profile(game, index, TextureQuality::High, &mount)
             .map_err(|err| err.to_string())?;
-        let solved = solve_order(&entries, Some(game)).map_err(|err| err.to_string())?;
+        let solved = solve_order(&entries, Some(game), &approved_tests::engine(Some(game)))
+            .map_err(|err| err.to_string())?;
         let db =
             RecordDB::build(game, index, &base, &solved.mods).map_err(|err| err.to_string())?;
         Ok(match db.global_layer() {

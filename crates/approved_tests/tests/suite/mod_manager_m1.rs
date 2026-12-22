@@ -13,8 +13,8 @@ use mod_manager::import::{self, Limits, ModKind};
 use mod_manager::issues::{self, Issue, Severity};
 use mod_manager::serve::{self, Out};
 use mod_manager::{
-    Caller, ErrorCode, ModCommand, Paths, Place, Reply, Request, Service, Target, fsio, live,
-    query, slug, store, text,
+    Caller, Computer, ErrorCode, Games, ModCommand, Paths, Place, Reply, Request, Service, Target,
+    fsio, live, query, slug, store, text,
 };
 use serde_json::{Value, json};
 use vfs::Game;
@@ -86,6 +86,8 @@ pub(crate) fn kjk(name: &str) -> Kjk {
     let mut paths = Paths::at(temp.0.join("kjk"));
     // An AI may name the test's downloads folder.
     paths.user_downloads = Some(temp.0.join("downloads"));
+    // The tests must not depend on the games of the computer they run on.
+    paths.games = Games::Fixed(Computer::default());
     store::ensure_defaults(&paths, &[Game::Kotor2]).expect("makes the Default profile");
     for (folder, text) in [("alpha", "a"), ("beta", "b")] {
         write_files(
@@ -830,7 +832,11 @@ fn a_requirement_cycle_pauses_only_its_mods() {
         entry(1, "second", &["first"]),
         entry(2, "other", &[]),
     ];
-    let (solved, pauses) = record::solve_order_pausing(&entries, Some(Game::Kotor2));
+    let (solved, pauses) = record::solve_order_pausing(
+        &entries,
+        Some(Game::Kotor2),
+        &approved_tests::engine(Some(Game::Kotor2)),
+    );
     let paused: Vec<Option<usize>> = pauses.iter().map(|pause| pause.entry).collect();
     assert_eq!(paused, [Some(1), Some(0)]);
     let ids: Vec<&str> = solved
@@ -858,7 +864,7 @@ fn a_broken_manifest_pauses_only_its_mod() {
         .expect("the broken mod");
     let folder = kjk.paths().profiles().join(layer.path.expect("a path"));
     fs::write(folder.join("mod.toml"), "not toml [").expect("breaks the manifest");
-    let found = mod_manager::issues::offline(&kjk.profile(), &kjk.paths().profiles());
+    let found = mod_manager::issues::offline(&kjk.profile(), kjk.paths());
     let paused: Vec<&str> = found
         .iter()
         .filter_map(|issue| issue.paused.as_deref())
@@ -1284,6 +1290,7 @@ game = "tsl"
 jedi_academy = false
 combat_mode = "example.combat_mode"
 workshop_items = ["485537937", "1234"]
+workshop_off = ["1234"]
 
 [[layers]]
 name = "install"
@@ -1349,7 +1356,7 @@ tslrcm = "Install first."
     #[test]
     fn digest_covers_only_what_the_game_loads() {
         let base = full();
-        let same: [fn(&mut Profile); 4] = [
+        let same: [fn(&mut Profile); 6] = [
             |p| p.name = "Renamed".into(),
             |p| p.manager = Manager::default(),
             |p| {
@@ -1361,10 +1368,13 @@ tslrcm = "Install first."
                 off.enabled = false;
                 p.layers.push(off);
             },
-        ];
-        let differs: [fn(&mut Profile); 4] = [
-            |p| p.layers[1].hidden_files.clear(),
             |p| p.foundation.combat_mode = None,
+            |p| p.foundation.jedi_academy = None,
+        ];
+        let differs: [fn(&mut Profile); 5] = [
+            |p| p.layers[1].hidden_files.clear(),
+            |p| p.foundation.workshop_items = None,
+            |p| p.foundation.workshop_off = None,
             |p| p.layers[1].enabled = false,
             |p| {
                 let mut early = layer("override", LayerKind::Override);
@@ -1373,7 +1383,7 @@ tslrcm = "Install first."
                 p.layers.push(early);
             },
         ];
-        for (edits, equal) in [(&same, true), (&differs, false)] {
+        for (edits, equal) in [(&same[..], true), (&differs[..], false)] {
             for (index, edit) in edits.iter().enumerate() {
                 let mut changed = base.clone();
                 edit(&mut changed);
@@ -1439,7 +1449,7 @@ tslrcm = "Install first."
 /// The game's own choice of a profile, with synthetic installs. These open
 /// the game crate, which only the `rig` feature links.
 #[cfg(feature = "rig")]
-mod game_profiles {
+pub(crate) mod game_profiles {
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -1495,7 +1505,7 @@ mod game_profiles {
 
     /// A KOTOR install with the module `end_m01aa` and a KOTOR II install
     /// with the module `001ebo`.
-    fn discovery(temp: &Temp) -> vfs::Discovery {
+    pub(crate) fn discovery(temp: &Temp) -> vfs::Discovery {
         let installs = [
             (Game::Kotor1, "swkotor.exe", "modules/end_m01aa.rim"),
             (Game::Kotor2, "swkotor2.exe", "modules/001ebo.rim"),
@@ -1565,16 +1575,16 @@ mod game_profiles {
             .apply_toml(&format!("[combat.damage]\npace = {doubled}\n"))
             .expect("changes a rule");
         let modded_rules = Arc::new(modded_rules);
-        let plain = JoinWay::plain();
+        let plain = JoinWay::plain(Vec::new());
         let tsl = JoinWay {
             game: Some(Game::Kotor2),
             rules: Arc::clone(&modded_rules),
             client_mods: vec!["look".into()],
+            ..plain.clone()
         };
         let k1 = JoinWay {
             game: Some(Game::Kotor1),
-            rules: Arc::new(rules::RuleBook::defaults()),
-            client_mods: Vec::new(),
+            ..plain.clone()
         };
         let ways = [tsl.clone(), k1.clone(), plain.clone()];
         let editions = Refusal::RulesEdition {

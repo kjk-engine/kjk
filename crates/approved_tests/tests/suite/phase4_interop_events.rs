@@ -80,8 +80,12 @@ overrides = ["kjk.quest@1"]
     );
 
     // 1. Base provider + consumer: provider ordered before consumer despite profile_index.
-    let solved_base =
-        solve_order(&[consumer.clone(), provider.clone()], Some(Game::Kotor2)).expect("solve base");
+    let solved_base = solve_order(
+        &[consumer.clone(), provider.clone()],
+        Some(Game::Kotor2),
+        &approved_tests::engine(Some(Game::Kotor2)),
+    )
+    .expect("solve base");
     let ids: Vec<&str> = solved_base
         .mods
         .iter()
@@ -98,6 +102,7 @@ overrides = ["kjk.quest@1"]
     let solved_ov = solve_order(
         &[consumer.clone(), provider.clone(), overrider.clone()],
         Some(Game::Kotor2),
+        &approved_tests::engine(Some(Game::Kotor2)),
     )
     .expect("solve with override");
     let ids_ov: Vec<&str> = solved_ov
@@ -114,7 +119,11 @@ overrides = ["kjk.quest@1"]
 
     // 3. Missing required interface refused.
     assert!(matches!(
-        solve_order(std::slice::from_ref(&consumer), Some(Game::Kotor2)),
+        solve_order(
+            std::slice::from_ref(&consumer),
+            Some(Game::Kotor2),
+            &approved_tests::engine(Some(Game::Kotor2))
+        ),
         Err(SolveError::MissingInterface { .. })
     ));
 
@@ -136,7 +145,11 @@ overrides = ["kjk.locked@1"]
         3,
     );
     assert!(matches!(
-        solve_order(&[provider.clone(), bad_override], Some(Game::Kotor2)),
+        solve_order(
+            &[provider.clone(), bad_override],
+            Some(Game::Kotor2),
+            &approved_tests::engine(Some(Game::Kotor2))
+        ),
         Err(SolveError::NonOverridableInterface { .. })
     ));
 
@@ -157,7 +170,11 @@ engine_api = "0.1"
         4,
     );
     assert!(matches!(
-        solve_order(&[provider, dup_provider], Some(Game::Kotor2)),
+        solve_order(
+            &[provider, dup_provider],
+            Some(Game::Kotor2),
+            &approved_tests::engine(Some(Game::Kotor2))
+        ),
         Err(SolveError::DuplicateProvider { .. })
     ));
 }

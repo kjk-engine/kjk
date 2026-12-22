@@ -52,7 +52,7 @@ fn by(
     kjk.apply(request_by(kjk, caller, actor, commands))
 }
 
-fn by_ai(kjk: &Kjk, commands: Vec<ModCommand>) -> mod_manager::Result<Reply> {
+pub(crate) fn by_ai(kjk: &Kjk, commands: Vec<ModCommand>) -> mod_manager::Result<Reply> {
     by(kjk, Caller::Ai, AI, commands)
 }
 
@@ -356,7 +356,7 @@ fn a_plan_ends_rejected_stale_or_expired() {
 
 /// How a save's `meta.json` lists its mods.
 #[derive(Clone, Copy)]
-enum SaveMods {
+pub(crate) enum SaveMods {
     /// In `profile_layers`, each with its fingerprint.
     Layers,
     /// In `mods`, each with its digest, as kjk wrote saves before it wrote
@@ -366,7 +366,7 @@ enum SaveMods {
 
 /// Writes a save of `game` that lists the mods `layers`, each a mod name and
 /// its fingerprint or digest.
-fn write_save(
+pub(crate) fn write_save(
     paths: &Paths,
     id: &str,
     game: &str,
@@ -902,13 +902,13 @@ fn live_json_names_the_connected_clients() {
 }
 
 /// An MCP server on a kjk folder, and what it wrote besides its answers.
-struct Mcp<'a> {
+pub(crate) struct Mcp<'a> {
     server: mcp::Server<'a>,
     written: Arc<Mutex<Vec<u8>>>,
 }
 
 impl<'a> Mcp<'a> {
-    fn new(kjk: &'a Kjk, checks: Option<&'a dyn Checks>) -> Mcp<'a> {
+    pub(crate) fn new(kjk: &'a Kjk, checks: Option<&'a dyn Checks>) -> Mcp<'a> {
         let written = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: Out = written.clone();
         Mcp {
@@ -938,7 +938,7 @@ impl<'a> Mcp<'a> {
     }
 
     /// Calls the tool `name` with `arguments`, in version 2026-07-28.
-    fn call(&mut self, name: &str, arguments: Value) -> Value {
+    pub(crate) fn call(&mut self, name: &str, arguments: Value) -> Value {
         let answer = self.modern(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
@@ -976,7 +976,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (43, 43));
+    assert_eq!((tools.len(), names.len()), (46, 46));
     // Each tool that can write a file or a setting says so.
     for (name, reads) in [
         ("list", true),
@@ -1579,6 +1579,7 @@ fn the_readme_and_the_skill_teach_the_rules() {
         "PLAN_NOT_FOUND",
         "BAD_REQUEST",
         "GAME_NOT_FOUND",
+        "LIBRARY_MISSING",
         "IO",
     ] {
         assert!(
@@ -2227,7 +2228,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(43));
+    assert_eq!(tools.as_array().map(Vec::len), Some(46));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -2499,7 +2500,7 @@ fn serve_sends_a_state_message_when_kjk_or_the_access_changes() {
 
 /// Changes the mods folders for `caller`, and answers the change with the
 /// stages of its progress, each stage once.
-fn change_folders(
+pub(crate) fn change_folders(
     kjk: &Kjk,
     caller: Caller,
     change: folders::Change,
@@ -2513,10 +2514,10 @@ fn change_folders(
 }
 
 /// The change that moves the library to `to`.
-fn move_to(to: impl Into<PathBuf>) -> folders::Change {
+pub(crate) fn move_to(to: impl Into<PathBuf>) -> folders::Change {
     folders::Change {
         library: Some(to.into()),
-        keep_downloads: None,
+        ..folders::Change::default()
     }
 }
 
@@ -2634,7 +2635,7 @@ fn kjk_keeps_the_added_archives_when_the_player_turns_that_on() {
 /// as a crash of kjk would.
 fn stop_a_move(kjk: &Kjk, to: &Path) {
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        folders::move_library(kjk.paths(), to, &mut |_| {
+        folders::move_library(kjk.paths(), to, false, &mut |_| {
             std::panic::resume_unwind(Box::new(()))
         })
     }));
@@ -2650,8 +2651,8 @@ fn two_library_moves_never_run_at_once() {
     let count = library_files(&paths.library()).len();
     let to = kjk.temp.0.join("disk");
     let mut second = None;
-    let first = folders::move_library(paths, &to, &mut |_| {
-        second.get_or_insert_with(|| folders::move_library(paths, &to, &mut |_| {}));
+    let first = folders::move_library(paths, &to, false, &mut |_| {
+        second.get_or_insert_with(|| folders::move_library(paths, &to, false, &mut |_| {}));
     });
     let refused = second.expect("a second move").expect_err("refused");
     assert_eq!(refused.code, ErrorCode::BadRequest);
@@ -2701,7 +2702,7 @@ fn a_library_move_deletes_only_its_own_copies() {
     // Another program changes the library during the copy, so the move
     // fails. The player's new file in the folder stays.
     let extra = old.join("alpha").join("new.txt");
-    let failed = folders::move_library(paths, &to, &mut |step| {
+    let failed = folders::move_library(paths, &to, false, &mut |step| {
         if step.stage == "check" {
             fs::write(&mine, "mine").expect("writes");
             fs::write(&extra, "new").expect("writes");
@@ -3343,7 +3344,7 @@ fn every_issue_has_a_body_and_keeps_paths_out_of_its_text() {
         "not toml [",
     )
     .expect("breaks the manifest");
-    let mut all = issues::offline(&kjk.profile(), &kjk.paths().profiles());
+    let mut all = issues::offline(&kjk.profile(), kjk.paths());
     all.extend(issues::patch_failures([(
         "patch",
         false,

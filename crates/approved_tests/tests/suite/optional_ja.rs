@@ -442,15 +442,20 @@ fn classic_timing_parity_across_anim_tables() {
     );
 }
 
+/// A recording without ticks of a session in the arena. The session is free
+/// of Jedi Academy when `odyssey_only` is true.
+pub(crate) fn empty_recording(odyssey_only: bool) -> Recording {
+    let level = arena_level(AnimTable::stand_in(), odyssey_only);
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
+    let start = world.snapshot();
+    Recorder::new(60, start.clone(), &level, 60, Vec::new()).finish(&start)
+}
+
 #[test]
 fn replay_ja_free_tag_roundtrip() {
     approved_tests::init_stage_plugins();
     for odyssey_only in [false, true] {
-        let level = arena_level(AnimTable::stand_in(), odyssey_only);
-        let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
-        let start = world.snapshot();
-        let recorder = Recorder::new(60, start.clone(), &level, 60, Vec::new());
-        let recording = recorder.finish(&start);
+        let recording = empty_recording(odyssey_only);
         assert_eq!(recording.ja_free, odyssey_only);
         let bytes = recording.encode();
         let decoded = Recording::decode(&bytes).expect("decode recording");

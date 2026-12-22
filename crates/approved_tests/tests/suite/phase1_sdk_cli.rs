@@ -121,6 +121,7 @@ fn tier1_templates_and_parity_contracts_validate() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor2),
+        &approved_tests::engine(Some(Game::Kotor2)),
     )
     .expect("solve single");
     assert_eq!(solved.mods.len(), 1);

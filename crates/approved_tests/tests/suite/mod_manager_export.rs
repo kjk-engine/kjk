@@ -122,7 +122,7 @@ fn an_export_and_an_import_match_the_library() {
     assert_eq!(reply.results[0]["matched"], json!([]));
     assert_eq!(reply.results[0]["missing"][0]["layer"], "alpha");
     assert_eq!(reply.results[0]["missing"][0]["local"], false);
-    let found = issues::offline(&imported(&empty, &reply), &empty.paths().profiles());
+    let found = issues::offline(&imported(&empty, &reply), empty.paths());
     assert!(found.iter().any(|issue| issue.code == "M109"), "{found:?}");
 
     // A mod outside the library is marked as local.
@@ -527,7 +527,7 @@ fn an_import_stays_with_the_game_of_its_file() {
     let reply = import_file(&kjk, &file).expect("imports");
     assert_eq!(reply.results[0]["matched"], json!([]));
     let profile = imported(&kjk, &reply);
-    let found = issues::offline(&profile, &kjk.paths().profiles());
+    let found = issues::offline(&profile, kjk.paths());
     assert!(found.iter().any(|issue| issue.code == "M109"), "{found:?}");
 
     let error = kjk
