@@ -2997,6 +2997,35 @@ pub(crate) fn textures<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
 ) -> (BTreeMap<String, TextureIr>, Vec<String>) {
+    textures_with(resolver, models, Vec::new())
+}
+
+/// The textures that only the meshes added by the mods' replacements name
+/// (`replacement::added_textures`).
+fn added_textures(
+    area_data: &crate::area_data::AreaData,
+    rooms: &[RoomView],
+    models: &[Placed],
+) -> BTreeMap<String, String> {
+    let rooms: BTreeSet<usize> = rooms.iter().filter_map(|room| room.model).collect();
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for (index, placed) in models.iter().enumerate() {
+        let is_room = rooms.contains(&index);
+        for (name, meshes) in crate::replacement::added_textures(area_data, &placed.ir, is_room) {
+            let kind = if is_room { "room" } else { "model" };
+            let user = format!("{meshes} meshes added to the {kind} {}", placed.ir.name);
+            names.entry(name).or_insert(user);
+        }
+    }
+    names
+}
+
+/// `textures`, with the diffuse textures `added` as well.
+fn textures_with<'m>(
+    resolver: &Resolver,
+    models: impl IntoIterator<Item = &'m Placed>,
+    added: Vec<String>,
+) -> (BTreeMap<String, TextureIr>, Vec<String>) {
     let mut textures = BTreeMap::new();
     let mut missing = Vec::new();
     let load_many = |names: Vec<String>,
@@ -3032,7 +3061,8 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
-    let mut diffuse: BTreeSet<String> = BTreeSet::new();
+    let mut diffuse: BTreeSet<String> = added.iter().map(|name| name.to_ascii_lowercase()).collect();
+    names.extend(added);
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -5176,7 +5206,15 @@ pub fn module_scene_with(
     laps.lap("creatures");
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
-    let (mut textures, mut missing) = textures(resolver, &models);
+    let added = added_textures(&area_data, &rooms, &models);
+    let (mut textures, mut missing) = textures_with(resolver, &models, added.keys().cloned().collect());
+    for (name, user) in &added {
+        if missing.contains(name) {
+            bevy::log::warn!(
+                "replacement: no mod and no game file holds the texture `{name}`, so {user} are not drawn"
+            );
+        }
+    }
     if let Some(default_env) = creatures.default_envmap.as_deref()
         && !textures.contains_key(default_env)
         && textures.values().any(|tex| {
@@ -5446,6 +5484,11 @@ pub fn module_scene_with(
     laps.lap("surroundings");
     if let Some(stones) = stones {
         scene.builds.insert(Arc::new(stones));
+    }
+    match area_data.metals() {
+        Ok(metals) if metals.is_empty() => {}
+        Ok(metals) => scene.builds.insert(Arc::new(crate::surface_metal::AreaMetals::load(metals, None))),
+        Err(why) => bevy::log::warn!("metal: {why}, so no metal is drawn"),
     }
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)

@@ -35,6 +35,7 @@ pub(crate) mod lookdev;
 mod loose_sim;
 mod made_view;
 pub mod material;
+mod metal_material;
 mod menu_offers;
 mod motion_proxy;
 mod near_cut;
