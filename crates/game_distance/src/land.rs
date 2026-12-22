@@ -129,10 +129,7 @@ fn belt(
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
-                loop {
-                    let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) else {
-                        break;
-                    };
+                while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
                     for (i, there) in part.iter_mut().enumerate() {
                         let i = n * columns * 4 + i;
                         *there = place(at(i / columns, i % columns));
