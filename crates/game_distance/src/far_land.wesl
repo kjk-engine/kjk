@@ -28,6 +28,11 @@ struct Land {
     sand: vec4<f32>,
     // x the height of one layer of rock, y the layers' shade, z the streaks'.
     rock: vec4<f32>,
+    // x how much the haze on the horizon covers, y where it begins, z where
+    // it is complete, w its height (`distance_file::Horizon`).
+    horizon: vec4<f32>,
+    // x the height of the plain.
+    plain: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
@@ -91,12 +96,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let level = (at.y + 14.0 * bend) / land.rock.x;
     let band = noise(vec2<f32>(level, 3.0)) * 0.6 + noise(vec2<f32>(level * 2.7, 9.0)) * 0.4;
     let layers = 1.0 + land.rock.y * stone * (band - 0.5) * 2.6;
-    // Close to the area the sand is a little paler, as the area's own sand
-    // looks where its ripples are too small to see.
-    let near = sand * smoothstep(900.0, 250.0, distance);
-    let grey = vec3<f32>(dot(in.color.rgb, vec3<f32>(0.3, 0.6, 0.1)));
-    let own = mix(in.color.rgb, grey, 0.14 * near) * (1.0 - 0.05 * near);
-    let albedo = decode_22(own) * streaks * layers;
+    let albedo = decode_22(in.color.rgb) * streaks * layers;
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
@@ -106,13 +106,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     light += land.soft.rgb * up + flat_light * decode_22(in.color.rgb) * (1.0 - up);
     let colour = albedo * light;
 
-    let amount = fog_share(land.fog_range, land.fog_color.w, distance);
+    let low = exp(-max(at.y - land.plain.x, 0.0) / max(land.horizon.w, 1.0));
+    let far = smoothstep(land.horizon.y, land.horizon.z, distance);
+    let on_horizon = land.horizon.x * far * low;
+    let amount = 1.0 - (1.0 - fog_share(land.fog_range, land.fog_color.w, distance)) * (1.0 - on_horizon);
     // The haze has the area's own colour close by, and that of the sky just
-    // over the horizon far away. What stands high in the sky takes the sky's
-    // colour there.
+    // over the horizon far away. What stands high in the sky, or on
+    // the horizon, takes the sky's colour behind it.
     var haze = land.fog_color.rgb;
     if land.more.x > 0.5 {
-        let way = normalize(vec3<f32>(from_eye.x, max(from_eye.y - 0.028 * distance, 0.0) + 0.012 * distance, from_eye.z));
+        let way = normalize(vec3<f32>(from_eye.x, mix(max(from_eye.y - 0.028 * distance, 0.0) + 0.012 * distance, max(from_eye.y, 0.006 * distance), far * step(0.001, land.horizon.x)), from_eye.z));
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
         haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(300.0, 2500.0, distance));
     }

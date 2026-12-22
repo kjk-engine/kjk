@@ -173,6 +173,21 @@ pub struct Haze {
     pub low_m: f32,
     /// The same for the thin haze, which covers the rest.
     pub thin_m: f32,
+    /// The haze that lies on the horizon, in which the foot of a very far
+    /// thing gets lost. Only the land has it.
+    #[serde(default)]
+    pub horizon: Horizon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Horizon {
+    /// How much it covers at most, from 0 to 1.
+    pub most: f32,
+    /// Where it begins, and where it is complete.
+    pub from_m: [f32; 2],
+    /// The height over the plain at which a third of it is left.
+    pub high_m: f32,
 }
 
 impl Distance {

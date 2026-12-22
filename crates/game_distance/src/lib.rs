@@ -72,6 +72,8 @@ impl Plugin for DistancePlugin {
 /// The land's meshes, made while the area loads.
 struct AreaLand {
     pieces: Vec<land::Piece>,
+    /// The height of its plain.
+    plain: f32,
     sand: Vec4,
     rock: Vec4,
 }
@@ -174,6 +176,7 @@ fn make(
             land.ripples.steep,
             blows,
         ),
+        plain: land.base_m,
         rock: Vec4::new(
             land.layers.thick_m.max(0.5),
             land.layers.shade,
@@ -196,6 +199,8 @@ struct LandParams {
     more: Vec4,
     sand: Vec4,
     rock: Vec4,
+    horizon: Vec4,
+    plain: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -299,6 +304,12 @@ fn follow(
         Vec3::from_array(soft.map(|v| v as f32)).powf(kjk_game::stored_fill::GAMMA)
     });
     let fog = scene.0.area_light().fog;
+    let horizon = fog.and_then(|fog| fog.haze).map_or(Vec4::ZERO, |haze| {
+        let far = haze.horizon;
+        let [from, to] = far.from_m;
+        Vec4::new(far.most, from, to.max(from + 1.0), far.high_m.max(1.0))
+    });
+    let plain = (scene.0.builds.get::<AreaLand>()).map_or(0.0, |land| land.plain);
     let (sand, rock) = (scene.0.builds.get::<AreaLand>())
         .map_or((Vec4::ONE, Vec4::ONE), |land| (land.sand, land.rock));
     let params = LandParams {
@@ -328,6 +339,8 @@ fn follow(
         ),
         sand,
         rock,
+        horizon,
+        plain: Vec4::splat(plain),
     };
     for (material, mut visibility) in &mut lands {
         visibility.set_if_neq(if off {
