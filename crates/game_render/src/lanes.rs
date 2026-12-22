@@ -73,15 +73,10 @@ fn sort(
     if background.0.is_empty() && lane_now.is_empty() {
         return;
     }
-    let main = main
-        .iter()
-        .flat_map(|main| main.values())
-        .flat_map(|view| view.iter().map(|(&entity, &id)| (entity, id)));
-    let prepass = prepass
-        .iter()
-        .flat_map(|prepass| prepass.values())
-        .flat_map(|view| view.iter().map(|(&entity, &(_, id, _))| (entity, id)));
-    let (lane, shared) = lane(&background.0, main.chain(prepass));
+    let (lane, shared) = lane(
+        &background.0,
+        drawn_with(main.as_deref(), prepass.as_deref()),
+    );
     let next = next_lane(&lane_now, lane, &shared, |id| {
         pending(cache.get_render_pipeline_state(id))
     });
@@ -104,6 +99,23 @@ fn pending(state: &CachedPipelineState) -> bool {
                 | bevy::shader::ShaderCacheError::LinkOvertaken
         ),
     }
+}
+
+/// Each mesh and a pipeline it draws with, for the main pass and the
+/// prepass of every view.
+fn drawn_with<'a>(
+    main: Option<&'a SpecializedMaterialPipelineCache>,
+    prepass: Option<&'a SpecializedPrepassMaterialPipelineCache>,
+) -> impl Iterator<Item = (MainEntity, CachedRenderPipelineId)> + 'a {
+    let main = main
+        .into_iter()
+        .flat_map(|main| main.values())
+        .flat_map(|view| view.iter().map(|(&entity, &id)| (entity, id)));
+    let prepass = prepass
+        .into_iter()
+        .flat_map(|prepass| prepass.values())
+        .flat_map(|view| view.iter().map(|(&entity, &(_, id, _))| (entity, id)));
+    main.chain(prepass)
 }
 
 /// The pipelines that the `background` stand-ins draw with in every view
@@ -178,15 +190,7 @@ pub(crate) fn lane_probe() -> Result<String, String> {
     let mut prepass_view = SpecializedPrepassMaterialViewPipelineCache::default();
     prepass_view.insert(first, (Default::default(), id(13), DrawFunctionId(0)));
     prepass.insert(main_view, prepass_view);
-    let drawn = main
-        .values()
-        .flat_map(|view| view.iter().map(|(&entity, &id)| (entity, id)))
-        .chain(
-            prepass
-                .values()
-                .flat_map(|view| view.iter().map(|(&entity, &(_, id, _))| (entity, id))),
-        );
-    let (got, shared) = lane(&background, drawn);
+    let (got, shared) = lane(&background, drawn_with(Some(&main), Some(&prepass)));
     let want: HashSet<CachedRenderPipelineId> = [id(10), id(13)].into_iter().collect();
     if got != want {
         return Err(format!("the background lane is {got:?}, not {want:?}"));
