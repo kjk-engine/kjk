@@ -329,6 +329,8 @@ pub struct Reduced {
     pub size: UVec2,
     /// The bytes of the image's data as made.
     pub bytes: u64,
+    /// The bytes of the image's whole data, before any level was left out.
+    pub full_bytes: u64,
     /// How many of the image's largest mip levels were left out.
     pub dropped: u32,
 }
@@ -384,6 +386,7 @@ fn made(event: bevy::render::texture::TextureMade) {
                 id: event.id,
                 size: UVec2::new(event.size.width, event.size.height),
                 bytes: event.bytes,
+                full_bytes: event.asked_bytes,
                 dropped: event.dropped,
             });
     }

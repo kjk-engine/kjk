@@ -57,6 +57,8 @@ pub struct TextureMade {
     pub size: Extent3d,
     /// The bytes of the data the texture was made from.
     pub bytes: u64,
+    /// The bytes of the image's whole data, before any level was left out.
+    pub asked_bytes: u64,
     /// How many of the image's largest mip levels were left out to make it
     /// fit (0 for a texture made whole).
     pub dropped: u32,
@@ -78,14 +80,16 @@ fn events() -> Option<TextureEvents> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// kjk: tells the program that `id`'s texture was made from `image`, with
-/// `dropped` of its largest levels left out.
-fn tell_made(id: AssetId<Image>, image: &Image, dropped: u32) {
+/// kjk: tells the program that `id`'s texture was made from `made`, which is
+/// `image` with `dropped` of its largest levels left out.
+fn tell_made(id: AssetId<Image>, image: &Image, made: &Image, dropped: u32) {
+    let bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len) as u64;
     if let Some(events) = events() {
         (events.made)(TextureMade {
             id,
-            size: image.texture_descriptor.size,
-            bytes: image.data.as_ref().map_or(0, Vec::len) as u64,
+            size: made.texture_descriptor.size,
+            bytes: bytes(made),
+            asked_bytes: bytes(image),
             dropped,
         });
     }
@@ -407,7 +411,7 @@ fn fitted_texture(
     };
     if let Some(texture) = fits(image) {
         stop_waiting(id);
-        tell_made(id, image, 0);
+        tell_made(id, image, image, 0);
         return Some((texture, None));
     }
     if waited(id) < WAIT_FRAMES {
@@ -419,7 +423,7 @@ fn fitted_texture(
         if let Some(texture) = fits(&smaller) {
             stop_waiting(id);
             note_reduced(image, &smaller);
-            tell_made(id, &smaller, dropped);
+            tell_made(id, image, &smaller, dropped);
             return Some((texture, Some(smaller)));
         }
         dropped += 1;

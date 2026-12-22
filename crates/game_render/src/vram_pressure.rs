@@ -162,9 +162,12 @@ pub fn note_reduced(
     ledger: &mut CellVramLedger,
 ) {
     for texture in reduced {
+        // A texture the ledger does not count, such as one made outside the
+        // pool, is counted at its whole size from the renderer, so that it is
+        // made whole again only when its whole size fits.
         let full_bytes = ledger
             .asset_bytes(texture.id)
-            .unwrap_or(texture.bytes as usize);
+            .unwrap_or(texture.full_bytes as usize);
         ledger.update_asset_bytes(texture.id, texture.bytes as usize);
         if let Some(key) = image_key(pool, texture.id) {
             keys.0.insert(texture.id, key);
@@ -829,7 +832,8 @@ fn free_order_probe() -> Result<String, String> {
 /// ledger, leaves the texture pool so that no other cell reuses it, and
 /// keeps its pool key, so that it can be made whole again. A texture that
 /// the scene made outside the pool, as it makes a texture too large to
-/// stage, keeps its key too.
+/// stage, keeps its key too, and its whole size is the one the renderer
+/// reported (64 MiB), not its reduced size (16 MiB).
 #[cfg(feature = "probes")]
 fn reduced_probe() -> Result<String, String> {
     let mut images = Assets::<Image>::default();
@@ -848,6 +852,7 @@ fn reduced_probe() -> Result<String, String> {
         id,
         size: UVec2::splat(2048),
         bytes: 16 * MIB as u64,
+        full_bytes: 64 * MIB as u64,
         dropped: 1,
     };
     note_reduced(
@@ -862,15 +867,18 @@ fn reduced_probe() -> Result<String, String> {
     let in_pool = pool.key_of(id).is_some();
     let kept_key = keys.0.get(&id) == Some(&probe_key(7));
     let unpooled_key = keys.0.get(&unpooled).map(|key| key.name.clone());
+    let unpooled_full = list.0.get(&unpooled).map(|entry| entry.full_bytes / MIB);
     sim::probe::check(
         counted == Some(16)
             && entry.is_some_and(|entry| entry.full_bytes == 64 * MIB && entry.dropped == 1)
             && !in_pool
             && kept_key
-            && unpooled_key.as_deref() == Some("vram_probe_8"),
+            && unpooled_key.as_deref() == Some("vram_probe_8")
+            && unpooled_full == Some(64),
         format!(
             "ledger MiB {counted:?} (wanted 16), listed {entry:?}, still in the pool {in_pool}, \
-             key kept {kept_key}, key of the texture made outside the pool {unpooled_key:?}"
+             key kept {kept_key}, key of the texture made outside the pool {unpooled_key:?}, its \
+             whole size {unpooled_full:?} MiB (wanted 64)"
         ),
     )
 }
