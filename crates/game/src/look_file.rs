@@ -14,6 +14,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use vfs::resolver::Resolver;
 
+use crate::sky_file::traffic::{Kind, Lane, Path, Streak, Variation};
+
 /// The look file of `module` from the profile's mods, when one has it. A
 /// file that does not read or does not parse is reported and left out.
 pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut> {
@@ -271,6 +273,59 @@ pub struct TrafficLane {
     pub width: f32,
     pub tint: [f32; 3],
     pub alpha: f32,
+}
+
+impl TrafficLane {
+    /// The entry as a lane of the sky's traffic, with its one kind of ship,
+    /// whose place in the list of kinds is `kind`.
+    pub fn as_lane(&self, kind: usize) -> (Kind, Lane) {
+        let ship = Kind {
+            name: "streak".into(),
+            model: None,
+            streak: Some(Streak {
+                length: self.length.into(),
+                width: self.width.into(),
+                colour: self.tint.map(f64::from),
+                alpha: self.alpha.into(),
+            }),
+            streak_from_m: 0.0,
+            streak_at_night: false,
+            size: 1.0,
+            trail: None,
+            glint: 0.0,
+        };
+        let lane = Lane {
+            name: "traffic".into(),
+            path: Path::Ellipse {
+                centre: self.center.map(f64::from),
+                radius_x: self.radius_x.into(),
+                // The entries circle clockwise seen from above.
+                radius_y: -f64::from(self.radius_y),
+            },
+            kinds: vec![kind],
+            count: self.count,
+            speed: self.speed.into(),
+            timed: false,
+            height: 0.0,
+            variation: Variation {
+                spacing: 0.55,
+                radius: 0.14,
+                speed: 0.24,
+                size: 0.44,
+                height: 14.0,
+            },
+            flight: None,
+            bank_deg: 30.0,
+            rest_s: 0.0,
+            delay_s: 0.0,
+            fade_m: 0.0,
+            fade_end_m: 0.0,
+            on: true,
+            wing: 1,
+            wing_gap_m: 0.0,
+        };
+        (ship, lane)
+    }
 }
 
 /// One soft beam of lamp light in the air (`[[cone]]`), drawn as a glowing

@@ -21,7 +21,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use kjk_game::sky_file::Sky;
-use kjk_game::sky_now::Suns;
+use kjk_game::sky_now::{Sun, Suns};
 
 use crate::{SHADERS, SKY_TABLE, SKY_TABLE_SIZE};
 
@@ -56,6 +56,22 @@ const GAS: Vec3 = Vec3::new(5.802e-3, 13.558e-3, 33.1e-3);
 const DUST: f32 = 4.44e-3;
 const OZONE: Vec3 = Vec3::new(0.65e-3, 1.881e-3, 0.085e-3);
 
+/// The suns as the air takes them, as white as the file asks for.
+pub fn over_air(sky: &Sky, suns: &Suns) -> Suns {
+    let whiter = |sun: Sun| {
+        let grey = Vec3::splat(sun.colour.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+        Sun {
+            colour: sun.colour.lerp(grey, sky.air.white_suns as f32),
+            ..sun
+        }
+    };
+    Suns {
+        first: suns.first.map(whiter),
+        second: suns.second.map(whiter),
+        curve: suns.curve,
+    }
+}
+
 impl Air {
     pub fn of(sky: &Sky, suns: &Suns) -> Air {
         let vec = |numbers: [f64; 3]| Vec3::from_array(numbers.map(|n| n as f32));
@@ -64,12 +80,8 @@ impl Air {
         let air = &sky.air;
         let dust = DUST * air.dust as f32;
         let dust_colour = vec(air.dust_colour);
-        let [(sun1_way, sun1), (sun2_way, sun2)] = suns.packed();
+        let [(sun1_way, sun1), (sun2_way, sun2)] = over_air(sky, suns).packed();
         let planet = air.planet_km as f32;
-        let over_air = |sun: Vec4| {
-            let grey = Vec3::splat(sun.truncate().dot(Vec3::new(0.2126, 0.7152, 0.0722)));
-            sun.truncate().lerp(grey, air.white_suns as f32).extend(0.0) * std::f32::consts::PI
-        };
         Air {
             gas: (GAS * air.gas as f32 * vec(air.gas_colour)).extend(air.gas_height_km as f32),
             dust: (dust * dust_colour).extend(air.dust_height_km as f32),
@@ -78,9 +90,9 @@ impl Air {
             planet: Vec4::new(planet, planet + 100.0, 0.05, air.brightness as f32),
             ground: linear(sky.ground).extend(0.0),
             sun1_way,
-            sun1: over_air(sun1),
+            sun1: sun1.truncate().extend(0.0) * std::f32::consts::PI,
             sun2_way,
-            sun2: over_air(sun2),
+            sun2: sun2.truncate().extend(0.0) * std::f32::consts::PI,
             top: linear(sky.top.colour).extend(sky.top.strength as f32),
             horizon: linear(sky.horizon.colour).extend(sky.horizon.strength as f32),
             reach: Vec4::new(
@@ -98,6 +110,11 @@ impl Air {
             ),
             coarse: Vec4::new(air.coarse_dust as f32, air.coarse_forward as f32, 0.0, 0.0),
         }
+    }
+
+    /// What a metre of the air at the ground takes out of the light.
+    pub fn lost_per_m(&self) -> Vec3 {
+        (self.gas + self.dust + self.dust_absorb).truncate() * 1e-3
     }
 
     /// Whether the tables of the air alone differ, which hold no sun.

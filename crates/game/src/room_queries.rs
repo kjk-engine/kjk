@@ -3,7 +3,8 @@
 //!
 //! The culling (`scene::cull_rooms`) picks the rooms the VIS and the fog
 //! show from the camera. Each frame, every one of them that is not exempt
-//! is tested on the GPU. Its bounding box, grown by `MARGIN`, is drawn
+//! is tested on the GPU. Its bounding box, which holds a mod's meshes too
+//! (`scene::Culling::drawn_bounds`), is grown by `MARGIN` and drawn
 //! against the depth the opaque pass left, without writing anything, inside
 //! an occlusion query. The query answers whether any of the box's fragments
 //! passed the depth test. The test runs after the opaque pass and before the
@@ -166,7 +167,7 @@ fn auto_bypass_enabled() -> bool {
 
 /// The box's 8 corners. Bit 0 of a corner's index picks the high x, bit 1
 /// the high y and bit 2 the high z.
-pub(crate) fn corners(low: Vec3, high: Vec3) -> [Vec3; 8] {
+pub fn corners(low: Vec3, high: Vec3) -> [Vec3; 8] {
     std::array::from_fn(|bits| {
         Vec3::new(
             if bits & 1 == 0 { low.x } else { high.x },
@@ -347,6 +348,15 @@ impl RoomQueries {
         self.last_asked_count = 0;
         self.last_predicted_reveals = 0;
         self.last_cut_triggers = 0;
+    }
+
+    /// The box each room is asked about (game space), without its `MARGIN`.
+    #[cfg(feature = "probes")]
+    pub fn asked_bounds(&self) -> Vec<Option<(Vec3, Vec3)>> {
+        let margin = Vec3::splat(MARGIN);
+        (self.grown.iter())
+            .map(|grown| grown.map(|(low, high)| (low + margin, high - margin)))
+            .collect()
     }
 
     /// Whether room `room`'s newest answer hides it this frame.

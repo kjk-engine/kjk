@@ -86,7 +86,87 @@ The ground beyond the area is a flat plain that is lit by the suns and veiled by
 
 The sky writes no depth. Every other pass sees empty sky there.
 
+## Ships
+
+A sky file can have ships that fly over the area. They only decorate: the simulation never sees them. The game draws them under Enhanced lighting.
+
+A `[[ship]]` is a kind of ship, and a `[[lane]]` is a path that ships of one or more kinds fly on.
+
+```toml
+[[ship]]
+name = "freighter"
+model = "m18aa_05a/shipsstuff01009+shipsstuff01010"   # a room of the game and its meshes' nodes
+glint = 1.0                          # how strongly its metal reflects the sky and flashes in the suns; 0 is a dull ship
+
+[[lane]]
+name = "to the port"
+ships = ["freighter"]                # the kinds that take turns
+points = [[15000, 7000, 1500], [3200, 2300, 420], [-500, 900, 45]]
+speed = 190.0                        # metres a second; below 0 they fly the other way
+end_speed = 70.0                     # what it slows down or speeds up to, evenly
+rest_s = 40.0                        # how long none is in the air after each flight
+fade_m = 2500.0                      # over how many metres it comes out of the haze
+fade_end_m = 40.0                    # and goes into it at its end
+```
+
+**The path of a lane** is either a list of `points` or an ellipse. An ellipse has a `centre`, a `radius_x` and a `radius_y`.
+
+**A lane with `points` alone is a real flight.** The points are the corners of a flight plan: straight legs, joined by turns. A turn is as wide as the speed asks for at the largest bank, so a ship passes inside the point and not through it. The nose always points along the path, and the ship leans into each turn.
+
+- `bank_deg` is the largest bank, 30 degrees by default. At 30 degrees a turn at 70 m/s has a radius of 870 m, and at 190 m/s one of 6.4 km. kjk Studio says so when a turn has no room.
+- `closed = true` leads from the last point back to the first. `count` puts that many ships on the lane, evenly spaced.
+- `delay_s` starts the lane later, so that several lanes do not start together.
+- `wing` puts that many ships into each flight, in a loose formation, `wing_gap_m` metres apart.
+- An open lane should start and end where no player can see it: far away, with a fade, or behind something.
+
+**A lane with `times` follows its points exactly**, straight from one to the next. `kjk sky-ships` writes such lanes.
+
+- `times` gives each point the second at which a ship is there, from 0. `speed` is then a factor of those times, and 1 by default.
+- `turns` gives each point the ship's turn as a quaternion (x, y, z, w). Without it a ship faces the way it flies.
+- The path is closed when its last point is its first. A ship on an open path starts again at its first point.
+
+For every lane:
+
+- `on = false` keeps the lane in the file, and no ship flies on it.
+- `height` is added to every point, in metres.
+- `vary_spacing`, `vary_speed`, `vary_size` and `vary_radius` make the ships of a lane uneven, each as a share from 0 to 1. `vary_height` does so in metres. All are 0 by default.
+
+**A ship** is a `model`, a glowing streak, or both.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `size` | 1 | The model's size, against its own. |
+| `glint` | 0 | How strongly its metal reflects the sky and flashes in the suns. |
+| `streak_colour` | none | The colour of the streak. Without it the ship has none. |
+| `streak_length`, `streak_width` | 22, 1.5 | The streak's size, in metres. |
+| `streak_alpha` | 0.95 | How bright the streak is. |
+| `streak_from_m` | 0 | How far away the model has become its streak, in metres. 0 keeps the model. |
+| `streak_at_night` | false | With `true` the streak takes the model's place while no sun is over the horizon. |
+| `trail_length` | 0 | How far a trail reaches behind the ship, in metres. 0 leaves none. |
+| `trail_width`, `trail_end_width` | 0.6, 4 | The trail's width at the ship and at its end, in metres. |
+| `trail_gap` | 0 | How far behind the hull the trail starts, in metres. |
+| `trail_spread` | 0.7 | Less widens the trail right behind the ship, more only at its end. |
+| `trail_fade` | 1.5 | More makes the trail fade sooner. |
+| `trail_waver` | 0.3 | How far the wind of the look file bends the trail's end, in metres for each metre a second. |
+| `trail_density` | 0.4 | How thick the trail is right behind the ship. |
+| `trail_colour` | 0.9 0.9 0.9 | The share of each colour that the trail scatters, up to 1. |
+
+A trail is worked out from the lane and the time alone, so it is the same after a pause or a jump in time. It is brightest when one looks through it toward a sun.
+
+A sky that takes the place of a room of the game also hides the ships that KOTOR flies in that room. This command reads them out of the room and writes them as lanes on their exact paths, within 5 cm:
+
+```sh
+kjk sky-ships tat_m18aa --rooms m18aa_05a --out ships.toml
+```
+
+Copy the tables into the area's sky file. They name the game's own meshes and hold no copy of them.
+
+The `[[traffic]]` entries of a look file (`docs/WEATHER-AND-FOG.md`) are drawn by the same code, as lanes of streaks.
+
 ## In kjk Studio
+
+The Sky window has two tabs. **Traffic** lists the lanes and has a control for each number of the chosen lane and of its ships. While it is open, the view shows every lane, and the chosen lane has a handle on each point. Drag a handle to move the point level. Hold Shift to move it up or down.
+
 
 The Sky window has a control for every key. It opens from the Lighting menu. A change shows in the drawn area at once, and the area is not loaded again. Save sky writes `sky/<module>.toml` into the project. When the sky file comes from another mod, the project gets a file of its own with that mod's preset filled in, and the other mod's file is not changed.
 

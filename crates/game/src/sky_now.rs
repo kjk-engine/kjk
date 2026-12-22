@@ -118,6 +118,8 @@ pub enum Reader {
     Sand,
     /// The calculated sky, with its suns' discs.
     Sky,
+    /// The ships of the sky file's lanes.
+    Ships,
     /// kjk Studio's Sky window.
     Editor,
 }
@@ -138,6 +140,7 @@ impl Reader {
         Reader::FarTrees,
         Reader::Sand,
         Reader::Sky,
+        Reader::Ships,
         Reader::Editor,
     ];
 }
