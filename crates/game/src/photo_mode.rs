@@ -728,7 +728,7 @@ impl Play<'_> {
                     .is_some_and(|picture| picture.holds(loading.committed))
         });
         self.presented.is_none()
-            || self.screens.as_ref().is_some_and(|open| open.0)
+            || self.screens.as_ref().is_some_and(|open| open.is_open)
             || self.showing.as_ref().is_some_and(|showing| showing.0)
             || loading
     }

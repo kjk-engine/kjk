@@ -80,6 +80,7 @@ pub enum Line {
     /// A skill, by `skills.2da` row.
     Skill(u8),
     Alignment,
+    AlignmentTen,
     /// The feats known, shown and not stepped.
     Feats,
     /// The Force powers known, shown and not stepped.
@@ -98,7 +99,8 @@ pub fn lines() -> Vec<Line> {
     .into_iter()
     .chain((0..6).map(Line::Ability))
     .chain((0..8).map(Line::Skill))
-    .chain([Line::Alignment, Line::Feats, Line::Powers])
+    .chain([Line::Alignment])
+    .chain([Line::Feats, Line::Powers])
     .collect()
 }
 
@@ -217,7 +219,7 @@ impl Facts {
             Line::SpecializationLevel => self.second.map_or(0, |(_, levels)| levels.into()),
             Line::Ability(at) => sheet.abilities[usize::from(at)].into(),
             Line::Skill(at) => sheet.skills[usize::from(at)].into(),
-            Line::Alignment => sheet.good_evil.into(),
+            Line::Alignment | Line::AlignmentTen => sheet.good_evil.into(),
             Line::Feats => self.feats.len() as i32,
             Line::Powers => self.powers.len() as i32,
         }
@@ -240,7 +242,7 @@ impl Facts {
             }
             Line::Ability(_) => (limits::ABILITY_LEAST.into(), limits::ABILITY_MOST.into()),
             Line::Skill(_) => (0, limits::SKILL_MOST.into()),
-            Line::Alignment => (0, limits::ALIGNMENT_MOST.into()),
+            Line::Alignment | Line::AlignmentTen => (0, limits::ALIGNMENT_MOST.into()),
             Line::SpecializationLevel | Line::Feats | Line::Powers => (0, 0),
         }
     }
@@ -333,7 +335,9 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
                 ),
                 Line::Ability(at) => (w.abilities[usize::from(at)].clone(), number(), range()),
                 Line::Skill(at) => (w.skills[usize::from(at)].clone(), number(), range()),
-                Line::Alignment => (w.alignment.clone(), number(), ours(words::ALIGNMENT_HELP)),
+                Line::Alignment | Line::AlignmentTen => {
+                    (w.alignment.clone(), number(), ours(words::ALIGNMENT_HELP))
+                }
                 Line::Feats => (ours(words::FEATS), number(), listed(&facts.feats)),
                 Line::Powers => (ours(words::POWERS), number(), listed(&facts.powers)),
             };
@@ -359,7 +363,13 @@ pub fn view(menu: &Menu, facts: &Facts) -> DebugCharacterView {
 pub fn stepped(menu: &Menu, facts: &Facts, line: Line, back: bool) -> (Menu, Option<ArenaOrder>) {
     let mut menu = menu.clone();
     let who = facts.who;
-    let by = if back { -1 } else { 1 };
+    let magnitude = if line == Line::AlignmentTen { 10 } else { 1 };
+    let line = if line == Line::AlignmentTen {
+        Line::Alignment
+    } else {
+        line
+    };
+    let by = if back { -magnitude } else { magnitude };
     let now = menu.shown(facts, line);
     let (least, most) = facts.range(&menu, line);
     if most < least {
@@ -441,7 +451,7 @@ pub fn stepped(menu: &Menu, facts: &Facts, line: Line, back: bool) -> (Menu, Opt
             skill,
             ranks: next as u8,
         },
-        Line::Alignment => ArenaOrder::Alignment {
+        Line::Alignment | Line::AlignmentTen => ArenaOrder::Alignment {
             who,
             good_evil: next as u8,
         },
@@ -549,11 +559,13 @@ fn show(
     mut menu: ResMut<Menu>,
 ) {
     let ui = &mut *ui;
-    if !ui.stack.has(SCREEN) {
+    if !ui.stack.has(SCREEN) && !ui.stack.has("sandbox_computer") {
+        ui.vm.sandbox_terminal = Default::default();
         ui.vm.debug_character = None;
         *menu = Menu::default();
         return;
     }
+    let persistent = ui.sandbox_scope.is_some();
     let (Some(presented), Some(own), Some(swap), Some(assets)) =
         (presented, own, swap, ui.assets.as_mut())
     else {
@@ -564,7 +576,26 @@ fn show(
         return;
     };
     menu.settle(&facts);
-    ui.vm.debug_character = Some(view(&menu, &facts));
+    if persistent {
+        let class = menu.shown(&facts, Line::Class);
+        let choices = facts.seconds_of(class);
+        ui.vm.sandbox_terminal = ui::sandbox::Terminal {
+            choices: choices.to_vec(),
+            starting: facts
+                .classes
+                .iter()
+                .find(|(row, _)| Some(*row) == facts.class)
+                .map_or_else(Vec::new, |(_, name)| name.clone()),
+            second: choices
+                .iter()
+                .find(|(row, _)| Some(*row) == facts.second.map(|(id, _)| id))
+                .map(|(_, name)| name.clone()),
+            level: facts.sheet.level,
+            alignment: (menu.shown(&facts, Line::Alignment), limits::ALIGNMENT_MOST),
+        };
+    } else {
+        ui.vm.debug_character = Some(view(&menu, &facts));
+    }
 }
 
 /// The rows stepped and Restore pressed: the page moved, and the orders
@@ -580,15 +611,32 @@ fn pick(
     let asked: Vec<Intent> = intents
         .0
         .iter()
-        .filter(|intent| matches!(intent, Intent::DebugStep { .. } | Intent::DebugRestore))
+        .filter(|intent| {
+            matches!(
+                intent,
+                Intent::DebugStep { .. }
+                    | Intent::DebugRestore
+                    | Intent::SandboxJedi(_)
+                    | Intent::SandboxAlignment { .. }
+                    | Intent::SandboxRewind { .. }
+            )
+        })
         .cloned()
         .collect();
     if asked.is_empty() {
         return;
     }
-    intents
-        .0
-        .retain(|intent| !matches!(intent, Intent::DebugStep { .. } | Intent::DebugRestore));
+    intents.0.retain(|intent| {
+        !matches!(
+            intent,
+            Intent::DebugStep { .. }
+                | Intent::DebugRestore
+                | Intent::SandboxJedi(_)
+                | Intent::SandboxAlignment { .. }
+                | Intent::SandboxRewind { .. }
+        )
+    });
+    let persistent = ui.sandbox_scope.is_some();
     let (Some(presented), Some(own), Some(swap), Some(assets)) =
         (presented, own, swap, ui.assets.as_mut())
     else {
@@ -601,7 +649,24 @@ fn pick(
             return;
         };
         let order = match intent {
-            Intent::DebugStep { row, back } => {
+            Intent::SandboxAlignment { ten, decrease } if persistent => {
+                let line = if ten {
+                    Line::AlignmentTen
+                } else {
+                    Line::Alignment
+                };
+                let (next, order) = stepped(&menu, &facts, line, decrease);
+                *menu = next;
+                order
+            }
+            Intent::SandboxRewind { all } if persistent => {
+                menu.pending.clear();
+                Some(ArenaOrder::SandboxReset {
+                    who: facts.who,
+                    all,
+                })
+            }
+            Intent::DebugStep { row, back } if !persistent => {
                 let Some(line) = rows.get(usize::from(row)) else {
                     continue;
                 };
@@ -609,7 +674,11 @@ fn pick(
                 *menu = next;
                 order
             }
-            _ if facts.restorable => {
+            Intent::SandboxJedi(class) => persistent.then_some(ArenaOrder::SandboxJedi {
+                who: facts.who,
+                class: class.unwrap_or(sim::arena::NO_JEDI_CLASS),
+            }),
+            Intent::DebugRestore if !persistent && facts.restorable => {
                 menu.pending.clear();
                 Some(ArenaOrder::Restore {
                     who: facts.who,

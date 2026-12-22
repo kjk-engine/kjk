@@ -914,6 +914,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         button_mash: _,
         subscreen: _,
         hints: _,
+        sandbox: _,
         credits_started: _,
         seen_templates: _,
         seed_seen_datapads: _,

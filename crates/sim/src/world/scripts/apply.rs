@@ -157,6 +157,34 @@ pub(in crate::world) fn apply(
             made.yaw = turned;
             Arc::make_mut(&mut made.facts).yaw = turned;
         }
+        // Exact Sandbox placement is an explicit, rejectable request. The
+        // whole standing body must fit at that point and not overlap any
+        // living creature or another NPC made earlier in this same step.
+        let exact = if matches!(made.placement, script::Placement::Exact) {
+            let fit = level.0.with(states.as_deref(), |world| {
+                crate::sandbox::standing_position(
+                    world,
+                    made.at,
+                    made.facts.personal_space,
+                    &stood,
+                    &rulebook.0,
+                )
+            });
+            if fit.is_none() {
+                // No object enters the world. Its template stock was allocated
+                // by make_of, so discard that inventory and actor bookkeeping.
+                for item in scripts.state.items.ids_held_by(made.id.0) {
+                    scripts.state.items.remove(&item);
+                }
+                if let Some(sandbox) = &mut scripts.state.sandbox {
+                    sandbox.actors.remove(&made.id.0);
+                }
+                continue;
+            }
+            fit
+        } else {
+            None
+        };
         let index = area.instances.make(
             &level.0,
             crate::snapshot::Spawned {
@@ -217,14 +245,20 @@ pub(in crate::world) fn apply(
         // made before it; none found, where it was put. An arena's foe
         // also needs room for its whole body (`install::ARENA`).
         let space = crate::world::strikes::humanoid_space(made.facts.personal_space);
-        let free = level.0.with(states.as_deref(), |world| {
-            crate::install::stand_among(&level.0, world, made.at, &stood, (space, made.reach))
-        });
-        let origin = free.unwrap_or_else(|| {
+        let at_mark = || {
             let mut origin = scale(made.at, 1.0 / collision::UNIT);
-            origin[2] += 0.125 - crate::motion::SOLE_Z;
+            origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
             origin
-        });
+        };
+        let origin = match made.placement {
+            script::Placement::Exact => exact.unwrap_or_else(at_mark),
+            script::Placement::Search(reach) => level
+                .0
+                .with(states.as_deref(), |world| {
+                    crate::install::stand_among(&level.0, world, made.at, &stood, (space, reach))
+                })
+                .unwrap_or_else(at_mark),
+        };
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
@@ -965,6 +999,16 @@ pub(in crate::world) fn apply(
                     );
                     fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
+                }
+            }
+            Change::SandboxFlinch { who } => {
+                if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
+                    crate::motion::react(
+                        &mut player.0,
+                        &level.0.anims,
+                        crate::motion::Anim::BOTH_PAIN1,
+                        true,
+                    );
                 }
             }
             Change::CancelCombat { who } => {

@@ -238,7 +238,7 @@ impl Browse {
     /// centred in the row. A copy of another player's save says whose it
     /// is, and a picked save's row is drawn in red. With no rows, one dimmed
     /// row says there are no saves. The row `pointed` is lit.
-    pub fn list(&self, first: Option<&str>, vm: &ViewModel, pointed: usize) -> ControlState {
+    pub fn list(&self, first: &[&str], vm: &ViewModel, pointed: usize) -> ControlState {
         // A save's two lines may run over its row's frame, as KOTOR 2's
         // do.
         let row = |words: String, mark: Option<String>, dimmed: bool, refused: bool| Row {
@@ -253,8 +253,8 @@ impl Browse {
             ..Row::default()
         };
         let mut rows: Vec<Row> = first
+            .iter()
             .map(|first| row(first.to_string(), None, false, false))
-            .into_iter()
             .collect();
         rows.extend(self.shown(vm).into_iter().map(|save| {
             let words = match &save.from {

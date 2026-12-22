@@ -23,7 +23,7 @@ pub static SPECS: &[Spec] = &[
         name: "sandbox",
         aliases: &[],
         args: &[],
-        help: "Launch the Debug Mode combat sandbox.",
+        help: "Start Sandbox on the Star Forge with a preset character.",
         example: "sandbox",
         group: Group::Session,
         place: Place::Menu,
@@ -119,7 +119,7 @@ fn warp(parsed: &Parsed, facts: &Facts) -> Ran {
 }
 
 fn sandbox(_: &Parsed, _: &Facts) -> Ran {
-    started(Start::Sandbox, "Loading Debug Mode map.".into())
+    started(Start::Sandbox, "Loading Sandbox.".into())
 }
 
 fn saves(_: &Parsed, _: &Facts) -> Ran {

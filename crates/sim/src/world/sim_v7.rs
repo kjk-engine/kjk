@@ -356,6 +356,20 @@ impl<'a> WorldSimV7Host<'a> {
             } else {
                 flags |= combatant_flags::NEUTRAL;
             }
+            if let Some(settings) = self.scripts_state.sandbox.as_ref()
+                .and_then(|state| state.actors.get(&snap.id.0))
+            {
+                if flags & combatant_flags::HOSTILE == 0 {
+                    flags &= !(combatant_flags::PARTY | combatant_flags::NEUTRAL);
+                    flags |= combatant_flags::ALLY;
+                }
+                if !settings.ai {
+                    flags |= combatant_flags::PASSIVE;
+                }
+                if !settings.target_player {
+                    flags |= combatant_flags::IGNORE_PARTY;
+                }
+            }
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,

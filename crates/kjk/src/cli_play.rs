@@ -491,7 +491,7 @@ pub(crate) fn run(
     };
     let arena = stage == "arena"
         || stage == "floors"
-        || stage == kjk_game::arena::SANDBOX
+        || stage == kjk_game::sandbox::QUICK_START
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");
     let by_hand = !skills.is_empty()

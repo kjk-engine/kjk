@@ -1,0 +1,816 @@
+# Native KOTOR controls supply the Sandbox NPC menu art and fonts.
+layout = "sandbox_spawn"
+frame = [800, 600]
+
+[root]
+like = "saveload"
+
+[[control]]
+tag = "BTN_NPC_ROSTER"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 127
+width = 171
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_GAMES"
+part = "saveload:LB_GAMES"
+left = 92
+top = 162
+width = 421
+height = 306
+padding = 3
+row_height = 23
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_AI"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 481
+width = 230
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_TARGET"
+part = "saveload:BTN_SAVELOAD"
+left = 276
+top = 481
+width = 230
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_GLOW"
+part = "saveload:LBL_SCREENSHOT"
+left = 520
+top = 123
+width = 214
+height = 172
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_SCREENSHOT"
+part = "saveload:LBL_SCREENSHOT"
+left = 520
+top = 123
+width = 214
+height = 172
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_PLANETNAME"
+part = "saveload:LBL_PLANETNAME"
+left = 520
+top = 297
+width = 214
+height = 24
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_VARIANT"
+part = "saveload:LBL_PLANETNAME"
+left = 555
+top = 365
+width = 144
+height = 26
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_VARIANT_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 365
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_VARIANT_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 701
+top = 365
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_APPEARANCE"
+part = "saveload:LBL_PLANETNAME"
+left = 555
+top = 397
+width = 144
+height = 26
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LOOK_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 397
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LOOK_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 701
+top = 397
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_FACTION"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 433
+width = 214
+height = 30
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_SAVELOAD"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 500
+width = 214
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_LEVEL_HEALTH"
+part = "saveload:LBL_PLANETNAME"
+left = 520
+top = 321
+width = 214
+height = 22
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_FORCE_FEATS"
+part = "saveload:LBL_PLANETNAME"
+left = 520
+top = 343
+width = 214
+height = 22
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_COPY_TO_TOOL"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 467
+width = 214
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_CUSTOM"
+part = "saveload:BTN_SAVELOAD"
+left = 208
+top = 127
+width = 171
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_EDIT_HP"
+part = "saveload:LBL_PLANETNAME"
+left = 67
+top = 164
+width = 100
+height = 26
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_HP_DOWN"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 164
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_HP_UP"
+part = "saveload:BTN_SAVELOAD"
+left = 170
+top = 164
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_EDIT_FP"
+part = "saveload:LBL_PLANETNAME"
+left = 244
+top = 164
+width = 98
+height = 26
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_FP_DOWN"
+part = "saveload:BTN_SAVELOAD"
+left = 208
+top = 164
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_FP_UP"
+part = "saveload:BTN_SAVELOAD"
+left = 346
+top = 164
+width = 33
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_EDIT_FEAT"
+part = "saveload:LBL_PLANETNAME"
+left = 32
+top = 228
+width = 169
+height = 21
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_EDIT_ADDED"
+part = "saveload:LBL_PLANETNAME"
+left = 208
+top = 228
+width = 171
+height = 21
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_NPC_FEATS"
+part = "saveload:LB_GAMES"
+left = 32
+top = 250
+width = 169
+height = 125
+padding = 3
+row_height = 17
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_NPC_ADDED_FEATS"
+part = "saveload:LB_GAMES"
+left = 208
+top = 250
+width = 171
+height = 125
+padding = 3
+row_height = 17
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_ADD_FEAT"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 375
+width = 169
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_REMOVE_FEAT"
+part = "saveload:BTN_SAVELOAD"
+left = 208
+top = 375
+width = 171
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_WEAPON_SINGLE"
+part = "saveload:BTN_SAVELOAD"
+left = 388
+top = 127
+width = 167
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_WEAPON_MODE"
+part = "saveload:BTN_SAVELOAD"
+left = 564
+top = 127
+width = 170
+height = 29
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_MAIN_HAND"
+part = "saveload:LBL_PLANETNAME"
+left = 388
+top = 159
+width = 167
+height = 23
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_OFF_HAND"
+part = "saveload:LBL_PLANETNAME"
+left = 564
+top = 159
+width = 170
+height = 23
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_NPC_WEAPONS"
+part = "saveload:LB_GAMES"
+left = 388
+top = 184
+width = 346
+height = 188
+padding = 3
+row_height = 23
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_NPC_MAIN_HAND"
+part = "saveload:LB_GAMES"
+left = 388
+top = 184
+width = 167
+height = 188
+padding = 3
+row_height = 23
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LB_NPC_OFF_HAND"
+part = "saveload:LB_GAMES"
+left = 564
+top = 184
+width = 170
+height = 188
+padding = 3
+row_height = 23
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_ABILITY_MODE"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 196
+width = 169
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_EDIT_HOSTILITY"
+part = "saveload:BTN_SAVELOAD"
+left = 208
+top = 196
+width = 171
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_CLEAR_SANDBOX_NPCS"
+part = "saveload:BTN_SAVELOAD"
+left = 276
+top = 513
+width = 230
+height = 26
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_DELETE_SANDBOX_NPC"
+part = "saveload:BTN_SAVELOAD"
+left = 520
+top = 433
+width = 214
+height = 30
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_A"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 162
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_B"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 185
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_C"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 208
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_D"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 231
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_E"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 254
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_F"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 277
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_G"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 300
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_H"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 323
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_I"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 346
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_J"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 369
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_K"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 392
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_L"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 415
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_M"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 438
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_N"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 162
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_O"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 185
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_P"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 208
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_Q"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 231
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_R"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 254
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_S"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 277
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_T"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 300
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_U"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 323
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_V"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 346
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_W"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 369
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_X"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 392
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_Y"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 415
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_LETTER_Z"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 438
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_SINGLE_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 388
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_SINGLE_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 419
+top = 375
+width = 284
+height = 24
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_SINGLE_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 706
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_MAIN_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 388
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_MAIN_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 419
+top = 375
+width = 105
+height = 24
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_MAIN_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 527
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_OFF_COLOUR_PREV"
+part = "saveload:BTN_SAVELOAD"
+left = 564
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_OFF_COLOUR"
+part = "saveload:LBL_PLANETNAME"
+left = 595
+top = 375
+width = 108
+height = 24
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_OFF_COLOUR_NEXT"
+part = "saveload:BTN_SAVELOAD"
+left = 706
+top = 375
+width = 28
+height = 24
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_CLEAR_PANEL"
+part = "saveload:LBL_PLANETNAME"
+left = 128
+top = 278
+width = 544
+height = 110
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "LBL_NPC_CLEAR_PROMPT"
+part = "saveload:LBL_PLANETNAME"
+left = 140
+top = 291
+width = 520
+height = 42
+text_size = 0.82
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_CLEAR_YES"
+part = "saveload:BTN_SAVELOAD"
+left = 253
+top = 341
+width = 140
+height = 33
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_NPC_CLEAR_NO"
+part = "saveload:BTN_SAVELOAD"
+left = 407
+top = 341
+width = 140
+height = 33
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }

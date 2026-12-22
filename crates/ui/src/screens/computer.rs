@@ -19,6 +19,15 @@ use crate::vm::{ComputerView, ViewModel};
 
 const REPLIES: &str = "LB_REPLIES";
 
+/// Both terminal screens accept the same numbered reply shortcuts.
+fn reply_key(key: &str, offered: usize) -> Option<u8> {
+    key.strip_prefix("Digit")
+        .or_else(|| key.strip_prefix("Numpad"))
+        .and_then(|n| n.parse::<u8>().ok())
+        .and_then(|n| n.checked_sub(1))
+        .filter(|nth| *nth < 9 && usize::from(*nth) < offered)
+}
+
 static NONE: ComputerView = ComputerView {
     message: Vec::new(),
     replies: Vec::new(),
@@ -154,13 +163,7 @@ impl Screen for Computer {
     }
 
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
-        let offered = view(vm).replies.len();
-        let nth = key
-            .strip_prefix("Digit")
-            .or_else(|| key.strip_prefix("Numpad"))
-            .and_then(|n| n.parse::<u8>().ok())
-            .and_then(|n| n.checked_sub(1))
-            .filter(|nth| *nth < 9 && usize::from(*nth) < offered);
+        let nth = reply_key(key, view(vm).replies.len());
         if let Some(nth) = nth {
             out.push(Intent::Answer(Some(nth)));
         }
@@ -169,5 +172,152 @@ impl Screen for Computer {
 
     fn first_focus(&self) -> Option<&str> {
         Some(REPLIES)
+    }
+}
+
+/// The Sandbox terminal uses the native computer layout and Sandbox orders.
+pub struct SandboxComputer {
+    game: vfs::Game,
+    page: SandboxPage,
+}
+
+#[derive(Clone, Copy, Default)]
+enum SandboxPage {
+    #[default]
+    Main,
+    Jedi,
+    Alignment,
+    Levels,
+}
+
+impl SandboxComputer {
+    pub fn new(game: vfs::Game) -> Self {
+        Self {
+            game,
+            page: SandboxPage::Main,
+        }
+    }
+
+    fn options(&self, vm: &ViewModel) -> Vec<Vec<u8>> {
+        use strings::sandbox as words;
+        let labels: &[&str] = match self.page {
+            SandboxPage::Main => &[
+                words::class_label(self.game),
+                words::ALIGNMENT,
+                words::LEVELS,
+                words::LOG_OUT,
+                words::CHANGE_MAP,
+            ],
+            SandboxPage::Jedi => {
+                return vm
+                    .sandbox_terminal
+                    .choices
+                    .iter()
+                    .map(|(_, name)| name.clone())
+                    .chain([strings::bytes(words::NONE), strings::bytes(words::BACK)])
+                    .collect();
+            }
+            SandboxPage::Alignment => &["-10", "-1", "+1", "+10", words::BACK],
+            SandboxPage::Levels => &[words::UNDO, words::RESET, words::BACK],
+        };
+        labels.iter().map(|label| strings::bytes(label)).collect()
+    }
+
+    fn choose(&mut self, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
+        use SandboxPage::*;
+        match (self.page, index) {
+            (Main, 0) => self.page = Jedi,
+            (Main, 1) => self.page = Alignment,
+            (Main, 2) => self.page = Levels,
+            (Main, 3) => out.push(Intent::Close),
+            (Main, 4) => out.push(Intent::OpenFor("sandbox_travel", self.game.key().into())),
+            (Jedi, index) => {
+                let choices = &vm.sandbox_terminal.choices;
+                if index > choices.len() {
+                    self.page = Main;
+                } else {
+                    out.push(Intent::SandboxJedi(choices.get(index).map(|(row, _)| *row)));
+                }
+            }
+            (Alignment, 0..=3) => out.push(Intent::SandboxAlignment {
+                ten: matches!(index, 0 | 3),
+                decrease: index < 2,
+            }),
+            (Levels, 0..=1) => out.push(Intent::SandboxRewind { all: index == 1 }),
+            (Levels, 2) | (Alignment, 4) => self.page = Main,
+            _ => {}
+        }
+    }
+
+    fn computer(&self, vm: &ViewModel) -> ComputerView {
+        use strings::sandbox as words;
+        let terminal = &vm.sandbox_terminal;
+        let message = match self.page {
+            SandboxPage::Main => strings::bytes(words::COMPUTER),
+            SandboxPage::Jedi => words::class_status(self.game, terminal),
+            SandboxPage::Alignment => words::alignment(terminal.alignment),
+            SandboxPage::Levels => words::level(terminal.level),
+        };
+        ComputerView {
+            message,
+            replies: self.options(vm),
+            host_only: Vec::new(),
+            asking: false,
+            computer_use: 0,
+            spikes: 0,
+            repair: 0,
+            parts: 0,
+            leave: None,
+            leave_key: Vec::new(),
+        }
+    }
+}
+
+impl Screen for SandboxComputer {
+    fn id(&self) -> ScreenId {
+        ScreenId("sandbox_computer")
+    }
+    fn layout(&self) -> &str {
+        "computer"
+    }
+    fn list_mode(&self, list: &str) -> ListMode {
+        Computer.list_mode(list)
+    }
+    fn first_focus(&self) -> Option<&str> {
+        Some(REPLIES)
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        match control.tag.as_str() {
+            "LB_MESSAGE" => description(&self.computer(vm).message),
+            REPLIES => replies(&self.computer(vm)),
+            tag if tag.starts_with("LBL_COMP_") || tag.starts_with("LBL_REP_") => {
+                crate::screens::tab::hidden()
+            }
+            _ => ControlState::default(),
+        }
+    }
+
+    fn press(&mut self, _: &str, _: &ViewModel, _: &mut Vec<Intent>) {}
+
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if list == REPLIES {
+            self.choose(index, vm, out);
+        }
+    }
+
+    fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        let index = reply_key(key, self.options(vm).len()).map(usize::from);
+        if let Some(index) = index {
+            self.choose(index, vm, out);
+        }
+        index.is_some()
+    }
+
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        match self.page {
+            SandboxPage::Main => out.push(Intent::Close),
+            _ => self.page = SandboxPage::Main,
+        }
     }
 }

@@ -1,0 +1,19 @@
+# Screen catalogue for crates/ui/src/screens/sandbox.rs.
+status = "needs work"
+notes = "The game supplies installed destinations and the saved character list."
+
+[[story]]
+name = "Choose a map and module"
+screen = "sandbox_destination"
+
+[[story]]
+name = "Pick a character for the Dune Sea"
+screen = "sandbox_character:tat_m18aa:k1"
+
+[[story]]
+name = "Choose a map while playing"
+screen = "sandbox_travel:k1"
+
+[[story]]
+name = "Open the Sandbox terminal"
+screen = "sandbox_computer:k1"

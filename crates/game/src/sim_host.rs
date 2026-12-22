@@ -1136,6 +1136,7 @@ struct Installed {
 /// The authority. Private: nothing outside this module can read it.
 #[derive(Resource)]
 struct Authority {
+    sandbox_scope: Option<vfs::Game>,
     /// This machine's own seat (`OwnSeat`): the first, unless a co-op
     /// lobby seated a guest there, or until the host's player takes it back
     /// (`solo::Solo::seat`).
@@ -1762,12 +1763,33 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             .0
             .extend(states.0);
         app.insert_resource(OwnSeat(seat));
+        let sandbox_scope = world.script_state().sandbox.as_ref().and_then(|_| {
+            world
+                .level()
+                .module()
+                .and_then(|module| vfs::Game::from_key(&module.game))
+        });
+        if let Some(game) = sandbox_scope {
+            app.insert_resource(crate::save_view::SandboxSession(game));
+        }
+        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>()
+            && ui.sandbox_scope != sandbox_scope
+        {
+            ui.sandbox_scope = sandbox_scope;
+            if let Some(assets) = ui.assets.as_mut() {
+                crate::sandbox::tool_display(assets, sandbox_scope);
+                assets.release_shots();
+                assets.set_shots_folder(crate::save_view::folder_for(sandbox_scope));
+            }
+            crate::save_view::refresh(&mut ui);
+        }
         app.insert_resource(WorldHere { alone });
         app.init_resource::<SelectedPower>();
         app.init_resource::<Loading>();
         crate::report::game_started(app);
         let view_clock = ViewClock::new(last.clone());
         app.insert_resource(Authority {
+            sandbox_scope,
             seat,
             world: WorldSlot::new(world),
             stepper: None,
@@ -1826,6 +1848,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
 #[derive(SystemParam)]
 pub(crate) struct PlayerInput<'w, 's> {
     actions: Option<Res<'w, Actions>>,
+    keys: Option<Res<'w, ButtonInput<KeyCode>>>,
+    key_map: Option<Res<'w, crate::settings::KeyMap>>,
+    pads: crate::pad::Pads<'w, 's>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
     headless: Res<'w, Headless>,
     windows: Query<'w, 's, &'static CursorOptions, With<PrimaryWindow>>,
@@ -1926,14 +1951,53 @@ impl PlayerInput<'_, '_> {
         let headless = self.headless.0;
         // Photo mode gives the player's character no orders.
         let held = self.movie_up()
-            || self.screens.as_ref().is_some_and(|open| open.0)
+            || self.screens.as_ref().is_some_and(|open| open.is_open)
             || self.photo().is_some();
+        let spawning = !self.movie_up()
+            && self.photo().is_none()
+            && self.screens.as_ref().is_some_and(|open| open.live_overlay);
+        if spawning {
+            let mut actions = Actions::default();
+            actions.noclip = self.actions.as_ref().is_some_and(|actions| actions.noclip);
+            let map = self
+                .key_map
+                .as_deref()
+                .unwrap_or(crate::settings::KeyMap::defaults());
+            let bindings = map.read(self.keys.as_deref(), None);
+            let held = |action| {
+                f32::from(u8::from(
+                    bindings.iter().any(|(of, held, _)| *of == action && *held),
+                ))
+            };
+            actions.stick = Vec2::new(
+                held(Action::Right) - held(Action::Left),
+                held(Action::Forward) - held(Action::Backward),
+            )
+            .clamp_length_max(1.0);
+            let dead = self
+                .pad_feel
+                .as_deref()
+                .copied()
+                .unwrap_or_else(crate::pad::PadFeel::default)
+                .dead;
+            for (_, _, sticks) in self.pads.iter() {
+                let stick = crate::pad::rest(sticks.left, dead);
+                if stick.length_squared() > actions.stick.length_squared() {
+                    actions.stick = stick;
+                }
+            }
+            return Read {
+                actions: Some(actions),
+                turn: None,
+            };
+        }
         let grabbed = !self.movie_up() && grabbed(self.windows.iter());
         let actions = self
             .actions
             .as_deref()
             .filter(|_| {
                 !headless
+                    || self.actions.as_ref().is_some_and(|actions| actions.noclip)
                     || self
                         .scripted
                         .as_ref()
@@ -2131,7 +2195,7 @@ pub(crate) fn grab_cursor(
     if talking {
         return;
     }
-    let open = screens.is_some_and(|screens| screens.0);
+    let open = screens.is_some_and(|screens| screens.is_open);
     // A view mod's free cursor while its combat mode is on (View ABI v3).
     // An open screen, a conversation and photo mode come before it in the
     // cursor stack (`session::view_rig::cursor_owner`). While the mod holds
@@ -2280,7 +2344,11 @@ impl Controls {
 /// through the character's own eyes, so a gun raised to the eye fires along
 /// its sights.
 #[derive(Resource, Default)]
-pub struct CameraAim(pub [i8; 3], pub u16);
+pub struct CameraAim {
+    pub offset: [i8; 3],
+    pub holds: u16,
+    pub look: Option<sim::target::Look>,
+}
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
@@ -2377,6 +2445,18 @@ pub fn player_command(
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
+    }
+    if actions.noclip {
+        command.forward = (actions.stick.y * 127.0) as i8;
+        command.right = (actions.stick.x * 127.0) as i8;
+        command.up = actions.flight_up;
+        command.holds |= sim::holds::NOCLIP;
+        command.buttons &= !buttons::WALKING;
+        if actions.flight_speed == 2 {
+            command.holds |= sim::holds::NOCLIP_FAST;
+        } else if actions.flight_speed == 1 {
+            command.buttons |= buttons::WALKING;
+        }
     }
     command
 }
@@ -2974,6 +3054,8 @@ fn store(
         Some("You cannot save while an area loads.".to_string())
     } else if movie {
         Some("You cannot save during a movie.".to_string())
+    } else if authority.sandbox_scope.is_some() {
+        saves::sandbox_refusal(&snapshot, seat, authority.world.level())
     } else {
         saves::refusal(&snapshot, seat, authority.world.level())
     };
@@ -3006,6 +3088,7 @@ fn store(
             story: saves::STORY_SCHEMA,
         }),
         cheats: snapshot.cheats.used,
+        sandbox: authority.sandbox_scope.is_some(),
         mods: authority
             .world
             .saved_mods()
@@ -3029,7 +3112,8 @@ fn store(
     let world = save.encode();
     let copy_world = save.encode_without_authority();
     let story = saves::Story::of(&save, authority.world.level());
-    let root = crate::save_view::folder().ok_or("no folder for saves here")?;
+    let root =
+        crate::save_view::folder_for(authority.sandbox_scope).ok_or("no folder for saves here")?;
     let id = match slot {
         Slot::Named(slot) => {
             saves::write_encoded(&root, slot.as_deref(), &world, &meta, Some(&story))?
@@ -3367,12 +3451,13 @@ fn autosave(
         commands.remove_resource::<FromSave>();
     }
     let loaded = from_save || authority.installs.last().is_some_and(|last| last.reload);
-    // An arena's level is never saved (`saves::refusal`): none owed there.
+    // Only the persistent Sandbox can autosave an arena level.
     // Read from the scene's level: the world itself may be away, being
     // stepped (`sim_worker`), until `settle` below brings it home.
     let eligible = player.is_some_and(|player| player.0)
         && matches!(authority.source, Source::Live { .. })
-        && swap.is_none_or(|swap| swap.level.arena_rules().is_none())
+        && (authority.sandbox_scope.is_some()
+            || swap.is_none_or(|swap| swap.level.arena_rules().is_none()))
         && settings
             .is_some_and(|settings| settings.value(crate::settings::AUTOSAVE) == Some("true"));
     if due.observe(
@@ -3454,8 +3539,8 @@ fn reload_start(
     id: &str,
     loading: &mut Loading,
 ) -> Result<Option<u64>, String> {
-    let (save, meta) =
-        crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
+    let (save, meta) = crate::save_view::read_for(id, authority.sandbox_scope)
+        .map_err(|why| format!("The save does not load: {why}"))?;
     let request = authority
         .lifecycle
         .as_ref()
@@ -3515,7 +3600,8 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
 }
 
 /// Screens that allow stepping to continue while open (`loading` is not a menu).
-const LIVE_SCREENS: [&str; 5] = [
+const LIVE_SCREENS: [&str; 6] = [
+    "sandbox_spawn",
     "pazaak_game",
     "pazaak_setup",
     "pazaak_wager",
@@ -4524,13 +4610,39 @@ fn advance(
             }
             (_, own) => own,
         };
-        // The player's shots go where the middle of its screen looks.
+        // Sandbox placement follows the rendered camera, including in Classic mode.
         let own = match (&authority.source, &authority.driver, own) {
-            (Source::Live { .. }, Driver::Player(_), Some(command)) => Some(Command {
-                aim: camera_aim.0,
-                holds: command.holds | camera_aim.1,
-                ..command
-            }),
+            (Source::Live { .. }, Driver::Player(_), Some(mut command)) => {
+                command.aim = camera_aim.offset;
+                command.holds |= camera_aim.holds;
+                let picker = ui
+                    .as_deref()
+                    .is_some_and(|ui| ui.stack.has("sandbox_spawn"));
+                // Only a pointer-driven menu needs the frozen presentation ray.
+                // Live shots already have the unfiltered look command.
+                if authority.sandbox_scope.is_some()
+                    && picker
+                    && let Some(look) = camera_aim.look
+                    && let Some(body) = authority.last.standing(own_seat)
+                    && let Some(mut player) = body.player
+                {
+                    let forward = look.forward;
+                    player.view = [
+                        sim::math::atan2_deg(-forward[2], sim::math::flat_length(forward)),
+                        sim::math::atan2_deg(forward[1], forward[0]),
+                        0.0,
+                    ];
+                    command.angles = std::array::from_fn(|axis| {
+                        sim::math::degrees_to_short(player.view[axis])
+                            .wrapping_sub(player.view_offset[axis])
+                    });
+                    command.aim = sim::combat::mind::aim_for(
+                        &player,
+                        look.from.map(|metres| metres / collision::UNIT),
+                    );
+                }
+                Some(command)
+            }
             (_, _, own) => own,
         };
         authority.solo.command(tick, own);
@@ -4945,6 +5057,59 @@ fn advance(
         "sim".into(),
         serde_json::json!({
             "source": source,
+            "sandbox": authority.sandbox_scope.is_some(),
+            "sandbox_doors": authority.sandbox_scope.is_some().then(|| {
+                let objects = sim::Instances::in_snapshot(authority.world.level(), last);
+                last.entities.iter().filter_map(|entity| {
+                    let sim::Kind::Object(sim::module::ObjectKind::Door, index) = entity.kind else {
+                        return None;
+                    };
+                    let door = objects.get(index)?;
+                    let state = entity.object?;
+                    Some(serde_json::json!({
+                        "tag": door.tag,
+                        "state": state.state,
+                        "locked": state.locked(door.opens),
+                        "static": door.is_static_door(),
+                        "exit": door.exit().is_some(),
+                    }))
+                }).collect::<Vec<_>>()
+            }),
+            "sandbox_tool": authority.sandbox_scope.is_some().then(|| {
+                let equipped = last.own(Seat(0))
+                    .and_then(|own| last.worn(own.id.0, sim::inventory::slots::RIGHT_WEAPON));
+                let copies = last.goods.items.iter()
+                    .filter(|(_, item)| item.template == sim::inventory::TOOL_BLASTER)
+                    .count();
+                serde_json::json!({ "equipped": equipped, "copies": copies })
+            }),
+            "sandbox_actors": authority.sandbox_scope.is_some().then(|| {
+                let objects = sim::Instances::in_snapshot(authority.world.level(), last);
+                last.entities.iter().filter_map(|entity| {
+                    if last.in_party(entity) { return None; }
+                    let sheet = entity.sheet.as_ref()?;
+                    let fighter = entity.fighter.as_ref()?;
+                    let facts = objects.of_entity(entity)?;
+                    Some(serde_json::json!({
+                        "id": entity.id.0, "tag": facts.tag, "hp": sheet.max_hp,
+                        "fp": sheet.force_points(), "current_hp": fighter.hp,
+                        "feats": sheet.feats.rows().collect::<Vec<_>>(),
+                        "powers": sheet.powers.rows().collect::<Vec<_>>(), "faction": sheet.faction,
+                        "weapon": last.worn(entity.id.0, sim::inventory::slots::RIGHT_WEAPON),
+                        "off_weapon": last.worn(entity.id.0, sim::inventory::slots::LEFT_WEAPON),
+                    }))
+                }).collect::<Vec<_>>()
+            }),
+            "sandbox_progress": authority.sandbox_scope.is_some().then(|| {
+                let own = last.own(Seat(0));
+                serde_json::json!({
+                    "xp": last.progress.xp,
+                    "career": own.and_then(|entity| last.progress.careers.get(&entity.id.0)),
+                    "alignment": own.and_then(|entity| entity.sheet.as_ref()).map(|sheet| sheet.good_evil),
+                    "items": last.goods.items.len(),
+                })
+            }),
+            "arena": authority.world.level().arena_rules().is_some(),
             "step_async": authority.step_policy.async_queue,
             "hz": authority.setup.rate.hz(),
             "tick": last.tick,

@@ -294,3 +294,14 @@ summary = "A door or container has a {interaction.bashing.object_defence:bare} m
 source = "K1's executable"
 see = "sim::world::objects::stand_in"
 applies = ["kind:door", "kind:container"]
+
+[sandbox]
+title = "Sandbox Tools"
+
+[sandbox.tool_reach]
+name = "Tool Reach"
+value = 256.0
+unit = "m"
+range = [1.0, 1000.0]
+summary = "Sandbox tools can target ground or a character up to {interaction.sandbox.tool_reach:bare} metres away."
+source = "kjk Sandbox"

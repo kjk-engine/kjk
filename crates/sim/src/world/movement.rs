@@ -132,12 +132,14 @@ pub(super) fn restrict_seats(
         Res<remote::Remotes>,
     ),
     (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
+    mut sandbox_commands: ResMut<crate::sandbox::Commands>,
     avatars: Query<&Avatar>,
 ) {
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
     // commands pass untouched.
+    sandbox_commands.0.clear();
     let strip_seats: Vec<Seat> = inputs
         .0
         .iter()
@@ -147,7 +149,16 @@ pub(super) fn restrict_seats(
     for seat in strip_seats {
         if let Some(mut command) = inputs.0.get(seat).copied() {
             let before = command;
+            if scripts.state.sandbox.is_none() {
+                command.holds &= !(crate::input::holds::NOCLIP | crate::input::holds::NOCLIP_FAST);
+            }
+            if scripts.state.sandbox.is_some() && !held.world {
+                sandbox_commands.0.insert(seat, command);
+            }
             super::modes::strip_command(&mut command, &modes, held.world);
+            if scripts.state.sandbox.is_some() && before.holds & crate::input::holds::NOCLIP != 0 {
+                command.up = before.up;
+            }
             if command != before {
                 inputs.0.insert(seat, command);
                 seat_inputs.insert(seat, command);
@@ -359,7 +370,7 @@ pub(super) fn ready_grenades(
 /// every player keeps its state: nothing it does there can meet a player
 /// before the next authority snapshot corrects it, and its moves are most
 /// of what re-stepping costs (the authority moves everyone).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
     (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
@@ -390,9 +401,9 @@ pub(super) fn move_actors(
         ResMut<super::sim_v7::ModCombatExchangeBuffer>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (driven, scripts, held, talking, fight, made_faces, personas, rules, rulebook): (
+    (driven, mut scripts, held, talking, fight, made_faces, personas, rules, rulebook): (
         Res<Driven>,
-        Res<scripts::Scripts>,
+        ResMut<scripts::Scripts>,
         Res<scene::Held>,
         Res<Talking>,
         Res<InCombat>,
@@ -414,6 +425,7 @@ pub(super) fn move_actors(
         &mut Fighting,
     )>,
 ) {
+    let scripts = &mut *scripts;
     let rulebook: &rules::RuleBook = &rulebook.0;
     let states = door_states(&level.0, &objects);
     let lent = lent(&scripts.state.party);
@@ -1028,6 +1040,90 @@ pub(super) fn move_actors(
             let sheet = (!creature).then(|| sheet_of(sheet, object));
             slowed_to_aim_with_rules(command, fighter, sheet.as_ref(), now, rulebook)
         };
+        let sandbox = scripts.state.sandbox.is_some();
+        let flight = sandbox
+            && keyed.is_some()
+            && !held
+            && fighting.0.alive()
+            && command.holds & crate::input::holds::NOCLIP != 0;
+        let flight_step = flight.then(|| {
+            let angles = motion::view_of_with_rules(command.angles, player.0.view_offset, rulebook);
+            let (forward, right, _) = math::angle_vectors(angles);
+            let mut direction =
+                math::scale(forward, f32::from(command.forward) / f32::from(i8::MAX));
+            direction = math::mad(
+                direction,
+                f32::from(command.right) / f32::from(i8::MAX),
+                right,
+            );
+            direction[2] += f32::from(command.up) / f32::from(i8::MAX);
+            let running = command.buttons & buttons::WALKING == 0;
+            let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
+                &fighting.0,
+                player.0.run_speed / rulebook.movement.ground.base_speed,
+                clock.time_ms,
+                rulebook,
+            );
+            let speed = if command.holds & crate::input::holds::NOCLIP_FAST != 0 {
+                rulebook.movement.noclip.fast_speed
+            } else {
+                rates().map_or(player.0.run_speed * UNIT, |rates| {
+                    walk::kotor_speed_with_rules(rates, multiplier, running, rulebook)
+                })
+            };
+            let distance = speed * clock.msec as f32 / (1000.0 * UNIT);
+            command.forward = 0;
+            command.right = 0;
+            command.up = 0;
+            walk::Stepped {
+                origin: math::mad(
+                    player.0.origin,
+                    distance / math::length(direction).fmax(1.0),
+                    direction,
+                ),
+                // Carry the same normalized travel vector into airborne movement.
+                velocity: math::scale(
+                    direction,
+                    speed / (UNIT * math::length(direction).fmax(1.0)),
+                ),
+                yaw: angles[1],
+                legs: motion::Anim::BOTH_STAND1,
+                bumped: None,
+                door: None,
+                pushed: None,
+                slid: false,
+                pass_through: true,
+            }
+        });
+        if let Some(sandbox) = scripts.state.sandbox.as_mut()
+            && (flight || sandbox.is_flying(id.0.0))
+        {
+            let origin = player.0.origin;
+            let safe = level
+                .0
+                .arena_rules()
+                .is_none_or(|arena| origin[2] >= arena.pit / UNIT)
+                && level.0.with(states.as_deref(), |world| {
+                    world.fits(
+                        scale(origin, UNIT),
+                        &collision::Shape::Upright(motion::body_box(player.0.maxs_z)),
+                        Contents::PLAYER_SOLID,
+                    )
+                });
+            if flight {
+                if safe || !sandbox.is_flying(id.0.0) {
+                    sandbox.flying.insert(id.0.0, origin);
+                }
+            } else if let Some(previous) = sandbox.flying.remove(&id.0.0) {
+                if !safe {
+                    player.0.origin = previous;
+                    player.0.velocity = [0.0; 3];
+                }
+                // Flight supplied real momentum, unlike a scripted walker step.
+                player.0.flags &= !motion::motion_flags::CARRIED;
+                player.0.ground = None;
+            }
+        }
         // The rules this body plays by: JA's in a scene (`saber_rules`).
         let session = *rules;
         let rules = scene_held.saber_rules(&talking.0, id.0, session.0);
@@ -1174,73 +1270,75 @@ pub(super) fn move_actors(
         let mind_waits = fighting.0.mind.waits_at_shut;
         let opens_held = avatar.is_none_or(|a| a.0 != LEADER_SEAT)
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
-        let stepped = kotor.and_then(|rates| {
-            let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
-                &fighting.0,
-                player.0.run_speed / rulebook.movement.ground.base_speed,
-                clock.time_ms,
-                rulebook,
-            );
-            let (link_caps, eff_run_mps) = super::ground_nav::actor_link_caps(
-                Some(rates),
-                &fighting.0,
-                &player.0,
-                is_legless,
-                walk_only,
-                stealth_walk,
-                fighting.0.mind.wandering,
-                modes.ground_nav(),
-                clock.time_ms,
-                rulebook,
-            );
-            let walker = fighting.0.mind.walker.as_mut()?;
-            let moves = command.forward != 0 || command.right != 0;
-            let run = command.buttons & buttons::WALKING == 0;
-            let speed = if moves {
-                walk::kotor_speed_with_rules(rates, multiplier, run, rulebook)
-            } else {
-                0.0
-            };
-            walker.give_up_unable(&command, speed);
-            // The doors as this body may open them: none, for the party
-            // while the world is held (S4), unless a companion is following
-            // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
-            let doors = |index: u32| match object_state(index) {
-                state if party && held && !opens_held => walk::opening_none(state),
-                state => state,
-            };
-            let walled = walk::Walled {
-                doors: &doors,
-                walled: &made_faces.0,
-            };
-            // A script's move to an object waits at a door that will not
-            // open for it (`walk::ThroughShut`).
-            let waits = mind_waits
-                || crate::script::actions::walks_to_doors(
-                    scripts.state.actions.get(&id.0.0),
-                    false,
+        let stepped = flight_step.or_else(|| {
+            kotor.and_then(|rates| {
+                let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
+                    &fighting.0,
+                    player.0.run_speed / rulebook.movement.ground.base_speed,
+                    clock.time_ms,
+                    rulebook,
                 );
-            let through_shut = walk::ThroughShut(&walled, waits);
-            let ways =
-                walk::WithLinks::new(&through_shut, link_caps, modes.ground_nav(), eff_run_mps);
-            let ctx = walk::KotorStepCtx {
-                now_ms: clock.time_ms,
-                allow_reroute: true,
-                allow_stage2,
-            };
-            #[cfg(feature = "probes")]
-            if active_move.is_some() {
-                walk::reset_replans();
-            }
-            let out = walk::kotor_step_at_with_rules(
-                &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, &ways, ctx,
-                rulebook,
-            );
-            #[cfg(feature = "probes")]
-            if active_move.is_some() {
-                step_replans = walk::take_replans();
-            }
-            out
+                let (link_caps, eff_run_mps) = super::ground_nav::actor_link_caps(
+                    Some(rates),
+                    &fighting.0,
+                    &player.0,
+                    is_legless,
+                    walk_only,
+                    stealth_walk,
+                    fighting.0.mind.wandering,
+                    modes.ground_nav(),
+                    clock.time_ms,
+                    rulebook,
+                );
+                let walker = fighting.0.mind.walker.as_mut()?;
+                let moves = command.forward != 0 || command.right != 0;
+                let run = command.buttons & buttons::WALKING == 0;
+                let speed = if moves {
+                    walk::kotor_speed_with_rules(rates, multiplier, run, rulebook)
+                } else {
+                    0.0
+                };
+                walker.give_up_unable(&command, speed);
+                // The doors as this body may open them: none, for the party
+                // while the world is held (S4), unless a companion is following
+                // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+                let doors = |index: u32| match object_state(index) {
+                    state if party && held && !opens_held => walk::opening_none(state),
+                    state => state,
+                };
+                let walled = walk::Walled {
+                    doors: &doors,
+                    walled: &made_faces.0,
+                };
+                // A script's move to an object waits at a door that will not
+                // open for it (`walk::ThroughShut`).
+                let waits = mind_waits
+                    || crate::script::actions::walks_to_doors(
+                        scripts.state.actions.get(&id.0.0),
+                        false,
+                    );
+                let through_shut = walk::ThroughShut(&walled, waits);
+                let ways =
+                    walk::WithLinks::new(&through_shut, link_caps, modes.ground_nav(), eff_run_mps);
+                let ctx = walk::KotorStepCtx {
+                    now_ms: clock.time_ms,
+                    allow_reroute: true,
+                    allow_stage2,
+                };
+                #[cfg(feature = "probes")]
+                if active_move.is_some() {
+                    walk::reset_replans();
+                }
+                let out = walk::kotor_step_at_with_rules(
+                    &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, &ways, ctx,
+                    rulebook,
+                );
+                #[cfg(feature = "probes")]
+                if active_move.is_some() {
+                    step_replans = walk::take_replans();
+                }
+                out
+            })
         });
         // Alive, out of a fight and still: what may stand `tucked` below.
         let at_ease = fighting.0.alive()
@@ -1662,6 +1760,9 @@ pub(super) fn move_actors(
                     rulebook,
                 );
             });
+            if flight {
+                player.0.ground = None;
+            }
             // A shut door it stopped at is run into, as a move_body walker runs
             // into one (a creature opens it, `interact`).
             stepped.door.into_iter().collect()

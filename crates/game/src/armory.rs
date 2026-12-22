@@ -295,10 +295,32 @@ impl Armory {
         Some(AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let resolver = resources.get().ok_or("no resources")?;
-            let found = {
+            let owners = worn.each_ref().map(|template| {
+                template
+                    .as_deref()
+                    .and_then(|template| resources.owner(template))
+            });
+            let mut found = {
                 let mut cache = cache.lock().map_err(|_| "the model cache lock")?;
-                weapons::sheet_models(&resolver, &mut cache, &sheet, &worn)?
+                let mut shared = sheet;
+                for (slot, owner) in owners.iter().enumerate() {
+                    if owner.is_some() {
+                        shared.weapons[slot] = None;
+                    }
+                }
+                weapons::sheet_models(&resolver, &mut cache, &shared, &worn)?
             };
+            for (slot, owner) in owners.iter().enumerate() {
+                if let Some(owner) = owner {
+                    let mut own = sheet;
+                    own.weapons[1 - slot] = None;
+                    // Identical model resrefs can name different assets in
+                    // separate modules, so keep this lookup separate.
+                    let mut local_cache = BTreeMap::new();
+                    found[slot] =
+                        weapons::sheet_models(owner, &mut local_cache, &own, &worn)?[slot].take();
+                }
+            }
             if found.iter().all(Option::is_none) && sheet.weapons.iter().any(Option::is_some) {
                 return Err(format!("no weapon model ({worn:?})"));
             }
@@ -317,7 +339,12 @@ impl Armory {
                 &sabers,
                 &mut Vec::new(),
             );
-            let (mut textures, missing) = viewer::drawn_textures(&resolver, &area_data, &models);
+            let (mut textures, mut missing) = viewer::drawn_textures(&resolver, &area_data, &models);
+            for owner in owners.iter().flatten() {
+                let (local, _) = viewer::drawn_textures(owner, &area_data, &models);
+                textures.extend(local);
+            }
+            missing.retain(|name| !textures.contains_key(name));
             textures.extend(blade_textures);
             Ok(Ready {
                 models,
@@ -340,6 +367,7 @@ pub fn arm<H: RenderHub>(
     armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
     scene: (Res<SceneSwap>, PrimaryScene),
+    sandbox: Option<Res<crate::save_view::SandboxSession>>,
     roots: Query<Entity, With<SceneRoot>>,
     held: (ResMut<Rearms>, ResMut<LiveBlades>),
     commands: Commands,
@@ -348,7 +376,7 @@ pub fn arm<H: RenderHub>(
 ) {
     let models = H::Models::models(&mut models);
     arm_with(
-        armory, presented, scene, roots, held, commands, models, facts,
+        armory, presented, scene, roots, held, commands, models, facts, sandbox.is_some(),
     );
 }
 
@@ -362,6 +390,7 @@ fn arm_with(
     mut commands: Commands,
     models: &mut dyn SpawnModels,
     mut facts: ResMut<DumpFacts>,
+    sandbox: bool,
 ) {
     let armory = &mut *armory;
     // A new scene holds the composed weapons again; loads under way are
@@ -421,7 +450,7 @@ fn arm_with(
             continue;
         }
         let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
-        if let Some(task) = armory.load(*sheet, worn, area_data) {
+        if let Some(task) = armory.load(*sheet, if sandbox { worn } else { [None, None] }, area_data) {
             let draws = changed
                 || armory
                     .here

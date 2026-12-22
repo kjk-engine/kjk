@@ -401,7 +401,7 @@ fn leave(
         at: bag.at,
         yaw: bag.yaw,
         kept: None,
-        reach: crate::install::JUMP,
+        placement: crate::script::Placement::Search(crate::install::JUMP),
     });
 }
 

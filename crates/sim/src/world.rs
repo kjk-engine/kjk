@@ -1969,6 +1969,8 @@ fn integrate(clock: Res<Clock>, mut moving: Query<&mut Motion>) {
 /// as it went (`Leaving`), until it has been drawn its time.
 #[allow(clippy::type_complexity)]
 fn expire(
+    mut scripts: ResMut<scripts::Scripts>,
+    ids: Query<&Id>,
     clock: Res<Clock>,
     mut commands: Commands,
     mut leaving: ResMut<Leaving>,
@@ -1982,6 +1984,12 @@ fn expire(
     for (entity, mut life) in &mut lives.p0() {
         life.left_ms = life.left_ms.saturating_sub(clock.msec);
         if life.left_ms == 0 {
+            if let Some(sandbox) = &mut scripts.state.sandbox
+                && let Ok(id) = ids.get(entity)
+            {
+                sandbox.actors.remove(&id.0.0);
+                sandbox.held.remove(&id.0.0);
+            }
             commands.entity(entity).despawn();
             if let Some(Going::Departs(departure)) = life.going {
                 gone.push((entity, departure));

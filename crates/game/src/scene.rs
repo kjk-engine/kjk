@@ -684,7 +684,7 @@ pub fn fly(
         return;
     }
     let walk = crate::walk::on();
-    if walk && screens.is_some_and(|open| open.0) {
+    if walk && screens.is_some_and(|open| open.is_open) {
         return;
     }
     let grabbed = walk

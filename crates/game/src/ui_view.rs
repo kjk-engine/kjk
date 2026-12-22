@@ -62,6 +62,7 @@ pub struct Ui {
     pub stack: Stack,
     pub assets: Option<GuiAssets>,
     pub vm: ViewModel,
+    pub(crate) sandbox_scope: Option<vfs::Game>,
     pub(crate) layers: Vec<DrawList>,
     /// Semantic role of each entry in `layers` (1:1 with `layers`, Phase 3.3a).
     pub(crate) layer_roles: Vec<ui::over_play::LayerRole>,
@@ -195,6 +196,7 @@ impl Ui {
             stack,
             assets,
             vm,
+            sandbox_scope: None,
             layers: Vec::new(),
             layer_roles: Vec::new(),
             scripted: Vec::new(),
@@ -290,7 +292,10 @@ pub struct UiIntents(pub Vec<Intent>);
 
 /// Whether a screen is open (the character idles, the cursor is free).
 #[derive(Resource, Default)]
-pub struct UiOpen(pub bool);
+pub struct UiOpen {
+    pub is_open: bool,
+    pub live_overlay: bool,
+}
 
 /// The camera that composites the screens over the world, the window's
 /// size (what the screens are laid out in).
@@ -658,7 +663,7 @@ pub(crate) fn return_to_menu(world: &mut World, notice: Option<String>) {
         kotor.0 = false;
     }
     if let Some(mut open) = world.get_resource_mut::<UiOpen>() {
-        open.0 = true;
+        open.is_open = true;
     }
     if let Some(mut drawn) = world.get_resource_mut::<Drawn>() {
         drawn.fresh = REDRAWN;
@@ -1179,6 +1184,8 @@ fn requests(
         mut rtwp_debug,
         mut scripted_ptr,
         mut scripted_q,
+        mut _keyboard,
+        mut noclip,
     ): (
         Option<ResMut<crate::console_view::Overlay>>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
@@ -1187,9 +1194,12 @@ fn requests(
         Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
+        Option<ResMut<ButtonInput<KeyCode>>>,
+        Option<ResMut<crate::pad::Noclip>>,
     ),
 ) {
     use sim::script::dialogue::Pick;
+    let _ = &mut _keyboard;
     let ui = &mut *ui;
     let mut answer = |pick: Pick| {
         if let Some(replies) = replies.as_deref_mut() {
@@ -1199,6 +1209,35 @@ fn requests(
     for request in std::mem::take(&mut pending.0) {
         let words: Vec<&str> = request.iter().map(String::as_str).collect();
         match words.as_slice() {
+            ["noclip"] => {
+                if let Some(state) = noclip.as_mut() {
+                    state.toggle = true;
+                }
+            }
+            #[cfg(feature = "probes")]
+            ["physical", edge @ ("down" | "up"), name] => {
+                let key = match *name {
+                    "F8" => Some(KeyCode::F8),
+                    "F6" => Some(KeyCode::F6),
+                    "ControlLeft" => Some(KeyCode::ControlLeft),
+                    "Q" => Some(KeyCode::KeyQ),
+                    "N" => Some(KeyCode::KeyN),
+                    "Space" => Some(KeyCode::Space),
+                    "E" => Some(KeyCode::KeyE),
+                    "W" => Some(KeyCode::KeyW),
+                    "A" => Some(KeyCode::KeyA),
+                    "S" => Some(KeyCode::KeyS),
+                    "D" => Some(KeyCode::KeyD),
+                    _ => None,
+                };
+                if let (Some(key), Some(keyboard)) = (key, _keyboard.as_mut()) {
+                    if *edge == "down" {
+                        keyboard.press(key);
+                    } else {
+                        keyboard.release(key);
+                    }
+                }
+            }
             ["open", name] => {
                 if !ui.stack.open(name, &ui.vm) {
                     warn!(target: "console", "ui: no screen {name}");
@@ -1528,7 +1567,10 @@ fn step(
     (keys, mouse): Buttons,
     (mut typed, mut wheel): (MessageReader<KeyboardInput>, MessageReader<MouseWheel>),
     gamepads: crate::pad::Pads,
-    pad_map: Option<Res<crate::pad::PadMap>>,
+    (pad_map, key_map): (
+        Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::settings::KeyMap>>,
+    ),
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Camera, With<UiCamera>>,
     time: Res<Time>,
@@ -1601,6 +1643,50 @@ fn step(
         Some(kept) if size.x < 1.0 || size.y < 1.0 || scale_factor <= 0.0 => kept,
         _ => *sized.insert((size, scale_factor)),
     };
+    let picker = crate::settings::Action::SandboxPicker;
+    let key_map = key_map
+        .as_deref()
+        .unwrap_or(crate::settings::KeyMap::defaults());
+    let picker_pad = pad_map.as_deref().unwrap_or(crate::pad::PadMap::defaults());
+    let god = crate::settings::Action::SandboxGod;
+    let hint = |action| match actions.as_deref().map(|a| a.device) {
+        Some(crate::pad::Device::Pad(kind)) => {
+            picker_pad.chord(action).map(|chord| kind.chord(chord))
+        }
+        _ => key_map.binding(action).map(|binding| binding.name()),
+    };
+    ui.vm.sandbox_picker_hint = ui.sandbox_scope.and_then(|_| hint(picker));
+    ui.vm.sandbox_god_hint = ui.sandbox_scope.and_then(|_| hint(god));
+    let (picker_pressed, god_pressed) =
+        if ui.sandbox_scope.is_some() && !blind && presented.is_some() {
+            let bindings = key_map.read(keys.as_deref(), mouse.as_deref());
+            let pressed = |action| {
+                bindings.iter().any(|(a, _, down)| *a == action && *down)
+                    || picker_pad.chord(action).is_some_and(|chord| {
+                        gamepads.iter().any(|(_, pad, _)| {
+                            crate::settings::ModPadMap::chord_just_pressed_with_modifier(
+                                chord,
+                                pad,
+                                picker_pad.modifier(),
+                            )
+                        })
+                    })
+            };
+            (pressed(picker), pressed(god))
+        } else {
+            (false, false)
+        };
+    if god_pressed && !ui.stack.is_open() {
+        intents.0.push(Intent::SandboxToggleGod);
+    }
+    if picker_pressed {
+        if ui.stack.has("sandbox_spawn") {
+            ui.stack.close("sandbox_spawn");
+        } else if !ui.stack.is_open() {
+            let view = &mut *ui;
+            view.stack.open("sandbox_spawn", &view.vm);
+        }
+    }
     // KOTOR 2's status summary waiting for its OK, shown over play: it
     // takes the keys, the pads and the pointer (`summary_input`).
     let talking = replies.as_ref().is_some_and(|replies| replies.active);
@@ -1702,7 +1788,7 @@ fn step(
             menu_key.write(MenuKeyPressed);
         }
     }
-    ui.stack.veil_world = presented.is_some();
+    ui.stack.veil_world = presented.is_some() && !ui.stack.has("sandbox_spawn");
     // The screens that the setting leaves out. The list is compared in
     // place and rebuilt only when it differs.
     let shut = || shut_screens(screens.as_deref());
@@ -1777,6 +1863,47 @@ fn step(
                 "window": [size.x, size.y],
                 "scale_factor": scale_factor,
                 "hud_hidden": ui.hud_hidden,
+                "sandbox_picker": ui.stack.top().filter(|screen| screen.0 == "sandbox_spawn").map(|_| {
+                    ["LBL_PLANETNAME", "LBL_NPC_VARIANT", "LBL_NPC_APPEARANCE", "BTN_NPC_FACTION",
+                     "BTN_NPC_AI", "BTN_NPC_TARGET", "LBL_NPC_LEVEL_HEALTH", "LBL_NPC_FORCE_FEATS"].into_iter().map(|tag| {
+                        ui.stack.text_of(tag, &ui.vm).map(|text| String::from_utf8_lossy(&text).into_owned())
+                    }).collect::<Vec<_>>()
+                }),
+                "covers_world": ui.stack.covers_world(),
+                "combat_debug": ui.vm.arena_panel.is_some(),
+                "sandbox_god": ui.vm.sandbox_god,
+                "sandbox_god_hint": ui.vm.sandbox_god_hint,
+                "sandbox_picker_hint": ui.vm.sandbox_picker_hint,
+                "map_picture": ui.vm.map.as_ref().and_then(|map| map.picture.as_ref()),
+                "sandbox_characters": ui.stack.has("sandbox_character").then(|| ui.vm.sandbox_characters.iter().map(|save| &save.label).collect::<Vec<_>>()),
+                "sandbox_weapon_lists": ui.stack.has("sandbox_spawn").then(|| {
+                    ["LB_NPC_WEAPONS", "LB_NPC_MAIN_HAND", "LB_NPC_OFF_HAND"].into_iter().filter_map(|tag| {
+                        let list = ui.stack.state_of(tag, &ui.vm)?.list?;
+                        Some((tag, list.rows.into_iter().map(|row| {
+                            serde_json::json!([String::from_utf8_lossy(&row.text), row.icon])
+                        }).collect::<Vec<_>>()))
+                    }).collect::<std::collections::BTreeMap<_, _>>()
+                }),
+                "sandbox_weapon_colours": ui.stack.has("sandbox_spawn").then(|| {
+                    ["LBL_NPC_SINGLE_COLOUR", "LBL_NPC_MAIN_COLOUR", "LBL_NPC_OFF_COLOUR"].map(|tag| {
+                        ui.stack.state_of(tag, &ui.vm).filter(|state| !state.hidden)
+                            .and_then(|state| state.text).map(|text| String::from_utf8_lossy(&text).into_owned())
+                    })
+                }),
+                "sandbox_roster_view": ui.stack.top().filter(|screen| screen.0 == "sandbox_spawn").and_then(|_| ui.stack.list_at("LB_GAMES")),
+                "sandbox_roster": ui.stack.has("sandbox_spawn").then(|| {
+                    ui.vm.sandbox_npcs.iter().map(|npc| serde_json::json!({
+                        "name": npc.name,
+                        "template": fmt_odyssey::resref_of(&npc.template),
+                        "source_module": fmt_odyssey::module_of(&npc.template),
+                        "category": format!("{:?}", npc.category),
+                        "faction": npc.faction,
+                        "loadout": npc.loadout,
+                        "combat": npc.combat_key,
+                        "appearance": npc.portrait,
+                        "weapons": npc.weapons,
+                    })).collect::<Vec<_>>()
+                }),
             }),
         );
     }
@@ -1785,7 +1912,13 @@ fn step(
     let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
-    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible) || scripted_free;
+    let spawn_overlay = ui
+        .stack
+        .top()
+        .is_some_and(|screen| screen.0 == "sandbox_spawn");
+    let free = spawn_overlay
+        || cursors.iter().next().is_some_and(|cursor| cursor.visible)
+        || scripted_free;
     ui.over.hud.float.tick(time.delta_secs());
     ui.float_pointer = input.pointer.filter(|_| free);
     let window = (size.x, size.y);
@@ -1886,12 +2019,14 @@ fn step(
     // mouse looks, the cursor held); on its pazaak icon, watching its
     // player's match instead; on the minimap, the map page; on the solo
     // mode button, the end of solo mode. A hidden HUD takes no click.
+    let accepts_hud_click =
+        !ui.stack.is_open() || (spawn_overlay && ui.stack.under_pointer(&ui.vm, &input).is_none());
     // A right click or a wheel turn on a HUD control with `on_right_click`,
     // `on_wheel_up` or `on_wheel_down` (UI Data Bus v2) goes the same way.
     hud_events.captured = false;
     let pointing = input
         .pointer
-        .filter(|_| free && composed.hud_shown && !ui.stack.is_open());
+        .filter(|_| free && composed.hud_shown && accepts_hud_click);
     if let Some(point) = pointing {
         let right = mouse
             .as_deref()
@@ -1951,6 +2086,10 @@ fn step(
                 ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
                 ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
                 ui::hud_layer::Click::Solo => solo.0 = true,
+                ui::hud_layer::Click::SandboxSpawn => {
+                    ui.stack.open("sandbox_spawn", &ui.vm);
+                }
+                ui::hud_layer::Click::SandboxGod => intents.0.push(Intent::SandboxToggleGod),
                 // Opened above (`hud_click`).
                 ui::hud_layer::Click::Map
                 | ui::hud_layer::Click::Hud(
@@ -2007,12 +2146,16 @@ fn step(
     ui.layer_roles = layer_roles;
     // In a window the summary waiting for its OK frees the pointer and
     // holds the player as a screen does, and so does the console.
-    open.0 = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
+    open.is_open = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
+    open.live_overlay = ui
+        .stack
+        .top()
+        .is_some_and(|screen| screen.0 == "sandbox_spawn");
     states.0.retain(|key, _| !key.starts_with("ui_"));
     for screen in ui.stack.screens() {
         states.0.insert(format!("ui_{}", screen.0), true);
     }
-    states.0.insert("ui".into(), open.0);
+    states.0.insert("ui".into(), open.is_open);
 }
 
 /// What is drawn over play, with its layouts as read, and what a frame of

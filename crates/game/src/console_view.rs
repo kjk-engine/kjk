@@ -1161,6 +1161,7 @@ fn run_lines(
     // The lobby is open, or a game is starting behind the loading screen.
     let lobby = ui.as_ref().is_some_and(|ui| ui.vm.lobby.is_some());
     let starting = ui.as_ref().is_some_and(|ui| ui.stack.has("loading"));
+    let sandbox_scope = ui.as_ref().and_then(|ui| ui.sandbox_scope);
     let assets = ui.as_mut().and_then(|ui| ui.assets.as_mut());
     let module = swap.as_ref().map(|swap| swap.level.name().to_string());
     let added = (assets.as_deref())
@@ -1225,7 +1226,7 @@ fn run_lines(
                     Effect::Ui(words) => screens.0.push(words),
                     Effect::Vfx(words) => visuals.0.push(words),
                     Effect::Saves => {
-                        for text in saves_listed() {
+                        for text in saves_listed(sandbox_scope) {
                             info!(target: "console", "{text}");
                             log.push(text, false);
                         }
@@ -1253,9 +1254,9 @@ fn run_lines(
                                 mark.0 = true;
                                 SessionIntent::Warp { module, arrival }
                             }
-                            commands::Start::Sandbox => SessionIntent::Sandbox,
+                            commands::Start::Sandbox => SessionIntent::SandboxQuickStart,
                             commands::Start::Load(id) => {
-                                if !save_exists(&id) {
+                                if !save_exists(&id, sandbox_scope) {
                                     let text = format!(
                                         "Save \"{id}\" not found. Type \"saves\" to list available saves."
                                     );
@@ -1271,7 +1272,7 @@ fn run_lines(
                             }
                             commands::Start::Host(save) => {
                                 if let Some(id) = &save
-                                    && !save_exists(id)
+                                    && !save_exists(id, None)
                                 {
                                     let text = format!(
                                         "Save \"{id}\" not found. Type \"saves\" to list available saves."
@@ -1347,20 +1348,20 @@ impl ModCommands {
 }
 
 /// The saves in the saves' folder, the latest first, with their metas.
-fn saves_found() -> Vec<(String, saves::Meta)> {
-    crate::save_view::folder().map_or_else(Vec::new, |root| saves::list(&root).saves)
+fn saves_found(scope: Option<vfs::Game>) -> Vec<(String, saves::Meta)> {
+    crate::save_view::folder_for(scope).map_or_else(Vec::new, |root| saves::list(&root).saves)
 }
 
 /// Whether a save has the number `id`.
-fn save_exists(id: &str) -> bool {
-    saves_found().iter().any(|(of, _)| of == id)
+fn save_exists(id: &str, scope: Option<vfs::Game>) -> bool {
+    saves_found(scope).iter().any(|(of, _)| of == id)
 }
 
 /// The `saves` command's lines: one for each save, the latest first, with
 /// its number, its name, its area, when it was saved and whether cheats
 /// were used.
-fn saves_listed() -> Vec<String> {
-    let found = saves_found();
+fn saves_listed(scope: Option<vfs::Game>) -> Vec<String> {
+    let found = saves_found(scope);
     if found.is_empty() {
         return vec!["No saved games found.".into()];
     }

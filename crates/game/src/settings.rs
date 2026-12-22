@@ -160,6 +160,10 @@ pub enum Action {
     /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
     /// which crouches only while held. A jump or a press of Crouch ends it.
     CrouchToggle,
+    Noclip,
+    SandboxPicker,
+    /// Toggle invulnerability only while a Sandbox world is active.
+    SandboxGod,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -280,7 +284,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 72] = [
     (
         Action::Forward,
         "forward",
@@ -740,6 +744,21 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
         false,
     ),
     (Action::Console, "console", "Console", None, false),
+    (Action::Noclip, "noclip", "Noclip", None, false),
+    (
+        Action::SandboxGod,
+        "sandbox_god",
+        "Sandbox God Mode",
+        Some(Input::Key(KeyCode::F6)),
+        false,
+    ),
+    (
+        Action::SandboxPicker,
+        "sandbox_picker",
+        "Sandbox Spawn Menu",
+        Some(Input::Key(KeyCode::F8)),
+        false,
+    ),
 ];
 
 /// Keys a binding may name, by the name the screens and the file use.

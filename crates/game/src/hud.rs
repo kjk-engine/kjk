@@ -925,13 +925,14 @@ fn show_parts(
         let map = scene.get().and_then(|scene| scene.map.as_ref());
         // KOTOR 2's feedback option "Mini Map" off hides the minimap.
         let minimap_on = ui::feedback::on(&ui.vm.settings, ui::feedback::MINIMAP);
+        let sandbox = ui.sandbox_scope.is_some();
         let minimap = swap
             .as_ref()
             .filter(|_| minimap_on)
             .and_then(|swap| swap.level.module())
             .zip(ui.assets.as_mut())
             .and_then(|(module, assets)| {
-                crate::map_view::minimap(assets, map, module, snapshot, entity)
+                crate::map_view::minimap(assets, map, module, snapshot, entity, sandbox)
             });
         if facts.wanted() {
             facts.0.insert(

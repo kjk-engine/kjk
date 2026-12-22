@@ -64,6 +64,7 @@ fn arena_for(seats: u8, rules: bool, mate: bool) -> Result<(SimWorld, Rules, u32
         yaw: entry.yaw,
         pit: -3.0,
         respawn_ms: RESPAWN_MS,
+        workbench: None,
         terminal: Some(super::arena::Terminal {
             at: [x + 1.0, y, z],
             yaw: entry.yaw,

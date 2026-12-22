@@ -13,9 +13,8 @@
 //! the gameplay page in its unused "reverse" box's place. Its rows are the
 //! saber rules a session played here plays by (`docs/SABER-RULES.md`), the
 //! duel options, the hilts KOTOR's lightsabers are drawn with, and co-op
-//! conversation joining. The main page's unused auto-pause button is Debug:
-//! the combat sandbox (only the main menu opens this page; play has its own,
-//! `options_in_game`).
+//! conversation joining. The main menu opens these options. Play opens
+//! `options_in_game`.
 
 use fmt_odyssey::gui::Control;
 
@@ -65,9 +64,6 @@ enum Role {
     OpenAs(&'static str, &'static str),
     /// A label of the layout's, saying ours.
     Text(&'static str),
-    /// A button labelled ours that starts the combat sandbox
-    /// (`SessionIntent::Sandbox`).
-    Sandbox(&'static str),
     /// Shown, not usable yet.
     Greyed,
     /// The role given, drawn grayed and not usable while the setting
@@ -341,8 +337,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
-    Text, Toggle, ToggleAs, Unless,
+    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Slider, Stepped, Text, Toggle,
+    ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -1221,7 +1217,7 @@ const PAGES: [Spec; 17] = [
                 INTERFACE_BUTTON,
                 OpenAs("options_interface", strings::INTERFACE),
             ),
-            ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
+            ("BTN_AUTOPAUSE", Hidden),
             ("BTN_BACK", Back),
         ],
         first: "BTN_GAMEPLAY",
@@ -2762,7 +2758,7 @@ impl Page {
                 value: Some(number(vm, key)),
                 ..ControlState::default()
             },
-            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
+            Some(OpenAs(_, label) | Text(label)) => ControlState {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
@@ -2842,10 +2838,6 @@ impl Page {
                 out.push(Intent::Setting(key.into(), choices[next].0.into()));
             }
             Some(Open(screen) | OpenAs(screen, _)) => out.push(Intent::Open(screen)),
-            Some(Sandbox(_)) => out.extend([
-                Intent::CloseAll,
-                Intent::Session(crate::intent::SessionIntent::Sandbox),
-            ]),
             Some(Back) => out.push(Intent::Close),
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
             _ => {}

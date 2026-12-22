@@ -46,6 +46,12 @@ pub mod combatant_flags {
     /// character, or the companion who leads the party in its place. While a
     /// companion leads, the seat's own character does not carry this flag.
     pub const PLAYER_CONTROLLED: u16 = 1 << 6;
+    /// An independent combatant allied with the party.
+    pub const ALLY: u16 = 1 << 7;
+    /// Excluded from taking combat turns, still a valid target.
+    pub const PASSIVE: u16 = 1 << 8;
+    /// May fight independent allies but never target a party member.
+    pub const IGNORE_PARTY: u16 = 1 << 9;
 }
 
 /// Actor state flags in [`SimActorSummary::actor_flags`].

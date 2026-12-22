@@ -1187,9 +1187,6 @@ pub(crate) fn anew(
         .iter()
         .filter_map(|&index| {
             let object = instances.get(index)?;
-            if level.skips_creatures() && object.kind == ObjectKind::Creature {
-                return None;
-            }
             Some(placed(ids.take()?, index, object))
         })
         .collect();

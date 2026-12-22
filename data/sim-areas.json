@@ -68,6 +68,7 @@
       "world/jams",
       "world/minigame",
       "world/arena/",
+      "sandbox",
       "world/cheats"
     ],
     "shared": [

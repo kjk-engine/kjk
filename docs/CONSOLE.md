@@ -14,7 +14,7 @@ prints it as JSON.
 
 ## Cheats & Permissions
 
-Commands marked **Cheat.** always work on Debug Mode and combat test
+Commands marked **Cheat.** always work in Sandbox and on combat test
 maps. In normal play they require cheats to be enabled:
 
 - **Solo:** enabled when Console is bound in Key Mapping, or when
@@ -34,6 +34,12 @@ cheat commands via `kjkconsole.2da` (`docs/MODS.md`); list them with
 `mods commands`.
 
 ## General
+
+### `noclip`
+
+Toggle player flight through collision in Sandbox.
+
+Available: in-game. Example: `noclip`
 
 ### `help [NAME]`
 
@@ -111,11 +117,11 @@ Available: in-game. Cheat. Example: `alignment 100`
 
 ### `restore`
 
-Reset your character to the Debug Mode default with full Vitality and Force.
+Reset your character to the combat arena default with full Vitality and Force.
 
 Aliases: `arena restore`.
 
-Available: Debug Mode / combat test maps. Cheat. Example: `restore`
+Available: Sandbox / combat test maps. Cheat. Example: `restore`
 
 ### `down DEATH`
 
@@ -123,7 +129,7 @@ Play death animation DEATH (1-19) on your character. You stand back up after 7 s
 
 Aliases: `arena down`.
 
-Available: Debug Mode / combat test maps. Cheat. Example: `down 4`
+Available: Sandbox / combat test maps. Cheat. Example: `down 4`
 
 ### `giveitem TEMPLATE [COUNT]`
 
@@ -191,7 +197,7 @@ Remove all non-party creatures from the map.
 
 Aliases: `arena clear`.
 
-Available: Debug Mode / combat test maps. Cheat. Example: `clearfoes`
+Available: Sandbox / combat test maps. Cheat. Example: `clearfoes`
 
 ## Session
 
@@ -203,7 +209,7 @@ Available: anywhere. Cheat. Example: `warp tar_m02aa`
 
 ### `sandbox`
 
-Launch the Debug Mode combat sandbox.
+Start Sandbox on the Star Forge with a preset character.
 
 Available: main menu. Example: `sandbox`
 

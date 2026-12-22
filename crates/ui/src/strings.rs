@@ -9,6 +9,7 @@ pub const DLSS_CREDIT: &str = "with NVIDIA DLSS";
 pub const DLSS_CREDITS: &str =
     "NVIDIA DLSS\n\nNVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.";
 
+pub const SANDBOX: &str = "Sandbox";
 pub const SOLO: &str = "Solo";
 pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
@@ -967,4 +968,129 @@ pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
 /// The keys that answer a request (R5): "Y: accept   N: end".
 pub fn answers(accept: &[u8], end: &[u8]) -> Vec<u8> {
     [accept, b": accept   ", end, b": end"].concat()
+}
+
+/// Sandbox screens and HUD. Native class names come from the active talk table.
+pub mod sandbox {
+    use super::bytes;
+
+    pub const ADD_FEAT: &str = "Add Feat";
+    pub const ADD_POWER: &str = "Add Power";
+    pub const AI_OFF: &str = "AI: Off";
+    pub const AI_ON: &str = "AI: On";
+    pub const CANCEL: &str = "Cancel";
+    pub const CLEAR_ALL_NPCS: &str = "Clear All NPCs";
+    pub const CONFIRM_CLEAR: &str = "Are you sure? This will delete all spawned NPCs";
+    pub const CONTINUE: &str = "Continue";
+    pub const COPY_TO_TOOL_BLASTER: &str = "Copy to Tool Blaster";
+    pub const CREATE_CHARACTER: &str = "Create Character";
+    pub const CUSTOMIZE_NPCS: &str = "Customize NPCs";
+    pub const DEFAULT: &str = "Default";
+    pub const DELETE: &str = "Delete";
+    pub const DELETE_NPC: &str = "Delete NPC";
+    pub const DUAL_WIELD: &str = "Dual Wield";
+    pub const FEATS: &str = "Feats";
+    pub const FORCE_POWERS: &str = "Force Powers";
+    pub const FRIENDLY: &str = "Friendly";
+    pub const HOSTILE: &str = "Hostile";
+    pub const HOSTILITY_FRIENDLY: &str = "Hostility: Friendly";
+    pub const HOSTILITY_HOSTILE: &str = "Hostility: Hostile";
+    pub const HOSTILITY_KEEP_CURRENT: &str = "Hostility: Keep Current";
+    pub const LOADING_NPC_CATALOGUE: &str = "Loading NPC catalogue...";
+    pub const MAIN_HAND: &str = "Main Hand";
+    pub const MAP: &str = "Map";
+    pub const MODULE: &str = "Module";
+    pub const NEW_CHARACTER: &str = "New Character";
+    pub const NO: &str = "No";
+    pub const NO_NPC_SELECTED: &str = "No NPC selected";
+    pub const NO_NPC_TEMPLATES_AVAILABLE: &str = "No NPC templates available";
+    pub const NPCS: &str = "NPCs";
+    pub const CREATURE_DEFAULT: &str = "NPC Default";
+    pub const CREATURE_FEATS: &str = "NPC Feats";
+    pub const CREATURE_FORCE_POWERS: &str = "NPC Force Powers";
+    pub const OFF_HAND: &str = "Off Hand";
+    pub const PICK_A_CHARACTER: &str = "Pick a Character";
+    pub const REMOVE_FEAT: &str = "Remove Feat";
+    pub const REMOVE_POWER: &str = "Remove Power";
+    pub const SANDBOX_DESTINATION: &str = "Sandbox Destination";
+    pub const SELECT_FEAT: &str = "Select Feat";
+    pub const SELECT_FORCE_POWER: &str = "Select Force Power";
+    pub const SINGLE_TWO_HANDS: &str = "Single/Two-Hands";
+    pub const SPAWN: &str = "Spawn";
+    pub const TARGET_PLAYER_OFF: &str = "Target Player: Off";
+    pub const TARGET_PLAYER_ON: &str = "Target Player: On";
+    pub const USE_CHARACTER: &str = "Use Character";
+    pub const YES: &str = "Yes";
+
+    pub const TOOL: &[u8] = b"Tool Blaster";
+    pub const TOOL_DAMAGE: &[u8] = b"Damage: 0";
+    pub const TOOL_DESCRIPTION: &[u8] =
+        b"Sandbox tool. Copy an NPC from the spawn menu, then fire to place it. Deals no damage.";
+    pub fn delete_character(name: &str) -> String {
+        format!("Delete {name}?")
+    }
+    pub fn hp(value: u16) -> String {
+        format!("HP {value}")
+    }
+    pub fn fp(value: u16) -> String {
+        format!("FP {value}")
+    }
+    pub fn row(index: u16) -> String {
+        format!("Row {index}")
+    }
+    pub fn health(level: u8, health: u16) -> String {
+        format!("Level {level}    Health {health}")
+    }
+    pub fn feats(force: u16, feats: usize) -> String {
+        format!("FP {force}    Feats {feats}")
+    }
+    pub fn variant(index: usize, count: usize) -> String {
+        format!("Variant {index}/{count}")
+    }
+    pub fn look(index: usize, count: usize) -> String {
+        format!("Look {index}/{count}")
+    }
+    pub const COMPUTER: &str = "Sandbox Computer";
+    pub const NONE: &str = "None";
+    pub const BACK: &str = "Back";
+    pub const ALIGNMENT: &str = "Alignment";
+    pub const LEVELS: &str = "Level progression";
+    pub const LOG_OUT: &str = "Log out";
+    pub const CHANGE_MAP: &str = "Change Map";
+    pub const UNDO: &str = "Undo one level";
+    pub const RESET: &str = "Reset to level 1";
+    pub const SPAWN_MENU: &[u8] = b"Spawn Menu";
+    pub const GOD_ON: &[u8] = b"God Mode: ON";
+    pub const GOD_OFF: &[u8] = b"God Mode: OFF";
+
+    pub fn class_label(game: vfs::Game) -> &'static str {
+        if game == vfs::Game::Kotor2 {
+            "Prestige class"
+        } else {
+            "Jedi class"
+        }
+    }
+
+    pub fn class_status(game: vfs::Game, terminal: &crate::sandbox::Terminal) -> Vec<u8> {
+        let mut message = bytes("Starting class: ");
+        message.extend_from_slice(&terminal.starting);
+        message.extend(bytes(&format!("\n{}: ", class_label(game))));
+        message.extend_from_slice(terminal.second.as_deref().unwrap_or(NONE.as_bytes()));
+        message.extend(bytes(
+            "\nUndo levels in the second class before changing or clearing it.",
+        ));
+        message
+    }
+
+    pub fn alignment((current, maximum): (i32, u8)) -> Vec<u8> {
+        bytes(&format!(
+            "Current alignment: {current}\nDark side: 0. Light side: {maximum}."
+        ))
+    }
+
+    pub fn level(current: u8) -> Vec<u8> {
+        bytes(&format!(
+            "Current level: {current}\nUndo or reset levels while keeping your XP."
+        ))
+    }
 }

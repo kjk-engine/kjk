@@ -759,7 +759,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.pitch = 0.0;
         return;
     }
-    let open = input.screens.as_ref().is_some_and(|open| open.0)
+    let open = input.screens.as_ref().is_some_and(|open| open.is_open)
         || input.power_wheel.as_ref().is_some_and(|wheel| wheel.open);
     let Some(actions) = input.actions.as_deref().filter(|_| !open) else {
         orbit.held = false;

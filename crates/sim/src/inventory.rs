@@ -1517,3 +1517,6 @@ pub fn usable<'a>(
     };
     std::array::from_fn(|at| kept.get(at).copied())
 }
+
+/// Sandbox-only virtual weapon template.
+pub const TOOL_BLASTER: &str = "kjk_tool_blaster";

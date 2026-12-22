@@ -105,6 +105,10 @@ pub enum Click {
     Portrait(u32),
     /// The minimap (`hud::minimap_at`): the map page.
     Map,
+    /// The Sandbox God Mode button.
+    SandboxGod,
+    /// Open the Sandbox spawn menu.
+    SandboxSpawn,
     /// The solo mode button (`hud::solo_at`): the end of solo mode.
     Solo,
     /// A mod button with `on_press = "<sim_mod_id>:<input_id>"` on the HUD.
@@ -413,7 +417,11 @@ pub(crate) fn append_combat_markers(markers: &CombatMarkers<'_>, out: &mut DrawL
         use hud::{MIN_GAP, block_arcs, gap_px, hitmarker, reticle};
         let height = frame_at.1 as f32;
         let gap = vm.reticle.map_or(MIN_GAP * height / 1080.0, |shown| {
-            gap_px(shown.cone, shown.fov, height)
+            if shown.family == hud::Family::Tool {
+                MIN_GAP * height / 1080.0
+            } else {
+                gap_px(shown.cone, shown.fov, height)
+            }
         });
         // While the main character blocks with targeted blocks on, the arcs of
         // targeted blocks take the crosshair's place.
@@ -595,6 +603,22 @@ impl Hud {
     ) -> Option<Click> {
         let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
+        if vm.sandbox_god.is_some()
+            && let Some([left, top, width, height]) =
+                crate::screens::arena_panel::god_button_rect(&gui)
+            && (left..left + width).contains(&at[0])
+            && (top..top + height).contains(&at[1])
+        {
+            return Some(Click::SandboxGod);
+        }
+        if vm.sandbox_god.is_some()
+            && let Some([left, top, width, height]) =
+                crate::screens::arena_panel::spawn_button_rect(&gui)
+            && (left..left + width).contains(&at[0])
+            && (top..top + height).contains(&at[1])
+        {
+            return Some(Click::SandboxSpawn);
+        }
         // The floating target block renders visually on top of corner HUD
         // widgets (minimap, portraits, quick menu), so its clicks must win
         // whenever they overlap.

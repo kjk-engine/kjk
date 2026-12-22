@@ -11,16 +11,10 @@
 //! (`sheet`), carries every item K1 has (`gear`), and is back on
 //! its feet at the start `RESPAWN_MS` after going down. Keys
 //! (`ArenaPlugin`): F3 calls in the chosen foe ahead of the player, F4
-//! chooses the next in `ROSTER`, F6 turns god mode on or off, F7 takes
+//! chooses the next in `ROSTER`, F6 turns god mode on or off, Shift+F7 takes
 //! every foe away, and F10 toggles the Edit Character page; a panel under
 //! the minimap says so (`ui::screens::arena_panel`).
 //!
-//! The sandbox has the Debug Mode terminal too: KOTOR 1's Rakatan computer
-//! beside the arrival (`terminal`), which opens a page that changes a
-//! party member's class, level, attributes, skills and alignment
-//! (`crate::debug_terminal`). The console's table of commands gives the
-//! same orders as `level`, `attribute`, `skill`, `alignment` and `restore`
-//! (`crates/commands`, run by `crate::console_view`).
 //! The arena's player starts with one of every item (`gear`).
 
 use std::sync::Arc;
@@ -32,35 +26,6 @@ use sim::combat::Sheet;
 
 /// The module whose plan lends the arena K1's data.
 pub const BASE_MODULE: &str = "end_m01aa";
-/// The combat sandbox (`kjk play --stage sandbox`, the main menu options'
-/// Debug): the arena's Jedi, keys and panel in the Star Forge's viewing
-/// platform (Malak's hall), a dark floor lit in pools by its pods, trim and
-/// windows, so a fight's lights show; arriving at the player's own mark.
-pub const SANDBOX: &str = "sandbox";
-pub const SANDBOX_MODULE: &str = "sta_m45ad";
-pub const SANDBOX_ARRIVAL: &str = "sta_way_player";
-/// The Debug Mode terminal's name, shown when the player aims at it.
-pub const TERMINAL_NAME: &str = "Debug Terminal";
-/// Where the terminal stands from the player's arrival on the sandbox
-/// (metres ahead and to the left of the way the player faces), and how far
-/// it turns from facing the way the player faces (degrees).
-const TERMINAL_AHEAD: f32 = -2.5;
-const TERMINAL_LEFT: f32 = 3.0;
-const TERMINAL_TURN: f32 = 0.0;
-
-/// Where the Debug Mode terminal stands and the way it faces, for an
-/// arrival at `at` facing `yaw` (`Stage::with_debug_terminal`).
-pub fn terminal(at: [f32; 3], yaw: f32) -> ([f32; 3], f32) {
-    let (sin, cos) = sim::math::sin_cos_deg(yaw);
-    let [x, y, z] = at;
-    let place = [
-        x + cos * TERMINAL_AHEAD - sin * TERMINAL_LEFT,
-        y + sin * TERMINAL_AHEAD + cos * TERMINAL_LEFT,
-        z,
-    ];
-    (place, yaw + TERMINAL_TURN)
-}
-
 /// Half the floor's side (metres), and its walls' height.
 const HALF: f32 = 18.0;
 const WALL: f32 = 4.0;
@@ -188,6 +153,7 @@ pub fn rules() -> sim::arena::Rules {
         pit: PIT_FLOOR,
         respawn_ms: RESPAWN_MS,
         terminal: None,
+        workbench: None,
     }
 }
 
@@ -461,6 +427,7 @@ fn keys(
         if let Some(ui) = ui.as_mut() {
             ui.vm.arena = None;
             ui.vm.arena_panel = None;
+            ui.vm.sandbox_god = None;
         }
         return;
     };
@@ -478,6 +445,7 @@ fn keys(
     let photo_on = photo.is_some_and(|photo| photo.is_on());
     let console_on = ui.as_ref().is_some_and(|ui| ui.vm.console.is_some());
     let screen_open = ui.as_ref().is_some_and(|ui| ui.stack.is_open());
+    let sandbox = ui.as_ref().is_some_and(|ui| ui.sandbox_scope.is_some());
     let editing = ui
         .as_ref()
         .is_some_and(|ui| ui.stack.has(crate::debug_terminal::SCREEN));
@@ -494,7 +462,7 @@ fn keys(
             if keys.just_pressed(KeyCode::F4) {
                 chosen.foe = (chosen.foe + 1) % ROSTER.len();
             }
-            if keys.just_pressed(KeyCode::F6) {
+            if !sandbox && keys.just_pressed(KeyCode::F6) {
                 order(ArenaOrder::God);
             }
             // Require Shift+F7 so bare F7 remains free for SwitchCombatMode.
@@ -502,7 +470,8 @@ fn keys(
             if shift && keys.just_pressed(KeyCode::F7) {
                 order(ArenaOrder::Clear);
             }
-            if keys.just_pressed(KeyCode::F10)
+            if !sandbox
+                && keys.just_pressed(KeyCode::F10)
                 && let Some(ui) = ui.as_mut()
             {
                 let ui = &mut **ui;
@@ -523,12 +492,16 @@ fn keys(
     let Some(ui) = ui.as_mut() else {
         return;
     };
+    ui.vm.sandbox_god = ui.sandbox_scope.is_some().then_some(god);
     if swap.level.name() == crate::floor_arena::NAME {
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
         ui.vm.arena_panel = None;
     } else {
         ui.vm.arena = None;
-        ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god));
+        ui.vm.arena_panel = ui
+            .sandbox_scope
+            .is_none()
+            .then(|| panel(ROSTER[chosen.foe].0, god));
     }
 }
 

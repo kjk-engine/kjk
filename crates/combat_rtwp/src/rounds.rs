@@ -76,6 +76,14 @@ pub fn tick_actor(
         return;
     };
     let mut st = before;
+    if side & combatant_flags::IGNORE_PARTY != 0 && others.iter().any(|&(who, flags)| {
+        flags & combatant_flags::PARTY != 0 && (who == st.target || who == summary.target_id)
+    }) {
+        cmd::set_target(host, id, NO_ID);
+        st = ActorState::new(cx.game);
+        state::store_actor(host, id, &st, Some(&before));
+        return;
+    }
     step(host, cx, id, side, &summary, others, &mut st, pause);
     state::store_actor(host, id, &st, Some(&before));
 }

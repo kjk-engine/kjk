@@ -25,7 +25,7 @@ pub fn markdown() -> String {
          \n\
          ## Cheats & Permissions\n\
          \n\
-         Commands marked **Cheat.** always work on Debug Mode and combat test\n\
+         Commands marked **Cheat.** always work in Sandbox and on combat test\n\
          maps. In normal play they require cheats to be enabled:\n\
          \n\
          - **Solo:** enabled when Console is bound in Key Mapping, or when\n\

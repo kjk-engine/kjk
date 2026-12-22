@@ -6,6 +6,17 @@ use crate::{Alias, Arg, ArgKind, Effect, Facts, Group, Kind, Parsed, Place, Refu
 
 pub static SPECS: &[Spec] = &[
     Spec {
+        name: "noclip",
+        aliases: &[],
+        args: &[],
+        help: "Toggle player flight through collision in Sandbox.",
+        example: "noclip",
+        group: Group::General,
+        place: Place::Game,
+        kind: Kind::Local,
+        run: |_, _| Ok(vec![Effect::Ui(vec!["noclip".into()])]),
+    },
+    Spec {
         name: "help",
         aliases: &[Alias::plain("?")],
         args: &[Arg::optional("NAME", ArgKind::CommandName)],

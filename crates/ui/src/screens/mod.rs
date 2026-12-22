@@ -41,7 +41,10 @@ pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
+mod sandbox;
 pub mod save_groups;
+pub use sandbox::SavedCharacter;
+pub mod sandbox_spawn;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
@@ -203,6 +206,13 @@ pub const SCREENS: &[Registered] = &[
     screen("join", |_| boxed(join::Join::new())),
     screen("container", |_| boxed(container::Container::default())),
     screen("computer", |_| boxed(computer::Computer)),
+    worded("sandbox_computer", |game, vm| {
+        boxed(computer::SandboxComputer::new(
+            game.and_then(vfs::Game::from_key)
+                .or(vm.session.campaign)
+                .unwrap_or(vfs::Game::Kotor1),
+        ))
+    }),
     screen("debug_character", |_| {
         boxed(debug_character::DebugCharacter::default())
     }),
@@ -245,6 +255,25 @@ pub const SCREENS: &[Registered] = &[
     screen("pazaak_wager", |_| boxed(pazaak::Wager::default())),
     screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),
     screen("pazaak_game", |_| boxed(pazaak::Game::default())).stands_in(pazaak::stand_in),
+    screen("sandbox_spawn", |vm| boxed(sandbox_spawn::Menu::new(vm))),
+    screen("sandbox_destination", |vm| boxed(sandbox::Page::choose(vm))),
+    worded("sandbox_travel", |game, vm| {
+        boxed(sandbox::Page::travel(
+            game.and_then(vfs::Game::from_key)
+                .or(vm.session.campaign)
+                .unwrap_or(vfs::Game::Kotor1),
+        ))
+    }),
+    worded("sandbox_delete", |args, vm| {
+        boxed(sandbox::Delete::new(args?, vm)?)
+    }),
+    worded("sandbox_character", |args, _| {
+        let (destination, game) = args?.split_once(':')?;
+        boxed(sandbox::Page::character(
+            destination,
+            vfs::Game::from_key(game)?,
+        )?)
+    }),
     screen("solo", |_| boxed(new_or_load::NewOrLoad::solo())),
     screen("save", |_| boxed(save_load::SaveLoad::saving())),
     screen("load", |_| boxed(save_load::SaveLoad::loading())),

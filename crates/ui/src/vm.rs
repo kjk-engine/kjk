@@ -291,6 +291,12 @@ pub enum SceneView {
     /// A model by name, looping its `default` clip (the galaxy map's
     /// planet, and its galaxy behind the planets).
     Model(String),
+    /// The Sandbox browser's unstaged creature preview.
+    SandboxNpc {
+        appearance: u16,
+        armour: Option<String>,
+        good_evil: Option<u8>,
+    },
     /// A creature of `appearance.2da` row `appearance`, whole, dressed as
     /// the world dresses it by the item in its body slot, `armour` (an
     /// item template; none: nothing), and for its alignment, `good_evil`
@@ -2000,6 +2006,10 @@ pub struct ViewModel {
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]
     pub campaigns: Vec<vfs::Game>,
+    /// KotOR II modules available in the active installation, when indexed.
+    /// Installed KotOR I modules, collected when the Sandbox picker is opened.
+    pub sandbox_k1_modules: Option<std::collections::BTreeSet<String>>,
+    pub sandbox_tsl_modules: Option<std::collections::BTreeSet<String>>,
     /// In play, what a save made now would be (its name the area's, no id
     /// or time yet); none where this player cannot save (a guest).
     pub here: Option<SaveView>,
@@ -2021,6 +2031,24 @@ pub struct ViewModel {
     /// (`screens::debug_character`).
     #[serde(skip)]
     pub debug_character: Option<DebugCharacterView>,
+    /// Named Sandbox terminal values, independent of the debug page layout.
+    #[serde(skip)]
+    pub sandbox_terminal: crate::sandbox::Terminal,
+    #[serde(skip)]
+    pub sandbox_npcs: Vec<crate::screens::sandbox_spawn::Npc>,
+    #[serde(skip)]
+    pub sandbox_catalogue_loading: bool,
+    /// Changes on replacement, even when the new roster has the same size.
+    #[serde(skip)]
+    pub sandbox_catalogue_revision: u64,
+    #[serde(skip)]
+    pub sandbox_characters: Vec<crate::screens::SavedCharacter>,
+    #[serde(skip)]
+    pub sandbox_feats: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub sandbox_powers: Vec<crate::screens::sandbox_spawn::AbilityChoice>,
+    #[serde(skip)]
+    pub sandbox_weapons: Vec<crate::screens::sandbox_spawn::WeaponChoice>,
     /// A computer's conversation is on a camera feed (`screens::feed`).
     pub camera_feed: bool,
     /// What the player looks at, for the HUD's target block.
@@ -2071,6 +2099,12 @@ pub struct ViewModel {
     /// The combat arena's panel of keys under the minimap, in the arena
     /// (`screens::arena_panel`).
     pub arena_panel: Option<ArenaPanelView>,
+    /// The current God Mode state, while the Sandbox HUD button is available.
+    pub sandbox_god: Option<bool>,
+    /// Current binding hint for the Sandbox NPC picker.
+    pub sandbox_picker_hint: Option<String>,
+    /// Active device binding for Sandbox God Mode.
+    pub sandbox_god_hint: Option<String>,
     /// The console, while it is open (`screens::console`).
     #[serde(skip)]
     pub console: Option<ConsoleView>,

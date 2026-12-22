@@ -61,6 +61,20 @@ pub struct Installer {
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
+    /// Optional session-specific level preparation. Story uses the standard path.
+    preparation: Option<Arc<dyn LevelPreparation>>,
+}
+
+/// Extension point for a session that prepares levels differently from Story.
+pub(crate) trait LevelPreparation: Send + Sync {
+    fn prepare(
+        &self,
+        installer: &Installer,
+        request: &Request,
+        scene: bool,
+        warm: Option<(LoadedScene, f64)>,
+        progress: &dyn Fn(f32),
+    ) -> Result<Prepared, String>;
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -406,6 +420,7 @@ impl Installer {
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
             odyssey_only: AtomicBool::new(false),
+            preparation: None,
         })
     }
 
@@ -452,6 +467,21 @@ impl Installer {
             bake_folder,
             ..self
         }
+    }
+
+    /// Installs a session-specific preparation hook.
+    pub(crate) fn with_preparation(mut self, preparation: Arc<dyn LevelPreparation>) -> Self {
+        self.preparation = Some(preparation);
+        self
+    }
+
+    /// Copies this installer's active runtime level policy to another installer.
+    pub(crate) fn inherit_policy(&self, mut other: Installer) -> Installer {
+        other.bake_folder.clone_from(&self.bake_folder);
+        other.combat_modes = self.combat_modes.clone();
+        other.stage_plugins.clone_from(&self.stage_plugins);
+        other.set_odyssey_only(self.odyssey_only());
+        other
     }
 
     /// The same, its plans opening the ways the games keep sealed
@@ -794,6 +824,19 @@ impl Installer {
     /// `(LoadedScene, scene_ms)` from `StreamLoader` while always running the
     /// exact normal `session::plan_with_additions` for `request`.
     pub(crate) fn prepare_with_warm_scene(
+        &self,
+        request: &Request,
+        scene: bool,
+        warm_scene: Option<(LoadedScene, f64)>,
+        progress: &dyn Fn(f32),
+    ) -> Result<Prepared, String> {
+        if let Some(preparation) = &self.preparation {
+            return preparation.prepare(self, request, scene, warm_scene, progress);
+        }
+        self.prepare_map(request, scene, warm_scene, progress)
+    }
+
+    pub(crate) fn prepare_map(
         &self,
         request: &Request,
         scene: bool,

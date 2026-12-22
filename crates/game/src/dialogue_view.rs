@@ -830,7 +830,7 @@ fn requests_keys(
     let Some(first) = asking(snapshot, own.0).first().map(|talk| talk.id) else {
         return;
     };
-    let actions = actions.filter(|_| open.is_none_or(|open| !open.0));
+    let actions = actions.filter(|_| open.is_none_or(|open| !open.is_open));
     let pressed = |action| {
         actions
             .as_ref()
@@ -879,7 +879,7 @@ fn talk_options(
         return;
     }
     let join = settings.is_none_or(|settings| settings.on(ui::screens::options::JOIN_TALKS));
-    let screen = open.is_some_and(|open| open.0);
+    let screen = open.is_some_and(|open| open.is_open);
     let generation = swap.map_or(0, |swap| swap.generation);
     let (joined, screened, seen) = sent.unwrap_or((join, screen, generation));
     let all = std::mem::take(&mut again.0) || sent.is_none() || seen != generation;
@@ -1432,7 +1432,7 @@ fn answer(
     // A movie over the conversation, or a screen (the menu), takes the
     // keys and the pointer.
     let movie = showing.is_some_and(|showing| showing.0);
-    let screen_open = open.is_some_and(|open| open.0);
+    let screen_open = open.is_some_and(|open| open.is_open);
     let (Some(talk), Some(keys), false, false) = (talk, keys, movie, screen_open) else {
         return;
     };

@@ -216,6 +216,14 @@ pub(super) fn interact(
         let seat = avatar.0;
         let leading = lent.filter(|_| seat == LEADER_SEAT);
         let who = &Id(acting_body(seat, own.0, lent.map(|(id, _)| id)));
+        if scripts
+            .state
+            .sandbox
+            .as_ref()
+            .is_some_and(|state| state.is_flying(who.0.0))
+        {
+            continue;
+        }
         let ps = &mut player.0;
         // Where it uses from: its body, or the leading companion's.
         let user = leading.map_or(*ps, |(_, body)| body);

@@ -559,10 +559,10 @@ fn classic_settings() -> Vec<ModeSettingSpec> {
 /// creature fights by the same rounds: on the Endar Spire a Jedi of the
 /// Republic duels a Dark Jedi, and the scene goes on only when the duel ends.
 fn fights(host: &Host<'_>, id: u32, side: u16) -> bool {
-    if side & combatant_flags::ALIVE == 0 {
+    if side & (combatant_flags::ALIVE | combatant_flags::PASSIVE) != combatant_flags::ALIVE {
         return false;
     }
-    side & (combatant_flags::PARTY | combatant_flags::HOSTILE) != 0
+    side & (combatant_flags::PARTY | combatant_flags::HOSTILE | combatant_flags::ALLY) != 0
         || side & combatant_flags::IN_COMBAT != 0
         || ai_bridge::script_fights(host, id)
 }
@@ -572,7 +572,7 @@ fn fights(host: &Host<'_>, id: u32, side: u16) -> bool {
 /// no attack ordered by its script. Its row is removed, so the game's own
 /// rules move it again.
 fn fight_over(host: &Host<'_>, id: u32, side: u16, st: &ActorState) -> bool {
-    side & (combatant_flags::PARTY | combatant_flags::HOSTILE) == 0
+    side & (combatant_flags::PARTY | combatant_flags::HOSTILE | combatant_flags::ALLY) == 0
         && side & combatant_flags::IN_COMBAT == 0
         && st.queue_len == 0
         && st.pending_item.is_none()
@@ -613,6 +613,12 @@ fn combat_tick(host: &mut Host<'_>, ctx: &CombatStepCtx) {
     // A character who joined the fight after the mode turned on gets its
     // row now.
     for &(id, side) in &others {
+        if side & combatant_flags::PASSIVE != 0 {
+            if state::load_actor(host, id).is_some() {
+                state::remove_actor(host, id);
+            }
+            continue;
+        }
         match state::load_actor(host, id) {
             None if fights(host, id, side) => {
                 let st = ActorState::new(cx.game);

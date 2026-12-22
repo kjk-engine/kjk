@@ -1,4 +1,4 @@
-//! Commands that change a party member, through the Debug Mode map's
+//! Commands that change a party member, through the arena's
 //! orders (`sim::action::ArenaOrder`).
 
 use sim::action::{Action, ArenaOrder};
@@ -172,7 +172,7 @@ pub static SPECS: &[Spec] = &[
         name: "restore",
         aliases: &[Alias::plain("arena restore")],
         args: &[],
-        help: "Reset your character to the Debug Mode default with full Vitality and Force.",
+        help: "Reset your character to the combat arena default with full Vitality and Force.",
         example: "restore",
         group: Group::Character,
         place: Place::Arena,

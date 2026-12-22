@@ -1433,6 +1433,7 @@ fn populate_resources(
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
+    world.init_resource::<crate::sandbox::Commands>();
     world.insert_resource(instances.to_instance_names());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
         history::reset_starting(&mut history, snapshot, instances);
