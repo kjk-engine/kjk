@@ -5,12 +5,14 @@
 //! the walkmesh (`collision_odyssey`'s floor clutter: the dunes' sand, a
 //! stair's steps over its ramp), so a foot set on the collision floats over
 //! the drawn ground or sinks into it. View only, built once per scene from
-//! the rooms' opaque meshes that face up enough to stand on.
+//! the rooms' opaque meshes that face up enough to stand on, and from the
+//! ground a mod adds to them (`added_floors`).
 //!
 //! The floors are kept in a grid of `CELL_M` squares seen from above, each
 //! with the triangles over it, so the floor under a point costs the few
 //! triangles of its square.
 
+use asset_odyssey::model::MeshIr;
 use bevy::math::{IVec2, Vec2, Vec3};
 use collision::player::WALKABLE_NORMAL_Z;
 
@@ -63,10 +65,16 @@ impl DrawnFloor {
                     .as_ivec2(),
             );
             let placement = crate::scene::placement(placed);
+            let replaced = if scene.baked {
+                crate::replacement::draw_meshes(&scene.area_data, &placed.ir, true)
+            } else {
+                crate::replacement::unbaked_meshes(&scene.area_data, &placed.ir, true)
+            };
             for mesh in placed
                 .ir
                 .meshes
                 .iter()
+                .chain(added_floors(&placed.ir.meshes, replaced.as_deref()))
                 // Opaque, and drawn: a room's untextured shadow mesh (a
                 // shadow box's lid) is not (`crate::surface::mesh_drawn`).
                 .filter(|mesh| {
@@ -163,6 +171,20 @@ impl DrawnFloor {
         }
         found
     }
+}
+
+/// The meshes a mod adds to a room (`replacement`) that lie on its ground,
+/// such as sand banked against a wall: each stands on the node of one of the
+/// room's `own` meshes and is drawn with that mesh's texture. `drawn` holds
+/// the room's own meshes first, then the added ones.
+fn added_floors<'a>(
+    own: &'a [MeshIr],
+    drawn: Option<&'a Vec<MeshIr>>,
+) -> impl Iterator<Item = &'a MeshIr> {
+    (drawn.into_iter().flatten().skip(own.len())).filter(|added| {
+        added.texture.is_some()
+            && (own.iter()).any(|mesh| mesh.node == added.node && mesh.texture == added.texture)
+    })
 }
 
 /// The height of the triangle `[a, b, c]` over `at` seen from above, where
