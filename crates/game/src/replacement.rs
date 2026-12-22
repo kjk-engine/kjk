@@ -460,7 +460,7 @@ impl<'a> Fit<'a> {
         let mut trunks = self.trunks.clone();
         let mut lighter = self.lighter.clone();
         let mut winds = self.winds.clone();
-        let into = (&mut own, &mut added, &mut lighter);
+        let into = (own.as_mut_slice(), &mut added, &mut lighter);
         let slots = fit_file(self.ir, bytes, into, &mut trunks, &mut winds)?;
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
