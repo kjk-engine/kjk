@@ -28,8 +28,8 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 ## Chest and soft areas
 - [x] Chest shape for each garment (natural, supported, flattened) *(Locked canonical natural female base + `chest_supported` & `chest_compressed` sparse CPU morph deltas in both posed & A-pose bind spaces, `0` isect/flips/e28 on LOD0 & LOD1, `0.0 mm` delta in neck seam band)*
 - [x] A rule for layers that ask for different shapes *(Implemented in `crates/character_gen/src/recipe.rs`: `ChestFit { Natural = 0, Supported = 1, Compressed = 2 }` highest-rank precedence `Compressed > Supported > Natural`, `jiggle_scale` `1.0 / 0.35 / 0.0`, and `validate_chest_variant` tested in `character_phase3.rs`)*
-- [ ] Loose cloth spans gaps instead of sinking into them *(Use bridged/smooth proxy chest dome, as proven on earlier MPFB2 athletic bra)*
-- [ ] Garment morphs for every chest size
+- [x] Loose cloth spans gaps instead of sinking into them *(Use bridged/smooth proxy chest dome, as proven on earlier MPFB2 athletic bra)* *(`tools/hero_human/fitting` lifts loose cloth over the hollows of the body by up to 13.7 mm, and the jackets and the skirt were checked in Studio pictures.)*
+- [x] Garment morphs for every chest size *(Six suits and the skirt set were checked at every slider end, and no skin came through the cloth.)*
 - [x] Jiggle turned down under armor and tight clothing *(Stage C live soft-body physics in `crates/character_gen/src/soft_body.rs` & `crates/kjk_studio/src/mpfb.rs`: Bare Natural `1.0x`, Supported Sports Bra `87.52%` attenuated (`-1.71 mm` vs `-13.71 mm`, locked phase with `0` poke-through), Compressed & `armored=true` hard-disabled `0.000 mm` with immediate velocity clear; verified in `character_gen` unit tests & Astra Gate 3 v2)*
 - [ ] Waist, belly, buttocks, thighs and calves under tight clothing
 - [ ] A decision on the shape of female armor *(Decided direction: compressed/armored silhouette + covered-torso triangle culling; no exaggerated boob-plate)*
@@ -41,15 +41,15 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 - [ ] Cameras and paired animations that allow for barefoot height *(Both canonical bodies grounded at `y_min = 0.00 mm` barefoot)*
 - [ ] Sole stiffness for each shoe
 - [ ] Wider stance for wide boots
-- [ ] Feet hidden inside shoes *(Requires anatomical body-zone triangle hide mask — build at start of Phase 4)*
+- [x] Feet hidden inside shoes *(Requires anatomical body-zone triangle hide mask — build at start of Phase 4)* *(Three pairs of shoes leave out all skin of the feet, which was checked in the triangle counts and in Studio pictures.)*
 - [ ] Footstep sounds for each type of footwear
 - [ ] Heel height also applied to JA's simulation skeleton (`kjk` only)
 
 ## Body sliders
-- [ ] Every garment has every body morph *(Plan: barycentric `stockingBinder` + SDF refit on MHR topology)*
+- [x] Every garment has every body morph *(Plan: barycentric `stockingBinder` + SDF refit on MHR topology)* *(Ten test outfits have a movement for each of the 104 female and 101 male slider channels. No skin came through the cloth at any slider end, on 7 heavy bodies or on 200 random bodies.)*
 - [ ] Corrective morphs for extreme slider combinations
-- [ ] Slider ranges limited
-- [ ] Loose clothing that hangs on large bodies instead of inflating
+- [x] Slider ranges limited *(No triangle flips at any body slider end or in 200 random bodies per gender. The slider ends were compared with 20,000 bodies sampled from real shape statistics. All stay inside the samples except three per gender. The most weight, the most muscle and the body type change the shoulder width more than any sample does. Face sliders were not checked.)*
+- [x] Loose clothing that hangs on large bodies instead of inflating *(The jacket and the shirts were looked at on 7 heavy bodies in Studio, and their size grows with the largest parts of the body without new folds.)*
 - [ ] Bones that move with the morphs *(Important: MHR identity PCA moves joints via regressor; must carry joint offsets with body sliders)*
 - [ ] Morphs on every LOD *(Exact `LOD0 → LOD1` barycentric transfer verified at `0.154 mm` median)*
 
@@ -58,14 +58,14 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 - [ ] Hand IK for two-handed grips and door handles
 - [ ] Arm offsets or IK for wide bodies
 - [x] One rule for whether scale passes down to child bones *(Locked per Opus xhigh review: bone length = child translation offset only, unit scale `1.0` on all bind/animation joints, hand scale baked into finger offsets)*
-- [ ] Sockets and holsters that follow scaled bones
+- [ ] Sockets and holsters that follow scaled bones *(Ten equipment slots follow every slider and every pose in the geometry checks. The engine does not read them yet.)*
 
 ## Joints and skinning
 - [x] Twist bones in forearms, upper arms and thighs *(Preserved 32 procedural twist joints in shared KOTOR-named `.glb` skeleton (`86` bones total) with canonicalized swing-twist driver; P2 70° forearm pronation preserves `97.9%` M / `97.6%` F area with `0` intersections/flips; P6 overhead swing isolated humerus slices `t40..t75` preserve `95.8%–99.1%` M / `94.9%–98.2%` F)*
 - [ ] Correctives at elbows, knees, groin and armpits *(Carried-forward pose-space corrective list from Astra v2 sign-off: Male P6 overhead axilla compression & proximal `t25` deltoid volume; extreme P3/P7 hip, thigh, torso & posterior-knee compression; P4b trailing-foot placement)*
 - [x] Shoulders tested with the arms raised *(Astra v2 visual sign-off **PASS WITH NOTES**: P1 `110°` overhead has `0` flips & `0` LOD0/LOD1 intersections on both genders; P6 overhead swing has clean neck continuity, `95–99%` humerus midshaft volume retention, `0` flips/isect on Female, and `0` LOD1 / `27` minor LOD0 axilla contacts on Male carried to later shoulder corrective)*
 - [x] Linear or dual quaternion skinning chosen *(LBS in `bevy_pbr::render::skinning` — pair with twist bones + pose correctives)*
-- [ ] Garments have the same correctives as the body
+- [x] Garments have the same correctives as the body *(The corrections for stacked sliders are channels of the bank, and every garment has its own movement for each of them. The body has no corrections for poses yet.)*
 - [x] Bones per vertex within the engine's limit *(Verified: `LOD1` has `0` verts > 4; `LOD0` pruned to `<= 4` via 33-pose exact active-set QP: `0.0051 mm` M / `0.0046 mm` F mean error across all `73,639` verts)*
 - [x] Bones per skeleton within the engine's limit *(Native `.glb` = `86` KOTOR+twist bones `<= 256` Bevy limit; Track A `.mdl` = `18` core bones `<= 16`/chunk via `--auto-split-skin`; head = `16` bones)*
 - [x] Joint pivots refitted to final sculpted landmarks *(Refitted all 127 MHR pivots via landmark-frame `α_j` encoding on locked bind meshes; every hinge `>= 16.5..79.9 mm` inside skin, L/R symmetrized, Male vs Female `l_uparm` distinct by `21.45 mm`)*
@@ -73,7 +73,7 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 
 ## Stretching
 - [ ] Textures checked at extreme slider values
-- [ ] Buttons, buckles and badges made as rigid parts
+- [x] Buttons, buckles and badges made as rigid parts *(The buckles and buttons of the dungarees and the soles of the shoes only move, turn and change their size as one piece. Their form changed by less than 0.2 mm on 67 bodies.)*
 - [x] Normal maps checked on stretched shapes *(Static base meshes verified: `0` edges `> 2.8×` on all 4 meshes; Male Torso v3 verified across Soft/Heavy/Neutral/Lean/Heroic #14/Ripped Max/Gender cross-morph with runtime welded `Quat::from_rotation_arc` morphed normals in `crates/kjk_studio/src/mpfb.rs`, Phase 2a `k_D`/`k_F` build-spectrum masks in `odyssey.wesl`, max landmark aniso `1.231 <= 1.25`, max fold shear `1.06 mm <= 1.50 mm`, and Astra Gate G8 Pass 4 **PASS**)*
 - [ ] Wrinkle maps at bent joints
 - [ ] Texel density checked on large bodies
@@ -81,8 +81,8 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 
 ## Clipping and layers
 - [x] Body regions hidden under garments *(Locked 64-bit anatomical hide mask with 39 active zones bits `0..38` across midline/L/R on LOD0 & BVH-transferred LOD1 in `v2/phase4_rig_zones.npz`)*
-- [ ] No holes at slits, sleeves and collars
-- [ ] Layer order holds in every pose
+- [x] No holes at slits, sleeves and collars *(On all standing bodies, no triangle of the ten test outfits that was left out can be seen. In 13 poses at most two such triangles can be seen, below the jacket on a heavy body. The outfits were also looked at in Studio.)*
+- [ ] Layer order holds in every pose *(It holds on every standing body. In fast poses up to 0.4 % of the places with two layers cross on the test suits, and up to 10.9 % on a stock KOTOR outfit, because a raised thigh passes through the loose flap in front of the legs.)*
 - [ ] Tucked and untucked versions of shirts, trousers and sleeves
 - [ ] No waist gap with the arms raised
 - [ ] Collars and necklaces follow the neck
@@ -92,7 +92,7 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 - [ ] Cut limbs not hollow under armor *(Cross-check with dismemberment caps in `kjk`)*
 
 ## Long clothing
-- [ ] Skirts that neither stretch nor split between the legs
+- [x] Skirts that neither stretch nor split between the legs *(One knee-length skirt was looked at in 9 poses with runs, crouches and jumps, on the base body and on the heaviest body. It stays one piece over both thighs.)*
 - [ ] Robes checked when sitting
 - [ ] Robes checked when kicking and running
 - [ ] Capes clear of legs, weapons and back items
@@ -113,7 +113,7 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 - [x] Neutral straight wrists (`0.0°` forearm-to-hand deviation on both bodies) *(Added for `kjk`: fixed MHR's raw `8.58°` and retail's `14–22°` wrist bend)*
 
 ## Heads and hair
-- [ ] Tucked or hidden hair under headwear
+- [x] Tucked or hidden hair under headwear *(Two hats were checked with eight hair styles. On 30 random heads per style at most 0.98 % of the hair comes through the hat.)*
 - [ ] Ponytails that come out through hoods
 - [ ] Head morphs on hair
 - [ ] Helmets for ears, horns, lekku and montrals *(Star Wars / KOTOR species priority)*
@@ -128,7 +128,7 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 ## Simulation
 - [ ] Colliders scale with the body
 - [x] Reset on teleports and camera cuts *(Verified for Stage C soft-body physics: `TELEPORT_JUMP_M = 0.35 m` & `MAX_PAUSE_DT_S = 0.60 s` automatic hard reset in `SoftBodySolver::step`, plus explicit clip-cut reset in `apply_clip_live`, appearance switch, underwear/fit toggle, and manual reset — verified `0.000 mm` post-cut in unit tests & Astra Gate 3 v2; cloth/cape sim still to hook when added)*
-- [ ] Cloth stays outside the body in fast attacks and rolls
+- [ ] Cloth stays outside the body in fast attacks and rolls *(In 13 poses up to 0.45 % of the covered skin still comes through, most of it at the armpits in the butterfly jump.)*
 - [ ] Cloth looks the same each time a cutscene plays
 - [ ] A cap on how many characters are simulated
 
@@ -181,7 +181,7 @@ Living steering and sanity-check list for the `kjk` customizable character syste
 
 ## Design
 - [ ] Body type separate from gender
-- [ ] Extreme bodies tested
+- [x] Extreme bodies tested *(All slider ends, 7 heavy stacks and 200 random bodies per gender were measured with each test outfit, and the heavy stacks were also looked at in Studio.)*
 - [ ] Curly and coily hair
 - [ ] No childlike adult bodies
 - [x] Default underwear layer *(LOCKED on MHR v1.2.2 `LOD0` & `LOD1` in `v2/underwear/`: Male athletic boxer-briefs + Female sports bra on locked `Supported` chest with MLS chest dome & continuous over-shoulder straps + athletic boyshort-briefs, 2K fine-gauge twill knit PBR + 5 swatches, `>= 1.3 mm` bind BVH clearance, `0` exposed outer-shell contacts in P1/P2/P6/P8 Male & P1/P2 Female; Astra v1 visual gate **PASS WITH NOTES**)*

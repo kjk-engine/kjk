@@ -112,7 +112,7 @@ Direct audit of `origin/feat/character-skin-sss` (`bd58ce3f1`, 122 lines across 
 - Always keep **ear ownership on the head mesh/sheet** (never split onto hair).
 - Lock one numeric **`skin_swatch_linear`** per character with automated cross-sheet ΔE checks (hands ↔ face/neck ↔ ears) + explicit **`neck_join()`** (matching position, vertex normal, linear albedo).
 - Normal-only micro-pores (`B >= 0.5` cavity on skin; never dark diffuse/cavity dots), full-perimeter upper + outer-bottom lashes, ~1.5 mm visible upper-teeth edge during speech, wispy forehead/temple hair cards.
-- **Never `--auto-split-skin` on Track A `.mdl` face meshes** (breaks tangents across skin seams; keep faces `<= 16` bones). Track **all** appearance rows (standard, `CUTSCN`, special outfits like `SLAVE`) in one `character.toml`.
+- **Track A `.mdl` face meshes keep at most 16 bones, unless the head has a face file.** `--auto-split-skin` splits a face without a seam now (`docs/FACE.md`). Track **all** appearance rows (standard, `CUTSCN`, special outfits like `SLAVE`) in one `character.toml`.
 
 ---
 
