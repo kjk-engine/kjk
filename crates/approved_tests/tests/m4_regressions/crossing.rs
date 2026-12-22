@@ -171,6 +171,22 @@ fn waiting_code_outlives_the_cell_it_began_in() {
     }
 }
 
+/// A blade touches somebody at `point` in the middle of a swing.
+pub fn touch(point: [f32; 3]) -> Contact {
+    Contact {
+        victim: SimId(1),
+        pending: 1.0,
+        delivered: 0,
+        touched_ms: 8,
+        started_ms: 8,
+        delivered_ms: 0,
+        point,
+        direction: [1.0, 0.0, 0.0],
+        turned: false,
+        drawn: false,
+    }
+}
+
 /// There and back again changes nothing that a character keeps.
 #[test]
 fn a_round_trip_changes_nothing() {
@@ -185,18 +201,7 @@ fn a_round_trip_changes_nothing() {
         let fighter = body.and_then(|body| body.fighter.as_mut()).expect("body");
         let at = [12.0, -8.0, 40.0];
         fighter.mind.troop.spot = Some(at);
-        fighter.swing.contacts[0] = Some(Contact {
-            victim: SimId(1),
-            pending: 1.0,
-            delivered: 0,
-            touched_ms: 8,
-            started_ms: 8,
-            delivered_ms: 0,
-            point: at,
-            direction: [1.0, 0.0, 0.0],
-            turned: false,
-            drawn: false,
-        });
+        fighter.swing.contacts[0] = Some(touch(at));
     });
     let look = |universe: &mut Universe, cell| {
         let snapshot = crate::snapshot(universe, cell);
