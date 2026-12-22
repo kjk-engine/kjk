@@ -20,9 +20,23 @@
 //! with the same rules, after the room's own file, in the order of their
 //! names. A room's parts apply only where a bake lights the area
 //! (`unbaked_meshes`), so under Classic lighting the room is drawn as KOTOR
-//! did, or as its own file says. When two files replace or hide the same
-//! mesh, the later one wins,
-//! and this is reported. A file that gives a mesh back unchanged, as a
+//! did, or as its own file says.
+//!
+//! A file whose geometry a mod also makes solid, by a walkmesh or by
+//! collision boxes (`areas/<module>.toml`), marks one of its meshes with
+//! `kjk_solid`. Collision is part of the simulation and never depends on a
+//! player's lighting, so such a file, a room's own or a part, is drawn under
+//! every lighting. Without a bake, its meshes are drawn without their new
+//! lightmaps. A room's own file that names a new lightmap and is not solid is
+//! left out there, as before, and the solid parts are drawn with KOTOR's room.
+//!
+//! A file with `kjk_unbaked` on one of its meshes is drawn only without a
+//! bake, by the same rules. So a mod can show solid geometry in one file
+//! under a bake, and in another, made to look right beside KOTOR's own
+//! meshes, under Classic lighting.
+//!
+//! When two files replace or hide the same mesh, the later one wins, and
+//! this is reported. A file that gives a mesh back unchanged, as a
 //! whole room written by `kjk export-room` does, does not count.
 //!
 //! Every file, of a room, a part or a model, may hold at most
@@ -271,28 +285,52 @@ pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Op
 /// The meshes room or model `ir` is drawn with where no bake lights the
 /// area, as under Classic lighting: as `draw_meshes`, but with the room's
 /// own file alone. A room's parts never apply there, so Classic lighting
-/// draws a room as KOTOR did, or as its own file says.
+/// draws a room as KOTOR did, or as its own file says. The files that a mod
+/// also makes solid (`kjk_solid`) are the exception: they apply there too,
+/// without their new lightmaps.
 pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
     built(area_data, ir, is_room, false).map(|(meshes, ..)| meshes)
 }
 
-/// The meshes of room or model `ir` from its files, with the room's parts
-/// when `with_parts`.
-fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) -> Option<Drawn> {
-    let parts = if is_room && with_parts {
-        area_data.room_parts(&ir.name)
-    } else {
-        Vec::new()
+/// Whether one of the meshes of the file `bytes` (a `.glb`) has the extra
+/// `mark`: `kjk_solid` for geometry that a mod also makes solid,
+/// `kjk_unbaked` for a file that is drawn only without a bake.
+fn has_mark(bytes: &[u8], mark: &str) -> bool {
+    let word = format!("\"{mark}\"");
+    let Some(&[a, b, c, d]) = bytes.get(12..16) else {
+        return false;
     };
-    let files: Vec<_> = (area_data.replacement_file(&ir.name, is_room).into_iter())
-        .chain(parts)
-        .collect();
+    let json = bytes.get(20..).unwrap_or_default();
+    let length = json.len().min(u32::from_le_bytes([a, b, c, d]) as usize);
+    json[..length].windows(word.len()).any(|at| at == word.as_bytes())
+}
+
+/// Takes the lightmaps that room or model `ir` does not name itself from the
+/// meshes `added`.
+fn unlight(ir: &ModelIr, added: &mut [MeshIr]) {
+    for mesh in added {
+        let own = (ir.meshes.iter().filter_map(|own| own.lightmap.as_deref()))
+            .any(|name| (mesh.lightmap.as_deref()).is_some_and(|m| m.eq_ignore_ascii_case(name)));
+        if !own {
+            mesh.lightmap = None;
+        }
+    }
+}
+
+/// The meshes of room or model `ir` from its files, with all of the room's
+/// parts when `with_parts`, else only with those marked `kjk_solid` or `kjk_unbaked` and
+/// without a room file that only a bake can light.
+fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) -> Option<Drawn> {
+    let own_file = area_data.replacement_file(&ir.name, is_room);
+    let own_files = usize::from(own_file.is_some());
+    let parts = if is_room { area_data.room_parts(&ir.name) } else { Vec::new() };
+    let files: Vec<_> = own_file.into_iter().chain(parts).collect();
     if files.is_empty() {
         return None;
     }
     static CACHE: OnceLock<Mutex<HashMap<String, Built>>> = OnceLock::new();
     let labels: Vec<String> = files.iter().map(|file| file.label()).collect();
-    let key = format!("{}|{}", labels.join(";"), ir.name.to_ascii_lowercase());
+    let key = format!("{}|{}|{with_parts}", labels.join(";"), ir.name.to_ascii_lowercase());
     let stamps: Vec<_> = files.iter().map(|file| file.modified()).collect();
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.lock()
@@ -304,9 +342,39 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     let kind = if is_room { "room" } else { "model" };
     let mut fit = Fit::new(ir);
     let mut fitted = Vec::new();
-    for (file, label) in files.iter().zip(&labels) {
-        match file.read_up_to(MOST_BYTES).and_then(|bytes| fit.apply(&bytes, label)) {
-            Ok(()) => fitted.push(label.as_str()),
+    let mut tried = false;
+    for (at, (file, label)) in files.iter().zip(&labels).enumerate() {
+        let read = file.read_up_to(MOST_BYTES).and_then(|bytes| {
+            let unbaked = has_mark(&bytes, "kjk_unbaked");
+            if with_parts {
+                return if unbaked { Ok(false) } else { fit.apply(&bytes, label).map(|()| true) };
+            }
+            let solid = unbaked || has_mark(&bytes, "kjk_solid");
+            if at >= own_files && !solid {
+                return Ok(false);
+            }
+            let first = fit.added.len();
+            let before = (is_room && !solid).then(|| fit.clone());
+            fit.apply(&bytes, label)?;
+            if let Some(before) = before
+                && !new_lightmaps(ir, &fit.drawn()).is_empty()
+            {
+                fit = before;
+                return Ok(false);
+            }
+            if solid {
+                // With no bake, nothing lights a new lightmap.
+                unlight(ir, &mut fit.added[first..]);
+                for level in fit.lighter[first..].iter_mut().flatten() {
+                    unlight(ir, std::slice::from_mut(&mut level.mesh));
+                }
+            }
+            Ok(true)
+        });
+        tried |= !matches!(read, Ok(false));
+        match read {
+            Ok(true) => fitted.push(label.as_str()),
+            Ok(false) => {}
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
@@ -319,7 +387,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         );
         (Arc::new(meshes), Arc::new(trunks), Arc::new(lighter), Arc::new(winds))
     });
-    if result.is_none() {
+    if result.is_none() && tried {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
     }
     if let Ok(mut cache) = cache.lock() {
@@ -400,6 +468,7 @@ pub fn room_new_lightmaps(area_data: &AreaData, ir: &ModelIr) -> Vec<NewLightmap
 
 /// A room's or a model's meshes as its files replace them, one file after
 /// another.
+#[derive(Clone)]
 struct Fit<'a> {
     ir: &'a ModelIr,
     /// The model's own meshes, with the files' in their place.
@@ -430,6 +499,12 @@ impl<'a> Fit<'a> {
             by: HashMap::new(),
             fitted: 0,
         }
+    }
+
+    /// The room's own meshes as the files so far replace them, then the
+    /// added ones.
+    fn drawn(&self) -> Vec<MeshIr> {
+        self.own.iter().chain(&self.added).cloned().collect()
     }
 
     /// The meshes drawn, the generated trunks among them and their lighter
