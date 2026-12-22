@@ -1529,9 +1529,10 @@ impl Universe {
         let mut for_cells: Vec<(CellId, CampaignIntent)> = Vec::new();
         for (&cid, cell) in &mut self.cells {
             let mut intents = take_intents(cell);
+            let mut claims = campaign_merge::Claims::of(&applied, cell.peek(), &intents);
             let mut redone = None;
             if let Some((plan, before)) = &mut tick
-                && taken.again(&applied, cell.peek(), &intents, &self.campaign)
+                && taken.again(&claims, &applied, cell.peek(), &intents, &self.campaign)
                 && let Some(point) = before.remove(&cid).flatten()
             {
                 let mut now = self.campaign.clone();
@@ -1539,6 +1540,7 @@ impl Universe {
                 cell.rewind(point, &applied, &now);
                 plan.step(cell);
                 intents = take_intents(cell);
+                claims = campaign_merge::Claims::of(&now, cell.peek(), &intents);
                 redone = Some(now);
                 self.redone_ticks += 1;
             }
@@ -1546,7 +1548,9 @@ impl Universe {
             let mut fold = campaign_merge::Fold::default();
             let named = campaign_merge::NamedGlobals::of(&intents);
             fold.cell(base, cell.peek(), &named, &mut self.campaign);
-            taken.note(base, cell.peek());
+            let sim = cell.sim();
+            campaign_merge::join_stacks(base, &sim.world, sim.level(), &mut self.campaign);
+            taken.note(claims);
             changed |= fold.changed || !intents.is_empty();
             for intent in intents {
                 let level = cell.sim().level();
