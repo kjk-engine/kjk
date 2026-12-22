@@ -111,6 +111,26 @@ const ACKED_KEEP: usize = 1024;
 /// A second, the longest refill the budget counts at once.
 const SECOND_US: u64 = 1_000_000;
 
+/// The shortest window in which the rate is judged (`Rate`), and the fewest
+/// packets with reliable data in one.
+const RATE_WINDOW_US: u64 = 200_000;
+const RATE_PACKETS: u64 = 32;
+/// This much more loss than the path's own lowers the rate, in millionths,
+/// and the most that counts as the path's own.
+const RATE_LOSS: u64 = 250_000;
+const MAX_OWN_LOSS: u64 = 500_000;
+/// The rate is raised only while no more than this is lost beside the path's
+/// own loss.
+const RATE_CALM_LOSS: u64 = 50_000;
+/// How long the rate stays after it was lowered.
+const RATE_REST_US: u64 = SECOND_US;
+/// A smoothed round trip this much above the smallest one lowers the rate.
+const RATE_DELAY_US: u64 = 75_000;
+/// The lowest rate after lost data, in bytes per second.
+pub const MIN_RATE: u64 = 16 * 1024;
+/// The lowest rate after a longer round trip, in bytes per second.
+pub const MIN_DELAY_RATE: u64 = 64 * 1024;
+
 /// How a link paces and acks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -288,6 +308,10 @@ struct Sent {
     requeued: bool,
     /// It counts toward `MAX_SLICE_PACKETS`.
     holds_slot: bool,
+    /// The bytes of its reliable frames, and the window of `Rate` that they
+    /// count in.
+    frame_bytes: u32,
+    window: u32,
     slices: Vec<SliceRef>,
 }
 
@@ -477,6 +501,213 @@ impl Budget {
     }
 }
 
+/// Finds the rate that the path to the peer can take. The configured rate is
+/// the first one and the highest one.
+///
+/// While reliable data waits without a break, the packets are counted in
+/// windows by when they were sent. A window is judged when the peer has
+/// confirmed a packet sent clearly after it. A slice that was sent twice
+/// without need then counts as arrived, and packets that are only late do not
+/// count as lost.
+///
+/// Two windows with much loss, or one with a much longer round trip, lower the
+/// rate to a little less than what arrived. The rate then rests, so that the queue
+/// that filled on the path can drain. The loss during the rest is the path's
+/// own: it does not depend on the rate. When the path's own loss explains the
+/// windows that lowered the rate, the old rate comes back.
+#[derive(Debug)]
+struct Rate {
+    /// The configured rate, in bytes per second.
+    most: u64,
+    /// The window that packets are counted in now, and those that wait for
+    /// the peer's confirmations.
+    open: Option<RateWindow>,
+    closed: VecDeque<RateWindow>,
+    next_window: u32,
+    /// The lowest smoothed round trip since the delay rule last lowered the
+    /// rate. The rule applies again only when the round trip has risen above
+    /// it, so a path that became longer lowers the rate once.
+    settled_rtt: u64,
+    /// The path's own loss, in millionths.
+    own_loss: u64,
+    /// The last window, when it lost much.
+    lossy: Option<RateWindow>,
+    rest: Option<Rest>,
+}
+
+/// The reliable data of the packets sent in one stretch of time, in bytes of
+/// frames, as the rate counts them.
+#[derive(Debug, Clone, Copy, Default)]
+struct RateWindow {
+    id: u32,
+    from: NetTime,
+    until: NetTime,
+    packets: u64,
+    sent: u64,
+    arrived: u64,
+    /// When the first and the last of them were confirmed.
+    confirmed: Option<(NetTime, NetTime)>,
+}
+
+impl RateWindow {
+    /// The rate after this window: a little less than what arrived in a
+    /// second.
+    fn lowered(&self, least: u64) -> u64 {
+        let arriving = self.confirmed.map_or(0, |(first, last)| last.since(first));
+        let time = self.until.since(self.from).max(arriving).max(1);
+        (self.arrived * SECOND_US / time * 9 / 10).max(least)
+    }
+
+    /// This window and the one after it.
+    fn with(&self, next: &RateWindow) -> RateWindow {
+        RateWindow {
+            until: next.until,
+            packets: self.packets + next.packets,
+            sent: self.sent + next.sent,
+            arrived: self.arrived + next.arrived,
+            confirmed: match (self.confirmed, next.confirmed) {
+                (Some((first, _)), Some((_, last))) => Some((first, last)),
+                (one, other) => one.or(other),
+            },
+            ..*self
+        }
+    }
+
+    /// The part that did not arrive, in millionths.
+    fn loss(&self) -> u64 {
+        (self.sent - self.arrived) * 1_000_000 / self.sent.max(1)
+    }
+}
+
+/// The time after the rate was lowered.
+#[derive(Debug, Clone, Copy)]
+struct Rest {
+    until: NetTime,
+    /// All the windows of the rest.
+    total: RateWindow,
+    /// The rate before, and the loss that lowered it.
+    before: Option<(u64, u64)>,
+}
+
+impl Rate {
+    fn new(most: u64) -> Rate {
+        Rate {
+            most,
+            open: None,
+            closed: VecDeque::new(),
+            next_window: 1,
+            settled_rtt: u64::MAX,
+            own_loss: 0,
+            lossy: None,
+            rest: None,
+        }
+    }
+
+    /// Starts the windows again: the link did not use its rate, or it has a
+    /// new one.
+    fn restart(&mut self) {
+        self.open = None;
+        self.closed.clear();
+        self.lossy = None;
+    }
+
+    /// A packet with `bytes` of reliable frames goes out at `now`. Returns
+    /// the window it counts in.
+    fn sent(&mut self, now: NetTime, bytes: u64, rtt: u64) -> u32 {
+        if let Some(open) = &self.open
+            && open.packets >= RATE_PACKETS
+            && now.since(open.from) >= rtt.max(RATE_WINDOW_US)
+        {
+            self.closed.push_back(RateWindow {
+                until: now,
+                ..*open
+            });
+            self.open = None;
+        }
+        let next = &mut self.next_window;
+        let open = self.open.get_or_insert_with(|| {
+            *next += 1;
+            RateWindow {
+                id: *next,
+                from: now,
+                ..RateWindow::default()
+            }
+        });
+        open.packets += 1;
+        open.sent += bytes;
+        open.id
+    }
+
+    /// The peer confirmed a packet with `bytes` that counts in `window`.
+    fn arrived(&mut self, now: NetTime, window: u32, bytes: u64) {
+        let mut windows = self.closed.iter_mut().chain(&mut self.open);
+        if let Some(window) = windows.find(|open| open.id == window) {
+            window.arrived += bytes;
+            window.confirmed = Some((window.confirmed.map_or(now, |(first, _)| first), now));
+        }
+    }
+
+    /// The rate that follows `rate` at `now`, when the peer has confirmed a
+    /// packet sent at `confirmed`, clearly after the oldest closed window.
+    /// `rtt` is the smoothed round trip and `least_rtt` the smallest one.
+    fn judge(
+        &mut self,
+        now: NetTime,
+        rate: u64,
+        confirmed: NetTime,
+        rtt: u64,
+        least_rtt: u64,
+    ) -> Option<u64> {
+        self.settled_rtt = self.settled_rtt.min(rtt);
+        let mut window = *self.closed.front()?;
+        if window.until > confirmed {
+            return None;
+        }
+        self.closed.pop_front();
+        if let Some(rest) = &mut self.rest {
+            rest.total = rest.total.with(&window);
+            if window.until < rest.until {
+                return None;
+            }
+            self.own_loss = rest.total.loss().min(MAX_OWN_LOSS);
+            let before = rest.before;
+            self.rest = None;
+            return match before {
+                Some((rate, loss)) if loss <= self.own_loss + RATE_LOSS => {
+                    self.restart();
+                    Some(rate)
+                }
+                _ => None,
+            };
+        }
+        self.own_loss -= self.own_loss / 256;
+        let loss = window.loss();
+        let much = self.own_loss + RATE_LOSS;
+        let lossy = self.lossy.take();
+        let (least, before) = if loss > much {
+            let Some(first) = lossy else {
+                self.lossy = Some(window);
+                return None;
+            };
+            window = first.with(&window);
+            (MIN_RATE, Some((rate, window.loss())))
+        } else if rtt > self.settled_rtt.max(least_rtt) + RATE_DELAY_US {
+            self.settled_rtt = rtt;
+            (MIN_DELAY_RATE, None)
+        } else {
+            let raise = loss <= self.own_loss + RATE_CALM_LOSS && rate < self.most;
+            return raise.then(|| (rate * 103 / 100).min(self.most));
+        };
+        self.rest = Some(Rest {
+            until: now.plus(RATE_REST_US),
+            total: RateWindow::default(),
+            before,
+        });
+        self.restart();
+        Some(window.lowered(least).min(rate))
+    }
+}
+
 /// Which of the peer's packets we have: the newest and 64 bits behind it.
 #[derive(Debug, Clone, Copy)]
 struct Received64 {
@@ -557,6 +788,8 @@ pub struct Link {
     slice_packets: usize,
     /// The newest of our packets acked so far.
     newest_acked: Option<u16>,
+    /// When that packet was sent.
+    newest_acked_at: NetTime,
     received: Received64,
     ack_due_at: Option<NetTime>,
     last_sent: NetTime,
@@ -564,6 +797,9 @@ pub struct Link {
     rtt: Rtt,
     loss_ppm: u64,
     budget: Budget,
+    /// Changes the budget's rate to what the path can take; `None` for a
+    /// link without a rate.
+    rate: Option<Rate>,
 
     /// Encoded unreliable frames waiting for the next packet, and their
     /// lengths.
@@ -614,6 +850,7 @@ impl Link {
             oldest: 0,
             slice_packets: 0,
             newest_acked: None,
+            newest_acked_at: now,
             received: Received64 {
                 newest: None,
                 bits: 0,
@@ -626,6 +863,7 @@ impl Link {
             rtt: Rtt::new(now),
             loss_ppm: 0,
             budget: Budget::new(config.budget, now),
+            rate: config.budget.map(Rate::new),
             unreliable: Vec::new(),
             unreliable_lens: VecDeque::new(),
             next_id: 0,
@@ -695,6 +933,13 @@ impl Link {
         self.in_process = true;
         self.config.budget = None;
         self.budget.rate = None;
+        self.rate = None;
+    }
+
+    /// The rate of the reliable channel now, in bytes per second; `None` is
+    /// unlimited.
+    pub fn rate(&self) -> Option<u64> {
+        self.budget.rate
     }
 
     /// Our messages not yet wholly acked (with those before them).
@@ -813,6 +1058,12 @@ impl Link {
             return false;
         }
         self.build(now, out);
+        self.prune_resend();
+        if self.next_slice().is_none()
+            && let Some(rate) = &mut self.rate
+        {
+            rate.restart();
+        }
         true
     }
 
@@ -883,10 +1134,16 @@ impl Link {
 
         let mut slices = std::mem::take(&mut self.sent[slot].slices);
         slices.clear();
+        let mut frame_bytes = 0;
         if self.slice_packets < MAX_SLICE_PACKETS {
-            self.put_slices(seq, out, &mut slices);
+            frame_bytes = self.put_slices(seq, out, &mut slices);
         }
         let holds_slot = !slices.is_empty();
+        let rtt = self.rtt.srtt();
+        let window = match &mut self.rate {
+            Some(rate) if holds_slot => rate.sent(now, frame_bytes.into(), rtt),
+            _ => 0,
+        };
         self.slice_packets += usize::from(holds_slot);
         self.sent[slot] = Sent {
             seq,
@@ -894,6 +1151,8 @@ impl Link {
             state: SentState::InFlight,
             requeued: false,
             holds_slot,
+            frame_bytes,
+            window,
             slices,
         };
         self.stats.packets_sent += 1;
@@ -902,8 +1161,10 @@ impl Link {
         self.ack_due_at = None;
     }
 
-    /// Fills the rest of the packet with slices, within the budget.
-    fn put_slices(&mut self, seq: u16, out: &mut Vec<u8>, carried: &mut Vec<SliceRef>) {
+    /// Fills the rest of the packet with slices, within the budget. Returns
+    /// the bytes of their frames.
+    fn put_slices(&mut self, seq: u16, out: &mut Vec<u8>, carried: &mut Vec<SliceRef>) -> u32 {
+        let mut frame_bytes = 0;
         while self.budget.open() {
             self.prune_resend();
             let Some(next) = self.next_slice() else {
@@ -920,6 +1181,7 @@ impl Link {
             slice.put_frame(out);
             self.stats.slice_bytes_sent += slice.data.len() as u64;
             self.budget.spend(len);
+            frame_bytes += len as u32;
             let part = &mut self.window[index].parts[next.part as usize];
             let again = part.last_seq.is_some();
             part.last_seq = Some(seq);
@@ -933,6 +1195,7 @@ impl Link {
             self.stats.slices_sent += 1;
             carried.push(next);
         }
+        frame_bytes
     }
 
     /// The slice after `slice` in the stream of never-sent slices.
@@ -1210,6 +1473,22 @@ impl Link {
         }
         self.advance_oldest();
         self.retire();
+        self.judge_rate(now);
+    }
+
+    /// Takes the rate that follows from what the peer has confirmed.
+    fn judge_rate(&mut self, now: NetTime) {
+        let (srtt, margin) = (self.rtt.srtt(), self.rtt.jitter() * 4);
+        let confirmed = NetTime(
+            self.newest_acked_at
+                .0
+                .saturating_sub(margin.max(MIN_MARGIN_US)),
+        );
+        if let (Some(rate), Some(current)) = (&mut self.rate, self.budget.rate)
+            && let Some(next) = rate.judge(now, current, confirmed, srtt, self.rtt.min)
+        {
+            self.budget.rate = Some(next);
+        }
     }
 
     /// Our packet `seq` arrived; `delay` is the peer's ack delay when it
@@ -1230,11 +1509,21 @@ impl Link {
             self.rtt.sample(now, rtt);
         }
         self.sent[slot].state = SentState::Acked;
+        let Sent {
+            at: sent_at,
+            window,
+            frame_bytes,
+            ..
+        } = self.sent[slot];
+        if let Some(rate) = &mut self.rate {
+            rate.arrived(now, window, frame_bytes.into());
+        }
         if self
             .newest_acked
             .is_none_or(|newest| seq.wrapping_sub(newest) as i16 > 0)
         {
             self.newest_acked = Some(seq);
+            self.newest_acked_at = sent_at;
         }
         self.release_slot(slot);
         let slices = std::mem::take(&mut self.sent[slot].slices);

@@ -36,6 +36,7 @@ pub(super) fn run(probes: &mut Probes) {
     install_abandoned_in_a_keyframe(probes);
     movie_after_a_join(probes);
     large_worlds(probes);
+    weak_link(probes);
 }
 
 // ---------------------------------------------------------------------------
@@ -51,6 +52,39 @@ struct Guest {
     /// The levels it builds, by when they are done.
     levels: VecDeque<(NetTime, String)>,
     heard: Vec<(NetTime, ClientEvent)>,
+    /// It moves and fights, as the determinism world's pilot does.
+    fights: bool,
+    /// When it last rebuilt a snapshot, how many it had then, and its longest
+    /// wait for the next one since `watch`.
+    rebuilt: (NetTime, u64),
+    longest_wait_us: u64,
+}
+
+impl Guest {
+    fn command(&self, now: NetTime) -> Command {
+        let pilot = pinned::Setup::pinned().pilot;
+        let seat = self.client.seat().filter(|_| self.fights);
+        seat.and_then(|seat| {
+            pinned::pilot(pilot, now.0 / TICK_US, seat.0 + 1)
+                .get(seat)
+                .copied()
+        })
+        .unwrap_or(Command::default())
+    }
+
+    /// Starts the count of its longest wait at `now`.
+    fn watch(&mut self, now: NetTime) {
+        self.rebuilt = (now, self.client.stats().rebuilt);
+        self.longest_wait_us = 0;
+    }
+
+    fn count_wait(&mut self, now: NetTime) {
+        let rebuilt = self.client.stats().rebuilt;
+        self.longest_wait_us = self.longest_wait_us.max(now.since(self.rebuilt.0));
+        if rebuilt > self.rebuilt.1 {
+            self.rebuilt = (now, rebuilt);
+        }
+    }
 }
 
 /// A host with its world and its guests, in virtual time.
@@ -142,6 +176,9 @@ impl Table {
             loads_us,
             levels: VecDeque::new(),
             heard: Vec::new(),
+            fights: false,
+            rebuilt: (self.now, 0),
+            longest_wait_us: 0,
         });
         index
     }
@@ -276,8 +313,9 @@ impl Table {
                 (guest.client).provide_level(now, level.ok_or_else(|| format!("no level {name}")));
             }
             if now.0.is_multiple_of(TICK_US) {
-                let _ = guest.client.frame(now, Command::default());
+                let _ = guest.client.frame(now, guest.command(now));
             }
+            guest.count_wait(now);
         }
     }
 
@@ -1131,5 +1169,86 @@ fn large_worlds(probes: &mut Probes) {
             && !huge_plays
             && refused.iter().any(|why| why.contains("33554432 byte limit")),
         format!("6 MiB: plays {plays}, {keyframes} keyframes, left {left:?}; 40 MiB: plays {huge_plays}, left {refused:?}"),
+    );
+}
+
+/// What `weak_link` measures of the second player.
+#[derive(Debug)]
+struct Weak {
+    keyframe_ms: Option<u64>,
+    notice_ms: Option<u64>,
+    plays_after_change: bool,
+}
+
+/// One player on a good link fights the whole time. With `weak`, a second one
+/// joins over 1 Mbps with 100 ms each way and 8% loss. It needs a keyframe of
+/// 300 KiB. The module changes after 20 s. Returns the first player's longest
+/// wait for a snapshot in the 17 s after the second came, the second's
+/// figures, and why players left.
+fn play_beside_weak_link(weak: bool) -> (u64, Option<Weak>, Vec<String>) {
+    let mut table = Table::new(2, 8, 30_000_000, arena_then_ground());
+    table.explore(300 << 10, 1);
+    let first = table.join(delayed(10), 200_000);
+    table.guests[first].fights = true;
+    table.run(3_000_000, |_| {});
+    let from = table.now;
+    table.guests[first].watch(from);
+    let link = Conditions {
+        loss_ppm: 80_000,
+        ..narrow(100, 1_000)
+    };
+    let second = weak.then(|| table.join(link, 200_000));
+    let mut told = None;
+    let mut started = None;
+    let mut arrived = None;
+    while table.now < NetTime(20_000_000) {
+        table.run(TICK_US, |_| {});
+        let Some(second) = second else { continue };
+        if started.is_none() && table.keyframes(second) > 0 {
+            started = Some(table.now);
+        }
+        if arrived.is_none() && table.guests[second].client.stats().rebuilt > 0 {
+            arrived = Some(table.now);
+        }
+        if told.is_none() && ms_since(started, Some(table.now)).is_some_and(|ms| ms >= 500) {
+            told = Some(table.now);
+            if let Some(seat) = table.guests[second].client.seat() {
+                table.server.notice(seat, "over here");
+            }
+        }
+    }
+    let longest = table.guests[first].longest_wait_us / 1_000;
+    table.install();
+    table.run(15_000_000, |_| {});
+    let figures = second.map(|second| {
+        let is_notice = |event: &ClientEvent| matches!(event, ClientEvent::Notice(_));
+        let heard = table.heard_at(second, told.unwrap_or(from), is_notice);
+        Weak {
+            keyframe_ms: ms_since(started, arrived),
+            notice_ms: ms_since(told, heard),
+            plays_after_change: table.plays(second) && table.plays(first),
+        }
+    });
+    (longest, figures, table.left())
+}
+
+/// 2.5. A player on a weak link gets a large world and hears what it is told
+/// meanwhile, and the player beside it does not notice.
+fn weak_link(probes: &mut Probes) {
+    let (alone, _, _) = play_beside_weak_link(false);
+    let (beside, weak, left) = play_beside_weak_link(true);
+    probes.check(
+        "a player on a weak link",
+        "over 1 Mbps, 200 ms and 8% loss a keyframe of 300 KiB arrives within 6 s, a notice sent meanwhile within 1.5 s, both players play after the module changed, nobody leaves, and the first player never waits longer for a snapshot than alone",
+        left.is_empty()
+            && beside <= alone
+            && weak.as_ref().is_some_and(|weak| {
+                weak.keyframe_ms.is_some_and(|ms| ms <= 6_000)
+                    && weak.notice_ms.is_some_and(|ms| ms <= 1_500)
+                    && weak.plays_after_change
+            }),
+        format!(
+            "{weak:?}, the first player waited at most {beside} ms ({alone} ms alone), left: {left:?}"
+        ),
     );
 }

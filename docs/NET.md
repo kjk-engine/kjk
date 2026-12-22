@@ -76,6 +76,18 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   packets (a hitch, a burst of lost acks) left the walk reading newer
   packets' records as older ones: the reliable channel stopped resending
   and never delivered again.
+- The send rate of the reliable channel (`link::Rate`) starts at 256 KiB/s
+  and never goes above that. The link counts what arrives in windows of at
+  least 200 ms, one round trip and 32 packets. Two rules lower the rate to
+  90% of what arrived in a second. The first applies after two windows in a
+  row in which 25% more packets were lost than the path loses at any rate.
+  It stops at 16 KiB/s. The second applies when the smoothed round trip is
+  75 ms longer than it was. It stops at 64 KiB/s, and applies again only
+  once the round trip has grown by 75 ms more. After either rule the rate
+  stays for 1 s. What is lost in that second counts as the path's own loss.
+  When that loss explains why the rate was lowered, the old rate comes back.
+  A window without trouble raises the rate by 3%. The link of the host's own
+  player has no rate.
 - Messages that wait for the link: a client keeps up to 512 messages while
   the window of its reliable channel is full. An action that finds no room
   is dropped and counted (`ClientStats::actions_dropped`). `Loaded` and

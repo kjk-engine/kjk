@@ -20,11 +20,14 @@
 //! - `link_rules`: keepalive, timeout, packet numbers far ahead, the
 //!   reliable limits and hostile
 //!   peers that break them;
+//! - `rate`: the reliable channel's rate over slow, lossy and changing links;
 //! - `loopback`: two links over `io::Loopback`;
 //! - `determinism`: the same seed gives the same bytes;
 //! - `mutation`: a million seeded corruptions of recorded packets through
 //!   every decoder and both state machines, counting panics (must be 0)
 //!   and limits broken (must be 0).
+
+mod rate;
 
 use crate::handshake::{
     self, Client, Credentials, Dropped, Event, GameFingerprint, JoinKey, Refusal,
@@ -116,6 +119,7 @@ pub fn groups() -> Vec<Group> {
         ("handshake", handshake),
         ("netem", netem),
         ("link rules", link_rules),
+        ("rate", rate::probe_rate_adapts),
         ("loopback", loopback),
         ("determinism", determinism),
         ("mutation", || mutation(MUTATIONS)),
