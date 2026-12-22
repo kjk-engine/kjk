@@ -46,7 +46,7 @@ const SWALLOWS: f32 = 2.5;
 const PASSED_ON: f32 = 0.35;
 // Half a glint's side, in pixels, and the most light its middle shows.
 const GLINT_PX: f32 = 7.0;
-const GLINT_MOST: f32 = 6.0;
+const GLINT_MOST: f32 = 3.5;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -78,7 +78,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         glint.world = here.at.xyz + nearer + (right * corner.y + up * corner.z) * half_side;
         glint.spot = corner.yz;
         // What the falloff in `fragment` covers, of the half side squared.
-        glint.look = vec4<f32>(here.look.rgb / (0.142 * half_side * half_side), 0.0);
+        glint.look = vec4<f32>(here.look.rgb / (0.108 * half_side * half_side), 0.0);
         glint.position = position_world_to_clip(glint.world);
         return glint;
     }
@@ -111,7 +111,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let seen = exp(-light.air.rgb * length(in.world - view.world_position));
         // A small core, and a faint glow around it.
         let r2 = dot(in.spot, in.spot);
-        let round = (exp(-30.0 * r2) + 0.06 * exp(-5.0 * r2)) * smoothstep(1.0, 0.7, sqrt(r2));
+        let round = (exp(-45.0 * r2) + 0.06 * exp(-5.0 * r2)) * smoothstep(1.0, 0.7, sqrt(r2));
         var flash = min(in.look.rgb, vec3<f32>(GLINT_MOST)) * round * seen;
         if light.soft.w < 0.5 {
             flash = encode_22(min(flash, vec3<f32>(1.0)));

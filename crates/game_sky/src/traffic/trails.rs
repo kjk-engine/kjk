@@ -226,9 +226,9 @@ fn points(
     }
 }
 
-/// How rough the metal is. A flash is seen while the mirrored sun is within
-/// some 3 degrees of the eye.
-const ROUGH: f32 = 0.05;
+/// How rough the metal is. Together with `ROCKS` it makes most flashes about a
+/// second long.
+const ROUGH: f32 = 0.02;
 /// The share of a sun's light that bare metal mirrors.
 const MIRRORS: f32 = 0.6;
 
@@ -244,9 +244,10 @@ fn mirrored(faces: &[(Vec3, f32)], (at, turn): (Vec3, Quat), eye: Vec3, suns: &S
         let area: f32 = (faces.iter())
             .filter(|(way, _)| way.dot(own_eye) > 0.0 && way.dot(own_sun) > 0.0)
             .map(|(way, area)| {
-                let cosine = way.dot(middle).max(0.0);
-                let under = cosine * cosine * (a2 - 1.0) + 1.0;
-                area * a2 / (under * under)
+                // Beckmann's lobe. It has no long tails, which on a large ship
+                // would be as bright as the flash itself.
+                let square = way.dot(middle).max(1e-3).powi(2);
+                area * (-(1.0 - square) / (square * a2)).exp() / (a2 * square * square)
             })
             .sum();
         light += sun.colour * (0.25 * MIRRORS * area);

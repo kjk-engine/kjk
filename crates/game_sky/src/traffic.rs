@@ -315,7 +315,7 @@ impl Drawn {
 fn any_traffic(
     now: Res<SkyNow>,
     scene: Option<Res<SceneContent>>,
-    drawn: Query<(), Or<(With<Fleet>, With<Glow>)>>,
+    drawn: Query<(), AnyShips>,
 ) -> bool {
     !drawn.is_empty()
         || (now.file()).is_some_and(|sky| !sky.traffic.lanes.is_empty())
@@ -406,7 +406,7 @@ fn build(
     now: Res<SkyNow>,
     scene: Option<Res<SceneContent>>,
     lighting: Option<Res<LightingMode>>,
-    old: Query<Entity, Or<(With<Fleet>, With<Glow>)>>,
+    old: Query<Entity, AnyShips>,
     mut built: Local<Built>,
     mut meshes: ResMut<Assets<Mesh>>,
     (mut materials, mut glows): (
@@ -541,6 +541,9 @@ fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> Spot {
     }
     placed.at.z += ((one - 0.5) * vary.height) as f32;
     let size = 1.0 + (one - 0.5) * vary.size;
+    if lane.flight.is_some() {
+        placed.turn *= rocking(index, member + lane.wing * ship, seconds);
+    }
     if member > 0 {
         // Beside and behind the first of the group, each a little off, and
         // level whatever the bank.
@@ -598,6 +601,19 @@ fn light(sky: &Sky, suns: &Suns, calculated: bool, linear: bool) -> Light {
             Vec4::ZERO
         },
     }
+}
+
+/// Everything that this module spawns to draw ships.
+type AnyShips = Or<(With<Fleet>, With<Glow>)>;
+
+/// How far a ship in flight rocks to each side, in radians. Without it a ship
+/// on a straight leg would mirror a sun for as long as the leg lasts.
+const ROCKS: f64 = 0.11;
+
+fn rocking(index: usize, ship: usize, seconds: f64) -> Quat {
+    let own = 2.4 * index as f64 + 5.1 * ship as f64;
+    let part = 0.6 * (0.83 * seconds + own).sin() + 0.4 * (1.37 * seconds + 1.7 * own).sin();
+    Quat::from_rotation_y((ROCKS * part) as f32)
 }
 
 /// How far a ship `far` metres away is its streak and not its model, from 0
