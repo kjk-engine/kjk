@@ -23,6 +23,11 @@ struct Land {
     fog_range: vec4<f32>,
     // x 1 when there is a calculated sky.
     more: vec4<f32>,
+    // xy the length of the small and the large ripples, z how steep they are,
+    // w the wind's turn from east (game space).
+    sand: vec4<f32>,
+    // x the height of one layer of rock, y the layers' shade, z the streaks'.
+    rock: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
@@ -47,18 +52,46 @@ fn noise(p: vec2<f32>) -> f32 {
     );
 }
 
+// How far a ripple of `length` leans at `run` metres along the wind: a long
+// back and a short lee side. 0 where a pixel is too large to show it.
+fn lean(run: f32, length: f32, pixel: f32) -> f32 {
+    let phase = fract(run / length);
+    let slope = select(-3.0, 1.0, phase < 0.75) * smoothstep(0.0, 0.12, phase)
+        * smoothstep(0.0, 0.12, abs(phase - 0.75)) * smoothstep(0.0, 0.12, 1.0 - phase);
+    return slope * smoothstep(0.30, 0.10, pixel / length);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let at = in.world_position.xyz;
     let from_eye = at - view.world_position;
     let distance = length(from_eye);
-    let normal = normalize(in.world_normal);
-    // Streaks of finer and coarser sand, each size only where a pixel is
-    // smaller than it.
-    let pixel = distance * 0.0012;
-    let fine = (noise(at.xz * vec2<f32>(0.045, 0.11)) - 0.5) * smoothstep(9.0, 3.0, pixel);
-    let wide = (noise(at.xz * vec2<f32>(0.0065, 0.013)) - 0.5) * smoothstep(60.0, 20.0, pixel);
-    let albedo = decode_22(in.color.rgb) * (1.0 + 0.26 * fine + 0.38 * wide);
+    var normal = normalize(in.world_normal);
+    // The size of a pixel on the ground, longer where the view grazes it.
+    let grazing = max(dot(normal, -from_eye / distance), 0.06);
+    let pixel = distance * 0.0012 / sqrt(grazing);
+    let stone = in.color.a;
+    let sand = 1.0 - stone;
+    // Along the wind and across it, on the ground (Bevy space: z is -north).
+    let blows = vec2<f32>(cos(land.sand.w), -sin(land.sand.w));
+    let run = dot(at.xz, blows);
+    let across = dot(at.xz, vec2<f32>(-blows.y, blows.x));
+    let bend = noise(vec2<f32>(run, across) / 61.0);
+    let patchy = noise(vec2<f32>(run, across) / 143.0 + 7.0);
+    let steep = land.sand.z * sand * smoothstep(0.15, 0.6, patchy) * normal.y;
+    let small = lean(run + 26.0 * bend, land.sand.x, pixel);
+    let large = lean(run + 60.0 * patchy + 11.0 * bend, land.sand.y, pixel);
+    let tilt = steep * (0.7 * small + large) * 0.5;
+    normal = normalize(normal - vec3<f32>(blows.x, 0.0, blows.y) * tilt);
+    // The wind's streaks run along it.
+    let fine = (noise(vec2<f32>(run / 95.0, across / 9.0)) - 0.5) * smoothstep(9.0, 3.0, pixel);
+    let wide = (noise(vec2<f32>(run / 420.0, across / 62.0)) - 0.5) * smoothstep(60.0, 20.0, pixel);
+    let streaks = 1.0 + land.rock.z * sand * (1.2 * fine + 1.8 * wide);
+    // Layers of rock, seen from the side.
+    let level = (at.y + 14.0 * bend) / land.rock.x;
+    let band = noise(vec2<f32>(level, 3.0)) * 0.6 + noise(vec2<f32>(level * 2.7, 9.0)) * 0.4;
+    let layers = 1.0 + land.rock.y * stone * (band - 0.5) * 2.6;
+    let albedo = decode_22(in.color.rgb) * streaks * layers;
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
@@ -70,10 +103,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let amount = fog_share(land.fog_range, land.fog_color.w, distance);
     // The haze has the area's own colour close by, and that of the sky just
-    // over the horizon far away.
+    // over the horizon far away. What stands high in the sky takes the sky's
+    // colour there.
     var haze = land.fog_color.rgb;
     if land.more.x > 0.5 {
-        let way = normalize(vec3<f32>(from_eye.x, max(from_eye.y, 0.0) + 0.012 * distance, from_eye.z));
+        let way = normalize(vec3<f32>(from_eye.x, max(from_eye.y - 0.028 * distance, 0.0) + 0.012 * distance, from_eye.z));
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
         haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(300.0, 2500.0, distance));
     }

@@ -53,6 +53,55 @@ pub struct Land {
     pub seed: u32,
     #[serde(default)]
     pub shapes: Vec<Shape>,
+    #[serde(default)]
+    pub ripples: Ripples,
+    #[serde(default)]
+    pub layers: Layers,
+}
+
+/// The broad ripples and the wind's streaks on the land's sand. They are
+/// drawn, and move no ground.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Ripples {
+    /// From one ripple to the next, for the small and the large ones.
+    pub length_m: [f32; 2],
+    /// How steep their sides are, as rise over run. 0 draws none.
+    pub steep: f32,
+    /// The way the wind blows, which lies across them.
+    pub wind: [f32; 2],
+    /// How much lighter and darker the wind's streaks are, from 0 to 1.
+    pub streaks: f32,
+}
+
+impl Default for Ripples {
+    fn default() -> Ripples {
+        Ripples {
+            length_m: [7.0, 23.0],
+            steep: 0.0,
+            wind: [1.0, 0.0],
+            streaks: 0.15,
+        }
+    }
+}
+
+/// The layers in the land's rock.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Layers {
+    /// The height of one layer.
+    pub thick_m: f32,
+    /// How much lighter and darker they are, from 0 to 1.
+    pub shade: f32,
+}
+
+impl Default for Layers {
+    fn default() -> Layers {
+        Layers {
+            thick_m: 24.0,
+            shade: 0.3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -73,6 +122,9 @@ pub struct Shape {
     pub length_m: [f32; 2],
     #[serde(default)]
     pub wind: [f32; 2],
+    /// The part of the land that has it, from 0 to 1. The rest lies open.
+    #[serde(default = "whole")]
+    pub cover: f32,
     /// The colour of its rock. The land's own without it.
     pub colour: Option<[f32; 3]>,
 }
@@ -90,6 +142,15 @@ pub struct Landmark {
     #[serde(default)]
     pub turn: f32,
     pub colour: [f32; 3],
+    /// Whether it shows the layers of the land's rock.
+    #[serde(default)]
+    pub layers: bool,
+    /// The height and the width of a flat hill of rock that it stands on.
+    pub hill_m: Option<[f32; 2]>,
+}
+
+fn whole() -> f32 {
+    1.0
 }
 
 /// A room whose models beyond the edge stay, with land under them.

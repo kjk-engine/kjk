@@ -70,7 +70,11 @@ impl Plugin for DistancePlugin {
 }
 
 /// The land's meshes, made while the area loads.
-struct AreaLand(Vec<land::Piece>);
+struct AreaLand {
+    pieces: Vec<land::Piece>,
+    sand: Vec4,
+    rock: Vec4,
+}
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
     let mods: Vec<&std::path::Path> = scene.area_data.mod_dirs().collect();
@@ -113,10 +117,10 @@ fn make(
         .map(|ground| Vec2::from_array(ground.sand_wind))
         .filter(|wind| wind.length() > 0.0);
     let Some(land) = file.land.as_ref() else {
-        return Ok(AreaLand(Vec::new()));
+        return Err("the file has no [land]".into());
     };
     let shaped = land::shape(&area, &ground, file, wind).ok_or("the file has no land")?;
-    let shaper = land::Shaper::new(land, &ground);
+    let shaper = land::Shaper::new(land, &ground, file);
     let mut pieces = shaped.pieces;
     for mark in &file.landmarks {
         let path = folder.join(&mark.model);
@@ -151,7 +155,8 @@ fn make(
                 path.display()
             ));
         }
-        piece.colours = vec![mark.colour; piece.positions.len()];
+        let [r, g, b] = mark.colour;
+        piece.colours = vec![[r, g, b, f32::from(u8::from(mark.layers))]; piece.positions.len()];
         pieces.push(piece);
     }
     let triangles: usize = pieces.iter().map(|piece| piece.indices.len() / 3).sum();
@@ -160,7 +165,22 @@ fn make(
         file.landmarks.len(),
         started.elapsed().as_millis()
     );
-    Ok(AreaLand(pieces))
+    let blows = Vec2::from_array(land.ripples.wind).to_angle();
+    Ok(AreaLand {
+        pieces,
+        sand: Vec4::new(
+            land.ripples.length_m[0].max(0.5),
+            land.ripples.length_m[1].max(0.5),
+            land.ripples.steep,
+            blows,
+        ),
+        rock: Vec4::new(
+            land.layers.thick_m.max(0.5),
+            land.layers.shade,
+            land.ripples.streaks,
+            0.0,
+        ),
+    })
 }
 
 /// The numbers of the land's shader (`Land` in `far_land.wesl`).
@@ -174,6 +194,8 @@ struct LandParams {
     fog_color: Vec4,
     fog_range: Vec4,
     more: Vec4,
+    sand: Vec4,
+    rock: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -201,18 +223,13 @@ struct FarLand;
 fn mesh_of(piece: &land::Piece) -> Mesh {
     // The scene's root turns game space into Bevy's.
     let plain = |all: &[Vec3]| -> Vec<[f32; 3]> { all.iter().map(Vec3::to_array).collect() };
-    let colours: Vec<[f32; 4]> = piece
-        .colours
-        .iter()
-        .map(|[r, g, b]| [*r, *g, *b, 1.0])
-        .collect();
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, plain(&piece.positions))
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, plain(&piece.normals))
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, piece.colours.clone())
     .with_inserted_indices(Indices::U32(piece.indices.clone()))
 }
 
@@ -244,7 +261,7 @@ fn spawn(
         params: LandParams::default(),
         sky: SKY_TABLE,
     });
-    for piece in &land.0 {
+    for piece in &land.pieces {
         let part = commands
             .spawn((
                 FarLand,
@@ -282,6 +299,8 @@ fn follow(
         Vec3::from_array(soft.map(|v| v as f32)).powf(kjk_game::stored_fill::GAMMA)
     });
     let fog = scene.0.area_light().fog;
+    let (sand, rock) = (scene.0.builds.get::<AreaLand>())
+        .map_or((Vec4::ONE, Vec4::ONE), |land| (land.sand, land.rock));
     let params = LandParams {
         way1,
         sun1,
@@ -307,6 +326,8 @@ fn follow(
             0.0,
             0.0,
         ),
+        sand,
+        rock,
     };
     for (material, mut visibility) in &mut lands {
         visibility.set_if_neq(if off {

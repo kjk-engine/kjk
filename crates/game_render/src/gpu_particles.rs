@@ -92,6 +92,7 @@ struct FrameParams {
     wind: Vec4,
     fog_colour: Vec4,
     fog_range: Vec4,
+    haze: Vec4,
     flash_at: Vec4,
     flash_colour: Vec4,
 }
@@ -260,12 +261,14 @@ fn write_frame(
     scene: Option<Res<SceneContent>>,
     air: Option<Res<crate::weather_air::AirNow>>,
     flash: Option<Res<crate::weather::Flash>>,
+    lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut written: Local<Option<FrameParams>>,
 ) {
     if particles.is_empty() {
         return;
     }
+    let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
     let seconds = kjk_game::scene::animation_seconds(&time, &held);
     let mut params = FrameParams {
         clock: Vec4::new(seconds, 0.0, 0.0, 0.0),
@@ -276,6 +279,9 @@ fn write_frame(
         if let Some(fog) = scene.0.fog.as_ref() {
             params.fog_colour = decoded(Vec3::from_array(fog.color)).extend(1.0);
             params.fog_range = Vec4::new(fog.near, fog.far, 0.0, 0.0);
+            if let Some(haze) = fog.haze.filter(|_| enhanced) {
+                params.haze = Vec4::new(haze.low_most, haze.low_m, haze.thin_m, 0.0);
+            }
         }
     }
     if let Some(air) = air.as_deref().and_then(|now| now.air.as_ref()) {
