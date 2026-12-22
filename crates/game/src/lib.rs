@@ -233,7 +233,6 @@ pub mod surroundings;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
-pub mod universe_worker;
 pub mod view_mods;
 pub mod vram_pool;
 pub mod water_sdf;
@@ -248,6 +247,7 @@ pub use ragdolls::{
 };
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
+pub use universe_host::stepper as universe_worker;
 pub mod catalogue_view;
 pub mod story_watch;
 

@@ -1,0 +1,16 @@
+[package]
+name = "universe_host"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hosts a universe with several cells for co-op players, without a window (docs/NET.md)."
+
+# No Bevy app and no renderer: a server without a picture runs on this crate too.
+[dependencies]
+net.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

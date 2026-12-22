@@ -4,7 +4,7 @@
 //! without ever checking the [`sim::Universe`] back out to the main thread or
 //! stalling the 125 Hz tick loop (`B4`, `M6`, `S6`, `S9`, `M4-15`).
 //!
-//! - Off-thread `StreamLoader` prepares campaign-independent [`crate::lifecycle::PreparedCellData`].
+//! - The game's off-thread `StreamLoader` prepares campaign-independent `PreparedCellData`.
 //! - Main thread sends [`UniverseStepCmd::ActivateCell`] / [`UniverseStepCmd::DemoteCell`]
 //!   over the worker command channel.
 //! - Worker instantiates/restores or demotes the cell in-band right on the commit
