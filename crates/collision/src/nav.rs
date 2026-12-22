@@ -27,7 +27,7 @@ use crate::vector::sub;
 
 mod cells;
 mod obstacles;
-use cells::{FaceCells, Span};
+use cells::{Grid, Span};
 pub use obstacles::Obstacle;
 
 type Vec3 = [f32; 3];
@@ -358,7 +358,7 @@ const LINK_ABOVE: f32 = 0.5;
 pub struct NavMesh {
     pub faces: Vec<Face>,
     /// Faces whose extent in x and y touches each grid cell, by cell.
-    grid: FaceCells,
+    grid: Grid,
     /// Portals from shared edges and from seams.
     pub shared: usize,
     pub seams: usize,
@@ -441,11 +441,12 @@ fn cell(x: f32, y: f32) -> (i32, i32) {
     ((x / CELL).floor() as i32, (y / CELL).floor() as i32)
 }
 
-/// The faces' grid with faces kilometres wide in its coarse levels meets,
-/// at every cell, the faces one grid of fine cells holding every face
-/// would meet (`cells`).
+/// The faces' grid with faces kilometres wide in its large list meets, at
+/// every cell, the faces one grid holding every face in its cells would
+/// meet, refuses bytes that are not a grid, and keeps a long diagonal
+/// edge in the cells near it alone (`cells`).
 #[cfg(feature = "probes")]
-pub fn grid_levels_probe() -> Result<String, String> {
+pub fn grid_probe() -> Result<String, String> {
     cells::probe()
 }
 
@@ -537,7 +538,7 @@ impl NavMesh {
     fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
         NavMesh {
             faces: Vec::new(),
-            grid: FaceCells::default(),
+            grid: Grid::default(),
             shared: 0,
             seams: 0,
             islands: 0,
@@ -645,7 +646,7 @@ impl NavMesh {
                 .map(|ids| make_face(ids, false))
                 .chain(steep_faces.iter().map(|ids| make_face(ids, true)))
                 .collect(),
-            grid: FaceCells::default(),
+            grid: Grid::default(),
             shared: 0,
             seams: 0,
             islands: 0,
@@ -807,23 +808,11 @@ impl NavMesh {
             NavProfile::JaBox => self.radius * std::f32::consts::SQRT_2,
             NavProfile::Walkmesh => self.walk_radius,
         };
-        let mut near: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (at, &(_, a, b)) in walls.iter().enumerate() {
-            let (low, high) = (
-                cell(a[0].fmin(b[0]) - farthest, a[1].fmin(b[1]) - farthest),
-                cell(a[0].fmax(b[0]) + farthest, a[1].fmax(b[1]) + farthest),
-            );
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    near.entry((x, y)).or_default().push(at);
-                }
-            }
-        }
+        let near = Grid::of_segments(walls.iter().map(|&(_, a, b)| (a, b)), farthest);
         let off_wall = |p: Vec3| -> Option<(f32, Vec3)> {
-            near.get(&cell(p[0], p[1]))?
-                .iter()
-                .filter_map(|&at| {
-                    let (_, a, b) = walls[at];
+            near.at(cell(p[0], p[1]))
+                .filter_map(|at| {
+                    let (_, a, b) = walls[at as usize];
                     let d = sub(b, a);
                     let length = d[0] * d[0] + d[1] * d[1];
                     let t = if length < 1e-12 {
@@ -937,7 +926,7 @@ impl NavMesh {
     }
 
     fn index(&mut self) {
-        self.grid = FaceCells::new(self.faces.iter().map(|face| Span::of(&face.corners)));
+        self.grid = Grid::of_faces(self.faces.iter().map(|face| Span::of(&face.corners)));
     }
 
     /// Tags each face a body standing on it would be inside an entity of
@@ -1216,44 +1205,26 @@ impl NavMesh {
         self.step_off_walk(&wall_segs, is_placeable, seam_rise);
 
         let max_m = f32::from(MAX_CLEARANCE_MM) / 1000.0;
-        let mut wall_grid: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (idx, &(_, a, b)) in wall_segs.iter().enumerate() {
-            let low = cell(a[0].fmin(b[0]), a[1].fmin(b[1]));
-            let high = cell(a[0].fmax(b[0]), a[1].fmax(b[1]));
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    wall_grid.entry((x, y)).or_default().push(idx);
-                }
-            }
-        }
+        let wall_grid = Grid::of_segments(wall_segs.iter().map(|&(_, a, b)| (a, b)), 0.0);
 
         let dist_to_walls_mm = |p: Vec3| -> u16 {
             let mut best = max_m;
-            let low = cell(p[0] - max_m, p[1] - max_m);
-            let high = cell(p[0] + max_m, p[1] + max_m);
-            for cx in low.0..=high.0 {
-                for cy in low.1..=high.1 {
-                    let Some(list) = wall_grid.get(&(cx, cy)) else {
-                        continue;
-                    };
-                    for &idx in list {
-                        let (_, a, b) = wall_segs[idx];
-                        let d = sub(b, a);
-                        let len_sq = d[0] * d[0] + d[1] * d[1];
-                        let t = if len_sq < 1e-12 {
-                            0.0
-                        } else {
-                            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len_sq).clamp(0.0, 1.0)
-                        };
-                        let q = lerp(a, b, t);
-                        if (p[2] - q[2]).abs() > 2.0 {
-                            continue;
-                        }
-                        let gap = flat_length(p, q);
-                        if gap < best {
-                            best = gap;
-                        }
-                    }
+            for idx in wall_grid.in_span(Span::round(p, p, max_m)) {
+                let (_, a, b) = wall_segs[idx as usize];
+                let d = sub(b, a);
+                let len_sq = d[0] * d[0] + d[1] * d[1];
+                let t = if len_sq < 1e-12 {
+                    0.0
+                } else {
+                    (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len_sq).clamp(0.0, 1.0)
+                };
+                let q = lerp(a, b, t);
+                if (p[2] - q[2]).abs() > 2.0 {
+                    continue;
+                }
+                let gap = flat_length(p, q);
+                if gap < best {
+                    best = gap;
                 }
             }
             (best * 1000.0)
@@ -1647,13 +1618,9 @@ impl NavMesh {
         island: Option<u32>,
         profile: NavProfile,
     ) -> Option<Vec3> {
-        let (low, high) = (
-            cell(point[0] - reach, point[1] - reach),
-            cell(point[0] + reach, point[1] + reach),
-        );
-        let near: BTreeSet<u32> = (low.0..=high.0)
-            .flat_map(|x| (low.1..=high.1).map(move |y| (x, y)))
-            .flat_map(|at| self.grid.at(at))
+        let near: BTreeSet<u32> = self
+            .grid
+            .in_span(Span::round(point, point, reach))
             .collect();
         near.into_iter()
             .map(|index| &self.faces[index as usize])
@@ -2716,31 +2683,25 @@ impl NavMesh {
                     let r = disk.radius;
                     let close_start = flat_length(from, disk.centre) <= r;
                     let to_disk = [disk.centre[0] - from[0], disk.centre[1] - from[1]];
-                    let (x0, y0) = cell(disk.centre[0] - r, disk.centre[1] - r);
-                    let (x1, y1) = cell(disk.centre[0] + r, disk.centre[1] + r);
-                    for cx in x0..=x1 {
-                        for cy in y0..=y1 {
-                            for f in self.grid.at((cx, cy)) {
-                                if f == start || scratch.mask_gen[f as usize] == generation {
-                                    continue;
-                                }
-                                let face = &self.faces[f as usize];
-                                if (face.centre[2] - disk.centre[2]).abs() > 2.0 {
-                                    continue;
-                                }
-                                let dist = flat_length(face.nearest_to(disk.centre), disk.centre);
-                                if dist > r {
-                                    continue;
-                                }
-                                if close_start {
-                                    let rel = [face.centre[0] - from[0], face.centre[1] - from[1]];
-                                    if rel[0] * to_disk[0] + rel[1] * to_disk[1] <= 0.0 {
-                                        continue;
-                                    }
-                                }
-                                scratch.mask_gen[f as usize] = generation;
+                    for f in self.grid.in_span(Span::round(disk.centre, disk.centre, r)) {
+                        if f == start || scratch.mask_gen[f as usize] == generation {
+                            continue;
+                        }
+                        let face = &self.faces[f as usize];
+                        if (face.centre[2] - disk.centre[2]).abs() > 2.0 {
+                            continue;
+                        }
+                        let dist = flat_length(face.nearest_to(disk.centre), disk.centre);
+                        if dist > r {
+                            continue;
+                        }
+                        if close_start {
+                            let rel = [face.centre[0] - from[0], face.centre[1] - from[1]];
+                            if rel[0] * to_disk[0] + rel[1] * to_disk[1] <= 0.0 {
+                                continue;
                             }
                         }
+                        scratch.mask_gen[f as usize] = generation;
                     }
                 }
             }
@@ -3177,7 +3138,7 @@ impl NavMesh {
     }
 
     /// Bump when `encode`'s bytes change.
-    const FORMAT: u32 = 6;
+    const FORMAT: u32 = 7;
 
     /// A mesh `encode` wrote.
     pub fn decode(bytes: &[u8]) -> Result<NavMesh, crate::pack::Bad> {
@@ -3220,7 +3181,7 @@ impl NavMesh {
                 clearance_mm,
             });
         }
-        let grid = FaceCells::decode(&mut input, faces.len() as u32)?;
+        let grid = Grid::decode(&mut input, faces.len() as u32)?;
         let mut count = || input.u32().map(|count| count as usize);
         let (shared, seams, islands, ja_islands, steep) =
             (count()?, count()?, count()?, count()?, count()?);
@@ -3623,29 +3584,34 @@ type Join = (u32, u32, Vec3, Vec3);
 /// over the stretch they share: which of `boundary` joined, and the joins.
 /// Two edges join when they are at most `seam_rise` apart in height.
 fn seams(boundary: &[Edge], seam_rise: f32) -> (Vec<bool>, Vec<Join>) {
-    let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-    for (at, (_, a, b)) in boundary.iter().enumerate() {
-        let (low, high) = (
-            cell(a[0].fmin(b[0]), a[1].fmin(b[1])),
-            cell(a[0].fmax(b[0]), a[1].fmax(b[1])),
-        );
-        for x in low.0..=high.0 {
-            for y in low.1..=high.1 {
-                cells.entry((x, y)).or_default().push(at);
+    // Two edges that join have points within `SEAM_OFF` of each other, so
+    // they share a cell within that reach of each. Of those pairs, only
+    // the ones whose boxes share a cell are looked at.
+    let segments = || boundary.iter().map(|&(_, a, b)| (a, b));
+    let near = Grid::of_segments(segments(), SEAM_OFF);
+    let boxes: Vec<Span> = segments().map(|(a, b)| Span::round(a, b, 0.0)).collect();
+    let mut pairs = BTreeSet::new();
+    let mut pair = |one: u32, other: u32| {
+        let (one, other) = (one.min(other) as usize, one.max(other) as usize);
+        if one != other && boxes[one].meets(&boxes[other]) {
+            pairs.insert((one, other));
+        }
+    };
+    for list in near.lists() {
+        for (i, &one) in list.iter().enumerate() {
+            for &other in &list[i + 1..] {
+                pair(one, other);
             }
         }
     }
-    let mut pairs = BTreeMap::new();
-    for near in cells.values() {
-        for (i, &one) in near.iter().enumerate() {
-            for &other in &near[i + 1..] {
-                pairs.insert((one.min(other), one.max(other)), ());
-            }
+    for &(one, span) in near.large() {
+        for other in near.in_span(span) {
+            pair(one, other);
         }
     }
     let mut stitched = vec![false; boundary.len()];
     let mut joins = Vec::new();
-    for (one, other) in pairs.into_keys() {
+    for (one, other) in pairs {
         let (face, a, b) = boundary[one];
         let (theirs, c, d) = boundary[other];
         if face == theirs {

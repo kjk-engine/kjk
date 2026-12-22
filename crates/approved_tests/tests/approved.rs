@@ -132,11 +132,16 @@ fn collision_probes() {
 /// the low benches (issue 442) and the steep faces left out of a clip were
 /// approved 2026-11-16. The navigation mesh of the turret area's floor, two
 /// faces 3.9 km across, and the coarse levels of the mesh's grid of faces
-/// were proposed 2026-12-20 (issue 1308) and approved 2026-12-21.
+/// were proposed 2026-12-20 (issue 1308) and approved 2026-12-21. The
+/// grid's checks in place of its coarse levels (`nav_grid_levels`: the
+/// list of large faces, bytes that are not a grid refused, and the cells
+/// near a long edge), a mesh stored in the format before refused, and a
+/// floor whose edges run diagonally for 5.5 km (`diagonal_edge_nav`) were
+/// proposed 2026-12-22, awaiting approval.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
-    probed("surfaces", &collision_odyssey::probes::probes(), 25);
+    probed("surfaces", &collision_odyssey::probes::probes(), 26);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound

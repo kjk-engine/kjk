@@ -23,21 +23,41 @@ them never let the race's module finish loading (probe
 the column meets a wall along one), is open where two faces it joins are:
 a body only crosses it (TSL's Peragus mining tunnels, where a 6 mm sliver
 along the hallway's wall past the damaged droid was the one way into the
-cave, and shut a third of the routes). It bakes in under 10 ms, and is kept
-with the area's collision in the store (`area-v6`). `sim::Level::nav` carries it; its digest joins the level's and the
+cave, and shut a third of the routes). It is kept with the area's
+collision in the store (`area-v7`), in the mesh's own format 7. A mesh
+stored in an older format does not read, and the area is built again. `sim::Level::nav` carries it; its digest joins the level's and the
 transition announcement's (`Mismatch::Nav`).
 
 **Finding a face.** The mesh finds the faces under a point through a grid
-of 2 m cells, seen from above. A face is kept in every cell that its box
-touches. A face whose box touches more than 4,096 cells (128 m by 128 m)
-is kept in a coarser level of the grid instead. The cells of that level
-are 32 times as wide, and a face too wide for it goes to the next coarser
-level (`collision::nav::cells`). A look at a cell meets the same faces, in
-the same order, as one grid of 2 m cells holding every face would. The
-floor of K1's turret area after Taris (`m12ab`) is two faces 3.9 km
-across. In one grid of 2 m cells they filled 3.9 million cells, and in the
-coarse level they fill 7,688 (probes `turret_face_nav_grid` and
-`nav_grid_levels`).
+of 2 m cells, seen from above (`collision::nav::cells`). A face is kept in
+every cell that its box touches. The grid is kept flat: the cells that
+have faces in ascending order, each as one 64-bit number, where each
+cell's list of faces starts, and all the lists one after the other. A
+look at a cell is a binary search. A face whose box touches more than
+1,024 cells (64 m by 64 m) is
+kept in a separate list of large faces instead, with the cells its box
+spans. A look at a cell meets the faces of the cell's list and the large
+faces whose span holds the cell, merged in ascending order. Those are the
+same faces, in the same order, as one grid holding every face in its
+cells would return. The floor of K1's turret area after Taris (`m12ab`)
+is two faces 3.9 km across. In one grid they filled 3.9 million cells
+(7.8 million entries, one for each face in each cell). Now they are two
+entries in the list of large faces (probes `turret_face_nav_grid` and
+`nav_grid_levels`). A look at a cell checks every large face, so the
+limit keeps the list short. In the 199 areas of K1 and TSL, 173 faces in
+14 areas are large, at most 50 in one area (TSL's `211tel`). With a limit
+of 256 cells there were 878 in 33 areas, and a look in TSL's `371nar`,
+with 147 of them, took a fifth longer than with the grid before.
+
+**Finding an edge.** The bake steps the portals' ends off the walls, joins
+the seams between rooms and measures each face's clearance to the walls.
+Each of these finds the edges near a point through a grid of 2 m cells
+too. An edge is kept only in the cells within the distance that its
+search looks (`cells::near_segment`), not in every cell of its box. A
+diagonal edge 5.5 km long then touches about 3 cells for each of its
+2,750 columns, where its box held 3.8 million cells, and the bake filled
+such a box nine times (probe `diagonal_edge_nav`). A search still meets
+every edge that can change its answer, so the mesh is the same.
 
 **A route.** A* over faces (whole-millimetre costs, ties to the lower
 face), over faces whose entity the caller lets by and not covered (the
