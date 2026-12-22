@@ -632,6 +632,67 @@ fn one_kind(
                 "1 is the model's own size.",
             );
         }
+        if kind.model.is_some() {
+            row(
+                "glint",
+                "Glint",
+                kind.glint,
+                0.0..=5.0,
+                "How strongly its metal reflects the sky and flashes in the suns. 0 is a dull ship.",
+            );
+        }
+        let length = kind.trail.as_ref().map_or(0.0, |trail| trail.length);
+        row(
+            "trail_length",
+            "Trail length",
+            length,
+            0.0..=3000.0,
+            "In meters behind the ship. 0 leaves no trail.",
+        );
+        if let Some(trail) = &kind.trail {
+            row(
+                "trail_width",
+                "Trail width",
+                trail.width,
+                0.05..=20.0,
+                "At the ship, in meters.",
+            );
+            row(
+                "trail_end_width",
+                "End width",
+                trail.end_width,
+                0.05..=100.0,
+                "At the trail's end, in meters.",
+            );
+            row(
+                "trail_spread",
+                "Trail spread",
+                trail.spread,
+                0.1..=4.0,
+                "Less widens the trail right behind the ship, more only at its end.",
+            );
+            row(
+                "trail_fade",
+                "Trail fade",
+                trail.fade,
+                0.1..=8.0,
+                "More makes the trail fade sooner.",
+            );
+            row(
+                "trail_waver",
+                "Trail waver",
+                trail.waver,
+                0.0..=20.0,
+                "How far the wind bends the trail's end, in meters for each meter a second of wind.",
+            );
+            row(
+                "trail_density",
+                "Trail density",
+                trail.density,
+                0.0..=10.0,
+                "How thick the trail is right behind the ship.",
+            );
+        }
         if let Some(streak) = &kind.streak {
             row(
                 "streak_length",
@@ -672,6 +733,18 @@ fn one_kind(
                     "The color of the glow.",
                 ),
                 streak.colour,
+            );
+        }
+        if let Some(trail) = &kind.trail {
+            colour(
+                ui,
+                changes,
+                (
+                    &place("trail_colour"),
+                    "Trail color",
+                    "The share of each color the trail scatters, up to 1.",
+                ),
+                trail.colour,
             );
         }
     });

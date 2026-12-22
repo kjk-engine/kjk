@@ -291,6 +291,8 @@ impl TrafficLane {
             streak_from_m: 0.0,
             streak_at_night: false,
             size: 1.0,
+            trail: None,
+            glint: 0.0,
         };
         let lane = Lane {
             name: "traffic".into(),

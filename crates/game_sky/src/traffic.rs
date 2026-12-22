@@ -42,6 +42,8 @@ use kjk_game::viewer::LoadedScene;
 
 use crate::{SHADERS, SKY_TABLE};
 
+mod trails;
+
 /// Which ship a corner belongs to.
 pub(crate) const SHIP: MeshVertexAttribute =
     MeshVertexAttribute::new("Sky_Ship", 0x4b4a_4b31, VertexFormat::Uint32);
@@ -55,6 +57,8 @@ struct ShipNow {
     /// w 1 when it was there a frame ago too, and not at the path's end.
     was_at: Vec4,
     was_turn: Vec4,
+    /// x its glint, y the farthest corner from its middle (metres).
+    more: Vec4,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -131,6 +135,38 @@ impl Material for ShipMaterial {
 #[derive(Component)]
 struct Fleet;
 
+/// What the ships' shapes give the drawing, by the ship's number.
+#[derive(Resource, Default)]
+struct Shapes {
+    /// How far the farthest corner is from the middle.
+    reach: Vec<f32>,
+    /// The ways the hull faces, and how many square metres face each.
+    faces: Vec<Vec<(Vec3, f32)>>,
+}
+
+impl Shapes {
+    fn add(&mut self, corners: &Corners) {
+        let at = |index: u32| Vec3::from_array(corners.at[index as usize]);
+        for &[a, b, c] in corners.indices.as_chunks::<3>().0 {
+            let ship = corners.ship[a as usize] as usize;
+            let far = at(a).length().max(at(b).length()).max(at(c).length());
+            self.reach[ship] = self.reach[ship].max(far);
+            let (way, twice) = (at(b) - at(a)).cross(at(c) - at(a)).normalize_and_length();
+            if twice <= 0.0 {
+                continue;
+            }
+            // The file's own normals say which side is outside.
+            let normal = Vec3::from_array(corners.normal[a as usize]);
+            let way = if way.dot(normal) < 0.0 { -way } else { way };
+            let faces = &mut self.faces[ship];
+            match faces.iter_mut().find(|(other, _)| other.dot(way) > 0.996) {
+                Some((_, area)) => *area += 0.5 * twice,
+                None => faces.push((way, 0.5 * twice)),
+            }
+        }
+    }
+}
+
 /// The streak of a ship, by the ship's number.
 #[derive(Component)]
 struct Glow(usize);
@@ -141,15 +177,17 @@ struct Places(Handle<ShaderBuffer>);
 
 pub(crate) fn add(app: &mut App) {
     game_render::extract_gates::gate_material::<ShipMaterial>(app);
-    app.add_plugins(MaterialPlugin::<ShipMaterial>::default())
+    app.init_resource::<Shapes>()
+        .add_plugins(MaterialPlugin::<ShipMaterial>::default())
         .add_systems(
             Update,
-            (build, fly)
+            (build, fly, trails::draw)
                 .chain()
                 .run_if(any_traffic)
                 .after(SkySet)
                 .before(kjk_game::pipelines::WarmupStart),
         );
+    trails::add(app);
 }
 
 /// The corners of the ships that share a texture.
@@ -369,7 +407,7 @@ fn build(
         ResMut<Assets<OdysseyMaterial>>,
     ),
     mut images: ResMut<Assets<Image>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    (mut buffers, mut shapes): (ResMut<Assets<ShaderBuffer>>, ResMut<Shapes>),
     mut commands: Commands,
 ) {
     let Some(scene) = scene else { return };
@@ -421,6 +459,13 @@ fn build(
             Visibility::Visible,
         ));
     }
+    *shapes = Shapes {
+        reach: vec![0.0; wanted.len()],
+        faces: vec![Vec::new(); wanted.len()],
+    };
+    for corners in made.values() {
+        shapes.add(corners);
+    }
     if !made.is_empty() {
         let places = buffers.add(kjk_game::shader_data::buffer_of(&vec![
             ShipNow::default();
@@ -467,8 +512,8 @@ fn dice(lane: usize, ship: usize) -> (f64, f64) {
 }
 
 /// Where ship `ship` of `lane` is, `seconds` into the animations' clock, and
-/// which round of its path it is on.
-fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f32, i64) {
+/// how many rounds of its path it has flown.
+fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f32, f64) {
     let vary = &lane.variation;
     let (one, two) = dice(index, ship);
     let gap = 1.0 / lane.count as f64;
@@ -482,7 +527,7 @@ fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f
     }
     placed.at.z += ((one - 0.5) * vary.height) as f32;
     let size = 1.0 + (one - 0.5) * vary.size;
-    (placed.at, placed.turn, size as f32, rounds.floor() as i64)
+    (placed.at, placed.turn, size as f32, rounds)
 }
 
 /// What the suns, the soft light and the air give a ship.
@@ -553,7 +598,7 @@ fn fly(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     fleets: Query<&MeshMaterial3d<ShipMaterial>, With<Fleet>>,
     mut glows: Query<(&Glow, &mut Transform)>,
-    places: Option<Res<Places>>,
+    (places, shapes): (Option<Res<Places>>, Res<Shapes>),
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<ShipMaterial>>,
     mut last: Local<Vec<(ShipNow, i64)>>,
@@ -574,7 +619,8 @@ fn fly(
     let mut ships = Vec::with_capacity(last.len());
     let mut cards = Vec::with_capacity(last.len());
     for (lane, index, ship, kind) in drawn.ships() {
-        let (at, turn, size, round) = place(lane, index, ship, seconds);
+        let (at, turn, size, rounds) = place(lane, index, ship, seconds);
+        let round = rounds.floor() as i64;
         let (at, turn) = (to_bevy * at, (to_bevy * turn).normalize());
         let glow = as_streak(kind, at.distance(eye), night);
         cards.push(kind.streak.as_ref().filter(|_| glow > 0.0).map(|streak| {
@@ -603,6 +649,12 @@ fn fly(
                 turn,
                 was_at,
                 was_turn,
+                more: Vec4::new(
+                    kind.glint as f32,
+                    shapes.reach.get(ships.len()).copied().unwrap_or(0.0),
+                    0.0,
+                    0.0,
+                ),
             },
             round,
         ));

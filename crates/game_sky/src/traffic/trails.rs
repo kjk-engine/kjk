@@ -1,0 +1,309 @@
+//! The trails of the ships (`sky_trail.wesl`): ribbons that turn their width
+//! to the camera, all in one mesh and one draw.
+//!
+//! A trail's points are the places where its ship was a moment ago, which
+//! the lane gives for any second. Nothing is kept from frame to frame, so a
+//! trail is the same after a pause or a jump in time.
+//!
+//! The same draw holds the glints: a soft point of light for each ship, with
+//! all that its hull mirrors of the suns. A mirroring face is often smaller
+//! than a pixel, so drawn by itself it would come and go from frame to frame.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+};
+use bevy::render::storage::ShaderBuffer;
+use bevy::shader::ShaderRef;
+use kjk_game::lifecycle_view::SceneCamera;
+use kjk_game::rolloff::{LightingMode, linear_main_active};
+use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::sky_file::traffic::{Lane, Trail};
+use kjk_game::sky_now::{Reader, SkyNow, Suns};
+
+use super::{Drawn, Light, light, place};
+use crate::{SHADERS, SKY_TABLE};
+
+/// The points along a trail (`STEPS` in `sky_trail.wesl`).
+const STEPS: usize = 48;
+
+/// A point of a trail (`Point` in `sky_trail.wesl`), in Bevy space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct Point {
+    /// w its width.
+    at: Vec4,
+    /// rgb the share of each colour it scatters, w its density. For a glint,
+    /// rgb the light it mirrors times the area that does.
+    look: Vec4,
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub(super) struct TrailMaterial {
+    #[uniform(0)]
+    light: Light,
+    #[storage(1, read_only)]
+    points: Handle<ShaderBuffer>,
+    #[texture(2)]
+    #[sampler(3)]
+    sky: Handle<Image>,
+}
+
+impl Material for TrailMaterial {
+    fn vertex_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADERS[4].handle())
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADERS[4].handle())
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Premultiplied
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.vertex.buffers = vec![
+            layout
+                .0
+                .get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)])?,
+        ];
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// The ribbons and the glints, and how many of each there are.
+#[derive(Component)]
+pub(super) struct Ribbons(usize, usize);
+
+pub(super) fn add(app: &mut App) {
+    game_render::extract_gates::gate_material::<TrailMaterial>(app);
+    app.add_plugins(MaterialPlugin::<TrailMaterial>::default());
+}
+
+/// Each corner as its point's number and its side, -1 or 1. A glint's corner
+/// has two sides, a trail's only one.
+fn mesh(trails: usize, glints: usize) -> Mesh {
+    let mut corners = (0..trails * STEPS)
+        .flat_map(|point| [[point as f32, -1.0, 0.0], [point as f32, 1.0, 0.0]])
+        .collect::<Vec<[f32; 3]>>();
+    let mut indices: Vec<u32> = (0..trails)
+        .flat_map(|trail| {
+            (0..STEPS - 1).flat_map(move |step| {
+                let at = (2 * (trail * STEPS + step)) as u32;
+                [at, at + 1, at + 2, at + 2, at + 1, at + 3]
+            })
+        })
+        .collect();
+    for glint in 0..glints {
+        let (first, point) = (corners.len() as u32, (trails * STEPS + glint) as f32);
+        corners.extend(
+            [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| [point, x, y]),
+        );
+        indices.extend([0, 1, 2, 2, 1, 3].map(|corner| first + corner));
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// How far the wind has bent the part of a trail that its ship left after
+/// `metres` of flight, from -1 to 1. A part keeps its bend while it grows. The
+/// waves are at least six points of a trail `length` metres long.
+fn bend(metres: f64, length: f64, ship: usize) -> f32 {
+    let wave = std::f64::consts::TAU / (0.3 * length).max(60.0);
+    let at = metres * wave + 7.31 * ship as f64;
+    (0.65 * at.sin() + 0.35 * (at * 2.3 + 1.1).sin()) as f32
+}
+
+/// The points of the trail behind ship `ship` of `lane`, from the ship on.
+fn points(
+    (lane, index, ship): (&Lane, usize, usize),
+    trail: &Trail,
+    (seconds, wind): (f64, Vec2),
+    into: &mut Vec<Point>,
+) {
+    let closes = lane.closes();
+    let metres = lane.metres();
+    let speed = (metres / lane.round_s()).max(0.1);
+    let round = place(lane, index, ship, seconds).3.floor();
+    let colour = Vec3::from_array(trail.colour.map(|part| part as f32));
+    let blown = Vec3::new(wind.x, wind.y, 0.0) * trail.waver as f32;
+    let across = Vec3::new(-blown.y, blown.x, 0.4 * blown.length());
+    let mut last = Vec3::ZERO;
+    for step in 0..STEPS {
+        // Closer together near the ship, where the trail changes most.
+        let along = (step as f64 / (STEPS - 1) as f64).powf(1.4);
+        let left = seconds - along * trail.length / speed;
+        // The air rounds a corner off while it stirs.
+        let stirred = 0.06 * along * trail.length / speed;
+        let was = [-stirred, 0.0, stirred].map(|by| place(lane, index, ship, left + by));
+        let there = closes || was.iter().all(|(.., then)| then.floor() == round);
+        let middle = 0.25 * was[0].0 + 0.5 * was[1].0 + 0.25 * was[2].0;
+        let mut at = if there { middle } else { last };
+        last = at;
+        // Where an open path starts, the ship has come out of nowhere.
+        let since = match (closes, lane.speed < 0.0) {
+            (true, _) => 1.0,
+            (_, false) => was[1].3 - round,
+            (_, true) => round + 1.0 - was[1].3,
+        };
+        let began = (since * metres / (0.2 * trail.length)).clamp(0.0, 1.0);
+        let grown = along as f32;
+        at += (blown + across * bend(left * speed, trail.length, ship)) * grown;
+        let width = trail.width + (trail.end_width - trail.width) * along.powf(trail.spread);
+        // What left the ship stays the same, so a wider part is thinner.
+        let thin = (trail.width / width) * (1.0 - along).powf(trail.fade);
+        let density = if there {
+            trail.density * thin * began
+        } else {
+            0.0
+        };
+        into.push(Point {
+            at: (game_to_bevy() * at).extend(width as f32),
+            look: colour.extend(density as f32),
+        });
+    }
+}
+
+/// How rough the metal is. A flash is seen while the mirrored sun is within
+/// some 3 degrees of the eye.
+const ROUGH: f32 = 0.05;
+/// The share of a sun's light that bare metal mirrors.
+const MIRRORS: f32 = 0.6;
+
+/// The suns' light that a hull at `at` mirrors to `eye`, times the area that
+/// mirrors it, in square metres.
+fn mirrored(faces: &[(Vec3, f32)], (at, turn): (Vec3, Quat), eye: Vec3, suns: &Suns) -> Vec3 {
+    let to_eye = (eye - at).normalize_or(Vec3::Y);
+    let mut light = Vec3::ZERO;
+    for sun in suns.iter() {
+        let middle = turn.inverse() * (to_eye + sun.way).normalize_or_zero();
+        let (own_eye, own_sun) = (turn.inverse() * to_eye, turn.inverse() * sun.way);
+        let a2 = ROUGH * ROUGH;
+        let area: f32 = (faces.iter())
+            .filter(|(way, _)| way.dot(own_eye) > 0.0 && way.dot(own_sun) > 0.0)
+            .map(|(way, area)| {
+                let cosine = way.dot(middle).max(0.0);
+                let under = cosine * cosine * (a2 - 1.0) + 1.0;
+                area * a2 / (under * under)
+            })
+            .sum();
+        light += sun.colour * (0.25 * MIRRORS * area);
+    }
+    light
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw(
+    now: Res<SkyNow>,
+    scene: Option<Res<SceneContent>>,
+    lighting: Option<Res<LightingMode>>,
+    cameras: Query<&Msaa, SceneCamera>,
+    eyes: Query<&GlobalTransform, SceneCamera>,
+    shapes: Res<super::Shapes>,
+    profile: Res<game_render::weather_air::AreaProfile>,
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
+    ribbons: Query<(Entity, &Ribbons, &MeshMaterial3d<TrailMaterial>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<TrailMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut commands: Commands,
+) {
+    let Some(scene) = scene else { return };
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let seconds = f64::from(animation_seconds(&time, &held));
+    let wind = profile.wind_game().unwrap_or(Vec2::ZERO);
+    let mut all = Vec::new();
+    for (lane, index, ship, kind) in drawn.ships() {
+        if let Some(trail) = &kind.trail {
+            points((lane, index, ship), trail, (seconds, wind), &mut all);
+        }
+    }
+    let trails = all.len() / STEPS;
+    let suns = now.suns(Reader::Ships);
+    let eye = eyes.iter().next().map(|eye| eye.translation());
+    if let (Some(eye), Some(_)) = (eye, &drawn.sky) {
+        for (number, (lane, index, ship, kind)) in drawn.ships().enumerate() {
+            let Some(faces) = shapes.faces.get(number).filter(|_| kind.glint > 0.0) else {
+                continue;
+            };
+            let (at, turn, size, _) = place(lane, index, ship, seconds);
+            let (at, turn) = (game_to_bevy() * at, (game_to_bevy() * turn).normalize());
+            let size = size * kind.size as f32;
+            let light = mirrored(faces, (at, turn), eye, &suns) * size * size;
+            all.push(Point {
+                at: at.extend(0.0),
+                look: (light * kind.glint as f32).extend(0.0),
+            });
+        }
+    }
+    let glints = all.len() - trails * STEPS;
+    let had = ribbons.iter().next();
+    if had.is_some_and(|(_, ribbons, _)| (ribbons.0, ribbons.1) != (trails, glints)) {
+        for (entity, ..) in &ribbons {
+            commands.entity(entity).despawn();
+        }
+    }
+    let Some(sky) = drawn.sky.as_ref().filter(|_| !all.is_empty()) else {
+        return;
+    };
+    // The suns as the air takes them, which may be whiter than on the ground.
+    let light = light(
+        sky,
+        &crate::tables::over_air(sky, &suns),
+        now.calculated().is_some(),
+        linear_main_active(lighting.as_deref(), &cameras),
+    );
+    if let Some((_, _, material)) =
+        had.filter(|(_, ribbons, _)| (ribbons.0, ribbons.1) == (trails, glints))
+    {
+        let Some(current) = materials.get(&material.0) else {
+            return;
+        };
+        let (points, relit) = (current.points.clone(), current.light != light);
+        if let Some(mut buffer) = buffers.get_mut(&points) {
+            kjk_game::shader_data::set(&mut buffer, &all);
+        }
+        if relit && let Some(mut material) = materials.get_mut(&material.0) {
+            material.light = light;
+        }
+        return;
+    }
+    commands.spawn((
+        Ribbons(trails, glints),
+        Name::new("sky trails"),
+        Mesh3d(meshes.add(mesh(trails, glints))),
+        MeshMaterial3d(materials.add(TrailMaterial {
+            light,
+            points: buffers.add(kjk_game::shader_data::buffer_of(&all)),
+            sky: SKY_TABLE,
+        })),
+        NoFrustumCulling,
+        NotShadowCaster,
+        NotShadowReceiver,
+        Transform::IDENTITY,
+        Visibility::Visible,
+    ));
+}

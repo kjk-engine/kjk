@@ -1,0 +1,132 @@
+// The trails of the ships (`traffic/trails.rs`): ribbons whose width turns to
+// the camera. A trail is thin air full of small grains, so it scatters the
+// suns' light mostly onward and is brightest against a sun.
+//
+// The glints are in the same draw: soft points that only add light.
+
+import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::view_transformations::position_world_to_clip;
+import kjk::tone::encode_22;
+import kjk::sky_air::{PI, dust_phase, view_uv};
+
+struct Point {
+    // w its width.
+    at: vec4<f32>,
+    // rgb the share of each colour it scatters, w its density.
+    look: vec4<f32>,
+}
+
+struct Light {
+    way1: vec4<f32>,
+    sun1: vec4<f32>,
+    way2: vec4<f32>,
+    sun2: vec4<f32>,
+    // w 1 when the main pass is linear.
+    soft: vec4<f32>,
+    ground: vec4<f32>,
+    // rgb what a metre of air takes out, w 1 when the sky is calculated.
+    air: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> light: Light;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> points: array<Point>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var sky_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var sky_sampler: sampler;
+
+const STEPS: u32 = 48u;
+// The narrowest a ribbon is drawn, in pixels. It is thinner in return.
+const LEAST_PX: f32 = 2.0;
+// The share of the suns' light that comes out to every side, after going from
+// grain to grain.
+const PASSED_ON: f32 = 0.35;
+// Half a glint's side, in pixels, and the most light its middle shows.
+const GLINT_PX: f32 = 5.0;
+const GLINT_MOST: f32 = 8.0;
+
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) side: f32,
+    @location(2) look: vec4<f32>,
+    // Where in a glint, or 2 in a trail.
+    @location(3) spot: vec2<f32>,
+}
+
+fn point_at(index: u32) -> Point {
+    return points[min(index, arrayLength(&points) - 1u)];
+}
+
+@vertex
+fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
+    let index = u32(corner.x + 0.5);
+    let step = index % STEPS;
+    let here = point_at(index);
+    if corner.z != 0.0 {
+        let pixel_m = 2.0 * length(view.world_position - here.at.xyz)
+            / (view.clip_from_view[1][1] * view.viewport.w);
+        let half_side = GLINT_PX * pixel_m;
+        let right = view.world_from_view[0].xyz;
+        let up = view.world_from_view[1].xyz;
+        var glint: Varyings;
+        // A little nearer than the ship, which would hide half of it.
+        let nearer = normalize(view.world_position - here.at.xyz) * 5.0;
+        glint.world = here.at.xyz + nearer + (right * corner.y + up * corner.z) * half_side;
+        glint.spot = corner.yz;
+        // The falloff in `fragment` covers PI / 9 of the half side squared.
+        glint.look = vec4<f32>(here.look.rgb / (0.349 * half_side * half_side), 0.0);
+        glint.position = position_world_to_clip(glint.world);
+        return glint;
+    }
+    let before = point_at(select(index - 1u, index, step == 0u));
+    let after = point_at(select(index + 1u, index, step == STEPS - 1u));
+    let along = after.at.xyz - before.at.xyz;
+    let way = along / max(length(along), 1e-4);
+    let to_eye = view.world_position - here.at.xyz;
+    let far = max(length(to_eye), 1e-3);
+    let turned = cross(way, to_eye / far);
+    let open = length(turned);
+    let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
+    let width = max(here.at.w, LEAST_PX * pixel);
+    var out: Varyings;
+    out.world = here.at.xyz + turned / max(open, 1e-4) * (0.5 * width * corner.y);
+    out.side = corner.y;
+    out.spot = vec2<f32>(2.0);
+    out.look = here.look;
+    // Seen from its end a flat ribbon would show its edge.
+    out.look.w *= here.at.w / width * smoothstep(0.03, 0.25, open);
+    // Soft at the ship and at the end.
+    out.look.w *= smoothstep(0.0, 2.0, f32(step)) * smoothstep(0.0, 16.0, f32(STEPS - 1u - step));
+    out.position = position_world_to_clip(out.world);
+    return out;
+}
+
+@fragment
+fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+    if in.spot.x < 1.5 {
+        let seen = exp(-light.air.rgb * length(in.world - view.world_position));
+        let round = exp(-9.0 * dot(in.spot, in.spot)) * smoothstep(1.0, 0.7, length(in.spot));
+        var flash = min(in.look.rgb, vec3<f32>(GLINT_MOST)) * round * seen;
+        if light.soft.w < 0.5 {
+            flash = encode_22(min(flash, vec3<f32>(1.0)));
+        }
+        return vec4<f32>(flash, 0.0);
+    }
+    let across = 1.0 - in.side * in.side;
+    let cover = 1.0 - exp(-in.look.w * across * across);
+    let from_eye = in.world - view.world_position;
+    let far = length(from_eye);
+    let way = from_eye / far;
+    let onward1 = mix(1.0 / (4.0 * PI), dust_phase(dot(way, light.way1.xyz), 0.72), 0.7);
+    let onward2 = mix(1.0 / (4.0 * PI), dust_phase(dot(way, light.way2.xyz), 0.72), 0.7);
+    var colour = in.look.rgb * (PI * (light.sun1.rgb * onward1 + light.sun2.rgb * onward2)
+        + PASSED_ON * (light.sun1.rgb + light.sun2.rgb)
+        + 0.5 * (light.soft.rgb + light.ground.rgb));
+    if light.air.w > 0.5 {
+        let behind = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
+        colour = mix(behind, colour, exp(-light.air.rgb * far));
+    }
+    if light.soft.w < 0.5 {
+        colour = encode_22(min(colour, vec3<f32>(1.0)));
+    }
+    return vec4<f32>(colour * cover, cover);
+}

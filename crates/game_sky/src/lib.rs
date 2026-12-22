@@ -35,6 +35,7 @@ pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
     kjk_game::system_shader!("sky_tables.wesl"),
     kjk_game::system_shader!("sky_dome.wesl"),
     kjk_game::system_shader!("sky_ship.wesl", clamped = ["ships["]),
+    kjk_game::system_shader!("sky_trail.wesl", clamped = ["points["]),
 ];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {

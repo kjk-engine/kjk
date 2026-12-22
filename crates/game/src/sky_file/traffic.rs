@@ -19,6 +19,29 @@ pub struct Streak {
     pub alpha: f64,
 }
 
+/// What a ship leaves behind it in the air: a thin ribbon along the way it
+/// has flown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trail {
+    /// In metres: how far it reaches behind the ship, and how wide it is at
+    /// the ship and at its end.
+    pub length: f64,
+    pub width: f64,
+    pub end_width: f64,
+    /// How early it widens and how early it fades, as powers of the way to
+    /// its end. 1 is even. A small `spread` widens it at once, and a large
+    /// `fade` takes it away at once.
+    pub spread: f64,
+    pub fade: f64,
+    /// How far the wind has bent it at its end, in metres for each metre a
+    /// second of wind.
+    pub waver: f64,
+    /// How much light its middle takes on right behind the ship.
+    pub density: f64,
+    /// The share of each colour that it scatters.
+    pub colour: [f64; 3],
+}
+
 /// What flies on a lane: a model, a streak, or a model that turns into a
 /// streak.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +57,10 @@ pub struct Kind {
     /// Whether the streak is shown at night at every distance.
     pub streak_at_night: bool,
     pub size: f64,
+    pub trail: Option<Trail>,
+    /// How strongly its metal reflects the sky and flashes in the suns. 0 is a
+    /// dull ship, and 1 is bare metal.
+    pub glint: f64,
 }
 
 /// A place of a path, in game space.
@@ -134,6 +161,29 @@ impl Lane {
         }
     }
 
+    /// How long the path is, in metres.
+    pub fn metres(&self) -> f64 {
+        match &self.path {
+            Path::Stops { stops, .. } => (stops.windows(2))
+                .map(|pair| f64::from(vec3(pair[0].at).distance(vec3(pair[1].at))))
+                .sum(),
+            Path::Ellipse {
+                radius_x, radius_y, ..
+            } => std::f64::consts::PI * (radius_x.abs() + radius_y.abs()),
+        }
+    }
+
+    /// Whether the path ends where it starts, so a ship flies on at its end.
+    pub fn closes(&self) -> bool {
+        match &self.path {
+            Path::Stops { stops, .. } => match (stops.first(), stops.last()) {
+                (Some(a), Some(b)) => vec3(a.at).distance(vec3(b.at)) < 2.0,
+                _ => false,
+            },
+            Path::Ellipse { .. } => true,
+        }
+    }
+
     /// Where the path is at `share` of a round, from 0 to 1, and how a ship
     /// there is turned.
     pub fn place(&self, share: f64) -> Placed {
@@ -207,6 +257,18 @@ fn kind(table: &Table) -> Result<Kind, String> {
         streak_from_m: 0.0,
         streak_at_night: false,
         size: 1.0,
+        trail: None,
+        glint: 0.0,
+    };
+    let mut trail = Trail {
+        length: 0.0,
+        width: 0.6,
+        end_width: 4.0,
+        spread: 0.7,
+        fade: 1.5,
+        waver: 0.3,
+        density: 0.4,
+        colour: [0.9; 3],
     };
     let mut streak = Streak {
         length: 22.0,
@@ -224,6 +286,16 @@ fn kind(table: &Table) -> Result<Kind, String> {
     keys.number("streak_alpha", &mut streak.alpha, 0.0..=4.0)?;
     keys.number("streak_from_m", &mut kind.streak_from_m, 0.0..=20_000.0)?;
     keys.number("size", &mut kind.size, 0.01..=100.0)?;
+    keys.number("glint", &mut kind.glint, 0.0..=10.0)?;
+    keys.number("trail_length", &mut trail.length, 0.0..=20_000.0)?;
+    keys.number("trail_width", &mut trail.width, 0.01..=200.0)?;
+    keys.number("trail_end_width", &mut trail.end_width, 0.01..=1000.0)?;
+    keys.number("trail_spread", &mut trail.spread, 0.1..=8.0)?;
+    keys.number("trail_fade", &mut trail.fade, 0.1..=8.0)?;
+    keys.number("trail_waver", &mut trail.waver, 0.0..=100.0)?;
+    keys.number("trail_density", &mut trail.density, 0.0..=20.0)?;
+    keys.share("trail_colour", &mut trail.colour)?;
+    kind.trail = Some(trail).filter(|trail| trail.length > 0.0);
     if let Some(item) = keys.get("streak_at_night") {
         kind.streak_at_night =
             (item.as_bool()).ok_or("[[ship]] `streak_at_night` is not true or false")?;
