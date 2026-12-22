@@ -1,13 +1,16 @@
 //! What the cells of a universe share: whatever happens in several of them in
 //! one tick must end as it would in one world.
 
+use std::sync::Arc;
+
+use sim::fog::{Explored, of};
 use sim::hooks::ComponentLifetime;
 use sim::inventory::{Item, PARTY};
 use sim::rng::SimRng;
 use sim::script::State;
 use sim::{
-    CampaignIntent, CellId, Level, Seat, SimId, StepReason, TickInput, Universe, UniverseHead,
-    UniverseLoadPolicy,
+    CampaignIntent, CellId, Level, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
+    UniverseHead, UniverseLoadPolicy,
 };
 
 use crate::{A, B, C, Declares, MOD, arenas, avatar, edit, library, snapshot, step, universe};
@@ -387,4 +390,29 @@ fn a_cell_that_fails_to_return_is_not_lost() {
     };
     assert_eq!(enter(&Level::arena()), (false, true), "the wrong level");
     assert_eq!(enter(&ground), (true, false));
+}
+
+/// Three cells explore maps in one tick. The first cell's module is the last by
+/// name, and the other two cells are of the same module.
+#[test]
+fn maps_that_several_cells_explore_can_be_read_again() {
+    let mut universe = universe(&arenas(&[A, B, C]), 1);
+    let explores = [(A, "tar_m02aa", 0), (B, "danm13", 1), (C, "danm13", 2)];
+    for (cell, module, explored) in explores {
+        edit(&mut universe, cell, |snapshot| {
+            let map = Explored::from_cells(module, [4, 4], |column, _| column == explored);
+            snapshot.explored = Arc::new(vec![map]);
+        });
+    }
+    step(&mut universe, 1);
+    for cell in [A, B, C] {
+        let bytes = snapshot(&mut universe, cell).encode();
+        let read = Snapshot::decode(&bytes).expect("the maps are in order");
+        let columns = |module: &str| {
+            let map = of(&read.explored, module).expect("every cell has it");
+            [0, 1, 2, 3].map(|column| map.explored(column, 0))
+        };
+        assert_eq!(columns("tar_m02aa"), [true, false, false, false]);
+        assert_eq!(columns("danm13"), [false, true, true, false]);
+    }
 }

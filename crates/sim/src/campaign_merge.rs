@@ -37,6 +37,7 @@ use sim_world::{CampaignIntent, Rules, SharedSections, UniversePartyView};
 
 use crate::campaign::CampaignState;
 use crate::components::ModComponentTables;
+use crate::fog::Explored;
 use crate::inventory::{Item, Items};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
@@ -304,25 +305,28 @@ impl Fold {
         self.latest(base, cell, out, |npc| npc);
     }
 
-    /// A list with one entry a key, where a changed entry keeps its place.
-    fn rows<T: PartialEq + Clone, K: PartialEq + ?Sized>(
+    /// A list with one entry a key, in the order of the keys, as a snapshot
+    /// has it. `meet` changes the campaign's entry to what the cell has for the
+    /// same key.
+    fn rows<T: PartialEq + Clone, K: Ord + ?Sized>(
         &mut self,
         base: &[T],
         cell: &[T],
         out: &mut Vec<T>,
         key: impl for<'a> Fn(&'a T) -> &'a K,
+        meet: impl Fn(&mut T, &T),
     ) {
         if !self.differs(base, cell) {
             return;
         }
-        let find = |rows: &[T], row: &T| rows.iter().position(|other| key(other) == key(row));
-        out.retain(|row| find(base, row).is_none() || find(cell, row).is_some());
+        let find = |rows: &[T], row: &T| rows.binary_search_by(|other| key(other).cmp(key(row)));
+        out.retain(|row| find(base, row).is_err() || find(cell, row).is_ok());
         for now in cell.iter().filter(|now| !base.contains(now)) {
             match find(out, now) {
-                Some(at) => out[at] = now.clone(),
+                Ok(at) => meet(&mut out[at], now),
                 // Another cell removed it.
-                None if find(base, now).is_some() => {}
-                None => out.push(now.clone()),
+                Err(_) if find(base, now).is_ok() => {}
+                Err(at) => out.insert(at, now.clone()),
             }
         }
     }
@@ -656,14 +660,19 @@ impl Fold {
             cell,
             &mut out.personas,
             |fold, base, cell, out| {
-                fold.rows(base, cell, out, |persona| &persona.seat);
+                fold.rows(base, cell, out, |persona| &persona.seat, Clone::clone_from);
             },
         );
         let cell = &world.resource::<Progressed>().0;
         self.shared(progress, cell, &mut out.progress, Fold::progress);
-        self.rows(kept, &world.resource::<Kept>().0, &mut out.kept, |kept| {
-            &kept.seat
-        });
+        let cell = &world.resource::<Kept>().0;
+        self.rows(
+            kept,
+            cell,
+            &mut out.kept,
+            |kept| &kept.seat,
+            Clone::clone_from,
+        );
         let rules = world.resource::<Rules>();
         self.value(saber_rules, &rules.0, &mut out.saber_rules);
         self.value(targeted_blocks, &rules.1, &mut out.targeted_blocks);
@@ -698,7 +707,7 @@ impl Fold {
             &module.explored,
             &mut out.explored,
             |fold, base, cell, out| {
-                fold.rows(base, cell, out, |explored| explored.module.as_str());
+                fold.rows(base, cell, out, |map| map.module.as_str(), Explored::add);
             },
         );
         self.value(video_effect, &module.video_effect, &mut out.video_effect);
