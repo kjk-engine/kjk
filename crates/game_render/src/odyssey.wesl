@@ -2813,8 +2813,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 } @else {
         if dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+            // A grain only glints where a sun reaches it. The bake keeps the
+            // share of the suns that does, 1 in the open and about 0.5 where
+            // one of two suns is hidden.
+            var sun_share = 1.0;
+            if baked_room && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
+                sun_share = smoothstep(0.05, 0.95, lightmap_texel.a) * unshadowed;
+            }
             let shine = ground_sparkle(view_dir, normalize(ground_light), shade_normal);
-            pbr_spec += vec3<f32>(3.6, 3.25, 2.8) * shine;
+            pbr_spec += vec3<f32>(3.6, 3.25, 2.8) * (shine * sun_share);
         }
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
 }
