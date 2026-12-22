@@ -4262,13 +4262,31 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
-) -> Result<(), SpecializedMeshPipelineError> {
+) -> Result<bool, SpecializedMeshPipelineError> {
     if kjk_game::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else {
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Leaves the texture coordinates and the vertex colours out of a solid
+/// surface's prepass. Its fragment stage reads neither, as nothing of it is
+/// cut away by its texture. Passed on, they are a third of what the vertex
+/// stage writes for each vertex, and a GPU that draws in tiles (Apple's)
+/// keeps all of it in memory until the pass is drawn.
+fn slim_prepass(descriptor: &mut RenderPipelineDescriptor) {
+    let unread = |def: &ShaderDefVal| {
+        let name = shader_def_name(def);
+        name.starts_with("VERTEX_UVS") || name == "VERTEX_COLORS"
+    };
+    descriptor.vertex.shader_defs.retain(|def| !unread(def));
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.retain(|def| !unread(def));
+    }
 }
 
 fn list_shader(key: OdysseyKey) -> Handle<Shader> {
@@ -4494,8 +4512,12 @@ impl Material for OdysseyMaterial {
             descriptor.primitive.cull_mode = cull_mode;
             if key.particles {
                 descriptor.vertex.shader = list_shader(key);
-            } else {
-                swayed(descriptor, layout)?;
+            } else if !swayed(descriptor, layout)?
+                && !key.cut
+                && !key.motion_only
+                && kjk_game::render_options::slim_prepass_enabled()
+            {
+                slim_prepass(descriptor);
             }
             // Traced sand writes the depth of the point it traced, so even a
             // prepass of depth alone runs its fragment stage.

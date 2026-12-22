@@ -226,6 +226,13 @@ pub fn merge_rooms_enabled() -> bool {
     *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_ROOMS"))
 }
 
+/// Whether a solid surface leaves the texture coordinates and the colours it
+/// never reads out of the depth prepass (`KJK_SLIM_PREPASS=off` keeps them).
+pub fn slim_prepass_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SLIM_PREPASS"))
+}
+
 /// Whether rigid static placeable sub-meshes sharing a material inside one model are merged
 /// at spawn (`KJK_MERGE_PROPS=off` disables).
 pub fn merge_props_enabled() -> bool {
