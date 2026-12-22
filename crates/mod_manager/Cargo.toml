@@ -13,6 +13,7 @@ blake3.workspace = true
 # Only for the ID of the built-in Classic combat mode.
 combat_rtwp_types.workspace = true
 notify.workspace = true
+mod_assets.workspace = true
 patcher.workspace = true
 record.workspace = true
 serde.workspace = true

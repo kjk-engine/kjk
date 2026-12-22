@@ -127,9 +127,9 @@ impl Serialize for Issue {
 }
 
 /// Every issue code that kjk knows, problems first (plan section 8.2).
-pub const CODES: [&str; 17] = [
+pub const CODES: [&str; 18] = [
     "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M201", "M202", "M203",
-    "M204", "M205", "M206", "M207", "M208",
+    "M204", "M205", "M206", "M207", "M208", "M209",
 ];
 
 /// The code of `CODES` that `text` names.
@@ -238,8 +238,8 @@ pub fn count(n: usize, what: &str) -> String {
 
 /// How current the last check that used the game install is (`kjk mod
 /// issues` without `--quick`). Only that check finds a failed patcher
-/// (`M107`) and the files that one mod replaces in another (`M202`, `M207`
-/// and `M208`).
+/// (`M107`), a model that kjk cannot convert (`M209`) and the files that one
+/// mod replaces in another (`M202`, `M207` and `M208`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallCheck {
@@ -872,6 +872,37 @@ pub fn patch_failures<'a>(
                 &[format!("disable {}", quote(layer))],
             );
             issue.error = Some(error.to_string());
+            issue
+        })
+        .collect()
+}
+
+/// `M209` for each mod with models or pictures that kjk could not convert:
+/// the mod's layer name, and the file with what is wrong with it. The mod
+/// stays on, because its other files work.
+pub fn asset_failures<'a>(
+    failures: impl IntoIterator<Item = (&'a str, &'a mod_assets::Failure)>,
+) -> Vec<Issue> {
+    let mut mods: BTreeMap<&str, BTreeMap<&str, String>> = BTreeMap::new();
+    for (layer, failure) in failures {
+        mods.entry(layer)
+            .or_default()
+            .insert(&failure.file, failure.to_string());
+    }
+    mods.into_iter()
+        .map(|(layer, files)| {
+            let n = files.len();
+            let body = format!(
+                "The game starts without {}, and the rest of {layer} works. A model or a picture that needs {} is missing in the game. The error says what is wrong with {}.",
+                one_or_many(n, "this file", "these files"),
+                one_or_many(n, "it", "them"),
+                one_or_many(n, "the file", "each file"),
+            );
+            let title = format!("kjk cannot use {} of {layer}.", count(n, "file"));
+            let mut issue = Issue::new("M209", title, vec![layer.to_string()]).with_body(body);
+            let errors: Vec<&str> = files.values().map(String::as_str).collect();
+            issue.error = Some(errors.join("\n"));
+            issue.files = files.into_keys().map(str::to_string).collect();
             issue
         })
         .collect()

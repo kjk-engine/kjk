@@ -31,6 +31,7 @@ combat_rules = { path = "crates/combat_rules" }
 combat_rtwp = { path = "crates/combat_rtwp" }
 combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }
+mod_assets = { path = "crates/mod_assets" }
 wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }

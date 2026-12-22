@@ -12,6 +12,8 @@ my_mod/
 ├── text/*.toml             # Optional talk-table lines that records name by text key (k1/tsl only)
 ├── *.nss                   # Optional script sources, compiled when the profile loads (k1/tsl only)
 ├── override/...            # Optional loose override assets and script sources (k1/tsl)
+├── models/<name>.glb       # Optional models, and <name>.kjkmdl.toml files (k1/tsl, models-and-pictures.md)
+├── textures/<name>.png     # Optional pictures, and <name>.txi files (k1/tsl, models-and-pictures.md)
 ├── areas/<module>.toml     # Optional changes to a level (engine_api 0.4, section 12)
 ├── maps/<module>.toml      # Optional new maps built from existing rooms (engine_api 0.4)
 ├── lighting/kinds.toml     # Optional light kinds (engine_api 0.4)
@@ -397,6 +399,8 @@ Opening the profile against an actual game install additionally checks install-d
   - Pass `--only-source` when comparing a virtual overlay (such as a cached `<store>/vpatch-v2/<prefix>/<digest>/files` directory) directly against a full HoloPatcher/TSLPatcher-patched game install so untouched vanilla files in `--against` are ignored.
   - Exit `0` on full semantic parity, `2` on missing files or semantic differences.
 - `kjk mod pack <dir>` validates `mod.toml`, any level files, and map cut references, then packs a mod folder into a `.kjkmod` archive. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
+  - A mod with models or pictures of its own gets the converted files in its archive, and not the `.glb`, `.kjkmdl.toml`, `.png` and `.txi` files that they were made from. [Models and Pictures](models-and-pictures.md) describes this.
+- `kjk mod build <dir>` converts the mod's models and pictures ahead of time and keeps them in kjk's store. It also builds the module of a mod with a `wasm/` crate, as [the Tier-3 specification](tier3-spec.md) describes.
 - `kjk mod verify <archive>` checks an archive's entries, its manifest, its level files and capabilities, and its signature. It refuses an archive that has any of the files of section 13.
 - Global flags `--profile <file>` and `--bake <folder>` apply to every `kjk` subcommand (including the main menu, `--load`, `play`, `host`, `join`, `module`, `detail-bake`, `collision audit`, `try-script`, `try-conversation`, `sim replay`, and `sim view`).
 

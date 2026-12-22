@@ -185,6 +185,16 @@ impl Store {
         Some(bytes)
     }
 
+    /// The path of `kind`'s file `key`, if it is there (marked used). For a
+    /// file that its reader opens by path.
+    pub fn find(&self, kind: &str, key: &Key) -> Option<PathBuf> {
+        let path = self.path(kind, key);
+        path.is_file().then(|| {
+            mark_used(&path);
+            path
+        })
+    }
+
     /// Puts `bytes` as `kind`'s file `key`, atomically; its path.
     ///
     /// Refuses writes from cancelled or tainted `TaskBudget` tasks so partial

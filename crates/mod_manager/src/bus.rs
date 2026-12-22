@@ -2106,9 +2106,10 @@ fn prefer(profile: &mut Profile, base: &Path, name: &str, file: &str) -> Result<
         let hidden: Vec<String> = match layer.kind {
             LayerKind::ModFolder => vfs::DirIndex::of_mod_folder(&folder)
                 .map(|index| {
-                    index
-                        .iter()
-                        .map(|(key, _)| key.to_string())
+                    let sources = mod_assets::Sources::of(&index).convert;
+                    let converted = sources.iter().flat_map(mod_assets::Source::outputs);
+                    (index.iter().map(|(key, _)| key.to_string()))
+                        .chain(converted)
                         .filter(|key| wanted.matches(key))
                         .collect()
                 })

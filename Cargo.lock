@@ -330,6 +330,7 @@ dependencies = [
  "map_build",
  "miniz_oxide 0.9.1",
  "mod_abi",
+ "mod_assets",
  "mod_manager",
  "naga",
  "net",
@@ -4000,6 +4001,7 @@ dependencies = [
  "main_shader",
  "map_build",
  "mod_abi",
+ "mod_assets",
  "mod_manager",
  "movie",
  "net",
@@ -4976,6 +4978,7 @@ dependencies = [
  "lz4_flex",
  "map_build",
  "mod_abi",
+ "mod_assets",
  "mod_manager",
  "movie",
  "net",
@@ -5479,12 +5482,23 @@ name = "mod_abi"
 version = "0.0.0"
 
 [[package]]
+name = "mod_assets"
+version = "0.0.0"
+dependencies = [
+ "fmt_odyssey",
+ "odyssey_mdl",
+ "store",
+ "vfs",
+]
+
+[[package]]
 name = "mod_manager"
 version = "0.0.0"
 dependencies = [
  "agent_guard",
  "blake3",
  "combat_rtwp_types",
+ "mod_assets",
  "notify",
  "patcher",
  "record",
@@ -6244,6 +6258,7 @@ name = "odyssey_mdl"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
+ "collision",
  "fmt_odyssey",
  "glam 0.33.11",
  "image",
@@ -6899,6 +6914,7 @@ dependencies = [
  "getrandom 0.3.4",
  "level_data",
  "mod_abi",
+ "mod_assets",
  "rules",
  "script_ncs",
  "serde",

@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
+use mod_assets::Converted;
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
@@ -171,7 +172,13 @@ pub fn exec_pack_with_discovery(
     if matches!(format, OutputFormat::Text) {
         eprintln!("{}", pack_limits_text());
     }
-    let mut bytes = match KjkmArchive::pack_dir(dir, compression.into()) {
+    let converted = match convert_all(dir, manifest.game) {
+        Ok(converted) => converted,
+        Err((code, err, hint)) => return diag_error(format, code, err, hint),
+    };
+    let packed = package_files(dir, &converted)
+        .and_then(|files| KjkmArchive::pack_entries(&files, compression.into()));
+    let mut bytes = match packed {
         Ok(b) => b,
         Err(err) => {
             return diag_error(
@@ -261,6 +268,8 @@ pub fn exec_pack_with_discovery(
             "output": target.display().to_string(),
             "bytes": bytes.len(),
             "entries": parsed.entries().len(),
+            "converted": converted_names(&converted),
+            "left_out": converted.sources,
             "mod_digest": digest,
             "signed_by": signed_pubkey,
             "redistributable": manifest.redistributable,
@@ -276,12 +285,13 @@ pub fn exec_pack_with_discovery(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}{}",
+            "Packed {} v{} ({} entries, {} bytes) -> {}{}\nmod_digest = {digest}{}{}",
             manifest.id,
             manifest.version,
             parsed.entries().len(),
             bytes.len(),
             target.display(),
+            left_out_text(&converted),
             signed_pubkey
                 .as_deref()
                 .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}")),
@@ -290,6 +300,129 @@ pub fn exec_pack_with_discovery(
                 .map(|warning| format!("\nwarning: {warning}"))
                 .collect::<String>()
         ),
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// The game files that kjk makes from the models and pictures of the mod
+/// folder `dir`, or the error code, the message and the hint for the first
+/// step that failed.
+fn convert_all(
+    dir: &Path,
+    game: vfs::Game,
+) -> Result<Converted, (&'static str, String, &'static str)> {
+    let converted = mod_assets::convert_folder(dir, game, &kjk_game::installs::mod_store())
+        .map_err(|error| {
+            let message = format!("reading {}: {error}", dir.display());
+            (
+                "KJK-M002",
+                message,
+                "Check that the mod folder can be read.",
+            )
+        })?;
+    if converted.failures.is_empty() {
+        return Ok(converted);
+    }
+    let failures: Vec<String> = converted.failures.iter().map(ToString::to_string).collect();
+    Err((
+        "KJK-M004",
+        failures.join("\n"),
+        "Correct the files that the message names. `kjk mod check <dir>` finds the same mistakes.",
+    ))
+}
+
+/// The files for the package of the mod folder `dir`. The files that kjk
+/// `converted` take the place of the models and pictures that they were made
+/// from, so a packed mod loads without converting anything.
+fn package_files(
+    dir: &Path,
+    converted: &Converted,
+) -> Result<Vec<(String, Vec<u8>)>, vfs::kjkm::KjkmError> {
+    let mut files = KjkmArchive::dir_files(dir)?;
+    files.retain(|(rel, _)| {
+        let consumed = |source: &String| source.eq_ignore_ascii_case(rel);
+        !converted.sources.iter().any(consumed)
+    });
+    for (rel, path) in &converted.files {
+        files.push((rel.clone(), fs::read(path)?));
+    }
+    Ok(files)
+}
+
+/// The paths in the mod of the files that kjk made.
+fn converted_names(converted: &Converted) -> Vec<&str> {
+    converted
+        .files
+        .iter()
+        .map(|(rel, _)| rel.as_str())
+        .collect()
+}
+
+/// The line that says which files of the mod are not in its package.
+fn left_out_text(converted: &Converted) -> String {
+    if converted.sources.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nThe package has {} instead of {}.",
+        converted_names(converted).join(", "),
+        converted.sources.join(", ")
+    )
+}
+
+/// `kjk mod build`: converts the models and pictures of the mod folder `dir`
+/// ahead of time, and builds its WASM modules. A mod without any of them
+/// needs no build step, and the answer says so.
+pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
+    let manifest = match record::ModManifest::from_file(&dir.join("mod.toml")) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            let hint = "Fix mod.toml schema errors (`kjk mod check <dir>`) before building.";
+            return diag_error(format, "KJK-M001", err, hint);
+        }
+    };
+    let converted = match convert_all(dir, manifest.game) {
+        Ok(converted) => converted,
+        Err((code, err, hint)) => return diag_error(format, code, err, hint),
+    };
+    let has_modules = manifest.wasm.is_some() || manifest.view_wasm.is_some();
+    let modules = match has_modules.then(|| crate::cli_mod_wasm::build(dir)) {
+        None => None,
+        Some(Ok(report)) => Some(report),
+        Some(Err(err)) => {
+            let hint = "Correct the Rust crate in the mod's wasm/ or view_wasm/ folder.";
+            return diag_error(format, "KJK-W001", err, hint);
+        }
+    };
+    let names = converted_names(&converted);
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "mod_id": manifest.id,
+            "converted": names,
+            "made_now": converted.made,
+            "modules": modules.iter().flat_map(|report| report.lines()).collect::<Vec<_>>(),
+        })
+        .to_string(),
+        OutputFormat::Text => {
+            let models = (!names.is_empty()).then(|| {
+                format!(
+                    "converted {} to {}. kjk keeps these files outside the mod's folder and uses them when it loads the mod",
+                    converted.sources.join(", "),
+                    names.join(", ")
+                )
+            });
+            let lines: Vec<String> = models.into_iter().chain(modules).collect();
+            if lines.is_empty() {
+                format!(
+                    "{} has no models, pictures or WASM modules to build. kjk uses its files as they are.",
+                    manifest.id
+                )
+            } else {
+                lines.join("\n")
+            }
+        }
     };
     (ExitCode::SUCCESS, out)
 }

@@ -1,6 +1,7 @@
 //! The last check of a profile that used the game install.
 //!
-//! Some issues need the game install: a failed patcher (`M107`), files in
+//! Some issues need the game install: a failed patcher (`M107`), a model or
+//! picture that kjk cannot convert (`M209`), files in
 //! the game folder (`M205`), and files that one mod replaces in another
 //! (`M202`, `M207` and `M208`). `kjk mod issues` without `--quick` finds
 //! them, and the service keeps what it found in
@@ -276,7 +277,7 @@ pub fn merged(
 /// to the service.
 pub trait Checks {
     /// The issues of `profile`, the profile `slug`, that only the game
-    /// install shows: `M107`, `M202`, `M205`, `M207` and `M208`. The check
+    /// install shows: `M107`, `M202`, `M205` and `M207` to `M209`. The check
     /// reads `profile` and never the file again, so that the stored check
     /// names the profile that it checked.
     fn install_issues(&self, paths: &Paths, slug: &str, profile: &Profile) -> Result<Vec<Issue>>;

@@ -164,11 +164,20 @@ pub enum ModCommand {
         #[arg(long)]
         strict: bool,
     },
-    /// Build a mod's WASM module from the Rust crate in its `wasm/` folder
-    /// (and/or `view_wasm/` for hybrid mods) and copy it to the manifest path.
+    /// Converts a mod's models (`models/*.glb`) and pictures
+    /// (`textures/*.png`) ahead of time, and builds its WASM modules from the
+    /// Rust crates in `wasm/` and `view_wasm/`. kjk also converts models and
+    /// pictures by itself when it loads the mod.
     Build {
-        /// The mod's folder.
+        /// Mod folder containing `mod.toml`. A bare name that is no folder
+        /// here names a project in My mods, as in `kjk mod check`.
         dir: PathBuf,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
     },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
     Bench {
@@ -341,10 +350,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let (code, text) = exec_check(&path, effective, strict);
             (code, effective == OutputFormat::Json, text)
         }
-        ModCommand::Build { dir } => match crate::cli_mod_wasm::build(&dir) {
-            Ok(text) => (ExitCode::SUCCESS, false, text),
-            Err(text) => (ExitCode::from(2), false, text),
-        },
+        ModCommand::Build { dir, format, json } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let dir = crate::cli_manager::check_target(&dir);
+            let (code, text) = crate::cli_mod_pkg::exec_build(&dir, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
         ModCommand::Bench {
             path,
             ticks,
@@ -703,6 +714,10 @@ fn check_single_mod(
     }
 
     let mods = [(&manifest, mod_dir)];
+    let indices = match crate::mod_checks::assets_checked(&mods, &mut warnings) {
+        Ok(indices) => indices,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let unseen = |_: &str| Defined::Unseen;
     let power_count = match powers_checked(manifest.game, &mods, &spell_labels, &unseen) {
         Ok((count, found)) => {
@@ -832,8 +847,13 @@ fn check_single_mod(
         ExitCode::from(2)
     };
 
-    let sim_impact =
-        record::classify_mod_sim_impact_with_stock(&manifest, mod_dir, None, None, stock.as_ref());
+    let sim_impact = record::classify_mod_sim_impact_with_stock(
+        &manifest,
+        mod_dir,
+        None,
+        indices[0].as_ref(),
+        stock.as_ref(),
+    );
     let impact_label = match sim_impact {
         record::ModSimImpact::SimAffecting => "sim-affecting",
         record::ModSimImpact::ClientOnly => "client-only",
@@ -1177,6 +1197,9 @@ fn check_profile(
         Ok(found) => found,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    if let Err(err) = crate::mod_checks::assets_checked(&mods, &mut warnings) {
+        return check_error(path, "profile", format, &err);
+    }
     let style_count = match styles_checked(&mods) {
         Ok((count, found)) => {
             warnings.extend(found);

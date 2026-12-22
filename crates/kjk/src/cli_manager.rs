@@ -1366,6 +1366,7 @@ fn batch_commands(flags: &Flags, file: Option<&Path>) -> mod_manager::Result<Vec
 }
 
 /// The issues that need the game install: failed TSLPatcher mods (M107),
+/// models and pictures that kjk cannot convert (M209),
 /// files that kjk found in the game folder (M205), and mods whose files
 /// replace other mods' files (M202, M207 and M208).
 fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::Result<Vec<Issue>> {
@@ -1400,6 +1401,10 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
             failure.error.as_str(),
         )
     }));
+    let failures = install.asset_failures().iter();
+    found.extend(issues::asset_failures(
+        failures.map(|failed| (failed.layer.as_str(), &failed.failure)),
+    ));
     found.extend(issues::purity(&install.purity()));
     if let (Ok(base), Some(mount)) = (install.base(), install.profile_mount()) {
         let mut cache = DigestCache::load(paths.cache().join("digests.json"));

@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::mdl::{
     Animation, CONTROLLER_ALPHA, CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER,
     CONTROLLER_LIGHT_RADIUS, CONTROLLER_ORIENTATION, CONTROLLER_POSITION, CONTROLLER_SELF_ILLUM,
@@ -12,19 +14,22 @@ use fmt_odyssey::mdl::{
     Face, Light, Mesh, Model, Node, Skin,
 };
 use fmt_odyssey::mdl_write::{AdjacencyMode, GameTarget, WriteOptions, write_model};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, DVec3};
 
 use crate::check::{CheckOptions, CheckReport, check_model};
 use crate::coord::{
     gltf_to_kotor_transform, gltf_to_kotor_uv, gltf_to_kotor_vec3, gltf_xyzw_to_kotor_wxyz,
-    gltf_xyzw_to_kotor_xyzw, kotor_trs_mat4,
+    gltf_xyzw_to_kotor_xyzw, kotor_trs_mat4, mat4_to_kotor_trs, narrow, rotation_from_z, unit_quat,
+    wide,
 };
 use crate::glb::GlbDocument;
+use crate::limits;
 use crate::mesh_ops::{
-    PreparedMesh, apply_backface_offset, bake_dangly_curved_rim, compute_tangent_basis,
-    compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache, partition_skin_mesh,
+    MAX_SKIN_PARTS, PreparedMesh, apply_backface_offset, bake_dangly_curved_rim,
+    compute_tangent_basis, compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache,
+    partition_skin_mesh,
 };
-use crate::sidecar::{LightMeta, MeshKind, MeshMeta, Sidecar};
+use crate::sidecar::{BladeMeta, LightMeta, MeshKind, MeshMeta, Sidecar};
 use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
 use crate::{read_mdl_mdx, write_mdl_mdx_atomic};
 
@@ -174,6 +179,7 @@ pub fn pack_in_memory(
     reference: Option<&Model>,
     options: &PackOptions,
 ) -> Result<PackedModel, String> {
+    limits::check(glb)?;
     let game = options.game.unwrap_or(sidecar.model.game);
 
     // Precompute glTF node parent/world maps and name lookup.
@@ -208,6 +214,9 @@ pub fn pack_in_memory(
         &gltf_by_name,
         options.preserve_skeleton,
     )?;
+    push_blades(&mut draft_nodes, &sidecar.blades)?;
+    let draft_parents: Vec<Option<usize>> = draft_nodes.iter().map(|node| node.parent).collect();
+    limits::check_depth(&draft_parents, |at| format!("{:?}", draft_nodes[at].name))?;
 
     // Build lookup from node name -> draft index, and compute draft KOTOR world transforms.
     let mut name_to_draft: HashMap<String, usize> = HashMap::new();
@@ -220,6 +229,7 @@ pub fn pack_in_memory(
 
     // Step 2: Extract, prepare, partition, and attach meshes from glTF.
     let mut skin_splits = 0usize;
+    let mut skin_parts = 0usize;
     let mut dangly_fallback_vertices = 0usize;
     let mut dangly_fallback_nodes: Vec<(String, usize)> = Vec::new();
     let mut pending_skins: HashMap<String, PendingSkin> = HashMap::new();
@@ -253,36 +263,17 @@ pub fn pack_in_memory(
         // Handle SABER mesh nodes (no vertex data required from glTF).
         if meta.is_some_and(|m| m.kind == MeshKind::Saber) {
             let m = meta.expect("saber meta");
-            draft_nodes[draft_idx].flags = FLAG_HEADER | FLAG_MESH | FLAG_SABER;
-            draft_nodes[draft_idx].mesh = Some(Mesh {
-                bounds: [0.0; 6],
-                textures: [
-                    m.bitmap.clone(),
-                    m.lightmap.clone(),
-                    String::new(),
-                    String::new(),
-                ],
-                diffuse: m.diffuse,
-                ambient: m.ambient,
-                transparency_hint: m.transparency_hint,
-                render: m.render,
-                shadow: m.shadow,
-                lightmapped: m.lightmapped,
-                background: m.background,
-                beaming: m.beaming,
-                rotate_texture: m.rotate_texture,
-                animate_uv: None,
-                positions: Vec::new(),
-                normals: Vec::new(),
-                uv1: Vec::new(),
-                uv2: Vec::new(),
-                faces: Vec::new(),
-                indices: Vec::new(),
-                skin: None,
-                dangly: None,
-                aabb: None,
-                saber: true,
-            });
+            let mut mesh = build_mdl_mesh(
+                &PreparedMesh::default(),
+                Some(m),
+                &m.bitmap,
+                &m.lightmap,
+                None,
+            );
+            mesh.bounds = m.blade_box.unwrap_or([0.0; 6]);
+            mesh.saber = true;
+            draft_nodes[draft_idx].flags = BLADE_FLAGS;
+            draft_nodes[draft_idx].mesh = Some(mesh);
             continue;
         }
 
@@ -315,7 +306,9 @@ pub fn pack_in_memory(
             meta,
             &name_to_draft,
             draft_idx,
-        )?;
+        )
+        .map_err(|why| format!("mesh {node_name:?}: {why}"))?;
+        let gltf_ibms_by_bone_name = Rc::new(gltf_ibms_by_bone_name);
         if missing_dangly > 0 {
             dangly_fallback_vertices += missing_dangly;
             dangly_fallback_nodes.push((node_name.clone(), missing_dangly));
@@ -376,9 +369,14 @@ pub fn pack_in_memory(
                             format!("{bname} ({count} verts)")
                         })
                         .collect();
+                    let way_out = if options.auto_split_skin {
+                        format!("Even {MAX_SKIN_PARTS} separate meshes are too few for it")
+                    } else {
+                        "Re-run with --auto-split-skin to partition automatically".to_string()
+                    };
                     format!(
                         "SKIN mesh {node_name:?} uses {} bones (Odyssey limit is 16). \
-                         Re-run with --auto-split-skin to partition automatically. Bones: {}",
+                         {way_out}. Bones: {}",
                         err.bone_vertex_counts.len(),
                         listing.join(", ")
                     )
@@ -387,6 +385,13 @@ pub fn pack_in_memory(
             if partitions.len() > 1 {
                 skin_splits += partitions.len() - 1;
             }
+
+            skin_parts += partitions.len();
+            limits::at_most(
+                "bone places in its skinned meshes",
+                skin_parts.saturating_mul(draft_nodes.len()),
+                limits::MAX_BONE_PLACES,
+            )?;
 
             for (part_i, part) in partitions.into_iter().enumerate() {
                 let part_name = if part_i == 0 {
@@ -421,7 +426,7 @@ pub fn pack_in_memory(
                         bone_names,
                         vertex_slots: part.vertex_slots,
                         vertex_weights: part.vertex_weights,
-                        gltf_ibms: gltf_ibms_by_bone_name.clone(),
+                        gltf_ibms: Rc::clone(&gltf_ibms_by_bone_name),
                     },
                 );
 
@@ -623,35 +628,74 @@ struct DraftNode {
     mesh: Option<Mesh>,
 }
 
+/// The flags of a lightsaber blade's node.
+const BLADE_FLAGS: u16 = FLAG_HEADER | FLAG_MESH | FLAG_SABER;
+/// Half the width of a blade's box, in metres. kjk draws every blade with
+/// Jedi Academy's width, so only the box's length matters.
+const BLADE_HALF_WIDTH: f32 = 0.01;
+
+/// Adds a node for each blade of the hilt under the model's root. A blade
+/// runs along its node's own +Z axis, and its mesh is a box as long as the
+/// blade.
+fn push_blades(draft: &mut Vec<DraftNode>, blades: &[BladeMeta]) -> Result<(), String> {
+    let mut number = draft.iter().map(|node| node.number).max().unwrap_or(0);
+    for blade in blades {
+        if draft
+            .iter()
+            .any(|node| node.name.eq_ignore_ascii_case(&blade.name))
+        {
+            return Err(format!(
+                "the blade {:?} has the name of another part of the model. Name it differently",
+                blade.name
+            ));
+        }
+        number = number.saturating_add(1);
+        let mut mesh = build_mdl_mesh(&PreparedMesh::default(), None, &blade.texture, "", None);
+        mesh.saber = true;
+        mesh.shadow = false;
+        let half = BLADE_HALF_WIDTH;
+        mesh.bounds = [-half, -half, 0.0, half, half, blade.length];
+        draft.push(DraftNode {
+            name: blade.name.clone(),
+            parent: Some(0),
+            number,
+            animated: true,
+            flags: BLADE_FLAGS,
+            position: blade.start,
+            orientation: rotation_from_z(blade.direction),
+            controllers: Vec::new(),
+            light: None,
+            mesh: Some(mesh),
+        });
+    }
+    Ok(())
+}
+
 struct PendingSkin {
     bone_names: Vec<String>,
     vertex_slots: Vec<[f32; 4]>,
     vertex_weights: Vec<[f32; 4]>,
-    gltf_ibms: HashMap<String, Mat4>,
+    gltf_ibms: Rc<HashMap<String, DMat4>>,
 }
 
-fn compute_gltf_worlds_in_kotor(glb: &GlbDocument, parents: &[Option<usize>]) -> Vec<Mat4> {
+fn compute_gltf_worlds_in_kotor(glb: &GlbDocument, parents: &[Option<usize>]) -> Vec<DMat4> {
     let n = glb.root.nodes.len();
-    let mut cache: Vec<Option<Mat4>> = vec![None; n];
+    let mut cache: Vec<Option<DMat4>> = vec![None; n];
     fn world_of(
         i: usize,
         glb: &GlbDocument,
         parents: &[Option<usize>],
-        cache: &mut [Option<Mat4>],
+        cache: &mut [Option<DMat4>],
         depth: usize,
-    ) -> Mat4 {
+    ) -> DMat4 {
         if let Some(m) = cache[i] {
             return m;
         }
         if depth > 128 {
-            return Mat4::IDENTITY;
+            return DMat4::IDENTITY;
         }
         let (t, r, s) = glb.root.nodes[i].trs();
-        let local_g = Mat4::from_scale_rotation_translation(
-            Vec3::from_array(s),
-            Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize(),
-            Vec3::from_array(t),
-        );
+        let local_g = DMat4::from_scale_rotation_translation(wide(s), unit_quat(r), wide(t));
         let world_g = match parents[i] {
             Some(p) => world_of(p, glb, parents, cache, depth + 1) * local_g,
             None => local_g,
@@ -664,15 +708,15 @@ fn compute_gltf_worlds_in_kotor(glb: &GlbDocument, parents: &[Option<usize>]) ->
         .collect()
 }
 
-fn compute_draft_worlds(nodes: &[DraftNode]) -> Vec<Mat4> {
+fn compute_draft_worlds(nodes: &[DraftNode]) -> Vec<DMat4> {
     let n = nodes.len();
-    let mut cache: Vec<Option<Mat4>> = vec![None; n];
-    fn world_of(i: usize, nodes: &[DraftNode], cache: &mut [Option<Mat4>], depth: usize) -> Mat4 {
+    let mut cache: Vec<Option<DMat4>> = vec![None; n];
+    fn world_of(i: usize, nodes: &[DraftNode], cache: &mut [Option<DMat4>], depth: usize) -> DMat4 {
         if let Some(m) = cache[i] {
             return m;
         }
         if depth > 128 {
-            return Mat4::IDENTITY;
+            return DMat4::IDENTITY;
         }
         let local = kotor_trs_mat4(nodes[i].position, nodes[i].orientation);
         let world = match nodes[i].parent {
@@ -1049,11 +1093,10 @@ fn build_draft_node_tree(
                 cur = draft[ci].parent;
             }
             let local_new = old_worlds[target_idx].inverse() * old_worlds[node_idx];
-            let (_, q, t) = local_new.to_scale_rotation_translation();
-            let q = q.normalize();
+            let (position, orientation) = mat4_to_kotor_trs(local_new);
             draft[node_idx].parent = Some(target_idx);
-            draft[node_idx].position = t.to_array();
-            draft[node_idx].orientation = [q.w, q.x, q.y, q.z];
+            draft[node_idx].position = position;
+            draft[node_idx].orientation = orientation;
         }
     }
 
@@ -1065,12 +1108,12 @@ fn extract_gltf_mesh(
     glb: &GlbDocument,
     gltf_node_idx: usize,
     gltf_mesh_idx: usize,
-    local_fixup: Mat4,
+    local_fixup: DMat4,
     kind: MeshKind,
     meta: Option<&MeshMeta>,
     name_to_draft: &HashMap<String, usize>,
     fallback_bone_draft_idx: usize,
-) -> Result<(PreparedMesh, HashMap<String, Mat4>, usize), String> {
+) -> Result<(PreparedMesh, HashMap<String, DMat4>, usize), String> {
     let gmesh = glb
         .root
         .meshes
@@ -1079,7 +1122,7 @@ fn extract_gltf_mesh(
 
     // Resolve glTF skin joint -> draft node index and optional IBM.
     let mut joint_to_draft: Vec<u16> = Vec::new();
-    let mut ibms_by_bone_name: HashMap<String, Mat4> = HashMap::new();
+    let mut ibms_by_bone_name: HashMap<String, DMat4> = HashMap::new();
     if let Some(skin_idx) = glb.root.nodes[gltf_node_idx].skin
         && let Some(gskin) = glb.root.skins.get(skin_idx)
     {
@@ -1135,6 +1178,16 @@ fn extract_gltf_mesh(
         };
         let raw_pos = glb.read_vec3(pos_acc)?;
         let vcount = raw_pos.len();
+        if let Some((name, count)) = prim
+            .attributes
+            .iter()
+            .filter_map(|(name, &acc)| Some((name, glb.accessor(acc).ok()?.count)))
+            .find(|&(_, count)| count != vcount)
+        {
+            return Err(format!(
+                "{name} has {count} values, but the mesh has {vcount} vertices"
+            ));
+        }
         let base_v = positions.len() as u32;
 
         let raw_norm = match prim.attributes.get("NORMAL") {
@@ -1167,17 +1220,20 @@ fn extract_gltf_mesh(
         };
 
         for i in 0..vcount {
-            let pk = Vec3::from_array(gltf_to_kotor_vec3(raw_pos[i]));
-            positions.push(local_fixup.transform_point3(pk).to_array());
+            let pk = wide(gltf_to_kotor_vec3(raw_pos[i]));
+            let place = narrow(local_fixup.transform_point3(pk));
+            if !place.iter().all(|v| v.abs() <= limits::MAX_DISTANCE) {
+                return Err(format!(
+                    "vertex {i} is at {place:?}. A vertex must be within {} metres of the origin",
+                    limits::MAX_DISTANCE
+                ));
+            }
+            positions.push(place);
 
             if let Some(norms) = &raw_norm {
-                let nk = Vec3::from_array(gltf_to_kotor_vec3(norms[i]));
-                let tn = normal_mat.transform_vector3(nk).normalize_or_zero();
-                normals.push(if tn.length_squared() > 1e-8 {
-                    tn.to_array()
-                } else {
-                    [0.0, 0.0, 1.0]
-                });
+                let nk = wide(gltf_to_kotor_vec3(norms[i]));
+                let tn = normal_mat.transform_vector3(nk);
+                normals.push(narrow(tn.normalize_or(DVec3::Z)));
             }
 
             let u1 = raw_uv1
@@ -1259,6 +1315,11 @@ fn extract_gltf_mesh(
             Some(idx_acc) => glb.read_indices(idx_acc)?,
             None => (0..vcount as u32).collect(),
         };
+        if let Some(vertex) = prim_indices.iter().find(|&&v| v as usize >= vcount) {
+            return Err(format!(
+                "a triangle names vertex {vertex}, but the mesh has {vcount} vertices"
+            ));
+        }
         for tri in prim_indices.as_chunks::<3>().0 {
             triangles.push([base_v + tri[0], base_v + tri[1], base_v + tri[2]]);
         }
@@ -1443,12 +1504,12 @@ fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
     }
     // Collect final depth-first node names and KOTOR world matrices.
     let mut node_names: Vec<String> = Vec::new();
-    let mut node_worlds: Vec<Mat4> = Vec::new();
+    let mut node_worlds: Vec<DMat4> = Vec::new();
     fn collect_worlds(
         node: &Node,
-        parent_world: Mat4,
+        parent_world: DMat4,
         names: &mut Vec<String>,
-        worlds: &mut Vec<Mat4>,
+        worlds: &mut Vec<DMat4>,
     ) {
         let world = parent_world * kotor_trs_mat4(node.position, node.orientation);
         names.push(node.name.to_ascii_lowercase());
@@ -1459,7 +1520,7 @@ fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
             }
         }
     }
-    collect_worlds(root, Mat4::IDENTITY, &mut node_names, &mut node_worlds);
+    collect_worlds(root, DMat4::IDENTITY, &mut node_names, &mut node_worlds);
     let total_nodes = node_names.len();
     let name_to_idx: HashMap<&str, usize> = node_names
         .iter()
@@ -1471,7 +1532,7 @@ fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
         node: &mut Node,
         cursor: &mut usize,
         node_names: &[String],
-        node_worlds: &[Mat4],
+        node_worlds: &[DMat4],
         name_to_idx: &HashMap<&str, usize>,
         pending: &HashMap<String, PendingSkin>,
         total_nodes: usize,
@@ -1497,10 +1558,9 @@ fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
                     .get(&node_names[i])
                     .copied()
                     .unwrap_or_else(|| node_worlds[i].inverse() * my_world);
-                let (_, q, t) = ibm.to_scale_rotation_translation();
-                let q = q.normalize();
-                q_bones.push([q.w, q.x, q.y, q.z]);
-                t_bones.push(t.to_array());
+                let (position, orientation) = mat4_to_kotor_trs(ibm);
+                q_bones.push(orientation);
+                t_bones.push(position);
             }
             mesh.skin = Some(Skin {
                 bone_map,
@@ -1609,7 +1669,7 @@ fn build_animations(
             let times = glb.read_f32_scalar(sampler.input)?;
             for &t in &times {
                 if t.is_finite() {
-                    max_time = max_time.max(t);
+                    max_time = max_time.fmax(t);
                 }
             }
             let key = target_name.to_ascii_lowercase();

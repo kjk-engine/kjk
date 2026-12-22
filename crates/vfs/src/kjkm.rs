@@ -766,6 +766,12 @@ impl KjkmArchive {
     /// symlinks escaping `dir` and build directories like `wasm/target`), and
     /// packs it into canonical unsigned `KJKM` v1 archive bytes.
     pub fn pack_dir(dir: &Path, compression: Compression) -> Result<Vec<u8>, KjkmError> {
+        Self::pack_entries(&Self::dir_files(dir)?, compression)
+    }
+
+    /// The files of the mod folder `dir` that [`KjkmArchive::pack_dir`]
+    /// packs, each with its path in the mod.
+    pub fn dir_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, KjkmError> {
         let root = dir.canonicalize()?;
         if !root.is_dir() {
             return Err(KjkmError::InvalidFormat(format!(
@@ -775,7 +781,7 @@ impl KjkmArchive {
         }
         let mut files = Vec::new();
         collect_dir_files(&root, &root, &mut files)?;
-        Self::pack_entries(&files, compression)
+        Ok(files)
     }
 
     /// Attaches (or replaces) the 104-byte `SIG1` trailer on valid `KJKM` v1

@@ -1088,6 +1088,10 @@ pub struct MountedLayer {
     /// The layer's `hidden_files`, which [`ProfileMount::folder_index`]
     /// leaves out of the layer's folder.
     pub hidden_files: Vec<String>,
+    /// The game files that kjk made from the mod's `.glb` models and `.png`
+    /// pictures: each file's path in the mod, and where its bytes are.
+    /// [`ProfileMount::folder_index`] adds them to the layer's folder.
+    pub converted: Vec<(String, PathBuf)>,
     /// The position of the layer in [`ProfileMount::profile`]'s `layers`.
     pub profile_index: usize,
 }
@@ -1223,6 +1227,7 @@ impl ProfileMount {
                 materialized_path: None,
                 archive,
                 hidden_files: layer.hidden_files.clone(),
+                converted: Vec::new(),
                 profile_index,
             });
         }
@@ -1312,21 +1317,24 @@ impl ProfileMount {
 
     /// The files of the mod layer folder `dir` (a `mod_folder` layer's
     /// folder or a `tsl_patch` layer's materialized output), as
-    /// [`DirIndex::of_mod_folder`] walks it, without the layer's
-    /// `hidden_files`.
+    /// [`DirIndex::of_mod_folder`] walks it, with the layer's `converted`
+    /// files and without its `hidden_files`.
     pub fn folder_index(&self, dir: &Path) -> io::Result<DirIndex> {
         let index = DirIndex::of_mod_folder(dir)?;
         let layer = self.active_layers.iter().find(|layer| {
-            !layer.hidden_files.is_empty()
+            !(layer.hidden_files.is_empty() && layer.converted.is_empty())
                 && match layer.kind {
                     LayerKind::TslPatch => layer.materialized_path.as_deref() == Some(dir),
                     _ => layer.path == dir,
                 }
         });
-        Ok(match layer {
-            Some(layer) => index.without_files(layer.hidden_files.iter().map(String::as_str)),
-            None => index,
-        })
+        let Some(layer) = layer else {
+            return Ok(index);
+        };
+        let converted = layer.converted.iter();
+        Ok(index
+            .with_files(converted.map(|(rel, path)| (rel.as_str(), path.as_path())))?
+            .without_files(layer.hidden_files.iter().map(String::as_str)))
     }
 
     /// Whether the mount loads the same files as an unprofiled install

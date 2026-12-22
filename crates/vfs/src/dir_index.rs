@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -179,6 +180,25 @@ impl DirIndex {
             self.files.remove(&normalize(relative));
         }
         self
+    }
+
+    /// This index with `files` too, each a relative path and the real file
+    /// that has its bytes. A file the index already has at a path is kept.
+    pub fn with_files<'a>(
+        mut self,
+        files: impl IntoIterator<Item = (&'a str, &'a Path)>,
+    ) -> io::Result<DirIndex> {
+        for (relative, path) in files {
+            if let Entry::Vacant(free) = self.files.entry(normalize(relative)) {
+                let meta = std::fs::metadata(path)?;
+                free.insert(IndexedFile {
+                    path: path.to_path_buf(),
+                    size: meta.len(),
+                    modified: modified_nanos(&meta),
+                });
+            }
+        }
+        Ok(self)
     }
 
     /// The Workshop items, lowest first: of two holding a file, the last

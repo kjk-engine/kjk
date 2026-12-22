@@ -52,6 +52,7 @@ commands.workspace = true
 console.workspace = true
 golden.workspace = true
 mod_abi.workspace = true
+mod_assets.workspace = true
 movie.workspace = true
 sim.workspace = true
 collision.workspace = true

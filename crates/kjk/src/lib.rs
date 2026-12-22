@@ -43,6 +43,7 @@ mod installs_report;
 mod levels;
 mod lighting_verbs;
 mod loose_args;
+mod mod_checks;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod report_verbs;

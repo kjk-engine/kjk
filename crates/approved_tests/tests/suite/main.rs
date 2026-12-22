@@ -17,6 +17,7 @@ mod mod_manager_m1;
 mod mod_manager_m2;
 mod mod_manager_m4;
 mod mod_manager_m4_coop;
+mod mod_manager_m5_models;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;

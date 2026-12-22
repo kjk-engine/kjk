@@ -43,6 +43,7 @@ commands.workspace = true
 console.workspace = true
 golden.workspace = true
 mod_abi.workspace = true
+mod_assets.workspace = true
 sim.workspace = true
 wasm_host = { workspace = true, optional = true }
 collision.workspace = true

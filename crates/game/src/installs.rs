@@ -30,6 +30,9 @@ pub struct Install {
     notes: Vec<String>,
     patch_errors: Vec<String>,
     patch_failures: Vec<PatchFailure>,
+    asset_failures: Vec<AssetFailure>,
+    /// Where the converted models and pictures of the profile's mods are.
+    asset_store: Option<store::Store>,
     profile_mount: Option<ProfileMount>,
     /// Sim-only profile digest used for multiplayer join checks and replays.
     sim_profile_digest: Option<[u8; 32]>,
@@ -83,7 +86,9 @@ fn find_install(discovery: &Discovery, game: Game) -> Result<&vfs::Install, Stri
         })
 }
 
-fn default_vpatch_store() -> store::Store {
+/// The store of the files that kjk makes from mods: patched game files, and
+/// converted models and pictures.
+pub fn mod_store() -> store::Store {
     crate::store_verbs::opened()
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
@@ -226,7 +231,7 @@ pub fn open_with_profile(
     loaded: &crate::profile::LoadedProfile,
     manifest: Option<&CleanManifest>,
 ) -> Result<Arc<Install>, String> {
-    let store = default_vpatch_store();
+    let store = mod_store();
     open_with_profile_in_store(discovery, game, loaded, manifest, &store)
 }
 
@@ -446,9 +451,12 @@ fn opened(
         loaded,
         purity,
         patch_failures,
+        asset_failures,
+        asset_store,
         pre_base,
     ) = match profile {
         Some((_, mut mount, loaded, store)) => {
+            let asset_failures = convert_mod_assets(found.game, &mut mount, store)?;
             let mut level_data = crate::level_data::LevelData::from_profile(
                 &loaded.solved_mods,
                 &loaded.sources,
@@ -633,6 +641,8 @@ fn opened(
                 Some(refined.without_failed_patches(&materialization.errors)),
                 purity,
                 materialization.errors,
+                asset_failures,
+                Some(store.clone()),
                 pre_base,
             )
         }
@@ -649,6 +659,8 @@ fn opened(
             None,
             InstallPurity::Unknown,
             Vec::new(),
+            Vec::new(),
+            None,
             None,
         ),
     };
@@ -657,6 +669,7 @@ fn opened(
         .flatten()
         .collect();
     notes.extend(patch_failures.iter().map(PatchFailure::message));
+    notes.extend(asset_failures.iter().map(AssetFailure::message));
     notes.extend(level_data.changes.iter().map(ToString::to_string));
     notes.extend(level_data.notes.iter().cloned());
     let install = Arc::new(Install {
@@ -666,6 +679,8 @@ fn opened(
         notes,
         patch_errors: patch_failures.iter().map(PatchFailure::message).collect(),
         patch_failures,
+        asset_failures,
+        asset_store,
         profile_mount,
         sim_profile_digest,
         full_profile_digest: OnceLock::new(),
@@ -801,14 +816,55 @@ struct PatchMaterialization {
     reusable_pre_base: Option<Resolver>,
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
+/// A model or a picture of a mod folder that kjk could not convert. The game
+/// goes on without that file (issue `M209`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetFailure {
+    pub layer: String,
+    pub failure: mod_assets::Failure,
+}
+
+impl AssetFailure {
+    /// The note that the run logs for the failure.
+    pub fn message(&self) -> String {
+        format!(
+            "kjk leaves out a file of the mod {:?}. {}",
+            self.layer, self.failure
+        )
     }
+}
+
+/// Converts the models and pictures of each mod folder of `mount` and adds
+/// them to the folder's files. It runs before the patchers do, because a
+/// patcher works on the files of the mods before it.
+fn convert_mod_assets(
+    game: Game,
+    mount: &mut ProfileMount,
+    store: &store::Store,
+) -> Result<Vec<AssetFailure>, String> {
+    let mut failures = Vec::new();
+    let folders = (mount.active_layers.iter_mut()).filter(|l| l.kind == LayerKind::ModFolder);
+    for layer in folders {
+        let done = mod_assets::convert_folder(&layer.path, game, store)
+            .map_err(|error| format!("reading the mod {:?}: {error}", layer.name))?;
+        if done.made > 0 {
+            bevy::log::info!(
+                target: "installs",
+                layer = %layer.name,
+                "converted {} model(s) and picture(s) of the mod",
+                done.made
+            );
+        }
+        layer.converted = done.files;
+        failures.extend(done.failures.into_iter().map(|failure| AssetFailure {
+            layer: layer.name.clone(),
+            failure,
+        }));
+    }
+    for failure in &failures {
+        bevy::log::warn!(target: "installs", game = game.key(), "{}", failure.message());
+    }
+    Ok(failures)
 }
 
 fn materialize_profile_patches(
@@ -914,7 +970,7 @@ fn materialize_profile_patches(
                 continue;
             }
             Ok(Err(error)) => (false, error.to_string()),
-            Err(panic_payload) => (true, panic_message(&*panic_payload)),
+            Err(panic_payload) => (true, mod_assets::panic_message(&*panic_payload)),
         };
         let failure = PatchFailure {
             layer: layer_name,
@@ -1650,12 +1706,26 @@ impl Install {
         current: &Resolver,
         restack_tables: bool,
     ) -> Result<Resolver, String> {
-        let Some(mount) = &self.profile_mount else {
+        let Some((mount, _)) = self.fresh_mount()? else {
             return Ok(current.clone());
         };
         current
-            .remount_mod_folders(mount, restack_tables)
+            .remount_mod_folders(&mount, restack_tables)
             .map_err(|error| error.to_string())
+    }
+
+    /// This install's mount with the models and pictures of its mod folders
+    /// converted again, and those that failed. A file that did not change
+    /// comes from the store.
+    fn fresh_mount(&self) -> Result<Option<(ProfileMount, Vec<AssetFailure>)>, String> {
+        let Some(mut mount) = self.profile_mount.clone() else {
+            return Ok(None);
+        };
+        let failures = match &self.asset_store {
+            Some(store) => convert_mod_assets(self.game, &mut mount, store)?,
+            None => Vec::new(),
+        };
+        Ok(Some((mount, failures)))
     }
 
     /// Re-mounts the profile's loose `ModFolder` layers into a fresh [`Install`]
@@ -1663,8 +1733,12 @@ impl Install {
     /// clearing the cached `base` resolver so `Rows`, `Rulebook`, and
     /// `mod_txi_impact` rebuild cleanly when requested.
     pub fn remount_mods(&self) -> Result<Install, String> {
+        let (profile_mount, asset_failures) = match self.fresh_mount()? {
+            Some((mount, failures)) => (Some(mount), failures),
+            None => (None, Vec::new()),
+        };
         let pre_base = match self.base.get() {
-            Some((Ok(existing), _)) => match &self.profile_mount {
+            Some((Ok(existing), _)) => match &profile_mount {
                 Some(mount) => Some(
                     existing
                         .remount_mod_folders(mount, true)
@@ -1674,7 +1748,7 @@ impl Install {
             },
             _ => None,
         };
-        let mod_txi_impact = match &self.profile_mount {
+        let mod_txi_impact = match &profile_mount {
             Some(mount) => {
                 let stock = match pre_base.as_ref() {
                     Some(resolver) => vfs::resolver::StockTxiLookup::from_resolver(resolver),
@@ -1694,7 +1768,9 @@ impl Install {
             notes: self.notes.clone(),
             patch_errors: self.patch_errors.clone(),
             patch_failures: self.patch_failures.clone(),
-            profile_mount: self.profile_mount.clone(),
+            asset_failures,
+            asset_store: self.asset_store.clone(),
+            profile_mount,
             sim_profile_digest: self.sim_profile_digest,
             full_profile_digest: OnceLock::new(),
             mod_txi_impact,
@@ -1802,6 +1878,12 @@ impl Install {
 
     pub fn patch_errors(&self) -> &[String] {
         &self.patch_errors
+    }
+
+    /// The models and pictures of the profile's mods that kjk could not
+    /// convert when it opened this profile.
+    pub fn asset_failures(&self) -> &[AssetFailure] {
+        &self.asset_failures
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

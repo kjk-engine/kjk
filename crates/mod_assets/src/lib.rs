@@ -1,0 +1,481 @@
+//! A mod's own models and pictures.
+//!
+//! A mod folder can have `models/<name>.glb`, with `models/<name>.kjkmdl.toml`
+//! beside it, and `textures/<name>.png`, with `textures/<name>.txi` beside it.
+//! A `.kjkmdl.toml` without a `.glb` can describe a whole model with
+//! `[[shapes]]`.
+//! The game uses them as `override/<name>.mdl`, `.mdx` and `.tpc`. This crate
+//! converts them ([`convert_folder`]). It writes nothing into the mod's folder.
+//! The converted files are kept in the store under the hash of what they were
+//! made from, so each source is converted once.
+//!
+//! A `.glb` without a sidecar that names meshes of one of the game's models
+//! (`kjk export-model`) is not a model of its own. The game draws it in place
+//! of those meshes, and this crate leaves it alone.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::io;
+use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use fmt_odyssey::mdl_write::GameTarget;
+pub use odyssey_mdl::mod_source::is_whole_model;
+use odyssey_mdl::mod_source::{self, ModelFiles, Refusal};
+use store::{Key, Store};
+use vfs::{DirIndex, Game};
+
+/// The store's folder of converted models and pictures. Its number is
+/// [`mod_source::VERSION`], so `Store::gc` removes the files of older
+/// versions.
+const STORE_KIND: &str = "mod-assets-v1";
+const _: () = assert!(mod_source::VERSION == 1, "STORE_KIND names the version");
+
+/// The most models and pictures that one mod may have.
+pub const MAX_SOURCES: usize = 4_096;
+/// The most files that are converted at the same time. Converting a large
+/// picture can take several hundred megabytes of memory.
+const MAX_WORKERS: usize = 4;
+
+/// What a source file is converted to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Model,
+    Picture,
+}
+
+/// The names of one kind of source file, and of the files made from it.
+struct Names {
+    kind: Kind,
+    folder: &'static str,
+    /// The ending of the source file.
+    main: &'static str,
+    /// The ending of the text file that can lie beside it.
+    side: &'static str,
+    /// Endings that players also try, which kjk does not convert.
+    others: &'static [&'static str],
+    /// What to do with a file with one of those endings.
+    advice: &'static str,
+    /// The endings of a ready-made file that takes the place of the source.
+    ready: &'static [&'static str],
+}
+
+/// The ending of the text file that says what a `.glb` does not.
+pub const SIDECAR: &str = ".kjkmdl.toml";
+
+const NAMES: [Names; 2] = [
+    Names {
+        kind: Kind::Model,
+        folder: "models/",
+        main: ".glb",
+        side: SIDECAR,
+        others: &[".gltf", ".fbx", ".obj"],
+        advice: "kjk reads only .glb files here. Export the model as glTF Binary (.glb)",
+        ready: &[".mdl", ".mdx"],
+    },
+    Names {
+        kind: Kind::Picture,
+        folder: "textures/",
+        main: ".png",
+        side: ".txi",
+        others: &[".jpg", ".jpeg", ".tga", ".bmp", ".webp", ".dds"],
+        advice: "kjk reads only .png files here. Save the picture as .png",
+        ready: &[".tpc", ".tga"],
+    },
+];
+
+/// One model or picture of a mod.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub kind: Kind,
+    /// The name of the model or the texture in the game.
+    pub name: String,
+    /// The source file's path in the mod, in lower case. A model without a
+    /// `.glb` has its sidecar here.
+    pub file: String,
+    /// Where the `.glb` or the `.png` is.
+    main: Option<PathBuf>,
+    /// The path in the mod of the text file beside it, and where it is.
+    side: Option<(String, PathBuf)>,
+}
+
+impl Source {
+    /// The paths in the mod of the files that kjk makes from this one.
+    pub fn outputs(&self) -> Vec<String> {
+        let endings: &[&str] = match self.kind {
+            Kind::Model => &["mdl", "mdx"],
+            Kind::Picture => &["tpc"],
+        };
+        let named = |ending| format!("override/{}.{ending}", self.name);
+        endings.iter().map(named).collect()
+    }
+
+    /// The paths in the mod of the source file and the text file beside it.
+    pub fn files(&self) -> Vec<String> {
+        let side = self.side.iter().map(|(rel, _)| rel.clone());
+        let main = self.main.is_some().then(|| self.file.clone());
+        main.into_iter().chain(side).collect()
+    }
+}
+
+/// A file that kjk cannot use, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The file's path in the mod.
+    pub file: String,
+    /// The line of a text file with the mistake.
+    pub line: Option<usize>,
+    pub why: String,
+}
+
+impl Failure {
+    fn new(file: &str, why: impl Into<String>) -> Failure {
+        Failure {
+            file: file.to_string(),
+            line: None,
+            why: why.into(),
+        }
+    }
+
+    /// What is wrong, with the line.
+    pub fn reason(&self) -> String {
+        match self.line {
+            Some(line) => format!("line {line}: {}", self.why),
+            None => self.why.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.file, self.reason())
+    }
+}
+
+/// The models and pictures that a mod folder has.
+#[derive(Clone, Debug, Default)]
+pub struct Sources {
+    /// The files to convert, sorted by their path.
+    pub convert: Vec<Source>,
+    /// Each source that a ready-made file of the mod takes the place of, with
+    /// that file.
+    pub replaced: Vec<(Source, String)>,
+    /// Files in the two folders that kjk does not use, such as a `.txi`
+    /// without a picture.
+    pub unused: Vec<Failure>,
+}
+
+impl Sources {
+    /// Finds the models and pictures among the files of a mod.
+    pub fn of(index: &DirIndex) -> Sources {
+        let mut found = Sources::default();
+        for names in &NAMES {
+            let inside = |stem: &str, ending: &str| format!("{}{stem}{ending}", names.folder);
+            for (rel, path) in index.iter() {
+                let Some(file) = rel.strip_prefix(names.folder) else {
+                    continue;
+                };
+                if file.contains('/') {
+                    continue;
+                }
+                let mut source = |name: &str, main, side| {
+                    let source = Source {
+                        kind: names.kind,
+                        name: name.to_string(),
+                        file: rel.to_string(),
+                        main,
+                        side,
+                    };
+                    match ready_made(index, name, names.ready) {
+                        Some(ready) => found.replaced.push((source, ready)),
+                        None => found.convert.push(source),
+                    }
+                };
+                if let Some(name) = file.strip_suffix(names.main) {
+                    let side = inside(name, names.side);
+                    let side = index.get(&side).map(|path| (side.clone(), path.into()));
+                    source(name, Some(path.to_path_buf()), side);
+                } else if let Some(name) = file.strip_suffix(names.side) {
+                    let main = inside(name, names.main);
+                    if index.get(&main).is_some() {
+                        continue;
+                    }
+                    if names.kind == Kind::Model {
+                        source(name, None, Some((rel.to_string(), path.to_path_buf())));
+                    } else {
+                        let why =
+                            format!("the file {main} is missing, so kjk does not use this one");
+                        found.unused.push(Failure::new(rel, why));
+                    }
+                } else if names.others.iter().any(|ending| file.ends_with(ending)) {
+                    found.unused.push(Failure::new(rel, names.advice));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the mod has a model of its own that kjk converts. A `.glb`
+    /// that replaces meshes of one of the game's models does not count.
+    pub fn has_models(&self) -> bool {
+        let whole = |main: &PathBuf| {
+            read(main, mod_source::MAX_SOURCE_BYTES)
+                .is_ok_and(|bytes| mod_source::is_whole_model(&bytes))
+        };
+        self.convert.iter().any(|source| {
+            source.kind == Kind::Model
+                && (source.side.is_some() || source.main.as_ref().is_some_and(whole))
+        })
+    }
+}
+
+/// The ready-made game file of the mod with the name `name` and one of
+/// `endings`, in `override/` or in the mod's top folder.
+fn ready_made(index: &DirIndex, name: &str, endings: &[&str]) -> Option<String> {
+    let found = index.iter().map(|(rel, _)| rel).find(|rel| {
+        let file = match rel.strip_prefix("override/") {
+            Some(inside) => inside.rsplit('/').next().unwrap_or(inside),
+            None if rel.contains('/') => return false,
+            None => rel,
+        };
+        let ending = file.strip_prefix(name);
+        ending.is_some_and(|ending| endings.contains(&ending))
+    });
+    found.map(str::to_string)
+}
+
+/// The game files that kjk made from the models and pictures of a mod.
+#[derive(Clone, Debug, Default)]
+pub struct Converted {
+    /// Each file's path in the mod, such as `override/bench.mdl`, and where
+    /// its bytes are.
+    pub files: Vec<(String, PathBuf)>,
+    /// The files of the mod that `files` was made from. They include the
+    /// sidecars and the `.txi` files.
+    pub sources: Vec<String>,
+    /// The files that kjk could not convert. The game goes on without them.
+    pub failures: Vec<Failure>,
+    /// How many models and pictures were converted now. The others were in
+    /// the store.
+    pub made: usize,
+}
+
+/// Whether the mod folder `root` has a `mod.toml` and one of the two folders
+/// that can hold sources. It reads only the names in that one folder, so that
+/// a mod without models and pictures loads as fast as before.
+pub fn may_have_sources(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let (mut manifest, mut folder) = (false, false);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let named = |wanted: &str| name.eq_ignore_ascii_case(wanted);
+        manifest |= named("mod.toml");
+        folder |= NAMES
+            .iter()
+            .any(|names| named(names.folder.trim_end_matches('/')));
+    }
+    manifest && folder
+}
+
+/// Converts the models and pictures of the mod folder `root`, which is a mod
+/// for `game`. A folder without a `mod.toml` is not converted.
+pub fn convert_folder(root: &Path, game: Game, store: &Store) -> io::Result<Converted> {
+    if !may_have_sources(root) {
+        return Ok(Converted::default());
+    }
+    let sources = Sources::of(&DirIndex::of_mod_folder(root)?);
+    Ok(convert(&sources, game, store))
+}
+
+/// The files of the mod folder `root` with the files made from its models
+/// and pictures.
+pub fn index_folder(root: &Path, game: Game, store: &Store) -> io::Result<DirIndex> {
+    let converted = convert_folder(root, game, store)?;
+    let files = converted.files.iter();
+    DirIndex::of_mod_folder(root)?
+        .with_files(files.map(|(rel, path)| (rel.as_str(), path.as_path())))
+}
+
+/// Converts `sources`, the models and pictures of a mod for `game`.
+pub fn convert(sources: &Sources, game: Game, store: &Store) -> Converted {
+    let target = match game {
+        Game::Kotor1 => GameTarget::Kotor1,
+        Game::Kotor2 => GameTarget::Kotor2,
+        Game::JediAcademy => return Converted::default(),
+    };
+    let (sources, rest) = sources
+        .convert
+        .split_at(sources.convert.len().min(MAX_SOURCES));
+    let mut out = Converted::default();
+    for (source, result) in sources.iter().zip(convert_all(sources, target, store)) {
+        match result {
+            Ok(None) => {}
+            Ok(Some(done)) => {
+                out.made += usize::from(done.made);
+                out.files.extend(done.files);
+                out.sources.extend(source.files());
+            }
+            Err(failure) => out.failures.push(failure),
+        }
+    }
+    if let Some(first) = rest.first() {
+        let why = format!("the mod has more than {MAX_SOURCES} models and pictures");
+        out.failures.push(Failure::new(&first.file, why));
+    }
+    out
+}
+
+/// The files made from one source.
+struct Done {
+    files: Vec<(String, PathBuf)>,
+    /// Whether they were made now.
+    made: bool,
+}
+
+type Outcome = Result<Option<Done>, Failure>;
+
+/// Converts each of `sources`, several at the same time. The results are in
+/// the order of the sources.
+fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Outcome> {
+    let guarded = |source: &Source| {
+        catch_unwind(AssertUnwindSafe(|| convert_one(source, game, store))).unwrap_or_else(
+            |payload| {
+                let why = panic_message(&*payload);
+                let why = format!("kjk stopped with an internal error: {why}");
+                Err(Failure::new(&source.file, why))
+            },
+        )
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let workers = sources.len().min(cores).min(MAX_WORKERS);
+    if workers < 2 {
+        return sources.iter().map(guarded).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let places = std::iter::repeat_with(|| next.fetch_add(1, Ordering::Relaxed));
+        places
+            .map_while(|at| Some((at, guarded(sources.get(at)?))))
+            .collect::<Vec<_>>()
+    };
+    let by_place: BTreeMap<usize, Outcome> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        (threads.into_iter())
+            .flat_map(|thread| thread.join().expect("each source is guarded"))
+            .collect()
+    });
+    by_place.into_values().collect()
+}
+
+fn convert_one(source: &Source, game: GameTarget, store: &Store) -> Outcome {
+    let in_main = |why: String| Failure::new(&source.file, why);
+    let refused = |refusal: Refusal| Failure {
+        file: match &source.side {
+            Some((side, _)) if refusal.in_side_file => side.clone(),
+            _ => source.file.clone(),
+        },
+        line: refusal.line,
+        why: refusal.why,
+    };
+    let main = (source.main.as_ref())
+        .map(|path| read(path, mod_source::MAX_SOURCE_BYTES))
+        .transpose()
+        .map_err(in_main)?;
+    let side_limit = match source.kind {
+        Kind::Model => mod_source::MAX_SIDECAR_BYTES,
+        Kind::Picture => mod_source::MAX_TXI_BYTES,
+    };
+    let text = |bytes| String::from_utf8(bytes).map_err(|_| "it is not a UTF-8 text file".into());
+    let side = (source.side.as_ref())
+        .map(|(rel, path)| {
+            let read = read(path, side_limit).and_then(text);
+            read.map_err(|why| Failure::new(rel, why))
+        })
+        .transpose()?;
+    // A text editor on Windows can put a mark at the start of the file.
+    let side = side
+        .as_deref()
+        .map(|text| text.trim_start_matches('\u{feff}'));
+    let game_mark: &[u8] = match game {
+        GameTarget::Kotor1 => b"k1",
+        GameTarget::Kotor2 => b"k2",
+    };
+    let there: &[u8] = match (&main, side) {
+        (Some(_), Some(_)) => b"both",
+        (Some(_), None) => b"main",
+        (None, _) => b"side",
+    };
+    let main_bytes = main.as_deref().unwrap_or(&[]);
+    let inputs = [game_mark, there, main_bytes, side.unwrap_or("").as_bytes()];
+    let rels = source.outputs();
+    let keys: Vec<Key> = rels.iter().map(|rel| Key::of(rel, &inputs)).collect();
+    let named = |paths: Vec<PathBuf>| rels.iter().cloned().zip(paths).collect();
+    let kept: Option<Vec<PathBuf>> = keys.iter().map(|key| store.find(STORE_KIND, key)).collect();
+    if let Some(paths) = kept {
+        return Ok(Some(Done {
+            files: named(paths),
+            made: false,
+        }));
+    }
+    let outputs = match source.kind {
+        Kind::Model => {
+            let files = match (&main, side) {
+                (Some(glb), side) => ModelFiles::Glb(glb, side),
+                (None, side) => ModelFiles::Shapes(side.unwrap_or("")),
+            };
+            match mod_source::model(&source.name, files, game).map_err(refused)? {
+                Some(model) => vec![model.mdl, model.mdx],
+                None => return Ok(None),
+            }
+        }
+        Kind::Picture => {
+            vec![mod_source::picture(&source.name, main_bytes, side).map_err(refused)?]
+        }
+    };
+    let paths = keys
+        .iter()
+        .zip(&outputs)
+        .map(|(key, bytes)| {
+            store
+                .put(STORE_KIND, key, bytes)
+                .map_err(|why| in_main(format!("kjk could not save the converted file: {why}")))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Some(Done {
+        files: named(paths),
+        made: true,
+    }))
+}
+
+/// The bytes of the file `path`, which must be a plain file of at most
+/// `most` bytes. The file can grow while it is read, so the limit is on what
+/// is read.
+fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    let unreadable = |why: io::Error| format!("kjk cannot read the file: {why}");
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err("it is not a plain file".into());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(most + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > most {
+        return Err(format!(
+            "the file is too large. kjk reads at most {} KB of it",
+            most >> 10
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The text of a caught panic.
+pub fn panic_message(payload: &(dyn Any + Send)) -> String {
+    (payload.downcast_ref::<&str>().map(|text| text.to_string()))
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "it gave no reason".to_string())
+}

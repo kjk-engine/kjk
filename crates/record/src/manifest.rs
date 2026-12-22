@@ -398,6 +398,11 @@ pub fn classify_mod_sim_impact_in(
     let index = match cached_index {
         Some(index) => Some(index),
         None if root.is_dir() => match vfs::DirIndex::of_mod_folder(root) {
+            // A cached index has the models that kjk makes from the mod's
+            // `.glb` files. This one does not.
+            Ok(index) if mod_assets::Sources::of(&index).has_models() => {
+                return ModSimImpact::SimAffecting;
+            }
             Ok(index) => {
                 built = index;
                 Some(&built)

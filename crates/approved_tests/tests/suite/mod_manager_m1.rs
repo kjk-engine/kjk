@@ -1420,6 +1420,7 @@ tslrcm = "Install first."
                     materialized_path: None,
                     archive: None,
                     hidden_files: Vec::new(),
+                    converted: Vec::new(),
                     profile_index,
                 })
                 .collect(),

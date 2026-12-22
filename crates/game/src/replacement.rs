@@ -283,8 +283,16 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     let kind = if is_room { "room" } else { "model" };
     let mut fit = Fit::new(ir, is_room);
     let mut fitted = Vec::new();
+    let mut whole_model = false;
     for (file, label) in files.iter().zip(&labels) {
-        match file.read().and_then(|bytes| fit.apply(&bytes, label)) {
+        let bytes = file.read();
+        // A `.glb` that names no mesh of the game's model is a model of its
+        // own. The game already has it as a `.mdl` (`mod_assets`).
+        if !is_room && bytes.as_deref().is_ok_and(mod_assets::is_whole_model) {
+            whole_model = true;
+            continue;
+        }
+        match bytes.and_then(|bytes| fit.apply(&bytes, label)) {
             Ok(()) => fitted.push(label.as_str()),
             Err(why) => warn!("replacement: the file {label} is left out, because {why}."),
         }
@@ -298,7 +306,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         );
         (Arc::new(meshes), Arc::new(trunks))
     });
-    if result.is_none() {
+    if result.is_none() && !whole_model {
         warn!(
             "replacement: no file of the {kind} {} fits, so the original is drawn",
             ir.name

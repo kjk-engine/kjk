@@ -3,8 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use glam::Mat4;
-use serde::{Deserialize, Serialize};
+use glam::DMat4;
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use fmt_odyssey::DetFloat as _;
+
+use crate::coord::narrow;
+use crate::limits::MAX_NODES;
 
 const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
 const GLB_VERSION: u32 = 2;
@@ -27,13 +33,25 @@ pub struct GltfRoot {
     pub asset: GltfAsset,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scene: Option<usize>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub scenes: Vec<GltfScene>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub nodes: Vec<GltfNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meshes: Vec<GltfMesh>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub materials: Vec<GltfMaterial>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skins: Vec<GltfSkin>,
@@ -80,16 +98,24 @@ pub struct GltfNode {
     pub mesh: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<usize>,
+    /// Whether the node's custom properties have one of [`REPLACEMENT_MARKS`].
+    #[serde(
+        rename = "extras",
+        default,
+        deserialize_with = "has_mark",
+        skip_serializing
+    )]
+    pub replaces: bool,
 }
 
 impl GltfNode {
     /// Returns `(translation, rotation_xyzw, scale)`, decomposing `matrix` if present.
     pub fn trs(&self) -> ([f32; 3], [f32; 4], [f32; 3]) {
         if let Some(m) = self.matrix {
-            let mat = Mat4::from_cols_array(&m);
+            let mat = DMat4::from_cols_array(&m.map(f64::from));
             let (s, r, t) = mat.to_scale_rotation_translation();
-            let r = r.normalize();
-            return (t.to_array(), [r.x, r.y, r.z, r.w], s.to_array());
+            let r = r.normalize().to_array().map(|v| v as f32);
+            return (narrow(t), r, narrow(s));
         }
         (
             self.translation.unwrap_or([0.0, 0.0, 0.0]),
@@ -104,7 +130,20 @@ pub struct GltfMesh {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub primitives: Vec<GltfPrimitive>,
+    /// Whether the mesh's custom properties have one of [`REPLACEMENT_MARKS`].
+    #[serde(
+        rename = "extras",
+        default,
+        deserialize_with = "has_mark",
+        skip_serializing
+    )]
+    pub replaces: bool,
 }
+
+/// The custom properties of a mesh that takes the place of a mesh of one of
+/// the game's own models, hides one, or is added to one. `kjk export-model`
+/// writes them.
+pub const REPLACEMENT_MARKS: [&str; 3] = ["kjk_index", "kjk_add", "kjk_walkmesh"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GltfPrimitive {
@@ -218,6 +257,89 @@ pub struct GltfBuffer {
     pub byte_length: usize,
 }
 
+/// Reads a list of at most [`MAX_NODES`] entries. An empty node takes three
+/// characters in the file and about 300 bytes in memory, so a list without a
+/// limit could ask for far more memory than the file's size suggests.
+fn capped<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Capped<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Capped<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a list of at most {MAX_NODES} entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(one) = seq.next_element()? {
+                if out.len() == MAX_NODES {
+                    return Err(serde::de::Error::custom(format!(
+                        "a list has more than {MAX_NODES} entries"
+                    )));
+                }
+                out.push(one);
+            }
+            Ok(out)
+        }
+    }
+    from.deserialize_seq(Capped(std::marker::PhantomData))
+}
+
+/// Reads custom properties, and says whether one of them is a mark of
+/// [`REPLACEMENT_MARKS`]. The values are not kept, as they can be of any size.
+fn has_mark<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    struct Find;
+    impl<'de> Visitor<'de> for Find {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("custom properties")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some((key, _)) = map.next_entry::<String, IgnoredAny>()? {
+                found |= REPLACEMENT_MARKS.contains(&key.as_str());
+            }
+            Ok(found)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+    }
+    from.deserialize_any(Find)
+}
+
 fn is_zero(v: &usize) -> bool {
     *v == 0
 }
@@ -285,6 +407,17 @@ impl GlbDocument {
         Ok(Self { root, bin: bin_vec })
     }
 
+    /// Whether the file replaces meshes of one of the game's own models, so it
+    /// is not a whole model.
+    pub fn replaces_meshes(&self) -> bool {
+        self.root.meshes.iter().any(|mesh| mesh.replaces)
+            || self
+                .root
+                .nodes
+                .iter()
+                .any(|node| node.mesh.is_some() && node.replaces)
+    }
+
     /// Serializes this document to a valid `.glb` 2.0 byte buffer.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut root = self.root.clone();
@@ -331,173 +464,117 @@ impl GlbDocument {
 
     /// Reads an accessor as `Vec<u32>` indices (supports U8, U16, U32).
     pub fn read_indices(&self, accessor_idx: usize) -> Result<Vec<u32>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        if acc.accessor_type != "SCALAR" {
-            return Err(format!(
-                "index accessor {accessor_idx} has type {}, expected SCALAR",
-                acc.accessor_type
-            ));
-        }
-        let (base, stride) = self.accessor_layout(acc, 1)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
-            let v = match acc.component_type {
-                COMP_UNSIGNED_BYTE => u32::from(self.read_u8(at)?),
-                COMP_UNSIGNED_SHORT => u32::from(self.read_u16(at)?),
-                COMP_UNSIGNED_INT => self.read_u32(at)?,
-                other => return Err(format!("unsupported index componentType {other}")),
-            };
-            out.push(v);
-        }
-        Ok(out)
+        self.read(accessor_idx, &["SCALAR"], |acc, at| {
+            match acc.component_type {
+                COMP_UNSIGNED_BYTE => self.read_u8(at).map(u32::from),
+                COMP_UNSIGNED_SHORT => self.read_u16(at).map(u32::from),
+                COMP_UNSIGNED_INT => self.read_u32(at),
+                other => Err(format!("unsupported index componentType {other}")),
+            }
+        })
     }
 
     /// Reads a `SCALAR` accessor as `Vec<f32>`.
     pub fn read_f32_scalar(&self, accessor_idx: usize) -> Result<Vec<f32>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let (base, stride) = self.accessor_layout(acc, 1)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            out.push(self.read_component_f32(
-                base + i * stride,
-                acc.component_type,
-                acc.normalized,
-            )?);
-        }
-        Ok(out)
+        self.read(accessor_idx, &["SCALAR"], |acc, at| {
+            self.read_lanes::<1>(acc, at).map(|[v]| v)
+        })
     }
 
     /// Reads a `VEC2` accessor as `Vec<[f32; 2]>`.
     pub fn read_vec2(&self, accessor_idx: usize) -> Result<Vec<[f32; 2]>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let (base, stride) = self.accessor_layout(acc, 2)?;
-        let comp_size = component_size(acc.component_type)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
-            out.push([
-                self.read_component_f32(at, acc.component_type, acc.normalized)?,
-                self.read_component_f32(at + comp_size, acc.component_type, acc.normalized)?,
-            ]);
-        }
-        Ok(out)
+        self.read(accessor_idx, &["VEC2"], |acc, at| self.read_lanes(acc, at))
     }
 
     /// Reads a `VEC3` accessor as `Vec<[f32; 3]>`.
     pub fn read_vec3(&self, accessor_idx: usize) -> Result<Vec<[f32; 3]>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let (base, stride) = self.accessor_layout(acc, 3)?;
-        let comp_size = component_size(acc.component_type)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
-            out.push([
-                self.read_component_f32(at, acc.component_type, acc.normalized)?,
-                self.read_component_f32(at + comp_size, acc.component_type, acc.normalized)?,
-                self.read_component_f32(at + 2 * comp_size, acc.component_type, acc.normalized)?,
-            ]);
-        }
-        Ok(out)
+        self.read(accessor_idx, &["VEC3"], |acc, at| self.read_lanes(acc, at))
     }
 
     /// Reads a `VEC4` (or `VEC3` padded with `1.0` alpha) accessor as `Vec<[f32; 4]>`.
     pub fn read_vec4(&self, accessor_idx: usize) -> Result<Vec<[f32; 4]>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let lanes = match acc.accessor_type.as_str() {
-            "VEC4" => 4,
-            "VEC3" => 3,
-            other => {
-                return Err(format!(
-                    "accessor {accessor_idx} has type {other}, expected VEC4 or VEC3"
-                ));
+        self.read(accessor_idx, &["VEC4", "VEC3"], |acc, at| {
+            if acc.accessor_type == "VEC4" {
+                return self.read_lanes(acc, at);
             }
-        };
-        let (base, stride) = self.accessor_layout(acc, lanes)?;
-        let comp_size = component_size(acc.component_type)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
-            let mut v = [0.0, 0.0, 0.0, 1.0];
-            for (c, dst) in v.iter_mut().enumerate().take(lanes) {
-                *dst = self.read_component_f32(
-                    at + c * comp_size,
-                    acc.component_type,
-                    acc.normalized,
-                )?;
-            }
-            out.push(v);
-        }
-        Ok(out)
+            let [x, y, z] = self.read_lanes(acc, at)?;
+            Ok([x, y, z, 1.0])
+        })
     }
 
     /// Reads a `JOINTS_0` (`VEC4` U8 or U16) accessor as `Vec<[u16; 4]>`.
     pub fn read_joints_u16(&self, accessor_idx: usize) -> Result<Vec<[u16; 4]>, String> {
-        let acc = self
-            .root
-            .accessors
-            .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let (base, stride) = self.accessor_layout(acc, 4)?;
-        let comp_size = component_size(acc.component_type)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
+        self.read(accessor_idx, &["VEC4"], |acc, at| {
             let mut j = [0u16; 4];
             for (c, dst) in j.iter_mut().enumerate() {
-                let off = at + c * comp_size;
                 *dst = match acc.component_type {
-                    COMP_UNSIGNED_BYTE => u16::from(self.read_u8(off)?),
-                    COMP_UNSIGNED_SHORT => self.read_u16(off)?,
+                    COMP_UNSIGNED_BYTE => u16::from(self.read_u8(at + c)?),
+                    COMP_UNSIGNED_SHORT => self.read_u16(at + c * 2)?,
                     other => return Err(format!("unsupported JOINTS_0 componentType {other}")),
                 };
             }
-            out.push(j);
-        }
-        Ok(out)
+            Ok(j)
+        })
     }
 
-    /// Reads a `MAT4` accessor as `Vec<Mat4>` (column-major).
-    pub fn read_mat4(&self, accessor_idx: usize) -> Result<Vec<Mat4>, String> {
-        let acc = self
-            .root
+    /// Reads a `MAT4` accessor as column-major matrices.
+    pub fn read_mat4(&self, accessor_idx: usize) -> Result<Vec<DMat4>, String> {
+        self.read(accessor_idx, &["MAT4"], |acc, at| {
+            let cols: [f32; 16] = self.read_lanes(acc, at)?;
+            Ok(DMat4::from_cols_array(&cols.map(f64::from)))
+        })
+    }
+
+    /// The accessor `accessor_idx`, if the file has it.
+    pub fn accessor(&self, accessor_idx: usize) -> Result<&GltfAccessor, String> {
+        self.root
             .accessors
             .get(accessor_idx)
-            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))?;
-        let (base, stride) = self.accessor_layout(acc, 16)?;
-        let mut out = Vec::with_capacity(acc.count);
-        for i in 0..acc.count {
-            let at = base + i * stride;
-            let mut cols = [0.0f32; 16];
-            for (k, dst) in cols.iter_mut().enumerate() {
-                *dst = self.read_f32(at + k * 4)?;
-            }
-            out.push(Mat4::from_cols_array(&cols));
+            .ok_or_else(|| format!("accessor {accessor_idx} out of range"))
+    }
+
+    /// Reads every value of the accessor `accessor_idx` with `one`, which gets
+    /// the accessor and the place of one value in the binary part. The
+    /// accessor must have one of the types `kinds`, and its values must all be
+    /// inside the file, so its `count` cannot ask for more memory than the
+    /// file's own size allows.
+    fn read<T>(
+        &self,
+        accessor_idx: usize,
+        kinds: &[&str],
+        one: impl Fn(&GltfAccessor, usize) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let acc = self.accessor(accessor_idx)?;
+        if !kinds.contains(&acc.accessor_type.as_str()) {
+            return Err(format!(
+                "accessor {accessor_idx} has type {}, expected {}",
+                acc.accessor_type,
+                kinds.join(" or ")
+            ));
+        }
+        let (base, stride) = self.accessor_layout(acc)?;
+        (0..acc.count)
+            .map(|i| one(acc, base + i * stride))
+            .collect()
+    }
+
+    /// `N` numbers of the accessor `acc`, from `at` on.
+    fn read_lanes<const N: usize>(
+        &self,
+        acc: &GltfAccessor,
+        at: usize,
+    ) -> Result<[f32; N], String> {
+        let size = component_size(acc.component_type)?;
+        let mut out = [0.0f32; N];
+        for (lane, dst) in out.iter_mut().enumerate() {
+            *dst = self.read_component_f32(at + lane * size, acc.component_type, acc.normalized)?;
         }
         Ok(out)
     }
 
-    fn accessor_layout(&self, acc: &GltfAccessor, lanes: usize) -> Result<(usize, usize), String> {
+    /// Where the values of `acc` start in the binary part, and how many bytes
+    /// apart they are. Refuses an accessor that reaches outside the file.
+    fn accessor_layout(&self, acc: &GltfAccessor) -> Result<(usize, usize), String> {
         let bv_idx = acc
             .buffer_view
             .ok_or("sparse/bufferless glTF accessors are not supported")?;
@@ -506,17 +583,26 @@ impl GlbDocument {
             .buffer_views
             .get(bv_idx)
             .ok_or_else(|| format!("bufferView {bv_idx} out of range"))?;
-        let elem_size = component_size(acc.component_type)? * lanes;
+        let elem_size = component_size(acc.component_type)? * lane_count(&acc.accessor_type)?;
         let stride = bv.byte_stride.unwrap_or(elem_size);
+        if stride < elem_size {
+            return Err(format!(
+                "bufferView {bv_idx} has a byteStride of {stride}, but one value takes {elem_size} bytes"
+            ));
+        }
         let base = bv
             .byte_offset
             .checked_add(acc.byte_offset)
             .ok_or("accessor offset overflow")?;
-        if acc.count > 0 {
-            let last_end = base + (acc.count - 1) * stride + elem_size;
-            if last_end > self.bin.len() {
+        if let Some(last) = acc.count.checked_sub(1) {
+            let end = last
+                .checked_mul(stride)
+                .and_then(|at| at.checked_add(base))
+                .and_then(|at| at.checked_add(elem_size))
+                .ok_or("accessor length overflow")?;
+            if end > self.bin.len() {
                 return Err(format!(
-                    "accessor data range ends at {last_end}, BIN chunk has {} bytes",
+                    "accessor data range ends at {end}, BIN chunk has {} bytes",
                     self.bin.len()
                 ));
             }
@@ -564,12 +650,16 @@ impl GlbDocument {
             }
             COMP_BYTE => {
                 let v = f32::from(self.read_u8(at)? as i8);
-                Ok(if normalized { (v / 127.0).max(-1.0) } else { v })
+                Ok(if normalized {
+                    (v / 127.0).fmax(-1.0)
+                } else {
+                    v
+                })
             }
             COMP_SHORT => {
                 let v = f32::from(self.read_u16(at)? as i16);
                 Ok(if normalized {
-                    (v / 32767.0).max(-1.0)
+                    (v / 32767.0).fmax(-1.0)
                 } else {
                     v
                 })
@@ -585,6 +675,18 @@ fn component_size(comp: u32) -> Result<usize, String> {
         COMP_SHORT | COMP_UNSIGNED_SHORT => Ok(2),
         COMP_UNSIGNED_INT | COMP_FLOAT => Ok(4),
         other => Err(format!("unknown glTF componentType {other}")),
+    }
+}
+
+/// How many numbers one value of the accessor type `kind` has.
+fn lane_count(kind: &str) -> Result<usize, String> {
+    match kind {
+        "SCALAR" => Ok(1),
+        "VEC2" => Ok(2),
+        "VEC3" => Ok(3),
+        "VEC4" => Ok(4),
+        "MAT4" => Ok(16),
+        other => Err(format!("unsupported glTF accessor type {other:?}")),
     }
 }
 
@@ -646,8 +748,8 @@ impl GlbBuilder {
         let mut min_v = f32::INFINITY;
         let mut max_v = f32::NEG_INFINITY;
         for &v in values {
-            min_v = min_v.min(v);
-            max_v = max_v.max(v);
+            min_v = min_v.fmin(v);
+            max_v = max_v.fmax(v);
             raw.extend_from_slice(&v.to_le_bytes());
         }
         let bv = self.push_view(&raw, target);
@@ -697,8 +799,8 @@ impl GlbBuilder {
         let mut max_v = [f32::NEG_INFINITY; 3];
         for v in values {
             for a in 0..3 {
-                min_v[a] = min_v[a].min(v[a]);
-                max_v[a] = max_v[a].max(v[a]);
+                min_v[a] = min_v[a].fmin(v[a]);
+                max_v[a] = max_v[a].fmax(v[a]);
                 raw.extend_from_slice(&v[a].to_le_bytes());
             }
         }
@@ -781,11 +883,11 @@ impl GlbBuilder {
         idx
     }
 
-    pub fn push_mat4(&mut self, values: &[Mat4]) -> usize {
+    pub fn push_mat4(&mut self, values: &[DMat4]) -> usize {
         let mut raw = Vec::with_capacity(values.len() * 64);
         for m in values {
             for c in m.to_cols_array() {
-                raw.extend_from_slice(&c.to_le_bytes());
+                raw.extend_from_slice(&(c as f32).to_le_bytes());
             }
         }
         let bv = self.push_view(&raw, None);
