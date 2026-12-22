@@ -861,6 +861,23 @@ struct SlotMergedRooms {
     seen: u64,
     /// The listed room meshes in this slot that could not be merged.
     unfit: usize,
+    /// Whether the driver refused a chunk of the build in progress, so that
+    /// the slot is built again instead of counting as built (`finish_chunks`).
+    refused: bool,
+}
+
+impl SlotMergedRooms {
+    /// Ends a build whose last part is done. A build with a part the driver
+    /// refused does not count as built, so that the slot is built again
+    /// `STABLE_FRAMES` frames after `frame`, once memory may be free.
+    fn finish(&mut self, built: Option<(u64, usize)>, frame: u32) {
+        if std::mem::take(&mut self.refused) {
+            self.built = None;
+            self.since = frame;
+        } else {
+            self.built = built;
+        }
+    }
 }
 
 /// All active `StreamSlot`s' merged room structures.
@@ -869,6 +886,10 @@ struct MergedRooms {
     slots: BTreeMap<StreamSlot, SlotMergedRooms>,
     /// Primary slot last used when uploading `room_geoms` (`NO_ROOM` tagging).
     last_primary: StreamSlot,
+    /// Whether the room triangle table was too small for every room, because
+    /// the driver refused a larger one. The table is then written again
+    /// every `STABLE_FRAMES` frames, which tries the larger table again.
+    room_tris_short: bool,
 }
 
 /// The structures the rays are traced against.
@@ -1942,7 +1963,8 @@ fn settle_rooms(
     (device, queue): (&RenderDevice, &RenderQueue),
     surfaces: (&Buffer, &mut Buffer, &mut usize),
 ) -> Vec<(StreamSlot, usize, Vec<Input>)> {
-    let mut table_dirty = merged.last_primary != primary_slot;
+    let mut table_dirty = merged.last_primary != primary_slot
+        || (merged.room_tris_short && frame.is_multiple_of(STABLE_FRAMES));
     merged.last_primary = primary_slot;
 
     // 1. Immediately drop slots whose room lists disappeared.
@@ -1985,6 +2007,7 @@ fn settle_rooms(
             entry.seen = generation;
             entry.pending_chunks.clear();
             entry.in_progress = None;
+            entry.refused = false;
             if !entry.meshes.is_empty()
                 && !rooms.iter().any(|room| entry.meshes.contains(&room.mesh))
             {
@@ -2011,23 +2034,27 @@ fn settle_rooms(
                         kept.push(room);
                     }
                 }
-                if !inputs.is_empty()
-                    && let Some(part) =
+                if !inputs.is_empty() {
+                    if let Some(part) =
                         merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms")
-                {
-                    let part_idx = entry.parts.len();
-                    entry.parts.push(part);
-                    for r in &kept {
-                        entry.meshes.insert(r.mesh);
+                    {
+                        let part_idx = entry.parts.len();
+                        entry.parts.push(part);
+                        for r in &kept {
+                            entry.meshes.insert(r.mesh);
+                        }
+                        entry.built_rooms.extend(kept);
+                        built_entries.push((slot, part_idx, inputs));
+                        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                        non_primary_built_this_frame += 1;
+                        table_dirty = true;
+                    } else {
+                        entry.refused = true;
                     }
-                    entry.built_rooms.extend(kept);
-                    built_entries.push((slot, part_idx, inputs));
-                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
-                    non_primary_built_this_frame += 1;
-                    table_dirty = true;
                 }
                 if entry.pending_chunks.is_empty() {
-                    entry.built = entry.in_progress.take();
+                    let built = entry.in_progress.take();
+                    entry.finish(built, frame);
                 }
             }
             continue;
@@ -2074,6 +2101,7 @@ fn settle_rooms(
         // so demoting a slot later never double-registers old chunks in the TLAS.
         entry.pending_chunks.clear();
         entry.in_progress = None;
+        entry.refused = false;
 
         if is_primary || inputs.len() <= per {
             let chunk_size = per.max(1);
@@ -2085,6 +2113,7 @@ fn settle_rooms(
                 let Some(part) =
                     merged_one_part(device, &chunk_inputs, (0, metal), "ray_structures_rooms")
                 else {
+                    entry.refused = true;
                     continue;
                 };
                 let part_idx = entry.parts.len();
@@ -2098,7 +2127,7 @@ fn settle_rooms(
                     non_primary_built_this_frame += 1;
                 }
             }
-            entry.built = Some(wanted);
+            entry.finish(Some(wanted), frame);
             if !entry.parts.is_empty() {
                 ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
             }
@@ -2120,25 +2149,29 @@ fn settle_rooms(
                         first_kept.push(room);
                     }
                 }
-                if !first_inputs.is_empty()
-                    && let Some(part) =
+                if !first_inputs.is_empty() {
+                    if let Some(part) =
                         merged_one_part(device, &first_inputs, (0, metal), "ray_structures_rooms")
-                {
-                    let part_idx = entry.parts.len();
-                    entry.parts.push(part);
-                    for r in &first_kept {
-                        entry.meshes.insert(r.mesh);
+                    {
+                        let part_idx = entry.parts.len();
+                        entry.parts.push(part);
+                        for r in &first_kept {
+                            entry.meshes.insert(r.mesh);
+                        }
+                        entry.built_rooms.extend(first_kept);
+                        built_entries.push((slot, part_idx, first_inputs));
+                        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                        non_primary_built_this_frame += 1;
+                        table_dirty = true;
+                    } else {
+                        entry.refused = true;
                     }
-                    entry.built_rooms.extend(first_kept);
-                    built_entries.push((slot, part_idx, first_inputs));
-                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
-                    non_primary_built_this_frame += 1;
-                    table_dirty = true;
                 }
             }
             entry.pending_chunks = chunks;
             if entry.pending_chunks.is_empty() {
-                entry.built = entry.in_progress.take();
+                let built = entry.in_progress.take();
+                entry.finish(built, frame);
             }
         }
     }
@@ -2217,7 +2250,8 @@ fn settle_rooms(
             let new_cap = total_tris.next_power_of_two().max(INITIAL_ROOM_TRIS);
             // Without memory for the larger table, the old one stays and
             // takes what fits: the rooms past it read clamped data in the
-            // shader until there is room.
+            // shader (`rt_gi.wesl` clamps every index to the table) until
+            // the larger table is made (`room_tris_short`).
             if let Some(grown) = device.try_create_buffer(&BufferDescriptor {
                 label: Some("ray_structures_room_tris"),
                 size: (new_cap as u64) * ROOM_TRI_BYTES,
@@ -2228,6 +2262,7 @@ fn settle_rooms(
                 *room_tris_cap = new_cap;
             }
         }
+        merged.room_tris_short = total_tris > *room_tris_cap;
         tri_bytes.truncate(*room_tris_cap * ROOM_TRI_BYTES as usize);
         if !tri_bytes.is_empty() {
             queue.write_buffer(room_tris, 0, &tri_bytes);
