@@ -170,12 +170,13 @@ fn the_host_keeps_only_the_levels_of_active_cells() {
 #[test]
 fn a_policy_with_a_wrong_number_is_an_error() {
     type Numbers = (f32, f32, f32, f32, f32, u64, u8);
+    type Change = fn(&mut Numbers);
     let usual: Numbers = (8.0, 16.0, 26.0, 9.0, 0.75, 750, 3);
     let policy = |(near, far, gone, speed, loads, ticks, cells): Numbers| {
         StreamPolicyConfig::new(near, far, gone, speed, loads, ticks, cells, true)
     };
     assert_eq!(policy(usual), Ok(StreamPolicyConfig::default()));
-    let cases: [(fn(&mut Numbers), &str); 13] = [
+    let cases: [(Change, &str); 13] = [
         (|n| n.0 = 0.5, "is 0.5, and it has to be from 1 to"),
         (|n| n.0 = f32::NAN, "is NaN,"),
         (|n| n.1 = 9.9, "is 9.9, and it has to be from 14.75 to"),
