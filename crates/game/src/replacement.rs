@@ -300,7 +300,9 @@ fn has_mark(bytes: &[u8], mark: &str) -> bool {
     let Some(&[a, b, c, d]) = bytes.get(12..16) else {
         return false;
     };
-    let json = bytes.get(20..).unwrap_or_default();
+    let Some(json) = bytes.get(20..) else {
+        return false;
+    };
     let length = json.len().min(u32::from_le_bytes([a, b, c, d]) as usize);
     json[..length].windows(word.len()).any(|at| at == word.as_bytes())
 }
