@@ -114,8 +114,8 @@ fn step_dust(
         let impulse = 1.0 - (-6.0 * age).exp();
         tf.translation = puff.start + puff.kick * impulse + puff.wind * (age * 0.14 * t);
         tf.rotation = camera.rotation() * Quat::from_rotation_z(puff.roll + age);
-        tf.scale = Vec3::splat(0.13 + 0.63 * impulse + 0.12 * t);
-        let alpha = 0.98 * (age * 28.0).min(1.0) * (1.0 - t).powi(2);
+        tf.scale = Vec3::splat(0.13 + 0.46 * impulse + 0.12 * t);
+        let alpha = DUST_ALPHA * (age * 28.0).min(1.0) * (1.0 - t).powi(2);
         if !animated.tint(puff.material.id(), (Vec3::ONE, alpha), &mut materials)
             && let Some(mut mat) = materials.get_mut(&puff.material)
         {
@@ -146,9 +146,13 @@ fn step_dust(
     let area = scene.0.area_light();
     for &(at, wind) in &frame.prints.dust {
         let start = game_to_bevy() * at;
-        if start.distance_squared(camera.translation()) > 900.0 {
+        let toward = camera.translation() - start;
+        if toward.length_squared() > 900.0 {
             continue;
         }
+        // The puff is one flat picture. It stands a little nearer the camera
+        // than the boot, or the boot would cut it along a hard line.
+        let start = start + toward.normalize_or_zero() * DUST_NEARER_M;
         let angle = at.x * 17.1 + at.y * 8.7;
         for sign in [-1.0_f32, 1.0] {
             let kick = Vec3::new(angle.cos() * sign, 2.1 + 0.8 * sign, angle.sin() * sign) * 0.10;
@@ -182,6 +186,12 @@ fn step_dust(
         }
     }
 }
+
+/// How dense a step's puff of sand is at first. A denser one hides the boot
+/// behind a pale patch.
+const DUST_ALPHA: f32 = 0.30;
+/// How far the puff stands in front of the boot, in metres.
+const DUST_NEARER_M: f32 = 0.30;
 
 fn make_steam_texture() -> Image {
     const SIZE: u32 = 128;
