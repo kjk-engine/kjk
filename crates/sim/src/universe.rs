@@ -54,7 +54,7 @@ use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
-use crate::snapshot::{Kind, ModPause, Snapshot};
+use crate::snapshot::{Kind, ModPause, Snapshot, Stash};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
@@ -63,7 +63,7 @@ use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
-use crate::world::{Level, RewindPoint, SimWorld, StepReason, WorldConfig};
+use crate::world::{Level, Module, RewindPoint, SimWorld, StepReason, WorldConfig};
 
 /// Persisted snapshot + RNG state of a demoted cell (`M8` / `S14`).
 #[derive(Clone)]
@@ -445,6 +445,13 @@ impl Universe {
         Ok(())
     }
 
+    /// The modules that the party left before it had several cells.
+    pub(crate) fn modules_left(&self) -> Stash {
+        (self.cells.get(&self.primary_cell)).map_or_else(Stash::default, |cell| {
+            cell.sim().world.resource::<Module>().stash.clone()
+        })
+    }
+
     pub fn cell(&self, id: CellId) -> Option<&CellWorld> {
         self.cells.get(&id)
     }
@@ -489,6 +496,11 @@ impl Universe {
         self.campaign.paused_by = head.paused_by;
         self.campaign.lost = head.lost;
         self.campaign.scripts = scripts;
+        self.campaign.stash = head.modules_left.clone();
+        for cell in self.cells.values_mut() {
+            let world = &mut cell.sim_mut().world;
+            world.resource_mut::<Module>().stash = head.modules_left.clone();
+        }
         if head.mode.is_multi_cell() {
             self.leave_cells_their_own();
         }
@@ -1492,7 +1504,7 @@ impl Universe {
     }
 
     /// Merges the cells ([`Self::merge`]) outside of a tick.
-    fn merge_cells(&mut self) {
+    pub(crate) fn merge_cells(&mut self) {
         self.merge(None);
     }
 

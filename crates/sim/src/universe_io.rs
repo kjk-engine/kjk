@@ -15,7 +15,7 @@ use crate::cell_world::{CellSources, CellWorld};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
-use crate::snapshot::{Kind, Snapshot};
+use crate::snapshot::{Kind, Snapshot, Stash};
 use crate::universe::Universe;
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
@@ -208,6 +208,9 @@ pub struct UniverseHead {
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<Portal>,
     pub campaign_scripts_bytes: Vec<u8>,
+    /// The modules that the party left before it had several cells. The
+    /// snapshots of the cells do not repeat them.
+    pub modules_left: Stash,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
 }
@@ -277,6 +280,7 @@ impl UniverseHead {
         }
 
         out.section(&self.campaign_scripts_bytes);
+        out.section(self.modules_left.bytes());
 
         out.u32(self.active_cells.len() as u32);
         for parts in self.active_cells.values() {
@@ -357,6 +361,7 @@ impl UniverseHead {
 
         let cs_len = r.u32()? as usize;
         let campaign_scripts_bytes = r.take(cs_len)?.to_vec();
+        let modules_left = Stash::decode(r.section()?)?;
 
         let at = r.at();
         let active_count = r.u32()? as usize;
@@ -383,6 +388,7 @@ impl UniverseHead {
             frames,
             portals,
             campaign_scripts_bytes,
+            modules_left,
             active_cells,
             stashed,
         })
@@ -802,7 +808,13 @@ impl UniverseRecording {
 
 impl Universe {
     /// Captures a standalone [`CellParts`] checkpoint for an active cell (`M4-13`).
+    /// What the cells changed since the last tick reaches all of them first.
     pub fn checkpoint_cell(&mut self, cell_id: CellId) -> Option<CellParts> {
+        self.merge_cells();
+        self.parts_of(cell_id)
+    }
+
+    fn parts_of(&mut self, cell_id: CellId) -> Option<CellParts> {
         let frame = self
             .frames()
             .get(&cell_id)
@@ -839,15 +851,13 @@ impl Universe {
         Ok(())
     }
 
-    /// Builds a [`UniverseHead`] snapshot of the full universe (`Seam 5`).
+    /// Builds a [`UniverseHead`] snapshot of the full universe (`Seam 5`). What
+    /// the cells changed since the last tick reaches the campaign first.
     pub fn to_head(&mut self) -> UniverseHead {
-        let mut active_cells = BTreeMap::new();
-        let active_ids = self.active_cell_ids();
-        for cid in active_ids {
-            if let Some(parts) = self.checkpoint_cell(cid) {
-                active_cells.insert(cid, parts);
-            }
-        }
+        self.merge_cells();
+        let active_cells = (self.active_cell_ids().into_iter())
+            .filter_map(|id| Some((id, self.parts_of(id)?)))
+            .collect();
         let full_camp = ScriptState::join_campaign_cell(
             self.campaign().scripts.clone(),
             CellScriptState::default(),
@@ -869,6 +879,7 @@ impl Universe {
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             campaign_scripts_bytes: cw.0,
+            modules_left: self.modules_left(),
             active_cells,
             stashed: self.incremental_stash().clone(),
         }
