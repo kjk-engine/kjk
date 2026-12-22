@@ -1553,21 +1553,37 @@ fn part_bytes(part: &Part) -> usize {
 }
 
 /// Publishes each slot's estimated structure bytes for the main world's
-/// ledger (`take_slot_bytes`, `CellVramLedger::set_slot_blas_bytes`).
-fn publish_slot_bytes(structures: Option<Res<RayStructures>>) {
+/// ledger (`take_slot_bytes`, `CellVramLedger::set_slot_blas_bytes`). The
+/// structures change every frame they are built, so the bytes are published
+/// only when the count of merged structures or their bytes changed.
+fn publish_slot_bytes(
+    structures: Option<Res<RayStructures>>,
+    mut published: Local<(usize, usize)>,
+) {
     let Some(structures) = structures.filter(|structures| structures.is_changed()) else {
         return;
     };
-    let mut bytes: BTreeMap<StreamSlot, usize> = BTreeMap::new();
-    for (slot, entry) in &structures.merged_rooms.slots {
-        *bytes.entry(*slot).or_default() += entry.parts.iter().map(part_bytes).sum::<usize>();
-    }
-    for chunk in structures
+    let rooms = structures
+        .merged_rooms
+        .slots
+        .iter()
+        .flat_map(|(slot, entry)| entry.parts.iter().map(move |part| (*slot, part)));
+    let props = structures
         .merged_props
         .iter()
         .flat_map(|merged| merged.chunks.iter().flatten())
-    {
-        *bytes.entry(chunk.slot).or_default() += part_bytes(&chunk.part);
+        .map(|chunk| (chunk.slot, &chunk.part));
+    let parts = || rooms.clone().chain(props.clone());
+    let now = parts().fold((0, 0), |(count, total), (_, part)| {
+        (count + 1, total + part_bytes(part))
+    });
+    if now == *published {
+        return;
+    }
+    *published = now;
+    let mut bytes: BTreeMap<StreamSlot, usize> = BTreeMap::new();
+    for (slot, part) in parts() {
+        *bytes.entry(slot).or_default() += part_bytes(part);
     }
     *SLOT_BYTES
         .lock()

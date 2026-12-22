@@ -201,6 +201,7 @@ pub(crate) fn enforce_vram_pressure(
     mut images: ResMut<Assets<Image>>,
     swap: Option<Res<SceneSwap>>,
     teardown: Option<Res<crate::cell_streamer::CellTeardownQueue>>,
+    mut structured: Local<Vec<kjk_game::vram_pool::StreamSlot>>,
 ) {
     note_reduced(
         video_memory::take_reduced(),
@@ -210,10 +211,17 @@ pub(crate) fn enforce_vram_pressure(
         &mut ledger,
     );
     if let Some(slots) = crate::ray_structures::take_slot_bytes() {
+        // A slot that had structures and has none now counts 0 bytes.
+        for slot in structured.drain(..) {
+            if !slots.contains_key(&slot) && ledger.slot(slot).is_some() {
+                ledger.set_slot_blas_bytes(slot, 0);
+            }
+        }
         for (slot, bytes) in slots {
             if ledger.slot(slot).is_some() {
                 ledger.set_slot_blas_bytes(slot, bytes);
             }
+            structured.push(slot);
         }
     }
     if !reduced.0.is_empty() {

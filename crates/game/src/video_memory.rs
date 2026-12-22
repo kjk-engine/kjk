@@ -631,7 +631,7 @@ pub fn track(images: Option<Res<Assets<Image>>>, mut facts: Option<ResMut<consol
         );
     }
     trace(reading, used);
-    if let Some(facts) = facts.as_deref_mut() {
+    if let Some(facts) = facts.as_deref_mut().filter(|facts| facts.wanted()) {
         facts
             .0
             .insert("video_memory".into(), facts_json(reading, used));
