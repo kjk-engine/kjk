@@ -274,6 +274,10 @@ struct Cli {
     /// ...), as the main menu would load it
     #[arg(long)]
     load: Option<String>,
+    /// Open the main menu of this game, k1 or tsl, and not that of the game
+    /// played last
+    #[arg(long, value_parser = parse_kotor, conflicts_with = "load")]
+    game: Option<Game>,
     /// Open on the main menu without the logos: a game left for it
     /// (`session_flow::restart_into_menu`)
     #[arg(long, hide = true)]
@@ -317,6 +321,26 @@ struct Cli {
     /// bakes and the official lighting download
     #[arg(long, global = true)]
     bake: Option<std::path::PathBuf>,
+}
+
+/// The game of `--game`.
+fn parse_kotor(text: &str) -> Result<Game, String> {
+    (Game::from_key(text))
+        .filter(|game| *game != Game::JediAcademy)
+        .ok_or("write k1 for KOTOR, or tsl for KOTOR II".into())
+}
+
+impl Cli {
+    /// Whether this is a plain start: the program opens its window, with no
+    /// script and no save, and not on the way back from a game.
+    fn plain_start(&self) -> bool {
+        self.command.is_none()
+            && self.cmds.is_none()
+            && !self.headless
+            && !self.back_to_menu
+            && self.load.is_none()
+            && !session_flow::skips_logos()
+    }
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -1535,6 +1559,9 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     ) {
         installs::warm(&discover());
     }
+    if let Some(game) = cli.game {
+        kjk_game::screens::choose(game);
+    }
     if cli.command.is_none() {
         kjk_game::screens::open_screens_default();
     }
@@ -1558,6 +1585,26 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
     {
         eprintln!("--load {id}: a save's id (quick, 0001, k1-03, …), with no other command");
         return ExitCode::from(2);
+    }
+    if let Some(game) = cli.game {
+        if cli.command.is_some() {
+            eprintln!(
+                "--game {} opens the main menu of {}, so it goes with no other command.",
+                game.key(),
+                mod_manager::issues::game_name(game)
+            );
+            return ExitCode::from(2);
+        }
+        if discover().get(game).is_none() {
+            eprintln!(
+                "{} is not installed, or kjk cannot find its folder. Start kjk in a window to choose the folder.",
+                mod_manager::issues::game_name(game)
+            );
+            // A plain start opens the setup, which asks for the folder.
+            if !cli.plain_start() {
+                return ExitCode::from(2);
+            }
+        }
     }
     match cli.command {
         #[cfg(feature = "checks")]
@@ -1714,16 +1761,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             };
             editor_tools::audit(args, profile.as_deref())
         }
-        // A plain start (no script, no save, not back from a game) whose
-        // games are not all found, or that never had its setup, opens on
-        // the setup.
-        None if cli.cmds.is_none()
-            && !cli.headless
-            && !cli.back_to_menu
-            && cli.load.is_none()
-            && !session_flow::skips_logos()
-            && setup::needed(&discover()) =>
-        {
+        // A plain start whose games are not all found, or that never had its
+        // setup, opens on the setup.
+        None if cli.plain_start() && setup::needed(&discover()) => {
             let profile = match cli.profile.as_deref() {
                 Some(path) => match cli_profile::load_flag(Some(path)) {
                     Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),

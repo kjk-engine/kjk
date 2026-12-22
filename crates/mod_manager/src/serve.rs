@@ -108,6 +108,8 @@ pub fn start_error_line(error: &Error) -> String {
 ///   that each change touched in `mods`.
 /// - `profile_export_import`: the `profile_export` request writes a
 ///   `.kjkprofile` file, and the `profile_import` command imports one.
+/// - `play_game`: `kjk --game k1` and `kjk --game tsl` open the main menu of
+///   that game.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -122,6 +124,7 @@ pub const FEATURES: &[&str] = &[
     "ignore_warnings",
     "touched_mods",
     "profile_export_import",
+    "play_game",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

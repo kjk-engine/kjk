@@ -3,12 +3,32 @@
 //! the player changes campaign.
 
 use bevy::prelude::*;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use ui::assets::GuiAssets;
 
 /// The game's screens' assets being opened on a thread (`open_screens`).
 static SCREENS: Mutex<Option<JoinHandle<Result<GuiAssets, String>>>> = Mutex::new(None);
+
+/// The game whose main menu the program opens (`kjk --game`).
+static CHOSEN: OnceLock<vfs::Game> = OnceLock::new();
+
+/// The program opens the main menu of `campaign`, and not that of the game
+/// played last.
+pub fn choose(campaign: vfs::Game) {
+    let _ = CHOSEN.set(campaign);
+}
+
+/// The game that [`choose`] set.
+pub fn chosen() -> Option<vfs::Game> {
+    CHOSEN.get().copied()
+}
+
+/// The game whose main menu opens first: the chosen one, or else the game
+/// played last. `None` when no game was chosen or played.
+pub fn first_campaign() -> Option<vfs::Game> {
+    chosen().or_else(crate::menu_figure::newest_campaign)
+}
 
 /// Starts opening the screens' assets of `campaign` (the game the run plays:
 /// its tables, talk table and items; on the install the run shares,
@@ -20,7 +40,7 @@ pub fn open_screens(campaign: vfs::Game) {
 
 fn spawn_default_screens() -> JoinHandle<Result<GuiAssets, String>> {
     std::thread::spawn(move || {
-        let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
+        let first = first_campaign().unwrap_or(vfs::Game::Kotor1);
         let other = match first {
             vfs::Game::Kotor2 => vfs::Game::Kotor1,
             _ => vfs::Game::Kotor2,
@@ -29,8 +49,8 @@ fn spawn_default_screens() -> JoinHandle<Result<GuiAssets, String>> {
     })
 }
 
-/// Starts opening the default campaign's screens' assets (the newest save's
-/// game, else KOTOR 1, falling back to KOTOR 2) on a background thread so
+/// Starts opening the default campaign's screens' assets (the game of
+/// [`first_campaign`], else KOTOR 1, falling back to KOTOR 2) on a background thread so
 /// desktop launches warm them during startup.
 pub fn open_screens_default() {
     let mut guard = SCREENS.lock().unwrap_or_else(PoisonError::into_inner);

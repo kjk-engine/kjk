@@ -87,14 +87,18 @@ pub fn finished() -> bool {
     FINISHED.load(Ordering::Acquire)
 }
 
-/// This program again with no arguments (its main menu), in place of this
-/// process (on Windows, beside it as this one ends).
+/// This program again on its main menu, in place of this process (on
+/// Windows, beside it as this one ends). The only argument it keeps is the
+/// game of `kjk --game`.
 pub fn restart() -> std::io::Error {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => return error,
     };
     let mut command = std::process::Command::new(program);
+    if let Some(game) = crate::screens::chosen() {
+        command.args(["--game", game.key()]);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
