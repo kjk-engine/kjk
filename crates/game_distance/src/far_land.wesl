@@ -68,7 +68,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(from_eye);
     var normal = normalize(in.world_normal);
     // The size of a pixel on the ground, longer where the view grazes it.
-    let grazing = max(dot(normal, -from_eye / distance), 0.06);
+    let grazing = max(dot(normal, -from_eye / distance), 0.25);
     let pixel = distance * 0.0012 / sqrt(grazing);
     let stone = in.color.a;
     let sand = 1.0 - stone;
@@ -78,7 +78,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let across = dot(at.xz, vec2<f32>(-blows.y, blows.x));
     let bend = noise(vec2<f32>(run, across) / 61.0);
     let patchy = noise(vec2<f32>(run, across) / 143.0 + 7.0);
-    let steep = land.sand.z * sand * smoothstep(0.15, 0.6, patchy) * normal.y;
+    let steep = land.sand.z * sand * mix(0.45, 1.0, smoothstep(0.2, 0.6, patchy)) * normal.y;
     let small = lean(run + 26.0 * bend, land.sand.x, pixel);
     let large = lean(run + 60.0 * patchy + 11.0 * bend, land.sand.y, pixel);
     let tilt = steep * (0.7 * small + large) * 0.5;
@@ -91,7 +91,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let level = (at.y + 14.0 * bend) / land.rock.x;
     let band = noise(vec2<f32>(level, 3.0)) * 0.6 + noise(vec2<f32>(level * 2.7, 9.0)) * 0.4;
     let layers = 1.0 + land.rock.y * stone * (band - 0.5) * 2.6;
-    let albedo = decode_22(in.color.rgb) * streaks * layers;
+    // Close to the area the sand is a little paler, as the area's own sand
+    // looks where its ripples are too small to see.
+    let near = sand * smoothstep(900.0, 250.0, distance);
+    let grey = vec3<f32>(dot(in.color.rgb, vec3<f32>(0.3, 0.6, 0.1)));
+    let own = mix(in.color.rgb, grey, 0.14 * near) * (1.0 - 0.05 * near);
+    let albedo = decode_22(own) * streaks * layers;
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
