@@ -842,7 +842,7 @@ mod tests {
         let ir = room();
         let mut fit = Fit::new(&ir);
         fit.apply(&file, "file").unwrap();
-        let (drawn, _, lighter) = fit.done().unwrap();
+        let (drawn, _, lighter, _) = fit.done().unwrap();
         assert_eq!(drawn[1].positions, [[8.0, 0.0, -1.0], [12.0, 0.0, -1.0], [10.0, 4.0, -1.0], [10.0, 0.0, 7.0]]);
         assert_eq!(drawn[1].normals[0], [0.0, 0.0, 1.0]);
         let far = &lighter[1][0].mesh;
