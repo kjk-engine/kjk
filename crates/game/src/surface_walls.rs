@@ -98,7 +98,7 @@
 //! ```
 //!
 //! Only the first rock of the file is drawn for now. The file may also hold
-//! `[[metal]]` entries (`surface_metal`), and an area draws all of them.
+//! `[[built]]` entries (`surface_built`), and an area draws all of them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,7 +144,10 @@ struct FileToml {
     #[serde(default)]
     bark: Vec<crate::surface_bark::BarkToml>,
     #[serde(default)]
-    metal: Vec<crate::surface_metal::MetalToml>,
+    built: Vec<crate::surface_built::BuiltToml>,
+    /// The older name of `built`.
+    #[serde(default)]
+    metal: Vec<crate::surface_built::BuiltToml>,
 }
 
 #[derive(Deserialize)]
@@ -390,8 +393,8 @@ pub struct Materials {
     pub rocks: Vec<Rock>,
     /// Its barks (`surface_bark`).
     pub barks: Vec<crate::surface_bark::Bark>,
-    /// Its metals and cloth (`surface_metal`).
-    pub metals: Vec<crate::surface_metal::Metal>,
+    /// Its built materials (`surface_built`), those named `[[metal]]` first.
+    pub built: Vec<crate::surface_built::Built>,
 }
 
 /// The material file under the mod folder `root`.
@@ -468,14 +471,14 @@ impl Materials {
             .into_iter()
             .map(|b| b.read(folder))
             .collect::<Result<Vec<_>, String>>()?;
-        let metals = (parsed.metal.into_iter())
+        let built = (parsed.metal.into_iter().chain(parsed.built))
             .map(|m| m.read(folder))
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Materials {
             file: file.to_path_buf(),
             rocks,
             barks,
-            metals,
+            built,
         })
     }
 }

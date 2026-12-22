@@ -8,8 +8,8 @@
 //! - The mesh in `rooms/<room>.glb` carries two attributes of four floats
 //!   for each vertex (`ClothWind`), which a script paints from the cloth's
 //!   ties and edges. They are 0 where the cloth is held.
-//! - Its texture belongs to a `[[metal]]` entry with a `[metal.wind]` table
-//!   (`surface_metal`).
+//! - Its texture belongs to a `[[built]]` entry with a `[built.wind]` table
+//!   (`surface_built`).
 //! - The area has a wind: the `sand_wind` of its ground file, or else the
 //!   `WindPower` of its ARE (`wind`).
 //!

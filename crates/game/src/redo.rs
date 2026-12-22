@@ -21,7 +21,8 @@
 //!
 //! `RedoKind::Materials` writes the area's shared shader data again: the
 //! rock's numbers, read again from its file, and its pictures when their
-//! files changed, and the ground's numbers and pictures. No entity is
+//! files changed, the ground's numbers and pictures, and the built
+//! materials' entries, pictures and wear maps. No entity is
 //! spawned again, so the ray tracing structures stay as they are. The
 //! materials each entity was spawned with stay as well.
 //!

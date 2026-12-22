@@ -35,6 +35,21 @@ The effect fades out with distance, so that far surfaces do not swim. A height m
 
 A texture whose alpha cuts holes in it, such as a grate or a leaf, takes no height map. Water, including the shore that modern water draws, takes no glow map, height map or paint coat.
 
+## Wear map of a building (`_w`)
+
+A wear map says where one building is worn, stained and dusty. It belongs to a light picture (a lightmap) and not to a texture. It is named after the light picture, so `m17aa_19_lm2` has the wear map `m17aa_19_lm2_w`, and it is read at the same texture coordinates. It is a file in a mod's override folder. kjk reads it only for the room meshes of built materials, which are the `[[built]]` entries of a mod's surface file (`surface/<module>.materials.toml`).
+
+- Red is where rust or stains run down. It shows the material's `rust` layer.
+- Green is where dust and sand collect. It shows the material's `dust` layer over the others.
+- Blue is free. Leave it at 0.
+- Alpha is where edges are worn. It shows the material's `steel` layer, which is whatever lies under the surface, such as bare metal or stone.
+
+0 is no wear and 255 is full wear. A layer that the material does not have shows no wear. A mesh whose light picture has no wear map is drawn without wear. The map must have an alpha channel with some texel under 255, because edges would otherwise be worn everywhere. kjk ignores a map without one and says so in the log. A TPC with DXT5 compression suits it well.
+
+kjk Studio shows a changed wear map in the drawn area at once, without drawing the area again.
+
+A wear map must be made again when the building's light picture is laid out again.
+
 ## Tuning an area with a look file
 
 The strength of each effect has a default that suits most textures. An area can change them in its look file, `looks/<module>.toml`, inside a mod of the profile. A mod folder holds it at `looks/<module>.toml` under the folder, and a packed mod holds it at the same path. When several mods have a look file for the same area, the latest mod in the load order wins, and the others are not read. A kjk Studio project is a mod folder, so a project can carry an area's look. For example, `looks/301nar.toml` tunes Nar Shaddaa's Refugee Landing Pad. Every key sits at the top level of the file, and a key that is left out keeps its default.

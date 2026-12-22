@@ -1320,7 +1320,9 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 /// (`apply_area_change`). A changed replacement of a room or a model, a
 /// changed water file, a changed picture of the area's surroundings, or a
 /// changed model or texture file in a mod's `override/` folder, draws the
-/// area again. For the last, the resolver first serves the mods' model
+/// area again. A changed wear map of a building
+/// (`kjk_game::material_maps::WEAR_SUFFIX`) only asks a redo of the
+/// materials. For the other files of `override/`, the resolver first serves the mods' model
 /// files as they are now, and the caches forget what was read from the
 /// changed files (`kjk_game::viewer::forget_files`), so a character's
 /// model and its textures are read again. Answers what it did, as `reload`
@@ -1336,8 +1338,10 @@ fn apply_reload(
             .map(|file| (file.label(), file.modified()))
     };
     let surroundings_moved = surroundings(state.area_data.as_deref()) != surroundings(Some(&data));
+    let mut wear_alone = false;
     if changed.has(System::ModelFiles) {
         let paths = data.model_files_changed(state.area_data.as_deref());
+        wear_alone = (paths.iter()).all(|path| kjk_game::viewer::wear_light(path).is_some());
         kjk_game::viewer::forget_files(&paths);
         state.setup.resolver = data.with_model_files(&state.setup.resolver);
     }
@@ -1352,7 +1356,7 @@ fn apply_reload(
         "ok: nothing changed".to_string()
     } else if changed.has(System::Replacements)
         || changed.has(System::Water)
-        || changed.has(System::ModelFiles)
+        || (changed.has(System::ModelFiles) && !wear_alone)
         || surroundings_moved
     {
         state.reload_asked = true;
@@ -1374,6 +1378,9 @@ fn apply_reload(
             how.push(
                 "the rock is made again (redo materials, and redo walls when its shape changed)",
             );
+        }
+        if wear_alone {
+            how.push("the buildings' wear maps are read again (redo materials)");
         }
         if changed.has(System::Ground) {
             how.push("the ground is made again (redo ground)");
@@ -1438,7 +1445,8 @@ fn shape_numbers(rock: &kjk_game::surface_walls::Rock) -> [f32; 6] {
 /// textures differ from the drawn rock's. A changed ground file asks a redo
 /// of the ground, and a redo of the walls when its textures changed, as the
 /// walls' foot blends into them. A rock file new to an area without rock
-/// walls draws the area again, as only a draw reads the rock's pictures.
+/// walls draws the area again, as only a draw reads the rock's pictures. A
+/// changed wear map asks a redo of the materials.
 pub(crate) fn apply_area_change(
     mut state: ResMut<EditorState>,
     scene: Option<ResMut<SceneContent>>,
@@ -1455,6 +1463,19 @@ pub(crate) fn apply_area_change(
     };
     // Not a change of the scene: what spawns it again is a redo.
     let loaded = &mut scene.bypass_change_detection().0;
+    if changed.has(System::ModelFiles) {
+        // Files named as wear maps (`apply_reload`). When one belongs to no
+        // light picture of the area it is another texture, which only a draw
+        // reads.
+        let paths = data.model_files_changed(Some(&loaded.area_data));
+        let wear = loaded.builds.get::<kjk_game::viewer::WearMaps>();
+        if wear.is_some_and(|wear| wear.hold(&paths)) {
+            redos.ask(RedoKind::Materials);
+        } else {
+            state.reload_asked = true;
+            state.quiet = SETTLE_FRAMES;
+        }
+    }
     loaded.area_data = std::sync::Arc::clone(&data);
     let mut walls = false;
     if changed.has(System::Look) || changed.has(System::Lights) {
