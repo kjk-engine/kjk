@@ -128,7 +128,7 @@ fn height_in([a, b, c]: [Vec3; 3], at: Vec2) -> Option<f32> {
         return None;
     }
     let (v, w) = (ap.perp_dot(ac) / area, ab.perp_dot(ap) / area);
-    (v >= -1e-4 && w >= -1e-4 && v + w <= 1.0002).then(|| a.z + (b.z - a.z) * v + (c.z - a.z) * w)
+    (v >= -1e-4 && w >= -1e-4 && v + w <= 1.0002).then_some(a.z + (b.z - a.z) * v + (c.z - a.z) * w)
 }
 
 /// A place on the line where the playable ground ends.
