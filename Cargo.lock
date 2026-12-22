@@ -4077,6 +4077,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_fires"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "console",
+ "game",
+ "game_render",
+ "toml_edit",
+ "vfs",
+]
+
+[[package]]
 name = "game_grass"
 version = "0.0.0"
 dependencies = [
@@ -5121,6 +5133,7 @@ dependencies = [
  "bevy",
  "embed-resource",
  "game_effects",
+ "game_fires",
  "game_grass",
  "game_impostors",
  "game_water",
@@ -7905,6 +7918,7 @@ name = "studio"
 version = "0.0.0"
 dependencies = [
  "game_effects",
+ "game_fires",
  "game_grass",
  "game_impostors",
  "game_water",

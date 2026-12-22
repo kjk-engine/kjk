@@ -531,14 +531,33 @@ pub struct Replaced {
     pub speed: f32,
 }
 
-/// The original emitters left out under Enhanced lighting, because a
-/// water system draws its own in their place (`AreaFalls::replaced`).
+/// The original emitters left out under Enhanced lighting, because another
+/// system draws its own in their place, by that system's name: the falls
+/// (`AreaFalls::replaced`) and the fires (`game_fires`).
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
-pub struct ReplacedEmitters(pub std::collections::BTreeSet<(usize, String)>);
+pub struct ReplacedEmitters(
+    std::collections::BTreeMap<&'static str, std::collections::BTreeSet<(usize, String)>>,
+);
 
 impl ReplacedEmitters {
+    /// Puts `emitters` in place of the ones `owner` left out before.
+    pub fn set(
+        &mut self,
+        owner: &'static str,
+        emitters: std::collections::BTreeSet<(usize, String)>,
+    ) {
+        if emitters.is_empty() {
+            self.0.remove(owner);
+        } else {
+            self.0.insert(owner, emitters);
+        }
+    }
+
     pub fn hides(&self, model: usize, node: &str) -> bool {
-        !self.0.is_empty() && self.0.contains(&(model, node.to_string()))
+        !self.0.is_empty() && {
+            let emitter = (model, node.to_string());
+            self.0.values().any(|owned| owned.contains(&emitter))
+        }
     }
 }
 
@@ -1333,14 +1352,14 @@ fn follow_scene(
         );
     }
     emitters_now.set("water falls", area.map_or_else(Vec::new, emitters));
-    let replaced = ReplacedEmitters(area.map_or_else(std::collections::BTreeSet::new, |area| {
-        (area.replaced.iter())
-            .map(|r| (r.model, r.node.clone()))
-            .collect()
-    }));
-    if *replaced_now != replaced {
-        *replaced_now = replaced;
-    }
+    replaced_now.set(
+        "water falls",
+        area.map_or_else(std::collections::BTreeSet::new, |area| {
+            (area.replaced.iter())
+                .map(|r| (r.model, r.node.clone()))
+                .collect()
+        }),
+    );
     match area {
         Some(area) => {
             added.0.insert("water falls", pockets(area));
