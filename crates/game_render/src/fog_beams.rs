@@ -297,12 +297,13 @@ pub struct Built {
 /// marks, the sun and the beams' cone and reach.
 type BuiltKey = (usize, Vec<BeamMark>, Option<Vec3>, f32, f32);
 
-/// The sun of `scene` that the sun's map looks down from, if it has one.
-fn scene_sun(scene: &LoadedScene) -> Option<Vec3> {
-    scene
-        .probes
-        .sun
-        .as_ref()
+/// How far the sun moves before its map is drawn again, in degrees. Drawing
+/// it is work of the processor, so it is not done for every small step.
+const SUN_MOVES: f32 = 0.5;
+
+/// The sun of `suns` that the sun's map looks down from, if it has one.
+fn map_sun(suns: &kjk_game::sky_now::Suns) -> Option<Vec3> {
+    suns.first
         .filter(|sun| sun.colour.max_element() > 0.0)
         .map(|sun| sun.way.normalize_or_zero())
         .filter(|way| way.length_squared() > 0.5)
@@ -331,7 +332,7 @@ pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<Built>> {
         .clone()?;
     let fitted = &scene.builds.get::<crate::fitted_lights::Prebuilt>()?.placed;
     let marks = parse_marks(&look.table);
-    let built = build(scene, fitted, &marks, &tuning);
+    let built = build(scene, fitted, &marks, &tuning, map_sun(&scene.sky.suns()));
     Some(std::sync::Arc::new(built))
 }
 
@@ -341,9 +342,9 @@ fn build(
     fitted: &[crate::fitted_lights::GridLight],
     marks: &[BeamMark],
     tuning: &kjk_game::look_file::FogGridLook,
+    sun: Option<Vec3>,
 ) -> Built {
     let started = std::time::Instant::now();
-    let sun = scene_sun(scene);
     let key = (
         fitted.len(),
         marks.to_vec(),
@@ -530,6 +531,7 @@ fn make_maps(
     mut images: ResMut<Assets<Image>>,
     mut marks: Local<(u32, Vec<BeamMark>)>,
     mut switches: Local<Option<(bool, bool, bool)>>,
+    sky: Option<Res<kjk_game::sky_now::SkyNow>>,
 ) {
     let Some(scene) = scene else { return };
     // `KJK_FOG_BEAMS`, `KJK_FOG_GRID` and the Volumetrics setting can
@@ -547,7 +549,12 @@ fn make_maps(
     );
     let switched = *switches != Some(now);
     *switches = Some(now);
-    if !(switched || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
+    let sun = sky
+        .as_ref()
+        .and_then(|sky| map_sun(&sky.suns(kjk_game::sky_now::Reader::FogMap)));
+    let held = maps.made_for.as_ref().and_then(|(_, key)| key.2);
+    let moved = maps.made_for.is_some() && kjk_game::sky_now::has_moved(held, sun, SUN_MOVES);
+    if !(switched || moved || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
         return;
     }
     let tuning = grid.tuning().filter(|_| used && !switched_off());
@@ -575,7 +582,11 @@ fn make_maps(
     let key: BuiltKey = (
         fitted.0.len(),
         marks.1.clone(),
-        scene_sun(&scene.0),
+        if moved || maps.made_for.is_none() {
+            sun
+        } else {
+            held
+        },
         tuning.beam_cone,
         tuning.reach,
     );
@@ -590,7 +601,7 @@ fn make_maps(
         .filter(|built| built.key == made_for.1)
     {
         Some(built) => built,
-        None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning)),
+        None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning, made_for.1.2)),
     };
     let image = if built.faces.is_empty() {
         map_image(1, &[OPEN])

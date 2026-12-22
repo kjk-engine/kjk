@@ -23,6 +23,7 @@ use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{GpuLight, LIGHT_COMBAT};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{FireLights, SceneContent, SceneEntity, game_to_bevy};
+use kjk_game::sky_now::{Reader, SkyNow};
 use kjk_game::viewer::LoadedScene;
 
 mod draw;
@@ -141,22 +142,14 @@ fn follow(
     );
     let mut next = FiresNow::default();
     if let (Some(fires), Some(scene)) = (fires, scene) {
-        let to_game = game_to_bevy().inverse();
-        if let Some(sun) = scene.probes.sun {
-            next.suns[0] = (to_game * sun.way.normalize_or_zero(), sun.colour);
-        }
-        if let Some((way, colour)) = scene.probes.sun2 {
-            next.suns[1] = (to_game * way.normalize_or_zero(), colour);
-        }
         if let Some(fog) = scene.fog.as_ref() {
             next.fog_colour = Vec3::from_array(fog.color);
             next.fog_range = Vec2::new(fog.near, fog.far);
         }
         info!(
-            "fires: {} places of {} volumes, suns {:?}",
+            "fires: {} places of {} volumes",
             fires.places.len(),
-            fires.volumes.len(),
-            next.suns
+            fires.volumes.len()
         );
         if let Some(wind) = scene
             .look
@@ -208,11 +201,22 @@ fn follow_file(mut now: ResMut<FiresNow>, mut seen: Local<Option<std::time::Syst
 /// Moves the fires' clock on and lets their light waver.
 fn tick(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
+    sky: Res<SkyNow>,
     mut now: ResMut<FiresNow>,
     mut lights: ResMut<FireLights>,
 ) {
     if now.fires.is_none() {
         return;
+    }
+    let to_game = game_to_bevy().inverse();
+    let suns = sky.suns(Reader::Fires);
+    let suns = [suns.first, suns.second].map(|sun| {
+        sun.map_or((Vec3::ZERO, Vec3::ZERO), |sun| {
+            (to_game * sun.way.normalize_or_zero(), sun.colour)
+        })
+    });
+    if now.suns != suns {
+        now.suns = suns;
     }
     let clock = kjk_game::scene::animation_seconds(&time, &held);
     if now.clock != clock {

@@ -442,8 +442,6 @@ pub struct AreaProfile {
     made_height_fog: f32,
     /// Whether the look file draws its own rain.
     look_rain: bool,
-    /// The sun's way (toward it) and linear colour, Bevy space.
-    pub sun: Option<(Vec3, Vec3)>,
 }
 
 /// The air now, for the fog grid (`fog_grid.rs`) and the volumetrics pass.
@@ -525,11 +523,6 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
     };
     let module = kjk_game::pipelines::module_of(&scene.0.name);
     let profile = WeatherProfile::new(&scene.0, look, &file.table);
-    let sun = scene
-        .0
-        .probes
-        .sun
-        .map(|sun| (sun.way.normalize_or_zero(), sun.colour));
     info!(
         "weather: {} air {:?}, rain {:.2} (look tuned for {:.2}), chances rain {} snow {}, wind {:.1} m/s, density {:?}, fog {:?}, {} pockets",
         module,
@@ -548,7 +541,6 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
         made_height_fog: look.height_fog_density,
         look_rain: look.rain.is_some(),
         profile: Some(profile),
-        sun,
     };
 }
 
@@ -568,7 +560,10 @@ pub(crate) fn step(
     mut runoff: Option<ResMut<crate::rain_runoff::RunoffShare>>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (timeline, scripted): (Res<console::Timeline>, Res<console::RainSet>),
-    added: Option<Res<AddedPockets>>,
+    (added, sky): (
+        Option<Res<AddedPockets>>,
+        Option<Res<kjk_game::sky_now::SkyNow>>,
+    ),
 ) {
     let Some(profile) = area.profile.as_ref() else {
         return;
@@ -702,7 +697,11 @@ pub(crate) fn step(
             }),
         );
     }
-    let (sun_way, sun) = area.sun.unwrap_or((Vec3::Y, Vec3::ZERO));
+    let (sun_way, sun) = (sky.as_ref())
+        .and_then(|sky| sky.suns(kjk_game::sky_now::Reader::Air).first)
+        .map_or((Vec3::Y, Vec3::ZERO), |sun| {
+            (sun.way.normalize_or_zero(), sun.colour)
+        });
     let air = Air {
         density: profile.density.at(air_r, level),
         colour: profile.colour.at(air_r, level),

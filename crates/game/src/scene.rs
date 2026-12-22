@@ -110,6 +110,10 @@ pub struct Culling {
     /// What the rooms give a fight's light (its room, the rooms it does
     /// not reach), worked out when the scene is spawned.
     pub fight: crate::fight_rooms::FightRooms,
+    /// The sky rooms that are not drawn, because a calculated sky takes
+    /// their place (`game_sky`). Every other question about them is answered
+    /// as before.
+    pub replaced: std::collections::BTreeSet<usize>,
 }
 
 /// Whether two boxes, each its lowest and highest corner, come within
@@ -135,6 +139,7 @@ impl Culling {
             picked: Vec::new(),
             picked_at: None,
             controlled_room: None,
+            replaced: Default::default(),
         }
     }
 
@@ -1875,7 +1880,7 @@ pub fn cull_rooms(
         doors_moved || pose_changed,
     );
     if shown != culling.shown {
-        show_rooms(&mut rooms, &shown);
+        show_rooms(&mut rooms, &shown, &culling.replaced);
         culling.shown = shown;
     }
     let occluded_count = (0..all.len())
@@ -1935,11 +1940,16 @@ fn fog_far(scene: &SceneContent) -> f32 {
     scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
 }
 
-/// Shows each room whose flag in `shown` is set and hides the others. A
-/// room past the end of `shown` shows.
-fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
+/// Shows each room whose flag in `shown` is set and hides the others, and
+/// those of `replaced`. A room past the end of `shown` shows.
+fn show_rooms(
+    rooms: &mut Query<(&RoomOf, &mut Visibility)>,
+    shown: &[bool],
+    replaced: &std::collections::BTreeSet<usize>,
+) {
     for (room, mut visibility) in rooms {
-        visibility.set_if_neq(if shown.get(room.0).copied().unwrap_or(true) {
+        let shown = shown.get(room.0).copied().unwrap_or(true) && !replaced.contains(&room.0);
+        visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -2005,7 +2015,7 @@ fn cull_rooms_at_cut(
         );
     }
     if picked != culling.shown {
-        show_rooms(&mut rooms, &picked);
+        show_rooms(&mut rooms, &picked, &culling.replaced);
     }
     culling.shown.clone_from(&picked);
     culling.picked = picked;

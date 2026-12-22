@@ -31,6 +31,7 @@ struct ImpostorParams {
     fog_color: vec4<f32>,
     fog_range: vec4<f32>,
     wind: vec4<f32>,
+    sun: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: ImpostorParams;
@@ -414,7 +415,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let c = cos(turn);
     let s = sin(turn);
     let n = vec3<f32>(c * look.normal.x - s * look.normal.y, s * look.normal.x + c * look.normal.y, look.normal.z);
-    let sky = 0.24 + 1.14 * smoothstep(-0.1, 0.97, dot(n, normalize(SKY_WAY)));
+    let sky = 0.24 + 1.14 * smoothstep(-0.1, 0.97, dot(n, select(normalize(SKY_WAY), params.sun.xyz, params.sun.w > 0.5)));
     // The band's light multiplies the colour where the frame is linear, as
     // the area's light does, and the stored colour where it is not.
     let linear_main = clock.z > 0.5;
