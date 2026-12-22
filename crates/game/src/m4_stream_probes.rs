@@ -72,7 +72,8 @@ fn two_cell_universe(seats: u8) -> Universe {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 
@@ -494,15 +495,16 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         ("Standard-2cell", &standard, 2u8),
         ("High", &high, 3u8),
     ] {
-        let mode = UniverseMode::multi_cell(expected_cap);
-        let cfg = StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu);
+        let cfg = UniverseMode::multi_cell(expected_cap)
+            .and_then(|mode| StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu))
+            .map_err(|e| format!("M4-17/{label}: {e}"))?;
         if cfg.max_active_cells != expected_cap {
             return Err(format!(
                 "M4-17/{label}: expected cap {expected_cap}, got {}",
                 cfg.max_active_cells
             ));
         }
-        if cfg.effective_unload_m() < cfg.effective_preload_m() * 1.35 - 1e-4 {
+        if cfg.r_unload_m < cfg.r_preload_m * 1.35 - 1e-4 {
             return Err(format!("M4-17/{label}: R_unload < 1.35 * R_preload"));
         }
 

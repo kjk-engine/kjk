@@ -9,7 +9,8 @@ use sim::pazaak::{Card, Match, Phase, SIDE_DECK};
 use sim::script::dialogue::{Conversation, Pick, Start, answer};
 use sim::{
     CampaignIntent, CellId, Command, Level, MAX_ACTIVE_CELLS, ModuleTransition, Seat, SimId,
-    StepReason, TickInput, TimeRule, TransitionRule, Universe, UniverseMode, WorldConfig,
+    StepReason, TickInput, TimeRule, TransitionRule, Universe, UniverseHead, UniverseMode,
+    WorldConfig,
 };
 
 use crate::trades::trade;
@@ -93,7 +94,7 @@ fn a_cell_alone_forgets_what_the_universe_told_it() {
             input.insert(Seat(*seat), Command::default());
         }
         universe.step(tick, &input, 8, StepReason::Authority);
-        universe.set_mode(UniverseMode::SingleCell);
+        (universe.set_mode(UniverseMode::SingleCell)).expect("one cell is fine");
         let state = universe.cell_script_state(A).expect("cell A");
         state.talk.heard.keys().copied().collect::<Vec<u32>>()
     };
@@ -262,9 +263,6 @@ fn a_script_in_the_only_cell_can_change_the_module() {
 /// made for. A save keeps the number.
 #[test]
 fn a_universe_has_as_many_cells_as_it_was_made_for() {
-    for (asked, limit) in [(0, 1), (1, 1), (3, 3), (16, 16), (17, 16), (255, 16)] {
-        assert_eq!(UniverseMode::multi_cell(asked).max_active_cells(), limit);
-    }
     assert_eq!(MAX_ACTIVE_CELLS, 16);
     approved_tests::init_stage_plugins();
     for limit in [2, MAX_ACTIVE_CELLS] {
@@ -286,4 +284,36 @@ fn a_universe_has_as_many_cells_as_it_was_made_for() {
         let hashes = [&mut universe, &mut loaded].map(|one| step(one, 2).universe_hash);
         assert_eq!(hashes[0], hashes[1]);
     }
+}
+
+/// Whoever asks for a number of cells that a universe cannot have gets an error
+/// that names the number and the limit, and nothing changes.
+#[test]
+fn a_wrong_number_of_cells_is_an_error() {
+    let mut universe = universe(&arenas(&[A, B, C]), 1);
+    let before = universe.to_head().encode();
+    for (asked, told) in [
+        (0, "is 0, and it has to be from 1 to 16"),
+        (2, "is 3, and it has to be from 1 to 2"),
+        (17, "is 17, and it has to be from 1 to 16"),
+        (255, "is 255, and it has to be from 1 to 16"),
+    ] {
+        let max_active_cells = asked;
+        let mode = UniverseMode::MultiCell { max_active_cells };
+        let mut head = universe.to_head();
+        head.mode = mode;
+        let mut errors = vec![
+            universe.set_mode(mode).expect_err("switched").to_string(),
+            (UniverseHead::decode(&head.encode()).expect_err("read")).to_string(),
+        ];
+        if asked != 2 {
+            let (config, level) = (WorldConfig::one_seat(), Level::arena());
+            let made = Universe::new_multi_cell(asked, A, frame(A, 0), config, level);
+            errors.push(made.err().expect("made").to_string());
+        }
+        for error in errors {
+            assert!(error.contains(told), "{error}");
+        }
+    }
+    assert!(universe.to_head().encode() == before);
 }

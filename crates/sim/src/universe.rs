@@ -21,7 +21,9 @@ use sim_core::universe::{
     CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, Rebase,
     RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
 };
-use sim_core::{CampaignIdAllocator, CellId, CellIds, IdKind, SimId, SimRng, SnapshotHash};
+use sim_core::{
+    CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, SimId, SimRng, SnapshotHash,
+};
 use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
@@ -359,9 +361,9 @@ impl Universe {
         universe
     }
 
-    /// Creates a multi-cell [`Universe`] with `max_active_cells`
-    /// (`1..=MAX_ACTIVE_CELLS`), initial root cell `root_id`, and frame
-    /// `root_frame`.
+    /// Creates a multi-cell [`Universe`] with `max_active_cells`, initial root
+    /// cell `root_id`, and frame `root_frame`. A limit that is not from 1 to
+    /// `MAX_ACTIVE_CELLS` is an error.
     pub fn new_multi_cell(
         max_active_cells: u8,
         root_id: CellId,
@@ -369,6 +371,7 @@ impl Universe {
         config: WorldConfig,
         level: Level,
     ) -> Result<Self, InstallError> {
+        let mode = UniverseMode::multi_cell(max_active_cells)?;
         let mut cell = CellWorld::new(root_id, config, level)?;
         let (shared, authority) = derive_cell_rng_streams(config.seed, root_id);
         {
@@ -377,8 +380,8 @@ impl Universe {
             streams.authority = authority;
         }
         let mut u = Self::from_single_cell(cell, config.seed);
-        u.set_mode(UniverseMode::multi_cell(max_active_cells));
-        u.frames.insert(root_id, root_frame);
+        u.set_mode(mode)?;
+        u.frames.insert(root_id, root_frame.checked()?);
         Ok(u)
     }
 
@@ -387,14 +390,20 @@ impl Universe {
     }
 
     /// Switches between one cell and several. A universe that goes back to one
-    /// cell stores its other cells first.
-    pub fn set_mode(&mut self, mode: UniverseMode) {
+    /// cell stores its other cells first. Nothing changes when the limit of
+    /// active cells is not from 1 to `MAX_ACTIVE_CELLS`, or lower than the
+    /// number of cells that are active.
+    pub fn set_mode(&mut self, mode: UniverseMode) -> Result<(), OutOfLimits> {
+        if mode.is_multi_cell() {
+            mode.checked()?.check_active(self.cells.len())?;
+        }
         match (self.mode.is_multi_cell(), mode.is_multi_cell()) {
             (false, true) => self.begin_sharing(),
             (true, false) => self.end_sharing(),
             _ => {}
         }
         self.mode = mode;
+        Ok(())
     }
 
     pub fn primary_cell(&self) -> CellId {
@@ -431,8 +440,9 @@ impl Universe {
     }
 
     /// Adds a portal whose boxes are given in the frames as they are now.
-    pub fn add_portal(&mut self, portal: PortalSpec) {
-        self.portals.push(Portal::new(portal));
+    pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
+        self.portals.push(Portal::new(portal).checked()?);
+        Ok(())
     }
 
     pub fn cell(&self, id: CellId) -> Option<&CellWorld> {
@@ -870,6 +880,7 @@ impl Universe {
         let mut id_allocator = self.id_allocator.clone();
         let first_order = (id_allocator.open_orders())
             .ok_or_else(|| none_left(&"no numbers for its deferred commands are left"))?;
+        let frame = frame.checked().map_err(|broken| none_left(&broken))?;
         let underway = Underway {
             cell: cell_id,
             campaign: &self.campaign,
@@ -984,6 +995,7 @@ impl Universe {
             for (mm, moved) in child.origin_mm.iter_mut().zip(way.delta_mm) {
                 *mm = mm.checked_add(moved).ok_or_else(too_far)?;
             }
+            child.checked().map_err(|_| too_far())?;
         }
 
         self.merge_outside_changes();

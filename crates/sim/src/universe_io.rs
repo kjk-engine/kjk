@@ -295,19 +295,13 @@ impl UniverseHead {
     }
 
     pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mode_tag = r.u8()?;
-        let max_active = r.u8()?;
-        let mode = match mode_tag {
-            0 => UniverseMode::SingleCell,
-            1 => UniverseMode::multi_cell(max_active),
-            _ => {
-                return Err(DecodeError::Invalid {
-                    format: "UniverseHead",
-                    what: "UniverseMode",
-                    at: r.at(),
-                });
-            }
+        let at = r.at();
+        let mode = match (r.u8()?, r.u8()?) {
+            (0, 1) => UniverseMode::SingleCell,
+            (1, max_active_cells) => UniverseMode::MultiCell { max_active_cells },
+            _ => return Err(r.invalid("UniverseMode", at)),
         };
+        let mode = mode.checked().map_err(|broken| r.beyond(broken, at))?;
         let universe_seed = r.u64()?;
         let primary_cell = CellId(r.u32()?);
         let tick = r.u64()?;
@@ -364,7 +358,9 @@ impl UniverseHead {
         let cs_len = r.u32()? as usize;
         let campaign_scripts_bytes = r.take(cs_len)?.to_vec();
 
+        let at = r.at();
         let active_count = r.u32()? as usize;
+        (mode.check_active(active_count)).map_err(|broken| r.beyond(broken, at))?;
         let mut active_cells = BTreeMap::new();
         for _ in 0..active_count {
             let parts = CellParts::decode_body(r)?;
@@ -959,7 +955,8 @@ impl Universe {
         let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
         universe.resume(head, camp_scripts.clone());
         if needs_downgrade {
-            universe.set_mode(UniverseMode::SingleCell);
+            (universe.set_mode(UniverseMode::SingleCell))
+                .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
         }
 
         // Restore remaining active cells, or collapse/gather them on `M9`/`S13` downgrade!
@@ -1064,11 +1061,12 @@ pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
 }
 
 fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
+    let at = r.at();
     let mut portal = Portal::new(decode_portal_spec(r)?);
     for mm in (portal.moved.iter_mut()).flat_map(|moved| &mut moved.delta_mm) {
         *mm = r.u64()? as i64;
     }
-    Ok(portal)
+    portal.checked().map_err(|broken| r.beyond(broken, at))
 }
 
 fn encode_portal_spec(p: &PortalSpec, out: &mut Writer) {

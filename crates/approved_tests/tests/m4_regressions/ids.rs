@@ -285,7 +285,8 @@ fn a_checkpoint_does_not_take_back_ids() {
 #[test]
 fn a_cell_is_thrown_away_with_its_frame_and_ids() {
     let mut live = universe(&arenas(&[A, B]), 1);
-    live.add_portal(portal());
+    live.add_portal(portal())
+        .expect("a portal within the limits");
     step(&mut live, 1);
     let mut recording = UniverseRecording::start(&mut live);
     assert!(live.discard_stored_cell(B).is_err(), "it is active");

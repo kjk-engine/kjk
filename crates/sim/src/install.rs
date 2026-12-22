@@ -53,6 +53,7 @@ use crate::snapshot::{
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use crate::world::{Digests, Level, SimWorld, in_doorway};
+use sim_core::OutOfLimits;
 
 /// Why an install (or a restore) did not happen. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,8 @@ pub enum InstallError {
     StashChanged { module: String },
     /// A seat past the last a world holds (`MAX_SEATS`).
     Seat(Seat),
+    /// A number is outside of its limits, such as that of the active cells.
+    Limit(OutOfLimits),
     /// A recording was made with stance sets that the level does not have
     /// exactly (`Recording::check_stances`). `missing` holds the names of the
     /// recording's sets that the level lacks. It is empty when the level only
@@ -108,6 +111,7 @@ impl fmt::Display for InstallError {
                 seat.0,
                 crate::world::MAX_SEATS - 1
             ),
+            InstallError::Limit(broken) => broken.fmt(f),
             InstallError::StanceSets { missing } if missing.is_empty() => f.write_str(
                 "this recording needs other Movie Duels stance sets than this machine has",
             ),
@@ -124,6 +128,12 @@ impl fmt::Display for InstallError {
 }
 
 impl std::error::Error for InstallError {}
+
+impl From<OutOfLimits> for InstallError {
+    fn from(broken: OutOfLimits) -> Self {
+        Self::Limit(broken)
+    }
+}
 
 /// A module stamped with other data than this build reads it with (its
 /// `Place::digest`): a save's own, or one it left behind, taken on with

@@ -49,7 +49,8 @@ fn two_cell_universe(seats: u8) -> Universe {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 

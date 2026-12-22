@@ -272,6 +272,7 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         what,
         at,
     };
+    let at = input.at();
     let id = CellId(input.u32()?);
     let parent = match input.u8()? {
         0 => None,
@@ -305,7 +306,7 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         input.u32()? as i32,
         input.u32()? as i32,
     ];
-    Ok(CellFrame {
+    let frame = CellFrame {
         id,
         parent,
         kind,
@@ -315,5 +316,6 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         time,
         rebase_count,
         moved_steps,
-    })
+    };
+    frame.checked().map_err(|broken| input.beyond(broken, at))
 }

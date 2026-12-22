@@ -12,8 +12,8 @@ use sim::motion::MotionState;
 use sim::rng::SimRng;
 use sim::{
     CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, FramePos, Level,
-    Rebase, RecordedCellLifecycle, RigidXform, Seat, SimId, Snapshot, StepReason, TickInput,
-    Universe, UniverseRecording, WorldConfig, buttons, frame_xform, holds,
+    MAX_ORIGIN_MM, Rebase, RecordedCellLifecycle, RigidXform, Seat, SimId, Snapshot, StepReason,
+    TickInput, Universe, UniverseRecording, WorldConfig, buttons, frame_xform, holds,
 };
 
 use crate::crossing::{keep_places, kept_places};
@@ -243,7 +243,9 @@ fn everything_measured_from_the_origin_moves_along() {
         (universe.activate_cell(frame.id, frame, Level::arena(), WorldConfig::one_seat()))
             .expect("room for it");
     }
-    universe.add_portal(portal());
+    universe
+        .add_portal(portal())
+        .expect("a portal within the limits");
     let walker = commoner(&mut universe, A);
     let places = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
     keep_places(&mut universe, walker, places);
@@ -484,7 +486,7 @@ fn an_origin_that_cannot_move_changes_nothing() {
     (on_a_ship.activate_cell(B, frame_of_ship, space(), WorldConfig::one_seat()))
         .expect("room for it");
     let mut far_child = start(space(), |_| {});
-    let mut child = CellFrame::at_mm(B, [-i64::MAX, 0, 0]);
+    let mut child = CellFrame::at_mm(B, [-MAX_ORIGIN_MM, 0, 0]);
     child.parent = Some(A);
     (far_child.activate_cell(B, child, space(), WorldConfig::one_seat())).expect("room for it");
     let alone = Universe::new_single_cell(WorldConfig::one_seat(), space()).expect("one cell");
@@ -496,7 +498,7 @@ fn an_origin_that_cannot_move_changes_nothing() {
         ("parts that stay", universe(&[(A, space())], 1), A),
         (
             "too far away",
-            start(space(), |frame| frame.origin_mm[0] = i64::MAX),
+            start(space(), |frame| frame.origin_mm[0] = MAX_ORIGIN_MM),
             A,
         ),
         (
@@ -523,7 +525,8 @@ fn a_moved_origin_is_recorded_and_saved() {
     let mut live = outside(level.clone(), 1, Sheet::dev_jedi());
     let frame = frame(B, 1).of_kind(CellKind::Space);
     (live.activate_cell(B, frame, level.clone(), WorldConfig::one_seat())).expect("room for it");
-    live.add_portal(portal());
+    live.add_portal(portal())
+        .expect("a portal within the limits");
     let stranger = commoner(&mut live, B);
     step(&mut live, 2);
     let checkpoint = live.checkpoint_cell(B).expect("cell B");

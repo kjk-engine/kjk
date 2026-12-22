@@ -3,6 +3,9 @@
 //! encoding, which is what makes a hash of it mean "the same state".
 
 use std::fmt;
+use std::ops::RangeInclusive;
+
+use crate::limits::{OutOfLimits, within};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -25,6 +28,12 @@ pub enum DecodeError {
         what: &'static str,
         at: usize,
     },
+    /// A number is outside of its limits.
+    Limit {
+        format: &'static str,
+        broken: OutOfLimits,
+        at: usize,
+    },
     /// Bytes are left after the last field.
     Trailing { format: &'static str, extra: usize },
 }
@@ -45,6 +54,9 @@ impl fmt::Display for DecodeError {
             } => write!(f, "{format}: truncated, needs {needed} bytes, has {len}"),
             DecodeError::Invalid { format, what, at } => {
                 write!(f, "{format}: invalid {what} at byte {at}")
+            }
+            DecodeError::Limit { format, broken, at } => {
+                write!(f, "{format}: {broken} (at byte {at})")
             }
             DecodeError::Trailing { format, extra } => {
                 write!(f, "{format}: {extra} bytes after the end")
@@ -279,6 +291,26 @@ impl<'a> ByteReader<'a> {
             what,
             at,
         }
+    }
+
+    /// The error for a number that starts at byte `at` and breaks its limits.
+    pub fn beyond(&self, broken: OutOfLimits, at: usize) -> DecodeError {
+        DecodeError::Limit {
+            format: self.format,
+            broken,
+            at,
+        }
+    }
+
+    /// Returns `value`, which starts at byte `at`, when it is within `limits`.
+    pub fn within<T: PartialOrd + fmt::Display>(
+        &self,
+        what: &'static str,
+        value: T,
+        limits: RangeInclusive<T>,
+        at: usize,
+    ) -> Result<T, DecodeError> {
+        within(what, value, limits).map_err(|broken| self.beyond(broken, at))
     }
 
     /// Fails unless every byte was read.

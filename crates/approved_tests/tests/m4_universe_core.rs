@@ -260,7 +260,8 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Step 1 tick to record lag-comp history, then place Seat 0 in Cell 0's portal
     // box and move Seat 1 into Cell 1's portal box so BOTH cross head-on in the SAME tick!
@@ -428,7 +429,8 @@ fn s11_split_party_defeat_and_s1_ordered_campaign_intent_merge() {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Move Seat 1 to Cell 1, then down Seat 0 in Cell 0 while Seat 1 stands alive in Cell 1!
     let s1 = u.step(1, &TickInput::default(), 8, StepReason::Authority);
@@ -538,7 +540,8 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
         WorldConfig::one_seat(),
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Spawn a blaster bolt inside Cell 0 flying along +X into the portal crossing box [105..140]!
     let bolt_id = u
@@ -601,7 +604,8 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
         WorldConfig::one_seat(),
     )
     .expect("activate cell 1");
-    u2.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u2.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     let _ = u2
         .spawn_bolt_in_cell(
             CellId(0),
