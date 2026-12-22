@@ -74,7 +74,7 @@ Studio writes `engine_api = "0.4"` in `mod.toml` and maintains the required `[ca
 | `maps` | Any new map recipe in `maps/` |
 | `ja_assets` | `ja/cuts/`, or any Jedi Academy prop, effect, room, or sky in `areas/` or `maps/` |
 
-Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or asset types without declaring its capability. When a mod declares `ja_assets`, players must have Jedi Academy installed to play it. Without Jedi Academy installed, `kjk mod check --strict` skips the Jedi Academy asset checks and lists them as skipped rather than failing CI, while the game refuses to load the mod at runtime with a message naming the mod.
+Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or asset types without declaring its capability. When a mod declares `ja_assets`, players must have Jedi Academy installed and turned on to play it. Without Jedi Academy, the game pauses the mod, names it in the log and starts without it. `kjk mod check --strict` then skips the Jedi Academy asset checks and lists them as skipped, so that CI does not fail.
 
 ### Editor-Only Files and Machine-Local Data
 

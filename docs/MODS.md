@@ -237,10 +237,11 @@ mode_title = "Tactical combat"
   way round.
 - `mode_title` is an optional name for the mode.
 
-Two mods cannot replace the same part at once. The game refuses a profile
-in which two mods replace the same part, unless both mods are switchable.
-When both are switchable, turning one on turns the other off. `kjk mod
-check` reports the same conflicts.
+Two mods cannot replace the same part at once. When two mods in a profile
+replace the same part, the game pauses the mod that loads later, and every
+mod that requires it. The game starts with the other mods. The game pauses
+neither mod when both are switchable. Turning one on then turns the other
+off. `kjk mod check` reports the same conflicts.
 
 Only the host's player can turn a switchable mode on or off. The host's
 player can do it while the game is paused. The switch then happens in a
@@ -597,10 +598,12 @@ files in its mod folder or packed `.kjkmod` archive:
   `--bake <folder>`, then the latest mod in load order that has
   `bakes/<module>/`, then the official lighting download.
 - **Jedi Academy assets:** Any mod that declares `capabilities.ja_assets = true`
-  requires Jedi Academy in every walking mode. The game refuses to open a
-  profile with such a mod when Jedi Academy is not installed, naming the mod.
-  `kjk mod check --strict` skips Jedi Academy asset checks without failing when
-  Jedi Academy is absent, and lists the skipped check in its summary.
+  requires Jedi Academy in every walking mode. When Jedi Academy is not
+  installed, or when the profile turns it off, the game pauses such a mod and
+  every mod that requires it. The game then starts in Classic combat and names
+  the paused mods in the log. `kjk mod check --strict` skips Jedi Academy asset
+  checks without failing when Jedi Academy is absent, and lists the skipped
+  check in its summary.
 - **Quests (`global.jrl`):** kjk keys the `Categories` list of `global.jrl` by
   `Tag` without case. A later mod adding a quest with the same tag replaces the
   earlier quest in place and records a conflict when it replaces another mod's

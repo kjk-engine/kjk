@@ -134,7 +134,12 @@ indexes the installed ones in their load order, lowest first:
   the newest subscription first; kjk sorts oldest first (`time_subscribed`
   ascending, else reversed numbering), leaving out items disabled
   locally and items not installed. Without a list, the items are taken
-  in id order.
+  in id order. A mod profile can change this
+  (`DirIndex::of_install_for`). The key `workshop_items` in its
+  `[foundation]` table lists items in load order, and an item that is not
+  in the list loads after the listed ones. The key `workshop_off` lists
+  the items that do not load. The co-op fingerprint reads the same items
+  in the same order.
 - **`override/`**: every item's beats the game's, the last item's winning.
   Only its top level is read (only the folder named `OVERRIDE:` reads
   subfolders).

@@ -40,6 +40,8 @@ description = "..."          # Optional description
 
 [requires]
 mods = []                    # Hard dependencies (must be active & load before this mod)
+interfaces = []              # Interfaces that kjk or another active mod must provide, such as "combat.realtime@1"
+games = []                   # Optional: "ja" when the mod needs Jedi Academy. "k1" and "tsl" name the profile's game.
 conflicts = []               # Hard incompatibilities (active presence fails validation)
 
 [order]
@@ -61,6 +63,24 @@ ja_assets = false            # Required for `ja/` and any Jedi Academy asset (en
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
+
+### What the engine provides
+
+kjk itself provides these interfaces. A mod names them in `[requires].interfaces`. No mod may provide or replace one of these names, in any version.
+
+| Interface | When kjk provides it |
+| --- | --- |
+| `game.k1@1` | The profile is for KOTOR. |
+| `game.tsl@1` | The profile is for KOTOR II. |
+| `game.ja@1` | Jedi Academy is installed, and the profile does not turn it off. |
+| `combat.realtime@1` | The same as `game.ja@1`, because real-time combat uses Jedi Academy's animations. |
+| `combat.classic@1` | Always. |
+
+`games = ["ja"]` means the same as `interfaces = ["game.ja@1"]`, and `"k1"` and `"tsl"` work the same way. A mod must have every game that it lists. `games = ["k1", "tsl"]` therefore never loads, because a profile is for one game. A mod that sets `ja_assets = true` requires `game.ja@1` without writing it.
+
+A mod that needs Jedi Academy pauses while Jedi Academy is off or not installed. Every mod that requires the paused mod pauses too. The game starts in Classic combat without these mods, and it names them in the log. The mods load again when Jedi Academy is on again. The issue code is `M103`.
+
+A kjk build older than the key `games` refuses a `mod.toml` that has it. Write `interfaces = ["game.ja@1"]` in a mod that an older build must be able to read. An older build still refuses to load that mod, because it does not provide the interface.
 
 ### Engine API versions
 
@@ -384,7 +404,7 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 12. Level Files (`engine_api = "0.4"`, KOTOR 1 & TSL)
 
-A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it loads the `areas/`, `maps/`, `lighting/`, `bakes/`, and `ja/cuts/` files of every active layer into that install's level data. Mod folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk. Level data is looked up by lowercase module name. Any active mod that declares `ja_assets` requires a Jedi Academy install in every walking mode. If Jedi Academy is missing, the game refuses to load the profile with a message that names the mod.
+A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it loads the `areas/`, `maps/`, `lighting/`, `bakes/`, and `ja/cuts/` files of every active layer into that install's level data. Mod folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk. Level data is looked up by lowercase module name. Any active mod that declares `ja_assets` requires a Jedi Academy install in every walking mode. While Jedi Academy is missing or turned off, the game pauses the mod and starts without it.
 
 When a level loads:
 - Collision boxes and solid props and panels from `areas/<module>.toml` are added to area collision and navigation. Solid Jedi Academy props take their collision mesh from the player's Jedi Academy install.

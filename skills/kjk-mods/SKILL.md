@@ -31,7 +31,7 @@ The player can also turn on **Pause AI**. Every change then fails with `AI_PAUSE
 
 Two limits apply in every mode.
 - A profile that the player locked for a playthrough refuses every AI change with `PROFILE_LOCKED`.
-- In Allow mode, a change that turns off or removes a mod that the player's saves need waits as a plan too. The answer says how many saves need the mod.
+- In Allow mode, a change that turns off, removes or pauses a mod that the player's saves need waits as a plan too. Turning Jedi Academy off pauses every mod that needs it. The answer says how many saves need the mod.
 
 Only the player can do these things, and kjk refuses them with `PERSON_ONLY`:
 - delete a mod's files from the library;
@@ -58,7 +58,7 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | Command | What it does |
 |---|---|
 | `status` | Shows the games, their active profiles, their health and the newest revision. |
-| `list` | Lists the mods of a profile in load order. A mod lower in the list loads later and wins over the mods above it. Each mod has its display title in `untrusted_metadata`, and the profile's groups come in `groups`. |
+| `list` | Lists the mods of a profile in load order. A mod lower in the list loads later and wins over the mods above it. Each mod has its display title in `untrusted_metadata`, and the profile's groups come in `groups`. The block `setup` says what the profile takes from the game, Jedi Academy, the Override folder and Steam Workshop. |
 | `issues [--quick]` | Lists the profile's issues. Without `--quick`, kjk also runs the full check with the game install. |
 | `files <query>` | Searches the file names shipped by the mods of a profile. Case does not matter. Each match lists at most 20 files in `untrusted_metadata.files`. |
 | `explain <code> <mods...> [--file <file>]` | Shows what kjk can prove about one issue: the load order, each copy of the issue's files with its size and digest, and the rows and fields that a TSLPatcher mod changes. With `--file` (MCP: `file`), the answer covers only that file of the issue. |
@@ -74,7 +74,10 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `ignore <code> <mod>...`, `unignore <code> <mod>...` | Hides or shows a warning (`M2xx`) for those mods until any of them changes. Problems (`M1xx`) cannot be ignored. |
 | `group new <name>`, `group rename <name> <new name>`, `group remove <name>` | Makes, renames or removes a group of mods. A removed group's mods stay in the profile. |
 | `group add <name> <mod>...`, `ungroup <mod>...` | Puts mods into a group, or takes them out of their groups. A mod is in at most one group. Groups only sort the launcher's list, and they never change what the game loads. |
-| `foundation ja\|override\|workshop on\|off` | Turns a part of the game on or off for the profile. |
+| `foundation ja\|override\|workshop on\|off` | Turns a part of the game on or off for the profile. `ja` is Jedi Academy, `override` is the game's Override folder and `workshop` is every Steam Workshop item. Without Jedi Academy the game plays in Classic combat. |
+| `combat-mode ja\|advanced\|classic\|<mod id>\|settings` | Chooses the combat mode of the profile. It wins over the mode in the game's options. `settings` removes the choice, and the game's options decide again. |
+| `workshop on\|off <item>` | Turns one Steam Workshop item on or off for a KOTOR II profile. The item is its number, as `list` shows it in `setup.workshop.items`. |
+| `workshop move <item> --before\|--after <item>` | Changes the load order of the Workshop items. An item that loads later wins. |
 | `library [--unused]` | Lists the library. |
 | `plan <command>...` | Shows what the commands would change, the health after them and the issues that they add or solve. It writes nothing. |
 | `batch [--file <file>]` | Applies one command per line as one revision. kjk applies all of them or none of them. |
@@ -85,6 +88,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `kjk profile list\|new\|copy\|use\|rename\|delete\|export\|import` | Works with profiles (MCP: `profiles`, `profile_new`, `profile_export`, `profile_import` and the others). |
 
 Over MCP, `batch` and `plan` take `lines`, one text command per line, such as `"move k1cp after k1r"`. A path in a text command that has spaces goes in double quotes.
+
+Over MCP, the Workshop commands are the tools `workshop_item` (with `item` and `state`) and `workshop_move` (with `item`, `place` and `other`), and the combat mode is the tool `combat_mode`.
 
 Over MCP, the group commands are the tools `group_new`, `group_rename`, `group_remove`, `group_add` and `ungroup`. They take the argument `group` for the group's name, `to` for a new name and `mods` for a list of mods.
 
@@ -111,7 +116,7 @@ In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`,
 2. Run `inspect` on a new archive before you add it. Read the install options of a TSLPatcher mod, and ask the player which option they want when it is not clear.
 3. Run `plan` with your commands to see the health and the issues after them.
 4. Apply the same commands with `batch` and `--expect-rev`, or one command at a time.
-5. Read `issues_added` in the answer. If an issue is new, run `explain` and tell the player the facts in game terms.
+5. Read `pauses` in the answer, which lists the mods that the change pauses. `resumes` lists the mods that load again. Then read `issues_added`. If an issue is new, run `explain` and tell the player the facts in game terms.
 6. If the player does not like the result, run `undo`.
 
 ## Issues
@@ -144,6 +149,7 @@ An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. T
 | `PLAN_NOT_FOUND` | No plan has that ID. | Run `pending`. |
 | `BAD_REQUEST` | kjk cannot read the command. | Read the message and the hint, and fix the command. |
 | `GAME_NOT_FOUND` | kjk cannot find the game, so it cannot run the full check. | Tell the player. The quick issues still work. |
+| `LIBRARY_MISSING` | The player moved the library, but the disk with the old library is not connected. | Ask the player to connect the disk. Only the player can move the library. |
 | `IO` | kjk cannot read or write a file. | Tell the player the message. |
 
 A batch that fails applies nothing. Fix the failing command and send the whole batch again.
