@@ -7,9 +7,9 @@ use asset_odyssey::module::{Source, StyleRow};
 use fmt_odyssey::ResType;
 use rules::task_budget::TaskBudget;
 use session::{AreaCache, Overrides, Request, plan_with_additions_cancellable};
-use sim::CellId;
 use sim::action::Action;
 use sim::motion::AnimTable;
+use sim::{CellId, Recording};
 
 /// An action for a cell in an action for a cell is refused, however deep it
 /// goes. A peer could once send enough of them to overflow the host's stack.
@@ -115,6 +115,18 @@ fn load(files: &dyn Source, cache: &AreaCache, stop: usize) -> (Option<[u8; 32]>
     );
     let level = plan.ok().map(|plan| plan.level.digest());
     (level, source.reads.load(Ordering::Relaxed))
+}
+
+/// A recording from before world streaming still converts. It does not say
+/// which save version its scripts were written with, and the reader once took
+/// them for scripts of today. The recording is 40 ticks in the placeholder
+/// arena, made with `kjk sim record`.
+#[test]
+fn a_recording_from_before_world_streaming_converts() {
+    let old = include_bytes!("../../recordings/before-m4.kjkr");
+    assert!(Recording::decode(old).is_err(), "it has an older version");
+    let recording = Recording::decode_converting(old).expect("it converts");
+    assert_eq!(recording.ticks.len(), 40);
 }
 
 /// A load that is cancelled, at whichever read, leaves nothing in the cache
