@@ -137,7 +137,7 @@ fn collision_probes() {
 /// list of large faces, bytes that are not a grid refused, and the cells
 /// near a long edge), a mesh stored in the format before refused, and a
 /// floor whose edges run diagonally for 5.5 km (`diagonal_edge_nav`) were
-/// proposed 2026-12-22, awaiting approval.
+/// proposed and approved 2026-12-22.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
