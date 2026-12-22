@@ -766,8 +766,8 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
     // On the shaded side of a swell no sun reaches the ripples' lee, so they
     // darken it less there.
-    let far_edge = smoothstep(0.004,0.018,length(reach_long));
-    let slipped = smoothstep(0.05,mix(0.46,0.62,far_edge),-deposit.y)*sharp*kept*(1.0-0.60*form.z)
+    let far_edge = smoothstep(0.003,0.015,length(reach_long));
+    let slipped = smoothstep(0.05,mix(0.46,0.80,far_edge),-deposit.y)*sharp*kept*(1.0-0.60*form.z)
         + 0.40*smoothstep(0.02,0.30,-broad.y)*wide;
     let hollow = smoothstep(0.0,0.010,0.0205-deposit.x)*resolve*kept;
     // In shade the light comes from the whole sky and off the lit sand around

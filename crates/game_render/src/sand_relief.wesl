@@ -338,7 +338,7 @@ fn sand_coarse(p: vec2<f32>) -> f32 {
     let range = max(distance(p, view.world_position.xz), 0.01);
     let high = max(view.world_position.y - sand_eye_floor, 0.15);
     let pixel = range * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-    return smoothstep(0.004, 0.018, pixel * length(vec2<f32>(range, high)) / high);
+    return smoothstep(0.003, 0.015, pixel * length(vec2<f32>(range, high)) / high);
 }
 
 // The sand's normal at a world point seen from above, over the face `n`.
@@ -456,7 +456,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     // Its edge is crisp up close. Where a pixel covers more of the ripple the
     // edge widens with it, or crests flicker between light and shade.
     let coarse = sand_coarse(at);
-    let slip = smoothstep(mix(0.135, 0.02, coarse), mix(0.255, 0.45, coarse), -grade)
+    let slip = smoothstep(mix(0.135, 0.02, coarse), mix(0.255, 0.62, coarse), -grade)
         * smoothstep(mix(0.017, 0.010, coarse) * s, mix(0.024, 0.032, coarse) * s, surface);
     let response = mix(lee * shoulder, slip, ground.sand_spill.w);
     // Past a few metres a lee face is thinner than a pixel. Its shade eases
