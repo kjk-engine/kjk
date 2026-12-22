@@ -901,6 +901,7 @@ fn panels(
     crate::workspace::picker_overlay(&ctx, state, ui);
     crate::file::dialogs(&ctx, state, &mut ui.file);
     recovery_window(&ctx, state);
+    crate::distance::window(&ctx, state);
     crate::keys::window(&ctx, state, &mut ui.keys_window, keys.as_deref());
     let elsewhere = elsewhere || taken(ui);
     // The keys file, changed by hand, is read again. The camera flies by
@@ -1147,6 +1148,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 view_menu(ui, state, ui_state);
                 crate::lighting::lighting_menu(ui, state);
                 markers_menu(ui, state);
+                crate::distance::menu(ui, state);
                 crate::scripts_ws::scripts_menu(ui, state, ui_state);
                 crate::conversations::conversations_menu(ui, state, ui_state);
                 ui.separator();

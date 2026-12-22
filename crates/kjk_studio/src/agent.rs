@@ -1077,6 +1077,7 @@ impl Link {
         // Set apart, as the literal above is at `json!`'s recursion limit.
         live["clay"] = serde_json::json!(state.clay);
         live["pose"] = serde_json::json!(state.pose);
+        live["distance"] = state.distance.json();
         // Whether a drawing of the area is asked and not yet made (a
         // change the watcher applied, `clay`, `pose`), and how many
         // drawings were made since Studio started.
