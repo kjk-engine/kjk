@@ -42,14 +42,24 @@
 //! The epoch counts the cells that one connection was told to activate. It
 //! therefore names one stay of a cell in a player's set. A cell that leaves
 //! the set and comes back has another epoch.
+//!
+//! Here too, because the server and the client share the rules: how the parts
+//! of one send are put in datagrams (`datagrams`). `cells_rows` chooses the
+//! rows of a send, and `crossings` says where an entity is drawn that goes
+//! from one cell to another.
+
+use std::borrow::Cow;
 
 use sim::action::{Action, ActionRoute};
 use sim::{Announcement, CellFrame, CellId, PortalSpec, SimId};
 
-use super::msg::{CommandRun, InstallRequest, announcement};
+use super::msg::{CommandRun, InstallRequest, MAX_FRAGMENTS, announcement};
+use super::parts::Fragments;
 use crate::MAX_DATAGRAM;
 use crate::codec::Check;
-use crate::wire::{HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, put_zigzag};
+use crate::wire::{
+    HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, put_zigzag, varint_len,
+};
 
 /// The most cells in one player's set.
 pub const MAX_CELLS: usize = 4;
@@ -65,6 +75,18 @@ pub const MAX_CROSSINGS: usize = (CROSSING_BYTES - 1) / 5;
 pub const ROOM: usize = MAX_DATAGRAM - HEADER_LEN - 3;
 /// The longest encoding of a `CellFrame` that a client reads.
 const MAX_FRAME: usize = 256;
+
+/// Counts the stays of cells in one player's set. A stay has the next epoch,
+/// from 1 on. After the last number comes 1 again, because 0 is no epoch.
+#[derive(Debug, Default)]
+pub struct Epochs(u16);
+
+impl Epochs {
+    pub fn next_stay(&mut self) -> u16 {
+        self.0 = self.0.checked_add(1).unwrap_or(1);
+        self.0
+    }
+}
 
 fn cell(input: &mut Reader<'_>) -> Result<CellId, WireError> {
     Ok(CellId(input.varint32("cell")?))
@@ -383,7 +405,7 @@ pub struct Crossing {
 
 impl Crossing {
     /// Appends the crossing for a datagram of `tick`.
-    fn put(&self, tick: u64, out: &mut Vec<u8>) {
+    pub(super) fn put(&self, tick: u64, out: &mut Vec<u8>) {
         put_varint(out, tick.saturating_sub(self.tick));
         for id in [self.source.0, self.target.0, self.entity.0] {
             put_varint(out, u64::from(id));
@@ -545,6 +567,89 @@ impl<'a> CellPiece<'a> {
             bytes: input.take(len, "piece")?,
         })
     }
+
+    /// The bytes of a piece before its own.
+    fn head_len(cell: CellId) -> usize {
+        varint_len(u64::from(cell.0)) + 2 + 1 + varint_len(ROOM as u64)
+    }
+
+    /// The cell's whole change of `tick`, if this was the last fragment that
+    /// `fragments`, which are this cell's, waited for.
+    pub fn join(
+        &self,
+        tick: u64,
+        fragments: &mut Fragments,
+    ) -> Result<Option<Cow<'a, [u8]>>, WireError> {
+        if self.count == 1 {
+            return Ok(Some(Cow::Borrowed(self.bytes)));
+        }
+        let whole = fragments.take(tick, self.index, self.count, self.bytes)?;
+        Ok(whole.map(Cow::Owned))
+    }
+}
+
+/// What one send has for one cell: `codec::encode_state` against an older
+/// snapshot, and `msg::put_cell_seats` after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellChange<'a> {
+    pub cell: CellId,
+    pub epoch: u16,
+    pub bytes: &'a [u8],
+}
+
+/// The `CELLS` payloads of one send, in the order in which they leave.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Datagrams {
+    pub payloads: Vec<Vec<u8>>,
+    /// The cells whose change needs more than `MAX_FRAGMENTS` fragments. It
+    /// goes in message 29 (`parts`).
+    pub large: Vec<CellId>,
+}
+
+/// Puts the changes of one send in datagrams, which all start with
+/// `universe`. The cell of the player's body, `own`, goes first, then the
+/// others by their numbers. A change that does not fit in an empty datagram
+/// is cut, and each fragment has a datagram of its own. A lost datagram
+/// therefore costs no cell more than its own update. There is always at least
+/// one datagram, because the crossings must arrive too.
+pub fn datagrams(universe: &UniversePart, own: CellId, changes: &[CellChange<'_>]) -> Datagrams {
+    let mut head = Vec::new();
+    universe.put(&mut head);
+    let mut order: Vec<&CellChange> = changes.iter().collect();
+    order.sort_by_key(|change| (change.cell != own, change.cell));
+    let mut made = Datagrams::default();
+    let mut open = head.clone();
+    for change in order {
+        let room = ROOM - head.len() - CellPiece::head_len(change.cell);
+        let count = change.bytes.len().div_ceil(room);
+        if count > MAX_FRAGMENTS {
+            made.large.push(change.cell);
+            continue;
+        }
+        let full = open.len() + CellPiece::head_len(change.cell) + change.bytes.len() > ROOM;
+        if full && open.len() > head.len() {
+            made.payloads
+                .push(std::mem::replace(&mut open, head.clone()));
+        }
+        for (index, bytes) in change.bytes.chunks(room).enumerate() {
+            let piece = CellPiece {
+                cell: change.cell,
+                epoch: change.epoch,
+                index,
+                count,
+                bytes,
+            };
+            piece.put(&mut open);
+            if count > 1 {
+                made.payloads
+                    .push(std::mem::replace(&mut open, head.clone()));
+            }
+        }
+    }
+    if open.len() > head.len() || made.payloads.is_empty() {
+        made.payloads.push(open);
+    }
+    made
 }
 
 /// A `CELLS` frame as it was received.

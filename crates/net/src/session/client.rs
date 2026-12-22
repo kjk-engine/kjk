@@ -60,7 +60,7 @@ use super::msg::{
     ClockReport, Commands, CopyAssembly, Fragment, InstallRequest, LevelRequest, MAX_COMMANDS,
     Message, Payload, Welcome,
 };
-use super::parts::{Assembly, CellPart};
+use super::parts::{Assembly, CellPart, Fragments};
 pub use super::rebase::RebaseOn;
 use super::rebase::{self, Beside, Bolts, Done, Job, Rebaser, Steps};
 use crate::codec::{Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Rebuilt};
@@ -74,8 +74,6 @@ use crate::{NetTime, Peer};
 pub const HORIZON: u64 = 50;
 /// The most ticks one frame steps.
 pub const MAX_CATCH_UP: u64 = sim::MAX_CATCH_UP as u64;
-/// Snapshots in reassembly at once.
-const REASSEMBLY: usize = 4;
 /// Packets remembered for their newest command (acks come back within
 /// far fewer).
 const SENT: usize = 1024;
@@ -443,13 +441,6 @@ pub struct Frame<'a> {
     pub stepped: u64,
 }
 
-/// A snapshot payload in fragments.
-struct Reassembly {
-    tick: u64,
-    count: usize,
-    parts: Vec<Option<Vec<u8>>>,
-}
-
 /// A snapshot that came over the reliable channel, not read yet.
 struct Arrived<'a> {
     /// The epoch and tick of one that came in parts, in the cell form.
@@ -610,7 +601,7 @@ struct Received {
     ring: ClientRing,
     /// Seat commands of rebuilt snapshots, by tick.
     seat_commands: VecDeque<(u64, TickInput)>,
-    reassembly: VecDeque<Reassembly>,
+    fragments: Fragments,
     /// The large snapshot coming in parts, by its epoch and tick.
     large: Assembly<(u16, u64)>,
     resync_asked: bool,
@@ -623,7 +614,7 @@ impl Received {
         Received {
             ring,
             seat_commands: VecDeque::new(),
-            reassembly: VecDeque::new(),
+            fragments: Fragments::default(),
             large: Assembly::default(),
             resync_asked: false,
             unbased: 0,
@@ -929,7 +920,7 @@ impl Client {
         Memory {
             ring: session.bases.ring.len(),
             seat_commands: session.bases.seat_commands.len(),
-            reassembly: session.bases.reassembly.len(),
+            reassembly: session.bases.fragments.len(),
             own: play.map_or(0, |play| play.own.len()),
             history: play.map_or(0, |play| play.history.len()),
             held_bytes: session.link.held_bytes(),
@@ -1212,39 +1203,18 @@ impl Client {
         {
             return;
         }
-        let at = match session
-            .bases
-            .reassembly
-            .iter()
-            .position(|held| held.tick == fragment.tick)
-        {
-            Some(at) if session.bases.reassembly[at].count == fragment.count => at,
-            Some(_) => {
-                session.stats.malformed += 1;
-                return;
+        let Fragment {
+            tick,
+            index,
+            count,
+            bytes,
+        } = fragment;
+        match session.bases.fragments.take(tick, index, count, bytes) {
+            Ok(Some(whole)) => {
+                self.take_payload(now, Payload::read(&whole), false, true);
             }
-            None => {
-                if session.bases.reassembly.len() == REASSEMBLY {
-                    session.bases.reassembly.pop_front();
-                }
-                session.bases.reassembly.push_back(Reassembly {
-                    tick: fragment.tick,
-                    count: fragment.count,
-                    parts: vec![None; fragment.count],
-                });
-                session.bases.reassembly.len() - 1
-            }
-        };
-        let held = &mut session.bases.reassembly[at];
-        if held.parts[fragment.index].is_none() {
-            held.parts[fragment.index] = Some(fragment.bytes.to_vec());
-        }
-        if held.parts.iter().all(Option::is_some) {
-            let Some(held) = session.bases.reassembly.remove(at) else {
-                return;
-            };
-            let whole: Vec<u8> = held.parts.into_iter().flatten().flatten().collect();
-            self.take_payload(now, Payload::read(&whole), false, true);
+            Ok(None) => {}
+            Err(_) => session.stats.malformed += 1,
         }
     }
 
@@ -1931,7 +1901,7 @@ impl Client {
             .seat_commands
             .retain(|(kept, _)| *kept == tick);
         session.level = Some(level);
-        session.bases.reassembly.clear();
+        session.bases.fragments.clear();
         let old = session.play.take();
         let loaded = |check| Message::Loaded { epoch, tick, check }.to_bytes();
         let started = match (committed, keyframe) {

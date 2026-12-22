@@ -27,10 +27,18 @@
 //! A client that is sent a large snapshot gets no difference until it has
 //! that snapshot (`Large::base_ready`), so at most one large snapshot is on
 //! its way to it.
+//!
+//! In a session with several active cells the parts for a cell in which the
+//! player's body is not wait for each other (`HalfRate`), so that they leave
+//! half of the link's rate to the body's cell.
+//!
+//! A difference that is too long for one datagram, but not for parts, goes in
+//! fragments, which `Fragments` joins on the client.
 
 use std::collections::VecDeque;
 
 use super::msg::{FRAGMENT, MAX_FRAGMENTS, Message};
+use crate::NetTime;
 use crate::link::Link;
 use crate::wire::{MAX_MESSAGE, Reader, WireError, put_varint};
 
@@ -273,8 +281,29 @@ impl Large {
     /// Sends the next parts, as long as less than one round trip of data
     /// and one part are on their way. Returns how many it sent.
     pub fn send(&mut self, link: &mut Link) -> u64 {
+        self.send_at_most(link, u64::MAX)
+    }
+
+    /// `send` for a cell in which the player's body is not, while the body's
+    /// cell runs: one part, once `half` has room for it. Until then the peer
+    /// must also have confirmed most of the data before it: at most a quarter
+    /// of a round trip of data may be on its way. A link that is slower than
+    /// its rate says so in this way, and a notice does not wait behind many
+    /// parts.
+    pub fn send_beside(&mut self, now: NetTime, half: &mut HalfRate, link: &mut Link) -> u64 {
+        if now < half.free_at || link.unacked_bytes() > link.round_trip_bytes() / 4 {
+            return 0;
+        }
+        let before = link.unacked_bytes();
+        let sent = self.send_at_most(link, 1);
+        half.spend(now, link.unacked_bytes() - before, link.rate());
+        sent
+    }
+
+    fn send_at_most(&mut self, link: &mut Link, most: u64) -> u64 {
         let mut sent = 0;
         while let Some((sender, next)) = &mut self.sender
+            && sent < most
             && link.unacked_bytes() < link.round_trip_bytes().saturating_add(PART)
         {
             let Some(part) = Part::of(&sender.bytes, *next) else {
@@ -322,5 +351,88 @@ impl Large {
                 Kind::Keyframe | Kind::Difference => self.awaits_base = false,
             }
         }
+    }
+}
+
+/// When the next part may go that is not for the cell of the player's body.
+/// All other cells of a connection share one. Each part waits twice as long
+/// as the link needs for the part before, so the parts take at most half of
+/// the link's rate.
+#[derive(Debug, Default)]
+pub struct HalfRate {
+    free_at: NetTime,
+}
+
+impl HalfRate {
+    /// When the next part may go.
+    pub fn free_at(&self) -> NetTime {
+        self.free_at
+    }
+
+    fn spend(&mut self, now: NetTime, bytes: usize, rate: Option<u64>) {
+        let us = rate.map_or(0, |rate| 2_000_000 * bytes as u64 / rate.max(1));
+        self.free_at = now.plus(us);
+    }
+}
+
+/// The most snapshots of one cell that a client joins at once.
+const JOINING: usize = 4;
+
+/// The differences of one cell that come in fragments, each in a datagram of
+/// its own.
+#[derive(Debug, Default)]
+pub struct Fragments {
+    /// The tick of each and its fragments, the oldest arrival first.
+    joining: VecDeque<(u64, Vec<Option<Vec<u8>>>)>,
+}
+
+impl Fragments {
+    /// Takes fragment `index` of the `count` of `tick`. Returns the whole when
+    /// it was the last one missing. A fragment with another count than the
+    /// ones before it is an error.
+    pub fn take(
+        &mut self,
+        tick: u64,
+        index: usize,
+        count: usize,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, WireError> {
+        let wrong = WireError::Invalid { what: "fragment" };
+        let at = match self.joining.iter().position(|(held, _)| *held == tick) {
+            Some(at) => at,
+            None => {
+                if self.joining.len() == JOINING {
+                    self.joining.pop_front();
+                }
+                self.joining.push_back((tick, vec![None; count]));
+                self.joining.len() - 1
+            }
+        };
+        let parts = &mut self.joining[at].1;
+        if parts.len() != count {
+            return Err(wrong);
+        }
+        let part = parts.get_mut(index).ok_or(wrong)?;
+        if part.is_none() {
+            *part = Some(bytes.to_vec());
+        }
+        if parts.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+        let whole = self.joining.remove(at);
+        Ok(whole.map(|(_, parts)| parts.into_iter().flatten().flatten().collect()))
+    }
+
+    /// Snapshots that wait for fragments.
+    pub fn len(&self) -> usize {
+        self.joining.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.joining.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.joining.clear();
     }
 }

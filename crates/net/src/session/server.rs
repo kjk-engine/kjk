@@ -3317,8 +3317,8 @@ fn record_view(bases: &mut BaseState, ring: &ServerRing, tick: u64, parts: Arc<P
     }
 }
 
-const MTU_ENTITY_BUDGET: usize = 900;
-const MAX_ENTITY_SKIPS: u8 = 4;
+pub(super) const MTU_ENTITY_BUDGET: usize = 900;
+pub(super) const MAX_ENTITY_SKIPS: u8 = 4;
 
 fn apply_entity_skips(entity_skips: &mut BTreeMap<u32, u8>, selected: &[u32], skipped: &[u32]) {
     for id in selected {
@@ -3334,7 +3334,7 @@ fn bytes_eq(a: &std::sync::Arc<[u8]>, b: &std::sync::Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || *a == *b
 }
 
-fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
+pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
     let hot_cost = if bytes_eq(&base.hot, &now.hot) {
         0
     } else if base.hot.len() == now.hot.len() {

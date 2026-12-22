@@ -429,7 +429,7 @@ fn ms_since(from: Option<NetTime>, to: Option<NetTime>) -> Option<u64> {
 
 /// `bytes` bytes of explored map that no codec makes smaller. Two calls
 /// with different seeds have nothing in common.
-fn explored(bytes: usize, seed: u64) -> Arc<Vec<sim::fog::Explored>> {
+pub(in crate::session) fn explored(bytes: usize, seed: u64) -> Arc<Vec<sim::fog::Explored>> {
     /// A grid of 7,905 bytes.
     const CELLS: [u8; 2] = [248, 255];
     const GRID: usize = CELLS[0] as usize * CELLS[1] as usize / 8;

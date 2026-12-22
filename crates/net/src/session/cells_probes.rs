@@ -2,6 +2,10 @@
 //! `kjk net probes`: every new message and frame written and read again,
 //! damaged bytes in every new reader, and the actions that a host refuses.
 
+mod crossings;
+mod sends;
+mod table;
+
 use std::panic::AssertUnwindSafe;
 use std::thread;
 use std::time::Instant;
@@ -37,6 +41,9 @@ pub(crate) fn probes() -> Probes {
     classic_in_cell_action(&mut probes);
     refused_actions(&mut probes);
     longest_commands(&mut probes);
+    crossings::probes(&mut probes);
+    sends::probes(&mut probes);
+    table::probes(&mut probes);
     probes
 }
 

@@ -14,7 +14,8 @@
 //!
 //! - `msg`: the session's messages and frames;
 //! - `cells_msg`: the messages and frames of a session with several active
-//!   cells; `cells_probes` its evidence;
+//!   cells; `cells_rows`: the rows of each send; `crossings`: entities that
+//!   go from one cell to another; `cells_probes` the evidence for them;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
@@ -29,8 +30,10 @@
 pub mod cells_msg;
 #[cfg(feature = "probes")]
 pub(crate) mod cells_probes;
+pub mod cells_rows;
 pub mod client;
 pub mod clock;
+pub mod crossings;
 #[cfg(feature = "probes")]
 pub mod crowd;
 #[cfg(feature = "probes")]

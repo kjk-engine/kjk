@@ -43,6 +43,7 @@ use crate::wire::{self, Class, HEADER_LEN, frame};
 use crate::{NetTime, Peer};
 
 mod transport;
+pub(super) use transport::explored;
 
 /// How far behind the next tick a client's view reads its predictions
 /// whole (`Client::set_view_from`), as a game's view about does.
