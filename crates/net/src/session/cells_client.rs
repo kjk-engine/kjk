@@ -318,7 +318,9 @@ pub enum Loads {
     /// It never sends one.
     Never,
     /// It names a check that is wrong.
-    Wrong,
+    WrongCheck,
+    /// It names the epoch of another stay, with the right check.
+    WrongEpoch,
 }
 
 enum Way {
@@ -729,9 +731,9 @@ impl CellClient {
 
     /// Tells the host of each cell that is loaded now.
     fn tell_loaded(&mut self, now: NetTime) {
-        let (after, wrong) = match self.loads {
-            Loads::After(us) => (us, false),
-            Loads::Wrong => (0, true),
+        let after = match self.loads {
+            Loads::After(us) => us,
+            Loads::WrongCheck | Loads::WrongEpoch => 0,
             Loads::Never => return,
         };
         let mut loaded = Vec::new();
@@ -742,12 +744,12 @@ impl CellClient {
             let Some(newest) = cell.ring.newest() else {
                 continue;
             };
-            cell.told_loaded = !wrong;
+            cell.told_loaded = matches!(self.loads, Loads::After(_));
             let mut check = newest.state.check;
-            check.0[0] ^= u8::from(wrong);
+            check.0[0] ^= u8::from(self.loads == Loads::WrongCheck);
             loaded.push(CellLoaded {
                 cell: *id,
-                epoch: cell.ring.epoch(),
+                epoch: cell.ring.epoch() + u16::from(self.loads == Loads::WrongEpoch),
                 tick: newest.state.tick,
                 check,
             });

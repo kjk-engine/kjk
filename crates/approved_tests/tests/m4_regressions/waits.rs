@@ -132,21 +132,22 @@ fn whoever_waits_goes_on_later() {
 }
 
 /// A character that waits in a doorway loses as much health to shots as one that
-/// stands in a closed doorway.
+/// stands in a closed doorway. A shot reaches the second place only when it
+/// first flies through a part of the doorway's box.
 #[test]
 fn a_character_that_waits_can_be_hurt() {
-    let lost = |open: bool| {
+    let lost = |open: bool, x: f32| {
         let mut universe = universe(&arenas(&[A, B]), 1);
         universe.add_portal(PortalSpec { open, ..portal() });
         universe.set_portals_wait(true);
         let player = avatar(&mut universe, Seat(0));
         let enemy = commoner(&mut universe, A);
-        stand(&mut universe, A, player, IN_DOORWAY);
+        stand(&mut universe, A, player, [x, 0.0, 40.0]);
         // A shot stops only on an enemy or on the target of whoever shot.
         let target = Some(player);
         change_fighter(&mut universe, A, enemy, |fighter| fighter.target = target);
         for nearer in 0..8 {
-            let base = [IN_DOORWAY[0] - 60.0 + 4.0 * nearer as f32, 0.0, 40.0];
+            let base = [60.0 + 4.0 * nearer as f32, 0.0, 40.0];
             let shot = shot(enemy, base, [400.0, 0.0, 0.0]);
             assert!(universe.spawn_bolt_in_cell(A, shot).is_some());
         }
@@ -162,8 +163,10 @@ fn a_character_that_waits_can_be_hurt() {
         }
         before - health(&mut universe)
     };
-    assert!(lost(true) > 0);
-    assert_eq!(lost(true), lost(false));
+    for x in [IN_DOORWAY[0], 137.0] {
+        assert!(lost(true, x) > 0, "at {x}");
+        assert_eq!(lost(true, x), lost(false, x), "at {x}");
+    }
 }
 
 /// A universe with one cell has no portals. Whether it waits for clients, and

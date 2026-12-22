@@ -12,7 +12,7 @@ use sim::{
 
 use super::Session;
 use super::rig::{Rig, Setup, open_space};
-use super::sessions::{A, B, C, bad_link, hides, two_and_one};
+use super::sessions::{A, B, C, bad_link, hides, name_beside_rows, names_beside_rows, two_and_one};
 use crate::host::HostEvent;
 
 /// Every session of this file with its name.
@@ -229,6 +229,7 @@ fn hidden_in_one(probes: &mut Probes) {
         let creature = first.entities.iter().find(|entity| entity.player.is_none());
         secret.extend(creature.map(|entity| entity.id));
         secret.extend(first.body(Seat(1)).map(|body| body.id));
+        name_beside_rows(universe, A, &secret);
     });
     // The two servers are not told the same.
     rig.mirror = None;
@@ -251,11 +252,12 @@ fn hidden_in_one(probes: &mut Probes) {
     let kept_back: BTreeSet<SimId> = others.difference(&mine).copied().collect();
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
     let moves = rig.guests[0].along().is_some();
+    let named = names_beside_rows(&rig, A, &secret);
     rig.end(
         probes,
         "a hidden player in a session with one cell",
         "the other character and a creature are in no part of any snapshot, and neither are the other's commands",
-        secret.len() == 2 && kept_back == secret && !commands && moves,
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}", others.len(), mine.len()),
+        secret.len() == 2 && kept_back == secret && !commands && moves && named,
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's world names them beside their rows: {named}", others.len(), mine.len()),
     );
 }

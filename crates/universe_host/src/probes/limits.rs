@@ -13,10 +13,10 @@ use net::session::server::MAX_WAITING_ACTIONS;
 use net::wire::frame;
 use sim::action::Action;
 use sim::interest::AddedInterest;
-use sim::{CellId, Command, Seat, SimRng, Universe, buttons};
+use sim::{CellId, Command, Seat, SimId, SimRng, Universe, buttons};
 
 use super::Session;
-use super::rig::{Rig, Setup};
+use super::rig::{Rig, Setup, begins, change_world};
 use super::sessions::{A, B, C, two_and_one};
 
 /// Every session of this file with its name.
@@ -25,6 +25,7 @@ pub const SESSIONS: &[Session] = &[
     ("64 players who fight", crowd),
     ("the highest rate of a player", highest_rate),
     ("characters cross while many rows wait", many_rows),
+    ("32 characters cross together", cross_together),
     ("a client that acts during a break", acts_in_a_break),
 ];
 
@@ -230,17 +231,15 @@ fn acts_in_a_break(probes: &mut Probes) {
 
 /// Puts the characters of the first cell into rows of 8, a metre apart.
 fn in_rows(universe: &mut Universe) {
-    let cell = universe.cell_mut(A).expect("it is active").sim_mut();
-    let mut snapshot = cell.snapshot();
-    let entities = snapshot.entities.iter_mut();
-    let players = entities.filter_map(|one| one.player.as_mut());
-    for (place, player) in players.enumerate() {
-        let (row, column) = (place / 8, place % 8);
-        player.origin[0] = -40.0 - row as f32 / UNIT;
-        player.origin[1] = (column as f32 - 3.5) / UNIT;
-    }
-    let level = cell.level().clone();
-    cell.restore_from(&snapshot, &level).expect("it restores");
+    change_world(universe, A, |snapshot| {
+        let entities = snapshot.entities.iter_mut();
+        let players = entities.filter_map(|one| one.player.as_mut());
+        for (place, player) in players.enumerate() {
+            let (row, column) = (place / 8, place % 8);
+            player.origin[0] = -40.0 - row as f32 / UNIT;
+            player.origin[1] = (column as f32 - 3.5) / UNIT;
+        }
+    });
 }
 
 fn crowd(probes: &mut Probes) {
@@ -347,6 +346,50 @@ fn highest_rate(probes: &mut Probes) {
     );
 }
 
+/// From now on each client checks that it has every character once.
+fn watch_everybody(rig: &mut Rig) {
+    let world = rig.world(A).expect("the first cell runs");
+    let bodies = world.entities.iter().filter(|one| one.player.is_some());
+    let bodies: Vec<SimId> = bodies.map(|one| one.id).collect();
+    for guest in &mut rig.guests {
+        guest.watched.clone_from(&bodies);
+        guest.waited = 0;
+        guest.compared = 0;
+    }
+}
+
+fn cross_together(probes: &mut Probes) {
+    const SEATS: u8 = 32;
+    let setup = Setup::row(SEATS, conditions(40, 5, 1, 1), &[(0, 0), (0, 0)]);
+    let mut rig = Rig::new(setup, in_rows);
+    rig.gather(usize::from(SEATS));
+    for seat in 0..SEATS {
+        rig.wait_live(seat, B);
+    }
+    watch_everybody(&mut rig);
+    let mut most = 0;
+    for cell in [B, A, B] {
+        for guest in &mut rig.guests {
+            guest.goal = Some(begins(cell));
+        }
+        let before = rig.crossings;
+        rig.wait_for("somebody crosses", |rig| rig.crossings > before);
+        rig.run(0.2);
+        most = most.max(rig.crossings - before);
+        rig.wait_for("everybody is in the other cell", |rig| {
+            (0..SEATS).all(|seat| rig.home(seat) == Some(cell))
+        });
+    }
+    let crossings = rig.crossings;
+    rig.end(
+        probes,
+        "32 characters cross together",
+        "each of them is in exactly one cell of every client at every tick, though more rows are new than fit into one snapshot",
+        most >= 8,
+        &format!("{crossings} crossings, up to {most} of them in 0.2 s"),
+    );
+}
+
 fn many_rows(probes: &mut Probes) {
     let mut rig = Rig::new(
         two_and_one(2, [150, 150, 0], AddedInterest::default()),
@@ -355,15 +398,7 @@ fn many_rows(probes: &mut Probes) {
     rig.gather(2);
     rig.wait_live(0, B);
     rig.wait_live(1, B);
-    let bodies = [0, 1].map(|seat| {
-        let world = rig.world(A).expect("the first cell runs");
-        world.body(Seat(seat)).expect("it is there").id
-    });
-    for guest in &mut rig.guests {
-        guest.watched = bodies.to_vec();
-        guest.waited = 0;
-        guest.compared = 0;
-    }
+    watch_everybody(&mut rig);
     for _ in 0..4 {
         rig.walk(1, B);
         rig.walk(0, B);

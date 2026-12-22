@@ -9,11 +9,13 @@ use net::session::cells_client::Loads;
 use net::session::msg::Message;
 use net::session::probes::conditions;
 use sim::action::Action;
+use sim::combat::fighter::Visual;
 use sim::interest::AddedInterest;
-use sim::{CellId, Seat, SimId};
+use sim::visuals::OnObject;
+use sim::{CellId, Seat, SimId, Universe};
 
 use super::Session;
-use super::rig::{Rig, Setup};
+use super::rig::{Rig, Setup, change_world};
 
 pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
@@ -137,6 +139,31 @@ pub fn hides(seat: Seat, secret: &BTreeSet<SimId>) -> AddedInterest {
     }
 }
 
+/// Puts a visual effect without an end on every entity of `secret`, in the list
+/// of effects of `cell`. So the tail of each of the cell's snapshots names them.
+pub fn name_beside_rows(universe: &mut Universe, cell: CellId, secret: &BTreeSet<SimId>) {
+    change_world(universe, cell, |world| {
+        let effect = |(id, on): (u32, &SimId)| OnObject {
+            id,
+            on: *on,
+            by: *on,
+            visual: Visual {
+                ms: u32::MAX,
+                ..Visual::BLANK
+            },
+            since: 0,
+        };
+        world.visuals = (1..).zip(secret).map(effect).collect();
+    });
+}
+
+/// Whether the host's newest world of `cell` still has what
+/// `name_beside_rows` wrote.
+pub fn names_beside_rows(rig: &Rig, cell: CellId, secret: &BTreeSet<SimId>) -> bool {
+    let world = rig.world(cell).expect("the cell runs");
+    world.visuals.iter().map(|effect| &effect.on).eq(secret)
+}
+
 fn hidden(probes: &mut Probes) {
     let mut secret = BTreeSet::new();
     let mut rig = Rig::new(
@@ -153,6 +180,9 @@ fn hidden(probes: &mut Probes) {
             // The other player's character is the sixth.
             let first = universe.cell_mut(A).expect("it is active").snapshot();
             secret.extend(first.body(Seat(1)).map(|body| body.id));
+            for cell in [A, B] {
+                name_beside_rows(universe, cell, &secret);
+            }
         },
     );
     rig.add_interest(hides(Seat(0), &secret));
@@ -173,12 +203,13 @@ fn hidden(probes: &mut Probes) {
     let (mine, others) = (all(0), all(1));
     let kept_back: BTreeSet<SimId> = others.difference(&mine).copied().collect();
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
+    let named = [A, B].map(|cell| names_beside_rows(&rig, cell, &secret));
     rig.end(
         probes,
         "6 hidden entities",
         "their ids are in no row, no other part and no crossing of any snapshot, and no command of a hidden character is sent",
-        secret.len() == 6 && kept_back == secret && !commands,
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}", others.len(), mine.len()),
+        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2],
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}", others.len(), mine.len()),
     );
 }
 
@@ -237,9 +268,12 @@ fn wrong_checks(probes: &mut Probes) {
         |_| {},
     );
     rig.gather(2);
-    rig.guests[0].client.loads = Loads::Wrong;
+    rig.guests[0].client.loads = Loads::WrongEpoch;
     rig.wait_live(1, B);
     rig.guests[0].goal = Some(DOOR);
+    rig.run(5.0);
+    let refused = !rig.is_live(0, B);
+    rig.guests[0].client.loads = Loads::WrongCheck;
     let before = rig.connection(0).map_or(0, |view| view.stats.keyframes);
     rig.run(20.0);
     let keyframes = rig.connection(0).map_or(0, |view| view.stats.keyframes) - before;
@@ -250,9 +284,9 @@ fn wrong_checks(probes: &mut Probes) {
     rig.end(
         probes,
         "a client that reports a cell with a wrong check",
-        "gets a new keyframe at most every 2 seconds, and its character waits until the check is right",
-        home == Some(A) && (2..=10).contains(&keyframes),
-        &format!("{keyframes} keyframes in 20 s; with a right check the cell was live after {live:.2} s and the character through after {there:.2} s more"),
+        "gets a new keyframe at most every 2 seconds, and its character waits until the check is right; a report with the epoch of another stay changes nothing",
+        home == Some(A) && refused && (2..=10).contains(&keyframes),
+        &format!("the wrong epoch was refused: {refused}; {keyframes} keyframes in 20 s; with a right check the cell was live after {live:.2} s and the character through after {there:.2} s more"),
     );
 }
 
