@@ -28,7 +28,8 @@
 //!  13 SaveCopy   copy varint, part varint, parts varint, bytes
 //!                (host to client: a save, in parts, I30 P17)
 //!  14 Hold       payload   (the held snapshot: a movie, a break; Resume
-//!                ends it)
+//!                ends it). In a session with several active cells it is
+//!                only tick varint (`cells_hold`)
 //!  16 Lobby      slot u8, the co-op lobby's whole state (`lobby`; host
 //!                to client, before the welcome; the slot is the
 //!                receiving player's)
@@ -45,7 +46,7 @@
 //!                all discrete mod notices for one seat on one tick)
 //!  25 ClientMods count varint, (mod_id text)*  (client to host: active
 //!                client-only mod IDs for lobby display)
-//!  26 to 28, 30, 31   a session with several active cells (`cells_msg`)
+//!  26 to 28, 30 to 32   a session with several active cells (`cells_msg`)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -75,7 +76,9 @@ use std::ops::{Deref, DerefMut};
 
 use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
 
-use super::cells_msg::{CellAction, CellActivate, CellDeactivate, CellLoaded, CellPrepare};
+use super::cells_msg::{
+    CellAction, CellActivate, CellDeactivate, CellLoaded, CellNotice, CellPrepare,
+};
 use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
 use crate::codec::{Check, Form, FrameHeader, MAX_ENTITIES};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
@@ -118,6 +121,7 @@ const CELL_LOADED: u8 = 28;
 const CELL_SNAPSHOT: u8 = 29;
 const CELL_DEACTIVATE: u8 = 30;
 const CELL_ACTION: u8 = 31;
+const CELL_NOTICE: u8 = 32;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -330,7 +334,8 @@ pub enum Message<'a> {
     /// A part of a save the host made (I30 P17).
     SaveCopy(SavePart<'a>),
     /// The host holds its world after this payload's tick (a movie, a
-    /// break): no ticks until `Resume`.
+    /// break): no ticks until `Resume`. In the cell form the payload is
+    /// `cells_hold`.
     Hold {
         payload: &'a [u8],
     },
@@ -373,6 +378,9 @@ pub enum Message<'a> {
     CellDeactivate(CellDeactivate),
     /// Something the player asks of a cell (client to host).
     CellAction(CellAction),
+    /// A screen, a sound, an explosion or a batch of mod notices in a cell
+    /// (host to client).
+    CellNotice(CellNotice<'a>),
 }
 
 impl Message<'_> {
@@ -536,6 +544,10 @@ impl Message<'_> {
                 out.push(CELL_ACTION);
                 action.put(out);
             }
+            Message::CellNotice(notice) => {
+                out.push(CELL_NOTICE);
+                notice.put(out);
+            }
         }
     }
 
@@ -686,6 +698,7 @@ impl Message<'_> {
             CELL_LOADED => Message::CellLoaded(CellLoaded::read(&mut input)?),
             CELL_DEACTIVATE => Message::CellDeactivate(CellDeactivate::read(&mut input)?),
             CELL_ACTION => Message::CellAction(CellAction::read(&mut input)?),
+            CELL_NOTICE => Message::CellNotice(CellNotice::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -696,6 +709,11 @@ impl Message<'_> {
         input.finish()?;
         Ok(message)
     }
+}
+
+/// Whether a message of this type can be inside message 32 (`CellNotice`).
+pub(super) fn can_be_of_a_cell(kind: u8) -> bool {
+    matches!(kind, SCREEN | SOUND | EXPLOSION | MOD_NOTICES)
 }
 
 pub(super) fn announcement(bytes: &[u8]) -> Result<Announcement, WireError> {

@@ -1441,6 +1441,7 @@ impl Client {
                 | Message::Sound(_)
                 | Message::Explosion(_)
                 | Message::ModNotices { .. }
+                | Message::CellNotice(_)
                 | Message::SaveCopy(_)
                 | Message::Lobby { .. }
                 | Message::Start
@@ -1649,6 +1650,7 @@ impl Client {
             | Message::CellLoaded(_)
             | Message::CellDeactivate(_)
             | Message::CellAction(_)
+            | Message::CellNotice(_)
             | Message::Choose { .. }
             | Message::Ready(_)
             | Message::ClientMods(_) => {}

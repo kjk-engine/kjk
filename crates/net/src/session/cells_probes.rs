@@ -8,6 +8,7 @@ mod table;
 pub(crate) mod viewer;
 mod waits;
 
+use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::thread;
 use std::time::Instant;
@@ -21,10 +22,12 @@ use sim::{
 
 use super::cells_msg::{
     ActionRefusal, CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellLoaded,
-    CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun, MAX_CELLS,
-    MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
+    CellNotice, CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun,
+    MAX_CELLS, MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
 };
-use super::msg::{CommandRun, InstallRequest, MAX_COMMANDS, Message};
+use super::msg::{
+    CommandRun, InstallRequest, MAX_COMMANDS, Message, Payload, cells_hold, read_cells_hold,
+};
 use super::probes::loaded_host;
 use crate::NetTime;
 use crate::codec::Check;
@@ -43,6 +46,8 @@ pub(crate) fn probes() -> Probes {
     classic_in_cell_action(&mut probes);
     new_messages_in_a_classic_session(&mut probes);
     refused_actions(&mut probes);
+    notices_of_a_cell(&mut probes);
+    holds(&mut probes);
     longest_commands(&mut probes);
     crossings::probes(&mut probes);
     sends::probes(&mut probes);
@@ -154,6 +159,14 @@ fn portal(rng: &mut SimRng) -> PortalSpec {
     }
 }
 
+/// Portals as an activation has them, by rising number.
+fn portals(rng: &mut SimRng) -> Vec<PortalSpec> {
+    let count = rng.below(MAX_GATES as u32 + 1);
+    let mut portals: Vec<PortalSpec> = (0..count).map(|_| portal(rng)).collect();
+    portals.sort_by_key(|portal| portal.id);
+    portals
+}
+
 fn action(rng: &mut SimRng) -> Action {
     match rng.below(4) {
         0 => Action::TakeAll(number32(rng)),
@@ -172,10 +185,36 @@ fn level(rng: &mut SimRng, sample: Option<&Announcement>) -> Option<Announcement
     Some(level)
 }
 
+/// A message that can be inside message 32: type 11, 12, 15 or 24.
+fn notice(rng: &mut SimRng) -> Message<'static> {
+    match rng.below(4) {
+        0 => Message::Screen(sim::notice::Screen::MessageBox {
+            strref: number32(rng) as i32,
+        }),
+        1 => Message::Sound(sim::notice::Sound::new(number32(rng), "c_tach_bat1")),
+        2 => Message::Explosion(sim::notice::Explosion::new(
+            number32(rng),
+            rng.next_u32() as u8,
+            std::array::from_fn(|_| rng.range(-500.0, 500.0)),
+        )),
+        _ => Message::ModNotices {
+            tick: number(rng),
+            epoch: epoch(rng),
+            notices: (0..rng.below(4))
+                .map(|_| sim::notice::ModNotice {
+                    mod_index: rng.next_u32() as u16,
+                    tag: rng.next_u32() as u16,
+                    payload: text(rng).into_bytes(),
+                })
+                .collect(),
+        },
+    }
+}
+
 /// A message of one of the new kinds.
 fn message(rng: &mut SimRng, sample: Option<&Announcement>) -> Message<'static> {
     let (cell, epoch) = (cell(rng), epoch(rng));
-    match rng.below(5) {
+    match rng.below(6) {
         0 => Message::CellPrepare(CellPrepare {
             cell,
             urgent: yes(rng),
@@ -187,9 +226,7 @@ fn message(rng: &mut SimRng, sample: Option<&Announcement>) -> Message<'static> 
             adopt: yes(rng),
             tick: number(rng),
             frame: frame(rng),
-            portals: (0..rng.below(MAX_GATES as u32 + 1))
-                .map(|_| portal(rng))
-                .collect(),
+            portals: portals(rng),
             level: level(rng, sample),
         })),
         2 => Message::CellLoaded(CellLoaded {
@@ -201,6 +238,11 @@ fn message(rng: &mut SimRng, sample: Option<&Announcement>) -> Message<'static> 
         3 => Message::CellDeactivate(CellDeactivate {
             cell,
             epoch: yes(rng).then_some(epoch),
+        }),
+        4 => Message::CellNotice(CellNotice {
+            cell,
+            epoch,
+            message: Box::new(notice(rng)),
         }),
         _ => Message::CellAction(CellAction {
             cell,
@@ -368,7 +410,7 @@ fn small_texts(texts: &[&String]) -> bool {
 
 const KINDS: [Kind; 3] = [
     Kind {
-        name: "messages 26 to 28, 30 and 31",
+        name: "messages 26 to 28 and 30 to 32",
         trip: |rng, sample| {
             let message = message(rng, sample.announcement.as_ref());
             let bytes = message.to_bytes();
@@ -386,9 +428,10 @@ const KINDS: [Kind; 3] = [
                     CellPlace::Space { system, .. } => small_texts(&[system]),
                 },
                 Message::CellActivate(activate) => activate.portals.len() <= MAX_GATES,
+                Message::CellNotice(notice) => can_be_inside(&notice.message),
                 _ => true,
             };
-            // A portal can have a number that is not equal to itself.
+            // A portal can have a place that is not equal to itself.
             let portals = matches!(&message, Message::CellActivate(a) if !a.portals.is_empty());
             let again = message.to_bytes();
             Some(small && (portals || trip(&message, &again, Message::decode)))
@@ -648,6 +691,101 @@ fn refused_actions(probes: &mut Probes) {
             true => "7 actions in message 31 and 6 in message 7 were judged right".to_string(),
             false => wrong.join("; "),
         },
+    );
+}
+
+fn can_be_inside(message: &Message<'_>) -> bool {
+    matches!(
+        message,
+        Message::Screen(_) | Message::Sound(_) | Message::Explosion(_) | Message::ModNotices { .. }
+    )
+}
+
+/// Message 32: which client takes the message inside, and which messages
+/// cannot be inside.
+fn notices_of_a_cell(probes: &mut Probes) {
+    let mut rng = SimRng::new(73, 1);
+    let wrap = |message: Message<'static>| CellNotice {
+        cell: CellId(2),
+        epoch: 7,
+        message: Box::new(message),
+    };
+    let mut wrong = BTreeSet::new();
+    for _ in 0..200 {
+        let message = notice(&mut rng);
+        let bytes = Message::CellNotice(wrap(message.clone())).to_bytes();
+        // The type, the cell and the epoch need 4 bytes. Then comes the
+        // message in its classic form.
+        if bytes[4..] != message.to_bytes() {
+            wrong.insert("another form inside");
+        }
+        for (active, taken) in [(Some(7), true), (Some(6), false), (None, false)] {
+            let read = match Message::decode(&bytes) {
+                Ok(Message::CellNotice(read)) => read.admit(active),
+                _ => None,
+            };
+            if read != taken.then(|| message.clone()) {
+                wrong.insert("not taken or dropped by the epoch");
+            }
+        }
+    }
+    // A message 32 with the bytes of another message inside, and one that
+    // has 100,000 others in it.
+    let head = Message::CellNotice(wrap(notice(&mut rng))).to_bytes()[..4].to_vec();
+    let mut refused: Vec<Vec<u8>> = [
+        Message::Start,
+        Message::Notice("over here".into()),
+        Message::Action(Action::Break),
+        Message::CellNotice(wrap(notice(&mut rng))),
+    ]
+    .map(|message| [&head[..], &message.to_bytes()].concat())
+    .into();
+    refused.extend([head.clone(), head.repeat(100_000)]);
+    let taken = (refused.iter())
+        .filter(|bytes| Message::decode(bytes).is_ok())
+        .count();
+    probes.check(
+        "cells: a sound, a screen, an explosion or a mod's notice in a cell",
+        "message 32 has the classic message inside; a client takes it only while it has the cell with the same epoch; no other message can be inside",
+        wrong.is_empty() && taken == 0,
+        format!(
+            "200 messages, wrong: {wrong:?}, {taken} of {} others were read",
+            refused.len()
+        ),
+    );
+}
+
+/// The payload of a hold in both forms, and the reader of each form.
+fn holds(probes: &mut Probes) {
+    let classic = loaded_host().map(|(_, _, snapshot)| {
+        let stepped = crate::codec::Stepped::new(&snapshot);
+        let nobody = sim::TickInput::default();
+        let mut frame = Vec::new();
+        crate::codec::encode_frame(1, &stepped, None, &mut frame);
+        let mut payload = Vec::new();
+        super::msg::put_payload_head(&mut payload, 0, 2);
+        super::msg::put_payload_body(&mut payload, &frame, &nobody, &nobody);
+        payload
+    });
+    let ticks = (0..64).map(|bit| u64::MAX >> bit).chain(0..1_000);
+    let (mut same, mut mixed) = (true, 0);
+    for tick in ticks {
+        let payload = cells_hold(tick);
+        same &= read_cells_hold(&payload) == Ok(tick);
+        mixed += u32::from(Payload::read(&payload).is_ok());
+        mixed += u32::from(read_cells_hold(&[&payload[..], &[0]].concat()).is_ok());
+    }
+    let own = classic
+        .as_ref()
+        .is_some_and(|payload| Payload::read(payload).is_ok());
+    let other = classic
+        .as_ref()
+        .is_some_and(|payload| read_cells_hold(payload).is_ok());
+    probes.check(
+        "cells: the two forms of a hold",
+        "a client in the cell form reads the tick and refuses a classic hold, and a classic client refuses the tick alone",
+        same && own && !other && mixed == 0,
+        format!("ticks read back: {same}, a classic hold read by the classic reader: {own}, by the other one: {other}, {mixed} ticks read by the classic reader"),
     );
 }
 

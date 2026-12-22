@@ -343,12 +343,16 @@ in which a player sees up to 4 cells (protocol 25). The server and the client do
 not use it yet. A session with one module has the same bytes as before.
 
 - Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
-  sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 31
+  sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
   prepare a cell, activate it, confirm that it is loaded, bring its keyframe in
-  parts, end it, and ask for an action in it. The layouts are in the module's
-  comment.
+  parts, end it, ask for an action in it, and say in which cell a notice is. The
+  layouts are in the module's comment.
 - An epoch counts the cells that one player was told to activate. It names one
   stay of a cell in the player's set. A cell that comes back has a new epoch.
+- Portals: when a portal of an active cell comes, goes or changes, the host sends
+  message 27 again with the epoch that the cell has already. The client replaces
+  the portals and does nothing else (`CellActivate::only_portals`). The portals
+  and the open portals go in the order of their numbers.
 - Datagrams (`datagrams`): each one starts with the tick, the campaign's time,
   the open portals and the crossings, so it can be used without the others. The
   cell of the player's body goes first. A cell's change that does not fit in one
@@ -400,6 +404,17 @@ not use it yet. A session with one module has the same bytes as before.
   host drops and counts one for an unknown cell, an old epoch or a cell that the
   client has not loaded (`CellAction::admit`). In every session the host refuses
   an action in message 7 that names a cell.
+- Notices: the messages 11, 12, 15 and 24 (a screen, a sound, an explosion and a
+  mod's notices) do not name a cell. In this form each goes inside message 32,
+  which names the cell and its epoch. A client that does not have the cell with
+  that epoch drops the message (`CellNotice::admit`).
+- Hold: message 14 stops the world. In a session with one module it has the whole
+  last snapshot. In this form it has only the tick (`msg::cells_hold`), and
+  each reader refuses the other form. The host first sends the last state of every
+  cell that the client has, as a keyframe in message 29 that is filtered for that
+  client. The hold goes behind the last part of the last keyframe, on the same
+  ordered stream. The client therefore has the last state of all its cells when
+  it reads the hold.
 
 ## Mod component bandwidth and limits
 

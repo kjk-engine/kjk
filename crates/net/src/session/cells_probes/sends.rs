@@ -17,15 +17,14 @@ use crate::codec::{CellState, Pick, pack};
 use crate::link::Link;
 use crate::probes::Probes;
 use crate::session::cells_msg::{
-    CellChange, CellPiece, Cells, Crossing, Epochs, MAX_CELLS, MAX_GATES, ROOM, UniversePart,
-    datagrams,
+    CellActivate, CellChange, CellJoin, CellPiece, Cells, Crossing, Epochs, MAX_CELLS, MAX_GATES,
+    ROOM, UniversePart, datagrams,
 };
 use crate::session::cells_rows::{
     CellRows, MAX_CREATURES, MAX_STATE_AGE, Skips, TooLarge, Wish, choose_rows, fits,
 };
 use crate::session::crossings::CrossingList;
-use crate::session::msg::MAX_FRAGMENTS;
-use crate::session::parts::Fragments;
+use crate::session::msg::{MAX_FRAGMENTS, Message};
 use crate::session::server::est_entity_delta;
 use crate::wire::frame;
 use crate::{MAX_DATAGRAM, NetTime};
@@ -34,6 +33,8 @@ pub(super) fn probes(probes: &mut Probes) {
     largest_datagram(probes);
     random_sends(probes);
     hostile_pieces(probes);
+    late_pieces(probes);
+    portals_in_any_order(probes);
     epochs(probes);
     limits_of_a_cell(probes);
     rows_of_many_sends(probes, 40, 125);
@@ -166,12 +167,12 @@ fn random_sends(probes: &mut Probes) {
         for at in (1..arrived.len()).rev() {
             arrived.swap(at, rng.below(at as u32 + 1) as usize);
         }
-        let mut fragments: BTreeMap<CellId, Fragments> = BTreeMap::new();
+        let mut joins: BTreeMap<CellId, CellJoin> = BTreeMap::new();
         let mut joined = BTreeMap::new();
         for piece in arrived {
             cut += usize::from(piece.count > 1);
-            let of_cell = fragments.entry(piece.cell).or_default();
-            if let Ok(Some(whole)) = piece.join(universe.tick, of_cell) {
+            let join = (joins.entry(piece.cell)).or_insert_with(|| CellJoin::new(piece.epoch));
+            if let Ok(Some(whole)) = join.take(universe.tick, piece) {
                 joined.insert((piece.cell, piece.epoch), whole);
             }
         }
@@ -204,9 +205,9 @@ fn random_sends(probes: &mut Probes) {
 fn hostile_pieces(probes: &mut Probes) {
     const PIECES: u32 = 1_000_000;
     let mut rng = SimRng::new(69, 1);
-    let mut fragments = Fragments::default();
+    let mut join = CellJoin::new(1);
     let (mut refused, mut joined, mut most) = (0, 0, 0);
-    for _ in 0..PIECES {
+    for at in 0..PIECES {
         let count = 1 + rng.below(MAX_FRAGMENTS as u32) as usize;
         let piece = CellPiece {
             cell: CellId(1),
@@ -215,18 +216,94 @@ fn hostile_pieces(probes: &mut Probes) {
             count,
             bytes: &[1; 8],
         };
-        match piece.join(u64::from(rng.below(9)), &mut fragments) {
+        match join.take(u64::from(at / 100 + rng.below(9)), &piece) {
             Ok(Some(whole)) => joined += u32::from(whole.len() == 8 * count),
             Ok(None) => {}
             Err(_) => refused += 1,
         }
-        most = most.max(fragments.len());
+        most = most.max(join.joining());
     }
     probes.check(
         "cells: pieces that do not belong together",
         "nothing panics, a client keeps the pieces of at most 4 ticks, and refuses a piece with another count than those before it",
         most == 4 && refused > 0 && joined > 0,
         format!("{PIECES} pieces, {refused} refused, {joined} changes joined, at most {most} ticks"),
+    );
+}
+
+/// Fragments of an earlier stay and of finished ticks come between those of
+/// four ticks that a client joins.
+fn late_pieces(probes: &mut Probes) {
+    let mut join = CellJoin::new(2);
+    let mut take = |tick, epoch, index, count| {
+        let piece = CellPiece {
+            cell: CellId(1),
+            epoch,
+            index,
+            count,
+            bytes: &[index as u8; 3],
+        };
+        let whole = join.take(tick, &piece);
+        whole.map(|whole| whole.map(|whole| whole.to_vec()))
+    };
+    let whole = Ok(Some(vec![0, 0, 0, 1, 1, 1]));
+    let mut found = vec![
+        ("the first half", take(20, 2, 0, 2) == Ok(None)),
+        ("the second half", take(20, 2, 1, 2) == whole),
+        ("one piece", take(24, 2, 0, 1) == Ok(Some(vec![0; 3]))),
+        ("the same piece", take(24, 2, 0, 1) == Ok(None)),
+        ("a late piece", take(22, 2, 0, 1) == Ok(Some(vec![0; 3]))),
+        ("a piece of another stay", take(28, 1, 0, 1) == Ok(None)),
+    ];
+    // Four ticks wait for their second half.
+    let waiting = [28, 32, 36, 40];
+    found.extend(waiting.map(|tick| ("a tick that waits", take(tick, 2, 0, 2) == Ok(None))));
+    // None of these may take the place of one of them.
+    for (tick, epoch) in [(20, 2), (24, 2), (16, 2), (44, 1), (48, 1)] {
+        found.push(("a late fragment", take(tick, epoch, 0, 2) == Ok(None)));
+    }
+    found.extend(waiting.map(|tick| ("the rest of a tick", take(tick, 2, 1, 2) == whole)));
+    let wrong: Vec<&str> = (found.iter())
+        .filter(|(_, right)| !right)
+        .map(|(what, _)| *what)
+        .collect();
+    probes.check(
+        "cells: pieces of finished ticks and of an earlier stay",
+        "they are dropped, and the four ticks that a client joins are all joined",
+        wrong.is_empty(),
+        format!("{} pieces, wrong: {wrong:?}", found.len()),
+    );
+}
+
+/// Gates and portals that the host has in any order.
+fn portals_in_any_order(probes: &mut Probes) {
+    let mut rng = SimRng::new(70, 1);
+    let universe = UniversePart {
+        gates: vec![5, 3, 900, 1],
+        ..UniversePart::default()
+    };
+    let mut bytes = Vec::new();
+    universe.put(&mut bytes);
+    let gates = Cells::read(&bytes).map(|cells| cells.universe.gates);
+    let mut portals: Vec<PortalSpec> = (0..4).map(|_| portal(&mut rng)).collect();
+    portals.sort_by_key(|portal| std::cmp::Reverse(portal.id));
+    let told = CellActivate {
+        cell: CellId(1),
+        epoch: 1,
+        adopt: false,
+        tick: 0,
+        frame: CellFrame::at_mm(CellId(1), [0; 3]),
+        portals: portals.clone(),
+        level: None,
+    };
+    let read = Message::CellActivate(Box::new(told)).to_bytes();
+    portals.reverse();
+    let same = matches!(Message::decode(&read), Ok(Message::CellActivate(told)) if told.portals == portals);
+    probes.check(
+        "cells: gates and portals in any order",
+        "a client reads the gates 5, 3, 900 and 1 by rising number, and the portals of an activation too",
+        gates == Ok(vec![1, 3, 5, 900]) && same,
+        format!("gates {gates:?}, portals by rising number: {same}"),
     );
 }
 

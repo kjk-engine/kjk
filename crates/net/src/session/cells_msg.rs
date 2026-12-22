@@ -3,7 +3,7 @@
 //! A cell is one of the places that a universe simulates at once. A classic
 //! session has one cell and sends the frames `COMMANDS` and `SNAPSHOT`. A
 //! session with several active cells sends the frames `CELL_COMMANDS` and
-//! `CELLS` in their place, and the messages 26 to 31. This is the cell form.
+//! `CELLS` in their place, and the messages 26 to 32. This is the cell form.
 //!
 //! ```text
 //! message 26 = cell varint, urgency u8 (1: a character waits for the cell),
@@ -22,6 +22,8 @@
 //!         30 = cell varint, epoch u16 (0: the cell was only prepared)
 //!                                                         (host to client)
 //!         31 = cell varint, epoch u16, action             (client to host)
+//!         32 = cell varint, epoch u16, message 11, 12, 15 or 24
+//!                                                         (host to client)
 //! CELLS         = universe, piece*
 //! universe      = tick varint, since varint, every u8, time varint (ms),
 //!                 gates u8, portal varint*, crossings u8 and, if not 0,
@@ -43,6 +45,18 @@
 //! therefore names one stay of a cell in a player's set. A cell that leaves
 //! the set and comes back has another epoch.
 //!
+//! - Message 27 with the epoch that the cell has already replaces the portals
+//!   of the cell and does nothing else (`CellActivate::only_portals`). The
+//!   host sends it when a portal comes, goes or changes while the cell is
+//!   active.
+//! - Message 32 says in which cell a screen, a sound, an explosion or a mod's
+//!   notice is. A client that does not have the cell with that epoch drops it
+//!   (`CellNotice::admit`). The messages 11, 12, 15 and 24 alone have no cell
+//!   and are only for the classic form.
+//! - Message 14 stops the world. In the cell form it has only the tick
+//!   (`msg::cells_hold`). The last state of every cell of the client goes
+//!   before it, as a keyframe in message 29.
+//!
 //! Here too, because the server and the client share the rules: how the parts
 //! of one send are put in datagrams (`datagrams`). `cells_rows` chooses the
 //! rows of a send, and `crossings` says where an entity is drawn that goes
@@ -53,7 +67,9 @@ use std::borrow::Cow;
 use sim::action::{Action, ActionRoute};
 use sim::{Announcement, CellFrame, CellId, PortalSpec, SimId};
 
-use super::msg::{CommandRun, InstallRequest, MAX_FRAGMENTS, announcement};
+use super::msg::{
+    CommandRun, InstallRequest, MAX_FRAGMENTS, Message, announcement, can_be_of_a_cell,
+};
 use super::parts::Fragments;
 use crate::MAX_DATAGRAM;
 use crate::codec::Check;
@@ -176,6 +192,17 @@ impl CellPrepare {
     }
 }
 
+/// `list` by rising number, as both sides want it. The host asks
+/// `cells_rows::fits` before it lets players in a cell, so there are never too
+/// many. If there are, the last ones are left out.
+fn by_number<T: Clone>(list: &[T], number: impl Fn(&T) -> u32) -> Vec<T> {
+    debug_assert!(list.len() <= MAX_GATES, "{} portals", list.len());
+    let mut sorted = list.to_vec();
+    sorted.sort_by_key(number);
+    sorted.truncate(MAX_GATES);
+    sorted
+}
+
 /// Message 27: a cell is now in the player's set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellActivate {
@@ -187,12 +214,21 @@ pub struct CellActivate {
     /// The tick of that keyframe, or the last tick in the classic form.
     pub tick: u64,
     pub frame: CellFrame,
+    /// Each has another number. They are sent by rising number.
     pub portals: Vec<PortalSpec>,
     /// The level, to compare it with the client's. Empty space has none.
     pub level: Option<Announcement>,
 }
 
 impl CellActivate {
+    /// Whether the message only replaces the portals of a cell. `active` is
+    /// the epoch of the cell in the client's set, if it is there. The client
+    /// then takes `portals` and leaves the cell's frame, its level and its
+    /// snapshots as they are.
+    pub fn only_portals(&self, active: Option<u16>) -> bool {
+        active == Some(self.epoch)
+    }
+
     pub fn put(&self, out: &mut Vec<u8>) {
         put_cell(out, self.cell, self.epoch);
         out.push(u8::from(self.adopt));
@@ -200,9 +236,9 @@ impl CellActivate {
         let frame = sim::cell_frame_bytes(&self.frame);
         put_varint(out, frame.len() as u64);
         out.extend_from_slice(&frame);
-        let portals = &self.portals[..self.portals.len().min(MAX_GATES)];
+        let portals = by_number(&self.portals, |portal| portal.id);
         out.push(portals.len() as u8);
-        out.extend_from_slice(&sim::portal_specs_bytes(portals));
+        out.extend_from_slice(&sim::portal_specs_bytes(&portals));
         out.push(u8::from(self.level.is_some()));
         if let Some(level) = &self.level {
             out.extend_from_slice(&level.encode());
@@ -307,6 +343,54 @@ impl CellAction {
             epoch,
             action: Action::from_bytes(input.rest())
                 .map_err(|_| WireError::Invalid { what: "action" })?,
+        })
+    }
+}
+
+/// Message 32: something that happens in one cell for the player to see or
+/// hear.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellNotice<'a> {
+    pub cell: CellId,
+    pub epoch: u16,
+    /// Message 11, 12, 15 or 24. No other one can be here.
+    pub message: Box<Message<'a>>,
+}
+
+impl<'a> CellNotice<'a> {
+    /// The message, if the client has the cell with this epoch. `active` is
+    /// the epoch of the cell in the client's set, if it is there. The host can
+    /// have sent the message before it knew that the client left the cell, so
+    /// another epoch is no error.
+    pub fn admit(self, active: Option<u16>) -> Option<Message<'a>> {
+        (active == Some(self.epoch)).then_some(*self.message)
+    }
+
+    pub fn put(&self, out: &mut Vec<u8>) {
+        put_cell(out, self.cell, self.epoch);
+        let start = out.len();
+        self.message.encode(out);
+        debug_assert!(can_be_of_a_cell(out[start]), "message {}", out[start]);
+    }
+
+    pub fn read(input: &mut Reader<'a>) -> Result<CellNotice<'a>, WireError> {
+        let (cell, epoch) = stay(input)?;
+        let bytes = input.rest();
+        // This is tested before the message is read, so no message 32 can be
+        // in another one.
+        match bytes.first() {
+            Some(kind) if can_be_of_a_cell(*kind) => {}
+            kind => {
+                return Err(WireError::Kind {
+                    what: "message of a cell",
+                    got: kind.copied().unwrap_or(0),
+                });
+            }
+        }
+        Ok(CellNotice {
+            cell,
+            epoch,
+            message: Box::new(Message::decode(bytes)?),
         })
     }
 }
@@ -491,8 +575,8 @@ pub struct UniversePart {
     pub every: u8,
     /// The campaign's time.
     pub time_ms: u64,
-    /// The portals that this player's character can go through now, by rising
-    /// number.
+    /// The portals that this player's character can go through now. They are
+    /// sent by rising number.
     pub gates: Vec<u32>,
     pub crossings: CrossingRun,
 }
@@ -503,10 +587,10 @@ impl UniversePart {
         put_varint(out, self.since_us);
         out.push(self.every);
         put_varint(out, self.time_ms);
-        let gates = &self.gates[..self.gates.len().min(MAX_GATES)];
+        let gates = by_number(&self.gates, |gate| *gate);
         out.push(gates.len() as u8);
         for gate in gates {
-            put_varint(out, u64::from(*gate));
+            put_varint(out, u64::from(gate));
         }
         self.crossings.put(self.tick, out);
     }
@@ -574,19 +658,66 @@ impl<'a> CellPiece<'a> {
     fn head_len(cell: CellId) -> usize {
         varint_len(u64::from(cell.0)) + 2 + 1 + varint_len(ROOM as u64)
     }
+}
 
-    /// The cell's whole change of `tick`, if this was the last fragment that
-    /// `fragments`, which are this cell's, waited for.
-    pub fn join(
-        &self,
-        tick: u64,
-        fragments: &mut Fragments,
-    ) -> Result<Option<Cow<'a, [u8]>>, WireError> {
-        if self.count == 1 {
-            return Ok(Some(Cow::Borrowed(self.bytes)));
+/// Joins the pieces of one cell. A client has one for each stay of a cell in
+/// its set.
+#[derive(Debug)]
+pub struct CellJoin {
+    epoch: u16,
+    /// The newest tick whose change is whole.
+    finished: Option<u64>,
+    fragments: Fragments,
+}
+
+impl CellJoin {
+    pub fn new(epoch: u16) -> CellJoin {
+        CellJoin {
+            epoch,
+            finished: None,
+            fragments: Fragments::default(),
         }
-        let whole = fragments.take(tick, self.index, self.count, self.bytes)?;
-        Ok(whole.map(Cow::Owned))
+    }
+
+    pub fn epoch(&self) -> u16 {
+        self.epoch
+    }
+
+    /// Takes a piece of a datagram of `tick`. Returns the cell's change when
+    /// it is whole.
+    ///
+    /// A piece of another stay is dropped, and so is one of a tick that is
+    /// finished. A fragment is also dropped when a later tick is finished. It
+    /// would only take the place of a newer change that is being joined. A
+    /// change in one piece can be late, because it needs no place, and its
+    /// snapshot can still be a base.
+    pub fn take<'a>(
+        &mut self,
+        tick: u64,
+        piece: &CellPiece<'a>,
+    ) -> Result<Option<Cow<'a, [u8]>>, WireError> {
+        let late = match piece.count {
+            1 => self.finished == Some(tick),
+            _ => self.finished >= Some(tick),
+        };
+        if piece.epoch != self.epoch || late {
+            return Ok(None);
+        }
+        let whole = match piece.count {
+            1 => Some(Cow::Borrowed(piece.bytes)),
+            count => (self.fragments)
+                .take(tick, piece.index, count, piece.bytes)?
+                .map(Cow::Owned),
+        };
+        if whole.is_some() {
+            self.finished = self.finished.max(Some(tick));
+        }
+        Ok(whole)
+    }
+
+    /// Ticks that wait for fragments.
+    pub fn joining(&self) -> usize {
+        self.fragments.len()
     }
 }
 

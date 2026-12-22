@@ -1,15 +1,16 @@
 //! A host and a client with several active cells over two links that lose,
 //! delay and limit their packets. They use the parts of the cell form
 //! together: the states and views of a cell, the choice of the rows, the
-//! datagrams, the fragments, the parts of a keyframe, the confirmations and
-//! the place from which an entity is drawn. The server and the client of a
-//! session do not do so yet.
+//! datagrams, the fragments, the parts of a keyframe, the confirmations, the
+//! place from which an entity is drawn, new portals and the hold. The server
+//! and the client of a session do not do so yet.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use sim::{CellId, SimId, SimRng, TickInput};
+use sim::{CellId, PortalSpec, SimId, SimRng, TickInput};
 
 use super::super::probes::{conditions, explored};
+use super::portal;
 use super::sends::Running;
 use super::viewer::{Past, bytes_of};
 use crate::codec::{
@@ -19,12 +20,13 @@ use crate::link::Link;
 use crate::netem::{Conditions, Shaper};
 use crate::probes::Probes;
 use crate::session::cells_msg::{
-    CellActivate, CellChange, CellCommands, CellConfirm, CellLoaded, Cells, UniversePart, datagrams,
+    CellActivate, CellChange, CellCommands, CellConfirm, CellJoin, CellLoaded, CellNotice, Cells,
+    UniversePart, datagrams,
 };
 use crate::session::cells_rows::{CellRows, MAX_STATE_AGE, Skips, Wish, choose_rows};
 use crate::session::crossings::{ClientCrossings, drawn};
-use crate::session::msg::{CommandRun, Message, Payload};
-use crate::session::parts::{Assembly, Fragments, HalfRate, Kind, Large, Sender};
+use crate::session::msg::{CommandRun, Message, Payload, cells_hold, read_cells_hold};
+use crate::session::parts::{Assembly, HalfRate, Kind, Large, Sender};
 use crate::wire::frame;
 use crate::{NetTime, Peer};
 
@@ -40,13 +42,17 @@ const EVERY: u64 = 4;
 const AGAIN_US: u64 = 2_000_000;
 /// Ticks from the newest snapshot to the one that is drawn.
 const BEHIND: u64 = 16;
+/// The time between two sounds of a steady stream.
+const SOUND_US: u64 = 100_000;
 const OWN: CellId = CellId(1);
 
 pub(super) fn probes(probes: &mut Probes) {
-    notice_passes_other_cell(probes, 1, 50);
-    notice_passes_other_cell(probes, 1, 150);
-    notice_passes_other_cell(probes, 1, 5);
-    notice_passes_other_cell(probes, 10, 50);
+    notice_passes_other_cells(probes, 1, 50, 1);
+    notice_passes_other_cells(probes, 1, 150, 1);
+    notice_passes_other_cells(probes, 1, 5, 1);
+    notice_passes_other_cells(probes, 10, 50, 1);
+    notice_passes_other_cells(probes, 1, 50, 3);
+    notice_passes_other_cells(probes, 10, 50, 3);
     lossy_link(probes);
 }
 
@@ -82,8 +88,9 @@ impl HostCell {
 
 /// One cell of the player's set on the client.
 struct ClientCell {
+    portals: Vec<PortalSpec>,
     ring: ClientRing<CellRebuilt>,
-    fragments: Fragments,
+    join: CellJoin,
     parts: Assembly<u64>,
     /// When it last rebuilt a snapshot, and its longest wait for the next one
     /// since `Table::watch`.
@@ -106,9 +113,22 @@ struct Table {
     paced_at: NetTime,
     /// The worlds stand still. Only their tick changes.
     frozen: bool,
+    /// The host holds its world after this tick. The flag says whether it told
+    /// the client.
+    hold: Option<(u64, bool)>,
+    /// The host sends a sound of the body's cell every `SOUND_US`.
+    sounds: bool,
     client: BTreeMap<CellId, ClientCell>,
     run: CommandRun,
     notice_at: Option<NetTime>,
+    /// When the client heard the last sound, how many it heard, and the
+    /// longest time between two.
+    sound_at: Option<NetTime>,
+    heard: u32,
+    longest_silence_us: u64,
+    /// What the client had when it was told to hold: the tick, and whether
+    /// every cell was as the host's at that tick.
+    held: Option<(u64, bool)>,
     /// The oldest state that was drawn, in ticks.
     oldest_drawn: u64,
     errors: BTreeMap<&'static str, u32>,
@@ -149,9 +169,15 @@ impl Table {
             paced: VecDeque::new(),
             paced_at: NetTime(0),
             frozen: false,
+            hold: None,
+            sounds: false,
             client: BTreeMap::new(),
             run: CommandRun::default(),
             notice_at: None,
+            sound_at: None,
+            heard: 0,
+            longest_silence_us: 0,
+            held: None,
             oldest_drawn: 0,
             errors: BTreeMap::new(),
             queued: 0,
@@ -168,16 +194,6 @@ impl Table {
         snapshot.tick = self.tick;
         running.restore(&snapshot);
         let epoch = self.cells.len() as u16 + 1;
-        let activate = CellActivate {
-            cell: running.id,
-            epoch,
-            adopt: false,
-            tick: self.tick,
-            frame: sim::read_cell_frame(&running.frame).expect("the cell's own frame"),
-            portals: Vec::new(),
-            level: None,
-        };
-        self.tell(0, &Message::CellActivate(Box::new(activate)));
         self.cells.push(HostCell {
             running,
             epoch,
@@ -191,6 +207,23 @@ impl Table {
             keyframes: 0,
             loaded: false,
         });
+        self.tell_portals(self.cells.len() - 1, Vec::new());
+    }
+
+    /// Tells the client the portals of the cell at `at`. The first time this
+    /// takes the cell into the player's set.
+    fn tell_portals(&mut self, at: usize, portals: Vec<PortalSpec>) {
+        let cell = &self.cells[at];
+        let activate = CellActivate {
+            cell: cell.running.id,
+            epoch: cell.epoch,
+            adopt: false,
+            tick: self.tick,
+            frame: sim::read_cell_frame(&cell.running.frame).expect("the cell's own frame"),
+            portals,
+            level: None,
+        };
+        self.tell(0, &Message::CellActivate(Box::new(activate)));
     }
 
     /// Sends a message of the host (0) or the client (1).
@@ -210,12 +243,23 @@ impl Table {
             self.client_hears();
             self.host_hears();
             if self.now.0.is_multiple_of(TICK_US) {
-                self.step();
-                if self.tick.is_multiple_of(EVERY) {
-                    self.send();
+                if self.hold.is_none() {
+                    self.step();
+                    if self.tick.is_multiple_of(EVERY) {
+                        self.send();
+                    }
                 }
                 self.command();
                 self.draw();
+            }
+            if self.sounds && self.now.0.is_multiple_of(SOUND_US) {
+                let sound = sim::notice::Sound::new(7, "c_tach_bat1");
+                let notice = CellNotice {
+                    cell: OWN,
+                    epoch: self.cells[0].epoch,
+                    message: Box::new(Message::Sound(sound)),
+                };
+                self.tell(0, &Message::CellNotice(notice));
             }
             if self.now >= self.paced_at
                 && let Some(payload) = self.paced.pop_front()
@@ -229,6 +273,13 @@ impl Table {
                     OWN => cell.large.send(&mut self.links[0]),
                     _ => (cell.large).send_beside(self.now, &mut self.half, &mut self.links[0]),
                 };
+            }
+            if let Some((tick, false)) = self.hold
+                && !self.cells.iter().any(|cell| cell.large.sending())
+            {
+                let payload = &cells_hold(tick);
+                self.tell(0, &Message::Hold { payload });
+                self.hold = Some((tick, true));
             }
             for (link, way) in self.links.iter_mut().zip(&mut self.ways) {
                 while let Some(packet) = link.poll_transmit(self.now) {
@@ -328,6 +379,37 @@ impl Table {
         self.queued = self.queued.max(self.paced.len());
     }
 
+    /// Holds the world after this tick. The last state of every cell goes as
+    /// a keyframe, without the entities that the player may not know of. The
+    /// `Hold` follows when all parts of all keyframes have gone.
+    fn hold(&mut self) {
+        let tick = self.tick;
+        for cell in &mut self.cells {
+            cell.keep_world(tick);
+            let now = &cell.running.state;
+            let world = cell.running.world.snapshot();
+            let ids = now.parts.entities.iter().map(|row| row.id);
+            let secret: BTreeSet<SimId> = ids.clone().filter(|id| hidden(*id)).collect();
+            let mut rows = [CellRows {
+                now,
+                base: None,
+                wishes: ids.map(|id| wish(id, None)).collect(),
+                skips: &mut cell.skips,
+            }];
+            let picks = choose_rows(&mut rows).swap_remove(0);
+            let view = now.view(None, &picks, world.redacted(&secret).as_ref());
+            cell.large.start(Sender {
+                cell: cell.running.id.0,
+                epoch: cell.epoch,
+                tick,
+                bytes: bytes_of(&view, None, &mut RowCache::default()),
+                kind: Kind::Keyframe,
+            });
+            cell.views.push(view);
+        }
+        self.hold = Some((tick, false));
+    }
+
     fn host_hears(&mut self) {
         while let Some(packet) = self.ways[1].pop_due(self.now) {
             let Ok(received) = self.links[0].receive(self.now, &packet.bytes) else {
@@ -393,7 +475,7 @@ impl Table {
                     let Some(cell) = self.client.get_mut(&piece.cell) else {
                         continue;
                     };
-                    match piece.join(tick, &mut cell.fragments) {
+                    match cell.join.take(tick, piece) {
                         Ok(Some(whole)) => {
                             let bytes = whole.into_owned();
                             self.rebuild(piece.cell, piece.epoch, tick, &bytes);
@@ -413,9 +495,16 @@ impl Table {
     fn client_told(&mut self, message: &[u8]) {
         match Message::decode(message) {
             Ok(Message::CellActivate(told)) => {
+                let here = self.client.get_mut(&told.cell);
+                let epoch = here.as_ref().map(|cell| cell.ring.epoch());
+                if let Some(cell) = here.filter(|_| told.only_portals(epoch)) {
+                    cell.portals = told.portals;
+                    return;
+                }
                 let cell = ClientCell {
+                    portals: told.portals,
                     ring: ClientRing::new(told.epoch, CELL_RING),
-                    fragments: Fragments::default(),
+                    join: CellJoin::new(told.epoch),
                     parts: Assembly::default(),
                     rebuilt_at: None,
                     longest_wait_us: 0,
@@ -424,6 +513,20 @@ impl Table {
                 };
                 self.client.insert(told.cell, cell);
             }
+            Ok(Message::CellNotice(notice)) => {
+                let here = self.client.get(&notice.cell);
+                let sound = notice.admit(here.map(|cell| cell.ring.epoch()));
+                if let Some(Message::Sound(_)) = sound {
+                    let before = self.sound_at.replace(self.now);
+                    let silence = before.map_or(0, |before| self.now.since(before));
+                    self.longest_silence_us = self.longest_silence_us.max(silence);
+                    self.heard += 1;
+                }
+            }
+            Ok(Message::Hold { payload }) => match read_cells_hold(payload) {
+                Ok(tick) => self.held = Some((tick, self.different_rows() == 0)),
+                Err(_) => self.error("hold not read"),
+            },
             Ok(Message::CellSnapshot(part)) => {
                 let id = CellId(part.cell);
                 let whole = (self.client.get_mut(&id))
@@ -576,43 +679,56 @@ impl Table {
     }
 }
 
-/// Another cell's keyframe of 300 KiB goes to the player while the cell of
-/// the player's body runs, over a link of `mbps` that delays each packet by
-/// `delay_ms`.
-fn notice_passes_other_cell(probes: &mut Probes, mbps: u64, delay_ms: u64) {
+/// Keyframes of 300 KiB of `others` other cells go to the player while the
+/// cell of the player's body runs, over a link of `mbps` that delays each
+/// packet by `delay_ms`. The host sends a sound every 100 ms all the time.
+fn notice_passes_other_cells(probes: &mut Probes, mbps: u64, delay_ms: u64, others: u32) {
     let mut table = Table::new(Conditions {
         rate_bps: Some(mbps * 1_000_000),
         ..conditions(delay_ms, 0, 0, 1)
     });
     table.activate(OWN.0, 60, 0);
     let first = table.until_rebuilt(OWN.0, 3_000_000);
+    table.sounds = true;
     table.run(2_000_000);
     table.watch(OWN);
-    table.activate(2, 12, 300 << 10);
+    table.longest_silence_us = 0;
+    for cell in 2..2 + others {
+        table.activate(cell, 12, 300 << 10);
+    }
     table.run(1_000_000);
     let told = table.now;
     table.tell(0, &Message::Notice("over here".into()));
-    let keyframe = table.until_rebuilt(2, 20_000_000).map(|ms| ms + 1_000);
+    let rest = u64::from(others) * 20_000_000;
+    let keyframes: Option<Vec<u64>> = (2..2 + others)
+        .map(|cell| table.until_rebuilt(cell, rest))
+        .collect();
+    let keyframes = keyframes.map(|ms| ms.iter().sum::<u64>() + 1_000);
     table.run(2_000_000);
     let notice = table.notice_at.map(|at| at.since(told) / 1_000);
     let wait = table.client[&OWN].longest_wait_us / 1_000;
+    let silence = table.longest_silence_us / 1_000;
+    let most = 5_000 * u64::from(others);
     probes.check(
-        &format!("cells: a keyframe of another cell at {mbps} Mbps and {delay_ms} ms"),
-        "while 300 KiB go for another cell in at most 5 s, a notice arrives within 1.5 s, and the body's cell is never without a new snapshot for more than 150 ms",
+        &format!("cells: keyframes of other cells ({others}) at {mbps} Mbps and {delay_ms} ms"),
+        "while 300 KiB go for each other cell in at most 5 s, a notice arrives within 1.5 s, there are at most 1.5 s between two sounds of a steady stream, and the body's cell is never without a new snapshot for more than 150 ms",
         first.is_some()
-            && keyframe.is_some_and(|ms| ms > 1_100 && ms <= 5_000)
+            && keyframes.is_some_and(|ms| ms > 1_100 && ms <= most)
             && notice.is_some_and(|ms| ms <= 1_500)
+            && table.heard > 25
+            && silence <= 1_500
             && wait <= 150
             && table.errors.is_empty(),
         format!(
-            "keyframe after {keyframe:?} ms, notice after {notice:?} ms, the longest wait in the body's cell {wait} ms, errors: {:?}",
-            table.errors
+            "all keyframes after {keyframes:?} ms, notice after {notice:?} ms, {} sounds with at most {silence} ms between two, the longest wait in the body's cell {wait} ms, errors: {:?}",
+            table.heard, table.errors
         ),
     );
 }
 
 /// Three cells over a link that loses, delays, repeats and reorders packets.
-/// The client loses all snapshots of the second cell once.
+/// The client loses all snapshots of the second cell once. The third cell
+/// gets new portals while it runs. In the end the host holds its world.
 fn lossy_link(probes: &mut Probes) {
     let mut rng = SimRng::new(67, 1);
     let mut table = Table::new(Conditions {
@@ -622,17 +738,39 @@ fn lossy_link(probes: &mut Probes) {
         seed: u64::from(rng.next_u32()),
         ..conditions(50, 10, 5, 3)
     });
-    for (id, wanderers) in [(OWN.0, 60), (2, 100), (3, 12)] {
+    for (id, wanderers) in [(OWN.0, 60), (2, 12), (3, 100)] {
         table.activate(id, wanderers, 0);
         table.run(3_000_000);
     }
-    table.run(20_000_000);
+    table.run(10_000_000);
+    let third = |table: &Table| {
+        let cell = &table.client[&CellId(3)];
+        (cell.rebuilt, cell.ring.len(), cell.portals.len())
+    };
+    let before = third(&table);
+    table.tell_portals(2, vec![portal(&mut rng), portal(&mut rng)]);
+    table.run(1_000_000);
+    let after = third(&table);
+    table.run(9_000_000);
     let second = table.client.get_mut(&CellId(2)).expect("the second cell");
     let epoch = second.ring.epoch();
     second.ring.begin_epoch(epoch, None);
     second.drawn.clear();
     table.run(10_000_000);
     let moving = table.different_rows();
+    // The client gets a snapshot of the held tick twice: as a difference, in
+    // which rows of the third cell wait, and as the keyframe that takes its
+    // place. The third cell's keyframe goes last.
+    while !table.tick.is_multiple_of(EVERY) {
+        table.run(TICK_US);
+    }
+    let last = &table.cells[2].views;
+    let waits = (last.get(table.tick)).is_some_and(|view| view.waiting().len() > 0);
+    table.hold();
+    table.run(4_000_000);
+    let held = table.held;
+    let host_tick = table.tick;
+    table.hold = None;
     table.frozen = true;
     table.run(4_000_000);
     let still = table.different_rows();
@@ -659,5 +797,17 @@ fn lossy_link(probes: &mut Probes) {
             100.0 * table.bytes[1] as f64 / table.bytes[0] as f64,
             table.errors
         ),
+    );
+    probes.check(
+        "cells: new portals of an active cell",
+        "an activation with the same epoch replaces the portals, and the client keeps the snapshots of the cell and goes on from them",
+        before.2 == 0 && after.2 == 2 && after.0 > before.0 && after.1 >= before.1 && before.1 > 1,
+        format!("snapshots rebuilt, snapshots kept, portals: {before:?}, then {after:?}"),
+    );
+    probes.check(
+        "cells: a hold",
+        "when the client is told to hold, it has the last state of every cell, with every row that it may know of and no other",
+        waits && held == Some((host_tick, true)),
+        format!("the client held at {held:?}, the host at {host_tick}"),
     );
 }
