@@ -13,7 +13,7 @@ use mod_manager::{
 };
 use record::{EngineInterfaces, ModEntry, ModManifest, SolveError, engine};
 use serde_json::{Value, json};
-use vfs::profile::{JediAcademy, LayerKind, Profile, ProfileLayer};
+use vfs::profile::{JediAcademy, LayerKind, Profile};
 use vfs::{DirIndex, Game, Install};
 
 use super::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
@@ -139,6 +139,10 @@ fn mods_wait_for_jedi_academy_with_the_mods_that_require_them() {
     assert_eq!(order, ["sabers", "hilts", "colours", "plain"]);
 }
 
+/// The mods of a profile (each an ID and the rest of its `mod.toml`), the
+/// mods that load, in order, and the mods that pause.
+type StageCase<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a [&'a str]);
+
 /// Of two mods that replace the same stage, the one that loads later pauses.
 /// Two modes that the player can switch between may replace the same stage.
 #[test]
@@ -146,7 +150,7 @@ fn the_later_of_two_mods_that_replace_a_stage_pauses() {
     let fixed = replaces_combat(false);
     let mode = replaces_combat(true);
     let after_beta = format!("[order]\nafter = [\"beta\"]\n{fixed}");
-    let cases: [(&[(&str, &str)], &[&str], &[&str]); 4] = [
+    let cases: [StageCase; 4] = [
         (
             &[("alpha", &fixed), ("beta", &fixed)],
             &["alpha"],
@@ -725,7 +729,7 @@ mod game {
                 &root.join(id),
                 &[("mod.toml", mod_toml(id, rest).as_bytes())],
             );
-            profile.layers.push(ProfileLayer {
+            profile.layers.push(vfs::profile::ProfileLayer {
                 name: (*id).into(),
                 kind: LayerKind::ModFolder,
                 path: Some(PathBuf::from(id)),
