@@ -680,7 +680,7 @@ pub(crate) fn made_anew_probe() -> Result<String, String> {
     let drawn = substitutes.draw(
         &mut assets,
         handle.id(),
-        (&[shape.clone()], own_lines(&head, &shape)),
+        (std::slice::from_ref(&shape), own_lines(&head, &shape)),
         |_| true,
     );
     if drawn.is_none() {
