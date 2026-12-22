@@ -389,7 +389,13 @@ fn every_cell_takes_the_same_thing() {
             };
             for (credits, redone) in [(cells, 0), (1, u64::from(cells - 1) * TICKS)] {
                 let (count, [least, tenth, middle]) = measure(credits);
-                assert_eq!(count, redone, "{credits} credits for {cells} cells");
+                // Scripts of KOTOR 2 that fill containers count in a global. When
+                // two cells do so in one tick, one of them goes back as well.
+                let expected = redone..=redone + TICKS / 100;
+                assert!(
+                    expected.contains(&count),
+                    "{credits} credits for {cells} cells: {count} ticks, not {expected:?}"
+                );
                 println!(
                     "{game:?}, {cells} cells{}, {} cells go back: least {least:.0} us, \
                      1 of 10 ticks below {tenth:.0} us, middle {middle:.0} us",
