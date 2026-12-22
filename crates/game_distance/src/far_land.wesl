@@ -290,7 +290,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(land.plain.y, land.plain.z, distance));
     }
     var seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
-    if land.more_air.x > 0.0 {
+    if land.more_air.x > 0.0 && land.air.z > 0.0 {
         // Now and then the hot air mirrors the sky under far things.
         let way = from_eye.xz / distance;
         let time = globals.time * land.air.w;

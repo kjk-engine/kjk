@@ -240,7 +240,7 @@ impl Default for Drift {
 #[serde(deny_unknown_fields, default)]
 pub struct Shimmer {
     /// How far they move at most, in pixels of a screen 1080 pixels high. 0
-    /// turns it off.
+    /// turns it off, and the mirage with it.
     pub strength: f32,
     pub speed: f32,
     /// How bright the strip under a far thing gets now and then, from 0 to 1.

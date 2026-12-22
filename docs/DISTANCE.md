@@ -56,7 +56,7 @@ Check does not measure the cost of the far view yet. Measure it with the perf se
 Two parts of the far view's file (`distance/<area>.toml`) move the air over the far land. Both are off without their numbers.
 
 - `[haze.drift]` sends veils of dust over the plain and along the feet of the rock. `strength` is from 0 to 1 and says how uneven the veils make the haze. `speed` is a multiple of the wind in the area's look file.
-- `[haze.shimmer]` is hot air, in which far things low on the horizon waver. `strength` is how far they move at most, in pixels of a screen 1080 pixels high. `speed` is how fast they waver. `mirage`, from 0 to 1, is how bright the strip under a far thing gets now and then.
+- `[haze.shimmer]` is hot air, in which far things low on the horizon waver. `strength` is how far they move at most, in pixels of a screen 1080 pixels high, and 0 turns off the mirage too. `speed` is how fast they waver. `mirage`, from 0 to 1, is how bright the strip under a far thing gets now and then.
 
 The hot air moves the vertices of the far land and its landmarks. Nothing else in the picture can bend. A landmark's model needs edges of about 10 m, or only its corners waver.
 
