@@ -48,8 +48,9 @@ fn a_host_needs_no_window_and_no_client() {
     let level = Level::arena();
     for cells in [&[A][..], &[A, B]] {
         let mut universe = universe(&arenas(cells), 2);
-        universe.set_portals_wait(true);
         let mut plain = load(&save(&mut universe), &level);
+        // The host does this with its own universe.
+        plain.set_portals_wait(true);
         let mut server = Server::new(config_of(2), LevelRequest::Stage(level.id()));
         let mut now = NetTime(1_000_000);
         let added = AddedInterest::default();

@@ -69,6 +69,9 @@ use crate::{NetTime, Peer};
 pub const LEAVE_US: u64 = 5_000_000;
 /// A cell in which nothing changes goes in one of so many sends.
 const IDLE_SENDS: u64 = 8;
+/// New gates go in so many sends, also when nothing changes in any cell. A
+/// datagram can be lost.
+const GATE_SENDS: u8 = 4;
 
 /// What the host tells its players of a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +166,8 @@ pub(super) struct SeatCells {
     hidden: Arc<BTreeSet<SimId>>,
     crossings: CrossingList,
     gates: Vec<u32>,
+    /// How many of the next sends have to go because the gates changed.
+    gate_sends: u8,
     half: HalfRate,
     /// A send waits to go.
     due: bool,
@@ -802,7 +807,10 @@ impl Server {
                 }
                 return;
             };
-            cells.gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            let gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            if cells.gates != gates {
+                (cells.gates, cells.gate_sends) = (gates, GATE_SENDS);
+            }
             cells.cross(&crossings);
             world.settle(slot, &mut cells, follows);
             slot.conn.cells = Some(cells);
@@ -884,10 +892,10 @@ impl Server {
             for cell in &mut cells.set {
                 let runs = host.runs(cell.interest.cell);
                 if let Some(stay) = cell.stay.as_mut().filter(|stay| stay.loaded && runs) {
-                    if !stay.large.base_ready() {
-                        stay.large = Large::default();
-                        stay.owe_keyframe();
-                    }
+                    // A large snapshot that is on its way is not given up. What
+                    // has changed since then goes after it. Each action that a
+                    // break lets through is a hold after one more tick, and a
+                    // slow link would never get to the end.
                     stay.hold_owed = !stay.has_all_of(tick);
                 }
             }
@@ -910,8 +918,16 @@ impl Server {
         }
     }
 
-    /// A player is gone, so no cell is ready for its character any more.
+    /// A player is gone, so no cell is ready for its character any more. While
+    /// the world stands still, what the player asked for last still waits. It is
+    /// dropped, because the next player in the seat did not ask for it.
     pub(super) fn leave_cells(&mut self, conn: &Connection) {
+        if self.cells.is_some() && self.phase != Phase::Running {
+            // A break ends for everybody, also when the one who ended it is gone.
+            self.actions.retain(|(seat, action)| {
+                *seat != conn.seat || matches!(action, Action::CellReady { .. } | Action::Resume)
+            });
+        }
         let left = conn.cells.iter().flat_map(|cells| cells.left());
         self.actions.extend(left.map(|action| (conn.seat, action)));
     }
@@ -1293,6 +1309,8 @@ impl SeatCells {
             return None;
         }
         self.sends += 1;
+        let new_gates = self.gate_sends > 0;
+        self.gate_sends = self.gate_sends.saturating_sub(1);
         let crossed = self.crossings.listed(host.tick);
         Some(Target {
             seat: conn.seat,
@@ -1308,7 +1326,7 @@ impl SeatCells {
                 gates: self.gates.clone(),
                 crossings: self.crossings.run(host.tick),
             },
-            with_idle: self.sends.is_multiple_of(IDLE_SENDS),
+            with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
             cells,
         })
     }

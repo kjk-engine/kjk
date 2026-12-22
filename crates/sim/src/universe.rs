@@ -456,9 +456,14 @@ impl Universe {
         &self.portals
     }
 
-    /// Adds a portal whose boxes are given in the frames as they are now.
+    /// Adds a portal whose boxes are given in the frames as they are now. A
+    /// portal whose two boxes are at the same place is refused, because it has
+    /// no direction. A cell that the universe does not know yet has no place, so
+    /// a portal to it is not looked at in this way.
     pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
-        self.portals.push(Portal::new(portal).checked()?);
+        let portal = Portal::new(portal).checked()?;
+        portal.check_direction(&self.frames)?;
+        self.portals.push(portal);
         Ok(())
     }
 
@@ -498,7 +503,9 @@ impl Universe {
     }
 
     /// Goes on as the universe that `head` was saved from. The primary cell is
-    /// back already, and the other cells follow (`insert_restored_cell`).
+    /// back already, and the other cells follow (`insert_restored_cell`). Its
+    /// portals do not wait for clients, because only a host that has clients can
+    /// say what they loaded. It turns that on again (`set_portals_wait`).
     pub(crate) fn resume(&mut self, head: &UniverseHead, scripts: CampaignScriptState) {
         self.mode = head.mode;
         self.id_allocator = head.id_allocator.clone();
@@ -507,7 +514,6 @@ impl Universe {
         self.transitions = head.transitions.clone();
         self.frames = head.frames.clone();
         self.portals = head.portals.clone();
-        self.waits.on = head.waits.on;
         self.stashed_cells = head.stashed.clone();
         self.campaign.clock.tick = head.tick;
         self.campaign.clock.time_ms = head.time_ms;

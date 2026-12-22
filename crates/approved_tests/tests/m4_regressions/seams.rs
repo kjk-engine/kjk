@@ -221,6 +221,52 @@ fn whoever_walks_on_goes_over() {
     }
 }
 
+/// A character that was kept can leave the doorway on the far side at an angle.
+/// It still goes over there, as far as 8 m behind the doorway and 8 m beside it.
+/// The doorway goes from 105 to 140 along x and from -120 to 120 along y.
+#[test]
+fn whoever_turns_behind_the_doorway_goes_over() {
+    const FAR: f32 = 320.0;
+    for (at, goes) in [
+        ([140.0 + 100.0, 0.0], true),
+        ([140.0 + 100.0, 120.0 + 100.0], true),
+        ([140.0 + 100.0, -120.0 - FAR + 5.0], true),
+        ([140.0 + 100.0, 120.0 + FAR + 5.0], false),
+        ([140.0 + FAR + 5.0, 0.0], false),
+        // In front of the doorway, and beside it but not behind it.
+        ([105.0 - 20.0, 0.0], false),
+        ([120.0, 120.0 + 100.0], false),
+    ] {
+        let (mut universe, player) = at_the_doorway(true, (-200.0, false));
+        edit(&mut universe, A, |cell| {
+            *origin(cell, player) = [at[0], at[1], 40.0];
+        });
+        crate::step(&mut universe, 1);
+        let expected = if goes { B } else { A };
+        assert_eq!(universe.seat_cell(Seat(0)), Some(expected), "at {at:?}");
+    }
+}
+
+/// A portal whose two boxes are at the same place lets nobody through, because it
+/// has no direction. A universe refuses it as soon as it knows both cells.
+#[test]
+fn a_portal_without_a_direction_is_refused() {
+    let in_b = |[x, y, z]: [f32; 3]| [x - APART as f32, y, z];
+    let same_place = |id: u32, cell_b: CellId| PortalSpec {
+        id,
+        cell_b,
+        b_to_a_min_units: in_b(portal().a_to_b_min_units),
+        b_to_a_max_units: in_b(portal().a_to_b_max_units),
+        ..portal()
+    };
+    let mut universe = jedi_in(ground(false));
+    assert!(universe.add_portal(same_place(1, B)).is_err());
+    assert!(universe.portals().is_empty());
+    // The universe does not know yet where this cell is.
+    assert!(universe.add_portal(same_place(2, crate::C)).is_ok());
+    assert!(universe.add_portal(portal()).is_ok());
+}
+
 /// An enemy behind a closed door does not keep a character in a doorway, and one
 /// behind an open door does. The client is told the same as the host decides.
 #[test]

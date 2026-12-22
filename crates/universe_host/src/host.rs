@@ -192,6 +192,9 @@ pub struct UniverseHost {
     queued: VecDeque<(u64, u32, TickInput)>,
     /// What waits until a break ends.
     after_break: Vec<(Seat, Action)>,
+    /// The connection of each player (`Server::connection_in`) when the actions
+    /// were read last.
+    players: BTreeMap<Seat, u64>,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
     asks_now: bool,
@@ -253,6 +256,7 @@ impl UniverseHost {
             clock: None,
             queued: VecDeque::new(),
             after_break: Vec::new(),
+            players: BTreeMap::new(),
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
@@ -418,6 +422,7 @@ impl UniverseHost {
     /// The players' actions for the next tick. While `paused` holds the game,
     /// the others wait until somebody resumes it.
     fn actions(&mut self, server: &mut Server, paused: Option<Seat>) -> Vec<(Seat, Action)> {
+        self.forget_who_left(server);
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(server.actions());
         let ends = paused.is_none() || sim::party::take_calls(paused, &actions).is_none();
@@ -437,6 +442,17 @@ impl UniverseHost {
         });
         self.after_break = later;
         now
+    }
+
+    /// Drops what waits of the players who are gone, because the next player in
+    /// the seat did not ask for it. The host's own word on the cells stays.
+    fn forget_who_left(&mut self, server: &Server) {
+        let seats = (0..server.seats()).map(Seat);
+        let players = seats.filter_map(|seat| Some((seat, server.connection_in(seat)?)));
+        let before = std::mem::replace(&mut self.players, players.collect());
+        self.after_break.retain(|(seat, action)| {
+            matches!(action, Action::CellReady { .. }) || before.get(seat) == self.players.get(seat)
+        });
     }
 
     /// Whether an action is taken while somebody holds the game. The server

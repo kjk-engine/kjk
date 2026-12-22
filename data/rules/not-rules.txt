@@ -1471,6 +1471,7 @@ crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at
 crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
+crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm

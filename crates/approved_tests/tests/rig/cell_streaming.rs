@@ -564,7 +564,8 @@ fn a_cell_that_a_character_waits_for_goes_first() {
 }
 
 /// A load that fails is not tried again. A load that nobody needs any more is
-/// cancelled, and when it finishes all the same, the cell does not run.
+/// cancelled, and when it finishes all the same, the cell does not run. When it
+/// fails after that, the cell is loaded again for the next player who needs it.
 #[test]
 fn a_load_can_fail_or_come_too_late() {
     let mut game = Game::new();
@@ -574,14 +575,17 @@ fn a_load_can_fail_or_come_too_late() {
     assert_eq!(game.loads(), [1, 0]);
     assert_eq!(*game.cells.broken(), BTreeSet::from([B]));
 
-    let mut game = Game::new();
-    game.run(5, true);
-    assert_eq!(game.run(5, false), None);
-    assert_eq!(game.loads(), [1, 1]);
-    game.finish(true);
-    assert_eq!(game.run(5, false), None);
-    assert_eq!(game.run(5, true), None, "the late one was dropped");
-    assert_eq!(game.loads(), [2, 1]);
-    game.finish(true);
-    assert_eq!(game.run(5, true), Some(1));
+    for late_works in [true, false] {
+        let mut game = Game::new();
+        game.run(5, true);
+        assert_eq!(game.run(5, false), None);
+        assert_eq!(game.loads(), [1, 1]);
+        game.finish(late_works);
+        assert_eq!(game.run(5, false), None);
+        assert_eq!(game.run(5, true), None, "the late one was dropped");
+        assert_eq!(game.loads(), [2, 1], "the late one works: {late_works}");
+        game.finish(true);
+        assert_eq!(game.run(5, true), Some(1));
+        assert!(game.cells.broken().is_empty());
+    }
 }

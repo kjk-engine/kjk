@@ -19,6 +19,7 @@ use net::session::cells_msg::CellPlace;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
+use net::wire::frame;
 use net::{NetTime, Peer};
 use sim::interest::AddedInterest;
 use sim::{
@@ -754,6 +755,17 @@ impl Rig {
             }
         }
         None
+    }
+
+    /// The player of `guest` leaves the game, so its seat is free at once.
+    pub fn leave(&mut self, guest: usize) {
+        let client = &mut self.guests[guest].client;
+        let seat = client.seat.expect("it plays");
+        client.send_frame(frame::DISCONNECT, &[]);
+        self.wait_for("the player who leaves is gone", |rig| {
+            rig.connection(seat.0).is_none()
+        });
+        self.guests[guest].cut = true;
     }
 
     /// Lets `players` players join, and waits until each of them plays.

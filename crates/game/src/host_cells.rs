@@ -102,8 +102,12 @@ impl GameCells {
     /// Tells the policy what happened since the last tick.
     fn note(&mut self, tick: u64, active: &BTreeSet<CellId>) {
         for (cell, loaded) in self.loader.finished() {
+            // An answer to a load that was cancelled comes too late, also when
+            // it is an error.
+            if self.policy.state(cell) != CellResidencyState::Preparing {
+                continue;
+            }
             match loaded {
-                Ok(_) if self.policy.state(cell) != CellResidencyState::Preparing => {}
                 Ok(loaded) => {
                     self.loaded.insert(cell, loaded);
                     self.policy.notify_cpu_ready(cell);

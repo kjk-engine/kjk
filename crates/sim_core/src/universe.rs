@@ -28,6 +28,9 @@ pub const MAX_ORIGIN_MM: i64 = 1 << 53;
 
 /// 127 millimetres are exactly 5 sim units, because an inch is 25.4 mm.
 const MM_PER_5_UNITS: f64 = 127.0;
+/// The two boxes of a portal have to be this far apart in sim units. Otherwise
+/// the portal has no direction.
+const LEAST_APART: f32 = 1.0;
 
 /// Checks the distance on each axis against `most`.
 fn check_mm(what: &'static str, axes: [i64; 3], most: i64) -> Result<(), OutOfLimits> {
@@ -697,6 +700,31 @@ impl Portal {
         frames: &BTreeMap<CellId, CellFrame>,
         cell: CellId,
     ) -> Option<(usize, bool)> {
+        let (axis, ahead) = self.way_between(frames, cell)?;
+        (ahead.abs() >= LEAST_APART).then_some((axis, ahead > 0.0))
+    }
+
+    /// Returns an error when the two boxes are at the same place, so nobody who
+    /// comes from either cell goes through. Nothing is known of a portal to a
+    /// cell without a frame.
+    pub fn check_direction(&self, frames: &BTreeMap<CellId, CellFrame>) -> Result<(), OutOfLimits> {
+        if let Some((_, ahead)) = self.way_between(frames, self.spec.cell_a) {
+            within(
+                "the distance between the two boxes of a portal",
+                ahead.abs(),
+                LEAST_APART..=f32::MAX,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The axis of [`Portal::way_through`], and how far the middle of the box in
+    /// `cell` is ahead of the middle of the other one there, in sim units.
+    fn way_between(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+    ) -> Option<(usize, f32)> {
         let ends = |side: PortalSide| [side.min, side.max].map(|end| side.moved.apply_units(end));
         let side = self.side(cell)?;
         let way = frame_xform(frames, side.other, cell)?;
@@ -715,16 +743,18 @@ impl Portal {
             false => best,
         });
         let ahead = 0.5 * (exit[0][axis] + exit[1][axis] - entry[0][axis] - entry[1][axis]);
-        (ahead.abs() >= 1.0).then_some((axis, ahead > 0.0))
+        Some((axis, ahead))
     }
 
     /// The cell on the other side, for a place in `cell` behind the portal's box
     /// there. A character can come there when a fight or its player's client
     /// kept it in `cell` while it walked through the box.
     ///
-    /// Behind is the direction of `way_through`, and at most twice as deep as
-    /// the seam band, so whoever leaves the band in the wrong cell still goes
-    /// over. The caller looks whether a wall is between.
+    /// Behind is the direction of `way_through`. The place can be twice the half
+    /// depth of the seam band behind the box, and as far to each side of it. So
+    /// whoever leaves the band in the wrong cell still goes over, also when it
+    /// turned to the side behind the doorway. The caller looks whether a wall is
+    /// between.
     pub fn passed(
         &self,
         frames: &BTreeMap<CellId, CellFrame>,
@@ -738,10 +768,12 @@ impl Portal {
             true => at[axis] - side.max[axis],
             false => side.min[axis] - at[axis],
         };
+        let far = 2.0 * self.spec.band_half_depth_units;
         let mut beside = (0..3).filter(|other| *other != axis);
         let is_behind = depth > 0.0
-            && depth <= 2.0 * self.spec.band_half_depth_units
-            && beside.all(|other| (side.min[other]..=side.max[other]).contains(&at[other]));
+            && depth <= far
+            && beside
+                .all(|other| (side.min[other] - far..=side.max[other] + far).contains(&at[other]));
         is_behind.then_some(side.other)
     }
 

@@ -21,7 +21,8 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// Whether portals wait, and which cells each player's client has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PortalWaits {
-    /// Off in every game that no host turned it on for.
+    /// Off in every game that no host turned it on for. A save has it, and a
+    /// game that is loaded does not take it from there.
     pub on: bool,
     /// Only active cells are in it.
     pub ready: BTreeSet<(Seat, CellId)>,
@@ -111,14 +112,15 @@ pub(crate) fn with_partners(staying: &mut BTreeSet<SimId>, pairs: &[(SimId, SimI
 }
 
 impl Universe {
-    /// Whether a portal waits until a player's client has the cell behind it. A
-    /// save keeps it.
+    /// Whether a portal waits until a player's client has the cell behind it.
     pub fn portals_wait(&self) -> bool {
         self.waits.on
     }
 
     /// The host sets this before the first tick, when its players' clients load
-    /// the cells one by one. It is off in every other game.
+    /// the cells one by one. It is off in every other game, and in every game
+    /// that was just loaded. A recording begins with it as it was, so a replay
+    /// needs no host.
     pub fn set_portals_wait(&mut self, on: bool) {
         self.waits.on = on;
     }

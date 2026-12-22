@@ -2,7 +2,7 @@
 # loaded the cell behind them.
 
 [formats]
-save = "a universe with several cells keeps whether its portals wait for the players' clients, and which cells each client has loaded."
+save = "a universe with several cells keeps whether its portals wait for the players' clients, and which cells each client has loaded. A game that is loaded begins without either of them, because only its host knows its clients."
 replay = "the host's action `CellReady` says when a player's client has loaded a cell, or no longer has it. In a recording of several cells, a new entry says that the host refused a cell's request for a new module."
 
 [migrations]

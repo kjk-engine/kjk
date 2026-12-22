@@ -3,10 +3,12 @@
 //! end of a break. And sessions with a cell that is too large to be sent.
 
 use net::probes::Probes;
+use net::session::cells_client::Loads;
 use net::session::cells_rows::{MAX_CREATURES, TooLarge};
 use net::session::msg::Message;
 use net::session::probes::conditions;
 use net::session::server::ServerEvent;
+use sim::action::Action;
 use sim::interest::AddedInterest;
 use sim::notice::{Explosion, Sound};
 use sim::{CellId, Seat, SimId, Universe};
@@ -25,6 +27,9 @@ pub const SESSIONS: &[Session] = &[
     ("a host without room for another cell", full_host),
     ("a client that stays in the classic form", stays_classic),
     ("cells with too many creatures", too_many),
+    ("a slow link in a break with actions", slow_in_a_break),
+    ("a player who leaves in a break", leaves_in_a_break),
+    ("new gates in a quiet cell", new_gates),
 ];
 
 /// A link of 60 ms that loses nothing.
@@ -205,6 +210,144 @@ fn too_many(probes: &mut Probes) {
         "one with 201 creatures is refused when it begins to run, and one that gets them later is still sent after its portals changed",
         is_refused && more > 30,
         &format!("refused: {refused:?}; {more} snapshots of the own cell in a second"),
+    );
+}
+
+/// The first player asks for a break, and everybody holds.
+fn begin_break(rig: &mut Rig) {
+    rig.guests[0].client.send(&Message::Action(Action::Break));
+    rig.wait_for("everybody holds", |rig| {
+        rig.guests.iter().all(|guest| guest.client.held.is_some())
+    });
+}
+
+/// The first player ends the break, and everybody goes on.
+fn end_break(rig: &mut Rig) {
+    rig.guests[0].client.send(&Message::Action(Action::Resume));
+    rig.wait_for("everybody goes on", |rig| {
+        let mut guests = rig.guests.iter().filter(|guest| !guest.cut);
+        guests.all(|guest| guest.client.held.is_none())
+    });
+}
+
+fn slow_in_a_break(probes: &mut Probes) {
+    const ROUNDS: u32 = 50;
+    let setup = clean(two_and_one(2, [80, 0, 0], AddedInterest::default()));
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather(1);
+    // The second player has a slow link.
+    rig.link.rate_bps = Some(200_000);
+    rig.join();
+    rig.wait_live(1, B);
+    // The host sends differences to a keyframe before the client has it.
+    rig.guests[1].client.cells.errors.remove("no baseline");
+    begin_break(&mut rig);
+    // Each action that a break lets through is one more tick.
+    let newest = |rig: &Rig| {
+        let cell = rig.guests[1].client.cells.cells.get(&A);
+        cell.and_then(|cell| Some(cell.ring.newest()?.state.tick))
+    };
+    let mut states = BTreeSet::new();
+    let begun = rig.host.tick();
+    for _ in 0..ROUNDS {
+        rig.guests[0].client.act(Action::SwitchWeapons);
+        rig.run(0.1);
+        states.extend(newest(&rig).filter(|tick| *tick > begun));
+    }
+    let tick = rig.host.tick();
+    let took = rig.wait_for("the last state", |rig| {
+        rig.guests[1].client.held == Some(tick) && newest(rig) == Some(tick)
+    });
+    end_break(&mut rig);
+    rig.end(
+        probes,
+        "a slow link in a break with actions",
+        "the client still gets new states while another player asks for something 10 times in a second, and the last one soon after that",
+        tick == begun + u64::from(ROUNDS) && states.len() >= 20 && took < 1.0,
+        &format!("{} ticks in the break, {} new states during them, the last one after {took:.2} s", tick - begun, states.len()),
+    );
+}
+
+fn leaves_in_a_break(probes: &mut Probes) {
+    let setup = clean(two_and_one(2, [6, 6, 0], AddedInterest::default()));
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather(2);
+    rig.wait_live(1, B);
+    begin_break(&mut rig);
+    let holster = |rig: &mut Rig| {
+        for _ in 0..5 {
+            rig.guests[1].client.act(Action::Holster);
+        }
+    };
+    // The world takes a tick for the last one, so the others wait at the host's
+    // loop. What comes later waits at the server.
+    holster(&mut rig);
+    rig.guests[1].client.act(Action::SwitchWeapons);
+    rig.run(0.5);
+    let at_the_host = rig.host.waiting();
+    holster(&mut rig);
+    rig.run(0.5);
+    let begun = rig.recording().ticks.len();
+    rig.leave(1);
+    let next = rig.join();
+    rig.wait_for("the next player has the seat", |rig| {
+        rig.guests[next].client.seat == Some(Seat(1))
+    });
+    end_break(&mut rig);
+    rig.wait_live(1, B);
+    rig.guests[next].client.act(Action::SwitchWeapons);
+    rig.run(1.0);
+    let made: Vec<&Action> = (rig.recording().ticks[begun..].iter())
+        .flat_map(|tick| tick.input.actions())
+        .filter(|(seat, _)| *seat == Seat(1))
+        .map(|(_, action)| match action {
+            Action::InCell { action, .. } => action,
+            other => other,
+        })
+        .collect();
+    let count = |what: Action| made.iter().filter(|action| ***action == what).count();
+    let (old, new) = (count(Action::Holster), count(Action::SwitchWeapons));
+    rig.end(
+        probes,
+        "a player who leaves in a break",
+        "nothing that this player still asked for is done by the next player in the seat, whose own actions are done",
+        at_the_host == 5 && old == 0 && new == 1,
+        &format!("{at_the_host} actions waited at the host and 5 at the server; the next player did {old} of them and {new} own"),
+    );
+}
+
+fn new_gates(probes: &mut Probes) {
+    let mut setup = clean(two_and_one(1, [0; 3], AddedInterest::default()));
+    // Nothing moves in this level.
+    for cell in &mut setup.cells[..2] {
+        cell.level = sim::determinism::proving_ground();
+    }
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather(1);
+    let window = |cells: Vec<CellId>| AddedInterest {
+        windows: [(Seat(0), cells)].into(),
+        ..AddedInterest::default()
+    };
+    let gates = |rig: &Rig| rig.guests[0].client.universe.gates.len();
+    let mut waits = Vec::new();
+    for round in 0..6 {
+        // The client has the other cell when nothing happens there any more. So
+        // only the gate is new. Each round comes at another place among the
+        // sends, which go every 16 ms.
+        rig.guests[0].client.loads = Loads::After(1_000_000 + round * 16_000);
+        rig.add_interest(window(vec![B]));
+        rig.wait_live(0, B);
+        waits.push(rig.wait_for("the gate opens", |rig| gates(rig) == 1));
+        rig.add_interest(window(vec![]));
+        rig.wait_for("the gate closes", |rig| gates(rig) == 0);
+    }
+    let longest = waits.iter().copied().fold(0.0, f64::max);
+    rig.end(
+        probes,
+        "new gates in a quiet cell",
+        "the client knows within 100 ms on a link of 60 ms that its character can go through a doorway",
+        longest < 0.1,
+        &format!("after {waits:.3?} s"),
     );
 }
 

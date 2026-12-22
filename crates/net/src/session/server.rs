@@ -2426,6 +2426,13 @@ impl Server {
             .is_some_and(|state| state.occupant.is_some())
     }
 
+    /// The number of the connection in `seat`. No other connection of the
+    /// session has the same one, also when it gets the same seat later.
+    pub fn connection_in(&self, seat: Seat) -> Option<u64> {
+        let slot = self.connections.get(usize::from(seat.0))?.as_ref()?;
+        Some(slot.conn.id)
+    }
+
     /// The host committed the install: `after` (its result) starts the
     /// next epoch; every client gets the announcement.
     pub fn installed(&mut self, now: NetTime, announcement: Announcement, after: &Snapshot) {
