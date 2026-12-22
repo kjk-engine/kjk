@@ -120,8 +120,11 @@ const WAIT_FRAMES: u8 = 4;
 
 /// kjk: under the budget, an image is made smaller until its longest side
 /// is this many texels. A smaller one is made whatever the budget says, and
-/// only the driver can refuse it.
-const SMALLEST_SIDE_UNDER_BUDGET: u32 = 64;
+/// only the driver can refuse it. At 256 texels, room lightmaps, icons,
+/// cut-out variants and effect textures stay sharp. Many of them have no key
+/// from which `game_render::vram_pressure` could make them whole again, and
+/// all of them together take only a few MiB.
+const SMALLEST_SIDE_UNDER_BUDGET: u32 = 256;
 
 /// kjk: how many reduced textures are named in the log, one line each.
 const REDUCED_LOGGED: u64 = 16;

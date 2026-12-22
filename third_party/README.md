@@ -184,6 +184,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      target `video_memory`. A texture that was made but whose data the
      driver had no memory for is destroyed at once, so that the next,
      smaller try can use its memory.
+   - A texture whose longest side is 256 texels or less
+     (`SMALLEST_SIDE_UNDER_BUDGET`) is never made smaller, and only the
+     driver can refuse it.
    - An image without data, such as a render target, waits until it fits.
    - A program can set a check that every texture made from data passes
      first (`set_texture_room`). kjk's `video_memory` module sets it from

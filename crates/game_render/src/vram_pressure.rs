@@ -266,8 +266,10 @@ const PROMOTE_COOLDOWN_FRAMES: u64 = 30;
 const PROMOTE_MARGIN: u64 = 128 << 20;
 /// The most textures made whole again in one frame.
 const PROMOTE_PER_FRAME: usize = 2;
-/// The smallest side of a texture that `demote_largest` makes smaller.
-const DEMOTE_MIN_SIDE: u32 = 128;
+/// The smallest side of a texture that `demote_largest` makes smaller. A
+/// texture made smaller so keeps at least 256 texels on each side, as the
+/// renderer's own reduction does (`SMALLEST_SIDE_UNDER_BUDGET`).
+const DEMOTE_MIN_SIDE: u32 = 512;
 
 /// What `demote_largest` and `promote_reduced` work on.
 struct Textures<'a> {
