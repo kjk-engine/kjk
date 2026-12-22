@@ -95,6 +95,14 @@ impl Joining {
         lock(&self.client)
     }
 
+    /// Plays the host's session by `rules`. They are the rules of the mods
+    /// that the host's session has ([`way_for`]). Call it before the first
+    /// level is provided.
+    pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
+        self.client().set_rules(Arc::clone(&rules));
+        self.rules = rules;
+    }
+
     /// Wakes the net thread immediately so outbound packets leave without delay.
     fn wake(&self) {
         if let Some(net) = &self.net {
@@ -403,6 +411,77 @@ impl JoinWay {
         self.rules.handshake_edition() == other.rules.handshake_edition()
             && self.client_mods == other.client_mods
     }
+
+    /// Whether a session with Jedi Academy (`ja_assets`) or without it can
+    /// play this way (`LoadedProfile::fits_session`).
+    fn fits(&self, ja_assets: bool) -> bool {
+        (self.profile.as_deref()).is_none_or(|loaded| loaded.fits_session(ja_assets))
+    }
+}
+
+/// The mods of one profile, in a session with Jedi Academy or without it.
+pub struct ProfileMods {
+    pub loaded: Arc<crate::profile::LoadedProfile>,
+    /// The fingerprint of the profile's game with these mods. It is `None`
+    /// when this machine does not have the game.
+    pub data: Option<net::handshake::GameFingerprint>,
+    pub client_mods: Vec<String>,
+}
+
+impl ProfileMods {
+    /// What the guest sends of these mods when it joins with other mods
+    /// (`GameFingerprint::of_mods`).
+    fn entry(&self, ja_assets: bool) -> Option<net::handshake::GameFingerprint> {
+        Some(self.data.as_ref()?.of_mods(
+            ja_assets,
+            self.loaded.rules.handshake_edition(),
+            !self.client_mods.is_empty(),
+        ))
+    }
+}
+
+/// The ways to join a host with `profiles`, and then the way without a
+/// profile. `data` has the fingerprint of each game on this machine.
+///
+/// Each profile comes with its mods as the profile is set. A profile with a
+/// mod that needs Jedi Academy has a second list for a session with the
+/// other choice about Jedi Academy, because the host makes that choice. The
+/// guest does not know the host's game either. Each way therefore also sends
+/// what every profile plays with Jedi Academy and without it, when that is
+/// not the way's own list. The host can then check the right list, and check
+/// it again when its lobby switches.
+pub fn join_ways(
+    profiles: &[Vec<ProfileMods>],
+    data: Vec<net::handshake::GameFingerprint>,
+) -> Vec<JoinWay> {
+    let mut ways = Vec::new();
+    for (of, lists) in profiles.iter().enumerate() {
+        for (at, mods) in lists.iter().enumerate() {
+            let mut data = data.clone();
+            if let Some(new) = &mods.data
+                && let Some(old) = data.iter_mut().find(|old| old.game == new.game)
+            {
+                *old = new.clone();
+            }
+            for (other, lists) in profiles.iter().enumerate() {
+                data.extend([true, false].into_iter().filter_map(|ja_assets| {
+                    let plays = |mods: &ProfileMods| mods.loaded.fits_session(ja_assets);
+                    let list = lists.iter().position(plays)?;
+                    let own = other == of && list == at;
+                    lists[list].entry(ja_assets).filter(|_| !own)
+                }));
+            }
+            ways.push(JoinWay {
+                game: Some(mods.loaded.profile.game),
+                rules: Arc::clone(&mods.loaded.rules),
+                client_mods: mods.client_mods.clone(),
+                data,
+                profile: Some(Arc::clone(&mods.loaded)),
+            });
+        }
+    }
+    ways.push(JoinWay::plain(data));
+    ways
 }
 
 /// The way to try after the host refused the way at `tried` with `refusal`.
@@ -428,21 +507,65 @@ pub fn next_way(
         .map(|(index, _)| index)
 }
 
-/// The way that plays `game`, the game that the host announced. It is
-/// `accepted`, the way that the host took, when that way plays `game` or
-/// when the host announced no game. Otherwise it is the first way of that
-/// game's profile, or else the way without a profile.
-pub fn way_for(ways: &[JoinWay], game: Option<vfs::Game>, accepted: usize) -> usize {
-    let Some(game) = game else {
+/// What the host decided about its session, as a guest learns it when it
+/// joins.
+#[derive(Debug, Clone, Copy)]
+pub struct HostSession {
+    /// The game of the host's module. It is `None` on a stage that is no
+    /// module, for example the proving ground.
+    pub game: Option<vfs::Game>,
+    /// `Welcome::ja_assets`.
+    pub ja_assets: bool,
+    /// `Welcome::allow_client_mods`.
+    pub allow_client_mods: bool,
+}
+
+/// The way that plays the game of `host`, with Jedi Academy or without it as
+/// the host decided.
+///
+/// It is `accepted`, the way that the host took, when that way fits.
+/// Otherwise it is the way of that game's profile that fits, or else the way
+/// without a profile. When the host has no game, the guest plays the profile
+/// of the way that the host took.
+pub fn way_for(ways: &[JoinWay], host: &HostSession, accepted: usize) -> usize {
+    let Some(game) = host.game.or_else(|| ways.get(accepted)?.game) else {
         return accepted;
     };
-    if ways.get(accepted).is_some_and(|way| way.game == Some(game)) {
+    let plays = |way: &JoinWay| way.game == Some(game);
+    let fits = |way: &JoinWay| plays(way) && way.fits(host.ja_assets);
+    if ways.get(accepted).is_some_and(fits) {
         return accepted;
     }
     ways.iter()
-        .position(|way| way.game == Some(game))
+        .position(fits)
+        .or_else(|| ways.iter().position(plays))
         .or_else(|| ways.iter().position(|way| way.game.is_none()))
         .unwrap_or(accepted)
+}
+
+/// Whether `host` agrees with the mods of the way at `playing`, when it took
+/// the way at `accepted`.
+///
+/// A host with a game compared the list for its own session, when the way at
+/// `accepted` sent that list beside its own mods. A host without a game
+/// compared only the rules and the client-only mods of the way at `accepted`,
+/// so the rules of `playing` must be the same rules.
+pub fn checked(ways: &[JoinWay], playing: usize, host: &HostSession, accepted: usize) -> bool {
+    use net::handshake::GameFingerprint;
+    let (Some(playing), Some(accepted)) = (ways.get(playing), ways.get(accepted)) else {
+        return false;
+    };
+    let agrees = match host.game {
+        Some(game) => {
+            let name = GameFingerprint::mods_name(game.key(), host.ja_assets);
+            playing.game == Some(game) && accepted.digest(&name).is_some()
+        }
+        None => {
+            playing.rules.handshake_edition() == accepted.rules.handshake_edition()
+                && (host.allow_client_mods || playing.client_mods.is_empty())
+        }
+    };
+    playing.fits(host.ja_assets) && (agrees || playing.same(accepted))
 }
 
 /// Joins `host` with the first of `ways`. When the host refuses a way for

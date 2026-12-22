@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kjk_game::profile::LoadedProfile;
-use kjk_game::stage::{self, Stage};
-use kjk_game::{default_allow_client_mods, settings::Settings, solo, world_data_and_client_mods};
+use kjk_game::stage::{SessionAssets, Stage};
+use kjk_game::{
+    default_allow_client_mods, installs, lobby_host, settings::Settings, solo,
+    world_data_and_client_mods,
+};
 use net::handshake::{GameFingerprint, JoinKey, Refusal};
 use net::io::{SocketConfig, Udp};
 use net::netem::{Conditions, Netem};
@@ -53,12 +56,15 @@ pub(crate) struct BotsRun<'a> {
 fn host_world_data(
     discovery: &Discovery,
     stage_name: &str,
-    profile: Option<&LoadedProfile>,
+    assets: &SessionAssets,
 ) -> Result<(Vec<GameFingerprint>, Vec<String>), String> {
-    let mut games = vec![Game::JediAcademy];
+    let profile = assets.profile.as_deref();
+    let mut games = Vec::new();
+    if assets.ja_assets {
+        games.push(Game::JediAcademy);
+    }
     if !matches!(stage_name, "course" | "duel" | "ring" | "arena") {
-        games.push(Game::Kotor1);
-        games.push(Game::Kotor2);
+        games.push(installs::game_of_module_for(discovery, stage_name, profile));
     }
     if let Some(loaded) = profile
         && !games.contains(&loaded.profile.game)
@@ -79,24 +85,21 @@ fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
 
 /// Runs a headless authoritative server at 125 Hz with zero GPU/window/audio init.
 pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
-    let active_rules = spec
-        .profile
-        .as_ref()
-        .map(|loaded| Arc::clone(&loaded.rules))
-        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let discovery = crate::discover();
-    let (anims, _) = stage::anims(&discovery);
-    let anims = Arc::new(anims);
-    let stage = match Stage::named_with_profile_and_modes(
+    let ja_assets = lobby_host::host_has_jedi_academy(&discovery, spec.profile.as_deref());
+    let assets = match SessionAssets::new(&discovery, spec.profile.as_ref(), ja_assets) {
+        Ok(assets) => assets,
+        Err(error) => {
+            eprintln!("profile: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let active_rules = assets.rules();
+    let stage = match assets.stage(
         &discovery,
         spec.stage,
         spec.arrive,
-        anims,
-        false,
-        spec.seats,
-        1,
-        spec.profile.as_deref(),
-        None,
+        (spec.seats, 1),
         &crate::builtin_combat_modes(),
     ) {
         Ok(stage) => stage.with_sheet(spec.sheet).with_guests(spec.guests),
@@ -119,14 +122,13 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     let allow_client_mods = spec
         .allow_client_mods
         .unwrap_or_else(|| default_allow_client_mods(world.level()));
-    let (data, client_only_mods) =
-        match host_world_data(&discovery, spec.stage, spec.profile.as_deref()) {
-            Ok(data) => data,
-            Err(error) => {
-                eprintln!("world data: {error}");
-                return ExitCode::from(2);
-            }
-        };
+    let (data, client_only_mods) = match host_world_data(&discovery, spec.stage, &assets) {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("world data: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let advertised = if allow_client_mods {
         client_only_mods.as_slice()
     } else {
@@ -182,13 +184,14 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         },
         request,
     )
-    .with_allow_client_mods(allow_client_mods);
+    .with_allow_client_mods(allow_client_mods)
+    .with_ja_assets(ja_assets);
     let init_snap = world.snapshot();
     server.stepped(NetTime(0), &TickInput::default(), &init_snap);
     let _ = spec.aim;
-    match &spec.profile {
+    match &assets.profile {
         Some(loaded) => outln!(
-            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s profile={} mods={} hooks={} mod_styles={}",
+            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s jedi_academy={ja_assets} profile={} mods={} hooks={} mod_styles={}",
             bound,
             spec.stage,
             spec.seats,
@@ -200,7 +203,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             world.level().styles().len(),
         ),
         None => outln!(
-            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s",
+            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s jedi_academy={ja_assets}",
             bound,
             spec.stage,
             spec.seats,
@@ -456,81 +459,81 @@ struct BotState {
     final_loss_ppm: u64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn load_module_cached(
-    discovery: &Discovery,
-    anims: &Arc<sim::motion::AnimTable>,
-    cache: &mut HashMap<String, Level>,
-    profile: Option<&LoadedProfile>,
-    module: &str,
-    seats: u8,
-    players: u8,
-) -> Result<Level, String> {
-    if let Some(level) = cache.get(module) {
-        return Ok(level.clone());
-    }
-    let level = Stage::named_with_profile_and_modes(
-        discovery,
-        module,
-        None,
-        anims.clone(),
-        false,
-        seats,
-        players,
-        profile,
-        None,
-        &crate::builtin_combat_modes(),
-    )?
-    .level;
-    cache.insert(module.to_string(), level.clone());
-    Ok(level)
+/// What the bots build the levels of their host's session from.
+struct BotLevels {
+    assets: SessionAssets,
+    /// The stages that are no module, by their identity.
+    presets: Vec<(LevelId, Level)>,
 }
 
-fn resolve_level(
-    discovery: &Discovery,
-    anims: &Arc<sim::motion::AnimTable>,
-    presets: &[(LevelId, Level)],
-    cache: &mut HashMap<String, Level>,
-    profile: Option<&LoadedProfile>,
-    request: &LevelRequest,
-) -> Result<Level, String> {
-    match request {
-        LevelRequest::Stage(id) => presets
-            .iter()
-            .find(|(known, _)| known == id)
-            .map(|(_, level)| level.clone())
-            .map_or_else(
-                || load_module_cached(discovery, anims, cache, profile, &id.name, 1, 1),
-                Ok,
-            ),
-        LevelRequest::Module(ann) => load_module_cached(
-            discovery,
-            anims,
-            cache,
-            profile,
-            &ann.module,
-            ann.seats,
-            ann.players,
-        ),
+impl BotLevels {
+    /// The levels of a session with Jedi Academy (`ja_assets`) or without
+    /// it, as the host decided (`Welcome::ja_assets`).
+    fn new(spec: &BotsRun<'_>, discovery: &Discovery, ja_assets: bool) -> Result<Self, String> {
+        let assets = SessionAssets::new(discovery, spec.profile.as_ref(), ja_assets)?;
+        let anims = &assets.anims;
+        let presets = [
+            Stage::course(anims.clone(), 1).level,
+            Stage::duel(anims.clone(), 1).level,
+            Stage::ring(anims.clone(), 1).level,
+            Level::arena(),
+        ]
+        .map(|level| {
+            let level = level
+                .with_combat_modes(crate::builtin_combat_modes())
+                .with_odyssey_only(!ja_assets);
+            (level.id(), level)
+        });
+        Ok(Self {
+            assets,
+            presets: presets.into(),
+        })
     }
-}
 
-fn resolve_install(
-    discovery: &Discovery,
-    anims: &Arc<sim::motion::AnimTable>,
-    cache: &mut HashMap<String, Level>,
-    profile: Option<&LoadedProfile>,
-    request: &InstallRequest,
-) -> Result<Level, String> {
-    load_module_cached(
-        discovery,
-        anims,
-        cache,
-        profile,
-        &request.module,
-        request.seats,
-        request.players,
-    )
+    fn module(
+        &self,
+        discovery: &Discovery,
+        cache: &mut HashMap<String, Level>,
+        module: &str,
+        seats_and_players: (u8, u8),
+    ) -> Result<Level, String> {
+        if let Some(level) = cache.get(module) {
+            return Ok(level.clone());
+        }
+        let modes = crate::builtin_combat_modes();
+        let level = (self.assets)
+            .stage(discovery, module, None, seats_and_players, &modes)?
+            .level;
+        cache.insert(module.to_string(), level.clone());
+        Ok(level)
+    }
+
+    fn level(
+        &self,
+        discovery: &Discovery,
+        cache: &mut HashMap<String, Level>,
+        request: &LevelRequest,
+    ) -> Result<Level, String> {
+        match request {
+            LevelRequest::Stage(id) => match self.presets.iter().find(|(known, _)| known == id) {
+                Some((_, level)) => Ok(level.clone()),
+                None => self.module(discovery, cache, &id.name, (1, 1)),
+            },
+            LevelRequest::Module(ann) => {
+                self.module(discovery, cache, &ann.module, (ann.seats, ann.players))
+            }
+        }
+    }
+
+    fn install(
+        &self,
+        discovery: &Discovery,
+        cache: &mut HashMap<String, Level>,
+        request: &InstallRequest,
+    ) -> Result<Level, String> {
+        let seats_and_players = (request.seats, request.players);
+        self.module(discovery, cache, &request.module, seats_and_players)
+    }
 }
 
 struct BotSummary {
@@ -565,9 +568,22 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-    let (anims, _) = stage::anims(&discovery);
+    // The host decides whether the session has Jedi Academy. The bots build
+    // the levels for the host's choice when the first host answers.
+    let here = kjk_game::jedi_academy_here(&discovery).is_on();
+    let levels = [const { OnceLock::<Result<BotLevels, String>>::new() }; 2];
+    let levels_for = |ja_assets: bool| {
+        levels[usize::from(ja_assets)].get_or_init(|| BotLevels::new(spec, &discovery, ja_assets))
+    };
+    let own = match levels_for(here) {
+        Ok(own) => own,
+        Err(error) => {
+            eprintln!("profile: {error}");
+            return ExitCode::from(2);
+        }
+    };
     if kjk_game::stance_sets::wanted()
-        && let Some(sets) = anims.stances().filter(|sets| !sets.is_empty())
+        && let Some(sets) = (own.assets.anims.stances()).filter(|sets| !sets.is_empty())
     {
         data.push(GameFingerprint {
             game: net::wire::STANCE_GAME.to_string(),
@@ -575,32 +591,6 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
             groups: Vec::new(),
         });
     }
-    let anims = Arc::new(anims);
-    let builtin_modes = crate::builtin_combat_modes();
-    let presets = Arc::new(vec![
-        {
-            let l = Stage::course(anims.clone(), 1)
-                .level
-                .with_combat_modes(builtin_modes.clone());
-            (l.id(), l)
-        },
-        {
-            let l = Stage::duel(anims.clone(), 1)
-                .level
-                .with_combat_modes(builtin_modes.clone());
-            (l.id(), l)
-        },
-        {
-            let l = Stage::ring(anims.clone(), 1)
-                .level
-                .with_combat_modes(builtin_modes.clone());
-            (l.id(), l)
-        },
-        {
-            let l = Level::arena().with_combat_modes(builtin_modes);
-            (l.id(), l)
-        },
-    ]);
 
     let bots = spec.bots.max(1);
     let workers = usize::from(bots).min(8);
@@ -617,15 +607,15 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
         let mut handles = Vec::with_capacity(workers);
         for worker_id in 0..workers {
             let discovery = &discovery;
-            let anims = &anims;
-            let presets = &presets;
+            let levels_for = &levels_for;
             let data = &data;
             let client_only_mods = &client_only_mods;
             let active_rules = &active_rules;
-            let profile = spec.profile.as_deref();
             let conditions = spec.conditions;
             handles.push(scope.spawn(move || {
                 let mut module_cache: HashMap<String, Level> = HashMap::new();
+                // Whether the host's session has Jedi Academy.
+                let mut ja_assets = here;
                 let mut states = Vec::new();
                 for idx in (worker_id as u8..bots).step_by(workers) {
                     let udp = Udp::bind_with(bind_addr, solo::clock(), SocketConfig::default())
@@ -711,25 +701,21 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                     bot.connected = true;
                                     bot.joined_at_us.get_or_insert(now_us);
                                 }
+                                ClientEvent::Welcome(welcome) => ja_assets = welcome.ja_assets,
                                 ClientEvent::NeedLevel(req) => {
-                                    let level = resolve_level(
-                                        discovery,
-                                        anims,
-                                        presets,
-                                        &mut module_cache,
-                                        profile,
-                                        &req,
-                                    );
+                                    let level =
+                                        levels_for(ja_assets).as_ref().map_err(String::clone);
+                                    let level = level.and_then(|levels| {
+                                        levels.level(discovery, &mut module_cache, &req)
+                                    });
                                     client.provide_level(now, level);
                                 }
                                 ClientEvent::Installing(req) => {
-                                    let level = resolve_install(
-                                        discovery,
-                                        anims,
-                                        &mut module_cache,
-                                        profile,
-                                        &req,
-                                    );
+                                    let level =
+                                        levels_for(ja_assets).as_ref().map_err(String::clone);
+                                    let level = level.and_then(|levels| {
+                                        levels.install(discovery, &mut module_cache, &req)
+                                    });
                                     client.provide_level(now, level);
                                 }
                                 ClientEvent::Ended(reason) => {

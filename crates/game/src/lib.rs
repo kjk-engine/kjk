@@ -905,22 +905,21 @@ pub fn join_session(
     // The host's game is not known before it answers. The guest offers the
     // rules and client-only mods of each profile in turn, and then those of
     // no profile, until the host takes one.
-    let way = |loaded: &std::sync::Arc<profile::LoadedProfile>,
-               client_mods: &ClientModsByGame,
-               data: Vec<net::handshake::GameFingerprint>| net_join::JoinWay {
-        game: Some(loaded.profile.game),
-        rules: std::sync::Arc::clone(&loaded.rules),
-        client_mods: client_mods
-            .get(&loaded.profile.game)
-            .cloned()
-            .unwrap_or_else(|| loaded.client_only_mods()),
-        data,
-        profile: Some(std::sync::Arc::clone(loaded)),
+    let mods = |loaded: &std::sync::Arc<profile::LoadedProfile>,
+                client_mods: &ClientModsByGame,
+                data: &[net::handshake::GameFingerprint]| {
+        let game = loaded.profile.game;
+        net_join::ProfileMods {
+            loaded: std::sync::Arc::clone(loaded),
+            data: (data.iter().find(|data| data.game == game.key())).cloned(),
+            client_mods: (client_mods.get(&game).cloned())
+                .unwrap_or_else(|| loaded.client_only_mods()),
+        }
     };
     let here = jedi_academy_here(discovery);
-    let mut ways = Vec::new();
+    let mut profiles = Vec::new();
     for loaded in &spec.profiles {
-        ways.push(way(loaded, &client_mods, data.clone()));
+        let mut lists = vec![mods(loaded, &client_mods, &data)];
         // A mod that needs Jedi Academy plays only in a session with Jedi
         // Academy, and the host decides that. The guest offers such a
         // profile with those mods and without them.
@@ -931,19 +930,13 @@ pub fn join_session(
                 here
             };
             let other = loaded.with_jedi_academy(other)?;
-            let game = other.profile.game;
             let (changed, client_mods) =
-                world_data_by_game(discovery, &[game], &[&other], spec.status)?;
-            let mut data = data.clone();
-            for new in changed {
-                if let Some(old) = data.iter_mut().find(|old| old.game == new.game) {
-                    *old = new;
-                }
-            }
-            ways.push(way(&other, &client_mods, data));
+                world_data_by_game(discovery, &[other.profile.game], &[&other], spec.status)?;
+            lists.push(mods(&other, &client_mods, &changed));
         }
+        profiles.push(lists);
     }
-    ways.push(net_join::JoinWay::plain(data));
+    let ways = net_join::join_ways(&profiles, data);
     let credentials = |way: &net_join::JoinWay| {
         solo::credentials_with_rules_and_client_mods(
             spec.name,
@@ -989,22 +982,23 @@ pub fn join_session(
         }
         net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None, None),
     };
-    // The session plays the profile of the host's game. The host took the
-    // rules and mods of one profile, so that profile must agree with them.
-    let way = net_join::way_for(&ways, announced, accepted);
-    let profile = ways[way].profile.clone();
-    // The guest's copy of the session has the mods that need Jedi Academy
-    // exactly when the host's session has Jedi Academy.
-    let fits = profile.as_deref().is_none_or(|loaded| {
-        !loaded.needs_jedi_academy || loaded.jedi_academy.is_on() == joining.ja_assets
-    });
-    if let Some(game) = announced.map(game_title)
-        && !(fits && ways[way].same(&ways[accepted]))
-    {
+    // The session plays the profile of the host's game, with the mods that
+    // need Jedi Academy exactly when the host's session has Jedi Academy.
+    // The host must agree with those mods.
+    let host = net_join::HostSession {
+        game: announced,
+        ja_assets: joining.ja_assets,
+        allow_client_mods: joining.allow_client_mods,
+    };
+    let way = net_join::way_for(&ways, &host, accepted);
+    if !net_join::checked(&ways, way, &host, accepted) {
+        let game = announced.or(ways[way].game).map_or("this game", game_title);
         return Err(format!(
             "join: the host plays {game} with other mods than your active {game} profile. Make that profile's mods match the host's mods, or switch to a profile without mods, and join again."
         ));
     }
+    let profile = ways[way].profile.clone();
+    joining.set_rules(std::sync::Arc::clone(&ways[way].rules));
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
     // The net thread keeps the connection answered while the stage loads;
@@ -1029,7 +1023,8 @@ pub fn join_session(
     // under JA's rules, or under MDA without Movie Duels), so the fighters
     // here stand in no set as the host's do.
     let sets = joining.stances && joining.ja_assets;
-    let mut loaded = play::load_for(discovery, &options, players, sets)?;
+    let guest = play::Guest { players };
+    let mut loaded = play::load_for(discovery, &options, Some(guest), sets)?;
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)
 }

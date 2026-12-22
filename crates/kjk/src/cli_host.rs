@@ -295,7 +295,7 @@ pub(crate) fn run(
                     &id,
                     port,
                     guests,
-                    spec.profile.as_deref(),
+                    spec.profile.as_ref(),
                     &spec.combat_modes,
                     spec.allow_client_mods.unwrap_or(true),
                     &|_| {},

@@ -271,6 +271,23 @@ fn name_of(companion: &LobbyCompanionView) -> String {
     fmt_odyssey::code_page(&companion.name)
 }
 
+/// Why the host cannot start the game with the guests in the lobby. A guest
+/// needs Jedi Academy for real-time combat, and the same mods as the host.
+/// It is `None` when the game can start, and on a guest's screen.
+pub fn cannot_start(lobby: &LobbyView) -> Option<String> {
+    let named = |players: &[String]| Some(players.join(", ")).filter(|names| !names.is_empty());
+    if !lobby.host {
+        return None;
+    }
+    named(&lobby.missing_ja)
+        .filter(|_| lobby.ja_assets)
+        .map(|players| strings::lobby_missing_ja(&players))
+        .or_else(|| {
+            named(&lobby.other_mods)
+                .map(|players| strings::lobby_other_mods(&players, lobby.ja_assets))
+        })
+}
+
 /// The value after `now` in `values` (wrapping), and the name it is shown
 /// by.
 fn next<'a>(values: &[(&'a str, &'a str)], now: &str) -> Option<&'a str> {
@@ -370,9 +387,7 @@ impl Lobby {
             },
             "BTN_SABER" if !lobby.ja_assets => strings::LOBBY_COMBAT_CLASSIC_HELP.to_string(),
             "BTN_SABER" => super::key_mapping::with_bindings(strings::SABER_RULES_HELP, vm),
-            "BTN_DONE" if lobby.host && lobby.ja_assets && !lobby.missing_ja.is_empty() => {
-                strings::lobby_missing_ja(&lobby.missing_ja.join(", "))
-            }
+            "BTN_DONE" if let Some(why) = cannot_start(lobby) => why,
             "BTN_COLLISION" => strings::COLLISION_HELP.to_string(),
             "BTN_REPLIES" => strings::SHOW_REPLIES_HELP.to_string(),
             "BTN_CHEATS" => strings::CHEATS_HELP.to_string(),
@@ -678,7 +693,7 @@ impl Screen for Lobby {
             "BTN_ACCEPT" if lobby.host => text(strings::LOBBY_CHANGE_SAVE),
             "BTN_DONE" if lobby.host => ControlState {
                 look: Look {
-                    greyed: lobby.ja_assets && !lobby.missing_ja.is_empty(),
+                    greyed: cannot_start(lobby).is_some(),
                     ..Look::default()
                 },
                 ..text(strings::LOBBY_START)

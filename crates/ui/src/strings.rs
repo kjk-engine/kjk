@@ -777,6 +777,17 @@ pub fn lobby_missing_ja(players: &str) -> String {
         "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
     )
 }
+/// Shown on the host's Start button when one or more guests have other mods
+/// than the host in a session with Jedi Academy (`ja_assets`) or without it.
+pub fn lobby_other_mods(players: &str, ja_assets: bool) -> String {
+    let (here, other) = match ja_assets {
+        true => ("in real-time combat", LOBBY_COMBAT_CLASSIC_NO_JA),
+        false => ("in Classic KOTOR without Jedi Academy", "real-time combat"),
+    };
+    format!(
+        "The mods of {players} differ from the host's mods {here}. Switch Combat Rules to {other} to start."
+    )
+}
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
 pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";

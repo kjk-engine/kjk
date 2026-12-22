@@ -1685,6 +1685,16 @@ impl Client {
         Arc::clone(&self.config.rules)
     }
 
+    /// Plays this client's worlds by `rules`. A guest does not know which of
+    /// its mods the host's session has until the host starts it, and the mods
+    /// decide the rules. Call it before the first level is provided.
+    pub fn set_rules(&mut self, rules: Arc<sim::RuleBook>) {
+        if let State::Connected(session) = &mut self.state {
+            session.rules = Arc::clone(&rules);
+        }
+        self.config.rules = rules;
+    }
+
     /// The token that takes this seat back after a timeout
     /// (`Credentials::reconnect` of a new connection): the last welcome's,
     /// or the one this client was made with; kept when a rejoin fails.

@@ -34,8 +34,8 @@ use crate::link::{self, Config, Link, LinkError, MAX_IN_FLIGHT, MAX_WINDOW_BYTES
 use crate::netem::{Conditions, Shaper, ShaperStats};
 use crate::session::msg::Message;
 use crate::wire::{
-    self, Frames, HEADER_LEN, Handshake, MAX_GAMES, MAX_GROUPS, MAX_MESSAGE, MAX_PARTS, MAX_TEXT,
-    PROOF_LEN, PROTOCOL_VERSION, Reader, SLICE, Slice, frame,
+    self, Frames, HEADER_LEN, Handshake, MAX_GAME_NAME, MAX_GAMES, MAX_GROUPS, MAX_MESSAGE,
+    MAX_PARTS, MAX_TEXT, PROOF_LEN, PROTOCOL_VERSION, Reader, SLICE, Slice, frame,
 };
 use crate::{MAX_DATAGRAM, NetTime, Peer, Transport};
 use sim::SimRng;
@@ -1602,7 +1602,7 @@ pub fn handshake() -> Probes {
     // client removes group lists until they fit, and the host still
     // refuses a different digest without naming groups.
     let game = |at: usize| GameFingerprint {
-        game: format!("{at}").repeat(MAX_TEXT),
+        game: format!("{at}").repeat(MAX_GAME_NAME),
         digest: [at as u8; 32],
         groups: vec![("g".repeat(MAX_TEXT), [0; 32]); MAX_GROUPS],
     };

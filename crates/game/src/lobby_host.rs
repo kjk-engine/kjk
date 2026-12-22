@@ -21,8 +21,8 @@
 //! The command line's hosts (`kjk host`, `cargo xtask duo`, the chain) go
 //! straight into the game, as before: `HostSpec::lobby` is `None` for them.
 
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Summary};
@@ -33,7 +33,9 @@ use ui::vm::{
     LobbySlotView, LobbyView,
 };
 use vfs::Game as Install;
+use vfs::profile::JediAcademy;
 
+use crate::profile::LoadedProfile;
 use crate::solo::OpenNet;
 use crate::ui_view::{Ui, UiIntents};
 
@@ -70,6 +72,22 @@ pub struct LobbyHost {
     changing: Option<Mutex<Receiver<Result<Chosen, String>>>>,
     /// Why the last save chosen was refused, for the feedback line.
     notice: Option<String>,
+    /// The host's mods in the session that the lobby is set to.
+    mods: HostMods,
+    /// The host's mods for the other choice about Jedi Academy
+    /// (`Lobby::ja_assets`). It is `None` when the choice does not change
+    /// them, or when the host cannot choose.
+    other_mods: Option<HostMods>,
+    /// The names of the guests who have other mods than the host in the
+    /// session that the lobby is set to.
+    differ: Vec<String>,
+}
+
+/// The mods of the host's profile in a session with Jedi Academy, or in one
+/// without it, where the mods that need it pause.
+struct HostMods {
+    /// The client-only mods that the lobby shows for the host.
+    client_only: Vec<String>,
     /// Prepared Phase 4.7 co-op lobby sync catalog for this host's active
     /// profile (after running the section 5.10 copied-room check).
     sync_plan: Option<crate::mod_sync::HostSyncPlan>,
@@ -381,41 +399,64 @@ pub fn open(
 
 /// Like [`open`], staging `profile` (for runtime rules and client-only mod
 /// metadata) and enforcing `allow_client_mods` on joining players.
+///
+/// A host whose profile has a mod that needs Jedi Academy has two lists of
+/// mods, one with Jedi Academy and one without it. The lobby knows both, so
+/// the host can switch it to Classic KOTOR and back.
 pub fn open_with_profile(
     discovery: &vfs::Discovery,
     chosen: Chosen,
     port: u16,
-    profile: Option<&crate::profile::LoadedProfile>,
+    profile: Option<&Arc<LoadedProfile>>,
     combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
-    let active_rules = profile
-        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
-        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
+    let host_has_ja = host_has_jedi_academy(discovery, profile.map(Arc::as_ref));
+    let classic = profile
+        .filter(|loaded| host_has_ja && loaded.needs_jedi_academy)
+        .map(|loaded| loaded.with_jedi_academy(JediAcademy::Off))
+        .transpose()?;
     // Open the lobby with the KOTOR campaign install alone so guests without
     // Jedi Academy can join. JA credentials are enforced at `Server::begin`
     // only when the host starts in a Real-Time + Classic session.
     let games = [chosen.game];
-    let (data, client_only_mods) =
-        crate::world_data_and_client_mods(discovery, &games, profile, status)?;
-    let advertised = if allow_client_mods {
-        client_only_mods.as_slice()
-    } else {
-        &[]
+    let mods_of = |loaded: Option<&LoadedProfile>| -> Result<_, String> {
+        let (data, client_only) =
+            crate::world_data_and_client_mods(discovery, &games, loaded, status)?;
+        let mods = HostMods {
+            client_only: client_only
+                .into_iter()
+                .filter(|_| allow_client_mods)
+                .collect(),
+            sync_plan: loaded
+                .filter(|loaded| loaded.profile.game == chosen.game)
+                .map(|loaded| sync_plan(loaded, discovery)),
+        };
+        let rules = loaded.map_or(&rules::DEFAULTS, |loaded| loaded.rules.as_ref());
+        let credentials = crate::solo::credentials_with_rules_and_client_mods(
+            "host",
+            data,
+            rules,
+            &mods.client_only,
+        )
+        .with_combat_modes(combat_modes.mode_versions());
+        Ok((credentials, mods))
     };
-    let credentials = crate::solo::credentials_with_rules_and_client_mods(
-        "host",
-        data,
-        &active_rules,
-        advertised,
-    )
-    .with_combat_modes(combat_modes.mode_versions());
+    let (credentials, mods) = mods_of(profile.map(Arc::as_ref))?;
+    let (other_side, other_mods) = match &classic {
+        Some(classic) => mods_of(Some(classic)).map(|(side, mods)| (Some(side), Some(mods)))?,
+        None => (None, None),
+    };
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
     let socket = net::netem::Netem::new(socket, crate::netem_conditions(None)?);
     let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
+    net.with_server(|server| {
+        server.set_ja_assets(host_has_ja);
+        server.set_other_side(other_side);
+    });
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
@@ -427,28 +468,13 @@ pub fn open_with_profile(
         companions = ?chosen.companions.iter().map(|c| (c.npc, c.choice)).collect::<Vec<_>>(),
         "the lobby opened"
     );
-    let sync_plan = profile
-        .filter(|loaded| loaded.profile.game == chosen.game)
-        .map(|loaded| {
-            let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
-            for skipped in &plan.skipped {
-                warn!(
-                    target: "lobby",
-                    mod_id = %skipped.mod_id,
-                    reason = %skipped.reason,
-                    "mod excluded from co-op lobby sync catalog"
-                );
-            }
-            plan
-        });
-    let mut lobby = lobby_of(&chosen, profile);
-    let host_has_ja = host_has_jedi_academy(discovery, profile);
+    let mut lobby = lobby_of(&chosen, profile.map(Arc::as_ref));
     if let Some(slot) = lobby.slots[0].as_mut() {
         slot.has_ja = host_has_ja;
     }
     lobby.ja_assets = host_has_ja;
     lobby.allow_client_mods = allow_client_mods;
-    lobby.set_client_mods(0, advertised.to_vec());
+    lobby.set_client_mods(0, mods.client_only.clone());
     Ok(LobbyHost {
         lobby,
         chosen,
@@ -460,18 +486,32 @@ pub fn open_with_profile(
         sent: None,
         changing: None,
         notice: None,
-        sync_plan,
+        mods,
+        other_mods,
+        differ: Vec::new(),
     })
+}
+
+/// The co-op lobby sync catalog of `loaded`. Each mod that it leaves out
+/// goes to the log with the reason.
+fn sync_plan(loaded: &LoadedProfile, discovery: &vfs::Discovery) -> crate::mod_sync::HostSyncPlan {
+    let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
+    for skipped in &plan.skipped {
+        warn!(
+            target: "lobby",
+            mod_id = %skipped.mod_id,
+            reason = %skipped.reason,
+            "mod excluded from co-op lobby sync catalog"
+        );
+    }
+    plan
 }
 
 /// Whether a host with `profile` hosts with Jedi Academy. A host whose profile
 /// turns it off hosts as one who does not have it.
-pub fn host_has_jedi_academy(
-    discovery: &vfs::Discovery,
-    profile: Option<&crate::profile::LoadedProfile>,
-) -> bool {
+pub fn host_has_jedi_academy(discovery: &vfs::Discovery, profile: Option<&LoadedProfile>) -> bool {
     discovery.get(Install::JediAcademy).is_some()
-        && !profile.is_some_and(crate::profile::LoadedProfile::turns_off_jedi_academy)
+        && !profile.is_some_and(LoadedProfile::turns_off_jedi_academy)
 }
 
 /// The lobby on `chosen` as it opens: the host in its slot, the saber
@@ -479,7 +519,7 @@ pub fn host_has_jedi_academy(
 /// host's settings have them, and the save's companions. The combat mode of
 /// the host's `profile` decides the saber rules when it is Jedi Academy or
 /// Advanced.
-pub fn lobby_of(chosen: &Chosen, profile: Option<&crate::profile::LoadedProfile>) -> Lobby {
+pub fn lobby_of(chosen: &Chosen, profile: Option<&LoadedProfile>) -> Lobby {
     let settings = crate::settings::Settings::read().of_profile(profile);
     let saber_rules = settings.saber_rules().name().to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
@@ -499,13 +539,57 @@ impl LobbyHost {
         self.chosen.game
     }
 
+    /// Sets the lobby to a session with Jedi Academy (`on`) or to Classic
+    /// KOTOR without it. The host's mod list follows. A guest whose mods do
+    /// not fit the session stays, and [`Self::cannot_start`] names that
+    /// guest.
+    pub fn use_jedi_academy(&mut self, on: bool) {
+        if self.lobby.ja_assets == on {
+            return;
+        }
+        self.lobby.ja_assets = on;
+        if let Some(other) = &mut self.other_mods {
+            std::mem::swap(other, &mut self.mods);
+        }
+        self.lobby.set_client_mods(0, self.mods.client_only.clone());
+        if let Some(net) = &self.net {
+            net.with_server(|server| server.switch_lobby(on));
+        }
+        self.compare_mods();
+    }
+
+    /// Finds the guests who have other mods than the host in the session
+    /// that the lobby is set to.
+    fn compare_mods(&mut self) {
+        let Some(net) = &self.net else {
+            return;
+        };
+        let refused: Vec<bool> = net.with_server(|server| {
+            (0..SLOTS)
+                .map(|slot| server.slot_refusal(slot).is_some())
+                .collect()
+        });
+        self.differ = (self.lobby.slots.iter().zip(refused))
+            .filter_map(|(slot, refused)| slot.as_ref().filter(|_| refused))
+            // The lobby says of such a guest that Jedi Academy is missing.
+            .filter(|slot| slot.has_ja || !self.lobby.ja_assets)
+            .map(|slot| slot.name.clone())
+            .collect();
+    }
+
+    /// Why the game cannot start with the guests in the lobby, for the
+    /// host's player.
+    fn cannot_start(&self) -> Option<String> {
+        ui::screens::lobby::cannot_start(&self.view())
+    }
+
     /// The host's prepared co-op lobby mod-sync catalog for this save's game,
     /// if opened with a matching profile.
     ///
     /// Live wire delivery of `SyncOffer` / `SyncChunk` messages awaits
     /// `net::session::Server` transport integration.
     pub fn sync_plan(&self) -> Option<&crate::mod_sync::HostSyncPlan> {
-        self.sync_plan.as_ref()
+        self.mods.sync_plan.as_ref()
     }
 
     /// Applies the server's lobby events, its players' delays, and a save
@@ -521,6 +605,7 @@ impl LobbyHost {
         for event in events {
             self.take_event(event);
         }
+        self.compare_mods();
         for (slot, delay) in delays {
             if let Some(Some(place)) = self.lobby.slots.get_mut(slot) {
                 place.delay_ms = delay;
@@ -610,6 +695,7 @@ impl LobbyHost {
             address: self.address.clone(),
             join_code,
             steam: self.steam,
+            other_mods: self.differ.clone(),
             ..view(&self.lobby, 0)
         }
     }
@@ -790,6 +876,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         ja_assets: lobby.ja_assets,
         host_has_ja: lobby.slots[0].as_ref().is_some_and(|slot| slot.has_ja),
         missing_ja: lobby.missing_ja_players(),
+        other_mods: Vec::new(),
         collision: collision_key(lobby.collision),
         show_replies: lobby.show_replies,
         cheats: crate::console_view::rule_key(lobby.cheats).to_string(),
@@ -811,9 +898,9 @@ fn apply(host: &mut LobbyHost, intent: &LobbyIntent, intents: &mut Vec<Intent>) 
         }
         LobbyIntent::SaberRules(rules) => {
             if rules == "classic" {
-                host.lobby.ja_assets = false;
+                host.use_jedi_academy(false);
             } else if host.lobby.slots[0].as_ref().is_some_and(|slot| slot.has_ja) {
-                host.lobby.ja_assets = true;
+                host.use_jedi_academy(true);
                 host.lobby.saber_rules = rules.clone();
                 intents.push(Intent::Setting("game.saber_rules".into(), rules.clone()));
             }
@@ -892,33 +979,25 @@ pub(crate) fn frame(world: &mut World) {
     world.resource_mut::<UiIntents>().0 = rest;
     host.send();
     match ended {
-        Some(LobbyIntent::Start) => {
-            let missing = host.lobby.missing_ja_players();
-            if host.lobby.ja_assets && !missing.is_empty() {
-                host.notice = Some(format!(
-                    "{} does not have Jedi Academy. Switch Combat Mode to Classic KOTOR (No JA) to start.",
-                    missing.join(", ")
-                ));
-                let mut ui = world.resource_mut::<Ui>();
-                ui.vm.lobby = Some(host.view());
-                if let Some(why) = host.notice.take() {
-                    ui.vm.feedback.push(why);
-                }
-                world.insert_resource(host);
-            } else {
-                start(world, host);
+        Some(LobbyIntent::Start) => match host.cannot_start() {
+            Some(why) => {
+                host.notice = Some(why);
+                show(world, host);
             }
-        }
+            None => start(world, host),
+        },
         Some(_) => leave(world, host),
-        None => {
-            let mut ui = world.resource_mut::<Ui>();
-            ui.vm.lobby = Some(host.view());
-            if let Some(why) = host.notice.take() {
-                ui.vm.feedback.push(why);
-            }
-            world.insert_resource(host);
-        }
+        None => show(world, host),
     }
+}
+
+/// Shows the lobby and its notice on the host's screen, and keeps the lobby
+/// for the next frame.
+fn show(world: &mut World, mut host: LobbyHost) {
+    let mut ui = world.resource_mut::<Ui>();
+    ui.vm.lobby = Some(host.view());
+    ui.vm.feedback.extend(host.notice.take());
+    world.insert_resource(host);
 }
 
 /// The host chose another save on the host list: guests stay, and see "The
@@ -1059,7 +1138,7 @@ pub fn headless_with_profile(
     id: &str,
     port: u16,
     guests: usize,
-    profile: Option<&crate::profile::LoadedProfile>,
+    profile: Option<&Arc<LoadedProfile>>,
     combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
@@ -1094,6 +1173,15 @@ pub fn headless_with_profile(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // No player is here to switch the lobby, so it switches by itself when a
+    // guest cannot play with Jedi Academy.
+    if host.lobby.ja_assets
+        && let Some(why) = host.cannot_start()
+    {
+        info!(target: "lobby", %why, "the lobby switches to Classic KOTOR (No JA)");
+        host.use_jedi_academy(false);
+        host.send();
+    }
     let mut net = host.net.take().ok_or("the lobby has no network")?;
     net.seat_slots(seat_slots(&host.lobby));
     net.with_server(net::session::Server::start);
@@ -1104,20 +1192,11 @@ pub fn headless_with_profile(
         host.lobby.party(),
         host.lobby.seats()
     );
-    let missing_ja = host.lobby.missing_ja_players();
-    if host.lobby.ja_assets && !missing_ja.is_empty() {
-        info!(
-            target: "lobby",
-            players = ?missing_ja,
-            "switching headless lobby to Classic KOTOR (No JA) because guests lack Jedi Academy"
-        );
-    }
-    let ja_assets = host.lobby.ja_assets && missing_ja.is_empty();
     Ok(Started {
         save,
         character: host.chosen.character.clone(),
         net,
-        ja_assets,
+        ja_assets: host.lobby.ja_assets,
     })
 }
 

@@ -684,7 +684,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             &discovery,
                             chosen,
                             port,
-                            profile.as_deref(),
+                            profile.as_ref(),
                             &context.combat_modes,
                             true,
                             &status,

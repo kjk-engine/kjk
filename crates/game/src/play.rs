@@ -708,15 +708,23 @@ pub fn load(discovery: &Discovery, options: &Options) -> Result<Loaded, String> 
     load_for(discovery, options, None, crate::stance_sets::wanted())
 }
 
-/// `load`, the stage's module planned for `players` when given (a joined
-/// player's copy of the host's module, I30 P21). The animations hold Movie
-/// Duels' stance sets when `sets` is true and they are installed. Every
-/// level of the session takes the same animations, so every level holds
-/// the same sets.
+/// A joined player's copy of its host's session. The host decides whether
+/// the session has Jedi Academy (`Options::force_stand_in`), so the
+/// `jedi_academy` of the guest's own profile does not count.
+#[derive(Clone, Copy, Debug)]
+pub struct Guest {
+    /// How many players the host's module was planned for (I30 P21). It is
+    /// `None` on a stage that is no module, such as the proving ground.
+    pub players: Option<u8>,
+}
+
+/// `load`, for a `guest` when given. The animations hold Movie Duels' stance
+/// sets when `sets` is true and they are installed. Every level of the
+/// session takes the same animations, so every level holds the same sets.
 pub fn load_for(
     discovery: &Discovery,
     options: &Options,
-    players: Option<u8>,
+    guest: Option<Guest>,
     sets: bool,
 ) -> Result<Loaded, String> {
     let script = options.moves.map(Script::parse).transpose()?;
@@ -735,7 +743,7 @@ pub fn load_for(
                 .first()
                 .is_some_and(|a| a.digests.anims == sim::motion::AnimTable::stand_in().digest())
     });
-    let follows_profile = options.replay.is_none() && players.is_none();
+    let follows_profile = options.replay.is_none() && guest.is_none();
     let profile_off = follows_profile
         && (options.profile.as_deref()).is_some_and(|loaded| loaded.turns_off_jedi_academy());
     let force_stand_in = options.force_stand_in || replay_stand_in || profile_off;
@@ -878,7 +886,7 @@ pub fn load_for(
     // later (I30 P21: a guest counts from the next module planned); a
     // save's for the players its module was planned for; a joined player's
     // for the host's count.
-    let players = players.unwrap_or_else(|| {
+    let players = guest.and_then(|guest| guest.players).unwrap_or_else(|| {
         replay
             .map(|recording| &recording.start)
             .or(saved.map(|(save, ..)| &save.snapshot))

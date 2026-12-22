@@ -218,6 +218,13 @@ impl LoadedProfile {
         Self::solved_for_with_trust(profile, base_dir, &trust_ring, &tofu, state)
     }
 
+    /// Whether these mods are the profile's mods in a session with Jedi
+    /// Academy (`ja_assets`) or without it. A mod that needs Jedi Academy
+    /// plays only in a session with it.
+    pub fn fits_session(&self, ja_assets: bool) -> bool {
+        !self.needs_jedi_academy || self.jedi_academy.is_on() == ja_assets
+    }
+
     /// This profile for a session where Jedi Academy's state is `state`. The
     /// lobby can start a session without Jedi Academy although the profile
     /// uses it, and a guest follows its host. Only a profile with a mod that
