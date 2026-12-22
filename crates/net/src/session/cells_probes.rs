@@ -16,8 +16,8 @@ use std::time::Instant;
 use sim::action::Action;
 use sim::determinism as pinned;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, Portal, PortalSpec,
-    SimId, SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, MAX_ORIGIN_MM, Portal,
+    PortalSpec, SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -123,6 +123,11 @@ fn place(rng: &mut SimRng) -> CellPlace {
     }
 }
 
+/// A place or a way of at most `most` millimetres on each axis.
+fn within_mm(rng: &mut SimRng, most: i64) -> [i64; 3] {
+    std::array::from_fn(|_| signed(rng) % (most + 1))
+}
+
 fn frame(rng: &mut SimRng) -> CellFrame {
     let kinds = [
         CellKind::Module,
@@ -130,7 +135,7 @@ fn frame(rng: &mut SimRng) -> CellFrame {
         CellKind::Interior,
         CellKind::Transit,
     ];
-    let mut frame = CellFrame::at_mm(cell(rng), std::array::from_fn(|_| signed(rng)))
+    let mut frame = CellFrame::at_mm(cell(rng), within_mm(rng, MAX_ORIGIN_MM))
         .of_kind(kinds[rng.below(4) as usize]);
     if yes(rng) {
         frame.parent = Some(cell(rng));
@@ -158,7 +163,7 @@ fn portal(rng: &mut SimRng) -> Portal {
         open: yes(rng),
     });
     for moved in &mut portal.moved {
-        moved.delta_mm = std::array::from_fn(|_| signed(rng));
+        moved.delta_mm = within_mm(rng, 4 * MAX_ORIGIN_MM);
     }
     portal
 }

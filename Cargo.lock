@@ -322,6 +322,7 @@ dependencies = [
  "level_data",
  "loose",
  "loose_wear",
+ "lz4_flex",
  "main_shader",
  "map_build",
  "miniz_oxide 0.9.1",

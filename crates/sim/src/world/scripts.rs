@@ -382,7 +382,7 @@ fn raise_by(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.leads = guest_body(view, by);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -408,7 +408,7 @@ fn raise_with(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.perception = perception;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -1661,7 +1661,7 @@ pub(super) fn scripts(
         if let Some(script) = view.hook(ObjectId(thing.0), Hook::UserDefined) {
             let mut pending = Pending::new(&script, ObjectId(thing.0));
             pending.number = damage;
-            state.pending.push(pending);
+            state.pending.push_back(pending);
         }
     }
     for &(door, by, opening) in &opened.0 {
@@ -2125,7 +2125,10 @@ pub(super) fn scripts(
     *next_id = out.ids;
     for made in &out.made {
         if let Some(script) = Hook::Spawn.of(&made.facts) {
-            scripts.state.pending.push(Pending::new(script, made.id));
+            scripts
+                .state
+                .pending
+                .push_back(Pending::new(script, made.id));
         }
     }
     scripts.made = out.made;
@@ -2914,7 +2917,7 @@ impl SimWorld {
                 if let Some(script) = hook.in_scripts(holder, scripts) {
                     let mut pending = Pending::new(script, caller);
                     pending.entering = entering;
-                    state.pending.push(pending);
+                    state.pending.push_back(pending);
                 }
             };
             queue(Hook::ModuleLoad, MODULE, None);
@@ -2985,7 +2988,11 @@ impl SimWorld {
     /// this world loaded or entered its module (`crate::reconcile`); none
     /// when it did not run.
     pub fn reconciled(&self) -> Option<&crate::reconcile::Report> {
-        self.world.resource::<super::Module>().reconciled.as_ref()
+        self.world
+            .resource::<super::Module>()
+            .arrival
+            .reconciled
+            .as_ref()
     }
 
     /// The module's saved objects reconciled with its data (`report`): its
@@ -3019,7 +3026,10 @@ impl SimWorld {
                 }
             }
         }
-        self.world.resource_mut::<super::Module>().reconciled = Some(report);
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .reconciled = Some(report);
     }
 
     /// The facts of the objects `ids` names, with each one's number and
@@ -3042,11 +3052,14 @@ impl SimWorld {
     /// The saved continuations dropped as this world loaded or entered its
     /// module, one `save-migrate` line each (`reconcile::drop_stale_code`).
     pub fn dropped_code(&self) -> &[String] {
-        &self.world.resource::<super::Module>().dropped_code
+        &self.world.resource::<super::Module>().arrival.dropped_code
     }
 
     pub(crate) fn dropped_code_with(&mut self, lines: Vec<String>) {
-        self.world.resource_mut::<super::Module>().dropped_code = lines;
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .dropped_code = lines;
     }
 
     /// Where the party stood as it entered its module, its arrival being
@@ -3055,12 +3068,13 @@ impl SimWorld {
     pub fn arrival_fallback(&self) -> Option<&str> {
         self.world
             .resource::<super::Module>()
-            .arrival_fallback
+            .arrival
+            .fallback
             .as_deref()
     }
 
     pub(crate) fn arrival_fallback_with(&mut self, line: Option<String>) {
-        self.world.resource_mut::<super::Module>().arrival_fallback = line;
+        self.world.resource_mut::<super::Module>().arrival.fallback = line;
     }
 }
 
@@ -3092,7 +3106,7 @@ fn come_alive(
     }
     for (id, facts) in placed.iter().filter(|_| spawns) {
         if let Some(script) = Hook::Spawn.of(facts) {
-            state.pending.push(Pending::new(script, ObjectId(*id)));
+            state.pending.push_back(Pending::new(script, ObjectId(*id)));
         }
     }
     let pc_level = state.pc_level();

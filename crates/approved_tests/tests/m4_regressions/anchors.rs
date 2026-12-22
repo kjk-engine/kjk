@@ -56,7 +56,9 @@ impl Ship {
             WorldConfig::one_seat(),
         ))
         .expect("room for it");
-        universe.add_portal(portal());
+        universe
+            .add_portal(portal())
+            .expect("a portal within the limits");
         assert!(universe.rehome_entity(player, A, B));
         edit(&mut universe, B, |snapshot| {
             let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == player);
@@ -284,7 +286,9 @@ fn the_inside_goes_along_when_the_ship_crosses() {
     .expect("room for it");
     let mut airlock = portal();
     airlock.cell_b = C;
-    universe.add_portal(airlock);
+    universe
+        .add_portal(airlock)
+        .expect("a portal within the limits");
     // Where the inside and the doorway are, as cell A measures them.
     let seen = |universe: &Universe, home| {
         let frames = universe.frames();

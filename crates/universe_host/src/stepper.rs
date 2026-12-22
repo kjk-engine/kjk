@@ -93,8 +93,9 @@ impl CellActivationPhase {
 
 /// Multi-cell authority world slot (`PR 4.2` upgrade of `WorldSlot`).
 ///
-/// Keeps per-cell `Level`s readable on the main thread while `Box<Universe>` is
-/// checked into the persistent `UniverseStepper` worker thread.
+/// Keeps the `Level` of every active cell readable on the main thread while
+/// `Box<Universe>` is checked into the persistent `UniverseStepper` worker thread.
+/// A level takes tens of megabytes, so it goes when its cell is stored.
 pub struct UniverseSlot {
     universe: Option<Box<Universe>>,
     levels: BTreeMap<CellId, Level>,
@@ -130,10 +131,6 @@ impl UniverseSlot {
         &self.levels
     }
 
-    pub fn register_level(&mut self, cell_id: CellId, level: Level) {
-        self.levels.insert(cell_id, level);
-    }
-
     pub fn universe(&self) -> Option<&Universe> {
         self.universe.as_deref()
     }
@@ -148,6 +145,8 @@ impl UniverseSlot {
             .take()
             .expect("UniverseSlot must be home to check into worker");
         self.primary_cell = u.primary_cell();
+        // The host may have stored cells itself while the universe was home.
+        self.levels.retain(|cell, _| u.cell(*cell).is_some());
         u
     }
 
@@ -213,6 +212,10 @@ pub struct UniverseStepped {
 
 enum UniverseWorkerEvent {
     Stepped(UniverseStepped),
+    /// The cell is active, with this level.
+    Activated(CellId, Box<Level>),
+    /// The cell is not active any more.
+    Demoted(CellId),
     CheckedOut(Box<Universe>),
     LifecycleError {
         generation: u64,
@@ -306,17 +309,16 @@ impl UniverseStepper {
     }
 
     /// Queues an in-band cell activation directly on the worker thread without
-    /// checking out the `Universe` or halting the tick loop (`B4`).
+    /// checking out the `Universe` or halting the tick loop (`B4`). The slot has
+    /// the level as soon as the host takes in that the cell is active.
     pub fn queue_activate_cell(
         &mut self,
-        slot: &mut UniverseSlot,
         cell_id: CellId,
         frame: CellFrame,
         level: Level,
         config: WorldConfig,
         digest: [u8; 32],
     ) {
-        slot.register_level(cell_id, level.clone());
         if let Some(tx) = &self.tx {
             let _ = tx.send(UniverseStepCmd::ActivateCell {
                 generation: self.generation,
@@ -398,8 +400,19 @@ impl UniverseStepper {
     }
 
     /// Takes in one event from the worker thread, adding a finished tick to `stepped`.
-    fn accept(&mut self, event: UniverseWorkerEvent, stepped: &mut Vec<UniverseStepped>) {
+    fn accept(
+        &mut self,
+        slot: &mut UniverseSlot,
+        event: UniverseWorkerEvent,
+        stepped: &mut Vec<UniverseStepped>,
+    ) {
         match event {
+            UniverseWorkerEvent::Activated(cell_id, level) => {
+                slot.levels.insert(cell_id, *level);
+            }
+            UniverseWorkerEvent::Demoted(cell_id) => {
+                slot.levels.remove(&cell_id);
+            }
             UniverseWorkerEvent::Stepped(tick) => {
                 if tick.generation == self.generation {
                     self.in_flight = self.in_flight.saturating_sub(1);
@@ -426,22 +439,22 @@ impl UniverseStepper {
     }
 
     /// Non-blocking drain of all landed ticks. Never drops an unexpected `CheckedOut` (`M8`).
-    pub fn drain(&mut self) -> Vec<UniverseStepped> {
+    pub fn drain(&mut self, slot: &mut UniverseSlot) -> Vec<UniverseStepped> {
         let mut stepped = Vec::new();
         while let Ok(event) = self.events().try_recv() {
-            self.accept(event, &mut stepped);
+            self.accept(slot, event, &mut stepped);
         }
         stepped
     }
 
     /// Waits until all currently queued `StepTick` orders have landed, or until the
     /// worker returns the universe because a tick panicked.
-    pub fn wait_all(&mut self) -> Vec<UniverseStepped> {
-        let mut stepped = self.drain();
+    pub fn wait_all(&mut self, slot: &mut UniverseSlot) -> Vec<UniverseStepped> {
+        let mut stepped = self.drain(slot);
         while self.in_flight > 0
             && let Ok(event) = self.events().recv()
         {
-            self.accept(event, &mut stepped);
+            self.accept(slot, event, &mut stepped);
         }
         stepped
     }
@@ -449,7 +462,7 @@ impl UniverseStepper {
     /// Checks the [`Universe`] back out to `slot` (e.g., on save, hard cut, or shutdown).
     /// Returns immediately if no universe is checked in (`M8`, never hangs forever!).
     pub fn check_out(&mut self, slot: &mut UniverseSlot) -> Vec<UniverseStepped> {
-        let mut stepped = self.drain();
+        let mut stepped = self.drain(slot);
         if self.checked_in
             && let Some(tx) = &self.tx
         {
@@ -458,7 +471,7 @@ impl UniverseStepper {
         while self.checked_in
             && let Ok(event) = self.events().recv()
         {
-            self.accept(event, &mut stepped);
+            self.accept(slot, event, &mut stepped);
         }
         if let Some(universe) = self.returned.take() {
             slot.put_universe(universe);
@@ -547,9 +560,15 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
             } => {
                 let cell = (generation, cell_id);
                 let done = change_cell(&mut current, &evt_tx, cell, "activating", |u| {
-                    u.activate_cell(cell_id, frame, *level, *config)
+                    // A cell that is active already keeps the level that it has.
+                    let new = u.cell(cell_id).is_none();
+                    u.activate_cell(cell_id, frame, (*level).clone(), *config)?;
+                    Ok(new)
                 });
-                if done.is_some() {
+                if let Some(new) = done {
+                    if new {
+                        let _ = evt_tx.send(UniverseWorkerEvent::Activated(cell_id, level));
+                    }
                     pending_activate_us =
                         pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);
                     pending_lifecycle.push(RecordedCellLifecycle::ActivateCell {
@@ -569,6 +588,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                         .map(|()| u.incremental_stash().universe_digest())
                 });
                 if let Some(digest) = done {
+                    let _ = evt_tx.send(UniverseWorkerEvent::Demoted(cell_id));
                     pending_demote_us =
                         pending_demote_us.saturating_add(t0.elapsed().as_micros() as u64);
                     pending_lifecycle.push(RecordedCellLifecycle::DemoteCell {

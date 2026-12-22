@@ -12,9 +12,12 @@
 //! - for any other value the last cell that changed it wins.
 //!
 //! What the party has can be taken once. Two cells can each spend the same 100
-//! credits or use the same medpac in one tick. [`Taken`] finds this before the
+//! credits or use the same medpac in one tick. A script counts by reading a
+//! global and writing it back, so two cells can also count to the same number,
+//! or both give a reward that a global guards. [`Taken`] finds this before the
 //! second cell is merged, and that cell does its tick again with what the first
-//! left (`Universe::merge`).
+//! left (`Universe::merge`). A cell that only reads a global that another one
+//! changes does not.
 //!
 //! The result does not depend on the order the cells stepped in. Each struct
 //! is taken apart field by field, so a new field does not compile until it is
@@ -33,11 +36,12 @@ use sim_world::kv::KvNamespace;
 use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::ActiveSimModes;
 use sim_world::party::PartyState;
-use sim_world::{CampaignIntent, Rules, SharedSections, UniversePartyView};
+use sim_world::{CampaignIntent, CampaignOverlay, Rules, SharedSections, UniversePartyView};
 
 use crate::campaign::CampaignState;
+use crate::cell_world::CellWorld;
 use crate::components::ModComponentTables;
-use crate::inventory::{Item, Items};
+use crate::inventory::{Item, Items, PARTY};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
 use crate::script::dialogue::{Talk, TalkCampaign};
@@ -722,6 +726,33 @@ impl Fold {
     }
 }
 
+/// Joins the stacks that the party got in `cell` with equal ones
+/// that it got in the cells merged before, as one cell does when the party gets
+/// something twice.
+pub(crate) fn join_stacks(base: &CampaignState, cell: &CellWorld, out: &mut CampaignState) {
+    let state = cell.sim().script_state();
+    let (base, items) = (&base.scripts.items, &state.items);
+    let Some(library) = cell
+        .sim()
+        .level()
+        .scripts()
+        .filter(|_| base.stamp() != items.stamp())
+    else {
+        return;
+    };
+    let carried = |all: &Items, id: u32| {
+        (all.get(&id)).is_some_and(|item| item.holder == PARTY && item.slot.is_none())
+    };
+    for (id, item) in items.held_by(PARTY) {
+        if carried(items, id) && !carried(base, id) {
+            let facts = state.item_facts(library.items(), &item.template);
+            let most = facts.map_or(1, |facts| facts.stacking);
+            let others = |other| !carried(items, other);
+            (out.scripts.items).add_to(id, PARTY, most, others);
+        }
+    }
+}
+
 /// The items of `base` that `cell` changed, each with whether it only added to
 /// the stack.
 fn changed_items<'a>(
@@ -742,33 +773,111 @@ fn changed_items<'a>(
     })
 }
 
-/// The items that the cells merged so far in this tick changed.
+/// Whether a global that was `was` reads as `value`. One that nobody set reads
+/// as 0, false, an empty text or the origin.
+fn same_global<V: PartialEq + Default>(was: Option<&V>, value: &V) -> bool {
+    was.map_or_else(|| *value == V::default(), |was| was == value)
+}
+
+/// The lowercase names of the globals that read differently in `base` and in
+/// `cell`.
+fn changed_globals<'a, V: PartialEq + Default>(
+    base: &'a BTreeMap<String, V>,
+    cell: &'a BTreeMap<String, V>,
+) -> impl Iterator<Item = String> + use<'a, V> {
+    let changed = [(base, cell), (cell, base)]
+        .into_iter()
+        .flat_map(|(one, other)| {
+            (other.iter()).filter(|(name, value)| !same_global(one.get(*name), value))
+        });
+    changed.map(|(name, _)| name.to_ascii_lowercase())
+}
+
+/// The lowercase name of the global that `intent` changes, if it does.
+fn intended_global(base: &CampaignScriptState, intent: &CampaignIntent) -> Option<String> {
+    use crate::script::global;
+    let (name, same) = match intent {
+        CampaignIntent::SetGlobalNumber { name, value } => {
+            (name, same_global(global(&base.numbers, name), value))
+        }
+        CampaignIntent::AddGlobalNumber { name, delta } => (name, *delta == 0),
+        CampaignIntent::SetGlobalBool { name, value } => {
+            (name, same_global(global(&base.booleans, name), value))
+        }
+        CampaignIntent::SetGlobalString { name, value } => {
+            (name, same_global(global(&base.strings, name), value))
+        }
+        CampaignIntent::SetGlobalLocation {
+            name, pos, facing, ..
+        } => {
+            let place = (*pos, *facing);
+            (name, same_global(global(&base.places, name), &place))
+        }
+        _ => return None,
+    };
+    (!same).then(|| name.to_ascii_lowercase())
+}
+
+/// What one cell changed in a tick.
+pub(crate) struct Changes {
+    /// What it asked for.
+    pub intents: Vec<CampaignIntent>,
+    /// Each item with whether the cell only added to its stack.
+    items: Vec<(u32, bool)>,
+    /// By lowercase name. Two globals of different types with the same name
+    /// count as one.
+    globals: BTreeSet<String>,
+}
+
+impl Changes {
+    /// What the cell in `world` changed since it got `base`. This takes its
+    /// intents.
+    pub fn of(base: &CampaignState, world: &mut World) -> Changes {
+        let intents = std::mem::take(&mut *world.resource_mut::<CampaignOverlay>()).intents;
+        let (base, cell) = (&base.scripts, &world.resource::<Scripts>().state);
+        let mut globals: BTreeSet<_> = (intents.iter())
+            .filter_map(|intent| intended_global(base, intent))
+            .collect();
+        globals.extend(changed_globals(&base.numbers, &cell.numbers));
+        globals.extend(changed_globals(&base.booleans, &cell.booleans));
+        globals.extend(changed_globals(&base.strings, &cell.strings));
+        globals.extend(changed_globals(&base.places, &cell.places));
+        Changes {
+            items: changed_items(&base.items, &cell.items).collect(),
+            globals,
+            intents,
+        }
+    }
+}
+
+/// What the cells merged so far in this tick changed.
 #[derive(Default)]
 pub(crate) struct Taken {
     /// True while every cell that changed the item only added to its stack.
     items: BTreeMap<u32, bool>,
+    globals: BTreeSet<String>,
 }
 
 impl Taken {
-    /// Adds the items that the cell in `world` changed since it got `base`.
-    pub fn note(&mut self, base: &CampaignState, world: &World) {
-        let cell = &world.resource::<Scripts>().state.items;
-        for (id, added) in changed_items(&base.scripts.items, cell) {
-            *self.items.entry(id).or_insert(true) &= added;
+    /// Adds what one more cell changed.
+    pub fn note(&mut self, changes: &Changes) {
+        for (id, added) in &changes.items {
+            *self.items.entry(*id).or_insert(true) &= added;
         }
+        self.globals.extend(changes.globals.iter().cloned());
     }
 
-    /// Whether the cell in `world` took what the cells before it already took.
-    /// All of them got the campaign `base`, and those before left it as `now`.
-    /// `intents` are the cell's.
+    /// Whether `cell`, which did `changes`, took what the cells before it
+    /// already took. All of them got the campaign `base`, and those before left
+    /// it as `now`.
     pub fn again(
         &self,
+        changes: &Changes,
         base: &CampaignState,
-        world: &World,
-        intents: &[CampaignIntent],
+        cell: &CellWorld,
         now: &CampaignState,
     ) -> bool {
-        let cell = &world.resource::<Scripts>().state;
+        let cell = cell.sim().script_state();
         let (base, now) = (&base.scripts, &now.scripts);
         let mut amounts = [
             (base.gold, cell.gold, now.gold),
@@ -779,7 +888,7 @@ impl Taken {
             let [was, is, left] = [was, is, left].map(i64::from);
             (left < was, left + is - was)
         });
-        for intent in intents {
+        for intent in &changes.intents {
             let deltas = match intent {
                 CampaignIntent::GoldDelta(gold) => [*gold, 0, 0],
                 CampaignIntent::ResourceDelta {
@@ -793,12 +902,13 @@ impl Taken {
             }
         }
         let overdrawn = |(less, after): (bool, i64)| less && after < 0;
-        let taken_twice = |(id, added): (u32, bool)| {
-            let others = self.items.get(&id);
-            others.is_some_and(|only_added| !(added && *only_added))
+        let taken_twice = |(id, added): &(u32, bool)| {
+            let others = self.items.get(id);
+            others.is_some_and(|only_added| !(*added && *only_added))
         };
         amounts.into_iter().any(overdrawn)
-            || changed_items(&base.items, &cell.items).any(taken_twice)
+            || changes.items.iter().any(taken_twice)
+            || !changes.globals.is_disjoint(&self.globals)
     }
 }
 

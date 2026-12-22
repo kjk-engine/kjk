@@ -117,6 +117,37 @@ impl Versions {
         prerelease: None,
     };
 
+    /// The numbers that this build writes into its files.
+    pub const WRITTEN: Versions = Versions {
+        save: crate::save::VERSION,
+        snapshot: crate::snapshot::VERSION,
+        pack: crate::pack::VERSION,
+        prerelease: None,
+    };
+
+    pub fn encode(self, out: &mut Writer) {
+        for version in [self.save, self.snapshot, self.pack] {
+            out.u32(version);
+        }
+    }
+
+    /// Reads what [`Self::encode`] wrote. This build has to be able to read each
+    /// of the three formats.
+    pub fn decode(input: &mut ByteReader) -> Result<Self, DecodeError> {
+        let mut read = |what, limits| {
+            let at = input.at();
+            let version = input.u32()?;
+            input.within(what, version, limits, at)
+        };
+        use crate::{pack, save, snapshot};
+        Ok(Versions {
+            save: read("the save format", save::OLDEST..=save::VERSION)?,
+            snapshot: read("the snapshot format", snapshot::OLDEST..=snapshot::VERSION)?,
+            pack: read("the pack format", pack::OLDEST..=pack::VERSION)?,
+            prerelease: None,
+        })
+    }
+
     fn of(&mut self, format: Stored) -> &mut u32 {
         match format {
             Stored::Save => &mut self.save,

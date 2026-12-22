@@ -72,7 +72,8 @@ fn two_cell_universe(seats: u8) -> Universe {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 
@@ -363,7 +364,6 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
     for tick in 1..=100u64 {
         if tick == 10 {
             stepper.queue_activate_cell(
-                &mut slot,
                 CellId(1),
                 CellFrame::at_units(CellId(1), [200, 0, 64]),
                 Level::arena(),
@@ -373,7 +373,6 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         }
         if tick == 30 {
             stepper.queue_activate_cell(
-                &mut slot,
                 CellId(2),
                 CellFrame::at_units(CellId(2), [400, 0, 128]),
                 Level::arena(),
@@ -394,7 +393,7 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         stepper.queue_step(tick, ti, 8, StepReason::Authority);
     }
 
-    let landed = stepper.wait_all();
+    let landed = stepper.wait_all(&mut slot);
     if landed.len() != 100 {
         return Err(format!(
             "M4-15: expected 100 landed ticks, got {}",
@@ -494,15 +493,16 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         ("Standard-2cell", &standard, 2u8),
         ("High", &high, 3u8),
     ] {
-        let mode = UniverseMode::multi_cell(expected_cap);
-        let cfg = StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu);
+        let cfg = UniverseMode::multi_cell(expected_cap)
+            .and_then(|mode| StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu))
+            .map_err(|e| format!("M4-17/{label}: {e}"))?;
         if cfg.max_active_cells != expected_cap {
             return Err(format!(
                 "M4-17/{label}: expected cap {expected_cap}, got {}",
                 cfg.max_active_cells
             ));
         }
-        if cfg.effective_unload_m() < cfg.effective_preload_m() * 1.35 - 1e-4 {
+        if cfg.r_unload_m < cfg.r_preload_m * 1.35 - 1e-4 {
             return Err(format!("M4-17/{label}: R_unload < 1.35 * R_preload"));
         }
 

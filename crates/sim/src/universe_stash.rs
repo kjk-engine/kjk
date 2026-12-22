@@ -15,12 +15,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sim_core::universe::{CellFrame, CellKind, FrameMotion, TimeRule};
-use sim_core::{CellId, DecodeError, SimId};
+use sim_core::{CellId, DecodeError, OutOfLimits, SimId, within};
 
-use crate::cell_world::CellSources;
-use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
-use crate::snapshot::Snapshot;
+use crate::cell_world::{CellSources, CellState};
 use crate::wire::{Reader, Versions, Writer};
+
+/// How many bytes a stored cell takes at most when it is unpacked. A large
+/// module takes about 1 MiB. A damaged file cannot ask for more memory.
+pub const MAX_CELL_BYTES: usize = 64 << 20;
+
+/// Checks the unpacked size of a stored cell.
+fn check_size(bytes: usize) -> Result<(), OutOfLimits> {
+    let what = "the unpacked size of a stored cell in bytes";
+    within(what, bytes, 0..=MAX_CELL_BYTES).map(drop)
+}
 
 /// One demoted cell's unified, LZ4-compressed, integrity-hashed stash record (`H2` / `M13` / `S14`).
 #[derive(Clone, Debug)]
@@ -31,7 +39,7 @@ pub struct StashedCellEntry {
     /// The numbers it never gave out stay with it, so it can come back when the
     /// campaign has none left to lease.
     pub sources: CellSources,
-    /// LZ4-compressed `(Snapshot || CellScriptState)` bytes (size-prepended).
+    /// LZ4-compressed `(Versions || CellState)` bytes (size-prepended).
     pub compressed_bytes: Arc<[u8]>,
     /// BLAKE3 digest of the uncompressed payload (computed once on demotion!).
     pub digest: [u8; 32],
@@ -41,44 +49,32 @@ pub struct StashedCellEntry {
 
 impl StashedCellEntry {
     /// Encodes, hashes, and LZ4-compresses ONLY this single cell (`O(1)` in total stashed cell count!).
+    /// It fails when the cell is so large that [`Self::decompress`] would refuse it.
     pub fn compress(
         cell_id: CellId,
         frame: CellFrame,
         module_name: String,
-        snapshot: &Snapshot,
-        cell_scripts: &CellScriptState,
+        state: &CellState,
         sources: CellSources,
-    ) -> Self {
+    ) -> Result<Self, OutOfLimits> {
         let mut payload = Writer::default();
-        // M5 (Opus review): record the wire format versions inside every stashed
-        // cell so future format bumps decode historical stashes accurately.
-        payload.u32(crate::snapshot::FORMAT);
-        payload.u32(Versions::THIS_BUILD.save);
-        payload.u32(Versions::THIS_BUILD.pack);
-        // M4 (Opus review): strip the legacy campaign-wide `snapshot.stash` before
-        // per-cell encoding so demotion stays strictly O(1) even with 45+ visited modules!
-        let mut cell_snap = snapshot.clone();
-        cell_snap.stash = crate::snapshot::Stash::default();
-        let snap_bytes = cell_snap.encode();
-        payload.section(&snap_bytes);
-        // Encode unified `CellScriptState` by joining with a blank `CampaignScriptState`
-        // so it uses the exact versioned `script::State` encoder (`M13`).
-        let full_scripts =
-            ScriptState::join_campaign_cell(CampaignScriptState::default(), cell_scripts.clone());
-        let mut script_writer = Writer::default();
-        full_scripts.encode(&mut script_writer);
-        payload.section(&script_writer.0);
+        // A later build reads the cell with these.
+        Versions::WRITTEN.encode(&mut payload);
+        for bytes in state.encode() {
+            payload.section(&bytes);
+        }
+        check_size(payload.0.len())?;
 
         let digest = *blake3::hash(&payload.0).as_bytes();
         let compressed = lz4_flex::compress_prepend_size(&payload.0);
-        let ids_end = snapshot
+        let ids_end = (state.snapshot)
             .entities
             .iter()
             .map(|e| e.id.0.saturating_add(1))
             .max()
             .unwrap_or(0);
 
-        Self {
+        Ok(Self {
             cell_id,
             frame,
             module_name,
@@ -86,18 +82,16 @@ impl StashedCellEntry {
             compressed_bytes: Arc::from(compressed.into_boxed_slice()),
             digest,
             ids_end,
-        }
+        })
     }
 
-    /// Decompresses, verifies BLAKE3 integrity, and restores `(Snapshot, CellScriptState)`.
-    pub fn decompress(&self) -> Result<(Snapshot, CellScriptState), DecodeError> {
-        let raw = lz4_flex::decompress_size_prepended(&self.compressed_bytes).map_err(|_| {
-            DecodeError::Invalid {
-                format: "StashedCellEntry",
-                what: "lz4 payload",
-                at: 0,
-            }
-        })?;
+    /// Decompresses, verifies BLAKE3 integrity, and restores the [`CellState`].
+    pub fn decompress(&self) -> Result<CellState, DecodeError> {
+        let mut packed = Reader::new("StashedCellEntry", &self.compressed_bytes);
+        let size = packed.u32()? as usize;
+        check_size(size).map_err(|broken| packed.beyond(broken, 0))?;
+        let raw = lz4_flex::decompress(packed.rest(), size)
+            .map_err(|_| packed.invalid("lz4 payload", 0))?;
         let actual = *blake3::hash(&raw).as_bytes();
         if actual != self.digest {
             return Err(DecodeError::Invalid {
@@ -106,27 +100,11 @@ impl StashedCellEntry {
                 at: 0,
             });
         }
-        let mut r = Reader::new("StashedCellEntry", &raw).with_versions(Versions::THIS_BUILD);
-        let snap_ver = r.u32()?;
-        let save_ver = r.u32()?;
-        let pack_ver = r.u32()?;
-        let recorded_versions = Versions {
-            save: save_ver,
-            snapshot: snap_ver,
-            pack: pack_ver,
-            prerelease: None,
-        };
-        let snap_len = r.u32()? as usize;
-        let snap_bytes = r.take(snap_len)?;
-        let snapshot = Snapshot::decode(snap_bytes)?;
-        let script_len = r.u32()? as usize;
-        let script_bytes = r.take(script_len)?;
-        let mut sr =
-            Reader::new("StashedCellEntry.scripts", script_bytes).with_versions(recorded_versions);
-        let script_state = ScriptState::decode(&mut sr)?;
-        let (_, cell_scripts) = script_state.split_campaign_cell();
+        let mut r = Reader::new("StashedCellEntry", &raw);
+        let versions = Versions::decode(&mut r)?;
+        let state = [r.section()?, r.section()?];
         r.finish()?;
-        Ok((snapshot, cell_scripts))
+        CellState::decode(state, versions)
     }
 
     pub(crate) fn encode_wire(&self, out: &mut Writer) {
@@ -228,8 +206,11 @@ impl IncrementalStash {
         let count = input.u32()? as usize;
         let mut entries = BTreeMap::new();
         for _ in 0..count {
+            let at = input.at();
             let entry = StashedCellEntry::decode_wire(input)?;
-            entries.insert(entry.cell_id, entry);
+            if entries.insert(entry.cell_id, entry).is_some() {
+                return Err(input.invalid("stored cell (it is there twice)", at));
+            }
         }
         Ok(Self { entries })
     }
@@ -272,6 +253,7 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         what,
         at,
     };
+    let at = input.at();
     let id = CellId(input.u32()?);
     let parent = match input.u8()? {
         0 => None,
@@ -305,7 +287,7 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         input.u32()? as i32,
         input.u32()? as i32,
     ];
-    Ok(CellFrame {
+    let frame = CellFrame {
         id,
         parent,
         kind,
@@ -315,5 +297,6 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         time,
         rebase_count,
         moved_steps,
-    })
+    };
+    frame.checked().map_err(|broken| input.beyond(broken, at))
 }

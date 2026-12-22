@@ -53,7 +53,9 @@ fn at_the_doorway(open: bool, enemy: f32) -> (Universe, SimId) {
     };
     let frame = |id, place: usize| CellFrame::at_units(id, [APART * place as i32, 0, 0]);
     let mut universe = universe_of(&arenas(&[A, B]), config, frame);
-    universe.add_portal(PortalSpec { open, ..portal() });
+    universe
+        .add_portal(PortalSpec { open, ..portal() })
+        .unwrap();
     let player = avatar(&mut universe, Seat(0));
     edit(&mut universe, A, |cell| {
         *origin(cell, player) = [60.0, 0.0, 40.0];

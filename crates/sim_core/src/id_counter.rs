@@ -68,6 +68,18 @@ impl IdKind {
     }
 }
 
+/// Two places have the same number to give out, so two things could get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdsShared(pub IdKind);
+
+impl std::fmt::Display for IdsShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "two runs of {} ids overlap", self.0.name())
+    }
+}
+
+impl std::error::Error for IdsShared {}
+
 /// The campaign has no whole block of this kind left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdsExhausted(pub IdKind);
@@ -272,6 +284,11 @@ impl CellIds {
         item: ItemIds::EMPTY,
         effect: EffectIds::EMPTY,
     };
+
+    /// The runs of each kind, in the order of [`IdKind::ALL`].
+    const fn runs(&self) -> [[IdSpan; SPANS]; IdKind::ALL.len()] {
+        [self.entity.spans, self.item.spans, self.effect.spans]
+    }
 
     /// Whether something could not be made since the last lease, because no
     /// number of its kind was left.
@@ -484,11 +501,39 @@ impl CampaignIdAllocator {
         entities.and(items).and(effects)
     }
 
+    /// Whether every number that is left is in one place only: in one run of
+    /// one of the `cells`, or among those that can be leased.
+    pub fn check_apart<'a>(
+        &self,
+        cells: impl IntoIterator<Item = &'a CellIds>,
+    ) -> Result<(), IdsShared> {
+        let mut all = self.kinds.clone().map(|unleased| {
+            let rest = IdSpan {
+                next: unleased.top,
+                end: u32::MAX,
+            };
+            let mut runs = unleased.free;
+            runs.push(rest);
+            runs
+        });
+        for ids in cells {
+            for (all, runs) in all.iter_mut().zip(ids.runs()) {
+                all.extend(runs.into_iter().filter(|run| run.left() > 0));
+            }
+        }
+        for (kind, runs) in IdKind::ALL.into_iter().zip(&mut all) {
+            runs.sort_unstable_by_key(|run| run.next);
+            if !runs.is_sorted_by(|before, after| before.end <= after.next) {
+                return Err(IdsShared(kind));
+            }
+        }
+        Ok(())
+    }
+
     /// Takes back every number that a cell never gave out, because the cell is
     /// gone for good.
     pub fn give_back(&mut self, ids: &CellIds) {
-        let runs = [ids.entity.spans, ids.item.spans, ids.effect.spans];
-        for (unleased, runs) in self.kinds.iter_mut().zip(runs) {
+        for (unleased, runs) in self.kinds.iter_mut().zip(ids.runs()) {
             for run in runs {
                 unleased.give_back(run);
             }

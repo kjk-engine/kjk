@@ -12,8 +12,8 @@ use sim::rng::SimRng;
 use sim::script::State;
 use sim::script::dialogue::Pick;
 use sim::{
-    CellFrame, CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate, Universe, UniverseMode, WorldConfig, buttons,
+    CampaignIntent, CellFrame, CellId, CellWorld, Command, EntityState, Level, Seat, SimWorld,
+    Snapshot, StepReason, TickInput, TickRate, Universe, UniverseMode, WorldConfig, buttons,
 };
 use vfs::Game;
 
@@ -111,8 +111,8 @@ fn walk(tick: u64, classic: bool) -> TickInput {
 
 /// What a restless player does in `tick`. It holds random keys for a while,
 /// sends nothing in some ticks, and does random things to random objects. It
-/// cannot die, and it calls up creatures of the module to fight.
-fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
+/// cannot die, and it calls up creatures of the module to fight if `calls_up`.
+fn rush(tick: u64, classic: bool, level: &Level, calls_up: bool) -> TickInput {
     let mut input = TickInput::default();
     if tick == 1 {
         switch_mode(&mut input, classic);
@@ -153,7 +153,8 @@ fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
         let foe = foes.get(now.below(foes.len().max(1) as u32) as usize);
         let object = now.below(module.placements.len().max(1) as u32) as ObjectIndex;
         let action = match now.below(12) {
-            0..3 => foe.map(|foe| Action::Arena(ArenaOrder::Spawn(foe.to_string()))),
+            0..3 => (foe.filter(|_| calls_up))
+                .map(|foe| Action::Arena(ArenaOrder::Spawn(foe.to_string()))),
             3 => Some(Action::SwitchWeapons),
             4 => Some(Action::Holster),
             5 => Some(Action::Open(object)),
@@ -176,6 +177,13 @@ fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
         input.act(Seat(0), Action::DialogPick(Pick::Reply(0)));
     }
     input
+}
+
+/// How many characters are alive in `after` that `before` does not have.
+fn called_up(before: &Snapshot, after: &Snapshot) -> usize {
+    let alive = |entity: &&EntityState| entity.fighter.as_ref().is_some_and(Fighter::alive);
+    let alive = after.entities.iter().filter(alive);
+    alive.filter(|one| before.get(one.id).is_none()).count()
 }
 
 /// How many characters of `snapshot` are as `is` asks.
@@ -204,6 +212,8 @@ fn wounds(before: &Snapshot, after: &Snapshot) -> usize {
 /// time it does something else, and then it goes back. Both cells have to be
 /// the same after every tick.
 fn do_ticks_again(ticks: u64) {
+    /// The player calls up nobody while this many of those it called up live.
+    const CROWD: usize = 60;
     in_every_module(|start, classic| {
         let [mut once, mut twice] = [start.cell(), start.cell()];
         let mode = if classic { "Classic" } else { "real-time" };
@@ -218,11 +228,12 @@ fn do_ticks_again(ticks: u64) {
 
             let campaign = twice.extract_campaign();
             // A universe has this snapshot from the tick before.
-            twice.shared_snapshot();
+            let before = twice.shared_snapshot();
+            let room = called_up(&start.snapshot, &before) < CROWD;
             let begin = Instant::now();
             let point = twice.rewind_point(at);
             keeping += begin.elapsed();
-            let mut other = rush(tick + 137, classic, &start.level);
+            let mut other = rush(tick + 137, classic, &start.level, room);
             if tick.is_multiple_of(50) {
                 switch_mode(&mut other, !classic);
             }
@@ -231,9 +242,8 @@ fn do_ticks_again(ticks: u64) {
             twice.rewind(point, &campaign, &campaign);
             going_back += begin.elapsed();
 
-            let input = rush(tick, classic, &start.level);
+            let input = rush(tick, classic, &start.level, room);
             let context = format!("{} in {mode} mode, tick {tick}", start.name);
-            let before = once.shared_snapshot();
             assert_eq!(go(&mut once, &input), go(&mut twice, &input), "{context}");
             let after = once.shared_snapshot();
             wounded += wounds(&before, &after);
@@ -313,7 +323,8 @@ fn one_cell_step_times() {
 /// is in the first one.
 fn cells_of(starts: &[Start], cells: u32) -> Universe {
     let mut universe = Universe::from_single_cell(starts[0].cell(), 1);
-    universe.set_mode(UniverseMode::multi_cell(cells as u8));
+    let mode = UniverseMode::multi_cell(cells as u8).expect("at most 16");
+    universe.set_mode(mode).expect("one cell is active");
     for number in 1..cells {
         let start = &starts[number as usize % starts.len()];
         let id = CellId(number);
@@ -325,6 +336,71 @@ fn cells_of(starts: &[Start], cells: u32) -> Universe {
     universe
 }
 
+/// The modules of each game that is installed, with the name of the game.
+fn starts_of_each_game() -> Vec<(Game, Vec<Start>)> {
+    approved_tests::init_stage_plugins();
+    let discovery = approved_tests::discovery();
+    let mut games = Vec::new();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        let modules = MODULES.iter().filter(|(of, _)| *of == game);
+        let starts: Vec<Start> = modules
+            .filter_map(|(game, name)| Start::of(&discovery, *game, name).ok())
+            .collect();
+        if starts.is_empty() {
+            println!("{game:?} skipped: it is not installed");
+        } else {
+            games.push((game, starts));
+        }
+    }
+    games
+}
+
+/// Every cell spends a credit in the same tick, again and again. When the party
+/// has one credit for each cell, nobody has to go back. When it has only one,
+/// every cell but the first goes back and does the tick again. The test prints
+/// how long a tick takes both ways.
+#[test]
+#[ignore = "prints times"]
+fn every_cell_takes_the_same_thing() {
+    const TICKS: u64 = 1_500;
+    for (game, starts) in starts_of_each_game() {
+        for (cells, classic) in [(3, false), (3, true), (16, false), (16, true)] {
+            let measure = |credits: u32| {
+                let mut universe = cells_of(&starts, cells);
+                let mut times = Vec::new();
+                for tick in 1..=TICKS {
+                    universe.with_cell_script_state_mut(CellId::ROOT, |state| {
+                        state.gold = credits as i32;
+                    });
+                    for cell in universe.active_cell_ids() {
+                        universe.queue_cell_intent(cell, CampaignIntent::GoldDelta(-1));
+                    }
+                    let at = starts[0].snapshot.tick + tick;
+                    let (input, msec) = (walk(tick, classic), TickRate::default().msec(tick));
+                    let begin = Instant::now();
+                    universe.step(at, &input, msec, StepReason::Authority);
+                    times.push(begin.elapsed().as_secs_f64() * 1e6);
+                    assert_eq!(universe.campaign().scripts.gold, 0, "tick {tick}");
+                }
+                times.sort_by(f64::total_cmp);
+                // Other programs on the machine make single ticks slow.
+                let times = [0, times.len() / 10, times.len() / 2].map(|at| times[at]);
+                (universe.redone_ticks(), times)
+            };
+            for (credits, redone) in [(cells, 0), (1, u64::from(cells - 1) * TICKS)] {
+                let (count, [least, tenth, middle]) = measure(credits);
+                assert_eq!(count, redone, "{credits} credits for {cells} cells");
+                println!(
+                    "{game:?}, {cells} cells{}, {} cells go back: least {least:.0} us, \
+                     1 of 10 ticks below {tenth:.0} us, middle {middle:.0} us",
+                    if classic { " in Classic mode" } else { "" },
+                    count / TICKS,
+                );
+            }
+        }
+    }
+}
+
 /// Experiment E4 of the M4 follow-up plan. The same cells step one after the
 /// other and side by side. They end every tick the same, and the test prints
 /// how long both take.
@@ -333,17 +409,7 @@ fn cells_of(starts: &[Start], cells: u32) -> Universe {
 fn many_cells_step_side_by_side() {
     const BLOCKS: usize = 40;
     const TICKS: u64 = 50;
-    approved_tests::init_stage_plugins();
-    let discovery = approved_tests::discovery();
-    for game in [Game::Kotor1, Game::Kotor2] {
-        let modules = MODULES.iter().filter(|(of, _)| *of == game);
-        let starts: Vec<Start> = modules
-            .filter_map(|(game, name)| Start::of(&discovery, *game, name).ok())
-            .collect();
-        if starts.is_empty() {
-            println!("{game:?} skipped: it is not installed");
-            continue;
-        }
+    for (game, starts) in starts_of_each_game() {
         for (cells, classic) in [2, 4, 8, 16].into_iter().zip([false, true].iter().cycle()) {
             let [mut one_by_one, mut together] = [(); 2].map(|()| cells_of(&starts, cells));
             one_by_one.set_threads(1);

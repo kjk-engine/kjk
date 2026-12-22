@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use fmt_odyssey::ncs::{Const, Op};
+use script_ncs::vm::ObjectId;
 use sim::action::{Action, Workbench};
 use sim::inventory::workshop::{self, Recipe, Workshop};
 use sim::inventory::{Catalog, FIRST_ITEM, ItemFacts, Items, PARTY, Terms, Trade};
@@ -13,9 +13,7 @@ use sim::rng::SimRng;
 use sim::script::{MODULE, global};
 use sim::{CampaignIntent, CellId, Command, Seat, SnapshotHash, StepReason, TickInput, Universe};
 
-use crate::{
-    A, B, C, avatar, call, commoner, item, move_over, run_script, scripted, step, universe,
-};
+use crate::{A, B, C, avatar, commoner, item, move_over, run_script, scripted, step, universe};
 
 /// An item that stacks, and one that does not. Each is worth one credit in a
 /// store and one component at a workbench.
@@ -193,12 +191,7 @@ impl Market {
             tables: [(workshop::BENCH.to_string(), vec![recipe])].into(),
             ..Workshop::default()
         };
-        let counts = vec![
-            Op::Const(Const::Int(1)),
-            Op::Const(Const::String(b"RUNS".to_vec())),
-            call(4, 2),
-        ];
-        let library = scripted([("counts", counts)])
+        let library = scripted([("counts", r#"IncrementGlobalNumber("RUNS", 1);"#)])
             .with_items(Catalog::new([facts(PART, 100), facts(GEM, 1)]))
             .with_workshop(workshop);
         let level = approved_tests::proving_ground().with_scripts(library);
@@ -294,8 +287,9 @@ impl Market {
 }
 
 /// Two players do a deal in the same tick. The cell with the higher number does
-/// the tick again when the other took what it needs. A script that ran in both
-/// tries counts once, and what was queued before the tick counts once.
+/// the tick again when the other took what it needs. A script of that cell then
+/// ran in both tries and counts once, and what was queued before the tick
+/// counts once.
 #[test]
 fn two_cells_cannot_take_the_same_thing() {
     type Picks = fn(&Market, usize) -> Deal;
@@ -405,21 +399,106 @@ fn two_cells_cannot_take_the_same_thing() {
                 0,
                 "{name}, before the deals"
             );
-            for cell in [A, B] {
-                run_script(&mut market.universe, cell, "counts", MODULE);
-                let more = CampaignIntent::AddGlobalNumber {
-                    name: "QUEUED".into(),
-                    delta: 1,
-                };
-                assert!(market.universe.queue_cell_intent(cell, more));
-            }
+            run_script(&mut market.universe, B, "counts", MODULE);
+            let more = CampaignIntent::AddGlobalNumber {
+                name: "QUEUED".into(),
+                delta: 1,
+            };
+            assert!(market.universe.queue_cell_intent(B, more));
             let deals = [0, 1].map(|who| Some(picks[who](&market, who)));
             let (got, _) = market.trade(&deals, reversed);
             assert_eq!(got, expected, "{name}");
             assert_eq!(market.universe.redone_ticks(), redone, "{name}");
             let numbers = &market.universe.campaign().scripts.numbers;
             let counted = ["RUNS", "QUEUED"].map(|name| global(numbers, name).copied());
-            assert_eq!(counted, [Some(2); 2], "{name}");
+            assert_eq!(counted, [Some(1); 2], "{name}");
+        }
+    }
+}
+
+/// The party gets its first item of a kind in two cells in the same tick. It
+/// then has one stack of two, as when both came in one cell.
+#[test]
+fn two_first_items_of_a_kind_are_one_stack() {
+    for reversed in [false, true] {
+        let mut market = Market::open(&[A, B], [2, 0], &[]);
+        let deals = [0, 1].map(|who| Some(Deal::Buy(market.offered[who])));
+        assert_eq!(market.trade(&deals, reversed).0, [true; 2]);
+        assert_eq!(market.universe.redone_ticks(), 0);
+        let items = &market.universe.campaign().scripts.items;
+        let stacks: Vec<_> = items.held_by(PARTY).map(|(_, item)| item.stack).collect();
+        assert_eq!(stacks, [2]);
+    }
+}
+
+/// Scripts in two cells change the same global in one tick, by number, name in
+/// any case, text or place, or each its own. Where they change the same one,
+/// the second cell does the tick again, so that everything ends as when the
+/// scripts ran in one cell, one after the other.
+#[test]
+fn a_global_is_changed_in_one_cell_at_a_time() {
+    let counts = r#"SetGlobalNumber("KILLS", GetGlobalNumber("KILLS") + 1);"#;
+    let counts_too = r#"SetGlobalNumber("kills", GetGlobalNumber("kills") + 1);"#;
+    let adds = r#"IncrementGlobalNumber("KILLS", 1);"#;
+    let third = r#"IncrementGlobalNumber("KILLS", 1);
+        if (GetGlobalNumber("KILLS") == 1) { GiveGoldToCreature(OBJECT_SELF, 100); }"#;
+    let reward = r#"if (!GetGlobalBoolean("DONE")) {
+        SetGlobalBoolean("DONE", 1); GiveGoldToCreature(OBJECT_SELF, 100); }"#;
+    let writes = r#"SetGlobalString("TEXT", GetGlobalString("TEXT") + "a");"#;
+    let marks = r#"SetGlobalLocation("PLACE", GetLocation(OBJECT_SELF));"#;
+    let other = r#"SetGlobalNumber("OTHER", 5);"#;
+    let same = r#"SetGlobalNumber("KILLS", 0); SetGlobalBoolean("DONE", 0);"#;
+    let there_and_back = r#"SetGlobalNumber("KILLS", GetGlobalNumber("KILLS"));"#;
+    for (scripts, redone) in [
+        ([counts, counts], 1),
+        ([counts, counts_too], 1),
+        ([counts, adds], 1),
+        ([adds, adds], 1),
+        ([third, third], 1),
+        ([reward, reward], 1),
+        ([writes, writes], 1),
+        ([marks, marks], 1),
+        ([counts, other], 0),
+        ([reward, counts], 0),
+        ([counts, same], 0),
+        ([same, there_and_back], 0),
+    ] {
+        let run = |cells: [CellId; 2], reversed: bool| {
+            let [first, second] = scripts;
+            let library = scripted([("first", first), ("second", second)]);
+            let level = approved_tests::proving_ground().with_scripts(library);
+            let mut universe = universe(&[(A, level.clone()), (B, level)], 2);
+            step(&mut universe, 1);
+            let players = [0, 1].map(|seat| avatar(&mut universe, Seat(seat)));
+            if cells[1] == B {
+                move_over(&mut universe, players[1], A, B);
+            }
+            step(&mut universe, 2);
+            for ((cell, name), player) in cells.into_iter().zip(["first", "second"]).zip(players) {
+                run_script(&mut universe, cell, name, ObjectId(player.0));
+            }
+            for tick in 3..5 {
+                let input = TickInput::default();
+                universe.step_with_order(tick, &input, 8, StepReason::Authority, reversed);
+            }
+            let state = &universe.campaign().scripts;
+            let globals = (
+                global(&state.numbers, "KILLS").copied().unwrap_or(0),
+                global(&state.booleans, "DONE").copied().unwrap_or(false),
+                global(&state.strings, "TEXT").cloned(),
+            );
+            let place = global(&state.places, "PLACE").copied();
+            (
+                globals,
+                state.gold,
+                place.is_some(),
+                universe.redone_ticks(),
+            )
+        };
+        let (globals, gold, place, _) = run([A, A], false);
+        for reversed in [false, true] {
+            let expected = (globals.clone(), gold, place, redone);
+            assert_eq!(run([A, B], reversed), expected, "{scripts:?}");
         }
     }
 }

@@ -71,10 +71,7 @@ impl GameCells {
     ) -> GameCells {
         // No scene is made on the host for a cell that only players elsewhere
         // see, so no cell waits for the GPU.
-        let mut policy = StreamPolicy::new(StreamPolicyConfig {
-            gpu_staging_enabled: false,
-            ..config
-        });
+        let mut policy = StreamPolicy::new(config.without_scenes());
         for cell in active {
             policy.seed_active(*cell, known[cell].key.clone(), 0);
         }

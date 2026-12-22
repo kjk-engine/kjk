@@ -1776,7 +1776,7 @@ impl Engine<'_> {
                 // an attack. That attack took a guest's companion out of
                 // its player's hands for the rest of the round.
                 pending.ai = true;
-                self.state.pending.push(pending);
+                self.state.pending.push_back(pending);
             }
         }
     }
@@ -5261,7 +5261,7 @@ impl Engine<'_> {
                     last.insert((target.0, last::SPELL_CASTER), caster.0);
                     last.insert((target.0, last::SPELL), spell as u32);
                     last.insert((target.0, last::SPELL_HARMFUL), u32::from(harmful));
-                    self.state.pending.push(Pending::new(&script, target));
+                    self.state.pending.push_back(Pending::new(&script, target));
                 }
                 Value::Int(0)
             }
@@ -5272,7 +5272,7 @@ impl Engine<'_> {
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
                     pending.origin_cell = state.current_cell;
-                    state.pending.push(pending);
+                    state.pending.push_back(pending);
                 }
                 Value::Int(0)
             }
@@ -6142,7 +6142,7 @@ impl Engine<'_> {
         self.state
             .open_trade(player.0, store.0, terms, (bonus[0], bonus[1]));
         if let Some(script) = self.view.hook(store, Hook::OpenStore) {
-            self.state.pending.push(Pending::new(&script, store));
+            self.state.pending.push_back(Pending::new(&script, store));
         }
         self.tell(
             Some(player),

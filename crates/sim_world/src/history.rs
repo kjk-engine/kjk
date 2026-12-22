@@ -102,7 +102,9 @@ impl History {
     }
 
     /// Puts back what a tick wrote over. A character that the tick brought in
-    /// goes.
+    /// goes. None can be missing, because a tick keeps the poses of those who
+    /// left. Only a crossing ([`Self::take_and_rebase`]) and a restore remove
+    /// poses, and neither happens between [`Self::before`] and here.
     pub fn undo(&mut self, undo: Undo) {
         let Undo { slot, poses } = undo;
         let kept: BTreeMap<_, _> = poses.into_iter().collect();
@@ -113,6 +115,7 @@ impl History {
             }
             None => false,
         });
+        debug_assert_eq!(self.poses.len(), kept.len(), "a tick removed poses");
     }
 
     /// Creates an empty history whose earliest rewind tick is `first_tick`.

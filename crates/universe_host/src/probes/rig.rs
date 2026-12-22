@@ -126,7 +126,7 @@ impl Setup {
                 .unwrap_or_else(|error| panic!("cell {id:?}: {error}"));
         }
         for portal in &self.portals {
-            universe.add_portal(portal.clone());
+            (universe.add_portal(portal.clone())).expect("the probe's portals are allowed");
         }
         change(&mut universe);
         universe.set_portals_wait(true);

@@ -42,7 +42,9 @@ fn a_player_is_sent_the_cells_near_the_character() {
         (metres(1.0), false, vec![home]),
     ] {
         let mut universe = universe(&arenas(&[A, B]), 1);
-        universe.add_portal(PortalSpec { open, ..portal() });
+        universe
+            .add_portal(PortalSpec { open, ..portal() })
+            .unwrap();
         let player = avatar(&mut universe, Seat(0));
         edit(&mut universe, A, |cell| *origin(cell, player) = at);
         let found = interest(&mut universe, &AddedInterest::default());
@@ -68,11 +70,13 @@ fn a_host_adds_a_craft_and_windows() {
     let ids: Vec<CellId> = (0..7).map(CellId).collect();
     let mut universe = universe(&arenas(&ids), 1);
     for (id, to) in [(1, B), (2, CellId(4))] {
-        universe.add_portal(PortalSpec {
-            id,
-            cell_b: to,
-            ..portal()
-        });
+        universe
+            .add_portal(PortalSpec {
+                id,
+                cell_b: to,
+                ..portal()
+            })
+            .unwrap();
     }
     let craft = commoner(&mut universe, C);
     let (d, e) = (CellId(3), CellId(4));
@@ -185,7 +189,9 @@ fn a_gate_is_open_only_when_the_character_can_go() {
         let mut universe = doorway(waits, 1);
         if !open {
             universe = crate::universe(&arenas(&[A, B]), 1);
-            universe.add_portal(PortalSpec { open, ..portal() });
+            universe
+                .add_portal(PortalSpec { open, ..portal() })
+                .unwrap();
         }
         universe.step(1, &ready(B, is_ready), 8, StepReason::Authority);
         if enemy {

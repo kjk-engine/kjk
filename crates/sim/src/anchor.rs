@@ -33,7 +33,13 @@ pub(crate) fn follow(
         let Some(frame) = frames.get_mut(&id) else {
             continue;
         };
-        let way = found.and_then(|(_, at_mm)| RigidXform::between(frame.origin_mm, at_mm));
+        let way = found.and_then(|(_, at_mm)| {
+            let there = CellFrame {
+                origin_mm: at_mm,
+                ..*frame
+            };
+            RigidXform::between(frame.origin_mm, there.checked().ok()?.origin_mm)
+        });
         let (Some((home, at_mm)), Some(way)) = (found, way) else {
             frame.motion = FrameMotion::Fixed;
             continue;

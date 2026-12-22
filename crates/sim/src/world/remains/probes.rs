@@ -437,7 +437,7 @@ pub fn wave_probes() -> Vec<(&'static str, Result<String, String>)> {
                 .find_map(|(step, look)| (*step == tick).then_some(look))
             {
                 let mut state = world.script_state().clone();
-                state.pending.push(crate::script::Pending::new(
+                state.pending.push_back(crate::script::Pending::new(
                     script,
                     script_ncs::vm::ObjectId(player),
                 ));
@@ -869,7 +869,7 @@ fn scenario() -> Result<Ran, String> {
         }
         if tick == DESTROY_AGAIN_STEP {
             let mut state = world.script_state().clone();
-            state.pending.push(crate::script::Pending::new(
+            state.pending.push_back(crate::script::Pending::new(
                 "probe_destroy",
                 script_ncs::vm::ObjectId(player),
             ));

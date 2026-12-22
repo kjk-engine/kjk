@@ -1,6 +1,6 @@
 //! What scripts keep between runs (`State`), and its encoding in a save.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
@@ -159,7 +159,7 @@ pub struct State {
     pub left: BTreeMap<String, Left>,
     /// Objects' locals: (collision-free owner key, 0 for booleans or 1 for numbers, index).
     pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
-    pub pending: Vec<Pending>,
+    pub pending: VecDeque<Pending>,
     pub delayed: Vec<Delayed>,
     /// The next `Delayed::order`.
     pub next: u64,
@@ -458,7 +458,7 @@ pub struct CampaignScriptState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CellScriptState {
     pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
-    pub pending: Vec<Pending>,
+    pub pending: VecDeque<Pending>,
     pub delayed: Vec<Delayed>,
     pub bench_up: Option<u64>,
     pub actions: BTreeMap<u32, Vec<Queued>>,
@@ -2914,7 +2914,7 @@ fn decode_value(input: &mut Reader) -> Result<Value, DecodeError> {
     })
 }
 
-fn encode_pendings(out: &mut Writer, pendings: &[Pending]) {
+fn encode_pendings(out: &mut Writer, pendings: &VecDeque<Pending>) {
     out.u32(pendings.len() as u32);
     for pending in pendings {
         out.string(&pending.script);
@@ -2977,7 +2977,7 @@ fn decode_local_owner_key(input: &mut Reader) -> Result<crate::LocalOwnerKey, De
     }
 }
 
-fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
+fn decode_pendings(input: &mut Reader) -> Result<VecDeque<Pending>, DecodeError> {
     (0..input.u32()?)
         .map(|_| {
             let script = input.string()?;
@@ -3169,7 +3169,7 @@ fn decode_queues(input: &mut Reader) -> Result<BTreeMap<u32, Vec<Queued>>, Decod
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Left {
     pub at_ms: u64,
-    pub pending: Vec<Pending>,
+    pub pending: VecDeque<Pending>,
     pub delayed: Vec<Delayed>,
     pub actions: BTreeMap<u32, Vec<Queued>>,
     pub uncommandable: BTreeSet<u32>,
@@ -3250,7 +3250,7 @@ impl State {
             at_ms: now,
             ..Left::default()
         };
-        let (pending, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+        let (pending, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition(|p| its(p.caller));
         (left.pending, self.pending) = (pending, kept);

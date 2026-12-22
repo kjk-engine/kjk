@@ -17,7 +17,7 @@ use crate::combat::passive;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::inventory::properties::Wearer;
 use crate::inventory::{
-    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade,
+    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, Items, PARTY, has_upgrade,
     properties, rewear, slots, upgrade_bit,
 };
 use crate::notice::Notice;
@@ -227,6 +227,76 @@ pub(crate) fn wearer(
     }
 }
 
+impl Items {
+    /// How `count` of an item of `kind` go onto the stacks of that kind that
+    /// `holder` carries, in id order, each filled up to `most` before the
+    /// next, as both games merge an item into an inventory. `may_join` says
+    /// which stacks count. Each stack with how many it takes, and how many
+    /// are left over for a stack of their own.
+    fn room_in_stacks(
+        &self,
+        holder: u32,
+        kind: Kind,
+        most: u16,
+        count: u16,
+        may_join: impl Fn(u32) -> bool,
+    ) -> (Vec<(u32, u16)>, u16) {
+        let mut left = count;
+        let mut stacks = Vec::new();
+        if most <= 1 {
+            return (stacks, left);
+        }
+        for (id, item) in self.held_by(holder) {
+            if !joinable(item, kind, holder) || !may_join(id) {
+                continue;
+            }
+            let room = most.saturating_sub(item.stack).min(left);
+            stacks.push((id, room));
+            left -= room;
+            if left == 0 {
+                break;
+            }
+        }
+        (stacks, left)
+    }
+
+    /// Puts onto each stack what `room_in_stacks` found room for. The last
+    /// stack joined.
+    fn fill_stacks(&mut self, stacks: &[(u32, u16)]) -> Option<ObjectId> {
+        for (id, count) in stacks {
+            if let Some(mut item) = self.get_mut(id) {
+                item.stack += count;
+            }
+        }
+        stacks.last().map(|(id, _)| ObjectId(*id))
+    }
+
+    /// `item` added to `holder`'s carried items, as the games add an item
+    /// to an inventory: it fills the stacks of the same kind (`joinable`)
+    /// that `may_join` allows up to `most`, and what is left of it is a stack
+    /// of its own there. Nine of ten and three more are ten and two.
+    pub(crate) fn add_to(
+        &mut self,
+        item: u32,
+        holder: u32,
+        most: u16,
+        may_join: impl Fn(u32) -> bool,
+    ) {
+        let Some(adding) = self.get(&item).cloned() else {
+            return;
+        };
+        let others = |id| id != item && may_join(id);
+        let (stacks, left) =
+            self.room_in_stacks(holder, kind_of(&adding), most, adding.stack, others);
+        self.fill_stacks(&stacks);
+        if left == 0 {
+            self.remove(&item);
+        } else if let Some(mut moved) = self.get_mut(&item) {
+            (moved.holder, moved.slot, moved.stack) = (holder, None, left);
+        }
+    }
+}
+
 impl State {
     /// A new item of `template` with `holder`, unless the template is not
     /// known. A carried stackable item joins a stack of the same template
@@ -265,7 +335,7 @@ impl State {
                 plot: facts.plot,
                 charges: facts.charges,
             };
-            self.room_in_stacks(holder, new, facts.stacking, stack, None)
+            (self.items).room_in_stacks(holder, new, facts.stacking, stack, |_| true)
         } else {
             (Vec::new(), stack)
         };
@@ -274,51 +344,8 @@ impl State {
         } else {
             None
         };
-        let joined = self.fill_stacks(&stacks);
+        let joined = self.items.fill_stacks(&stacks);
         Some((joined.or(made)?, made))
-    }
-
-    /// How `count` of an item of `kind` go onto the stacks of that kind that
-    /// `holder` carries, in id order, each filled up to `most` before the
-    /// next, as both games merge an item into an inventory. `skip` is the
-    /// item being added, which never joins itself. Each stack with how many
-    /// it takes, and how many are left over for a stack of their own.
-    fn room_in_stacks(
-        &self,
-        holder: u32,
-        kind: Kind,
-        most: u16,
-        count: u16,
-        skip: Option<u32>,
-    ) -> (Vec<(u32, u16)>, u16) {
-        let mut left = count;
-        let mut stacks = Vec::new();
-        if most <= 1 {
-            return (stacks, left);
-        }
-        for (id, item) in self.items.held_by(holder) {
-            if Some(id) == skip || !joinable(item, kind, holder) {
-                continue;
-            }
-            let room = most.saturating_sub(item.stack).min(left);
-            stacks.push((id, room));
-            left -= room;
-            if left == 0 {
-                break;
-            }
-        }
-        (stacks, left)
-    }
-
-    /// Puts onto each stack what `room_in_stacks` found room for. The last
-    /// stack joined.
-    fn fill_stacks(&mut self, stacks: &[(u32, u16)]) -> Option<ObjectId> {
-        for (id, count) in stacks {
-            if let Some(mut item) = self.items.get_mut(id) {
-                item.stack += count;
-            }
-        }
-        stacks.last().map(|(id, _)| ObjectId(*id))
     }
 
     /// The id of one more item, or `None` when this cell has none left. Take
@@ -484,26 +511,17 @@ impl State {
         (of == module && held).then_some(*lying)
     }
 
-    /// `item` added to `holder`'s carried items, as the games add an item
-    /// to an inventory: it fills the stacks of the same kind (`joinable`)
-    /// up to their most (`fill_stacks`), and what is left of it is a stack
-    /// of its own there. Nine of ten and three more are ten and two.
+    /// `item` added to `holder`'s carried items (`Items::add_to`).
     pub(crate) fn add_to(&mut self, catalog: &Catalog, item: u32, holder: u32) {
-        let Some(adding) = self.items.get(&item).cloned() else {
+        let Some(adding) = self.items.get(&item) else {
             return;
         };
-        let facts = self.item_facts(catalog, &adding.template);
+        let template = adding.template.clone();
+        let facts = self.item_facts(catalog, &template);
         let most = facts.map_or(1, |facts| facts.stacking);
         let datapad = facts.is_some_and(|facts| facts.datapad);
-        let kind = kind_of(&adding);
-        let (stacks, left) = self.room_in_stacks(holder, kind, most, adding.stack, Some(item));
-        self.fill_stacks(&stacks);
-        if left == 0 {
-            self.items.remove(&item);
-        } else if let Some(mut moved) = self.items.get_mut(&item) {
-            (moved.holder, moved.slot, moved.stack) = (holder, None, left);
-        }
-        self.record_seen(holder, None, datapad, &adding.template);
+        self.items.add_to(item, holder, most, |_| true);
+        self.record_seen(holder, None, datapad, &template);
     }
 
     /// `object`'s starting items (a module's first visit, or as it is
@@ -677,7 +695,7 @@ impl State {
         if let Some(script) = hook.in_scripts(super::Holder::Module, &module.module_scripts) {
             let mut pending = super::Pending::new(script, super::MODULE);
             pending.entering = Some(ObjectId(kit));
-            self.pending.push(pending);
+            self.pending.push_back(pending);
         }
     }
 

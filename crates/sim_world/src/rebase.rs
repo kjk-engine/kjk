@@ -32,7 +32,7 @@ impl Rebase for MotionState {
         way.move_units(&mut self.origin);
         // Zero means that there was no jump.
         if self.takeoff_z != 0.0 {
-            self.takeoff_z = way.apply_z_units(self.takeoff_z);
+            self.take_off_at(way.apply_z_units(self.takeoff_z));
         }
     }
 }

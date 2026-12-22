@@ -4,6 +4,7 @@
 use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
+use crate::visitors::Visitors;
 use sim_core::CellIds;
 
 pub(super) type EntityRow = (
@@ -377,7 +378,18 @@ impl SimWorld {
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
-        let instances = validate_snapshot(snapshot, &level)?;
+        Self::from_snapshot_with_visitors(snapshot, &Visitors::default(), level, rules)
+    }
+
+    /// [`Self::from_snapshot_with_rules`] for a cell of a universe, with those
+    /// who came to it from another cell.
+    pub(crate) fn from_snapshot_with_visitors(
+        snapshot: &Snapshot,
+        visitors: &Visitors,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
+        let instances = validate_snapshot(snapshot, visitors, &level)?;
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
@@ -814,8 +826,19 @@ impl SimWorld {
     /// no hooks when `level` has no mods. When both levels have the same
     /// mods, or both have none, the world keeps the hooks it has, including
     /// hooks a caller set with `set_hooks`.
+    ///
+    /// The world keeps the facts of those who came from another cell when
+    /// `snapshot` has the same objects as the world has now.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
-        let instances = validate_snapshot(snapshot, level)?;
+        let instances = &self.world.resource::<Module>().instances;
+        let mut visitors = instances.visitors();
+        if !visitors.is_empty()
+            && !(Arc::ptr_eq(&self.level().placed, &level.placed)
+                && instances.made() == snapshot.spawned.as_slice())
+        {
+            visitors = Visitors::default();
+        }
+        let instances = validate_snapshot(snapshot, &visitors, level)?;
         self.restore_with(snapshot, level, &instances);
         Ok(())
     }
@@ -1268,7 +1291,11 @@ fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
     world.insert_resource(sim_world::MoveComponents::default());
 }
 
-fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {
+fn validate_snapshot(
+    snapshot: &Snapshot,
+    visitors: &Visitors,
+    level: &Level,
+) -> Result<Instances, InstallError> {
     let past = (snapshot.seats_held > MAX_SEATS)
         .then(|| Seat(snapshot.seats_held - 1))
         .or_else(|| {
@@ -1303,7 +1330,8 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
             level: name(&place),
         });
     }
-    let instances = Instances::in_snapshot(level, snapshot);
+    let instances =
+        Instances::with_visitors(level, snapshot, visitors).ok_or(InstallError::OtherVisitors)?;
     for entity in &snapshot.entities {
         if let Kind::Object(kind, index) = entity.kind
             && instances.kind(index) != Some(kind)
@@ -1456,13 +1484,7 @@ fn populate_resources(
         video_effect: snapshot.video_effect,
         instances: instances.clone(),
         roster: snapshot.roster.clone(),
-        reconciled: None,
-        dropped_code: Vec::new(),
-        stances_gone: Vec::new(),
-        powers_gone: Vec::new(),
-        feats_gone: Vec::new(),
-        components_gone: Vec::new(),
-        arrival_fallback: None,
+        arrival: super::Arrival::default(),
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),
     });

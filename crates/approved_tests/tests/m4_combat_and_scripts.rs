@@ -52,7 +52,8 @@ fn two_cell_universe(seats: u8) -> Universe {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 
@@ -136,7 +137,7 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         st.last.insert((npc_id.0, 2), 99);
         st.uncommandable.insert(npc_id.0);
         st.kept.insert(npc_id.0);
-        st.pending.push(sim::script::Pending::new(
+        st.pending.push_back(sim::script::Pending::new(
             "k_on_death",
             script_ncs::vm::ObjectId(npc_id.0),
         ));
@@ -197,7 +198,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         );
     }
 
-    // M4-4: Move Seat 0 to Cell 1, demote Cell 0 -> Pending with `origin_cell == CellId(0)` cancels cleanly!
+    // Cell 0 is stored. The event that came along from it still waits, because an
+    // arena never runs scripts.
     let seat0_id = u
         .cell_mut(CellId(0))
         .unwrap()
@@ -212,8 +214,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let _ = u.step(2, &TickInput::default(), 8, StepReason::Authority);
     let st1_after = u.cell_script_state(CellId(1)).unwrap();
     assert!(
-        !st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
-        "M4-4: closures whose origin_cell unloaded must cancel cleanly with 0 VM faults"
+        st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
+        "an event outlives the cell it began in"
     );
 }
 

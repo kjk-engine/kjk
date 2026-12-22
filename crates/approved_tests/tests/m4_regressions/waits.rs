@@ -26,7 +26,7 @@ const FAR: [f32; 3] = [-200.0, 0.0, 40.0];
 /// Two cells with a doorway, whose portals wait for the clients when `waits`.
 pub fn doorway(waits: bool, seats: u8) -> Universe {
     let mut universe = universe(&arenas(&[A, B]), seats);
-    universe.add_portal(portal());
+    universe.add_portal(portal()).unwrap();
     universe.set_portals_wait(waits);
     universe
 }
@@ -138,7 +138,9 @@ fn whoever_waits_goes_on_later() {
 fn a_character_that_waits_can_be_hurt() {
     let lost = |open: bool, x: f32| {
         let mut universe = universe(&arenas(&[A, B]), 1);
-        universe.add_portal(PortalSpec { open, ..portal() });
+        universe
+            .add_portal(PortalSpec { open, ..portal() })
+            .unwrap();
         universe.set_portals_wait(true);
         let player = avatar(&mut universe, Seat(0));
         let enemy = commoner(&mut universe, A);
@@ -259,7 +261,7 @@ fn a_recording_needs_no_host() {
     const OPENINGS: u64 = 200;
     let level_with = |id, place: usize| CellFrame::at_units(id, [200 * place as i32, 0, 0]);
     let mut universe = universe_with(&arenas(&[A, B]), 2, level_with);
-    universe.add_portal(portal());
+    universe.add_portal(portal()).unwrap();
     universe.set_portals_wait(true);
     let mut recording = UniverseRecording::start(&mut universe);
     let (mut crossings, mut waited) = (0, 0);

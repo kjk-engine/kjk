@@ -262,7 +262,7 @@ impl UniverseHost {
     /// Takes the ticks that the worker finished, and queues the next one when it
     /// is due.
     pub fn turn(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
-        let stepped = self.stepper.drain();
+        let stepped = self.stepper.drain(&mut self.slot);
         let landed = self.land(now, server, stepped);
         self.queue_due(now, server);
         landed
@@ -270,7 +270,7 @@ impl UniverseHost {
 
     /// Waits for the ticks that are queued, and takes them.
     pub fn wait(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
-        let stepped = self.stepper.wait_all();
+        let stepped = self.stepper.wait_all(&mut self.slot);
         self.land(now, server, stepped)
     }
 
@@ -587,14 +587,7 @@ impl UniverseHost {
                         config,
                         digest,
                     } = *new;
-                    (self.stepper).queue_activate_cell(
-                        &mut self.slot,
-                        cell,
-                        frame,
-                        level,
-                        config,
-                        digest,
-                    );
+                    (self.stepper).queue_activate_cell(cell, frame, level, config, digest);
                 }
                 CellChange::Store(cell) if !used.contains_key(&cell) => {
                     self.stepper.queue_demote_cell(cell);

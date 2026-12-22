@@ -1589,7 +1589,7 @@ impl Ground {
         let mut state = self.world.script_state().clone();
         state
             .pending
-            .push(crate::script::Pending::new(script, ObjectId(caller.0)));
+            .push_back(crate::script::Pending::new(script, ObjectId(caller.0)));
         self.world.set_script_state(state);
         self.step();
     }
@@ -3180,7 +3180,7 @@ fn generic_ai_run(
         .remove(&(foe.0, crate::script::last::COMBAT_FEAT));
     let mut pending = crate::script::Pending::new(GENERIC_AI, ObjectId(foe.0));
     pending.ai = true;
-    state.pending.push(pending);
+    state.pending.push_back(pending);
     ground.world.set_script_state(state);
     ground.step();
     let state = ground.world.script_state();

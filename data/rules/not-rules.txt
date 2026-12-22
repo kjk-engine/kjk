@@ -1408,6 +1408,7 @@ crates/combat_rtwp_types/src/rows.rs FORCE_JUMP_TRIED  # bit flag in ActorState:
 crates/combat_rtwp_types/src/rows.rs FREE  # bit flag in Slot::flags marking a free inventory item
 crates/combat_rtwp_types/src/rows.rs FREE_ITEM_USED  # bit flag in ActorState::flags marking a spent free item this round
 crates/combat_rtwp_types/src/rows.rs FROM_SCRIPT  # bit flag in ActorState::flags marking a script-driven round
+crates/combat_rtwp_types/src/rows.rs GRENADE  # Sim ABI v7 consumable kind tag, as in crates/mod_abi/src/sim_v7.rs
 crates/combat_rtwp_types/src/rows.rs HAS_CONVERSATIONS  # bit flag in PartyMemory wire encoding marking a stored conversation count
 crates/combat_rtwp_types/src/rows.rs HUD_BYTES  # byte length of an rtwp_hud_sync component row
 crates/combat_rtwp_types/src/rows.rs INEFFECTIVE  # bit flag in Blow::flags marking a zero-damage landed blow
@@ -1447,6 +1448,9 @@ crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a po
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim/src/universe_stash.rs MAX_CELL_BYTES  # the most bytes that a stored cell may take unpacked
+crates/sim/src/visitors.rs MAX_VISITORS  # the most visitors from other cells that one cell has
+crates/sim/src/visitors.rs MAX_VISITOR_BYTES  # the most bytes that are read as the visitors of one cell
 crates/sim_core/src/id.rs AREA_ID_BASE  # reserved SimId band start for area pseudo-IDs
 crates/sim_core/src/id.rs AREA_ID_MAX  # reserved SimId band end for area pseudo-IDs
 crates/sim_core/src/id.rs BODY_TAG_BIT  # high bit distinguishing tagged body handles from raw SimIds
@@ -1468,5 +1472,6 @@ crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a ru
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
+crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
 crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells

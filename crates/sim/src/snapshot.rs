@@ -1323,10 +1323,15 @@ impl Stash {
     /// The modules left that `bytes` encode (`bytes`), in name order: the
     /// stash held already when it is one (not read again).
     pub fn decode(bytes: &[u8]) -> Result<Stash, DecodeError> {
+        Self::decode_stored(bytes, Versions::THIS_BUILD)
+    }
+
+    /// [`Self::decode`] for the bytes of `versions` of the stored formats.
+    pub(crate) fn decode_stored(bytes: &[u8], versions: Versions) -> Result<Stash, DecodeError> {
         if let Some(held) = live(blake3::hash(bytes).as_bytes()) {
             return Ok(held);
         }
-        let mut input = Reader::new("stash", bytes);
+        let mut input = Reader::new("stash", bytes).with_versions(versions);
         let stash = Stash::read(&mut input)?;
         input.finish()?;
         Ok(stash)

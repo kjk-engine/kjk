@@ -280,7 +280,9 @@ pub(super) fn seat_actions(
             Action::ScreenOpened => {
                 if *seat == crate::world::LEADER_SEAT {
                     let script = script::presentation::SCREEN_OPENED;
-                    state.pending.push(Pending::new(script, script::MODULE));
+                    state
+                        .pending
+                        .push_back(Pending::new(script, script::MODULE));
                 }
                 continue;
             }
@@ -294,7 +296,9 @@ pub(super) fn seat_actions(
                     state.subscreen = *page;
                     if *page != 0 {
                         let script = script::presentation::SCREEN_CHANGED;
-                        state.pending.push(Pending::new(script, ObjectId::INVALID));
+                        state
+                            .pending
+                            .push_back(Pending::new(script, ObjectId::INVALID));
                     }
                 }
                 continue;
@@ -326,7 +330,9 @@ pub(super) fn seat_actions(
                     && !state.transit_barred(Some(view.module))
                 {
                     let script = script::presentation::RETURN_TO_SHIP;
-                    state.pending.push(Pending::new(script, ObjectId::INVALID));
+                    state
+                        .pending
+                        .push_back(Pending::new(script, ObjectId::INVALID));
                 }
                 continue;
             }
@@ -693,7 +699,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         state
             .last
             .insert((object.0, script::last::SPEAKER), player.0);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     } else if let Some(script) = on_used {
         state.last.insert((object.0, script::last::USED), user.0);
         // Its run carries who asked too: a conversation it begins or
@@ -704,7 +710,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         pending.entering = Some(user);
         pending.leads = guest_body(view, user);
         pending.asker = Some(user);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     } else if let Some(dialog) = view.conversation(object) {
         if kind == Some(ObjectKind::Creature) {
             state.clear_queue(object, host);

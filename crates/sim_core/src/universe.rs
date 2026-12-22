@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{CellId, SimId, SimRng};
+use crate::{CellId, OutOfLimits, SimId, SimRng, within};
 
 /// The most cells that a universe can step at once. Each universe has its own
 /// limit up to this one (`UniverseMode::MultiCell`), and saves it.
@@ -21,8 +21,18 @@ pub const DEFAULT_ACTIVE_CELLS: u8 = 3;
 /// 1,016 m, which is exactly 40,000 sim units (inches).
 pub const FRAME_STEP_MM: i64 = 1_016_000;
 
+/// How far the origin of a cell can be from that of its parent on each axis. It
+/// is 9 billion km, 60 times the way from the Earth to the Sun. An `f64` has
+/// every millimetre up to here, and no sum of 16 frames overflows an `i64`.
+pub const MAX_ORIGIN_MM: i64 = 1 << 53;
+
 /// 127 millimetres are exactly 5 sim units, because an inch is 25.4 mm.
 const MM_PER_5_UNITS: f64 = 127.0;
+
+/// Checks the distance on each axis against `most`.
+fn check_mm(what: &'static str, axes: [i64; 3], most: i64) -> Result<(), OutOfLimits> {
+    (axes.into_iter()).try_for_each(|mm| within(what, mm, -most..=most).map(drop))
+}
 
 /// Active universe simulation mode (`UniverseMode::SingleCell` is the default
 /// for classic KOTOR/TSL campaigns and untagged third-party mods).
@@ -37,18 +47,25 @@ pub enum UniverseMode {
 }
 
 impl UniverseMode {
-    /// Creates a clamped `MultiCell` mode (`1..=MAX_ACTIVE_CELLS`).
-    pub const fn multi_cell(max_active_cells: u8) -> Self {
-        let clamped = if max_active_cells == 0 {
-            1
-        } else if max_active_cells > MAX_ACTIVE_CELLS {
-            MAX_ACTIVE_CELLS
-        } else {
-            max_active_cells
-        };
-        Self::MultiCell {
-            max_active_cells: clamped,
-        }
+    /// A universe with up to `max_active_cells` active cells.
+    pub fn multi_cell(max_active_cells: u8) -> Result<Self, OutOfLimits> {
+        Self::MultiCell { max_active_cells }.checked()
+    }
+
+    /// The mode itself, if its number of cells is from 1 to `MAX_ACTIVE_CELLS`.
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        within(
+            "the limit of active cells",
+            self.max_active_cells(),
+            1..=MAX_ACTIVE_CELLS,
+        )?;
+        Ok(self)
+    }
+
+    /// Whether `active` cells fit into a universe with this mode.
+    pub fn check_active(self, active: usize) -> Result<(), OutOfLimits> {
+        let most = usize::from(self.max_active_cells());
+        within("the number of active cells", active, 1..=most).map(drop)
     }
 
     pub const fn is_multi_cell(self) -> bool {
@@ -236,9 +253,15 @@ impl CellFrame {
         self
     }
 
+    /// The frame itself, if its origin is within [`MAX_ORIGIN_MM`].
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        check_mm("the origin of a cell in mm", self.origin_mm, MAX_ORIGIN_MM)?;
+        Ok(self)
+    }
+
     /// Moves the origin by `steps` steps of `FRAME_STEP_MM` and returns the way
     /// from the old frame to the new one. The frame does not change when one of
-    /// its numbers would no longer fit.
+    /// its numbers would no longer be within its limits.
     pub fn move_origin(&mut self, steps: [i32; 3]) -> Option<RigidXform> {
         let then = self.moved_steps;
         let mut moved = *self;
@@ -248,7 +271,7 @@ impl CellFrame {
             moved.moved_steps[axis] = moved.moved_steps[axis].checked_add(step)?;
         }
         moved.rebase_count = moved.rebase_count.wrapping_add(1);
-        *self = moved;
+        *self = moved.checked().ok()?;
         Some(self.since(then))
     }
 
@@ -502,6 +525,37 @@ impl Portal {
             spec,
             moved: [RigidXform::IDENTITY; 2],
         }
+    }
+
+    /// The portal itself, if its boxes are within [`MAX_ORIGIN_MM`] of the
+    /// origins of their cells and have not moved further than an origin can.
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        let PortalSpec {
+            a_to_b_min_units,
+            a_to_b_max_units,
+            b_to_a_min_units,
+            b_to_a_max_units,
+            band_half_depth_units,
+            ..
+        } = self.spec;
+        let boxes = [
+            a_to_b_min_units,
+            a_to_b_max_units,
+            b_to_a_min_units,
+            b_to_a_max_units,
+            [band_half_depth_units; 3],
+        ];
+        let most = MAX_ORIGIN_MM as f64 * 5.0 / MM_PER_5_UNITS;
+        for units in boxes.into_iter().flatten().map(f64::from) {
+            within("a number of a portal in sim units", units, -most..=most)?;
+        }
+        for moved in self.moved {
+            // From one end to the other, and as far again when the origin of
+            // the cell itself was moved.
+            let most = 4 * MAX_ORIGIN_MM;
+            check_mm("the way of a portal in mm", moved.delta_mm, most)?;
+        }
+        Ok(self)
     }
 
     fn side(&self, cell: CellId) -> Option<PortalSide> {

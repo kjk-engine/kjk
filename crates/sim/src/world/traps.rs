@@ -275,7 +275,7 @@ pub(crate) fn spring(
     if let Some(script) = script {
         let mut pending = Pending::new(&script, trap.id);
         pending.entering = Some(creature.id);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
     explode(view, out, trap);
     if character.party {
@@ -374,7 +374,7 @@ pub(crate) fn shot(view: &View, state: &mut State, out: &mut Out, shot: &[crate:
         };
         let row = (facts.trap.as_ref()).and_then(|found| traps.get(usize::from(found.row)));
         if let Some(row) = row {
-            state.pending.push(Pending::new(&row.script, trap.id));
+            state.pending.push_back(Pending::new(&row.script, trap.id));
         }
         explode(view, out, trap);
         gone(out, trap.id);

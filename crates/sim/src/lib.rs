@@ -95,13 +95,14 @@ mod universe_crossing;
 pub mod universe_io;
 pub mod universe_stash;
 mod universe_waits;
+pub mod visitors;
 pub mod visuals;
 pub mod walk;
 mod wire;
 mod world;
 
 pub use campaign::CampaignState;
-pub use cell_world::{CellSources, CellWorld};
+pub use cell_world::{CellSources, CellState, CellWorld};
 pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{
@@ -129,9 +130,10 @@ pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{
     CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS,
     DecodeError, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion, FramePos, ID_BLOCK, IdKind,
-    IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, ModuleTransition, Portal,
-    PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, TimeRule, TransitionRule,
-    UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform, id_space,
+    IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
+    ModuleTransition, OutOfLimits, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng,
+    SnapshotHash, TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams,
+    frame_xform, id_space, within,
 };
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
@@ -154,6 +156,7 @@ pub use universe_io::{
 };
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use universe_waits::PortalWaits;
+pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;
