@@ -613,7 +613,17 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         return sand_skim(w, ray, home, uv_ray, rate, top, raised, climb);
     }
     let cross = mix(front, behind, over_front / max(over_front - over_behind, 1.0e-7));
-    return w + ray * max(mix(low, high, cross), 0.0);
+    var t = mix(low, high, cross);
+    // Up close the map's samples would show along a crest, so the last step is
+    // taken on the ripples in full.
+    let sharp = sand_sharp(w.xz + ray.xz * t);
+    if sharp > 0.0 && near_count == 0u {
+        let full = sand_full(w.xz + ray.xz * t);
+        let over = rate * t - full.x - mix(swell.y, swell.x, cross);
+        let fall = max(rate - dot(full.yz, ray.xz), 0.35 * rate);
+        t -= sharp * clamp(over / fall, -0.006, 0.006);
+    }
+    return w + ray * max(t, 0.0);
 }
 
 // The point on the sand that the camera sees through the face's point `w`.
