@@ -9,8 +9,13 @@ description = "Hosts a universe with several cells for co-op players, without a 
 
 # No Bevy app and no renderer: a server without a picture runs on this crate too.
 [dependencies]
+collision = { workspace = true, optional = true }
 net.workspace = true
 sim.workspace = true
+
+[features]
+# The probes (`kjk net probes`): checks, not the game.
+probes = ["dep:collision", "net/probes"]
 
 [lints]
 workspace = true

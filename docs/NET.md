@@ -339,8 +339,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 ## Several active cells (`session::cells_msg`)
 A cell is one of the places that a universe simulates at once, such as a
 module, a ship's inside or a sector of space. This is the format for a session
-in which a player sees up to 4 cells (protocol 25). The server and the client do
-not use it yet. A session with one module has the same bytes as before.
+in which a player sees up to 4 cells (protocol 25). The server uses it when its
+universe has several active cells, and the next section says how. No game mode
+starts such a session yet, because the game's client cannot read the format
+before PR 5.3. A session with one module has the same bytes as before.
 
 - Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
   sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
@@ -415,10 +417,76 @@ not use it yet. A session with one module has the same bytes as before.
 - Hold: message 14 stops the world. In a session with one module it has the whole
   last snapshot. In this form it has only the tick (`msg::cells_hold`), and
   each reader refuses the other form. The host first sends the last state of every
-  cell that the client has, as a keyframe in message 29 that is filtered for that
-  client. The hold goes behind the last part of the last keyframe, on the same
+  cell that the client has in message 29. It is filtered for that client. It is a
+  difference when the client has a snapshot to make it against, and a keyframe
+  otherwise. The hold goes behind the last part of the last cell, on the same
   ordered stream. The client therefore has the last state of all its cells when
-  it reads the hold.
+  it reads the hold. A cell that the client has not loaded yet gets no last state.
+
+## A host with several active cells (`session::server`, crate `universe_host`)
+The crate `universe_host` has no window and no renderer. `UniverseHost::turn` is
+the loop of a host. It steps the universe on a worker thread, passes each tick to
+the server (`Server::stepped_universe`) and tells it which cells each player
+needs (`Server::set_interest`).
+
+- Which cells: `sim::interest` finds them. A player is sent the cell of the
+  character, the cell of the craft that the player flies, the cells that the host
+  adds as windows, and the cells behind open portals that are at most 30 m from
+  the character. There are at most 4, in this order. The host reads them every 8
+  ticks, after every crossing, and at once when the list of players changes.
+- Stages: a cell that the host does not run yet is `Preparing`. When it runs, the
+  host sends its activation and its keyframe, and the cell is `Sending`. When the
+  client reports it with the right check (`CELL_LOADED`), it is `Live`. A cell
+  whose reason has ended leaves the set 5 seconds later. When a new cell needs its
+  place, it leaves at once.
+- Portals wait for the client: a portal lets a character through only when the
+  cell behind it is live for the character's player. The server orders this with
+  `Action::CellReady`, so it is in every recording. A client that never reports a
+  cell keeps its character on its side of the portal. The character is hurt there
+  as usual.
+- A fight at a portal: fighters reach each other only in the same cell. Whoever
+  is near an enemy at an open portal, or attacks near anybody there, is taken into
+  one of its two cells and is kept there until the fight is over
+  (`sim::universe_band`). The gates of a snapshot leave out a portal at which an
+  enemy keeps the character. The client knows the attacks of its own character,
+  and `sim::interest::goes_through` tells it where the character goes. A character
+  that was kept, or whose client loaded the cell late, can have left the doorway's
+  box on the far side. It goes over when nothing keeps it any more
+  (`Portal::passed`).
+- Bolts: a bolt goes through a portal when it flies towards the other cell. It
+  stays while somebody who stays in the doorway is in front of it.
+- Which form: a session starts in the classic form. After the first step with two
+  active cells the host tells every loaded player that its module is now a cell.
+  The host sends a player the classic form until the first `CELL_COMMANDS` of
+  that player arrives, and it takes both kinds of commands until then. A player
+  who joins later starts in the cell form with a keyframe. An install of another
+  module ends the cell form.
+- Encoding: one job makes a send for all players whose characters are in the same
+  cell (`cells_job`). Players who have the same snapshot and are sent the same
+  rows get the same bytes. A changed row is encoded once for all players in the
+  job who have the same earlier row.
+- Keyframes: a player gets a keyframe of one cell at most every 2 seconds. When
+  the snapshot that a player confirmed is older than the last 64 snapshots of the
+  cell, the host sends a new keyframe.
+- Hidden entities: `AddedInterest::hidden` lists for each player the entities that
+  the player may not know of. `Server::set_hidden` is told before a player joins,
+  so the first keyframe does not name them either. The list works in both forms
+  and also in a session with one cell. It is empty in KOTOR and TSL.
+- Commands: with more than 4 seats a player gets only the own command back.
+- Highest rate: `Server::set_highest_rate` limits the bytes per second for one
+  player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not
+  counted.
+- What a client can do: every cell and every epoch that a client names is looked
+  up in its own set of at most 4 cells. The host drops and counts an action for
+  another cell. A client can make at most 320 actions wait at the server, and at
+  most 320 more at the host's loop while a conversation or a menu stops the world.
+- New modules: a script that starts a new module moves everybody. A universe
+  whose rule moves only the players in the script's cell is told that this is not
+  possible (`HostEvent::Refused`), and everybody plays on.
+
+`kjk net probes` plays whole sessions with this loop over links that lose, delay
+and reorder packets (`universe_host::probes`). `kjk net host-time` measures the
+step, the search for the cells and the encoding.
 
 ## Mod component bandwidth and limits
 

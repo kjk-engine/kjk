@@ -8806,6 +8806,20 @@ fn net_core() {
     }
 }
 
+/// Whole sessions with several active cells, in virtual time over links that
+/// lose, delay and reorder packets (`kjk net probes`, the group "sessions with
+/// cells"). The host's loop steps a universe, the server sends each player its
+/// cells, and every snapshot that a client rebuilds is compared with the host's
+/// world. Each session is also replayed from its recording. It was proposed on
+/// 2026-12-22 for co-op in several cells, and waits on the owner's approval.
+#[test]
+fn net_sessions_with_cells() {
+    approved_tests::init_stage_plugins();
+    for (name, run) in universe_host::probes::groups() {
+        probed(name, &net_checks(run()), 1);
+    }
+}
+
 /// The snapshot codec (`kjk net codec`, no install): known answers on
 /// made-up parts; the pinned determinism run with 1, 2 and 4 seats, every
 /// snapshot rebuilt exactly from a keyframe and from each baseline up to

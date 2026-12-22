@@ -1,16 +1,18 @@
-//! `kjk net probes`: the network core's evidence (`net::probes`), each
-//! group printed with its checks, what it measured and how long it took,
-//! and written to `facts.json`.
+//! `kjk net probes`: the evidence for the network core (`net::probes`) and for
+//! sessions with several cells (`universe_host::probes`), each group printed
+//! with its checks, what it measured and how long it took, and written to
+//! `facts.json`.
 
 use serde_json::json;
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// Runs the network core's probes and reports each check.
+/// Runs the network's probes and reports each check.
 pub fn probes() -> ExitCode {
     let mut all = net::probes::Probes::default();
     let mut timings = Vec::new();
-    for (name, run) in net::probes::groups() {
+    let groups = net::probes::groups().into_iter();
+    for (name, run) in groups.chain(universe_host::probes::groups()) {
         let started = Instant::now();
         let probes = run();
         let seconds = started.elapsed().as_secs_f64();

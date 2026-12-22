@@ -1,9 +1,10 @@
-//! Three measurements that the network format for several cells rests on.
+//! Four measurements that the network format for several cells rests on.
 //!
 //! `kjk net crafts` counts the bytes of a battle with many ships.
 //! `kjk net pilot` times the correction of a client that predicts in one
 //! cell while a second cell is active. `kjk net snapshot-time` times each
 //! step from a world's snapshot to the world that a client restores.
+//! `kjk net host-time` times what a host with two cells does in a session.
 //!
 //! The ships are made here, because the sim has none yet. The corrections are
 //! timed in worlds from recordings, so they are real modules with creatures
@@ -48,6 +49,12 @@ const MOST_EXACT: usize = 9;
 const FAR_EVERY: u64 = 12;
 const EXACT_FRAME: u8 = 20;
 const VIEW_FRAME: u8 = 21;
+
+/// The rows of one datagram, with the number of the ship of each.
+type SentRows = Vec<(u32, Arc<[u8]>)>;
+
+/// The newest rows of one ship, with the number of the datagram of each.
+type HeldRows = VecDeque<(u64, Arc<[u8]>)>;
 
 struct Ship {
     at: [f32; 3],
@@ -109,10 +116,10 @@ impl Ship {
             2.0 * (x * y + w * z),
             2.0 * (x * z - w * y),
         ];
-        for i in 0..3 {
-            self.velocity[i] += (ahead[i] * self.speed - self.velocity[i]) * 0.03;
-            let half = BLOCK_M * 0.5;
-            self.at[i] = (self.at[i] + self.velocity[i] * dt + half).rem_euclid(BLOCK_M) - half;
+        let half = BLOCK_M * 0.5;
+        for ((at, velocity), ahead) in self.at.iter_mut().zip(&mut self.velocity).zip(ahead) {
+            *velocity += (ahead * self.speed - *velocity) * 0.03;
+            *at = (*at + *velocity * dt + half).rem_euclid(BLOCK_M) - half;
         }
         if rng.unit() < 0.01 {
             self.shields[rng.next_u32() as usize % 4] = rng.next_u32() as u16;
@@ -205,9 +212,9 @@ impl Battle {
         let mut client = Link::with_config(7, NetTime(0), Config::default());
         // For each id, the rows sent and not yet confirmed, and the newest
         // row that the player confirmed.
-        let mut sent: BTreeMap<u64, Vec<(u32, Arc<[u8]>)>> = BTreeMap::new();
+        let mut sent: BTreeMap<u64, SentRows> = BTreeMap::new();
         let mut confirmed: BTreeMap<u32, (u64, Arc<[u8]>)> = BTreeMap::new();
-        let mut got: BTreeMap<u32, VecDeque<(u64, Arc<[u8]>)>> = BTreeMap::new();
+        let mut got: BTreeMap<u32, HeldRows> = BTreeMap::new();
         let mut bytes = Bytes::default();
         let mut wire = Vec::new();
         for tick in 1..=self.seconds * 1_000_000 / TICK_US {
@@ -224,7 +231,7 @@ impl Battle {
                             continue;
                         };
                         let of = u64::from_le_bytes(*at);
-                        for (id, row) in sent.remove(&of).unwrap_or_default() {
+                        for (id, row) in sent.remove(&of).into_iter().flatten() {
                             let entry = confirmed.entry(id).or_insert((0, row.clone()));
                             if entry.0 < of {
                                 *entry = (of, row);
@@ -338,7 +345,7 @@ impl Battle {
         fleet: &[Ship],
         exact: &[usize],
         confirmed: &BTreeMap<u32, (u64, Arc<[u8]>)>,
-        sent: &mut BTreeMap<u64, Vec<(u32, Arc<[u8]>)>>,
+        sent: &mut BTreeMap<u64, SentRows>,
         server: &mut Link,
         bytes: &mut Bytes,
     ) -> Result<(), String> {
@@ -436,10 +443,7 @@ impl Battle {
 
 /// The player's side: the rows of one datagram, rebuilt from the rows of
 /// the datagram that it names.
-fn rebuild(
-    payload: &[u8],
-    got: &mut BTreeMap<u32, VecDeque<(u64, Arc<[u8]>)>>,
-) -> Result<u64, String> {
+fn rebuild(payload: &[u8], got: &mut BTreeMap<u32, HeldRows>) -> Result<u64, String> {
     let number = |at: usize| {
         let bytes = payload.get(at..at + 8).and_then(|part| part.first_chunk());
         bytes.copied().map(u64::from_le_bytes).ok_or("a short frame")
@@ -772,7 +776,7 @@ fn crowd(cell: &Snapshot, count: usize) -> Result<Snapshot, String> {
     }
     all.entities.truncate(count);
     for n in 0..count.saturating_sub(all.entities.len()) {
-        let mut body = models[n % models.len()].clone();
+        let mut body = models[n % models.len()];
         body.id = (all.take_id()).ok_or("the copies need more ids than there are")?;
         body.position[0] += (n % 70) as f32 * 20.0;
         body.position[1] += (n / 70) as f32 * 20.0;
@@ -876,6 +880,7 @@ fn campaign_bytes(snapshots: &[Snapshot]) -> String {
 /// encode it for one receiver and for eight, and to rebuild it, and the
 /// snapshot that a client has then.
 type Steps = Result<([f64; 4], Arc<Snapshot>), String>;
+type TakesSteps<'a> = &'a dyn Fn(&Snapshot) -> Steps;
 
 /// The three steps as a session with one active cell does them.
 fn classic_steps(now: &Snapshot, old: &codec::Stepped) -> Steps {
@@ -963,10 +968,9 @@ pub fn snapshot_time(
             let classic = codec::Stepped::new(&crowd);
             let frame = CellFrame::at_mm(CellId(0), [0; 3]);
             let several = codec::CellRebuilt::adopted(&codec::Rebuilt::of(crowd.clone()), frame);
-            let forms: [(&str, &dyn Fn(&Snapshot) -> Steps); 2] = [
-                ("one", &|now| classic_steps(now, &classic)),
-                ("several", &|now| cell_steps(now, &several)),
-            ];
+            let one = |now: &Snapshot| classic_steps(now, &classic);
+            let many = |now: &Snapshot| cell_steps(now, &several);
+            let forms: [(&str, TakesSteps); 2] = [("one", &one), ("several", &many)];
             let mut spent: [[Vec<f64>; 6]; 2] = Default::default();
             for round in 0..rounds {
                 let now = later(&crowd, BACK + round as u64 % 3);
@@ -1005,6 +1009,45 @@ pub fn snapshot_time(
             ExitCode::FAILURE
         }
     }
+}
+
+// -------------------------------------------------------------- host-time
+
+/// The encoding for 8 players takes at most so many times as long as for one,
+/// or at most so many microseconds more. With few creatures the time for one
+/// player is so short that only the difference matters.
+const MOST_TIMES: f64 = 2.5;
+const MOST_MORE_US: f64 = 100.0;
+
+/// Plays two sessions for each number of creatures, one with a single player
+/// and one with eight, and reports the times of the host.
+pub fn host_time(creatures: &[u32]) -> ExitCode {
+    outln!("microseconds, median (slowest 1%)");
+    outln!("creatures  players  sends  step              interest          encoding");
+    let mut good = true;
+    let mut told = Vec::new();
+    for &creatures in creatures {
+        let both = universe_host::probes::PLAYERS
+            .map(|players| universe_host::probes::host_time(creatures, players));
+        for one in &both {
+            let row: String = [one.step, one.interest, one.encode]
+                .map(|[median, slow]| format!("{:18}", format!("{median:.0} ({slow:.0})")))
+                .concat();
+            outln!("{creatures:9}  {:7}  {:5}  {row}", one.players, one.sends);
+            told.push(json!({
+                "creatures": creatures, "players": one.players, "sends": one.sends,
+                "step_us": one.step, "interest_us": one.interest, "encode_us": one.encode,
+            }));
+        }
+        let [one, eight] = both.map(|one| one.encode[0]);
+        outln!(
+            "           the encoding for eight players takes {:.2} times as long, {:.0} us more",
+            eight / one,
+            eight - one
+        );
+        good &= eight <= one * MOST_TIMES || eight - one <= MOST_MORE_US;
+    }
+    finish("net-host-time", good, json!({ "rows": told }))
 }
 
 fn finish(kind: &str, good: bool, told: Value) -> ExitCode {

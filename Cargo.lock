@@ -4989,6 +4989,7 @@ dependencies = [
  "store",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wgpu",
  "zip",
@@ -8640,6 +8641,7 @@ dependencies = [
 name = "universe_host"
 version = "0.0.0"
 dependencies = [
+ "collision",
  "net",
  "sim",
 ]

@@ -6,6 +6,8 @@
 //! same code as the game.
 
 pub mod host;
+#[cfg(feature = "probes")]
+pub mod probes;
 pub mod stepper;
 pub mod view;
 

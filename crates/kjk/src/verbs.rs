@@ -915,6 +915,7 @@ pub(crate) fn run(
                 entities,
                 rounds,
             } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
+            NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
             NetVerb::Session { only, soak_minutes } => {
                 net_session_verb::session(&discover(), only.as_deref(), soak_minutes)
             }
@@ -1551,6 +1552,12 @@ pub(crate) enum NetVerb {
         entities: Vec<usize>,
         #[arg(long, default_value_t = 200)]
         rounds: usize,
+    },
+    /// How long a host with two cells takes for a step and for the sends to one
+    /// player and to eight, by the number of creatures
+    HostTime {
+        #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
+        creatures: Vec<u32>,
     },
     /// What a host's snapshots cost a client, from one of its recordings:
     /// KB/s by baseline age, by entity kind and by record field group
