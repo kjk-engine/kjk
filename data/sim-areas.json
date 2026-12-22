@@ -78,6 +78,7 @@
       "events",
       "world",
       "world/state",
+      "world/rewind",
       "world/level",
       "world/stages",
       "world/modes",

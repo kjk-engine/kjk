@@ -415,10 +415,6 @@ impl SimWorld {
         world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
             &snapshot.mod_facing_goals,
         ));
-        world.insert_resource(sim_v7::ModWeaponSets::default());
-        world.insert_resource(sim_v7::ModCombatLogBuffer::default());
-        world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
-        world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
         world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
             &snapshot.combat_exchanges,
         ));
@@ -820,6 +816,19 @@ impl SimWorld {
     /// hooks a caller set with `set_hooks`.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
         let instances = validate_snapshot(snapshot, level)?;
+        self.restore_with(snapshot, level, &instances);
+        Ok(())
+    }
+
+    /// [`Self::restore_from`] with the table of the area's objects at hand. A
+    /// character that came from another cell keeps its facts in it, also when
+    /// `level` has no template for it.
+    pub(super) fn restore_with(
+        &mut self,
+        snapshot: &Snapshot,
+        level: &Level,
+        instances: &Instances,
+    ) {
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
         let same_combat_modes =
@@ -921,7 +930,7 @@ impl SimWorld {
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
-        populate_resources(&mut self.world, snapshot, level, &instances);
+        populate_resources(&mut self.world, snapshot, level, instances);
 
         let mut target_ids: Vec<SimId> = snapshot.entities.iter().map(|e| e.id).collect();
         target_ids.sort_unstable();
@@ -991,7 +1000,7 @@ impl SimWorld {
             sync_entity(
                 &mut em,
                 entity,
-                &instances,
+                instances,
                 &snapshot.progress.careers,
                 level.scripts().map(|library| library.classes()),
                 &driving,
@@ -1022,7 +1031,6 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
-        Ok(())
     }
 
     /// The state as plain values, entities ordered by id.
@@ -1367,10 +1375,6 @@ fn populate_resources(
     world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
         &snapshot.mod_facing_goals,
     ));
-    world.insert_resource(sim_v7::ModWeaponSets::default());
-    world.insert_resource(sim_v7::ModCombatLogBuffer::default());
-    world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
-    world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
     world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
         &snapshot.combat_exchanges,
     ));
@@ -1381,8 +1385,8 @@ fn populate_resources(
         &snapshot.link_crossings,
     ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
-    world.insert_resource(sim_world::ClassicStepView::default());
-    world.insert_resource(sim_world::CampaignOverlay::default());
+    rewind::Beside::default().put_into(world);
+    world.insert_resource(crate::notice::Notices::default());
     world.insert_resource(sim_world::UniversePartyView::default());
     world.insert_resource(sim_world::PortalNeighborView::default());
     world.insert_resource(sim_v7::classic_sim_ops());
@@ -1390,22 +1394,12 @@ fn populate_resources(
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
-    world.insert_resource(Inputs::default());
-    world.insert_resource(sim_world::SeatInputs::default());
-    world.insert_resource(sim_world::SeatActions::default());
     world.insert_resource(instances.to_instance_names());
-    world.insert_resource(Bumped::default());
-    world.insert_resource(GrenadeHolsterKeys::default());
-    world.insert_resource(Driven::default());
-    world.insert_resource(TorsoSent::default());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
         history::reset_starting(&mut history, snapshot, instances);
     } else {
         world.insert_resource(history::starting(snapshot, instances));
     }
-    world.insert_resource(Hits::default());
-    world.insert_resource(Heals::default());
-    world.insert_resource(sim_world::Blades::default());
     let mut scripts = scripts::Scripts::default();
     scripts
         .state
@@ -1435,22 +1429,8 @@ fn populate_resources(
     world.insert_resource(regard_factions);
     world.insert_resource(shootable_mines);
     world.insert_resource(scene_strikes);
-    world.insert_resource(sim_world::Casts::default());
     scripts.told_ai_styles = Some(snapshot.ai_styles.clone());
     world.insert_resource(scripts);
-    world.insert_resource(scripts::Opened::default());
-    world.insert_resource(scripts::Blocked::default());
-    world.insert_resource(scripts::Closed::default());
-    world.insert_resource(scripts::Clicked::default());
-    world.insert_resource(crate::notice::Notices::default());
-    world.insert_resource(containers::Containers::default());
-    world.insert_resource(locks::Locks::default());
-    world.insert_resource(objects::Battering::default());
-    world.insert_resource(objects::Battered::default());
-    world.insert_resource(traps::Shot::default());
-    world.insert_resource(minigame::Struck::default());
-    world.insert_resource(covert::Presses::default());
-    world.insert_resource(scripts::Used::default());
     world.insert_resource(Talking(snapshot.talk.clone()));
     world.insert_resource(Holding(snapshot.goods.clone()));
     world.insert_resource(Progressed(snapshot.progress.clone()));
@@ -1458,34 +1438,14 @@ fn populate_resources(
     world.insert_resource(minigame::Minigame(snapshot.minigame.clone()));
     world.insert_resource(Tabled(snapshot.pazaak.clone()));
     world.insert_resource(falls::Lost(snapshot.lost));
-    world.insert_resource(falls::Reviving::default());
     world.insert_resource(InCombat(snapshot.in_combat));
-    world.insert_resource(party::Embattled::default());
     world.insert_resource(party::PartyState {
         paused_by: snapshot.paused_by,
         ready: snapshot.ready.clone(),
         zero_dt: false,
     });
     world.insert_resource(drivers::Kept(snapshot.kept.clone()));
-    world.insert_resource(drivers::Phantoms::default());
     world.insert_resource(remote::Remotes(snapshot.remotes.clone()));
-    world.insert_resource(remote::Launched::default());
-    world.insert_resource(party::Asked::default());
-    world.insert_resource(party::Refused::default());
-    world.insert_resource(party::Leaving::default());
-    world.insert_resource(scripts::SpellsAt::default());
-    world.insert_resource(scripts::Casts::default());
-    world.insert_resource(scripts::ShapedCasts::default());
-    world.insert_resource(scripts::LetGo::default());
-    world.insert_resource(scripts::Ordered::default());
-    world.insert_resource(scripts::Spent::default());
-    world.insert_resource(scripts::ItemTalents::default());
-    world.insert_resource(scripts::FeatTalents::default());
-    world.insert_resource(scripts::WeaponSwaps::default());
-    world.insert_resource(scripts::Rounds::default());
-    world.insert_resource(scripts::StatesEnded::default());
-    world.insert_resource(scripts::MoveMeter::default());
-    world.insert_resource(super::shut_in::DoorShut::default());
     world.insert_resource(Module {
         place: snapshot.place.clone(),
         pending: snapshot.transition.clone(),

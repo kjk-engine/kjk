@@ -63,7 +63,40 @@ pub struct RehomedHistory {
     slots: [Option<Pose>; HISTORY],
 }
 
+/// What a tick writes over in a [`History`]: each character's pose in that
+/// tick's slot.
+#[derive(Debug, Clone)]
+pub struct Undo {
+    slot: usize,
+    poses: Vec<(SimId, Option<Pose>)>,
+}
+
 impl History {
+    /// What `tick` will write over.
+    pub fn before(&self, tick: u64) -> Undo {
+        let slot = (tick % HISTORY as u64) as usize;
+        Undo {
+            slot,
+            poses: (self.poses.iter())
+                .map(|(id, slots)| (*id, slots[slot]))
+                .collect(),
+        }
+    }
+
+    /// Puts back what a tick wrote over. A character that the tick brought in
+    /// goes.
+    pub fn undo(&mut self, undo: Undo) {
+        let Undo { slot, poses } = undo;
+        let kept: BTreeMap<_, _> = poses.into_iter().collect();
+        self.poses.retain(|id, slots| match kept.get(id) {
+            Some(pose) => {
+                slots[slot] = *pose;
+                true
+            }
+            None => false,
+        });
+    }
+
     /// Creates an empty history whose earliest rewind tick is `first_tick`.
     #[inline]
     pub fn new(first_tick: u64) -> History {

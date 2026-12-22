@@ -8,12 +8,18 @@ mod crossing;
 mod ids;
 mod loading;
 mod scripts;
+mod trades;
 
 use std::sync::Arc;
 
+use fmt_odyssey::ncs::Op;
+use script_ncs::asm::Asm;
+use script_ncs::catalog::Catalog;
+use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
 use sim::combat::sheet::Weapon;
-use sim::script::Library;
+use sim::inventory::Item;
+use sim::script::{Library, Pending};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
     UniverseStep, WorldConfig,
@@ -62,13 +68,15 @@ fn snapshot(universe: &mut Universe, cell: CellId) -> Snapshot {
     universe.cell_mut(cell).expect("active cell").snapshot()
 }
 
-/// Changes the snapshot of `cell` and puts it back.
+/// Changes the snapshot of `cell` and puts it back. The scripts' state is in no
+/// snapshot, so it stays as it was, with the cell's own counters.
 fn edit(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
     let sim = universe.cell_mut(cell).expect("active cell").sim_mut();
     let mut snapshot = sim.snapshot();
     change(&mut snapshot);
-    let level = sim.level().clone();
+    let (level, scripts) = (sim.level().clone(), sim.script_state().clone());
     sim.restore_from(&snapshot, &level).expect("it restores");
+    sim.set_script_state(scripts);
 }
 
 fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
@@ -121,7 +129,65 @@ fn shot(owner: SimId, base: [f32; 3], velocity: [f32; 3]) -> Missile {
 
 /// A script library with nothing in it, with which a cell runs its scripts' step.
 fn library() -> Library {
-    Library::new(Default::default(), Default::default(), Default::default())
+    scripted([])
+}
+
+/// The functions that the scripts of these tests call by their numbers.
+const FUNCTIONS: &str = "\
+// 0
+object GetArea(object oTarget);
+// 1
+void SignalEvent(object oObject, event evToRun);
+// 2
+event EventUserDefined(int nUserDefinedEventNumber);
+// 3
+int GetUserDefinedEventNumber();
+// 4
+void IncrementGlobalNumber(string sIdentifier, int nAmount);
+";
+
+/// A script library with `scripts`, each by its name.
+fn scripted<const N: usize>(scripts: [(&str, Vec<Op>); N]) -> Library {
+    let build = |(name, ops): (&str, Vec<Op>)| {
+        let mut asm = Asm::default();
+        for op in ops {
+            asm.op(op);
+        }
+        asm.op(Op::Retn);
+        (name.to_string(), asm.build())
+    };
+    let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
+    Library::new(catalog, scripts.map(build).into(), Default::default())
+}
+
+/// A script's call of function `routine` of [`FUNCTIONS`].
+fn call(routine: u16, args: u8) -> Op {
+    Op::Action { routine, args }
+}
+
+/// Runs the script `name` on `caller` in the next step of `cell`.
+fn run_script(universe: &mut Universe, cell: CellId, name: &str, caller: ObjectId) {
+    let mut run = Pending::new(name, caller);
+    run.origin_cell = cell;
+    universe.with_cell_script_state_mut(cell, |state| state.pending.push(run));
+}
+
+/// An item with nothing special about it.
+fn item(template: &str, holder: u32, stack: u16) -> Item {
+    Item {
+        template: template.into(),
+        holder,
+        slot: None,
+        stack,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 0,
+        fitted: Vec::new(),
+    }
 }
 
 /// `level` with its module changed by `change`.

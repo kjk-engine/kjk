@@ -93,7 +93,7 @@ pub struct Placed(pub [f32; 3]);
 
 /// Mines that players' bolts met this step (`combat_action::bolts`,
 /// `combat_action::fire`), detonated in the scripts' step (`world::traps::shot`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct ShotTraps(pub Vec<SimId>);
 
 /// Numbers the entities that this world makes, such as shots, wanderers and
@@ -160,16 +160,16 @@ impl NextId {
 
 /// Torso animation each character showed at the start of the step, for
 /// restarting repeated shot animations (`motion::begin_torso`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct TorsoSent(pub BTreeMap<SimId, Anim>);
 
 /// Pending squad-stim heals queued during `combat.fire` and applied in
 /// `hit.hurt`: `(target_id, hp_hundredths)`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Heals(pub Vec<(SimId, i32)>);
 
 /// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Spent(pub Vec<(SimId, u16)>);
 
 /// A body's entity number in traces: its `SimId` with the top bit set,

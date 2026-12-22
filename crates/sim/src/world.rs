@@ -208,6 +208,9 @@ use jams::Jams;
 mod level;
 mod modes;
 mod movement;
+mod rewind;
+pub use rewind::RewindPoint;
+
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
@@ -398,7 +401,7 @@ use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct CheatState(pub(crate) cheats::Cheats);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Inputs(TickInput);
 
 /// The conversations as everyone sees them (`Snapshot::talk`): the
@@ -479,7 +482,7 @@ pub(crate) struct Module {
 
 /// Who ran into which entity this step, in move order: a closed door
 /// that opens opens for that creature, its opener (`interact`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Bumped(Vec<(SimId, u32)>);
 
 /// The faces of the navigation mesh under the placeables play made
@@ -499,7 +502,7 @@ pub struct WorkedOut {
 /// The players a script walks this step (a move it queued while they are
 /// held in a conversation, a cinematic's), their minds' commands in place
 /// of their seats' (`minds::think`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Driven(pub Vec<SimId>);
 
 use sim_world::TorsoSent;

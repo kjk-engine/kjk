@@ -44,7 +44,7 @@ use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
 use crate::script::{CampaignScriptState, CellScriptState, Pending};
-use crate::snapshot::{Kind, Snapshot};
+use crate::snapshot::{Kind, ModPause, Snapshot};
 use crate::universe_crossing::{Baggage, Crossing};
 use crate::universe_io::UniverseHead;
 use crate::universe_stash::encode_cell_frame;
@@ -53,7 +53,7 @@ use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
-use crate::world::{Level, SimWorld, StepReason, WorldConfig};
+use crate::world::{Level, RewindPoint, SimWorld, StepReason, WorldConfig};
 
 /// Persisted snapshot + RNG state of a demoted cell (`M8` / `S14`).
 #[derive(Clone)]
@@ -72,7 +72,7 @@ pub struct UniverseStep {
     pub tick: u64,
     pub time_ms: u64,
     pub primary_cell: CellId,
-    pub snapshots: BTreeMap<CellId, Snapshot>,
+    pub snapshots: BTreeMap<CellId, Arc<Snapshot>>,
     pub crossings: Vec<CrossingEntry>,
     /// Whether a cell leased ids at the start of this tick. Every cell's
     /// snapshot then has a new end of the leased ids.
@@ -102,6 +102,80 @@ pub struct Universe {
     applied: Option<CampaignState>,
     /// Per-entity tick deadline preventing immediate portal bounce-back (`M7`).
     crossing_cooldown: BTreeMap<SimId, u64>,
+    /// How many times a cell did a tick again ([`Self::redone_ticks`]).
+    redone_ticks: u64,
+}
+
+/// What step 1 decided for every cell. A cell that does the tick again gets the
+/// same.
+struct TickPlan {
+    tick: u64,
+    msec: u32,
+    reason: StepReason,
+    /// The time after this tick.
+    time_ms: u64,
+    paused_by: Option<Seat>,
+    mod_pause: Option<ModPause>,
+    solo: bool,
+    lost: Option<u64>,
+    party_view: UniversePartyView,
+    neighbors: BTreeMap<CellId, PortalNeighborView>,
+    inputs: BTreeMap<CellId, TickInput>,
+}
+
+impl TickPlan {
+    /// Puts into `campaign` what [`Self::step`] puts into a cell, so that a
+    /// difference after the tick is the cell's own.
+    fn settle(&self, campaign: &mut CampaignState) {
+        campaign.paused_by = self.paused_by;
+        campaign.mod_pause = self.mod_pause;
+        campaign.scripts.party.solo = self.solo;
+        campaign.lost = self.lost;
+    }
+
+    /// Steps one cell.
+    fn step(&self, cell: &mut CellWorld) {
+        let id = cell.cell_id();
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<PartyState>().paused_by = self.paused_by;
+        *world.resource_mut::<ModPauseState>() = ModPauseState::from_snapshot(self.mod_pause);
+        world.resource_mut::<Lost>().0 = self.lost;
+        {
+            let state = &mut world.resource_mut::<Scripts>().state;
+            state.party.solo = self.solo;
+            // B2 (Opus review): stamp the active cell ID so every `Delayed`,
+            // `Pending`, and `Action::Code` created in Step 2 records its true origin!
+            state.current_cell = id;
+        }
+        *world.resource_mut::<UniversePartyView>() = UniversePartyView {
+            local_cell: id,
+            ..self.party_view.clone()
+        };
+        let neighbors = self.neighbors.get(&id);
+        *world.resource_mut::<PortalNeighborView>() =
+            neighbors.map_or_else(Default::default, Clone::clone);
+
+        // B4 (Opus review): a paused cell takes its step too, as a paused world
+        // alone does. Its time stands still, and only the actions a pause lets
+        // through are carried out.
+        let none = TickInput::default();
+        let input = self.inputs.get(&id).unwrap_or(&none);
+        step_cell(cell, self.tick, input, self.msec, self.reason);
+
+        let world = &mut cell.sim_mut().world;
+        // Enforce canonical universe `time_ms` (never multiplied by N cells!).
+        let mut clock = world.resource_mut::<Clock>();
+        (clock.tick, clock.time_ms) = (self.tick, self.time_ms);
+        // Re-enforce universe defeat (`S11`) so an individual cell where only
+        // one split-party seat went down cannot falsely trigger Game Over!
+        world.resource_mut::<Lost>().0 = self.lost;
+    }
+}
+
+/// Takes the intents that `cell` queued.
+fn take_intents(cell: &mut CellWorld) -> Vec<CampaignIntent> {
+    let mut overlay = cell.peek().resource_mut::<CampaignOverlay>();
+    std::mem::take(&mut *overlay).intents
 }
 
 /// Steps one cell. A script that an event queued names no cell, so it gets the
@@ -234,6 +308,7 @@ impl Universe {
             pending_module_transition: None,
             applied: None,
             crossing_cooldown: BTreeMap::new(),
+            redone_ticks: 0,
         };
         universe.rebuild_entity_index();
         universe
@@ -417,6 +492,13 @@ impl Universe {
         &self.last_crossings
     }
 
+    /// How many times a cell did a tick again since this universe was made or
+    /// loaded, because another cell had already taken the same thing. It is no
+    /// state: it is neither saved nor hashed.
+    pub fn redone_ticks(&self) -> u64 {
+        self.redone_ticks
+    }
+
     /// Returns the winning `(module, waypoint)` if a `StartNewModule` universe
     /// transition barrier was triggered (`M4-14`).
     pub fn pending_module_transition(&self) -> Option<(&str, &str)> {
@@ -544,10 +626,8 @@ impl Universe {
         let Some(cell) = self.cells.get_mut(&cell_id) else {
             return false;
         };
-        cell.sim_mut()
-            .world
-            .resource_mut::<CampaignOverlay>()
-            .push(intent);
+        // No snapshot has the queue.
+        cell.peek().resource_mut::<CampaignOverlay>().push(intent);
         true
     }
 
@@ -584,7 +664,7 @@ impl Universe {
 
     /// Returns the registered `Module::instances` tag for `Object` entity `sim_id` in `cell_id`.
     pub fn cell_instance_tag(&mut self, cell_id: CellId, sim_id: SimId) -> Option<String> {
-        let world = &mut self.cells.get_mut(&cell_id)?.sim_mut().world;
+        let world = self.cells.get_mut(&cell_id)?.peek();
         let mut q = world.query::<(&Id, &Object)>();
         let idx = q
             .iter(world)
@@ -646,7 +726,9 @@ impl Universe {
     fn tell_leased_end(&mut self) {
         let end = (self.mode.is_multi_cell()).then(|| self.id_allocator.leased_end(IdKind::Entity));
         for cell in self.cells.values_mut() {
-            cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+            if cell.sim().world.resource::<NextId>().shared_end != end {
+                cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+            }
         }
     }
 
@@ -760,7 +842,7 @@ impl Universe {
             .cells
             .remove(&cell_id)
             .ok_or_else(|| format!("cell {:?} is not active", cell_id))?;
-        let snapshot = cell.snapshot();
+        let snapshot = cell.shared_snapshot();
         let (_, cell_scripts) = cell.split_script_state();
         let frame = self
             .frames
@@ -803,7 +885,7 @@ impl Universe {
         self.entity_cells.clear();
         self.seat_cells.clear();
         for (&cell_id, cell) in &mut self.cells {
-            let world = &mut cell.sim_mut().world;
+            let world = cell.peek();
             let mut q = world.query::<(&Id, Option<&Avatar>)>();
             for (id, avatar) in q.iter(world) {
                 self.entity_cells.insert(id.0, cell_id);
@@ -855,7 +937,7 @@ impl Universe {
             self.campaign.paused_by = world.resource::<PartyState>().paused_by;
             let hash = snap.hash();
             let mut snapshots = BTreeMap::new();
-            snapshots.insert(cell_id, snap);
+            snapshots.insert(cell_id, Arc::new(snap));
             return UniverseStep {
                 tick,
                 time_ms: self.campaign.clock.time_ms,
@@ -870,6 +952,7 @@ impl Universe {
         // =====================================================================
         // STEP 1: Universe Authority — Leases, Band Rule, Clock, Pause, Routing
         // =====================================================================
+        self.merge_outside_changes();
         let leased = self.refill_leases();
         self.rebuild_entity_index();
         // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
@@ -970,7 +1053,7 @@ impl Universe {
         for (&cell_id, cell) in &mut self.cells {
             let to_root =
                 frame_xform(&self.frames, cell_id, CellId::ROOT).unwrap_or(RigidXform::IDENTITY);
-            let world = &mut cell.sim_mut().world;
+            let world = cell.peek();
             if world.resource::<sim_world::mod_state::InCombat>().0 {
                 party_view.any_in_combat = true;
             }
@@ -1055,38 +1138,22 @@ impl Universe {
         };
 
         // Build per-cell `PortalNeighborView` frozen at Step 1 (`H4`, `H9`, `B5`).
-        let neighbor_views = self.build_portal_neighbor_views();
-
-        // Pre-Step-2 injection of frozen universe views, clock, pause & overlay into every cell.
-        let mod_pause = ModPauseState::from_snapshot(self.campaign.mod_pause);
-        for &cid in &cell_ids {
-            let cell = self.cells.get_mut(&cid).expect("cell exists");
-            let world = &mut cell.sim_mut().world;
-            world.resource_mut::<PartyState>().paused_by = self.campaign.paused_by;
-            *world.resource_mut::<ModPauseState>() = mod_pause;
-            world.resource_mut::<Scripts>().state.party.solo = self.campaign.scripts.party.solo;
-            world.resource_mut::<Lost>().0 = self.campaign.lost;
-            // B2 (Opus review): stamp the active cell ID so every `Delayed`,
-            // `Pending`, and `Action::Code` created in Step 2 records its true origin!
-            world.resource_mut::<Scripts>().state.current_cell = cid;
-            // Note: Step 3 drains every cell's `CampaignOverlay` at the end of each
-            // tick; do NOT clear it here so intents queued via `queue_cell_intent`
-            // right before `step()` are merged in Step 3 rather than dropped!
-            let mut pv_for_cell = party_view.clone();
-            pv_for_cell.local_cell = cid;
-            *world.resource_mut::<UniversePartyView>() = pv_for_cell;
-            *world.resource_mut::<PortalNeighborView>() = neighbor_views
-                .get(&cid)
-                .cloned()
-                .unwrap_or_else(PortalNeighborView::default);
-        }
-
-        // The cells have these now, so a difference after Step 2 is a cell's own.
+        let neighbors = self.build_portal_neighbor_views();
+        let plan = TickPlan {
+            tick,
+            msec: effective_msec,
+            reason,
+            time_ms: next_time_ms,
+            paused_by: self.campaign.paused_by,
+            mod_pause: self.campaign.mod_pause,
+            solo: self.campaign.scripts.party.solo,
+            lost: self.campaign.lost,
+            party_view,
+            neighbors,
+            inputs: cell_inputs,
+        };
         if let Some(applied) = &mut self.applied {
-            applied.paused_by = self.campaign.paused_by;
-            applied.mod_pause = self.campaign.mod_pause;
-            applied.lost = self.campaign.lost;
-            applied.scripts.party.solo = self.campaign.scripts.party.solo;
+            plan.settle(applied);
         }
 
         // =====================================================================
@@ -1096,27 +1163,20 @@ impl Universe {
         if reverse_step2_order {
             step2_ids.reverse();
         }
+        // The first cell has nothing to do again, because none is merged before it.
+        let mut before = BTreeMap::new();
         for &cid in &step2_ids {
-            let ci = cell_inputs.remove(&cid).unwrap_or_else(TickInput::default);
             let cell = self.cells.get_mut(&cid).expect("cell exists");
-            // B4 (Opus review): a paused cell takes its step too, as a paused
-            // world alone does. Its time stands still, and only the actions a
-            // pause lets through are carried out.
-            step_cell(cell, tick, &ci, effective_msec, reason);
-            let world = &mut cell.sim_mut().world;
-            // Enforce canonical universe `time_ms` (never multiplied by N cells!).
-            let mut clock = world.resource_mut::<Clock>();
-            clock.tick = tick;
-            clock.time_ms = self.campaign.clock.time_ms;
-            // Re-enforce universe defeat (`S11`) so an individual cell where only
-            // one split-party seat went down cannot falsely trigger Game Over!
-            world.resource_mut::<Lost>().0 = self.campaign.lost;
+            if cid != cell_ids[0] {
+                before.insert(cid, cell.rewind_point(tick));
+            }
+            plan.step(cell);
         }
 
         // =====================================================================
         // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
         // =====================================================================
-        self.merge_cells();
+        self.merge(Some((&plan, before)));
         self.cleanup_unloaded_origin_closures(&cell_ids);
 
         // =====================================================================
@@ -1132,8 +1192,8 @@ impl Universe {
         self.rebuild_entity_index();
         let mut snapshots = BTreeMap::new();
         for &cid in &cell_ids {
-            let snap = self.cells.get_mut(&cid).expect("cell exists").snapshot();
-            snapshots.insert(cid, snap);
+            let cell = self.cells.get_mut(&cid).expect("cell exists");
+            snapshots.insert(cid, cell.shared_snapshot());
         }
 
         let universe_hash = self.compute_universe_hash(&snapshots);
@@ -1174,7 +1234,7 @@ impl Universe {
             // Capture real Step 1 door states (`H9` / `M4-7`) so same-tick closing doors
             // block cross-seam LOS & thrown sabers cleanly!
             let static_lvl = cell.sim().level().clone();
-            let world = &mut cell.sim_mut().world;
+            let world = cell.peek();
             let level = Arc::new(world.resource::<CombatLevel>().clone());
             let door_states = {
                 let mut dq = world.query::<&Object>();
@@ -1337,220 +1397,83 @@ impl Universe {
         self.applied = Some(self.campaign.clone());
     }
 
-    /// Step 3: brings together what the cells changed of the campaign, applies
-    /// the intents they queued, and puts the result into every cell. Both go in
-    /// ascending `CellId` order (`B1` / `S1`), whatever order the cells stepped in.
+    /// Merges the cells ([`Self::merge`]) outside of a tick.
     fn merge_cells(&mut self) {
+        self.merge(None);
+    }
+
+    /// Merges what something outside of a tick changed in the cells, so that
+    /// they all start the tick with the same campaign. A cell that does the tick
+    /// again then loses none of it. What was queued waits for step 3.
+    fn merge_outside_changes(&mut self) {
         let Some(applied) = &self.applied else {
             return;
         };
-        let mut fold = campaign_merge::Fold::default();
-        let mut all_intents: Vec<(CellId, CampaignIntent)> = Vec::new();
-        for (&cid, cell) in &mut self.cells {
-            let world = &mut cell.sim_mut().world;
-            let mut overlay = world.resource_mut::<CampaignOverlay>();
-            let intents = std::mem::take(&mut overlay.intents);
-            overlay.clear();
-            let named = campaign_merge::NamedGlobals::of(&intents);
-            fold.cell(applied, world, &named, &mut self.campaign);
-            all_intents.extend(intents.into_iter().map(|intent| (cid, intent)));
+        if self.cells.len() < 2 || !self.cells.values().any(CellWorld::changed) {
+            return;
         }
-        let changed = fold.changed || !all_intents.is_empty();
-        let mut component_writes = Vec::new();
-        for (cid, intent) in all_intents {
-            match intent {
-                CampaignIntent::SetGlobalNumber { name, value } => {
-                    crate::script::set_global(&mut self.campaign.scripts.numbers, &name, value);
-                }
-                CampaignIntent::AddGlobalNumber { name, delta } => {
-                    // M13 (Opus review): clamp to NWScript signed-byte global range `-128..=127`!
-                    let cur = crate::script::global(&self.campaign.scripts.numbers, &name)
-                        .copied()
-                        .unwrap_or(0);
-                    crate::script::set_global(
-                        &mut self.campaign.scripts.numbers,
-                        &name,
-                        cur.saturating_add(delta)
-                            .clamp(i32::from(i8::MIN), i32::from(i8::MAX)),
-                    );
-                }
-                CampaignIntent::SetGlobalBool { name, value } => {
-                    crate::script::set_global(&mut self.campaign.scripts.booleans, &name, value);
-                }
-                CampaignIntent::SetGlobalString { name, value } => {
-                    crate::script::set_global(&mut self.campaign.scripts.strings, &name, value);
-                }
-                CampaignIntent::SetGlobalLocation {
-                    name,
-                    cell,
-                    pos,
-                    facing,
-                } => {
-                    crate::script::set_global(
-                        &mut self.campaign.scripts.places,
-                        &name,
-                        (pos, facing),
-                    );
-                    self.campaign
-                        .scripts
-                        .place_cells
-                        .insert(name.to_ascii_lowercase(), cell);
-                }
-                CampaignIntent::GoldDelta(delta) => {
-                    self.campaign.scripts.gold =
-                        self.campaign.scripts.gold.saturating_add(delta).max(0);
-                }
-                CampaignIntent::ResourceDelta {
-                    components,
-                    chemicals,
-                } => {
-                    self.campaign.scripts.components = self
-                        .campaign
-                        .scripts
-                        .components
-                        .saturating_add(components)
-                        .max(0);
-                    self.campaign.scripts.chemicals = self
-                        .campaign
-                        .scripts
-                        .chemicals
-                        .saturating_add(chemicals)
-                        .max(0);
-                }
-                CampaignIntent::SetCostMultiplier {
-                    base_item,
-                    multiplier,
-                } => {
-                    self.campaign
-                        .scripts
-                        .cost_multipliers
-                        .insert(base_item, multiplier);
-                }
-                CampaignIntent::MarkSeenTemplate(tpl) => {
-                    self.campaign
-                        .scripts
-                        .seen_templates
-                        .insert(tpl.to_ascii_lowercase());
-                }
-                CampaignIntent::JournalUpdate { tag, state } => {
-                    let key = tag.to_ascii_lowercase();
-                    self.campaign.scripts.journal.retain(|(t, _)| t != &key);
-                    self.campaign.scripts.journal.push((key, state));
-                }
-                CampaignIntent::XpAward { holder, delta } => {
-                    let entry = self.campaign.scripts.xp.entry(holder).or_insert(0);
-                    *entry = entry.saturating_add(delta).max(0);
-                }
-                CampaignIntent::UnlockGalaxyPlanet { planet, selectable } => {
-                    self.campaign.scripts.galaxy.available.insert(planet);
-                    if selectable {
-                        self.campaign.scripts.galaxy.selectable.insert(planet);
-                    }
-                }
-                CampaignIntent::SetTransit { module, disabled } => {
-                    self.campaign
-                        .scripts
-                        .transit
-                        .insert(module.to_ascii_lowercase(), disabled);
-                }
-                CampaignIntent::QueueMovie { resref, skippable } => {
-                    self.campaign.scripts.movies.push((resref, skippable));
-                }
-                CampaignIntent::SetUnescapable {
-                    module,
-                    unescapable,
-                } => {
-                    let key = module.to_ascii_lowercase();
-                    if unescapable {
-                        self.campaign.scripts.unescapable.insert(key);
-                    } else {
-                        self.campaign.scripts.unescapable.remove(&key);
-                    }
-                }
-                CampaignIntent::MarkSpawned(module) => {
-                    self.campaign
-                        .scripts
-                        .spawned
-                        .insert(module.to_ascii_lowercase());
-                }
-                CampaignIntent::SetCreditsStarted(started) => {
-                    self.campaign.scripts.credits_started = started;
-                }
-                CampaignIntent::KvWrite {
-                    mod_id,
-                    sync,
-                    key,
-                    value,
-                } => match value {
-                    Some(v) => {
-                        let _ = self.campaign.mod_kv.set(&mod_id, sync, &key, v);
-                    }
-                    None => {
-                        let _ = self.campaign.mod_kv.remove(&mod_id, sync, &key);
-                    }
-                },
-                CampaignIntent::EmitModEvent(ev) => {
-                    // An event is heard once, in the cell it happened in.
-                    let home = self.cells.contains_key(&ev.cell).then_some(ev.cell);
-                    if let Some(cell) = self.cells.get_mut(&home.unwrap_or(cid)) {
-                        let world = &mut cell.sim_mut().world;
-                        world.resource_mut::<DeferredModEvents>().0.push(ev);
-                    }
-                }
-                CampaignIntent::RequestPauseNextTick { by, pause } => {
-                    self.campaign.paused_by = by.filter(|_| pause);
-                    if !pause {
-                        self.campaign.mod_pause = None;
-                    }
-                }
-                CampaignIntent::CrossCellRangedEffect {
-                    target_cell,
-                    attacker,
-                    target,
-                    damage,
-                    knockdown_ms,
-                    ..
-                } => {
-                    if let Some(cell) = self.cells.get_mut(&target_cell) {
-                        strike_across(cell, (attacker, target), damage, knockdown_ms);
-                    }
-                }
-                CampaignIntent::GameComponentWrite {
-                    mod_id,
-                    component_id,
-                    entity,
-                    bytes,
-                } => component_writes.push((cid, (mod_id, component_id), entity, bytes)),
-                CampaignIntent::RequestStartNewModule { module, entry } => {
-                    // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
-                    if self.pending_module_transition.is_none() {
-                        self.pending_module_transition =
-                            Some((module, entry.unwrap_or_else(String::new)));
-                    }
-                }
-                CampaignIntent::AdjustReputation {
-                    source_faction,
-                    target_faction,
-                    delta,
-                } => {
-                    let level = self.cells.get(&cid).map(|cell| cell.sim().level());
-                    if let Some(module) = level.and_then(|level| level.module()) {
-                        crate::module::adjust(
-                            &module.repute,
-                            Arc::make_mut(&mut self.campaign.scripts.reputation),
-                            target_faction,
-                            source_faction,
-                            delta,
-                        );
-                    }
-                }
+        let mut fold = campaign_merge::Fold::default();
+        for cell in self.cells.values_mut() {
+            let world = cell.peek();
+            let queued = &world.resource::<CampaignOverlay>().intents;
+            let named = campaign_merge::NamedGlobals::of(queued);
+            fold.cell(applied, world, &named, &mut self.campaign);
+        }
+        if fold.changed {
+            self.publish();
+        }
+    }
+
+    /// Brings together what the cells changed of the campaign, applies the
+    /// intents they queued, and puts the result into every cell. All of it goes
+    /// in ascending `CellId` order (`B1` / `S1`), whatever order the cells
+    /// stepped in.
+    ///
+    /// `tick` is the tick that the cells just did, and each cell as it was
+    /// before it. A cell that took what an earlier cell already took goes back
+    /// and does the tick again with the campaign as it is by then.
+    fn merge(&mut self, mut tick: Option<(&TickPlan, BTreeMap<CellId, RewindPoint>)>) {
+        let Some(applied) = self.applied.take() else {
+            return;
+        };
+        let mut changed = false;
+        let mut taken = campaign_merge::Taken::default();
+        let mut for_cells: Vec<(CellId, CampaignIntent)> = Vec::new();
+        for (&cid, cell) in &mut self.cells {
+            let mut intents = take_intents(cell);
+            let mut redone = None;
+            if let Some((plan, before)) = &mut tick
+                && taken.again(&applied, cell.peek(), &intents, &self.campaign)
+                && let Some(point) = before.remove(&cid)
+            {
+                let mut now = self.campaign.clone();
+                plan.settle(&mut now);
+                cell.rewind(point, &applied, &now);
+                plan.step(cell);
+                intents = take_intents(cell);
+                redone = Some(now);
+                self.redone_ticks += 1;
+            }
+            let base = redone.as_ref().unwrap_or(&applied);
+            let mut fold = campaign_merge::Fold::default();
+            let named = campaign_merge::NamedGlobals::of(&intents);
+            fold.cell(base, cell.peek(), &named, &mut self.campaign);
+            taken.note(base, cell.peek());
+            changed |= fold.changed || !intents.is_empty();
+            for intent in intents {
+                let level = cell.sim().level();
+                let left = campaign_merge::carry_out(intent, level, &mut self.campaign);
+                for_cells.extend(left.map(|intent| (cid, intent)));
             }
         }
         if changed {
             self.publish();
+        } else {
+            self.applied = Some(applied);
         }
-        for (cid, table, entity, bytes) in component_writes {
-            self.write_component(cid, &table, entity, bytes.as_deref());
+        // No cell does the tick again from here on.
+        for (from, intent) in for_cells {
+            self.carry_out_in_cells(from, intent);
         }
         // If a universe `StartNewModule` transition barrier won, cleanly terminate
         // active conversations, trades, and pazaak across ALL active cells (`M4-14`).
@@ -1569,6 +1492,47 @@ impl Universe {
                     .speakers
                     .clear();
             }
+        }
+    }
+
+    /// Does what cell `from` asked other cells or the universe for
+    /// (`campaign_merge::carry_out` does the rest).
+    fn carry_out_in_cells(&mut self, from: CellId, intent: CampaignIntent) {
+        match intent {
+            CampaignIntent::EmitModEvent(event) => {
+                // An event is heard once, in the cell it happened in.
+                let home = (self.cells.contains_key(&event.cell)).then_some(event.cell);
+                if let Some(cell) = self.cells.get_mut(&home.unwrap_or(from)) {
+                    let world = &mut cell.sim_mut().world;
+                    world.resource_mut::<DeferredModEvents>().0.push(event);
+                }
+            }
+            CampaignIntent::CrossCellRangedEffect {
+                target_cell,
+                attacker,
+                target,
+                damage,
+                knockdown_ms,
+                ..
+            } => {
+                if let Some(cell) = self.cells.get_mut(&target_cell) {
+                    strike_across(cell, (attacker, target), damage, knockdown_ms);
+                }
+            }
+            CampaignIntent::GameComponentWrite {
+                mod_id,
+                component_id,
+                entity,
+                bytes,
+            } => {
+                self.write_component(from, &(mod_id, component_id), entity, bytes.as_deref());
+            }
+            CampaignIntent::RequestStartNewModule { module, entry } => {
+                // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
+                let asked = || (module, entry.unwrap_or(String::new()));
+                self.pending_module_transition.get_or_insert_with(asked);
+            }
+            other => debug_assert!(false, "{other:?} concerns the campaign"),
         }
     }
 
@@ -1673,7 +1637,7 @@ impl Universe {
             };
             let mut owner_band: Vec<(SimId, [f32; 3], u8)> = Vec::new();
             {
-                let world = &mut self.cells.get_mut(&owner).unwrap().sim_mut().world;
+                let world = self.cells.get_mut(&owner).unwrap().peek();
                 let mut q = world.query::<(&Id, &Player, &Fighting)>();
                 for (id, p, f) in q.iter(world) {
                     if f.0.alive() && portal.in_seam_band(owner, p.0.origin) {
@@ -1688,7 +1652,7 @@ impl Universe {
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             {
-                let world = &mut self.cells.get_mut(&other).unwrap().sim_mut().world;
+                let world = self.cells.get_mut(&other).unwrap().peek();
                 let active_leaps: BTreeSet<u32> = world
                     .resource::<crate::world::ground_nav::ActiveForceLeaps>()
                     .0
@@ -1988,7 +1952,7 @@ impl Universe {
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
 
         for (&src_cell, cell) in &mut self.cells {
-            let world = &mut cell.sim_mut().world;
+            let world = cell.peek();
             let now_ms = world.resource::<Clock>().time_ms;
             let active_leaps: BTreeSet<u32> = world
                 .resource::<crate::world::ground_nav::ActiveForceLeaps>()
@@ -2059,7 +2023,7 @@ impl Universe {
         applied
     }
 
-    fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Snapshot>) -> SnapshotHash {
+    fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Arc<Snapshot>>) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-universe-hash-v4\0");
         hasher.update(&self.campaign.clock.tick.to_le_bytes());

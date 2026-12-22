@@ -193,7 +193,7 @@ const ATTACKS: u16 = buttons::ATTACK | buttons::ALT_ATTACK;
 /// The bodies whose holster key put a readied grenade away this step. The
 /// key then leaves the weapon in its holster (`move_actors`), since the
 /// player asked for it holstered.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct GrenadeHolsterKeys(pub Vec<SimId>);
 
 pub(crate) use sim_world::combat::items::stow_grenade;

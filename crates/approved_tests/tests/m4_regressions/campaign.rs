@@ -77,20 +77,7 @@ impl Deed {
 }
 
 fn held_by_party(stack: u16) -> Item {
-    Item {
-        template: "g_i_medeqpmnt01".into(),
-        holder: PARTY,
-        slot: None,
-        stack,
-        charges: 0,
-        droppable: true,
-        plot: false,
-        identified: true,
-        infinite: false,
-        non_equippable: false,
-        upgrades: 0,
-        fitted: Vec::new(),
-    }
+    crate::item("g_i_medeqpmnt01", PARTY, stack)
 }
 
 /// The parts of the campaign that a `Deed` can change.
@@ -136,7 +123,7 @@ fn deeds(rng: &mut SimRng, universes: &mut [&mut Universe], one_world: &mut Stat
 
 /// Random deeds in two or three cells end as they do in one world, whichever
 /// cell steps first, in every cell, and also after a save and a load. The party
-/// always has enough of everything, because the merge cannot refuse a purchase.
+/// always has enough of everything (`trades` has the other case).
 #[test]
 fn deeds_in_several_cells_end_as_in_one_world() {
     for (seed, ids) in (0..12).flat_map(|seed| [(seed, vec![A, B]), (seed, vec![A, B, C])]) {

@@ -212,7 +212,7 @@ impl PresentedUniverse {
             self.cells
                 .entry(cid)
                 .or_default()
-                .push(Arc::new(snap.clone()), frame);
+                .push(Arc::clone(snap), frame);
         }
         // Prune histories of cells no longer active in this step.
         self.cells.retain(|cid, _| step.snapshots.contains_key(cid));
