@@ -432,7 +432,7 @@ pub fn open_with_profile(
             }
             plan
         });
-    let mut lobby = lobby_of(&chosen);
+    let mut lobby = lobby_of(&chosen, profile);
     let host_has_ja = host_has_jedi_academy(discovery, profile);
     if let Some(slot) = lobby.slots[0].as_mut() {
         slot.has_ja = host_has_ja;
@@ -467,13 +467,12 @@ pub fn host_has_jedi_academy(
 
 /// The lobby on `chosen` as it opens: the host in its slot, the saber
 /// rules, the collision, "Show chosen replies" and the Cheats row as the
-/// host's settings have them, and the save's companions.
-pub fn lobby_of(chosen: &Chosen) -> Lobby {
-    let settings = crate::settings::Settings::read();
-    let saber_rules = settings
-        .value("game.saber_rules")
-        .unwrap_or("advanced")
-        .to_string();
+/// host's settings have them, and the save's companions. The combat mode of
+/// the host's `profile` decides the saber rules when it is Jedi Academy or
+/// Advanced.
+pub fn lobby_of(chosen: &Chosen, profile: Option<&crate::profile::LoadedProfile>) -> Lobby {
+    let settings = crate::settings::Settings::read().of_profile(profile);
+    let saber_rules = settings.saber_rules().name().to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
     lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
     lobby.cheats = crate::console_view::coop_rule(Some(&settings));
@@ -486,6 +485,11 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
 }
 
 impl LobbyHost {
+    /// The game that the lobby starts.
+    pub(crate) fn game(&self) -> Install {
+        self.chosen.game
+    }
+
     /// The host's prepared co-op lobby mod-sync catalog for this save's game,
     /// if opened with a matching profile.
     ///

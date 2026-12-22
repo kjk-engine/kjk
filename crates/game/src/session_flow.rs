@@ -55,40 +55,58 @@ pub struct RunContext {
 }
 
 impl RunContext {
-    /// The profile that a session of `game` plays: the `--profile` flag's,
-    /// or else the game's active profile. When the game is not known, it is
-    /// the one active profile, if only one game has one.
+    /// The profile that a session of `game` plays, with its file: the
+    /// `--profile` flag's, or else the game's active profile. When the game
+    /// is not known, it is the one active profile, if only one game has one.
+    fn profile_of(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<&(
+        std::path::PathBuf,
+        std::sync::Arc<crate::profile::LoadedProfile>,
+    )> {
+        match (&self.profile, game, self.active.as_slice()) {
+            (Some(explicit), ..) => Some(explicit),
+            (None, Some(game), active) => {
+                (active.iter()).find(|(_, loaded)| loaded.profile.game == game)
+            }
+            (None, None, [only]) => Some(only),
+            (None, None, _) => None,
+        }
+    }
+
+    /// The profile that a session of `game` plays, or that the one active
+    /// profile is when the game is not known.
     pub fn loaded_profile(
         &self,
         game: Option<vfs::Game>,
     ) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
-        if let Some((_, profile)) = &self.profile {
-            return Some(std::sync::Arc::clone(profile));
-        }
-        let found = match game {
-            Some(game) => self
-                .active
-                .iter()
-                .find(|(_, loaded)| loaded.profile.game == game),
-            None => match self.active.as_slice() {
-                [only] => Some(only),
-                _ => None,
-            },
-        };
-        found.map(|(_, loaded)| std::sync::Arc::clone(loaded))
+        self.profile_of(game)
+            .map(|(_, loaded)| std::sync::Arc::clone(loaded))
+    }
+
+    /// The combat mode that the profile of `game` chooses now. It is read
+    /// from the profile's file, or from the loaded profile when kjk cannot
+    /// read the file.
+    pub fn profile_mode(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<crate::profile_mode::ProfileMode> {
+        let (file, loaded) = self.profile_of(game)?;
+        crate::profile_mode::finish_saves();
+        let now = vfs::profile::Profile::from_file(file).ok();
+        let mode = crate::profile_mode::ProfileMode::of(now.as_ref().unwrap_or(&loaded.profile))?;
+        Some(crate::profile_mode::ProfileMode {
+            file: Some(file.clone()),
+            ..mode
+        })
     }
 
     /// The profile file that a session of `game` plays, with the profile's
     /// name: the `--profile` flag's file, or else the game's active profile.
     /// A game whose active profile loads only the game has none here.
     pub fn profile_file(&self, game: vfs::Game) -> Option<(&std::path::Path, String)> {
-        let (path, loaded) = match &self.profile {
-            Some(explicit) => explicit,
-            None => self
-                .active
-                .iter()
-                .find(|(_, loaded)| loaded.profile.game == game)?,
-        };
+        let (path, loaded) = self.profile_of(Some(game))?;
         Some((path.as_path(), loaded.profile.name.clone()))
     }
 
@@ -386,7 +404,12 @@ impl Plugin for SessionFlowPlugin {
             .init_resource::<RunContext>()
             .add_systems(
                 Update,
-                (crate::lobby_host::frame, crate::lobby_guest::frame, start)
+                (
+                    crate::profile_mode::follow_menu,
+                    crate::lobby_host::frame,
+                    crate::lobby_guest::frame,
+                    start,
+                )
                     .chain()
                     .after(crate::ui_view::Stepped)
                     .after(crate::save_view::Acted),
@@ -1225,6 +1248,11 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         if let Some(context) = world.get_resource::<RunContext>() {
             let (file, name) = context.profile_file(campaign).unzip();
             crate::profile::note_playing(campaign, file, name);
+        }
+        // The session plays the combat mode of its profile.
+        let follow = crate::profile_mode::follow_profile;
+        if let Err(error) = world.run_system_cached_with(follow, Some(campaign)) {
+            warn!(target: "session", %error, "the settings do not follow the profile");
         }
         let mut ui = world.resource_mut::<Ui>();
         if ui

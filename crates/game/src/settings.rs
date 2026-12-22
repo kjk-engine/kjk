@@ -22,6 +22,7 @@ use ui::vm::KeyRow;
 
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
+use crate::profile_mode::ProfileMode;
 use crate::sound::Volumes;
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
@@ -1359,6 +1360,9 @@ pub struct Settings {
     /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
     /// options change it.
     held_combat_mode: Option<String>,
+    /// The combat mode of the mod manager's profile that kjk plays. It takes
+    /// the place of `game.combat_mode`, and a held mode comes before it.
+    profile_mode: Option<ProfileMode>,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -2081,7 +2085,48 @@ impl Settings {
             path: None,
             held_rules: HELD_RULES.get().copied(),
             held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
+            profile_mode: None,
         }
+    }
+
+    /// Makes the settings follow the combat mode `mode` of the profile that
+    /// kjk plays, or `settings.json` alone when it is `None`. It answers
+    /// whether that changed.
+    pub fn follow(&mut self, mode: Option<ProfileMode>) -> bool {
+        let changed = self.profile_mode != mode;
+        self.profile_mode = mode;
+        changed
+    }
+
+    /// These settings with the combat mode of `profile`, for a caller that
+    /// only reads them.
+    pub fn of_profile(mut self, profile: Option<&crate::profile::LoadedProfile>) -> Settings {
+        self.follow(profile.and_then(|loaded| ProfileMode::of(&loaded.profile)));
+        self
+    }
+
+    /// Changes the combat mode of the profile when `key` is a setting that
+    /// the profile decides, and answers whether it is one. The profile always
+    /// decides the combat mode. It also decides the saber rules while its
+    /// mode is Jedi Academy or Advanced, which are the names of those rules.
+    /// `settings.json` then keeps what it has.
+    fn set_in_profile(&mut self, key: &str, value: &str) -> bool {
+        let Some(profile) = &mut self.profile_mode else {
+            return false;
+        };
+        let decides = match key {
+            ui::screens::combat_options::COMBAT_MODE_KEY => true,
+            SABER_RULES => profile.rules().is_some(),
+            _ => false,
+        };
+        if decides && profile.mode != value {
+            profile.mode = value.to_string();
+            // Settings that are saved nowhere change no profile either.
+            if let (Some(file), Some(_)) = (&profile.file, &self.path) {
+                crate::profile_mode::save(file.clone(), value.to_string());
+            }
+        }
+        decides
     }
 
     /// The settings in the user's file, over the defaults. A file that does
@@ -2173,7 +2218,7 @@ impl Settings {
         // a program that stops while writing leaves the old settings. The mod
         // manager's keys (`mods.`) are kept as the file has them now, because
         // `kjk profile use` can change them while the game runs.
-        let paths = mod_manager::Paths::from_env();
+        let paths = crate::profile::manager_paths();
         if let Err(error) =
             mod_manager::store::write_game_settings(paths.as_ref(), path, &self.values)
         {
@@ -2230,6 +2275,7 @@ impl Settings {
             path: None,
             held_rules: None,
             held_combat_mode: None,
+            profile_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -2487,8 +2533,10 @@ impl Settings {
                     self.held_combat_mode = None;
                 }
                 for name in &keys {
-                    self.values
-                        .insert(name.to_string(), defaults[*name].clone());
+                    if !self.set_in_profile(name, &defaults[*name]) {
+                        self.values
+                            .insert(name.to_string(), defaults[*name].clone());
+                    }
                 }
                 if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
@@ -2539,6 +2587,9 @@ impl Settings {
                 }
                 if name == ui::screens::combat_options::COMBAT_MODE_KEY {
                     self.held_combat_mode = None;
+                }
+                if self.set_in_profile(name, value) {
+                    return;
                 }
                 self.values.insert(name.to_string(), value.to_string());
                 if BUNDLED_GRAPHICS_KEYS.contains(&name) {
@@ -2709,10 +2760,12 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// run (`--saber-rules`), else those of the profile's combat mode
+    /// (`ProfileMode::rules`), else the setting's: Advanced when unset or not
     /// a name.
     pub fn saber_rules(&self) -> SaberRules {
-        self.held_rules.unwrap_or_else(|| {
+        let profile = self.profile_mode.as_ref().and_then(ProfileMode::rules);
+        self.held_rules.or(profile).unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
@@ -2783,13 +2836,23 @@ impl Settings {
         }
     }
 
-    /// The settings as the screens show them: the saber rules held for the
-    /// run in the setting's place. While the run holds saber rules,
+    /// The settings as the screens show them: the combat mode of the profile
+    /// in the setting's place, and what is held for the run in the place of
+    /// both. While the run holds saber rules,
     /// `SABER_RULES_HELD` is `true`, so the Switch Combat Mode key knows not
     /// to save a combat mode that the held rules chose.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
         shown.remove(UNDO_ON_START);
+        if let Some(profile) = &self.profile_mode {
+            shown.insert(
+                ui::screens::combat_options::COMBAT_MODE_KEY.into(),
+                profile.mode.clone(),
+            );
+            if let Some(rules) = profile.rules() {
+                shown.insert(SABER_RULES.into(), rules.name().into());
+            }
+        }
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
             shown.insert(SABER_RULES_HELD.into(), "true".into());

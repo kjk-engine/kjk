@@ -211,6 +211,7 @@ pub mod prepasses;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
 pub mod profile;
+pub mod profile_mode;
 pub mod progress;
 pub mod project_props;
 pub mod quad_batch;

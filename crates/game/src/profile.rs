@@ -618,6 +618,7 @@ impl Drop for HeldRunning {
     fn drop(&mut self) {
         *started_with() = None;
         note_playing_ended();
+        crate::profile_mode::finish_saves();
         drop(self.running.take());
     }
 }

@@ -763,7 +763,7 @@ fn checkpoint_save(game: Game, path: &str) -> Result<String, String> {
 /// The host's view of the lobby on the save `id`, with two guests.
 fn saved_lobby(discovery: &Discovery, id: String) -> Result<ui::vm::LobbyView, String> {
     let chosen = crate::lobby_host::choose(discovery, Some(id), None, None)?;
-    let mut lobby = crate::lobby_host::lobby_of(&chosen);
+    let mut lobby = crate::lobby_host::lobby_of(&chosen, None);
     lobby.join("Mia".into());
     lobby.join("Kalle".into());
     outln!("lobby facts {}", lobby_facts(&chosen, &lobby));

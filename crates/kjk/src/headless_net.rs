@@ -112,7 +112,9 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let saber_rules = Settings::load().saber_rules();
+    let saber_rules = Settings::load()
+        .of_profile(spec.profile.as_deref())
+        .saber_rules();
     world.set_saber_rules(saber_rules);
     let allow_client_mods = spec
         .allow_client_mods
