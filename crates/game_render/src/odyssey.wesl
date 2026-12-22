@@ -46,8 +46,8 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
-@if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_rise, dune_direction};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_rise_slope, sand_found, sand_eye_floor, sand_gather, sand_lit, sand_lit_swell};
+@if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_risen, dune_direction};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_lit, sand_lit_swell};
 @if(SAND_RELIEF) import kjk::sand_switches::{FIND_ONCE};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
@@ -3889,7 +3889,7 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
     sand_gather(found.xz, found.xz);
     let flip = vec2<f32>(1.0, -1.0);
     let floor_y = face.y - dot(found.xz - face.xz, bed.xz) / max(bed.y, 0.2)
-        + sand_rise(found.xz * flip) - sand_rise(face.xz * flip);
+        + sand_risen(found.xz * flip).x - sand_risen(face.xz * flip).x;
     let off = abs(found.y - floor_y - sand_lit(found.xz));
 @if(NORMAL_PREPASS && !MULTISAMPLED) {
     let mark = textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).a;
@@ -3905,7 +3905,8 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
 // (`sand_relief.wesl`), at that point's depth, as the prepass wrote it.
 fn sand_seen(in: VertexOutput) -> VertexOutput {
     // The prepass has to find the same point, so this takes the same tilt.
-    let slope = sand_rise_slope(in.world_position.xyz);
+    let risen = sand_risen(in.world_position.xz*vec2<f32>(1.0,-1.0));
+    let slope = risen.yz;
 @if(SAND_SMOOTH_TILT) {
     let bed = sand_floor(sand_bed(in.world_position.xyz), in.world_normal, slope);
 } @else {
@@ -3914,7 +3915,7 @@ fn sand_seen(in: VertexOutput) -> VertexOutput {
     sand_base = bed;
     let terrain = safe_normalize(in.world_normal,bed);
     let land = select(bed,terrain,terrain.y>0.1);
-    sand_land = vec4<f32>(land,in.world_position.y-sand_rise(in.world_position.xz*vec2<f32>(1.0,-1.0)));
+    sand_land = vec4<f32>(land,in.world_position.y-risen.x);
     var point: vec3<f32>;
     var depth: f32;
 @if(DEPTH_PREPASS && !MULTISAMPLED) {

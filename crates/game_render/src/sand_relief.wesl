@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_skies, sand_suns, sand_tops};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_skies, sand_suns, sand_tops};
 import kjk::sand_switches::{SHORT_SEARCH, SIMPLE_SHADE, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
@@ -256,12 +256,7 @@ fn sand_along(swell: ptr<function, array<f32, 9>>, share: f32) -> f32 {
 // The slope of the raised swells at `w` (world space), as the metres they rise
 // per metre along world X and Z.
 fn sand_rise_slope(w: vec3<f32>) -> vec2<f32> {
-    if ground.sand_rise[0].x == 0.0 {
-        return vec2<f32>(0.0);
-    }
-    let game = vec2<f32>(w.x, -w.z);
-    let d = vec2<f32>(0.05, 0.0);
-    return vec2<f32>(sand_rise(game + d) - sand_rise(game - d), sand_rise(game - d.yx) - sand_rise(game + d.yx)) / (2.0 * d.x);
+    return sand_risen(vec2<f32>(w.x, -w.z)).yz;
 }
 
 // The normal `n` of the floor as the raised swells of slope `slope` tilt it.

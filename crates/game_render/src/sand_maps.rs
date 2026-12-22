@@ -41,6 +41,7 @@ const FORMS: usize = 1;
 const SLOPES: usize = 2;
 const SUNS: usize = 3;
 const SKIES: usize = 4;
+const RISES: usize = 5;
 
 /// The two suns' ways in world space, w 1 where there is one.
 #[derive(Resource, ExtractResource, Clone, Default, PartialEq)]
@@ -94,7 +95,7 @@ struct Pipelines {
     empty: BindGroupLayoutDescriptor,
     heights: BindGroupLayoutDescriptor,
     larger: BindGroupLayoutDescriptor,
-    draw: [CachedRenderPipelineId; 5],
+    draw: [CachedRenderPipelineId; 6],
     smaller: CachedRenderPipelineId,
     smooth: Sampler,
     suns: Buffer,
@@ -160,6 +161,7 @@ fn init(
         pipeline("draw_slopes", SLOPES, from_field()),
         pipeline("draw_suns", SUNS, from_heights()),
         pipeline("draw_sky", SKIES, from_heights()),
+        pipeline("draw_rises", RISES, from_field()),
     ];
     let smaller = pipeline("smaller", SLOPES, vec![larger.clone()]);
     commands.insert_resource(Pipelines {
@@ -284,13 +286,13 @@ fn draw(
     );
     let encoder = ctx.command_encoder();
     let wanted: &[usize] = if again {
-        &[TOPS, FORMS, SLOPES, SUNS, SKIES]
+        &[TOPS, FORMS, SLOPES, RISES, SUNS, SKIES]
     } else {
         &[SUNS]
     };
     for &map in wanted {
         let target = level(maps[map], 0);
-        let first = if map < SUNS { &empty } else { &heights };
+        let first = if [SUNS, SKIES].contains(&map) { &heights } else { &empty };
         fill(encoder, &target, ready[map], &[first, &empty, &empty, &ground]);
         if !SAND_MAPS[map].3 {
             continue;

@@ -15,3 +15,5 @@ const SIMPLE_SHADE: bool = false;
 const STORED_SHADE: bool = true;
 // The grain reads the ripples' slopes from their map.
 const STORED_SLOPES: bool = true;
+// The raised swells' height and slope come from their map.
+const STORED_RISE: bool = true;

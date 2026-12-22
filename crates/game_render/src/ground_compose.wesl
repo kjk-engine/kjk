@@ -4,7 +4,7 @@
 // canvas's update pass (`ground_canvas.wesl`) runs the same functions, so the
 // canvas cannot drift from what the floor draws.
 
-@if(SAND_RELIEF) import kjk::sand_switches::{STORED_SLOPES};
+@if(SAND_RELIEF) import kjk::sand_switches::{STORED_RISE, STORED_SLOPES};
 
 @if(GROUND_LAYERS) {
 // `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
@@ -157,6 +157,9 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 @group(constants::MATERIAL_BIND_GROUP) @binding(80) var sand_slopes: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(81) var sand_suns: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(82) var sand_skies: texture_2d<f32>;
+// The raised swells (`sand_rise`) over the whole ground that they reach, in
+// game X and Y: their height in metres, then `sand_rise_slope`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_rises: texture_2d<f32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -597,6 +600,25 @@ fn sand_rise(game: vec2<f32>) -> f32 {
     let wind = normalize(ground.hex_look.zw);
     let rel = game - ground.sand_field.xy;
     return height * swell_shape(vec2<f32>(dot(rel, wind), dot(rel, vec2<f32>(-wind.y, wind.x))));
+}
+
+// `sand_rise` at `game` and how it rises along world X and Z.
+fn sand_risen(game: vec2<f32>) -> vec3<f32> {
+    let reach = ground.sand_rise[0].z;
+    let from_centre = game - ground.sand_field.xy;
+    if ground.sand_rise[0].x == 0.0 || dot(from_centre, from_centre) >= reach * reach {
+        return vec3<f32>(0.0);
+    }
+    if STORED_RISE {
+        return textureSampleLevel(sand_rises, ground_surface_sampler, from_centre / (2.0 * reach) + 0.5, 0.0).xyz;
+    }
+    return sand_rise_exact(game);
+}
+
+fn sand_rise_exact(game: vec2<f32>) -> vec3<f32> {
+    let d = vec2<f32>(0.05, 0.0);
+    return vec3<f32>(sand_rise(game),
+        vec2<f32>(sand_rise(game + d) - sand_rise(game - d), sand_rise(game - d.yx) - sand_rise(game + d.yx)) / (2.0 * d.x));
 }
 
 // Keep the same crest positions beyond the depth trace. Mirror the field
