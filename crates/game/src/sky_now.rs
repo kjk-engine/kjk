@@ -191,6 +191,15 @@ impl SkyNow {
         self.file.as_ref()
     }
 
+    /// The area's sky file, when it asks for a calculated sky.
+    /// `KJK_SKY=original` keeps the game's own sky in every area, for a
+    /// benchmark. The perf server can change it while kjk runs (`live_env`).
+    pub fn calculated(&self) -> Option<&Arc<Sky>> {
+        static ORIGINAL: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
+        let original = || crate::live_env::var("KJK_SKY").as_deref() == Some("original");
+        (self.file.as_ref()).filter(|sky| sky.calculated && !ORIGINAL.get(original))
+    }
+
     /// Moves or colours the suns.
     pub fn set_suns(&mut self, suns: Suns) {
         if self.suns != suns {

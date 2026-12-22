@@ -206,8 +206,8 @@ fn follow(
     mut commands: Commands,
 ) {
     let sky = now
-        .file()
-        .filter(|sky| sky.calculated && lighting.as_ref().is_some_and(|mode| mode.enhanced()));
+        .calculated()
+        .filter(|_| lighting.as_ref().is_some_and(|mode| mode.enhanced()));
     let Some(sky) = sky else {
         for (dome, _) in &domes {
             commands.entity(dome).despawn();
