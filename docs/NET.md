@@ -352,7 +352,11 @@ not use it yet. A session with one module has the same bytes as before.
 - Portals: when a portal of an active cell comes, goes or changes, the host sends
   message 27 again with the epoch that the cell has already. The client replaces
   the portals and does nothing else (`CellActivate::only_portals`). The portals
-  and the open portals go in the order of their numbers.
+  and the open portals go in the order of their numbers. The door of a ship
+  moves with the ship, and every portal of a cell moves when the cell's origin
+  moves. The host leaves that movement out (`Portal::at_rest`), because each
+  datagram has the frames of its cells. The client adds it again
+  (`Portal::placed`). So a flying ship needs no new message.
 - Datagrams (`datagrams`): each one starts with the tick, the campaign's time,
   the open portals and the crossings, so it can be used without the others. The
   cell of the player's body goes first. A cell's change that does not fit in one

@@ -65,7 +65,7 @@
 use std::borrow::Cow;
 
 use sim::action::{Action, ActionRoute};
-use sim::{Announcement, CellFrame, CellId, PortalSpec, SimId};
+use sim::{Announcement, CellFrame, CellId, Portal, SimId};
 
 use super::msg::{
     CommandRun, InstallRequest, MAX_FRAGMENTS, Message, announcement, can_be_of_a_cell,
@@ -214,8 +214,10 @@ pub struct CellActivate {
     /// The tick of that keyframe, or the last tick in the classic form.
     pub tick: u64,
     pub frame: CellFrame,
-    /// Each has another number. They are sent by rising number.
-    pub portals: Vec<PortalSpec>,
+    /// Each has another number. They are sent by rising number. The host tells
+    /// them at rest (`Portal::at_rest`), and the client asks `Portal::placed`
+    /// where they are at the tick that it draws.
+    pub portals: Vec<Portal>,
     /// The level, to compare it with the client's. Empty space has none.
     pub level: Option<Announcement>,
 }
@@ -236,9 +238,9 @@ impl CellActivate {
         let frame = sim::cell_frame_bytes(&self.frame);
         put_varint(out, frame.len() as u64);
         out.extend_from_slice(&frame);
-        let portals = by_number(&self.portals, |portal| portal.id);
+        let portals = by_number(&self.portals, |portal| portal.spec.id);
         out.push(portals.len() as u8);
-        out.extend_from_slice(&sim::portal_specs_bytes(&portals));
+        out.extend_from_slice(&sim::portals_bytes(&portals));
         out.push(u8::from(self.level.is_some()));
         if let Some(level) = &self.level {
             out.extend_from_slice(&level.encode());
@@ -254,7 +256,7 @@ impl CellActivate {
             .map_err(|_| WireError::Invalid { what: "cell frame" })?;
         let count = usize::from(input.u8("portals")?);
         limit("portals", count, MAX_GATES)?;
-        let (portals, len) = sim::read_portal_specs(input.clone().rest(), count)
+        let (portals, len) = sim::read_portals(input.clone().rest(), count)
             .map_err(|_| WireError::Invalid { what: "portal" })?;
         input.take(len, "portal")?;
         let level = match input.flag("level")? {
@@ -414,6 +416,8 @@ pub enum ActionRefusal {
     OneCell,
     /// Too many of the player's actions wait.
     Full,
+    /// Only the host orders this action.
+    HostOnly,
 }
 
 /// What the host knows of a cell in a player's set.
@@ -440,9 +444,7 @@ impl CellAction {
         if !stay.loaded {
             return Err(ActionRefusal::NotLoaded);
         }
-        if matches!(self.action, Action::InCell { .. }) {
-            return Err(ActionRefusal::Nested);
-        }
+        not_for_clients(&self.action)?;
         if of_universe(&self.action) {
             return Err(ActionRefusal::Universe);
         }
@@ -453,14 +455,21 @@ impl CellAction {
     }
 }
 
-/// Whether the host takes `action` from message 7, which has no cell.
-/// `Action::route` returns the cell that an action names before it looks at
-/// the action inside. So no client may name one here. In the cell form only
-/// actions for the whole universe go in this message.
-pub fn admit_without_cell(action: &Action, cell_form: bool) -> Result<(), ActionRefusal> {
-    if matches!(action, Action::InCell { .. }) {
-        return Err(ActionRefusal::Nested);
+/// Refuses the actions that no client may send. `Action::route` returns the cell
+/// that an action names before it looks at the action inside, so no client may
+/// name one that way. And only the host knows which cells a client has.
+fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
+    match action {
+        Action::InCell { .. } => Err(ActionRefusal::Nested),
+        Action::CellReady { .. } => Err(ActionRefusal::HostOnly),
+        _ => Ok(()),
     }
+}
+
+/// Whether the host takes `action` from message 7, which has no cell. In the
+/// cell form only actions for the whole universe go in this message.
+pub fn admit_without_cell(action: &Action, cell_form: bool) -> Result<(), ActionRefusal> {
+    not_for_clients(action)?;
     if cell_form && !of_universe(action) {
         return Err(ActionRefusal::OneCell);
     }

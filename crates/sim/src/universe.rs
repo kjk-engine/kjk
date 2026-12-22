@@ -56,6 +56,7 @@ use crate::snapshot::{Kind, ModPause, Snapshot};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
+use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
 use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
@@ -116,6 +117,7 @@ pub struct Universe {
     crossing_cooldown: BTreeMap<SimId, u64>,
     /// How many times a cell did a tick again ([`Self::redone_ticks`]).
     redone_ticks: u64,
+    pub(crate) waits: PortalWaits,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -327,6 +329,18 @@ fn strike_across(
     }
 }
 
+/// Returns whether `fighter` is in an active close-quarters JA engagement
+/// that must stay pinned to a single cell (`B5` / `S4`). One who only stands
+/// there with a drawn lightsaber is not.
+pub(crate) fn seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
+    fighter.saber.lock.is_some()
+        || fighter.grapple.is_some()
+        || fighter.force.gripped_by.is_some()
+        || fighter.force.channel.is_some()
+        || !fighter.saber.current_move.idle()
+        || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
+}
+
 impl Universe {
     /// Creates a new single-cell [`Universe`] wrapping a fresh [`SimWorld`].
     pub fn new_single_cell(config: WorldConfig, level: Level) -> Result<Self, InstallError> {
@@ -360,6 +374,7 @@ impl Universe {
             applied: None,
             crossing_cooldown: BTreeMap::new(),
             redone_ticks: 0,
+            waits: PortalWaits::default(),
         };
         universe.rebuild_entity_index();
         universe
@@ -479,6 +494,7 @@ impl Universe {
         self.transitions = head.transitions.clone();
         self.frames = head.frames.clone();
         self.portals = head.portals.clone();
+        self.waits.on = head.waits.on;
         self.stashed_cells = head.stashed.clone();
         self.campaign.clock.tick = head.tick;
         self.campaign.clock.time_ms = head.time_ms;
@@ -580,6 +596,15 @@ impl Universe {
     /// ([`TransitionRule`]), and the first script to ask for a group wins.
     pub fn module_transitions(&self) -> &[ModuleTransition] {
         &self.transitions
+    }
+
+    /// The seats that `transition` moves, by rising number. They are the ones
+    /// in its cell, or all when it moves everybody.
+    pub fn movers(&self, transition: &ModuleTransition) -> Vec<Seat> {
+        (self.index.seats.iter())
+            .filter(|(_, home)| transition.cell.is_none_or(|cell| cell == **home))
+            .map(|(seat, _)| *seat)
+            .collect()
     }
 
     /// Takes the first of [`Self::module_transitions`], once the host moves
@@ -948,6 +973,8 @@ impl Universe {
             self.primary_cell = first;
         }
         self.index.forget(cell_id);
+        // The clients drop a stored cell, so they load it again when it is back.
+        self.waits.ready.retain(|(_, cell)| *cell != cell_id);
         Ok(())
     }
 
@@ -1144,6 +1171,7 @@ impl Universe {
                 Action::Solo(on) => {
                     self.campaign.scripts.party.solo = *on;
                 }
+                Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
                 _ => {
                     // Forward remaining universe actions to primary cell's Step 2.
                     if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
@@ -1695,18 +1723,6 @@ impl Universe {
         }
     }
 
-    /// Returns whether `fighter` is in an active close-quarters JA engagement
-    /// that must stay pinned to a single cell (`B5` / `S4`). One who only stands
-    /// there with a drawn lightsaber is not.
-    fn is_in_active_seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
-        fighter.saber.lock.is_some()
-            || fighter.grapple.is_some()
-            || fighter.force.gripped_by.is_some()
-            || fighter.force.channel.is_some()
-            || !fighter.saber.current_move.idle()
-            || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
-    }
-
     /// Enforces the **JA Single-Authority Portal Band Rule (`B5` / `S4`)** before Step 2:
     /// any fighter inside an open portal's seam band engaged in close-quarters saber
     /// combat, saber lock, grapple, Force Grip, or within seam-band range of an
@@ -1718,6 +1734,7 @@ impl Universe {
         }
         let now_ms = self.campaign.clock.time_ms;
         let portals = self.portals.clone();
+        let waits = self.waits.clone();
         let mut to_migrate: Vec<CrossingEntry> = Vec::new();
         let mut pinned: BTreeSet<SimId> = BTreeSet::new();
 
@@ -1745,7 +1762,7 @@ impl Universe {
                 for (id, p, f) in q.iter(world) {
                     if f.0.alive() && portal.in_seam_band(owner, p.0.origin) {
                         owner_band.push((id.0, p.0.origin, f.0.faction.unwrap_or(0)));
-                        if Self::is_in_active_seam_engagement(&f.0, now_ms) {
+                        if seam_engagement(&f.0, now_ms) {
                             pinned.insert(id.0);
                         }
                     }
@@ -1754,6 +1771,8 @@ impl Universe {
             let owner_level = self.cells[&owner].sim().level().clone();
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
+            let mut staying: BTreeSet<SimId> = BTreeSet::new();
+            let waiting = Waiting::of(&waits, &mut self.cells);
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
                 let active_leaps: BTreeSet<u32> = world
@@ -1770,6 +1789,11 @@ impl Universe {
                     .collect();
                 let mut q = world.query::<(&Id, &Player, &Fighting)>();
                 for (id, p, f) in q.iter(world) {
+                    if let Some(waiting) = &waiting
+                        && waiting.stays(id.0, f.0.mind.leader, other, owner)
+                    {
+                        staying.insert(id.0);
+                    }
                     if !f.0.alive()
                         || !portal.in_seam_band(other, p.0.origin)
                         || active_leaps.contains(&id.0.0)
@@ -1803,25 +1827,25 @@ impl Universe {
                         dx * dx + dy * dy + dz * dz
                             <= spec.band_half_depth_units * spec.band_half_depth_units
                     });
-                    if Self::is_in_active_seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
+                    if seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
                         candidates.push(id.0);
                         // H2: keep saber-lock and grapple pairs together!
-                        if let Some(lock) = &f.0.saber.lock {
-                            lock_pairs.push((id.0, lock.enemy));
-                        }
-                        if let Some(grapple) = &f.0.grapple {
-                            lock_pairs.push((id.0, grapple.partner));
-                        }
+                        lock_pairs.extend(locked_with(&f.0).map(|partner| (id.0, partner)));
                     }
                 }
             }
-            for (_, partner) in lock_pairs {
-                if self.entity_cell(partner) == Some(other) && !candidates.contains(&partner) {
-                    candidates.push(partner);
+            for (_, partner) in &lock_pairs {
+                if self.entity_cell(*partner) == Some(other) && !candidates.contains(partner) {
+                    candidates.push(*partner);
                 }
             }
             candidates.sort();
+            with_partners(&mut staying, &lock_pairs);
             for sim_id in candidates {
+                if staying.contains(&sim_id) {
+                    pinned.insert(sim_id);
+                    continue;
+                }
                 if self.rehome_entity(sim_id, other, owner) {
                     pinned.insert(sim_id);
                     to_migrate.push(CrossingEntry {
@@ -2064,6 +2088,7 @@ impl Universe {
         }
         let mut crossings: Vec<CrossingEntry> = Vec::new();
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
+        let waiting = Waiting::of(&self.waits, &mut self.cells);
 
         for (&src_cell, cell) in &mut self.cells {
             let world = cell.peek();
@@ -2101,9 +2126,17 @@ impl Universe {
                         && active_set.contains(&dst_cell)
                     {
                         if src_cell == portal.spec.band_owner()
-                            && fighting
-                                .is_some_and(|f| Self::is_in_active_seam_engagement(&f.0, now_ms))
+                            && fighting.is_some_and(|f| seam_engagement(&f.0, now_ms))
                         {
+                            break;
+                        }
+                        let stays = |id, leader| {
+                            let waiting = waiting.as_ref();
+                            waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
+                        };
+                        let leader = fighting.and_then(|f| f.0.mind.leader);
+                        let mut partners = fighting.into_iter().flat_map(|f| locked_with(&f.0));
+                        if stays(id.0, leader) || partners.any(|partner| stays(partner, None)) {
                             break;
                         }
                         crossings.push(CrossingEntry {
@@ -2170,6 +2203,11 @@ impl Universe {
             encode_portal(portal, &mut facts);
         }
         encode_transitions(self.transition_rule, &self.transitions, &mut facts);
+        // A universe whose portals do not wait has the hash from before they
+        // could.
+        if self.waits.on {
+            self.waits.encode(&mut facts);
+        }
         hasher.update(&facts.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());
         for (cid, (_, hash)) in snapshots {

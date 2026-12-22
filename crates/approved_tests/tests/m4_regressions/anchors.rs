@@ -123,6 +123,31 @@ impl Ship {
     }
 }
 
+/// What a co-op host tells its clients of the airlock does not change while the
+/// ship flies and space's origin moves, so it is sent only once. The client
+/// adds the frames that it knows and has the airlock where it is.
+#[test]
+fn a_flying_airlock_is_told_only_once() {
+    let mut ship = Ship::new(3_000.0);
+    let told = |ship: &Ship| {
+        let (portal, frames) = (&ship.universe.portals()[0], ship.universe.frames());
+        let told = portal.at_rest(frames).expect("small numbers");
+        assert_eq!(told.placed(frames).as_ref(), Some(portal));
+        (told, portal.clone())
+    };
+    let (first, start) = told(&ship);
+    for tick in 2..90 {
+        ship.step(tick);
+        assert_eq!(told(&ship).0, first, "tick {tick}");
+    }
+    assert_ne!(told(&ship).1, start, "the airlock flew");
+    assert_ne!(ship.universe.frames()[&A].moved_steps, [0; 3]);
+    // A client that does not know the inside of the ship has no place for it.
+    let mut outside = ship.universe.frames().clone();
+    outside.remove(&B);
+    assert_eq!(first.placed(&outside), None);
+}
+
 /// A character's movement rounds its speed to whole units per second. In a cell
 /// that does not move with the ship it is thus up to half a unit per second
 /// faster or slower than it should be.

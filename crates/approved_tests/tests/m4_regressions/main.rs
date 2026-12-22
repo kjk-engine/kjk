@@ -1,7 +1,8 @@
 //! Checks for the faults that the review of Milestone 4 found: campaign
 //! changes lost or doubled between cells, what a character loses on its way
 //! through a portal, scripts that no longer reach their area, and loads that
-//! were cancelled halfway.
+//! were cancelled halfway. `interest` and `waits` check what Milestone 5 adds
+//! to a universe for its co-op players.
 
 mod anchors;
 mod campaign;
@@ -14,6 +15,7 @@ mod scripts;
 mod stops;
 mod threads;
 mod trades;
+mod waits;
 
 use std::sync::Arc;
 
@@ -45,6 +47,16 @@ fn frame(id: CellId, place: usize) -> CellFrame {
 /// A universe with one active cell for each of `cells`, side by side. The seats
 /// are in the first.
 fn universe(cells: &[(CellId, Level)], seats: u8) -> Universe {
+    universe_with(cells, seats, frame)
+}
+
+/// `universe` with other frames. `frame` makes them from the number and the
+/// place of each cell.
+fn universe_with(
+    cells: &[(CellId, Level)],
+    seats: u8,
+    frame: impl Fn(CellId, usize) -> CellFrame,
+) -> Universe {
     approved_tests::init_stage_plugins();
     let config = WorldConfig {
         seats,

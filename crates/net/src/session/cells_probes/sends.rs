@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use sim::determinism as pinned;
 use sim::{
-    CellFrame, CellId, Level, PortalSpec, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
+    CellFrame, CellId, Level, Portal, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
     TickRate,
 };
 
@@ -285,8 +285,8 @@ fn portals_in_any_order(probes: &mut Probes) {
     let mut bytes = Vec::new();
     universe.put(&mut bytes);
     let gates = Cells::read(&bytes).map(|cells| cells.universe.gates);
-    let mut portals: Vec<PortalSpec> = (0..4).map(|_| portal(&mut rng)).collect();
-    portals.sort_by_key(|portal| std::cmp::Reverse(portal.id));
+    let mut portals: Vec<Portal> = (0..4).map(|_| portal(&mut rng)).collect();
+    portals.sort_by_key(|portal| std::cmp::Reverse(portal.spec.id));
     let told = CellActivate {
         cell: CellId(1),
         epoch: 1,
@@ -375,7 +375,7 @@ impl Running {
 
 fn limits_of_a_cell(probes: &mut Probes) {
     let mut rng = SimRng::new(65, 1);
-    let portals: Vec<PortalSpec> = (0..=MAX_GATES).map(|_| portal(&mut rng)).collect();
+    let portals: Vec<Portal> = (0..=MAX_GATES).map(|_| portal(&mut rng)).collect();
     let snapshot_of = |creatures: usize| {
         let mut snapshot = Running::new(1, 4).world.snapshot();
         let sheet = snapshot

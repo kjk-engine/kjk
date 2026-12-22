@@ -36,7 +36,7 @@
 
 use std::collections::BTreeMap;
 
-use sim::{PortalSpec, Snapshot};
+use sim::{Portal, Snapshot};
 
 use super::cells_msg::MAX_GATES;
 use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta};
@@ -66,7 +66,7 @@ pub enum TooLarge {
 
 /// Whether players can be in the cell of `snapshot`, which has `portals`. The
 /// host asks before it makes the cell active.
-pub fn fits(portals: &[PortalSpec], snapshot: &Snapshot) -> Result<(), TooLarge> {
+pub fn fits(portals: &[Portal], snapshot: &Snapshot) -> Result<(), TooLarge> {
     let creatures = (snapshot.entities.iter())
         .filter(|entity| entity.sheet.is_some())
         .count();

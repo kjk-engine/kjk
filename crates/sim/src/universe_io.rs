@@ -20,6 +20,7 @@ use crate::universe::Universe;
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
+use crate::universe_waits::PortalWaits;
 use crate::wire::{Reader, Versions, Writer};
 use crate::world::scripts::Scripts;
 use crate::world::{Level, StepReason, WorldConfig};
@@ -207,6 +208,10 @@ pub struct UniverseHead {
     pub transitions: Vec<ModuleTransition>,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<Portal>,
+    /// Whether portals wait for the players' clients, and what the clients have.
+    /// A replay goes on with both. A loaded game keeps only the first, because
+    /// its players' clients have loaded nothing yet.
+    pub waits: PortalWaits,
     pub campaign_scripts_bytes: Vec<u8>,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
@@ -275,6 +280,7 @@ impl UniverseHead {
         for portal in &self.portals {
             encode_portal(portal, out);
         }
+        self.waits.encode(out);
 
         out.section(&self.campaign_scripts_bytes);
 
@@ -360,6 +366,7 @@ impl UniverseHead {
         for _ in 0..portal_count {
             portals.push(decode_portal(r)?);
         }
+        let waits = PortalWaits::decode(r)?;
 
         let cs_len = r.u32()? as usize;
         let campaign_scripts_bytes = r.take(cs_len)?.to_vec();
@@ -386,6 +393,7 @@ impl UniverseHead {
             transitions,
             frames,
             portals,
+            waits,
             campaign_scripts_bytes,
             active_cells,
             stashed,
@@ -720,6 +728,7 @@ impl UniverseRecording {
         )
         .map_err(|e| e.to_string())?;
         let mut universe = outcome.universe;
+        universe.waits = self.initial_head.waits.clone();
         for rec in &self.ticks {
             for lc in &rec.lifecycle {
                 match lc {
@@ -872,6 +881,7 @@ impl Universe {
             transitions: self.module_transitions().to_vec(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
+            waits: self.waits.clone(),
             campaign_scripts_bytes: cw.0,
             active_cells,
             stashed: self.incremental_stash().clone(),
@@ -1149,23 +1159,20 @@ pub fn read_cell_frame(bytes: &[u8]) -> Result<CellFrame, DecodeError> {
 }
 
 /// `portals` as a save stores them, one after the other.
-pub fn portal_specs_bytes(portals: &[PortalSpec]) -> Vec<u8> {
+pub fn portals_bytes(portals: &[Portal]) -> Vec<u8> {
     let mut out = Writer::default();
     for portal in portals {
-        encode_portal_spec(portal, &mut out);
+        encode_portal(portal, &mut out);
     }
     out.0
 }
 
 /// Reads `count` portals from the start of `bytes`. Returns them and the
 /// number of bytes they took.
-pub fn read_portal_specs(
-    bytes: &[u8],
-    count: usize,
-) -> Result<(Vec<PortalSpec>, usize), DecodeError> {
-    let mut input = Reader::new("PortalSpec", bytes);
+pub fn read_portals(bytes: &[u8], count: usize) -> Result<(Vec<Portal>, usize), DecodeError> {
+    let mut input = Reader::new("Portal", bytes);
     let portals = (0..count)
-        .map(|_| decode_portal_spec(&mut input))
+        .map(|_| decode_portal(&mut input))
         .collect::<Result<_, _>>()?;
     Ok((portals, input.at()))
 }

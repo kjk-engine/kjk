@@ -92,6 +92,7 @@ pub mod universe;
 mod universe_crossing;
 pub mod universe_io;
 pub mod universe_stash;
+mod universe_waits;
 pub mod visuals;
 pub mod walk;
 mod wire;
@@ -146,10 +147,11 @@ pub use universe::{StashedCell, Universe, UniverseStep};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
-    UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portal_specs_bytes, read_cell_frame,
-    read_portal_specs,
+    UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portals_bytes, read_cell_frame,
+    read_portals,
 };
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use universe_waits::PortalWaits;
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;

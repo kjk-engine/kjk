@@ -16,8 +16,8 @@ use std::time::Instant;
 use sim::action::Action;
 use sim::determinism as pinned;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, PortalSpec, SimId,
-    SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, Portal, PortalSpec,
+    SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -143,10 +143,10 @@ fn frame(rng: &mut SimRng) -> CellFrame {
     frame
 }
 
-fn portal(rng: &mut SimRng) -> PortalSpec {
+fn portal(rng: &mut SimRng) -> Portal {
     let place =
         |rng: &mut SimRng| -> [f32; 3] { std::array::from_fn(|_| rng.range(-5000.0, 5000.0)) };
-    PortalSpec {
+    let mut portal = Portal::new(PortalSpec {
         id: number32(rng),
         cell_a: cell(rng),
         cell_b: cell(rng),
@@ -156,14 +156,18 @@ fn portal(rng: &mut SimRng) -> PortalSpec {
         b_to_a_max_units: place(rng),
         band_half_depth_units: rng.range(0.0, 200.0),
         open: yes(rng),
+    });
+    for moved in &mut portal.moved {
+        moved.delta_mm = std::array::from_fn(|_| signed(rng));
     }
+    portal
 }
 
 /// Portals as an activation has them, by rising number.
-fn portals(rng: &mut SimRng) -> Vec<PortalSpec> {
+fn portals(rng: &mut SimRng) -> Vec<Portal> {
     let count = rng.below(MAX_GATES as u32 + 1);
-    let mut portals: Vec<PortalSpec> = (0..count).map(|_| portal(rng)).collect();
-    portals.sort_by_key(|portal| portal.id);
+    let mut portals: Vec<Portal> = (0..count).map(|_| portal(rng)).collect();
+    portals.sort_by_key(|portal| portal.spec.id);
     portals
 }
 
@@ -641,6 +645,10 @@ fn refused_actions(probes: &mut Probes) {
     };
     let take = || Action::TakeAll(3);
     let wrapped = || take().in_cell(CellId(2));
+    let ready = || Action::CellReady {
+        cell: CellId(2),
+        ready: true,
+    };
     let told = |epoch, action| CellAction {
         cell: CellId(2),
         epoch,
@@ -652,6 +660,7 @@ fn refused_actions(probes: &mut Probes) {
         (told(6, take()), Some(now), true, Err(Refusal::Epoch)),
         (told(7, take()), Some(coming), true, Err(Refusal::NotLoaded)),
         (told(7, wrapped()), Some(now), true, Err(Refusal::Nested)),
+        (told(7, ready()), Some(now), true, Err(Refusal::HostOnly)),
         (
             told(7, Action::Break),
             Some(now),
@@ -664,10 +673,17 @@ fn refused_actions(probes: &mut Probes) {
         (Action::Break, true, Ok(())),
         (take(), true, Err(Refusal::OneCell)),
         (wrapped(), true, Err(Refusal::Nested)),
+        (ready(), true, Err(Refusal::HostOnly)),
         (Action::Break, false, Ok(())),
         (take(), false, Ok(())),
         (wrapped(), false, Err(Refusal::Nested)),
+        (ready(), false, Err(Refusal::HostOnly)),
     ];
+    let judged = format!(
+        "{} actions in message 31 and {} in message 7 were judged right",
+        of_a_cell.len(),
+        without_cell.len()
+    );
     let mut wrong = Vec::new();
     for (action, stay, room, expected) in of_a_cell {
         let found = action.clone().admit(stay, room);
@@ -685,10 +701,10 @@ fn refused_actions(probes: &mut Probes) {
     }
     probes.check(
         "cells: actions that the host refuses",
-        "message 31 with an old epoch, an unknown cell, a cell that is not loaded, a cell inside the action, an action for the universe, or too many waiting ones is refused, and nothing reaches the universe; message 7 takes only actions for the universe in the cell form",
+        "message 31 with an old epoch, an unknown cell, a cell that is not loaded, a cell inside the action, an action for the universe, or too many waiting ones is refused, and nothing reaches the universe; message 7 takes only actions for the universe in the cell form; no client may say that a cell is ready",
         wrong.is_empty(),
         match wrong.is_empty() {
-            true => "7 actions in message 31 and 6 in message 7 were judged right".to_string(),
+            true => judged,
             false => wrong.join("; "),
         },
     );

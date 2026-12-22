@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use sim::{CellId, PortalSpec, SimId, SimRng, TickInput};
+use sim::{CellId, Portal, SimId, SimRng, TickInput};
 
 use super::super::probes::{conditions, explored};
 use super::portal;
@@ -88,7 +88,7 @@ impl HostCell {
 
 /// One cell of the player's set on the client.
 struct ClientCell {
-    portals: Vec<PortalSpec>,
+    portals: Vec<Portal>,
     ring: ClientRing<CellRebuilt>,
     join: CellJoin,
     parts: Assembly<u64>,
@@ -212,7 +212,7 @@ impl Table {
 
     /// Tells the client the portals of the cell at `at`. The first time this
     /// takes the cell into the player's set.
-    fn tell_portals(&mut self, at: usize, portals: Vec<PortalSpec>) {
+    fn tell_portals(&mut self, at: usize, portals: Vec<Portal>) {
         let cell = &self.cells[at];
         let activate = CellActivate {
             cell: cell.running.id,
