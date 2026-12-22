@@ -587,8 +587,13 @@ impl MeshAllocator {
             "the graphics card had no memory for {} meshes, so they are not drawn until there is",
             unfit.len()
         );
+        // A mesh that waits already keeps its turn: the wait starts only when
+        // no mesh waited, so that new refusals each frame cannot put the
+        // waiting meshes off for ever.
+        if self.deferred.is_empty() {
+            self.deferred_wait = DEFERRED_EVERY;
+        }
         self.deferred.extend(unfit);
-        self.deferred_wait = DEFERRED_EVERY;
     }
 
     /// Copies vertex array data from a mesh into the appropriate spot in the

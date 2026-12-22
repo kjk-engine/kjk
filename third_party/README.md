@@ -351,7 +351,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     - `bevy_render/src/mesh/allocator.rs`: a mesh whose data did not fit
       gives back all its allocations and waits in `MeshAllocator::deferred`.
       The allocator tries the waiting meshes again every 8 frames
-      (`DEFERRED_EVERY`). A waiting mesh is not drawn. A waiting mesh that is
+      (`DEFERRED_EVERY`). The 8 frames start when the first mesh begins to
+      wait, so that new meshes that do not fit never put the next try off.
+      A waiting mesh is not drawn. A waiting mesh that is
       removed or replaced stops waiting. `meshes_allocated_late` lists the
       meshes that waited and were allocated in this frame, so that kjk can
       extract the entities that use them again. Bevy read their first vertex
