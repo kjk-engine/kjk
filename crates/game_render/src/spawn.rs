@@ -4155,6 +4155,13 @@ pub(crate) fn activate_area(
         r.0 = slot;
     }
     if let Some(ledger) = state.ledger.as_deref_mut() {
+        // A cell that was the primary one and now waits hidden is unpinned,
+        // so that video memory pressure can evict it.
+        for (cell, other) in scenes.iter() {
+            if *cell != primary_cell && other.state == CellRenderState::ResidentHidden {
+                ledger.set_slot_pinned(cell.slot(), false);
+            }
+        }
         ledger.touch_slot(slot, true);
     }
 
