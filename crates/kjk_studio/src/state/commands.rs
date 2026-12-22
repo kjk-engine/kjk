@@ -1478,10 +1478,7 @@ pub(super) fn command_words(
         ["bake", "keep"] => keep_shown_bake(state)?,
         ["bake", "drop"] => {
             let project = &state.editor.project;
-            let kept = project
-                .folder
-                .join("bakes")
-                .join(project.module.to_ascii_lowercase());
+            let kept = studio_core::project::kept_bake_path(&project.folder, &project.module);
             if !kept.is_dir() {
                 return Err("the project keeps no bake of this level".into());
             }

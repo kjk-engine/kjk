@@ -20,21 +20,12 @@ pub(crate) fn kind_restype(kind: Kind) -> ResType {
 /// Returns the project's kept bake directory (`<project>/bakes/<module>`) if it
 /// contains at least one baked lightmap file.
 pub(crate) fn kept_bake_dir(folder: &Path, module: &str) -> Option<PathBuf> {
-    let dir = folder.join("bakes").join(module.to_ascii_lowercase());
-    let entries = std::fs::read_dir(&dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-        {
-            let lower = name.to_ascii_lowercase();
-            if !lower.ends_with(".dir.png") && (lower.ends_with(".klm") || lower.ends_with(".png"))
-            {
-                return Some(dir);
-            }
-        }
-    }
-    None
+    let dir = studio_core::project::kept_bake_path(folder, module);
+    let lit = std::fs::read_dir(&dir).ok()?.flatten().any(|entry| {
+        let name = entry.file_name();
+        entry.path().is_file() && name.to_str().is_some_and(level_data::is_baked_lightmap)
+    });
+    lit.then_some(dir)
 }
 
 /// Metadata path storing what a project's kept bake was made from. Kept inside
@@ -1639,39 +1630,13 @@ pub(super) fn forget_bake(state: &EditorState) {
     }
 }
 
-/// Copies a bake's lightmap files into `<project>/bakes/<module>/`.
+/// Copies the bake that is shown into `<project>/bakes/<module>/`, in place
+/// of the bake kept there before (`studio_core::project::keep_bake`).
 pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
     let shown = (state.bake.clone())
         .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
-    let kept = project
-        .folder
-        .join("bakes")
-        .join(project.module.to_ascii_lowercase());
-    if shown == kept {
-        return Err("Active bake is already saved in this project.".into());
-    }
-    std::fs::create_dir_all(&kept).map_err(|err| format!("creating {}: {err}", kept.display()))?;
-    let mut count = 0usize;
-    let entries =
-        std::fs::read_dir(&shown).map_err(|err| format!("reading {}: {err}", shown.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".klm") || lower.ends_with(".png") || lower.ends_with(".toml") {
-            let dest = kept.join(name);
-            std::fs::copy(&path, &dest).map_err(|err| {
-                format!("copying {} to {}: {err}", path.display(), dest.display())
-            })?;
-            count += 1;
-        }
-    }
+    let (kept, count) = studio_core::project::keep_bake(&shown, &project.folder, &project.module)?;
     let _ = crate::write_atomic(
         &made_from_path(&project.folder, &project.module),
         light_digest(state).as_bytes(),
