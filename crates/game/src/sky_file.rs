@@ -12,6 +12,7 @@
 use bevy::math::Vec3;
 use toml_edit::{DocumentMut, Item, Table};
 
+pub mod flash;
 pub mod flight;
 pub mod traffic;
 

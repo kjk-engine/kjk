@@ -23,6 +23,7 @@ use bevy::shader::ShaderRef;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::sky_file::flash::Flash;
 use kjk_game::sky_file::traffic::{Lane, Trail};
 use kjk_game::sky_now::{Reader, SkyNow, Suns};
 
@@ -38,7 +39,7 @@ struct Point {
     /// w its width.
     at: Vec4,
     /// rgb the share of each colour it scatters, w its density. For a glint,
-    /// rgb the light it mirrors times the area that does.
+    /// rgb the light of its middle.
     look: Vec4,
 }
 
@@ -232,6 +233,18 @@ const ROUGH: f32 = 0.02;
 /// The share of a sun's light that bare metal mirrors.
 const MIRRORS: f32 = 0.6;
 
+/// The light of a flash's middle at its peak.
+const PEAK: f32 = 3.5;
+
+/// How brightly light mirrored from `far` metres away fills the middle of a
+/// glint, for a picture 1080 pixels high with a field of view of 60 degrees.
+/// The glint is 14 pixels wide, and its falloff covers 0.108 of half its side
+/// squared (`sky_trail.wesl`).
+fn as_seen(mirrored: Vec3, far: f32) -> f32 {
+    let half_side = 7.0 * far * (0.577 / 540.0);
+    mirrored.max_element() / (0.108 * half_side * half_side).max(1e-6)
+}
+
 /// The suns' light that a hull at `at` mirrors to `eye`, times the area that
 /// mirrors it, in square metres.
 fn mirrored(faces: &[(Vec3, f32)], (at, turn): (Vec3, Quat), eye: Vec3, suns: &Suns) -> Vec3 {
@@ -270,6 +283,7 @@ pub(super) fn draw(
     mut materials: ResMut<Assets<TrailMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut commands: Commands,
+    mut flashes: Local<Vec<Flash>>,
 ) {
     let Some(scene) = scene else { return };
     let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
@@ -293,6 +307,10 @@ pub(super) fn draw(
     let trails = all.len() / STEPS;
     let suns = now.suns(Reader::Ships);
     let eye = eyes.iter().next().map(|eye| eye.translation());
+    let ships = drawn.ships().count();
+    if flashes.len() != ships {
+        *flashes = vec![Flash::default(); ships];
+    }
     if let (Some(eye), Some(_)) = (eye, &drawn.sky) {
         for (number, (lane, index, ship, kind)) in drawn.ships().enumerate() {
             let Some(faces) = shapes.faces.get(number).filter(|_| kind.glint > 0.0) else {
@@ -307,10 +325,12 @@ pub(super) fn draw(
             } = place(lane, index, ship, seconds);
             let (at, turn) = (game_to_bevy() * at, (game_to_bevy() * turn).normalize());
             let size = size * kind.size as f32;
-            let light = mirrored(faces, (at, turn), eye, &suns) * size * size * there;
+            let light = mirrored(faces, (at, turn), eye, &suns) * size * size;
+            let lit = as_seen(light, eye.distance(at)) * kind.glint as f32 * there;
+            let flash = flashes[number].at(seconds, lit);
             all.push(Point {
                 at: at.extend(0.0),
-                look: (light * kind.glint as f32).extend(0.0),
+                look: Vec3::splat(PEAK * flash * there).extend(0.0),
             });
         }
     }

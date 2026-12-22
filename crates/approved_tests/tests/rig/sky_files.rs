@@ -536,3 +536,34 @@ fn an_old_traffic_entry_is_a_lane_on_the_same_ellipse() {
     let round = std::f64::consts::TAU * 227.5 / 62.0;
     assert!((lane.round_s() - round).abs() < 1e-6);
 }
+
+#[test]
+fn a_ship_that_stays_in_the_light_flashes_once_and_briefly() {
+    use kjk_game::sky_file::flash::Flash;
+    let step = 1.0 / 60.0;
+    let run = |lit: &dyn Fn(f64) -> f32| {
+        let mut flash = Flash::default();
+        (0..60 * 20)
+            .map(|frame| f64::from(frame) * step)
+            .map(|seconds| flash.at(seconds, lit(seconds)))
+            .collect::<Vec<f32>>()
+    };
+    // Out of the light for a second, then in it for 19.
+    let held = run(&|seconds| if seconds < 1.0 { 0.0 } else { 40.0 });
+    let seen = held.iter().filter(|bright| **bright > 0.0).count() as f64 * step;
+    assert!((0.4..1.0).contains(&seen), "{seen} s");
+    assert!(held.iter().copied().fold(0.0, f32::max) > 0.9);
+    // It rises once and falls once.
+    let turns = (held.windows(3))
+        .filter(|three| three[1] > three[0] && three[1] >= three[2])
+        .count();
+    assert_eq!(turns, 1);
+    // In the light from the start there is no way to know when it began.
+    assert!(run(&|_| 40.0).iter().all(|bright| *bright == 0.0));
+    // Light that trembles around the limit does not flicker.
+    let trembling = run(&|seconds| {
+        1.0 + 0.5 * (seconds * 40.0).sin() as f32 - 1.0 / (1.0 + 9.0 * seconds as f32)
+    });
+    let starts = (trembling.windows(2)).filter(|two| two[0] == 0.0 && two[1] > 0.0);
+    assert!(starts.count() <= 1);
+}
