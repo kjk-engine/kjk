@@ -243,6 +243,9 @@ pub struct ActiveEntityEntry {
 /// active cell (`Seam 3`, `B1`, `H5`, `M2`).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct UniversePartyView {
+    /// Whether the universe can have several cells. A cell alone never gets a
+    /// view, so it has the default one.
+    pub several_cells: bool,
     /// Identity of the cell currently reading this view (`CellId::ROOT` in single-cell).
     pub local_cell: CellId,
     /// Every live entity across all active cells (`SimId -> ActiveEntityEntry`).
@@ -255,8 +258,6 @@ pub struct UniversePartyView {
     pub any_in_combat: bool,
     /// True if universe Step 1 decided the world is paused/frozen this tick (`B1`).
     pub universe_paused: bool,
-    /// True if ANY active cell holds a world-freezing conversation this tick (`B1`).
-    pub world_frozen: bool,
 }
 
 impl UniversePartyView {

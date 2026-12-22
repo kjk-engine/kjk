@@ -18,8 +18,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use sim::{
-    CellFrame, CellId, Level, RecordedCellLifecycle, StepReason, TickInput, Universe, UniverseStep,
-    WorldConfig,
+    CellFrame, CellId, Level, RecordedCellLifecycle, StepReason, TickInput, TransitionRule,
+    Universe, UniverseStep, WorldConfig,
 };
 
 /// Deterministic multi-tick spawn-script budget slicer for large first-visit
@@ -217,15 +217,16 @@ enum UniverseWorkerEvent {
 ///
 /// Halts ONLY on universe-level tactical pause or a `StartNewModule` universe
 /// transition barrier — NEVER on seamless portal crossings, cell activations,
-/// or cell demotions!
+/// or cell demotions! When only the players of one cell leave, the others play
+/// on.
 pub fn universe_ends(universe: &Universe, step: &UniverseStep) -> bool {
     let paused = universe.campaign().paused_by.is_some();
-    let hard_transition = universe.pending_module_transition().is_some()
+    let leaving = !universe.module_transitions().is_empty()
         || step
             .snapshots
             .get(&step.primary_cell)
             .is_some_and(|s| s.transition.is_some());
-    paused || hard_transition
+    paused || leaving && universe.transition_rule() == TransitionRule::Everybody
 }
 
 /// Persistent background worker thread stepping a multi-cell [`Universe`] with

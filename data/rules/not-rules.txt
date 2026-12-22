@@ -1457,7 +1457,8 @@ crates/sim_core/src/id_counter.rs ALL  # the list of the kinds of ids
 crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
 crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
 crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
+crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
-crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS_M4  # maximum simultaneously active cells supported in Milestone 4
+crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
 crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells

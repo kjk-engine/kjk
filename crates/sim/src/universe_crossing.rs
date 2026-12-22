@@ -7,13 +7,50 @@
 //! names a place in the cell it leaves is moved into the frame of the cell it
 //! enters ([`Rebase`]): its remembered points, its queued moves, and the
 //! locations that its waiting script code refers to.
+//!
+//! The inside of a ship flies with the ship. A character that leaves it is as
+//! fast as the ship was (`speed_up`), and one that comes in loses that speed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use collision::UNIT;
 use sim_core::{LocalOwnerKey, Rebase, RigidXform};
+use sim_world::saber::Flight;
 
+use crate::math::{Vec3, add, scale};
 use crate::script::State;
 use crate::script::effects::Applied;
+use crate::snapshot::EntityState;
+use crate::world::Motion;
+
+/// Adds `more`, in metres per second, to the velocity of an entity, and to that
+/// of the saber it threw. Nothing is rounded when `more` is zero.
+pub(crate) fn speed_up(
+    state: &mut EntityState,
+    motion: Option<&mut Motion>,
+    more: Vec3,
+    now_ms: u64,
+) {
+    if more == [0.0; 3] {
+        return;
+    }
+    let units = scale(more, 1.0 / UNIT);
+    if let Some(motion) = motion {
+        motion.velocity = add(motion.velocity, more);
+    }
+    if let Some(player) = &mut state.player {
+        player.velocity = add(player.velocity, units);
+    }
+    if let Some(missile) = &mut state.missile {
+        missile.speed_up(units, now_ms);
+    }
+    let fighter = state.fighter.as_mut();
+    if let Some(saber) = fighter.and_then(|fighter| fighter.saber.thrown.as_mut())
+        && saber.flight != Flight::Lying
+    {
+        saber.velocity = add(saber.velocity, units);
+    }
+}
 
 /// What the scripts of a cell keep of one character, on its way to another
 /// cell: a state with nothing else in it.

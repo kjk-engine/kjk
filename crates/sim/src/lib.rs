@@ -19,6 +19,7 @@
 //! `docs/LIFECYCLE.md`.
 
 pub mod action;
+mod anchor;
 pub mod campaign;
 mod campaign_merge;
 pub mod cell_world;
@@ -121,11 +122,11 @@ pub use sim_core::cold_cx::{
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{
-    CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CrossingEntry, DecodeError,
-    EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion, FramePos, ID_BLOCK, IdKind, IdSpan,
-    IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS_M4, Portal, PortalSpec, Rebase,
-    RigidXform, SimId, SimRng, SnapshotHash, TimeRule, UniverseId, UniverseMode,
-    derive_cell_rng_streams, frame_xform, id_space,
+    CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS,
+    DecodeError, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion, FramePos, ID_BLOCK, IdKind,
+    IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, ModuleTransition, Portal,
+    PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, TimeRule, TransitionRule,
+    UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform, id_space,
 };
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,

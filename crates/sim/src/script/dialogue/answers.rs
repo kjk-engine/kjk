@@ -338,7 +338,8 @@ impl Step<'_> {
     /// Conversation `id` becomes the party's, for the host to answer (R5,
     /// R12): the host's own conversations cut short (`why`; one it joined,
     /// it steps out of), the host's character its listener, every seat
-    /// gathered to its owner but those in another player's own. The
+    /// gathered to its owner but those in another player's own. One that
+    /// began where time never stops only gets the host as its listener. The
     /// listener before; `None` when an end script ended it too.
     pub(super) fn hand_to_host(&mut self, id: u32, why: &'static str) -> Option<ObjectId> {
         let host = self.host();
@@ -358,13 +359,15 @@ impl Step<'_> {
         }
         let c = &mut talk.conversations[at];
         let before = std::mem::replace(&mut c.listener, host[0]);
-        c.party = true;
         c.asking = ObjectId::INVALID;
-        self.out.changes.push(crate::script::Change::Gather {
-            around: c.owner,
-            who: crate::script::Gathered::Everyone,
-        });
-        self.close_stores();
+        if !c.runs_on {
+            c.party = true;
+            self.out.changes.push(crate::script::Change::Gather {
+                around: c.owner,
+                who: crate::script::Gathered::Everyone,
+            });
+            self.close_stores();
+        }
         Some(before)
     }
 }

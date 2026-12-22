@@ -12,7 +12,7 @@
 //!   `universe_ends == false`, recorded lifecycle replay parity under Potato constraints,
 //!   and `CellActivationPhase::Spawning` deterministic multi-tick slicer
 //! - `M4-17`: `StreamPolicy` 20x portal oscillation (0 thrash), spatial/temporal hysteresis,
-//!   keep-alive pins, `Potato`/`Standard`/`High` caps (`<= 3`), and mandatory-seam
+//!   keep-alive pins, the universe's own cell limit on every hardware tier, and mandatory-seam
 //!   `HoldPortalBarrier` / `ReleasePortalBarrier` fallback
 //! - `M4-16`: Real K1/TSL zero-MDL/MDX/TPC/TGA/TXI warm-plan census via `RecordingSource`
 
@@ -23,7 +23,7 @@ use bevy::prelude::{Mut, World as BevyWorld};
 use collision::UNIT;
 use sim::{
     CellFrame, CellId, Command, FramePos, Level, PortalSpec, Seat, StepReason, TickInput, Universe,
-    UniverseRecording, UniverseStep, WorldConfig,
+    UniverseMode, UniverseRecording, UniverseStep, WorldConfig,
 };
 use vfs::Game;
 
@@ -468,25 +468,13 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
 }
 
 /// `M4-17`: `StreamPolicy` 20x portal oscillation (0 thrash), hysteresis, keep-alive pins,
-/// Potato/Standard/High caps (`<= 3`), and mandatory-seam deterministic portal-barrier fallback.
+/// the universe's own cell limit on every hardware tier, and mandatory-seam deterministic
+/// portal-barrier fallback.
 fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String, String> {
-    // 1. HardwareBudget tier alignment (`H13`): Potato=1 default / 2 explicit, Standard=3, High=3.
     let gib = 1024u64 * 1024 * 1024;
     let potato = HardwareBudget::preset(StreamingTier::Potato, 8 * gib, 6 * gib, 4, None);
     let standard = HardwareBudget::preset(StreamingTier::Standard, 16 * gib, 12 * gib, 8, None);
     let high = HardwareBudget::preset(StreamingTier::High, 32 * gib, 24 * gib, 16, None);
-    if potato.max_active_cells != 1
-        || potato.max_active_cells_for(false) != 1
-        || potato.max_active_cells_for(true) != 2
-        || standard.max_active_cells != 3
-        || high.max_active_cells != 3
-    {
-        return Err(format!(
-            "M4-17: HardwareBudget max_active_cells mismatch (potato={}, standard={}, high={})",
-            potato.max_active_cells, standard.max_active_cells, high.max_active_cells
-        ));
-    }
-
     let discrete_gpu = GpuStreamingClass::from_adapter(
         GpuDeviceClass::Discrete,
         Some(8 * gib),
@@ -499,12 +487,15 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         None,
     );
 
-    // 2. 20x portal seam oscillation under BOTH Standard (3-cell) and Potato explicit (2-cell).
-    for (label, budget, multi_explicit, expected_cap) in [
-        ("Standard", &standard, true, 3u8),
-        ("Potato-2cell", &potato, true, 2u8),
+    // 1. 20x portal seam oscillation. The machine does not change how many cells there are.
+    for (label, budget, expected_cap) in [
+        ("Potato", &potato, 3u8),
+        ("Standard", &standard, 3u8),
+        ("Standard-2cell", &standard, 2u8),
+        ("High", &high, 3u8),
     ] {
-        let cfg = StreamPolicyConfig::from_budget(budget, &discrete_gpu, multi_explicit);
+        let mode = UniverseMode::multi_cell(expected_cap);
+        let cfg = StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu);
         if cfg.max_active_cells != expected_cap {
             return Err(format!(
                 "M4-17/{label}: expected cap {expected_cap}, got {}",
@@ -639,7 +630,7 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         }
     }
 
-    // 3. Mandatory-seam deterministic portal-barrier fallback (`S7`) when unready!
+    // 2. Mandatory-seam deterministic portal-barrier fallback (`S7`) when unready!
     let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
     policy.seed_active(CellId(0), CellKey::module(Game::Kotor1, "cell_0"), 0);
     let acts = policy.evaluate_tick(

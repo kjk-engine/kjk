@@ -690,6 +690,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         place_cells: _,
         location_cells: _,
         current_cell: _,
+        time_runs_on: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,

@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::universe::{CellFrame, CrossingEntry, Portal, PortalSpec, RigidXform, UniverseMode};
+use sim_core::universe::{
+    CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
+    TransitionRule, UniverseMode,
+};
 use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
 
 use crate::cell_world::{CellSources, CellWorld};
@@ -18,6 +21,7 @@ use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
 use crate::wire::{Reader, Versions, Writer};
+use crate::world::scripts::Scripts;
 use crate::world::{Level, StepReason, WorldConfig};
 
 const CELL_PARTS_MAGIC: &[u8; 4] = b"KJKC";
@@ -197,6 +201,10 @@ pub struct UniverseHead {
     pub id_allocator: CampaignIdAllocator,
     /// Until which tick each entity that crossed a portal stays where it is.
     pub crossing_cooldown: BTreeMap<SimId, u64>,
+    /// Whom a script's `StartNewModule` moves.
+    pub transition_rule: TransitionRule,
+    /// The modules that scripts sent players to, who have not left yet.
+    pub transitions: Vec<ModuleTransition>,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<Portal>,
     pub campaign_scripts_bytes: Vec<u8>,
@@ -256,6 +264,7 @@ impl UniverseHead {
             out.u32(id.0);
             out.u64(*until);
         }
+        encode_transitions(self.transition_rule, &self.transitions, out);
 
         out.u32(self.frames.len() as u32);
         for frame in self.frames.values() {
@@ -330,6 +339,7 @@ impl UniverseHead {
         for _ in 0..r.u32()? {
             crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
         }
+        let (transition_rule, transitions) = decode_transitions(r)?;
 
         let frame_count = r.u32()? as usize;
         let mut frames = BTreeMap::new();
@@ -372,6 +382,8 @@ impl UniverseHead {
             lost,
             id_allocator,
             crossing_cooldown,
+            transition_rule,
+            transitions,
             frames,
             portals,
             campaign_scripts_bytes,
@@ -760,6 +772,9 @@ impl UniverseRecording {
                 Arc::new(rules::RuleBook::defaults()),
             )
             .map_err(|e| e.to_string())?;
+        // A universe tells its cells this in every tick.
+        let scripts = &mut (cell.sim_mut().world).resource_mut::<Scripts>().state;
+        scripts.time_runs_on = parts.frame.time == TimeRule::Shared;
 
         let mut verified = 0usize;
         for rec in &self.ticks {
@@ -853,6 +868,8 @@ impl Universe {
             lost: self.campaign().lost,
             id_allocator: self.id_allocator().clone(),
             crossing_cooldown: self.crossing_cooldown().clone(),
+            transition_rule: self.transition_rule(),
+            transitions: self.module_transitions().to_vec(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             campaign_scripts_bytes: cw.0,
@@ -1003,6 +1020,40 @@ impl Universe {
             downgraded_notice,
         })
     }
+}
+
+/// Whom `StartNewModule` moves, and the modules that players wait for.
+pub(crate) fn encode_transitions(
+    rule: TransitionRule,
+    waiting: &[ModuleTransition],
+    out: &mut Writer,
+) {
+    out.u8(rule as u8);
+    out.u32(waiting.len() as u32);
+    for transition in waiting {
+        out.u8(u8::from(transition.cell.is_some()));
+        out.u32(transition.cell.unwrap_or(CellId::ROOT).0);
+        out.string(&transition.module);
+        out.string(&transition.waypoint);
+    }
+}
+
+fn decode_transitions(
+    r: &mut Reader<'_>,
+) -> Result<(TransitionRule, Vec<ModuleTransition>), DecodeError> {
+    let at = r.at();
+    let rule = TransitionRule::from_u8(r.u8()?).ok_or(r.invalid("transition rule", at))?;
+    let mut waiting = Vec::new();
+    for _ in 0..r.u32()? {
+        let one_cell = r.u8()? != 0;
+        let cell = CellId(r.u32()?);
+        waiting.push(ModuleTransition {
+            cell: one_cell.then_some(cell),
+            module: r.string()?,
+            waypoint: r.string()?,
+        });
+    }
+    Ok((rule, waiting))
 }
 
 pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {

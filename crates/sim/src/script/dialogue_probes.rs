@@ -324,6 +324,7 @@ pub fn conversation() -> Conversation {
         joined: vec![ObjectId(4), ObjectId(5)],
         party: true,
         locked: true,
+        runs_on: false,
         asking: ObjectId(4),
         waits_for: ObjectId(6),
         dealt: ObjectId(5),

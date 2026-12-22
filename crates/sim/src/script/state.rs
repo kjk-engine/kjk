@@ -393,6 +393,9 @@ pub struct State {
     pub load_from_save: bool,
     /// Active cell currently stepping this script state (`B2` Opus review; not saved).
     pub current_cell: crate::CellId,
+    /// Whether this cell never stops for a conversation (`TimeRule::Shared`;
+    /// not saved, because the cell's frame says it).
+    pub time_runs_on: bool,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -502,6 +505,8 @@ pub struct CellScriptState {
     pub floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
     /// Active cell currently stepping this cell script state (`B2`; not saved).
     pub current_cell: crate::CellId,
+    /// [`State::time_runs_on`].
+    pub time_runs_on: bool,
     /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
     /// several cells each counts through its own numbers, so what is kept of a
     /// cell must keep them too.
@@ -634,6 +639,7 @@ impl State {
             seed_seen_datapads,
             load_from_save,
             current_cell,
+            time_runs_on,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
         (
@@ -730,6 +736,7 @@ impl State {
                 encounter_creatures,
                 floor,
                 current_cell,
+                time_runs_on,
                 next,
                 next_item,
                 next_effect,
@@ -833,6 +840,7 @@ impl State {
             encounter_creatures,
             floor,
             current_cell,
+            time_runs_on,
             next,
             next_item,
             next_effect,
@@ -927,6 +935,7 @@ impl State {
             seed_seen_datapads,
             load_from_save,
             current_cell,
+            time_runs_on,
         }
     }
 }

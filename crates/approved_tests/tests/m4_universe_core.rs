@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
 use sim::{
-    CampaignIntent, CampaignOverlay, CellFrame, CellId, CellKind, FrameMotion, Level, PortalSpec,
-    Seat, SimId, SimRng, StepReason, TickInput, TimeRule, Universe, UniverseHead, WorldConfig,
-    derive_cell_rng_streams, frame_xform,
+    CampaignIntent, CampaignOverlay, CellFrame, CellId, CellKind, FrameMotion, Kind, Level,
+    PortalSpec, Seat, SimId, SimRng, StepReason, TickInput, TimeRule, Universe, UniverseHead,
+    WorldConfig, derive_cell_rng_streams, frame_xform,
 };
 
 fn init_plugins() {
@@ -75,27 +75,28 @@ fn a_place_moves_less_than_a_twentieth_of_a_millimetre_on_its_way_there_and_back
     }
 }
 
-/// A save keeps every field of a frame, and each of them is in the universe's hash.
+/// A save keeps every field of a frame, and each of them is in the universe's
+/// hash. The cell lies where the player stands, so it stays there when it
+/// follows the player.
 #[test]
 fn every_field_of_a_frame_is_saved_and_hashed() {
     init_plugins();
-    let changes: [fn(&mut CellFrame); 6] = [
-        |_| {},
-        |frame| frame.origin_mm[2] += 1,
-        |frame| frame.kind = CellKind::Transit,
-        |frame| {
+    let changes: [fn(&mut CellFrame, SimId); 7] = [
+        |_, _| {},
+        |frame, _| frame.origin_mm[2] += 1,
+        |frame, _| frame.kind = CellKind::Transit,
+        |frame, player| {
             frame.motion = FrameMotion::Anchored {
                 cell: CellId(0),
-                entity: SimId(7),
+                entity: player,
             };
         },
-        |frame| frame.time = TimeRule::Shared,
-        |frame| frame.rebase_count = 3,
+        |frame, _| frame.time = TimeRule::Shared,
+        |frame, _| frame.rebase_count = 3,
+        |frame, _| frame.moved_steps[1] = 2,
     ];
     let mut hashes = BTreeSet::new();
     for change in changes {
-        let mut frame = CellFrame::at_units(CellId(1), [800, 0, 0]);
-        change(&mut frame);
         let mut universe = Universe::new_multi_cell(
             2,
             CellId(0),
@@ -104,12 +105,27 @@ fn every_field_of_a_frame_is_saved_and_hashed() {
             Level::arena(),
         )
         .expect("universe");
+        let step = |universe: &mut Universe, tick| {
+            universe.step(tick, &TickInput::default(), 8, StepReason::Authority)
+        };
+        let first = step(&mut universe, 1);
+        let player = (first.snapshots[&CellId(0)].entities.iter())
+            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .expect("the player has a body");
+        let at = player.position;
+        let mut frame = CellFrame::at_mm(
+            CellId(1),
+            at.map(|metres| (f64::from(metres) * 1_000.0).round() as i64),
+        );
+        frame.parent = Some(CellId(0));
+        change(&mut frame, player.id);
         universe
             .activate_cell(CellId(1), frame, Level::arena(), WorldConfig::one_seat())
             .expect("cell 1");
         let kept = UniverseHead::decode(&universe.to_head().encode()).expect("it reads back");
         assert_eq!(kept.frames[&CellId(1)], frame);
-        let step = universe.step(1, &TickInput::default(), 8, StepReason::Authority);
+        let step = step(&mut universe, 2);
+        assert_eq!(universe.frames()[&CellId(1)], frame);
         assert!(
             hashes.insert(step.universe_hash.0),
             "the hash misses a change in {frame:?}"

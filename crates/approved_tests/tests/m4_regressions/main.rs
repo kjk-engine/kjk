@@ -3,6 +3,7 @@
 //! through a portal, scripts that no longer reach their area, and loads that
 //! were cancelled halfway.
 
+mod anchors;
 mod campaign;
 mod crossing;
 mod ids;
@@ -10,6 +11,7 @@ mod loading;
 mod origins;
 mod places;
 mod scripts;
+mod stops;
 mod trades;
 
 use std::sync::Arc;
@@ -88,16 +90,29 @@ fn origin(snapshot: &mut Snapshot, id: SimId) -> &mut [f32; 3] {
     &mut player.expect("the player has a body").origin
 }
 
+/// Moves the player with the body `id` to another cell with the same ground,
+/// where it stands in the same place.
+fn move_over(universe: &mut Universe, id: SimId, from: CellId, to: CellId) {
+    let stood = *origin(&mut snapshot(universe, from), id);
+    assert!(universe.rehome_entity(id, from, to));
+    edit(universe, to, |cell| *origin(cell, id) = stood);
+}
+
 fn save(universe: &mut Universe) -> UniverseHead {
     UniverseHead::decode(&universe.to_head().encode()).expect("it reads back")
 }
 
-/// A universe whose cells all have the level `level`.
-fn load(head: &UniverseHead, level: &Level) -> Universe {
+/// The universe of a save whose cells have the levels that `level` returns.
+fn load_cells(head: &UniverseHead, level: impl Fn(CellId) -> Level) -> Universe {
     let policy = UniverseLoadPolicy::default();
-    (Universe::from_head(head, |_| level.clone(), policy))
+    (Universe::from_head(head, level, policy))
         .expect("it loads")
         .universe
+}
+
+/// The universe of a save whose cells all have the level `level`.
+fn load(head: &UniverseHead, level: &Level) -> Universe {
+    load_cells(head, |_| level.clone())
 }
 
 /// Whether two places in metres are less than a millimetre apart on each axis.
@@ -172,6 +187,8 @@ event EventUserDefined(int nUserDefinedEventNumber);
 int GetUserDefinedEventNumber();
 // 4
 void IncrementGlobalNumber(string sIdentifier, int nAmount);
+// 5
+void StartNewModule(string sModuleName, string sWayPoint);
 ";
 
 /// A script library with `scripts`, each by its name.

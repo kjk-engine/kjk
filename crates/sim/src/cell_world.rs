@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use bevy_ecs::prelude::World;
-use sim_core::{CellId, CellIds, DecodeError, SimRng};
+use sim_core::{CellId, CellIds, DecodeError, SimId, SimRng};
 use sim_world::Streams;
 
 use crate::campaign::CampaignState;
@@ -19,7 +19,7 @@ use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::notice::Notice;
 use crate::script::{CampaignScriptState, CellScriptState, State};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{EntityState, Snapshot};
 use crate::wire::{Reader, Writer};
 use crate::world::{Level, RewindPoint, SimWorld, StepReason, WorldConfig};
 
@@ -162,6 +162,11 @@ impl CellWorld {
     /// The world, to read it with a query, or to change what no snapshot has.
     pub(crate) fn peek(&mut self) -> &mut World {
         &mut self.sim.world
+    }
+
+    /// The entity `id` as it is now, if it is in this cell.
+    pub(crate) fn entity(&mut self, id: SimId) -> Option<EntityState> {
+        self.sim.entity_state(id)
     }
 
     /// Whether something changed this cell since its last snapshot.

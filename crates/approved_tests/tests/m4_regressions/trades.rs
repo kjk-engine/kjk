@@ -14,8 +14,7 @@ use sim::script::{MODULE, global};
 use sim::{CampaignIntent, CellId, Command, Seat, SnapshotHash, StepReason, TickInput, Universe};
 
 use crate::{
-    A, B, C, avatar, call, commoner, edit, item, origin, run_script, scripted, snapshot, step,
-    universe,
+    A, B, C, avatar, call, commoner, item, move_over, run_script, scripted, step, universe,
 };
 
 /// An item that stacks, and one that does not. Each is worth one credit in a
@@ -25,6 +24,17 @@ const GEM: &str = "gem";
 
 /// The store of the player in cell 0. Each other cell's store has the next id.
 const STORE: u32 = 900_000;
+
+/// A trade with `store`, which buys and sells at the worth of an item.
+pub(crate) fn trade(store: u32) -> Trade {
+    let terms = Terms {
+        markup: 100,
+        markdown: 100,
+        sells: true,
+        buys: true,
+    };
+    Trade { store, terms }
+}
 
 /// What a player does with one item.
 #[derive(Debug, Clone, Copy)]
@@ -199,20 +209,12 @@ impl Market {
         let mut traders = Vec::new();
         for (seat, cell) in (0..).map(Seat).zip(ids.iter().copied()) {
             let body = avatar(&mut universe, seat);
-            // Every cell has the same ground, so the player keeps its place.
-            let stood = *origin(&mut snapshot(&mut universe, ids[0]), body);
-            if universe.rehome_entity(body, ids[0], cell) {
-                edit(&mut universe, cell, |cell| *origin(cell, body) = stood);
+            if cell != ids[0] {
+                move_over(&mut universe, body, ids[0], cell);
             }
             let store = STORE + u32::from(seat.0);
-            let terms = Terms {
-                markup: 100,
-                markdown: 100,
-                sells: true,
-                buys: true,
-            };
             universe.with_cell_script_state_mut(cell, |state| {
-                state.trades.insert(body.0, Trade { store, terms });
+                state.trades.insert(body.0, trade(store));
             });
             traders.push(Trader {
                 cell,

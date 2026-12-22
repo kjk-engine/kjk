@@ -2057,18 +2057,6 @@ pub(super) fn scripts(
             for intent in out.campaign_intents.drain(..) {
                 overlay.push(intent);
             }
-            // L6 (Opus review): only emit `RequestStartNewModule` onto the multi-cell
-            // overlay when actually running inside a multi-cell Universe so single-cell
-            // play never accumulates stale transition intents.
-            let in_multi_cell = party_view
-                .as_deref()
-                .is_some_and(|pv| pv.entities.values().any(|e| e.cell != pv.local_cell));
-            if in_multi_cell && let Some(nm) = &out.new_module {
-                overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
-                    module: nm.module.clone(),
-                    entry: Some(nm.tag.clone()),
-                });
-            }
         }
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
@@ -2119,6 +2107,17 @@ pub(super) fn scripts(
             by: ObjectId(leaving.by),
             module: leaving.module,
             tag: leaving.tag,
+        });
+    }
+    // L6 (Opus review): a universe hears who leaves for which module. A cell
+    // alone only shows it in its snapshot, and queues nothing for a universe.
+    if let Some(new) = &scripts.new_module
+        && party_view.as_deref().is_some_and(|view| view.several_cells)
+        && let Some(overlay) = campaign_overlay.as_deref_mut()
+    {
+        overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
+            module: new.module.clone(),
+            entry: Some(new.tag.clone()),
         });
     }
     // The ids the made objects took are taken (scripts', and mines the

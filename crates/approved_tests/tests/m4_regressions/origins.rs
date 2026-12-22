@@ -9,7 +9,7 @@ use sim::combat::{FriendlyFire, Life, Sheet};
 use sim::hooks::{ComponentLifetime, ComponentPlaces};
 use sim::rng::SimRng;
 use sim::{
-    CellFrame, CellId, CellKind, Command, FRAME_STEP_MM, FrameMotion, FramePos, Level,
+    CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, FramePos, Level,
     RecordedCellLifecycle, RigidXform, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
     UniverseRecording, WorldConfig, buttons, frame_xform, holds,
 };
@@ -34,7 +34,7 @@ type Side = (&'static str, fn() -> Sheet);
 const SIDES: [Side; 2] = [("Jedi", Sheet::dev_jedi), ("soldiers", Sheet::dev_soldier)];
 
 /// Open space, where nothing is built and the players can hurt each other.
-fn space() -> Level {
+pub(crate) fn space() -> Level {
     approved_tests::init_stage_plugins();
     let anims = Arc::clone(sim::timing::crowd(4, true, 0).0.anims());
     Level::new("space", Arc::new(collision::BoxWorld::new()), anims)
@@ -42,7 +42,7 @@ fn space() -> Level {
 }
 
 /// A universe whose cell A is of the kind `Space` and has the players.
-fn outside(level: Level, seats: u8, sheet: Sheet) -> Universe {
+pub(crate) fn outside(level: Level, seats: u8, sheet: Sheet) -> Universe {
     let config = WorldConfig {
         seats,
         sheet: Sheet {
@@ -116,7 +116,7 @@ type Health = Option<(i32, i32, Life)>;
 
 /// Every character and shot of a snapshot, with what a fight changes in it.
 fn fighters(snapshot: &Snapshot) -> BTreeMap<SimId, Health> {
-    let state = |entity: &sim::EntityState| {
+    let state = |entity: &EntityState| {
         let fighter = entity.fighter.as_ref()?;
         Some((fighter.hp, fighter.fp, fighter.life))
     };
@@ -125,14 +125,18 @@ fn fighters(snapshot: &Snapshot) -> BTreeMap<SimId, Health> {
         .collect()
 }
 
+/// Where something is, in millimetres from the origin of its cell.
+pub(crate) fn millimetres(entity: &EntityState) -> [f64; 3] {
+    match &entity.player {
+        Some(player) => player.origin.map(|units| f64::from(units) * 25.4),
+        None => entity.position.map(|metres| f64::from(metres) * 1_000.0),
+    }
+}
+
 /// How far the things in `one` are from those in `other` in millimetres, on the
 /// axis where it is most. `way` leads from the frame of `other` to that of
 /// `one`.
 fn apart_mm(one: &Snapshot, other: &Snapshot, way: RigidXform) -> f64 {
-    let millimetres = |entity: &sim::EntityState| match &entity.player {
-        Some(player) => player.origin.map(|units| f64::from(units) * 25.4),
-        None => entity.position.map(|metres| f64::from(metres) * 1_000.0),
-    };
     let mut most: f64 = 0.0;
     for (one, other) in one.entities.iter().zip(&other.entities) {
         let (one, other) = (millimetres(one), millimetres(other));
@@ -392,10 +396,6 @@ fn rows_of_mods_move_as_declared() {
 /// An origin that cannot move leaves the universe as it was.
 #[test]
 fn an_origin_that_cannot_move_changes_nothing() {
-    let anchored = FrameMotion::Anchored {
-        cell: B,
-        entity: SimId(1),
-    };
     let start = |level: Level, change: fn(&mut CellFrame)| {
         let mut frame = frame(A, 0).of_kind(CellKind::Space);
         change(&mut frame);
@@ -403,7 +403,10 @@ fn an_origin_that_cannot_move_changes_nothing() {
     };
     let mut on_a_ship = start(space(), |_| {});
     let mut frame_of_ship = frame(B, 1).of_kind(CellKind::Transit);
-    frame_of_ship.motion = anchored;
+    frame_of_ship.motion = FrameMotion::Anchored {
+        cell: A,
+        entity: avatar(&mut on_a_ship, Seat(0)),
+    };
     (on_a_ship.activate_cell(B, frame_of_ship, space(), WorldConfig::one_seat()))
         .expect("room for it");
     let mut far_child = start(space(), |_| {});
