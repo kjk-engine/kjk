@@ -55,7 +55,7 @@ Each of these finds the edges near a point through a grid of 2 m cells
 too. An edge is kept only in the cells within the distance that its
 search looks (`cells::near_segment`), not in every cell of its box. A
 diagonal edge 5.5 km long then touches about 3 cells for each of its
-2,750 columns, where its box held 3.8 million cells, and the bake filled
+1,950 columns, where its box held 3.8 million cells, and the bake filled
 such a box nine times (probe `diagonal_edge_nav`). A search still meets
 every edge that can change its answer, so the mesh is the same.
 
