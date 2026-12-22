@@ -3937,7 +3937,10 @@ fn sand_seen(in: VertexOutput) -> VertexOutput {
         }
         // A quad with a visible pixel goes on, so that its slopes over the
         // screen stay right.
-        let edge = fwidth(select(0.0, 1.0, sand_hidden));
+        // The type has to be written out: DXC takes the bare numbers as doubles,
+        // and D3D12 then refuses the shader.
+        let gone: f32 = select(0.0, 1.0, sand_hidden);
+        let edge = fwidth(gone);
         sand_hidden = sand_hidden && edge == 0.0;
         if sand_hidden {
             return in;
