@@ -28,11 +28,14 @@ use kjk_game::sky_file::Sky;
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 
 mod tables;
+mod traffic;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
     kjk_game::system_shader!("sky_air.wesl"),
     kjk_game::system_shader!("sky_tables.wesl"),
     kjk_game::system_shader!("sky_dome.wesl"),
+    kjk_game::system_shader!("sky_ship.wesl", clamped = ["ships["]),
+    kjk_game::system_shader!("sky_trail.wesl", clamped = ["points["]),
 ];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
@@ -42,7 +45,7 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
     },
     shaders: SHADERS,
     area_builders: &[],
-    vertex_attributes: &[],
+    vertex_attributes: &[("ship", traffic::SHIP)],
     probes: &[],
 };
 
@@ -71,6 +74,7 @@ impl Plugin for SkyPlugin {
                 ),
             );
         tables::add(app);
+        traffic::add(app);
     }
 }
 

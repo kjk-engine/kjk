@@ -107,6 +107,10 @@ pub(crate) fn viewport(
                 cameras,
             );
 
+            let on_lane = !looking
+                && crate::sky::lanes::in_view(ui, &response, &painter, state, (camera, eye));
+            let on_outline = on_outline || on_lane;
+
             // The gizmo on the selection.
             let mut on_gizmo = on_outline;
             let several = state.editor.selection().len() > 1;

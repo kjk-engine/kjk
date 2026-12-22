@@ -4188,6 +4188,7 @@ name = "game_sky"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "console",
  "game",
  "game_render",
 ]
