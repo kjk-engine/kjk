@@ -68,6 +68,26 @@ pub fn assets_checked(
     }
 }
 
+/// The records of the mod `manifest` in `dir`, each with the mod's ID.
+pub fn patches_of(
+    manifest: &ModManifest,
+    dir: &Path,
+) -> Result<Vec<(String, RecordPatch)>, String> {
+    let records = dir.join("records");
+    if !records.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut patches = Vec::new();
+    for (rel, file) in
+        record::collect_rec_files(&records, &records).map_err(|error| error.to_string())?
+    {
+        let shown = format!("{}/records/{rel}", manifest.id);
+        let found = record::parse_record_file(&file, &shown)?;
+        patches.extend(found.into_iter().map(|patch| (manifest.id.clone(), patch)));
+    }
+    Ok(patches)
+}
+
 /// A mod folder that `kjk mod check` looks at.
 pub struct Checked<'a> {
     pub manifest: &'a ModManifest,
@@ -78,9 +98,9 @@ pub struct Checked<'a> {
     pub patches: &'a [(String, RecordPatch)],
 }
 
-/// An item of a mod, from a record or an item file.
-struct ItemUse {
-    template: String,
+/// A template of a mod, such as an item, from a record or a file.
+pub(crate) struct ItemUse {
+    pub(crate) template: String,
     /// The path in the mod of the file with the item.
     file: String,
     /// The name of the record, when the file is a record file.
@@ -134,20 +154,22 @@ impl Checked<'_> {
         own.and_then(|rest| rest.strip_prefix('/')).unwrap_or(path)
     }
 
-    /// The mod's items: the records of item templates, and the `.uti` files.
-    fn items(&self) -> Vec<ItemUse> {
+    /// The mod's templates of the type `wanted`, such as `.uti` for items: the
+    /// records and the files.
+    pub(crate) fn templates(&self, wanted: ResType) -> Vec<ItemUse> {
+        let ending = ending(wanted);
         let records = self.patches.iter().filter_map(|(_, patch)| {
             let RecordId::OverrideGff { kind, resref, .. } = &patch.record else {
                 return None;
             };
-            (*kind == ResType::UTI && !patch.deleted).then(|| ItemUse {
+            (*kind == wanted && !patch.deleted).then(|| ItemUse {
                 template: resref.clone(),
                 file: self.own_path(&patch.source_file).to_string(),
                 record: Some(patch.record.to_string()),
             })
         });
         let files = self.files().filter_map(|rel| {
-            let name = rel.rsplit('/').next()?.strip_suffix(".uti")?;
+            let name = rel.rsplit('/').next()?.strip_suffix(ending.as_str())?;
             Some(ItemUse {
                 template: name.to_string(),
                 file: rel.to_string(),
@@ -159,7 +181,7 @@ impl Checked<'_> {
 
     /// The mod's own models, each with the file of the mod that it comes
     /// from.
-    fn models(&self) -> BTreeMap<String, String> {
+    pub(crate) fn models(&self) -> BTreeMap<String, String> {
         let named = |rel: &str| Some(rel.rsplit('/').next()?.strip_suffix(".mdl")?.to_string());
         let mut models: BTreeMap<String, String> = (self.files())
             .filter_map(|rel| Some((named(rel)?, rel.to_string())))
@@ -170,6 +192,19 @@ impl Checked<'_> {
             models.entry(name).and_modify(|from| *from = file);
         }
         models
+    }
+
+    /// The names of the mod's own textures.
+    pub(crate) fn textures(&self) -> BTreeSet<String> {
+        let endings = [ResType::TPC, ResType::TGA].map(ending);
+        let named = |rel: &str| {
+            let file = rel.rsplit('/').next()?;
+            let stem = endings
+                .iter()
+                .find_map(|ending| file.strip_suffix(ending.as_str()));
+            stem.map(str::to_string)
+        };
+        self.files().filter_map(named).collect()
     }
 
     /// The first line of the record `record` in the mod's record file `file`
@@ -201,6 +236,11 @@ impl Checked<'_> {
     }
 }
 
+/// The ending of the names of files of the type `kind`, such as `.uti`.
+fn ending(kind: ResType) -> String {
+    format!(".{}", kind.extension().unwrap_or("bin"))
+}
+
 /// The lines of a text file with their numbers, without the comments.
 fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let lines = text.lines().enumerate();
@@ -225,7 +265,7 @@ pub fn content_checked(
     taken: &dyn Fn() -> Taken,
     warnings: &mut Vec<String>,
 ) -> Option<&'static str> {
-    let (items, models) = (checked.items(), checked.models());
+    let (items, models) = (checked.templates(ResType::UTI), checked.models());
     let id = &checked.manifest.id;
     let nothing = items.is_empty() && models.is_empty() && checked.patches.is_empty();
     if nothing {
@@ -297,14 +337,16 @@ pub fn content_checked(
 }
 
 /// The files that the game shows for an item.
-struct ItemLook {
+pub(crate) struct ItemLook {
     /// The model, which is also the name of a model on the floor.
-    model: String,
+    pub(crate) model: String,
     /// Whether a character has the item in a hand. The game shows any other
     /// item on the floor with a model of its kind when it has no own model.
-    in_hand: bool,
+    pub(crate) in_hand: bool,
+    pub(crate) on_body: bool,
+    pub(crate) on_head: bool,
     /// The picture in the inventory, unless only creatures have the item.
-    icon: Option<String>,
+    pub(crate) icon: Option<String>,
     /// The pictures of the player's bodies with the item on.
     bodies: Vec<String>,
 }
@@ -312,7 +354,11 @@ struct ItemLook {
 impl ItemLook {
     /// The look of the item template `template`. An item that the game cannot
     /// read, or whose kind the game does not have, has none.
-    fn of(source: &ResolverSource, template: &str, tables: &mut Tables) -> Option<ItemLook> {
+    pub(crate) fn of(
+        source: &ResolverSource,
+        template: &str,
+        tables: &mut Tables,
+    ) -> Option<ItemLook> {
         let uti = Gff::parse(&source.read(template, ResType::UTI)?).ok()?;
         let number = |field| uti.root.int(field).unwrap_or(0);
         let kinds = tables.get(source, "baseitems")?;
@@ -329,6 +375,8 @@ impl ItemLook {
         Some(ItemLook {
             model: creature::item_model_with(source, template, tables)?,
             in_hand: slots & item::HAND_SLOTS != 0 && !of_creature,
+            on_body,
+            on_head: slots & item::HEAD_SLOT != 0,
             icon: (!of_creature).then_some(icon),
             bodies: (bodies.into_iter().flatten())
                 .map(|body| format!("{body}{paint:02}"))
@@ -340,16 +388,24 @@ impl ItemLook {
 /// The names of the pictures on the bodies that a player can choose, for
 /// clothes with the letter `letter`, without the number at the end.
 fn player_bodies(source: &ResolverSource, letter: &str, tables: &mut Tables) -> BTreeSet<String> {
-    let portraits = tables.get(source, "portraits");
-    let looks = tables.get(source, "appearance");
-    let Some((portraits, looks)) = portraits.zip(looks) else {
+    let rows = player_rows(source, tables);
+    let Some(looks) = tables.get(source, "appearance") else {
         return BTreeSet::new();
     };
     let column = format!("tex{}", letter.to_ascii_lowercase());
+    (rows.into_iter())
+        .filter_map(|row| looks.resref(row, &column))
+        .collect()
+}
+
+/// The rows of `appearance.2da` that a player can choose for the character.
+pub(crate) fn player_rows(source: &ResolverSource, tables: &mut Tables) -> Vec<usize> {
+    let Some(portraits) = tables.get(source, "portraits") else {
+        return Vec::new();
+    };
     (0..portraits.cells.len())
         .filter(|row| portraits.int(*row, "forpc") == Some(1))
         .filter_map(|row| usize::try_from(portraits.int(row, "appearancenumber")?).ok())
-        .filter_map(|look| looks.resref(look, &column))
         .collect()
 }
 
@@ -372,6 +428,7 @@ fn item_checked(
         in_hand,
         icon,
         bodies,
+        ..
     } = look;
     let mut found = Vec::new();
     if *in_hand && resolver.find(model, ResType::MDL).is_none() {

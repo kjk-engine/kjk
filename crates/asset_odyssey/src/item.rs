@@ -24,6 +24,8 @@ pub const RANGED_WEAPON_TYPE: i64 = 4;
 
 /// The body slot's bit in `baseitems.2da` `equipableslots`.
 pub const BODY_SLOT: u32 = 0x2;
+/// The bit of the head slot in the column `equipableslots`.
+pub const HEAD_SLOT: u32 = 0x1;
 /// The slots of the two hands.
 pub const HAND_SLOTS: u32 = 0x30;
 /// The slots of a creature's own weapons and hide, which no player sees.

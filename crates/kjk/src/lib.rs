@@ -23,6 +23,7 @@ compile_error!(
 // The saber animation audit's frames and checks, public for the approved
 // test `anim_audit_checks`.
 pub mod anim_audit;
+pub mod child_run;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
 mod cli_host;
@@ -46,6 +47,8 @@ mod loose_args;
 mod mod_checks;
 pub mod mod_making;
 mod mod_names;
+pub mod mod_preview;
+pub mod mod_scene;
 mod mod_template_art;
 pub mod mod_templates;
 pub mod model_numbers;
@@ -472,6 +475,13 @@ enum Command {
         cmds: Option<String>,
         #[arg(long)]
         headless: bool,
+    },
+    /// Draw the pictures of `kjk mod preview`, which starts this command as a
+    /// second process.
+    #[command(hide = true)]
+    DrawPreview {
+        /// The folder with the job.
+        folder: std::path::PathBuf,
     },
     /// Open a model in the viewer (takes --cmds and --headless like a run).
     View {
@@ -1536,6 +1546,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if let Some(notice) = cli.notice.take() {
         session_flow::notice_at_start(notice);
     }
+    child_run::end_when_late();
     let code = dispatch(cli, size);
     // N1: Cleanly stop any initialized StreamLoader and flush pending async
     // area-v7 bakes before process exit so short CLI runs keep their bakes.
@@ -1800,6 +1811,25 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 Ok(loaded) => play(
                     cmds.as_deref().unwrap_or(""),
                     headless,
+                    size,
+                    runtime::Scene::Loaded(Box::new(loaded)),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::DrawPreview { folder }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => return ExitCode::from(2),
+                Err(code) => return code,
+            };
+            match mod_preview::draw(&folder, &profile) {
+                Ok((loaded, script)) => play(
+                    &script,
+                    true,
                     size,
                     runtime::Scene::Loaded(Box::new(loaded)),
                 ),

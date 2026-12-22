@@ -33,6 +33,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::mod_making::{self, NewWish, Who};
+use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
 
 /// The flags that every manager command takes.
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -568,6 +569,17 @@ pub(crate) fn new_mod(
             .collect::<Vec<_>>()
             .join("\n")
     })
+}
+
+/// `kjk mod preview`.
+pub(crate) fn preview(wish: &PreviewWish, actor: Option<String>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    let answer =
+        service().and_then(|service| mod_preview::preview(&service, wish, &who(actor), &mut || {}));
+    finish(&flags, answer, PreviewAnswer::said)
 }
 
 /// Whether an AI coding tool runs this command

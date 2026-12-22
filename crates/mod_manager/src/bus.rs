@@ -785,6 +785,25 @@ impl Service {
         })
     }
 
+    /// `path` resolved, when an AI may write there: inside the Downloads
+    /// folder or "My mods". An AI may read `<kjk>/mods` but not write to it,
+    /// because the library and the rules for AIs are there. Refused with
+    /// `PATH_DENIED` otherwise.
+    pub fn check_ai_target(&self, path: &Path) -> Result<PathBuf> {
+        let folders = agent_guard::ModFolders {
+            mods: None,
+            ..self.paths.ai_folders()
+        };
+        agent_guard::check_mod_path(path, &folders).map_err(|_| {
+            let message = format!(
+                "An AI may write only in My mods and in the Downloads folder, and {} is elsewhere.",
+                path.display()
+            );
+            Error::new(ErrorCode::PathDenied, message)
+                .hint("give the name of a mod in My mods, or a folder inside one of the two")
+        })
+    }
+
     /// The commands in the batch file `path`, for `kjk mod batch --file`
     /// and `kjk mod plan --file`. An AI's batch file must lie in the same
     /// folders as the files of `add` ([`Self::check_ai_path`]). kjk checks

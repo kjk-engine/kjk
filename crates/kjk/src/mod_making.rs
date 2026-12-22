@@ -6,8 +6,13 @@ use std::path::{Path, PathBuf};
 
 use mod_manager::access::{Access, PERSON};
 use mod_manager::bus::{At, DEFAULT_ACTOR, bare_name};
-use mod_manager::{Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target};
+use mod_manager::projects::Project;
+use mod_manager::{
+    Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target, library, store,
+};
+use record::ModManifest;
 use serde::Serialize;
+use vfs::profile::{LayerKind, Profile};
 
 use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade};
 use crate::model_numbers::Taken;
@@ -71,7 +76,7 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
     };
     if who.caller == Caller::Ai {
         Access::read(paths)?.allows_ai_changes()?;
-        dir = service.check_ai_path(&dir)?;
+        dir = service.check_ai_target(&dir)?;
     }
     let was_there = dir.exists();
     let discovery = kjk_game::discover();
@@ -118,6 +123,111 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
         },
     };
     Ok(NewAnswer { made, added, note })
+}
+
+/// A mod that a command shows or starts.
+pub struct Found {
+    pub manifest: ModManifest,
+    pub dir: PathBuf,
+}
+
+/// The mod that `named` names: a folder with a `mod.toml`, or the name or ID
+/// of a mod in My mods or in the library. An AI may name only a folder that
+/// it may read ([`Service::check_ai_path`]).
+pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
+    let paths = &service.paths;
+    let ai = who.caller == Caller::Ai;
+    let is_path = !bare_name(named) || (!ai && named.exists());
+    let dir = if is_path {
+        let dir = std::path::absolute(named).unwrap_or_else(|_| named.to_path_buf());
+        if ai {
+            service.check_ai_path(&dir)?
+        } else {
+            dir
+        }
+    } else {
+        let name = named.to_string_lossy();
+        match Project::find(paths, &name)? {
+            Some(project) => project.folder,
+            None => library::find(paths, &name)?.content(paths),
+        }
+    };
+    let file = dir.join("mod.toml");
+    if !file.is_file() {
+        return Err(Error::new(
+            ErrorCode::ModNotFound,
+            format!("{} has no mod.toml, so kjk cannot show it.", dir.display()),
+        ));
+    }
+    let manifest = ModManifest::from_file(&file).map_err(Error::bad)?;
+    if manifest.game == vfs::Game::JediAcademy {
+        return Err(Error::bad(
+            "This works only with mods for KOTOR and KOTOR II, and this mod is for Jedi Academy.",
+        ));
+    }
+    Ok(Found { manifest, dir })
+}
+
+/// The folder `out` for the files that a command writes, which it makes. An
+/// AI needs the permission to change mods, and may name only a folder that it
+/// may write to ([`Service::check_ai_target`]).
+pub fn out_folder(service: &Service, out: &Path, who: &Who) -> Result<PathBuf> {
+    let mut folder = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    if who.caller == Caller::Ai {
+        Access::read(&service.paths)?.allows_ai_changes()?;
+        folder = service.check_ai_target(&folder)?;
+    }
+    std::fs::create_dir_all(&folder).map_err(|error| Error::io(folder.display(), error))?;
+    Ok(folder)
+}
+
+/// Writes the profile of a test game to `folder`: the game with only the mod
+/// `found`, or with the active profile and the mod when `in_profile` is set.
+pub fn trial_profile(
+    service: &Service,
+    found: &Found,
+    in_profile: bool,
+    folder: &Path,
+) -> Result<PathBuf> {
+    let Found { manifest, dir } = found;
+    let own = |path: &Option<PathBuf>, base: &Path| {
+        let there = path.as_ref().map(|path| base.join(path));
+        there.and_then(|path| std::fs::canonicalize(path).ok()) == std::fs::canonicalize(dir).ok()
+    };
+    let alone = crate::cli_mod::clean_profile(manifest.game, &manifest.id, &[(&manifest.id, dir)]);
+    let profile = if in_profile {
+        let slug = service.resolve(&Target {
+            game: Some(manifest.game.key().to_string()),
+            profile: None,
+        })?;
+        let base = service.paths.profiles();
+        let mut profile: Profile = store::read_profile(&service.paths, &slug)?;
+        // The mod itself comes from its folder, and not from another version
+        // of it in the profile.
+        profile.layers.retain(|layer| {
+            layer.kind != LayerKind::ModFolder
+                || (layer.name != manifest.id && !own(&layer.path, &base))
+        });
+        for path in (profile.layers.iter_mut().map(|layer| &mut layer.path))
+            .chain([&mut profile.rules_override])
+            .flatten()
+        {
+            *path = base.join(&path);
+        }
+        profile
+            .layers
+            .extend((alone.layers.into_iter()).filter(|layer| layer.kind == LayerKind::ModFolder));
+        profile
+    } else if !manifest.requires_mods.is_empty() {
+        return Err(Error::bad(
+            "The mod needs other mods. Add them and the mod to your profile, and use --in-profile.",
+        ));
+    } else {
+        alone
+    };
+    let file = folder.join("profile.toml");
+    std::fs::write(&file, profile.to_toml()).map_err(|error| Error::io(file.display(), error))?;
+    Ok(file)
 }
 
 /// Adds the new mod in `dir` to the end of a profile, turned on.

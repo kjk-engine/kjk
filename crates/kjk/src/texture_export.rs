@@ -2,7 +2,7 @@
 //! TGA, as the games prefer) and writes its first mip as PNG, one file per
 //! layer (cube faces, flip-book frames).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
@@ -86,29 +86,42 @@ pub fn run(
         texture.layers[0].len(),
         found.layer.name
     );
+    match save_layers(&texture, resref, &out) {
+        Ok(paths) => {
+            for path in paths {
+                outln!("  {}", path.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes the first mip of each layer of `texture` as a PNG in `out`. A
+/// texture with one layer is `<resref>.png`, and any other `<resref>-<n>.png`.
+pub fn save_layers(texture: &Texture, resref: &str, out: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
     for layer in 0..texture.layers.len() {
-        let Some(rgba) = texture.rgba(layer, 0) else {
-            eprintln!("layer {layer}: does not decode");
-            return ExitCode::FAILURE;
-        };
+        let rgba =
+            (texture.rgba(layer, 0)).ok_or_else(|| format!("layer {layer}: does not decode"))?;
         let name = if texture.layers.len() == 1 {
             format!("{resref}.png")
         } else {
             format!("{resref}-{layer}.png")
         };
         let path = out.join(name);
-        let saved = image::save_buffer(
+        image::save_buffer(
             &path,
             &rgba,
             texture.width() as u32,
             texture.height() as u32,
             image::ColorType::Rgba8,
-        );
-        if let Err(error) = saved {
-            eprintln!("{}: {error}", path.display());
-            return ExitCode::FAILURE;
-        }
-        outln!("  {}", path.display());
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+        paths.push(path);
     }
-    ExitCode::SUCCESS
+    Ok(paths)
 }

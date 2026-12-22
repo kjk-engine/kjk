@@ -79,6 +79,40 @@ pub enum ModCommand {
         #[arg(long)]
         strict: bool,
     },
+    /// Draws pictures of a mod's items, characters, models and textures from
+    /// several sides, without a window. The blades of a lightsaber are lit.
+    Preview {
+        /// The mod: a folder, or the name or ID of a mod in My mods or in the
+        /// library.
+        #[arg(value_name = "MOD")]
+        dir: PathBuf,
+        /// One item, character, placeable, model or texture, of the mod or of
+        /// the game. Without it, the pictures show everything that the mod
+        /// has.
+        name: Option<String>,
+        /// How many pictures show each thing, from as many sides.
+        #[arg(long, default_value_t = crate::mod_preview::TURN)]
+        turn: u32,
+        /// Write this texture of the game as a flat picture, as it is without
+        /// the mod.
+        #[arg(long, value_name = "TEXTURE", conflicts_with = "name")]
+        stock: Option<String>,
+        /// Use the other mods of the active profile too. A mod that needs
+        /// other mods needs this.
+        #[arg(long)]
+        in_profile: bool,
+        /// The folder for the pictures. Without it, they go to a folder that
+        /// kjk empties by itself.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Who asks. The default is the KJK_ACTOR variable, or "Command
+        /// line".
+        #[arg(long)]
+        actor: Option<String>,
+    },
     /// Converts a mod's models (`models/*.glb`) and pictures
     /// (`textures/*.png`) ahead of time, and builds its WASM modules from the
     /// Rust crates in `wasm/` and `view_wasm/`. kjk also converts models and
@@ -251,6 +285,26 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 profile: None,
             };
             return crate::cli_manager::new_mod(wish, actor, json, profile);
+        }
+        ModCommand::Preview {
+            dir,
+            name,
+            turn,
+            stock,
+            in_profile,
+            out,
+            json,
+            actor,
+        } => {
+            let wish = crate::mod_preview::PreviewWish {
+                dir,
+                name,
+                stock,
+                turn,
+                in_profile,
+                out,
+            };
+            return crate::cli_manager::preview(&wish, actor, json);
         }
         ModCommand::Check {
             path,

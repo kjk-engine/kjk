@@ -66,3 +66,32 @@ The check finds these mistakes in the content of a mod:
 - A line of a conversation writes a journal entry that no quest has.
 
 The check compares names with the game's own files and the mod's files only. It does not look into the player's Override folder, because other players do not have those files. A mod that names other mods in `[requires]` is not checked in this way, and the answer says so.
+
+## Pictures of the mod
+
+```sh
+kjk mod preview kylo-saber
+```
+
+`kjk mod preview` draws the mod's items, characters, placeables, models and textures on a grey background. It opens no window. The answer lists the pictures. It also says how large each model is, where each blade starts, where it points and how long it is. For each texture it says whether the texture is from the mod or from the game, or whether no file has it.
+
+- A lightsaber has lit blades. One more picture shows the whole lightsaber, because the other pictures show only the hilt and the start of the blades.
+- Clothes and headgear are on a character.
+- An item also has its picture in the inventory.
+- A texture is on the character or the model that uses it. A texture that no model uses is a flat picture.
+
+A preview shows at most eight things and names the others. Name one thing to see only that one. It can be a thing of the mod or of the game, for example the game's own lightsaber:
+
+```sh
+kjk mod preview kylo-saber w_lghtsbr_001
+```
+
+| Option | What it does |
+| --- | --- |
+| `--turn 8` | Takes 8 pictures of each thing, from as many sides. The number can be from 1 to 16, and it is 4 without this option. |
+| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps the pictures of the last 20 runs there and removes older ones by itself. |
+| `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. |
+| `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
+| `--json` | Prints the answer as one JSON object. |
+
+The pictures are made in a second process with its own settings and saves. A file that crashes the game ends as an error message, and the player's settings and saves stay as they are.

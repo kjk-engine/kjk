@@ -219,6 +219,12 @@ impl Paths {
         self.mods().join("cache")
     }
 
+    /// `<kjk>/mods/trials`, the pictures of `kjk mod preview` and
+    /// `kjk mod try` ([`crate::trials`]).
+    pub fn trials(&self) -> PathBuf {
+        self.mods().join("trials")
+    }
+
     /// The `settings.json` key of `game`'s active profile, such as
     /// `mods.profile.tsl`.
     pub fn active_key(game: Game) -> String {

@@ -123,7 +123,7 @@ fn mod_toml(id: &str) -> String {
 }
 
 /// The bytes of a table of the game with rows from 0.
-fn table<const N: usize>(columns: [&str; N], rows: &[[&str; N]]) -> Vec<u8> {
+pub(crate) fn table<const N: usize>(columns: [&str; N], rows: &[[&str; N]]) -> Vec<u8> {
     let bytes = |cell: &str| cell.as_bytes().to_vec();
     TwoDa {
         columns: columns.map(bytes).to_vec(),
@@ -332,7 +332,7 @@ fn a_taken_number_is_found_with_its_line() {
 
 /// A made-up KOTOR II with the tables, the texture of a blade and the script
 /// that the mod of `whole_mod` uses.
-fn small_game(temp: &Temp) -> Discovery {
+pub(crate) fn small_game(temp: &Temp) -> Discovery {
     let texture = mod_source::picture("w_lsabrered01", &png(8, 8, 255), None).expect("a texture");
     let looks = table(
         ["label", "modeltype", "texi"],
@@ -428,7 +428,7 @@ add = [
 
 /// The files of a mod with an item of each kind, a power, a character, a
 /// conversation and a quest. `kjk mod check` finds nothing to improve in it.
-fn whole_mod() -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn whole_mod() -> BTreeMap<String, Vec<u8>> {
     let hilt = HILT.replace("w_lghtsbr_001", "my_metal");
     let picture = || png(8, 8, 255);
     let files = [
@@ -446,6 +446,14 @@ fn whole_mod() -> BTreeMap<String, Vec<u8>> {
     files.map(|(rel, bytes)| (rel.to_string(), bytes)).into()
 }
 
+/// Writes the files of a mod, such as [`whole_mod`], to `dir`.
+pub(crate) fn write_mod(dir: &Path, files: &BTreeMap<String, Vec<u8>>) {
+    let files: Vec<(&str, &[u8])> = (files.iter())
+        .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
+        .collect();
+    write_files(dir, &files);
+}
+
 /// `kjk mod check` finds each of these mistakes in a mod that is right in all
 /// other things. The warning names the file and the line.
 #[test]
@@ -454,10 +462,7 @@ fn a_mistake_in_the_content_is_found_with_its_line() {
     let discovery = small_game(&game);
     let check = |files: &BTreeMap<String, Vec<u8>>| {
         let temp = Temp::new("content-mod");
-        let files: Vec<(&str, &[u8])> = (files.iter())
-            .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
-            .collect();
-        write_files(&temp.0, &files);
+        write_mod(&temp.0, files);
         warnings(&temp.0, &discovery, None)
     };
     let (found, strict) = check(&whole_mod());
@@ -635,10 +640,7 @@ fn a_mod_that_does_not_run_alone_is_not_checked_alone() {
             .extend(more.bytes());
         let items = files.get_mut("records/items.rec.toml").expect("the items");
         *items = ITEMS.replace("BaseItem = 1", "BaseItem = 77").into_bytes();
-        let files: Vec<(&str, &[u8])> = (files.iter())
-            .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
-            .collect();
-        write_files(&temp.0, &files);
+        write_mod(&temp.0, &files);
         let (_, text) = exec_check_among(&temp.0, OutputFormat::Json, true, discovery, None);
         let json: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));
         let skipped = json["skipped_checks"].to_string();

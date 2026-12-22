@@ -47,6 +47,7 @@ pub mod setup;
 pub mod slug;
 pub mod store;
 pub mod text;
+pub mod trials;
 pub mod untrusted;
 
 pub use access::Caller;

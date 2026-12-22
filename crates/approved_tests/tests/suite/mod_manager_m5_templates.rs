@@ -140,7 +140,7 @@ fn wish(dir: impl Into<std::path::PathBuf>) -> NewWish {
     }
 }
 
-fn who(actor: &str, caller: Caller) -> Who {
+pub(crate) fn who(actor: &str, caller: Caller) -> Who {
     Who {
         actor: actor.into(),
         caller,
@@ -241,10 +241,15 @@ fn a_new_mod_follows_the_limits_of_the_player() {
     assert_eq!(kjk.mods(), [("ask".to_string(), true)]);
 
     mode(access::Mode::Allow);
-    let outside = kjk.temp.0.join("outside");
-    let refused = made(&kjk, &wish(&outside), &ai()).expect_err("outside the AI's folders");
-    assert_eq!(refused.code, ErrorCode::PathDenied);
-    assert!(!outside.exists());
+    // An AI may name a mod in kjk's mods folder, but it may not write there.
+    for outside in [
+        kjk.temp.0.join("outside"),
+        kjk.paths().mods().join("inside"),
+    ] {
+        let refused = made(&kjk, &wish(&outside), &ai()).expect_err("outside the AI's folders");
+        assert_eq!(refused.code, ErrorCode::PathDenied);
+        assert!(!outside.exists());
+    }
 
     kjk.run(vec![ModCommand::Lock { on: true }]);
     let refused = made(&kjk, &wish("locked"), &ai()).expect_err("the profile is locked");

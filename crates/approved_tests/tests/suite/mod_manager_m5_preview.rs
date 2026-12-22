@@ -1,0 +1,544 @@
+//! Tests for milestone M5 of the mod manager: the pictures of
+//! `kjk mod preview`, and the folders and the second process that it uses.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use glam::Vec3;
+use kjk::mod_making::{Found, find_mod, out_folder, trial_profile};
+use kjk::mod_preview::{MOST_TURNS, PreviewWish, preview, scene_of};
+use kjk::mod_scene::{Job, Preview, Shown, camera};
+use kjk_game::profile::LoadedProfile;
+use kjk_game::viewer::LoadedScene;
+use mod_manager::access::{self, Change, Mode};
+use mod_manager::{Caller, ErrorCode, trials};
+use vfs::profile::{LayerKind, Profile};
+
+use crate::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
+use crate::mod_manager_m5_content::{small_game, table, whole_mod, write_mod};
+use crate::mod_manager_m5_models::png;
+use crate::mod_manager_m5_templates::who;
+
+/// Where a point is in the picture of a camera: -1 to 1 from the left to the
+/// right, and from the bottom to the top. `None` is behind the camera.
+fn on_picture(point: Vec3, pose: &[f32; 6], aspect: f32) -> Option<(f32, f32)> {
+    let [x, y, z, yaw, pitch, fov] = *pose;
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    let ahead = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+    );
+    let right = ahead.cross(Vec3::Z).normalize();
+    let up = right.cross(ahead);
+    let to = point - Vec3::new(x, y, z);
+    let slope = (fov.to_radians() / 2.0).tan() * to.dot(ahead);
+    (slope > 0.0).then(|| (to.dot(right) / (slope * aspect), to.dot(up) / slope))
+}
+
+/// The camera of a preview has every point of the thing in its picture, and
+/// the thing fills the picture. That is so from every side and for things of
+/// every shape. A thing that points at the camera does not touch it.
+#[test]
+fn the_whole_thing_is_in_the_picture() {
+    // The points of a thing, and whether it fills the picture.
+    let shapes: [(&[[f32; 3]], bool); 5] = [
+        // A hilt that stands, one with two blades to its sides, a thing that
+        // is far away from the middle, a very small one, and an arrow.
+        (
+            &[[0.0, 0.0, -0.12], [0.0, 0.02, 1.1], [0.03, 0.0, 0.0]],
+            true,
+        ),
+        (
+            &[
+                [0.0, 0.0, -0.1],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.2, 0.1],
+                [0.0, -0.2, 0.1],
+            ],
+            true,
+        ),
+        (
+            &[
+                [100.0, 50.0, 700.0],
+                [100.6, 50.1, 701.8],
+                [100.6, 50.0, 700.0],
+                [100.0, 50.1, 701.8],
+            ],
+            true,
+        ),
+        (
+            &[
+                [0.0, 0.0, 0.0],
+                [0.002, 0.001, 0.001],
+                [0.002, 0.0, 0.0],
+                [0.0, 0.001, 0.001],
+            ],
+            true,
+        ),
+        (
+            &[[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 3.0, -0.5]],
+            false,
+        ),
+    ];
+    for (shape, fills) in shapes {
+        let points: Vec<Vec3> = shape.iter().copied().map(Vec3::from_array).collect();
+        for from in [0.0, 25.0, 90.0, 210.0, 300.0] {
+            for aspect in [800.0 / 600.0, 600.0 / 800.0] {
+                let pose = camera(&points, from, -10.0, aspect);
+                let [x, y, z] = pose.position;
+                let fov = pose.fov.expect("an angle of view");
+                let numbers = [x, y, z, pose.yaw, pose.pitch, fov];
+                let places = points.iter().map(|point| {
+                    let place = on_picture(*point, &numbers, aspect);
+                    place.unwrap_or_else(|| panic!("{point} is behind the camera"))
+                });
+                let most = places.fold(0.0f32, |most, (x, y)| most.max(x.abs()).max(y.abs()));
+                let what = format!("{shape:?} from {from} fills {most} of a picture of {aspect}");
+                assert!(most < 0.95 && (!fills || most > 0.85), "{what}");
+                let position = Vec3::from_array(pose.position);
+                let near = points.iter().map(|point| point.distance(position));
+                let near = near.fold(f32::MAX, f32::min);
+                assert!(near > points[0].distance(points[1]) / 5.0, "{what}: {near}");
+            }
+        }
+    }
+}
+
+/// A preview of a mod in the small made-up game, in the folder `own`.
+struct Drawn {
+    own: Temp,
+    scene: LoadedScene,
+    script: String,
+    preview: Preview,
+}
+
+fn drawn(
+    game: &Temp,
+    files: &BTreeMap<String, Vec<u8>>,
+    name: Option<&str>,
+) -> Result<Drawn, String> {
+    let test = game.0.file_name().and_then(|name| name.to_str());
+    let test = test.expect("the name of the test's folder");
+    let discovery = small_game(game);
+    let own = Temp::new(&format!("{test}-pictures"));
+    let kjk = kjk(&format!("{test}-kjk"));
+    write_mod(&kjk.paths().projects.join("ours"), files);
+    let found = find(&kjk, "ours", Caller::Person).expect("finds the mod");
+    let profile = trial_profile(&kjk.service, &found, false, &own.0).expect("writes a profile");
+    let profile = LoadedProfile::from_file(&profile).expect("loads the profile");
+    let job = Job {
+        mod_dir: found.dir,
+        name: name.map(str::to_string),
+        turn: 2,
+    };
+    let (scene, script, preview) = scene_of(&job, &profile, &discovery, &own.0)?;
+    Ok(Drawn {
+        own,
+        scene,
+        script,
+        preview,
+    })
+}
+
+fn find(kjk: &Kjk, named: impl AsRef<Path>, caller: Caller) -> mod_manager::Result<Found> {
+    find_mod(&kjk.service, named.as_ref(), &who("Somebody", caller))
+}
+
+fn files_of(shown: &Shown) -> Vec<&str> {
+    shown.pictures.iter().map(|on| on.file.as_str()).collect()
+}
+
+/// A preview without a name shows every item, character, placeable, model and
+/// texture of the mod once. A lightsaber has lit blades, and the picture of
+/// the whole lightsaber has the end of each blade in it. The answer says from
+/// where each texture comes, and why a thing has no picture.
+#[test]
+fn a_preview_shows_every_thing_of_a_mod() {
+    let game = Temp::new("preview-game");
+    let drawn = drawn(&game, &whole_mod(), None).expect("makes the scene");
+    let shown = &drawn.preview.shown;
+    let kinds: Vec<(&str, &str)> = (shown.iter())
+        .map(|shown| (shown.name.as_str(), shown.kind.as_str()))
+        .collect();
+    // The texture of the hilt and the pictures of the inventory are on things
+    // that are here already.
+    assert_eq!(
+        kinds,
+        [
+            ("my_saber", "lightsaber"),
+            ("ia_jedirobe_012", "texture"),
+            ("my_icon", "texture"),
+            ("pfbi12", "texture"),
+            ("pmbi12", "texture"),
+        ]
+    );
+
+    let saber = &shown[0];
+    assert_eq!(saber.model.as_deref(), Some("w_lghtsbr_143"));
+    assert_eq!(
+        files_of(saber),
+        [
+            "my_saber-000.png",
+            "my_saber-180.png",
+            "my_saber-whole.png",
+            "iw_lghtsbr_143.png"
+        ]
+    );
+    let textures: Vec<(&str, &str)> = (saber.textures.iter())
+        .map(|on| (on.name.as_str(), on.from.as_str()))
+        .collect();
+    assert_eq!(textures, [("my_metal", "mod"), ("iw_lghtsbr_143", "mod")]);
+    let [blade] = saber.blades.as_slice() else {
+        panic!("{:?}", saber.blades);
+    };
+    let length = blade.length;
+    assert!((length - 1.0).abs() < 0.02, "{length}");
+    // A blade that is not live is lit at its full length.
+    assert_eq!(drawn.scene.blades.len(), 1);
+    assert!(drawn.scene.blades.iter().all(|blade| !blade.live));
+
+    // The script takes each picture that is not flat, from the camera that
+    // stands before it, and ends the game.
+    let steps: Vec<&str> = drawn.script.split("; ").collect();
+    assert_eq!(steps.last(), Some(&"quit"));
+    let at = Vec3::from_array(drawn.scene.models[drawn.scene.blades[0].model].offset);
+    let tip = at + Vec3::from_array(blade.origin) + Vec3::from_array(blade.direction) * length;
+    for (file, has_tip) in [("000", false), ("180", false), ("whole", true)] {
+        let step = format!("screenshot my_saber-{file}");
+        let taken = steps.iter().position(|other| *other == step);
+        let taken = taken.unwrap_or_else(|| panic!("{step} in {steps:?}"));
+        let last = |start: &str| -> Vec<f32> {
+            let step = steps[..taken]
+                .iter()
+                .rev()
+                .find_map(|on| on.strip_prefix(start));
+            let numbers = step.expect(start).split(' ');
+            numbers
+                .map(|text| text.parse().expect("a number"))
+                .collect()
+        };
+        let pose: [f32; 6] = last("camera ").try_into().expect("a camera");
+        let size = last("size ");
+        let (x, y) = on_picture(tip, &pose, size[0] / size[1]).expect("before the camera");
+        let inside = x.abs() < 1.0 && y.abs() < 1.0;
+        assert_eq!(inside, has_tip, "the end of the blade in {file}: {x} {y}");
+    }
+
+    // The made-up game has no bodies and no placeables.
+    let notes = &drawn.preview.notes;
+    for (name, why) in [
+        ("my_robe", "The game cannot draw this character"),
+        ("my_friend", "The game cannot draw this character"),
+        ("my_chest", "The game cannot read this placeable."),
+    ] {
+        let start = format!("{name}: {why}");
+        assert!(
+            notes.iter().any(|note| note.starts_with(&start)),
+            "{start} in {notes:?}"
+        );
+    }
+    // A flat picture is there before the game starts.
+    for flat in ["iw_lghtsbr_143.png", "my_icon.png"] {
+        assert!(drawn.own.0.join(flat).is_file(), "{flat}");
+    }
+}
+
+/// A preview with a name shows one thing: an item, a model or a texture, of
+/// the mod or of the game, with or without the ending of its file. A texture
+/// is on the model that has it.
+#[test]
+fn a_preview_shows_the_thing_with_a_name() {
+    let game = Temp::new("preview-names");
+    type Case<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>);
+    let hilt = Some("w_lghtsbr_143");
+    let cases: [Case; 9] = [
+        ("my_saber", Some(("lightsaber", hilt))),
+        ("MY_SABER.UTI", Some(("lightsaber", hilt))),
+        ("w_lghtsbr_143", Some(("model", hilt))),
+        ("w_lghtsbr_143.glb", Some(("model", hilt))),
+        ("my_metal.png", Some(("texture", hilt))),
+        ("my_icon", Some(("texture", None))),
+        // The game's own picture.
+        ("iw_lngswrd_143", Some(("texture", None))),
+        ("my_saber.utc", None),
+        ("nothing", None),
+    ];
+    for (name, want) in cases {
+        let found = drawn(&game, &whole_mod(), Some(name));
+        let Some((kind, model)) = want else {
+            let why = found.err().expect("no such thing");
+            assert!(
+                why.contains(&format!("with the name {name}.")),
+                "{name}: {why}"
+            );
+            continue;
+        };
+        let found = found.unwrap_or_else(|why| panic!("{name}: {why}"));
+        let [shown] = found.preview.shown.as_slice() else {
+            panic!("{name}: {:?}", found.preview.shown);
+        };
+        assert_eq!(
+            (shown.kind.as_str(), shown.model.as_deref()),
+            (kind, model),
+            "{name}"
+        );
+        assert!(!shown.pictures.is_empty(), "{name}");
+    }
+}
+
+/// A preview of a large mod shows eight things and names the others.
+#[test]
+fn a_preview_of_a_large_mod_names_what_it_leaves_out() {
+    let game = Temp::new("preview-many");
+    let mut files = whole_mod();
+    files.retain(|rel, _| rel == "mod.toml");
+    for n in 0..10 {
+        files.insert(format!("textures/wall_{n}.png"), png(8, 8, 255));
+    }
+    let drawn = drawn(&game, &files, None).expect("makes the scene");
+    assert_eq!(drawn.preview.shown.len(), 8);
+    let [note] = drawn.preview.notes.as_slice() else {
+        panic!("{:?}", drawn.preview.notes);
+    };
+    assert!(note.ends_with("wall_8, wall_9."), "{note}");
+}
+
+/// A texture of clothes is on a body. The body is one that a player can
+/// choose, or else one with a head, because the table of the game also has
+/// bodies without a head.
+#[test]
+fn a_texture_of_clothes_is_on_a_whole_character() {
+    let game = Temp::new("preview-body");
+    let shape = |texture: &str| {
+        let sizes = "center = [0.0, 0.0, 0.9]\nsize = [0.4, 0.3, 1.8]";
+        format!("[[shapes]]\nname = \"all\"\nkind = \"box\"\n{sizes}\ntexture = {texture:?}\n")
+    };
+    let looks = table(
+        [
+            "label",
+            "modeltype",
+            "modela",
+            "modeli",
+            "texi",
+            "normalhead",
+        ],
+        &[
+            ["Bare", "B", "my_body", "my_body", "PMBI", "****"],
+            ["Somebody", "B", "my_body", "my_body", "PMBI", "0"],
+            ["Player", "B", "my_body", "my_body", "PMBI", "1"],
+        ],
+    );
+    let heads = table(["head"], &[["head_0"], ["head_1"]]);
+    let mut files = whole_mod();
+    files.extend(
+        [
+            ("override/appearance.2da", looks),
+            ("override/heads.2da", heads),
+            // The head is where the body has this mesh.
+            (
+                "models/my_body.kjkmdl.toml",
+                shape("my_metal").replace("all", "headhook").into_bytes(),
+            ),
+            ("models/head_0.kjkmdl.toml", shape("my_icon").into_bytes()),
+            (
+                "models/head_1.kjkmdl.toml",
+                shape("w_lsabrered01").into_bytes(),
+            ),
+        ]
+        .map(|(rel, bytes)| (rel.to_string(), bytes)),
+    );
+    for (player, face) in [("0", "my_icon"), ("1", "w_lsabrered01")] {
+        let portraits = table(["forpc", "appearancenumber"], &[[player, "2"]]);
+        files.insert("override/portraits.2da".into(), portraits);
+        let drawn = drawn(&game, &files, Some("pmbi12")).expect("makes the scene");
+        let shown = &drawn.preview.shown[0];
+        let textures: Vec<&str> = shown.textures.iter().map(|on| on.name.as_str()).collect();
+        assert_eq!(shown.kind, "texture");
+        assert!(
+            textures.contains(&"pmbi12") && textures.contains(&face),
+            "{player}: {textures:?}"
+        );
+    }
+}
+
+/// kjk keeps the pictures of the last 20 runs and removes older ones. The
+/// folder of the test games stays.
+#[test]
+fn old_pictures_go_away_by_themselves() {
+    let kjk = kjk("trials");
+    let settings = trials::home(kjk.paths()).join("settings.json");
+    fs::create_dir_all(settings.parent().expect("a folder")).expect("makes the folder");
+    fs::write(&settings, "{}").expect("writes the settings");
+    let made: Vec<PathBuf> = (0..trials::KEPT + 3)
+        .map(|_| {
+            let folder = trials::new_folder(kjk.paths(), "ours").expect("makes a folder");
+            fs::write(folder.join("a.png"), "a picture").expect("writes a picture");
+            std::thread::sleep(Duration::from_millis(1));
+            folder
+        })
+        .collect();
+    let (old, new) = made.split_at(3);
+    assert!(old.iter().all(|folder| !folder.exists()));
+    assert!(new.iter().all(|folder| folder.join("a.png").is_file()));
+    assert!(settings.is_file());
+}
+
+/// The mod's `mod.toml` with `more` at its end.
+fn manifest(id: &str, more: &str) -> Vec<u8> {
+    let head = "version = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n";
+    format!("[mod]\nid = {id:?}\nname = {id:?}\n{head}{more}").into_bytes()
+}
+
+/// A mod's name means the one in My mods, or else the one in the library. A
+/// person may name any folder, and an AI only one that it may read. An AI may
+/// look at mods when its access is off, but it may write pictures only to My
+/// mods and Downloads, and only when it may change mods.
+#[test]
+fn a_preview_follows_the_limits_of_the_player() {
+    let kjk = kjk("preview-limits");
+    let mods = [
+        (kjk.temp.0.join("downloads/both"), "both"),
+        (kjk.temp.0.join("downloads/stored"), "stored"),
+        (kjk.temp.0.join("elsewhere"), "elsewhere"),
+    ];
+    for (dir, id) in &mods {
+        write_files(dir, &[("mod.toml", &manifest(id, ""))]);
+    }
+    kjk.run(vec![add(&mods[0].0), add(&mods[1].0)]);
+    let own = kjk.paths().projects.join("both");
+    write_files(&own, &[("mod.toml", &manifest("both", ""))]);
+    let mode = |mode| {
+        access::change(kjk.paths(), Change::Mode(mode), Caller::Person).expect("changes the mode");
+    };
+
+    mode(Mode::Off);
+    for caller in [Caller::Person, Caller::Ai] {
+        let both = find(&kjk, "both", caller).expect("the mod in My mods");
+        assert_eq!(both.dir, own);
+        let stored = find(&kjk, "stored", caller).expect("the mod in the library");
+        assert!(
+            stored.dir.starts_with(kjk.paths().mods()),
+            "{:?}",
+            stored.dir
+        );
+        let missing = find(&kjk, "missing", caller).err().expect("no such mod");
+        assert_eq!(missing.code, ErrorCode::ModNotFound);
+    }
+    find(&kjk, &mods[2].0, Caller::Person).expect("a person names any folder");
+    let refused = find(&kjk, &mods[2].0, Caller::Ai).err().expect("elsewhere");
+    assert_eq!(refused.code, ErrorCode::PathDenied);
+
+    let out = |to: &Path, caller| {
+        let made = out_folder(&kjk.service, to, &who("Claude", caller));
+        made.map(|folder| folder.is_dir())
+            .map_err(|error| error.code)
+    };
+    let (outside, inside) = (kjk.temp.0.join("pictures"), own.join("pictures"));
+    assert_eq!(out(&inside, Caller::Ai), Err(ErrorCode::AccessDisabled));
+    assert!(!inside.exists());
+    mode(Mode::Allow);
+    assert_eq!(out(&inside, Caller::Ai), Ok(true));
+    for denied in [&outside, &kjk.paths().mods().join("pictures")] {
+        assert_eq!(out(denied, Caller::Ai), Err(ErrorCode::PathDenied));
+        assert!(!denied.exists());
+    }
+    assert_eq!(out(&outside, Caller::Person), Ok(true));
+
+    for turn in [0, MOST_TURNS + 1] {
+        let wish = PreviewWish {
+            dir: "both".into(),
+            turn,
+            ..PreviewWish::default()
+        };
+        let person = who("You", Caller::Person);
+        let refused = preview(&kjk.service, &wish, &person, &mut || {}).expect_err("the turn");
+        assert!(refused.message.contains("--turn"), "{}", refused.message);
+    }
+}
+
+/// A test game has the game and the mod alone, or the mods of the active
+/// profile and the mod once. A mod that needs others does not run alone.
+#[test]
+fn a_test_game_has_the_right_mods() {
+    let kjk = kjk("trial-profile");
+    kjk.add("alpha");
+    let own = kjk.paths().projects.join("ours");
+    write_files(&own, &[("mod.toml", &manifest("ours", ""))]);
+    let needy = kjk.paths().projects.join("needy");
+    let needs = manifest("needy", "\n[requires]\nmods = [\"alpha\"]\n");
+    write_files(&needy, &[("mod.toml", &needs)]);
+    // The profile has the mod already, before alpha.
+    kjk.run(vec![add("ours")]);
+
+    let mods = |id: &str, in_profile| {
+        let found = find(&kjk, id, Caller::Person).expect("finds the mod");
+        let folder = trials::new_folder(kjk.paths(), id).expect("makes a folder");
+        let file = trial_profile(&kjk.service, &found, in_profile, &folder)?;
+        let text = fs::read_to_string(&file).expect("reads the profile");
+        let profile = Profile::from_toml(&text).expect("a profile");
+        let mods: Vec<(String, PathBuf)> = (profile.layers.iter())
+            .filter(|layer| layer.kind == LayerKind::ModFolder || layer.name == "alpha")
+            .map(|layer| (layer.name.clone(), layer.path.clone().expect("a folder")))
+            .collect();
+        let player =
+            |kind| (profile.layers.iter()).any(|layer| layer.kind == kind && layer.enabled);
+        // The player's own Override folder is there only with the profile.
+        assert_eq!(player(LayerKind::Override), in_profile, "{text}");
+        for (_, path) in &mods {
+            assert!(path.is_absolute() && path.is_dir(), "{}", path.display());
+        }
+        mod_manager::Result::Ok(mods.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+    };
+    assert_eq!(mods("ours", false).expect("runs alone"), ["ours"]);
+    assert_eq!(mods("ours", true).expect("runs"), ["alpha", "ours"]);
+    let refused = mods("needy", false).expect_err("needs another mod");
+    assert!(
+        refused.message.contains("--in-profile"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(
+        mods("needy", true).expect("runs"),
+        ["alpha", "ours", "needy"]
+    );
+}
+
+/// The second process has its own kjk folder. kjk says how it ended, also
+/// when it ends with an error or does not end at all.
+#[cfg(unix)]
+#[test]
+fn a_second_process_that_hangs_is_stopped() {
+    use kjk::child_run::ChildRun;
+    let temp = Temp::new("child-run");
+    let home = temp.0.join("home");
+    let run = |script: &str| {
+        let run = ChildRun {
+            args: vec!["-c".into(), script.into()],
+            folder: &temp.0,
+            home: &home,
+            limit: Duration::from_secs(1),
+        };
+        let mut waited = 0;
+        let ended = run.wait_for(Path::new("/bin/sh"), &mut || waited += 1);
+        (ended.expect("starts the program"), waited)
+    };
+    let (ended, _) = run("echo \"run folder: $KJK_HOME/pictures\"; echo $KJK_SAVES >&2");
+    assert_eq!(ended.failure, None);
+    assert_eq!(ended.run_folder, Some(home.join("pictures")));
+    let saves = home.join("saves").display().to_string();
+    assert!(ended.log.contains(&saves), "{}", ended.log);
+
+    let (ended, _) = run("echo no; exit 3");
+    let failure = ended.failure.expect("an error");
+    assert!(failure.contains("ended with an error"), "{failure}");
+
+    let started = std::time::Instant::now();
+    let (ended, waited) = run("echo before; exec sleep 60");
+    let failure = ended.failure.expect("an error");
+    assert!(failure.contains("did not end after 1 seconds"), "{failure}");
+    assert_eq!(ended.log, "before\n");
+    assert!(waited > 3 && started.elapsed() < Duration::from_secs(30));
+}
