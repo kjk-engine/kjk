@@ -139,6 +139,25 @@ pub enum ModCommand {
         part: Part,
         on: bool,
     },
+    /// Chooses the combat mode of the profile (`combat_mode`): `ja`,
+    /// `advanced`, `classic` or the ID of a mod that adds a mode. Without a
+    /// `mode`, the profile has none, and the game plays the mode of
+    /// `settings.json`.
+    CombatMode {
+        #[serde(default)]
+        mode: Option<String>,
+    },
+    /// Turns the Steam Workshop item with the ID `item` on or off.
+    WorkshopItem {
+        item: String,
+        on: bool,
+    },
+    /// Moves the Steam Workshop item with the ID `item` in the order in
+    /// which the items load. `to` names another item by its ID.
+    WorkshopMove {
+        item: String,
+        to: Place,
+    },
     /// Makes an empty group of mods for the launcher's list (plan section
     /// 8.4). Groups live in the profile's `[manager]` table, so they never
     /// change what the game loads.
@@ -1066,6 +1085,22 @@ pub fn describe(cmd: &ModCommand) -> String {
                 Part::Workshop => "the Steam Workshop items",
             }
         ),
+        ModCommand::CombatMode { mode: None } => {
+            "Removed the combat mode of the profile, so the game's settings choose it.".to_string()
+        }
+        ModCommand::CombatMode { mode: Some(mode) } => {
+            format!("Set the combat mode to {}.", mode_name(mode))
+        }
+        ModCommand::WorkshopItem { item, on } => format!(
+            "Turned {} the Steam Workshop item {item}.",
+            if *on { "on" } else { "off" }
+        ),
+        ModCommand::WorkshopMove { item, to } => match to {
+            Place::Before(other) => format!("Moved the Steam Workshop item {item} before {other}."),
+            Place::After(other) => format!("Moved the Steam Workshop item {item} after {other}."),
+            Place::Top => format!("Moved the Steam Workshop item {item} to the top."),
+            Place::Bottom => format!("Moved the Steam Workshop item {item} to the bottom."),
+        },
         ModCommand::GroupNew { name } => format!("Made the group {name}."),
         ModCommand::GroupRename { name, to } => format!("Renamed the group {name} to {to}."),
         ModCommand::GroupRemove { name } => format!("Removed the group {name}."),
@@ -1538,6 +1573,18 @@ impl<'a> Work<'a> {
                 set_foundation(p, *part, *on);
                 Ok(())
             })?),
+            ModCommand::CombatMode { mode } => changed(self.edit(|p| {
+                p.foundation.combat_mode = mode.as_deref().map(combat_mode).transpose()?;
+                Ok(())
+            })?),
+            ModCommand::WorkshopItem { item, on } => {
+                let paths = self.paths;
+                changed(self.edit(|p| set_workshop_item(p, paths, item, *on))?)
+            }
+            ModCommand::WorkshopMove { item, to } => {
+                let paths = self.paths;
+                changed(self.edit(|p| move_workshop_item(p, paths, item, to))?)
+            }
             ModCommand::GroupNew { name } => changed(self.edit(|p| {
                 let name = group_name(name)?;
                 if let Ok(index) = find_group(p, &name) {
@@ -2326,4 +2373,133 @@ fn set_foundation(profile: &mut Profile, part: Part, on: bool) {
             );
         }
     }
+}
+
+/// The ID of the built-in Classic combat mode. A profile's `combat_mode`
+/// names the mode with it.
+pub use combat_rtwp_types::MOD_ID as CLASSIC_MODE;
+
+/// `mode` as the profile stores it: `ja`, `advanced` or the ID of a mod.
+/// `classic` stands for the ID of the built-in Classic mode.
+fn combat_mode(mode: &str) -> Result<String> {
+    match record::validate_mod_id(mode) {
+        Ok(mode) if mode == "classic" => Ok(CLASSIC_MODE.to_string()),
+        Ok(mode) => Ok(mode),
+        Err(_) => Err(Error::bad(format!(
+            "{} is not a combat mode. Use ja, advanced, classic or the ID of a mod that adds one.",
+            crate::text::quote(mode)
+        ))),
+    }
+}
+
+/// The name that the player knows for the combat mode `mode`.
+fn mode_name(mode: &str) -> &str {
+    match mode {
+        "ja" => "Jedi Academy",
+        "advanced" => "Advanced",
+        "classic" | CLASSIC_MODE => "Classic",
+        other => other,
+    }
+}
+
+/// The ID of the Steam Workshop item that `word` names.
+fn workshop_id(word: &str) -> Result<u64> {
+    word.trim().parse().map_err(|_| {
+        Error::bad(format!(
+            "{} is not the ID of a Steam Workshop item. The ID is the number at the end of the item's address on Steam.",
+            crate::text::quote(word)
+        ))
+    })
+}
+
+/// The Steam Workshop items that `profile` can turn on and off, in the order
+/// in which they load: the items that the profile lists, and then the other
+/// installed ones in Steam's order. The second answer says whether kjk found
+/// the game, because without it kjk does not know which items are installed.
+fn workshop_items(profile: &Profile, paths: &Paths) -> Result<(Vec<u64>, bool)> {
+    if !profile.game.reads_workshop() {
+        return Err(Error::bad(format!(
+            "{} reads no Steam Workshop items, so the profile {:?} has none to change.",
+            issues::game_name(profile.game),
+            profile.name
+        )));
+    }
+    let computer = paths.games.now();
+    let install = computer.get(profile.game);
+    let installed = install.map_or_else(Vec::new, |install| install.workshop_in(profile));
+    let mut items: Vec<u64> = Vec::new();
+    let listed =
+        (profile.foundation.workshop_items.iter().flatten()).filter_map(|id| workshop_id(id).ok());
+    for id in listed.chain(installed.iter().map(|choice| choice.item.id)) {
+        if !items.contains(&id) {
+            items.push(id);
+        }
+    }
+    Ok((items, install.is_some()))
+}
+
+/// The refusal of a Steam Workshop item that is not installed.
+fn no_workshop_item(id: u64) -> Error {
+    Error::new(
+        ErrorCode::ModNotFound,
+        format!("Steam has not installed the Workshop item {id}."),
+    )
+    .hints(
+        "kjk mod list --json lists the installed items in setup.workshop.items",
+        "call the tool list, which lists the installed items in setup.workshop.items",
+    )
+}
+
+/// `ids` as the profile stores them, or `None` when there is none.
+fn stored_ids(ids: &[u64]) -> Option<Vec<String>> {
+    (!ids.is_empty()).then(|| ids.iter().map(u64::to_string).collect())
+}
+
+fn set_workshop_item(profile: &mut Profile, paths: &Paths, item: &str, on: bool) -> Result<()> {
+    let id = workshop_id(item)?;
+    let (items, found_game) = workshop_items(profile, paths)?;
+    let mut off: Vec<u64> = (profile.foundation.workshop_off.iter().flatten())
+        .filter_map(|id| workshop_id(id).ok())
+        .collect();
+    if off.contains(&id) != on {
+        return Ok(());
+    }
+    if on {
+        off.retain(|other| *other != id);
+    } else if found_game && !items.contains(&id) {
+        return Err(no_workshop_item(id));
+    } else {
+        off.push(id);
+        off.sort();
+    }
+    profile.foundation.workshop_off = stored_ids(&off);
+    Ok(())
+}
+
+/// Moves the item to its new place, and stores the whole order. An item that
+/// is there already changes nothing.
+fn move_workshop_item(profile: &mut Profile, paths: &Paths, item: &str, to: &Place) -> Result<()> {
+    let id = workshop_id(item)?;
+    let (before, _) = workshop_items(profile, paths)?;
+    let place = |items: &[u64], id: u64| {
+        (items.iter().position(|other| *other == id)).ok_or_else(|| no_workshop_item(id))
+    };
+    let mut items = before.clone();
+    items.remove(place(&items, id)?);
+    let index = match to {
+        Place::Before(other) | Place::After(other) => {
+            let other = workshop_id(other)?;
+            if other == id {
+                return Ok(());
+            }
+            place(&items, other)? + usize::from(matches!(to, Place::After(_)))
+        }
+        Place::Top => 0,
+        Place::Bottom => items.len(),
+    };
+    items.insert(index, id);
+    if items != before {
+        profile.foundation.workshop_items = stored_ids(&items);
+    }
+    Ok(())
 }

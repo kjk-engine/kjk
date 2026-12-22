@@ -811,6 +811,10 @@ const MODS: Arg = list(
     true,
 );
 const GROUP: Arg = need("group", "The group's name, as list shows it.");
+const ITEM: Arg = need(
+    "item",
+    "The item's ID, as list shows it in setup.workshop.items.",
+);
 
 const fn change(
     name: &'static str,
@@ -857,7 +861,7 @@ const fn read(
 }
 
 /// Every tool. Each change applies as one revision, and `undo` takes it back.
-static TOOLS: [Tool; 43] = [
+static TOOLS: [Tool; 46] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -1183,6 +1187,41 @@ static TOOLS: [Tool; 43] = [
             Ok(ModCommand::Foundation {
                 part: text::part(&needed(args, "part")?)?,
                 on: text::on_off(&needed(args, "state")?)?,
+            })
+        },
+    ),
+    change(
+        "combat_mode",
+        "Chooses the combat mode of the profile. The game then plays that mode, and not the mode of its own settings.",
+        &[need(
+            "mode",
+            "ja, advanced, classic, or the ID of a mod in the profile that adds a mode. The word settings removes the profile's mode, so that the game's own settings choose it.",
+        )],
+        |args| Ok(text::combat_mode(needed(args, "mode")?)),
+    ),
+    change(
+        "workshop_item",
+        "Turns one Steam Workshop item on or off for the profile. Only KOTOR II reads Steam Workshop items.",
+        &[ITEM, pick("state", "On or off.", &["on", "off"])],
+        |args| {
+            Ok(ModCommand::WorkshopItem {
+                item: needed(args, "item")?,
+                on: text::on_off(&needed(args, "state")?)?,
+            })
+        },
+    ),
+    change(
+        "workshop_move",
+        "Moves one Steam Workshop item before or after another. The item that loads later wins when both have the same file.",
+        &[
+            ITEM,
+            pick("place", "Where the item goes.", &["before", "after"]),
+            need("other", "The ID of the other item."),
+        ],
+        |args| {
+            Ok(ModCommand::WorkshopMove {
+                item: needed(args, "item")?,
+                to: text::place(&needed(args, "place")?, Some(needed(args, "other")?))?,
             })
         },
     ),

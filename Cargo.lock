@@ -5484,6 +5484,7 @@ version = "0.0.0"
 dependencies = [
  "agent_guard",
  "blake3",
+ "combat_rtwp_types",
  "notify",
  "patcher",
  "record",

@@ -215,6 +215,31 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
+    /// Choose the combat mode of the profile: ja, advanced, classic or the ID
+    /// of a mod that adds a mode. With `settings`, the profile has no mode of
+    /// its own, and the game plays the mode of its settings.
+    CombatMode {
+        mode: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Turn one Steam Workshop item on or off, or move it in the load order:
+    /// `workshop off <item>`, or `workshop move <item> --before <item>`. An
+    /// item that loads later wins.
+    Workshop {
+        #[arg(value_parser = ["on", "off", "move"])]
+        verb: String,
+        /// The ID of the item, which `kjk mod list` shows.
+        item: String,
+        /// Load the item before this one.
+        #[arg(long, value_name = "ITEM")]
+        before: Option<String>,
+        /// Load the item after this one.
+        #[arg(long, value_name = "ITEM")]
+        after: Option<String>,
+        #[command(flatten)]
+        flags: Flags,
+    },
     /// List the library with each mod's size and the profiles that use it.
     /// `library delete <entry>` deletes a mod's files, and only a person may
     /// run it.
@@ -871,6 +896,26 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 let on = text::on_off(&state)?;
                 Ok(ModCommand::Foundation { part, on })
             });
+            built(&flags, command)
+        }
+        C::CombatMode { mode, flags } => one(&flags, text::combat_mode(mode)),
+        C::Workshop {
+            verb,
+            item,
+            before,
+            after,
+            flags,
+        } => {
+            let command = match (verb.as_str(), &before, &after) {
+                ("move", ..) => text::workshop_place(before, after)
+                    .map(|to| ModCommand::WorkshopMove { item, to }),
+                (_, None, None) => {
+                    text::on_off(&verb).map(|on| ModCommand::WorkshopItem { item, on })
+                }
+                _ => Err(Error::bad(
+                    "only workshop move takes --before <item> or --after <item>",
+                )),
+            };
             built(&flags, command)
         }
         C::Library {

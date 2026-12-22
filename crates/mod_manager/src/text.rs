@@ -74,7 +74,9 @@ pub fn quote(word: &str) -> String {
 }
 
 /// The flags that take a value.
-const VALUE_FLAGS: [&str; 5] = ["--option", "--at", "--game", "--from", "--name"];
+const VALUE_FLAGS: [&str; 7] = [
+    "--option", "--at", "--game", "--from", "--name", "--before", "--after",
+];
 /// The flags that stand alone.
 const SWITCHES: [&str; 1] = ["--off"];
 
@@ -248,6 +250,46 @@ pub fn part(word: &str) -> Result<Part> {
     }
 }
 
+/// The word that `combat-mode` takes for a profile without a combat mode of
+/// its own, so that the game plays the mode of its settings.
+pub const FROM_SETTINGS: &str = "settings";
+
+/// The `combat-mode` command with the mode `word`, or the one that removes
+/// the profile's mode for [`FROM_SETTINGS`].
+pub fn combat_mode(word: String) -> ModCommand {
+    ModCommand::CombatMode {
+        mode: (word != FROM_SETTINGS).then_some(word),
+    }
+}
+
+/// Where `workshop move` puts an item: before or after another item.
+pub fn workshop_place(before: Option<String>, after: Option<String>) -> Result<Place> {
+    match (before, after) {
+        (Some(other), None) => Ok(Place::Before(other)),
+        (None, Some(other)) => Ok(Place::After(other)),
+        _ => Err(Error::bad(
+            "workshop move needs an item, then --before <item> or --after <item>",
+        )),
+    }
+}
+
+fn workshop_of(line: &Line) -> Result<ModCommand> {
+    match line.word(1) {
+        word @ ("on" | "off") => {
+            let on = on_off(word)?;
+            let [item] = line.fixed(2, [ITEM])?;
+            line.only(&[])?;
+            Ok(ModCommand::WorkshopItem { item, on })
+        }
+        "move" => {
+            let [item] = line.fixed(2, [ITEM])?;
+            let to = workshop_place(line.flag("--before"), line.flag("--after"))?;
+            Ok(ModCommand::WorkshopMove { item, to })
+        }
+        _ => Err(Error::bad("workshop needs on, off or move")),
+    }
+}
+
 /// Where `add` puts a mod: `suggested`, which is also the default, or `end`.
 pub fn at(word: Option<&str>) -> Result<At> {
     match word {
@@ -264,6 +306,7 @@ const MOD: &str = "a mod name";
 const PROFILE: &str = "a profile";
 const NAME: &str = "a name";
 const GROUP: &str = "a group";
+const ITEM: &str = "the ID of a Steam Workshop item";
 const BEFORE_OR_AFTER: [&str; 3] = [MOD, "before or after", "a second mod name"];
 
 /// The commands of a batch: one command per line. Empty lines, lines that
@@ -355,6 +398,11 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             };
             (cmd, &[])
         }
+        "combat-mode" => {
+            let [word] = line.fixed(1, ["ja, advanced, classic, a mod ID or settings"])?;
+            (combat_mode(word), &[])
+        }
+        "workshop" => (workshop_of(&line)?, &["--before", "--after"]),
         "group" => (group_of(&line)?, &[]),
         "ungroup" => {
             let mods = line.rest(1, "one or more mods")?;
