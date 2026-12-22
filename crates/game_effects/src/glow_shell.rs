@@ -77,6 +77,20 @@ impl Plugin for GlowShellPlugin {
                 .after(kjk_game::scene_view::AssetsCounted)
                 .before(console::ConsoleQueue),
         );
+        app.add_systems(
+            Update,
+            game_render::vram_pressure::rebind_material::<GlowMaterial>
+                .after(game_render::vram_pressure::rebind_replaced),
+        );
+    }
+}
+
+impl game_render::vram_pressure::SamplesImages for GlowMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        [&self.texture, &self.filter]
+            .into_iter()
+            .flatten()
+            .any(|image| ids.contains(&image.id()))
     }
 }
 

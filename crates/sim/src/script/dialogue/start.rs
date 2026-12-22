@@ -11,7 +11,7 @@ impl Step<'_> {
         self.state.talk.user = before;
     }
 
-    fn open(&mut self, start: Start) {
+    fn open(&mut self, mut start: Start) {
         let now = self.view.now_ms;
         let library = self.library;
         let Some(dlg) = library.dialogue(&start.dialog) else {
@@ -27,12 +27,24 @@ impl Step<'_> {
         // the PC (R1, R2). One with someone else as its PC (two others
         // talking) is neither. Where time never stops, it is the PC's own.
         let (mains, lent) = (self.view.main_characters(&self.state.party), self.lent());
-        let private = self.view.seat_of(start.asker).is_some() && !cutscene(dlg);
         let runs_on = self.state.time_runs_on;
-        let party = !runs_on && !private && party_pc(&mains, lent, start.pc);
+        let computer = is_computer(dlg);
+        let used = self.view.seat_of(start.asker).is_some();
+        // One player at a time uses a computer's screen, so one that a
+        // script starts (a strongbox's password screen, begun by the box's
+        // own conversation) is that player's own too, and pulls no other
+        // seat out of play.
+        if computer
+            && !used
+            && let Some(user) = self.computer_user(&start)
+        {
+            start.asker = user;
+        }
+        let private = self.view.seat_of(start.asker).is_some() && (computer || !cutscene(dlg));
+        let party = !runs_on && !private && !computer && party_pc(&mains, lent, start.pc);
         let listener = if private { start.asker } else { start.pc };
         self.state.talk.user = Some(listener);
-        if !start.bark && private && self.join(&start) {
+        if !start.bark && private && used && self.join(&start) {
             return;
         }
         // The host's two bodies are one: neither starts while the other talks.
@@ -226,7 +238,7 @@ impl Step<'_> {
             listener,
             party,
             runs_on,
-            locked: party || story_abort(library, dlg),
+            locked: party || cutscene(dlg) && computer || story_abort(library, dlg),
             lock_turn: self.state.lock_turn.iter().copied().map(ObjectId).collect(),
             lock_head: self.state.lock_head.iter().copied().map(ObjectId).collect(),
             ..Conversation::default()
@@ -245,6 +257,27 @@ impl Step<'_> {
         }
         self.out.lift_fade(self.view);
         self.show(id, entry);
+    }
+
+    /// The seat's body that uses a computer's screen a script starts: the
+    /// one using the conversation whose script asked for it, while that one
+    /// goes on, else the one whose coming into a trigger set it going, else,
+    /// where its PC is the host's character, the body the host acts through.
+    /// That body is the companion while one leads: `Snapshot::talk_for`
+    /// shows a player's own conversation only to the body its seat plays,
+    /// so a screen left with the main character would hold it unseen.
+    fn computer_user(&self, start: &Start) -> Option<ObjectId> {
+        let talk = &self.state.talk;
+        let parent = (start.after_talk)
+            .and_then(|id| talk.index(id))
+            .map(|at| talk.conversations[at].listener);
+        let entering = start.cue.map(|cue| cue.entering);
+        let host = self.host();
+        let acting = host.contains(&start.pc).then_some(host[1]);
+        [parent, entering, acting, Some(start.pc)]
+            .into_iter()
+            .flatten()
+            .find(|&body| self.view.seat_of(body).is_some())
     }
 
     /// The first seat began conversation `id` of its own (issue 636): every
@@ -325,10 +358,13 @@ impl Step<'_> {
         if talk.with(start.asker, host).is_some() {
             return false;
         }
-        let theirs = talk
-            .conversations
-            .iter_mut()
-            .find(|c| c.involves(start.owner) && !c.party && view.seat_of(c.listener).is_some());
+        let library = self.library;
+        let theirs = talk.conversations.iter_mut().find(|c| {
+            c.involves(start.owner)
+                && !c.party
+                && !library.dialogue(&c.dialog).is_some_and(is_computer)
+                && view.seat_of(c.listener).is_some()
+        });
         let Some(c) = theirs else {
             return false;
         };

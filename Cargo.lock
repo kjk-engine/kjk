@@ -4988,6 +4988,7 @@ dependencies = [
  "sha2",
  "sim",
  "store",
+ "studio_core",
  "ui",
  "ui_probes",
  "universe_host",

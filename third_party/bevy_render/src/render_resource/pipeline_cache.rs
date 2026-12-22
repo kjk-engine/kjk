@@ -347,6 +347,24 @@ pub struct PipelineCache {
     /// kjk: the shader reload under way, for its log line
     /// (`reload_report`).
     reload: Option<reload_report::Reload>,
+    /// kjk: the pipelines created in the background (`set_background`),
+    /// and those of them being created on worker threads now.
+    background: HashSet<CachedPipelineId>,
+    background_running: HashSet<CachedPipelineId>,
+}
+
+/// kjk: how many background pipelines (`PipelineCache::set_background`) may
+/// be created at once. Half of the async compute threads, 1 or 2, so the
+/// other threads are free for the urgent pipelines and for the game's own
+/// work there, such as reading a creature's models. When pipelines are
+/// created on the render thread (`synchronous`, and always on macOS, where
+/// `create_pipeline_task` blocks), 1 starts in each frame.
+fn background_limit(synchronous: bool) -> usize {
+    if synchronous || cfg!(target_os = "macos") {
+        return 1;
+    }
+    bevy_tasks::AsyncComputeTaskPool::try_get()
+        .map_or(1, |pool| (pool.thread_num() / 2).clamp(1, 2))
 }
 
 /// kjk: the longest a pipeline cache waits, when it is dropped, for the
@@ -493,7 +511,25 @@ impl PipelineCache {
             needs_shader_reload: true,
             render_pipeline_hook: None,
             reload: None,
+            background: default(),
+            background_running: default(),
         }
+    }
+
+    /// kjk: makes `ids` the render pipelines created in the background. A
+    /// background pipeline that is queued starts only after every urgent
+    /// one has started, and only while fewer than `background_limit`
+    /// background ones are being created. Every other pipeline is urgent,
+    /// so a pipeline left out of a later call moves to the urgent lane.
+    pub fn set_background(&mut self, ids: impl IntoIterator<Item = CachedRenderPipelineId>) {
+        self.background.clear();
+        self.background.extend(ids.into_iter().map(|id| id.id()));
+    }
+
+    /// kjk: whether the pipeline `id` is created in the background
+    /// (`set_background`).
+    pub fn is_background(&self, id: CachedPipelineId) -> bool {
+        self.background.contains(&id)
     }
 
     /// Get the state of a cached render pipeline.
@@ -1148,8 +1184,38 @@ impl PipelineCache {
             }
         }
 
-        for id in waiting_pipelines {
+        // kjk: the urgent pipelines start first. A queued background one
+        // starts only while fewer than `background_limit` background ones
+        // are being created, and otherwise waits for a later frame
+        // (`set_background`). A shader reload (`set_shader`, `remove_shader`)
+        // queues a pipeline that is being created again, so the running set
+        // keeps only the pipelines that are being created now. Otherwise a
+        // reloaded pipeline would hold its place in the set for good, and no
+        // background pipeline would start again.
+        self.background_running
+            .retain(|&id| matches!(pipelines[id].state, CachedPipelineState::Creating(_)));
+        let mut waiting: Vec<CachedPipelineId> = waiting_pipelines.into_iter().collect();
+        waiting.sort_unstable_by_key(|id| self.background.contains(id));
+        let limit = background_limit(self.synchronous_pipeline_compilation);
+        let mut started = 0;
+        for id in waiting {
+            let background = self.background.contains(&id);
+            let queued = matches!(pipelines[id].state, CachedPipelineState::Queued);
+            if background && queued && self.background_running.len() + started >= limit {
+                self.waiting_pipelines.insert(id);
+                continue;
+            }
             self.process_pipeline(&mut pipelines[id], id);
+            if matches!(pipelines[id].state, CachedPipelineState::Creating(_)) {
+                if background {
+                    self.background_running.insert(id);
+                }
+            } else {
+                self.background_running.remove(&id);
+                if background && queued {
+                    started += 1;
+                }
+            }
         }
 
         self.pipelines = pipelines;

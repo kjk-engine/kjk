@@ -368,13 +368,7 @@ pub(crate) fn run(
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake(args) => {
-            let profile = match crate::cli_profile::load_flag(profile_flag) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            crate::editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args, profile_flag),
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
             game,

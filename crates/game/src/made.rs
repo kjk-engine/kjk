@@ -60,6 +60,15 @@
 //! scene, so putting it on again is a swap; a character the snapshot no
 //! longer has takes its disguises' bodies with it.
 //!
+//! The creatures that play may make in a module are foreseen behind its
+//! loading screen (`Forecast`). On a module whose pipelines the render host
+//! has not predicted before, each creature template that the module's
+//! encounters, scripts and conversations name, and each one it carries, is
+//! read off the frame as a made creature is, one at a time. The creature
+//! read is spawned out of sight under a `Foreseen` entity. The render host
+//! warms the pipelines its meshes draw with and despawns it, so that a
+//! creature made later in play finds its pipelines compiled.
+//!
 //! Cheap per frame: a made creature is loaded once, off the frame (a
 //! companion carried into a new module, its archives opened for it, takes
 //! up to half a second from a cold disk), and only spawned in one. What
@@ -82,6 +91,7 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot, Spawned};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::area_data::AreaData;
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{ActiveScenes, LiveBlades, SceneRoot};
@@ -114,6 +124,94 @@ pub struct Departure {
     pub index: u32,
     pub id: SimId,
     pub root: Entity,
+}
+
+/// The creatures that play may make in the module just entered
+/// (`session::Facts::made`). These are the creature templates that its
+/// encounters make, that its scripts and conversations name, and that it
+/// carries itself. The render host asks for them (`wanted`) unless it has
+/// predicted the module's pairs on an earlier visit. The creatures are then
+/// read off the frame one at a time, so that the reads never take more than
+/// one of the task pool's threads from the pipeline compiles. Each creature
+/// read is spawned out of sight under a `Foreseen` entity (`foresee`). The
+/// render host takes the pairs its meshes draw with, warms them, and
+/// despawns it (`warmup`).
+///
+/// A read starts while the loading screen is up. During play, a read starts
+/// only while the render host allows it (`in_play`) and no creature of the
+/// scene is being loaded, so the reads never hold up a real creature's load
+/// for more than the one read under way. The render host notes how many
+/// templates were read after each read, and a later visit goes on from
+/// there (`start_at`).
+#[derive(Resource, Default)]
+pub struct Forecast {
+    /// The module the templates are for, in lower case.
+    pub module: String,
+    pub templates: Vec<String>,
+    /// Set by the render host when it wants the creatures read.
+    pub wanted: bool,
+    /// Whether the render host has looked up this forecast in its store
+    /// yet, which sets `wanted`. Every forecast starts with this false, so
+    /// the render host looks up each one that is set, also one that is set
+    /// over an earlier one. Bevy's `is_added` cannot tell this, because a
+    /// resource inserted over one of the same type keeps the old one's
+    /// added tick.
+    pub checked: bool,
+    /// Set by the render host each frame: whether a read may start during
+    /// play. It may not on macOS, nor while a fight goes on, the window is
+    /// minimized, the graphics card is busy or the memory has no room.
+    pub in_play: bool,
+    /// How many of `templates` the render host has noted in its store as
+    /// read.
+    pub noted: usize,
+    /// How many `Foreseen` entities the render host has taken the pairs of
+    /// and despawned.
+    pub taken: usize,
+    /// How many of `templates` have been read or refused.
+    read: usize,
+    /// How many `Foreseen` entities have been spawned.
+    spawned: usize,
+    /// The read under way.
+    reading: Option<Task<Result<Ready, String>>>,
+}
+
+impl Forecast {
+    /// The creatures that play may make in `module`, not asked for yet.
+    pub fn new(module: &str, templates: Vec<String>) -> Forecast {
+        Forecast {
+            module: module.to_ascii_lowercase(),
+            templates,
+            ..Forecast::default()
+        }
+    }
+
+    /// Starts the reads at template `read`, as far as an earlier visit
+    /// read them.
+    pub fn start_at(&mut self, read: usize) {
+        self.read = read.min(self.templates.len());
+    }
+
+    /// How many of `templates` have been read or refused.
+    pub fn read(&self) -> usize {
+        self.read
+    }
+
+    /// Whether no read is under way and the render host has taken every
+    /// creature read, so that the pairs of the first `read` templates are
+    /// remembered.
+    pub fn settled(&self) -> bool {
+        self.reading.is_none() && self.taken >= self.spawned
+    }
+}
+
+/// The hidden entity that a foreseen creature (`Forecast`) is spawned
+/// under, the module it was foreseen for, and how many frames it has stood
+/// (`warmup`).
+#[derive(Component, Default)]
+pub struct Foreseen {
+    pub frames: u32,
+    /// `Forecast::module` of the forecast that read it.
+    pub module: String,
 }
 
 /// What a disguised character's body is.
@@ -282,6 +380,9 @@ pub struct Made {
     wearing: Vec<SimId>,
     guises_loading: BTreeMap<SimId, (Guise, Task<Result<Ready, String>>)>,
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
+    /// The mods' files for the scene's area. The loads prepare the
+    /// replacements that they hold (`viewer::drawn_textures`).
+    area_data: Arc<AreaData>,
     /// The stealth field's texture and its flip-book's frames and rate,
     /// once read (`stealth_view`'s fallback look).
     pub stealth_field: Option<(TextureIr, crate::scene::Frames)>,
@@ -328,6 +429,7 @@ impl Made {
             wearing: Vec::new(),
             guises_loading: BTreeMap::new(),
             guises: BTreeMap::new(),
+            area_data: Arc::default(),
             stealth_field: None,
             stealth_loading: None,
             hologram_filter: None,
@@ -450,6 +552,7 @@ impl Made {
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
         let names = self.names(level);
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let installer = installer.ok_or("no install to make creatures from")?;
@@ -479,7 +582,7 @@ impl Made {
                 &sabers,
                 &mut notes,
             );
-            let (mut textures, missing) = viewer::textures(resolver, &models);
+            let (mut textures, missing) = viewer::drawn_textures(resolver, &area_data, &models);
             if !blades.is_empty() {
                 textures.extend(blade_textures);
             }
@@ -520,6 +623,7 @@ impl Made {
             .module()
             .and_then(|module| sim::remains::bag_of(module, &template))
             .map(|row| row.placeable());
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to make placeables from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -555,7 +659,7 @@ impl Made {
                 facing: yaw.to_radians(),
                 ..Placed::at(ir, at)
             }];
-            let (mut textures, _) = viewer::textures(resolver, &models);
+            let (mut textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             if let Some(own) = &own {
                 crate::model_fx::add_textures(resolver, (&own.fx, &own.chunks), &mut textures);
             }
@@ -580,6 +684,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let model = model.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw mines from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -596,7 +701,7 @@ impl Made {
             viewer::held(&mut parsed, "detect");
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let models = vec![Placed::at(ir, at)];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -619,6 +724,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let template = template.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw items from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -644,7 +750,7 @@ impl Made {
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
                 ..Placed::at(ir, lying.at)
             }];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -819,7 +925,7 @@ impl Made {
 /// snapshot has that the scene does not start loading, those loaded are
 /// spawned, and those it no longer has go (see the module documentation).
 /// Their facts, for a dump only.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn track<H: RenderHub>(
     made: ResMut<Made>,
     presented: Res<PresentedSnapshot>,
@@ -833,12 +939,49 @@ pub fn track<H: RenderHub>(
         Res<crate::headgear::TalkHides>,
     ),
     transforms: Query<&mut Transform>,
+    (compiled, forecast, loading): (
+        Option<Res<crate::pipelines::Compiled>>,
+        Option<ResMut<Forecast>>,
+        Option<Res<crate::sim_host::Loading>>,
+    ),
 ) {
     let models = H::Models::models(&mut models);
     let at = (roots, lives, domes);
+    let hold = Hold(compiled.is_some());
+    // Without a loading screen at all, as in a tool that plays without a
+    // window, the reads are not held to one.
+    let loading = loading.as_deref().is_none_or(|loading| loading.active);
     track_with(
-        made, presented, scene, at, models, commands, dump, hides, transforms,
+        made,
+        presented,
+        scene,
+        at,
+        models,
+        commands,
+        dump,
+        hides,
+        transforms,
+        (hold, forecast, loading),
     );
+}
+
+/// Whether a creature made in play waits out of sight, for 150 milliseconds
+/// at most, while the pipelines of its meshes compile
+/// (`pipelines::ShowWhenCompiled`). It does when the game draws with a
+/// renderer, whose warm-up shows it again.
+#[derive(Clone, Copy)]
+struct Hold(bool);
+
+impl Hold {
+    /// The entity to spawn a creature's models under: the scene's `root`,
+    /// or a hidden entity under it while the creature waits.
+    fn parent(self, root: Entity, commands: &mut Commands) -> Entity {
+        if self.0 {
+            crate::pipelines::ShowWhenCompiled::spawn(commands, root)
+        } else {
+            root
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -859,6 +1002,7 @@ fn track_with(
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
+    (hold, mut forecast, loading): (Hold, Option<ResMut<Forecast>>, bool),
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -915,6 +1059,7 @@ fn track_with(
         made.present = crate::emptied(present);
         return;
     };
+    made.area_data = Arc::clone(&scene.area_data);
     let gone: Vec<u32> = made
         .drawn
         .iter()
@@ -965,9 +1110,10 @@ fn track_with(
         let (models, read_ms, drawn) = match read {
             Ok(ready) => {
                 let ms = ready.ms;
+                let parent = hold.parent(root, &mut commands);
                 let models = made.spawn(
                     (index, entity, ready),
-                    (scene, root),
+                    (scene, parent),
                     (&mut lives, &mut *models, &mut commands),
                 );
                 (Some(models), ms, "drawn".to_string())
@@ -998,6 +1144,14 @@ fn track_with(
         );
     }
     made.present = crate::emptied(present);
+    if let (Some(root), Some(forecast)) = (root, forecast.as_deref_mut()) {
+        foresee(
+            made,
+            (forecast, level, loading),
+            (&*scene, root),
+            (&mut *models, &mut commands),
+        );
+    }
     if let Some(root) = root {
         track_props(
             made,
@@ -1025,7 +1179,7 @@ fn track_with(
         track_disguises(
             made,
             (snapshot, &objects, level, &hidden),
-            (scene, root),
+            (scene, root, hold),
             (&mut lives, &mut *models, &mut commands),
         );
     }
@@ -1186,6 +1340,95 @@ fn spawned(
     (view, arms, body, first..scene.models.len())
 }
 
+/// Reads the next foreseen creature (`Forecast`) once the one before it is
+/// read, and spawns each creature read out of sight under the scene's
+/// `root` (`spawn_foreseen`). A read starts while the loading screen is up
+/// (`loading`), and during play only as `Forecast` says.
+fn foresee(
+    made: &Made,
+    (forecast, level, loading): (&mut Forecast, &sim::Level, bool),
+    (scene, root): (&LoadedScene, Entity),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    if !forecast.wanted || !forecast.module.eq_ignore_ascii_case(level.name()) {
+        return;
+    }
+    if let Some(task) = forecast.reading.take_if(|task| task.is_finished()) {
+        forecast.read += 1;
+        match block_on(poll_once(task)) {
+            Some(Ok(ready)) => {
+                spawn_foreseen(ready, &forecast.module, (scene, root), (models, commands));
+                forecast.spawned += 1;
+            }
+            Some(Err(error)) => {
+                debug!(target: "pipelines", "a foreseen creature is not read: {error}")
+            }
+            None => {}
+        }
+    }
+    if forecast.reading.is_some() {
+        return;
+    }
+    // A creature of the scene being loaded would wait for the read, which
+    // holds the module's creature load while it places the creature
+    // (`Made::read`).
+    if !loading && !(forecast.in_play && made.loading.is_empty()) {
+        return;
+    }
+    let Some(template) = forecast.templates.get(forecast.read).cloned() else {
+        return;
+    };
+    let has = template.clone();
+    forecast.reading = Some(made.read(
+        level,
+        template.clone(),
+        move |load, resolver| load.has(resolver, &has),
+        move |load, source, models| {
+            load.place(source, (u32::MAX, &template), ([0.0; 3], 0.0), models)
+        },
+    ));
+}
+
+/// Spawns foreseen creature `ready` of `module` under a new hidden
+/// `Foreseen` entity under the scene's `root`. Its meshes get the same
+/// materials that `spawned` gives a creature made in play. It stays
+/// outside the scene's models, so no view places, animates or draws it.
+fn spawn_foreseen(
+    ready: Ready,
+    module: &str,
+    (scene, root): (&LoadedScene, Entity),
+    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    let staging = commands
+        .spawn((
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            Foreseen {
+                frames: 0,
+                module: module.to_string(),
+            },
+            Name::new("foreseen creature"),
+        ))
+        .id();
+    commands.entity(root).add_child(staging);
+    let batch = Batch {
+        bakes: true,
+        ..Batch::default()
+    };
+    let mut spawner = spawning.spawner(
+        (&ready.textures, Some(&scene.images)),
+        scene.area_light(),
+        batch,
+    );
+    for placed in &ready.models {
+        spawner.model(
+            commands,
+            (placed, usize::MAX, !scene.lit),
+            (staging, Transform::IDENTITY),
+        );
+    }
+}
+
 /// The guise `entity` wears in `snapshot`, dressed by the item in its body
 /// slot as KOTOR dresses any creature when its armour changes: a script's
 /// disguise effect running on it, else its sheet's (a worn item's), else
@@ -1289,7 +1532,7 @@ fn track_disguises(
         &sim::Level,
         crate::headgear::Hidden,
     ),
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hold): (&mut LoadedScene, Entity, Hold),
     (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) {
     // The alignment each creature's own body was dressed for.
@@ -1371,8 +1614,9 @@ fn track_disguises(
         let (guised, drawn) = match read {
             Ok(mut ready) => {
                 made.notes.append(&mut ready.notes);
+                let parent = hold.parent(root, commands);
                 let (view, _, body, models) =
-                    spawned(ready, (scene, root), (lives, models, commands));
+                    spawned(ready, (scene, parent), (lives, models, commands));
                 commands.entity(body).insert(Visibility::Hidden);
                 let guised = Guised {
                     root: body,

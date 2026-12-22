@@ -22,8 +22,8 @@
 //!   `AssetEvent::Modified` immediately invalidates its pool entry, and the
 //!   pool is bypassed whenever `KeepSceneTexturePixels` is present.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
 
 use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::prelude::*;
@@ -111,6 +111,50 @@ pub fn record_mutated_image_asset(id: AssetId<Image>) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(id);
+}
+
+/// The most images whose key [`record_unpooled_image`] keeps. One area makes
+/// a few hundred, and only the current area's images are ever reduced.
+const UNPOOLED_KEPT: usize = 4096;
+
+/// The keys of material images made outside the pool, oldest first.
+#[derive(Default)]
+struct UnpooledKeys {
+    keys: HashMap<AssetId<Image>, TexturePoolKey>,
+    order: VecDeque<AssetId<Image>>,
+}
+
+static UNPOOLED_KEYS: LazyLock<Mutex<UnpooledKeys>> = LazyLock::new(Mutex::default);
+
+/// Records the key of the material image `id`, which `SharedImages` made or
+/// handed out without the pool knowing it. A texture too large to stage is
+/// made this way. When the renderer draws such an image smaller, the video
+/// memory pressure system needs its key to make it whole again.
+pub fn record_unpooled_image(id: AssetId<Image>, key: TexturePoolKey) {
+    let mut kept = UNPOOLED_KEYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.keys.insert(id, key).is_none() {
+        kept.order.push_back(id);
+    }
+    while kept.order.len() > UNPOOLED_KEPT {
+        if let Some(oldest) = kept.order.pop_front() {
+            kept.keys.remove(&oldest);
+        }
+    }
+}
+
+/// The key of the image `id`: the pool's when the pool knows the image, else
+/// the one [`record_unpooled_image`] kept.
+pub fn image_key(pool: &AssetTexturePool, id: AssetId<Image>) -> Option<TexturePoolKey> {
+    pool.key_of(id).cloned().or_else(|| {
+        UNPOOLED_KEYS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys
+            .get(&id)
+            .cloned()
+    })
 }
 
 fn drain_mutated_image_assets() -> Vec<AssetId<Image>> {
@@ -409,6 +453,11 @@ impl AssetTexturePool {
         }
         self.by_asset.insert(id, key);
         self.misses += 1;
+    }
+
+    /// The key of the image `id`, when the pool knows it.
+    pub fn key_of(&self, id: AssetId<Image>) -> Option<&TexturePoolKey> {
+        self.by_asset.get(&id)
     }
 
     /// Removes any pool entry referencing `id` (called on `AssetEvent::Modified`
@@ -745,6 +794,13 @@ impl CellVramLedger {
         if total < watermark {
             return Vec::new();
         }
+        self.unpinned_oldest_first()
+    }
+
+    /// The unpinned slots, the one used longest ago first. The video memory
+    /// authority evicts hidden cells in this order under pressure, whatever
+    /// the ledger's own watermark says (`game_render::vram_pressure`).
+    pub fn unpinned_oldest_first(&self) -> Vec<StreamSlot> {
         let mut unpinned: Vec<(u64, StreamSlot)> = self
             .slots
             .values()
@@ -753,6 +809,33 @@ impl CellVramLedger {
             .collect();
         unpinned.sort_unstable();
         unpinned.into_iter().map(|(_, slot)| slot).collect()
+    }
+
+    /// Sets the bytes of a tracked texture to what the renderer made, when it
+    /// made the texture smaller than its image (`video_memory::Reduced`).
+    /// The slots that use the texture keep it.
+    pub fn update_asset_bytes(&mut self, id: AssetId<Image>, bytes: usize) {
+        let Some(old) = self.asset_bytes.get_mut(&id) else {
+            return;
+        };
+        let was = std::mem::replace(old, bytes);
+        self.unique_live_texture_bytes = self
+            .unique_live_texture_bytes
+            .saturating_sub(was)
+            .saturating_add(bytes);
+        for slot in self.asset_owners.get(&id).into_iter().flatten() {
+            if let Some(entry) = self.slots.get_mut(slot) {
+                entry.referenced_texture_bytes = entry
+                    .referenced_texture_bytes
+                    .saturating_sub(was)
+                    .saturating_add(bytes);
+            }
+        }
+    }
+
+    /// The bytes the ledger counts for a texture, if it tracks it.
+    pub fn asset_bytes(&self, id: AssetId<Image>) -> Option<usize> {
+        self.asset_bytes.get(&id).copied()
     }
 
     pub fn facts_json(&self, pool: &AssetTexturePool) -> serde_json::Value {

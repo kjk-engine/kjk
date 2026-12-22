@@ -1377,9 +1377,13 @@ fn draw_legacy_blend(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewLegacyBlendCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewLegacyBlendCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
     let view_entity = view.entity();
     let (extracted, camera, target, depth, resolution) = view.into_inner();
     let Some(frame) = &held.frame else {

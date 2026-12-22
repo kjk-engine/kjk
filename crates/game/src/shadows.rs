@@ -92,7 +92,9 @@ impl ShadowAtlasConfig {
             Ok("2048") => return Self::high_tier(),
             _ => {}
         }
-        if detected_low_vram() {
+        let capped_low =
+            crate::video_memory::cap_bytes().is_some_and(|cap| cap <= LOW_VRAM_LIMIT_BYTES);
+        if capped_low || detected_low_vram() {
             Self::low_vram_tier()
         } else {
             Self::high_tier()
