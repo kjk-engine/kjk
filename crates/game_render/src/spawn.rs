@@ -103,10 +103,15 @@ impl Plugin for ScenePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 Render,
-                keep_encoded_views
-                    .in_set(RenderSystems::CreateViews)
-                    .after(ResolveCompositingSpaces)
-                    .before(prepare_view_targets),
+                (
+                    keep_encoded_views
+                        .in_set(RenderSystems::CreateViews)
+                        .after(ResolveCompositingSpaces)
+                        .before(prepare_view_targets),
+                    crate::vram_pressure::reextract_late_meshes
+                        .in_set(RenderSystems::PrepareMeshes)
+                        .after(bevy::pbr::collect_meshes_for_gpu_building),
+                ),
             );
         }
         app.add_plugins(kjk_game::visual_settings::VisualSettingsPlugin)
@@ -164,9 +169,14 @@ impl Plugin for ScenePlugin {
                 // `tick_cell_teardown_queue` drains departing cells (immediately for
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
+                    crate::vram_pressure::enforce_vram_pressure,
                     apply_render_origin_rebase,
                     (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
+                    crate::vram_pressure::promote_reduced,
+                    crate::vram_pressure::rebind_replaced,
+                    crate::vram_pressure::rebind_material::<OdysseyMaterial>,
+                    crate::vram_pressure::rebind_material::<crate::shell::ShellMaterial>,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
                         .run_if(primary_scene_changed),
@@ -181,6 +191,9 @@ impl Plugin for ScenePlugin {
             .init_resource::<ActiveWaterSdfParams>()
             .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
+            .init_resource::<crate::vram_pressure::ReducedTextures>()
+            .init_resource::<crate::vram_pressure::ReducedKeys>()
+            .init_resource::<crate::vram_pressure::ReplacedImages>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
             .init_resource::<ControlledRoom>()
@@ -263,10 +276,25 @@ impl Plugin for ScenePlugin {
             });
         let gpu_class = kjk_game::hardware_budget::GpuStreamingClass::detect(
             adapter_info.as_ref(),
+            app.world().get_resource::<RenderDevice>(),
             blocks,
             max_side,
         );
         app.world_mut().insert_resource(gpu_class);
+        // On a card with little memory, a mesh buffer grows to at most
+        // 64 MiB, and a mesh of over 32 MiB gets a buffer of its own. With
+        // Bevy's 512 MiB, a growing buffer needed the old and the new buffer
+        // at once, up to 1.3 GiB in one piece.
+        if gpu_class.low_vram
+            && let Some(mut settings) = app.get_sub_app_mut(RenderApp).and_then(|render| {
+                render
+                    .world_mut()
+                    .get_resource_mut::<bevy::render::mesh::allocator::MeshAllocatorSettings>()
+            })
+        {
+            settings.slab_allocator_settings.max_slab_size = 64 << 20;
+            settings.slab_allocator_settings.large_threshold = 32 << 20;
+        }
         if !blocks {
             info!("no BC texture formats on this GPU: DXT textures are decoded to RGBA8");
         }
@@ -1395,6 +1423,7 @@ impl<'t> Spawner<'t> {
             if let Some(ledger) = ledger.as_deref_mut() {
                 ledger.record_slot_texture(slot, handle.id(), bytes);
             }
+            kjk_game::video_memory::note_pending_image(images, handle.id());
             if let Some(pk) = pkey {
                 static_entries.push((pk, handle.id(), bytes));
             }
@@ -1411,6 +1440,7 @@ impl<'t> Spawner<'t> {
                     if let Some(ledger) = ledger.as_deref_mut() {
                         ledger.record_slot_texture(slot, fb_handle.id(), fb_bytes);
                     }
+                    kjk_game::video_memory::note_pending_image(images, fb_handle.id());
                     if let Some(pk) = pk {
                         static_entries.push((pk, fb_handle.id(), fb_bytes));
                     }
@@ -3175,10 +3205,13 @@ pub(crate) fn spawn_cells(
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut streaming: StreamingSpawnState,
 ) {
+    // A hidden neighbour waits while video memory is short, so that its
+    // textures do not take the room that freeing just made.
+    let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
-            CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
+            CellRenderState::PendingSpawn { hidden } if !(hidden && short) => Some((cell, hidden)),
             _ => None,
         })
         .collect();
@@ -4139,6 +4172,13 @@ pub(crate) fn activate_area(
         r.0 = slot;
     }
     if let Some(ledger) = state.ledger.as_deref_mut() {
+        // A cell that was the primary one and now waits hidden is unpinned,
+        // so that video memory pressure can evict it.
+        for (cell, other) in scenes.iter() {
+            if *cell != primary_cell && other.state == CellRenderState::ResidentHidden {
+                ledger.set_slot_pinned(cell.slot(), false);
+            }
+        }
         ledger.touch_slot(slot, true);
     }
 

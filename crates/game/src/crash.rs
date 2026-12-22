@@ -631,6 +631,44 @@ fn write_render_crash(message: &str) {
     }
 }
 
+/// The count of frames with an out-of-memory error that the game forgives.
+/// Each such error makes the video memory authority free what the player
+/// cannot see (`video_memory::record_refusal`), so the memory is usually
+/// there again within a few frames.
+pub const OUT_OF_MEMORY_FRAMES: u32 = 8;
+
+/// The frames without an out-of-memory error after which the count of
+/// frames with one drops by 1. At 60 frames a second, errors that come
+/// more than half a second apart never end the game.
+pub const OUT_OF_MEMORY_FORGET_EVERY: u64 = 30;
+
+/// The main world's frame of the last out-of-memory error that reached the
+/// program, and the count of frames with one.
+static OUT_OF_MEMORY_COUNT: std::sync::Mutex<(u64, u32)> = std::sync::Mutex::new((0, 0));
+
+/// Whether an out-of-memory error that reached the program in the main
+/// world's frame `frame` is forgiven. Each frame with such an error adds 1 to
+/// a count, and every `OUT_OF_MEMORY_FORGET_EVERY` frames without one take 1
+/// away. The game goes on while the count is at most `OUT_OF_MEMORY_FRAMES`.
+/// Several errors in one frame count once. Before, one frame without an
+/// error started the count again, so an error every second frame never
+/// ended the game.
+pub fn forgive_out_of_memory(frame: u64) -> bool {
+    let mut stored = OUT_OF_MEMORY_COUNT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (last, count) = *stored;
+    let count = if frame == last && count > 0 {
+        count
+    } else {
+        let clean = frame.saturating_sub(last).saturating_sub(1);
+        let forgotten = u32::try_from(clean / OUT_OF_MEMORY_FORGET_EVERY).unwrap_or(u32::MAX);
+        count.saturating_sub(forgotten) + 1
+    };
+    *stored = (frame, count);
+    count <= OUT_OF_MEMORY_FRAMES
+}
+
 fn on_render_error(
     error: &bevy::render::error_handler::RenderError,
     main_world: &mut bevy::ecs::world::World,
@@ -639,7 +677,28 @@ fn on_render_error(
     if matches!(error.ty, bevy::render::error_handler::ErrorType::DeviceLost) {
         on_device_lost(error.description.clone());
     }
+    // An allocation the renderer did not catch, such as wgpu's own staging
+    // memory, does not end the game at once. The video memory authority
+    // frees memory, and only refusals in more than `OUT_OF_MEMORY_FRAMES`
+    // frames close together end it (`forgive_out_of_memory`). Validation and
+    // internal errors still end it.
     let source = error.source.as_deref().map(ToString::to_string);
+    if matches!(
+        error.ty,
+        bevy::render::error_handler::ErrorType::OutOfMemory
+    ) {
+        crate::video_memory::record_refusal();
+        if forgive_out_of_memory(crate::video_memory::frame()) {
+            // wgpu leaves the description of an out-of-memory error empty
+            // and puts its text in the source.
+            bevy::log::warn!(
+                target: "video_memory",
+                "the graphics card refused memory outside the renderer's checks, so the game frees memory and goes on: {}",
+                source.as_deref().unwrap_or(&error.description)
+            );
+            return bevy::render::error_handler::RenderErrorPolicy::Ignore;
+        }
+    }
     let message = render_error_line(error.ty, &error.description, source.as_deref());
     bevy::log::error!("Quitting the application due to {:?} RenderError", error.ty);
     bevy::log::error!("{}", crate::render_facts::text());

@@ -130,11 +130,13 @@ fn collision_probes() {
 /// (`rooms_out_of_sight`, the Jedi council corridor) were added and
 /// approved 2026-11-15. The placeables' drawn shapes, the furniture edge walls,
 /// the low benches (issue 442) and the steep faces left out of a clip were
-/// approved 2026-11-16.
+/// approved 2026-11-16. The navigation mesh of the turret area's floor, two
+/// faces 3.9 km across, and the coarse levels of the mesh's grid of faces
+/// were proposed 2026-12-20 (issue 1308) and approved 2026-12-21.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
-    probed("surfaces", &collision_odyssey::probes::probes(), 22);
+    probed("surfaces", &collision_odyssey::probes::probes(), 25);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -475,6 +477,19 @@ fn disruptor_beams() {
     println!("disruptor_beams skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
     probed("disruptor beams", &kjk_game::shot_fx::probes(), 1);
+}
+
+/// A texture the graphics card has no memory for (`kjk_game::video_memory::probes`).
+/// The renderer makes the texture smaller and the refusal never reaches the
+/// program, which used to end the game (#1310). Needs `--features rig` and a
+/// graphics card; no installs (proposed 2026-12-20, approved 2026-12-21).
+#[test]
+fn texture_memory() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("texture_memory skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("video memory", &kjk_game::video_memory::probes(), 3);
 }
 
 /// Which lines of a computer's conversation show a camera feed

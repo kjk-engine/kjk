@@ -1691,13 +1691,21 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Presented::shared(last.clone()),
             vec![last.clone()],
         ));
+        // The first module's resolver, as a later area change hands in its
+        // own. Without it, the video memory pressure system could not read a
+        // texture of the first area again, and dialogue would open the
+        // module's archives on the main thread at its first line.
+        let resolver = (lifecycle.as_ref())
+            .zip(world.level().module())
+            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
+            .map(Arc::new);
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
             body: None,
             level: world.level().clone(),
             scene: false,
-            resolver: None,
+            resolver,
         });
         app.get_resource_or_insert_with(States::default)
             .0
@@ -3942,6 +3950,10 @@ fn advance(
                     };
                     set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
+                commands.insert_resource(crate::made::Forecast::new(
+                    authority.world.level().name(),
+                    prepared.plan.facts.made,
+                ));
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,
@@ -4672,7 +4684,10 @@ fn advance(
         && let Some(lifecycle) = &authority.lifecycle
     {
         let is_replay = matches!(authority.source, Source::Replay { .. });
-        let want_scene = lifecycle.body.is_some();
+        // Under video memory pressure, the next area's scene is not built
+        // ahead: its textures would only be freed again (`video_memory`).
+        let want_scene = lifecycle.body.is_some()
+            && crate::video_memory::pressure() == crate::video_memory::Pressure::Normal;
         let installer = lifecycle.installer.clone();
         let seat = authority.seat;
         let cam_angles = last_cam

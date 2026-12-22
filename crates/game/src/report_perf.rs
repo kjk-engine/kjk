@@ -292,7 +292,7 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
 /// as DXGI reports it. Windows reports it for a card that kjk draws with
 /// through Vulkan as well as through DirectX.
 #[cfg(windows)]
-fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
+pub(crate) fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
         IDXGIAdapter3, IDXGIFactory1,

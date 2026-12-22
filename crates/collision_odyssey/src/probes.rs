@@ -295,6 +295,8 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("sliver_nav_open", sliver_nav_open()));
     checks.push(("wide_face_nav_open", wide_face_nav_open()));
     checks.push(("track_face_nav_marked", track_face_nav_marked()));
+    checks.push(("turret_face_nav_grid", turret_face_nav_grid()));
+    checks.push(("nav_grid_levels", collision::nav::grid_levels_probe()));
     checks.push((
         "nav_past_gate_between_corners",
         nav_past_gate_between_corners(),
@@ -2114,6 +2116,65 @@ fn track_face_nav_marked() -> Result<String, String> {
         Ok(detail)
     } else {
         Err(detail)
+    }
+}
+
+/// The navigation mesh of a turret area's floor (`NavMesh`'s grid of
+/// faces): the two faces 3.9 km across that make the walkmesh of K1's
+/// turret area after Taris (M12AB). The mesh bakes and is marked within a
+/// second, and it takes less than a megabyte in memory and in the store.
+/// It reads back as it was, and a look at a point over each face finds
+/// that face. In one grid of 2 m cells, the two faces filled 3.9 million
+/// cells. On an 8-core Colab VM (2026-12-21), the mesh then took 0.83 s to
+/// bake, planning the area used about 490 MB more memory, and the grid
+/// took 78 MB in the area's stored bake, or 20 MB after compression.
+fn turret_face_nav_grid() -> Result<String, String> {
+    use collision::{LevelBuilder, Tag};
+    let at = |x: f32, y: f32| [x, y, -0.7f32];
+    let (west, south, east, north) = (-1572.3, -1959.2, 2364.7, 1977.8);
+    let faces = vec![
+        [at(west, north), at(west, south), at(east, north)],
+        [at(east, south), at(east, north), at(west, south)],
+    ];
+    let mut level = LevelBuilder::new();
+    for corners in &faces {
+        level.triangle(*corners, Tag::level(Contents::SOLID, 1));
+    }
+    let level = level.build();
+    let started = Instant::now();
+    let mut nav = collision::nav::NavMesh::build(&faces, 0.5);
+    nav.mark(&level);
+    nav.compute_clearance(&|_| false);
+    let seconds = started.elapsed().as_secs_f64();
+    let memory = nav.memory_bytes();
+    let bytes = nav.encode();
+    let same = collision::nav::NavMesh::decode(&bytes).is_ok_and(|read| read == nav);
+    // Over the diagonal from the south-west corner to the north-east one
+    // lies the first face, under it the second.
+    let looks = [
+        ([-1000.0, 1000.0], Some(0)),
+        ([-1570.0, 1975.0], Some(0)),
+        ([2000.0, -1500.0], Some(1)),
+        ([2364.0, -1959.0], Some(1)),
+        ([0.0, -390.0], Some(1)),
+        ([2400.0, 0.0], None),
+    ];
+    let wrong: Vec<String> = looks
+        .iter()
+        .filter_map(|&([x, y], face)| {
+            let found = nav.locate([x, y, -0.7], 0.5, 0.5);
+            (found != face).then(|| format!("({x}, {y}) found {found:?}"))
+        })
+        .collect();
+    let detail = format!(
+        "baked in {seconds:.3} s, {:.1} KB in memory, {:.1} KB stored, read back the same: {same}",
+        memory as f64 / 1024.0,
+        bytes.len() as f64 / 1024.0
+    );
+    if seconds < 1.0 && memory < 1 << 20 && bytes.len() < 1 << 20 && same && wrong.is_empty() {
+        Ok(detail)
+    } else {
+        Err(format!("{detail}; wrong looks {wrong:?}"))
     }
 }
 
