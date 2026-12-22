@@ -413,7 +413,12 @@ struct WaterSdfParams {
 // clear coat's strength, y its roughness, z what is added to the roughness
 // under it, w how bright the lights' highlights on it are. height_bounds x
 // and y the least and the most depth of the height map, z the prepared
-// map's mip shift, w unused (`HAS_PACKED_HEIGHT` says it is bound).
+// map's mip shift, w unused (`HAS_PACKED_HEIGHT` says it is bound). tone
+// xyz what the skin's stored colour is multiplied by, w how much light passes
+// through skin that the `_rm` map's green marks as thin. kind_a to kind_d
+// are read by the surface's kind alone (`odyssey_eye.wesl`,
+// `odyssey_hair.wesl`), and on skin kind_a x is how many metres the white of
+// `wrinkle_texture` stands above its black, 0 without wrinkles.
 struct MapParams {
     glow: vec4<f32>,
     parallax: vec4<f32>,
@@ -421,6 +426,11 @@ struct MapParams {
     paint: vec4<f32>,
     height_bounds: vec4<f32>,
     skin: vec4<f32>,
+    tone: vec4<f32>,
+    kind_a: vec4<f32>,
+    kind_b: vec4<f32>,
+    kind_c: vec4<f32>,
+    kind_d: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(32) var<uniform> maps: MapParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(33) var emissive_texture: texture_2d<f32>;
@@ -434,6 +444,14 @@ struct MapParams {
 // Startup-generated tileable skin micro-relief + LEADR variance mip pyramid (`skin_micro::SKIN_MICRO`).
 // Sampled with repeating linear-mipmap `water_spectrum_sampler` via `textureSampleGrad`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(42) var skin_detail_texture: texture_2d<f32>;
+// The relief of the wrinkles that a moving face makes (`<diffuse>_w`): R on
+// the forehead, G between the brows and on the nose, B beside and under the
+// eyes, A beside the nose and the mouth. Half is the skin at rest.
+@group(constants::MATERIAL_BIND_GROUP) @binding(43) var wrinkle_texture: texture_2d<f32>;
+// How deep they are on the face of each body (`face_rig::wrinkles`), by the
+// body's number (`mesh_owner`): x to w the picture's four channels, each with
+// the character's left side in its low half and the right side in its high one.
+@group(constants::MATERIAL_BIND_GROUP) @binding(44) var<storage, read> face_wrinkles: array<vec4<u32>, 1024>;
 }
 // The area's weather (`material::WeatherBound`), bound only for a material
 // of an area whose look file sets its fog or its rain.

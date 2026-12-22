@@ -461,6 +461,11 @@ pub const CLOTH_KEY: &str = "display.cloth";
 pub const CHARACTER_DETAIL_KEY: &str = "display.character_detail";
 /// The 3D scene texture mip detail setting (`game::scene::DetailTier`).
 pub const TEXTURE_DETAIL_KEY: &str = "display.texture_detail";
+/// The longest side of the textures of characters' heads, bodies and hair
+/// (`game::scene::CharacterPart`).
+pub const TEXTURE_HEADS_KEY: &str = "display.texture_heads";
+pub const TEXTURE_BODIES_KEY: &str = "display.texture_bodies";
+pub const TEXTURE_HAIR_KEY: &str = "display.texture_hair";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those

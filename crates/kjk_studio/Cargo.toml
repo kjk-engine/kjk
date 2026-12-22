@@ -36,6 +36,7 @@ image.workspace = true
 level_data.workspace = true
 map_build.workspace = true
 notify.workspace = true
+odyssey_mdl.workspace = true
 record.workspace = true
 rfd.workspace = true
 script_ncs.workspace = true

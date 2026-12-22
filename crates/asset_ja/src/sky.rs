@@ -98,6 +98,7 @@ pub fn model(level: &str, pictures: [String; 6], half: f32) -> ModelIr {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

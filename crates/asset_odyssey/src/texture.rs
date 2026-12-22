@@ -74,8 +74,16 @@ pub struct TextureFacts {
     pub water_alpha: Option<f32>,
     /// The numbers a texture pack sets in a companion map's TXI to tune how
     /// kjk draws the texture it belongs to, as keyword and value (the game
-    /// crate's `material_maps::Tuning`). Empty for every other texture.
+    /// crate's `material_maps::Tuning`). An ordinary texture holds only the
+    /// keys of a surface kind (an eye, hair or a film of water) that its own
+    /// TXI sets.
     pub tuning: Vec<(String, f32)>,
+    /// The texture whose pixels this one takes (`kjk_share` in its TXI), by its
+    /// name in lower case. The scene then keeps one image for both.
+    pub shares: Option<String>,
+    /// `kjk_coverage` in the TXI: the alpha at which the smaller levels keep
+    /// the first level's share of covered texels.
+    pub coverage: Option<f32>,
 }
 
 /// An animated map's frames, stacked top to bottom in one texture: how
@@ -152,6 +160,8 @@ impl TextureFacts {
                 .number("wateralpha")
                 .filter(|alpha| alpha.is_finite() && *alpha > 0.0 && *alpha <= 1.0),
             tuning: Vec::new(),
+            shares: None,
+            coverage: (txi.number("kjk_coverage")).filter(|cutoff| *cutoff > 0.0 && *cutoff < 1.0),
         }
     }
 }
@@ -171,6 +181,39 @@ pub enum Encoding {
     Bc1Holes,
     /// DXT5 blocks as stored (BC3).
     Bc3,
+    /// A normal map's red and green (BC5). The shader works out the blue, and
+    /// takes the alpha as 0 (`stored_normal` in `odyssey_helpers.wesl`).
+    Bc5,
+    /// Red, green, blue and alpha in high quality (BC7).
+    Bc7,
+}
+
+impl Encoding {
+    /// Whether the levels are blocks of 4 by 4 texels.
+    pub fn is_blocks(self) -> bool {
+        !matches!(self, Encoding::Rgba8 | Encoding::Rgba16Float)
+    }
+}
+
+/// One level of `width` by `height` texels as RGBA8, whatever its `encoding`.
+/// A lightmap's half floats are encoded for the screen
+/// (`lightmap::decode_rgba16f`). DXT1 has no alpha, so it comes out opaque.
+/// `None` when `data` is too short.
+pub fn level_rgba(encoding: Encoding, data: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    match encoding {
+        Encoding::Rgba8 => data.get(..width * height * 4).map(<[u8]>::to_vec),
+        Encoding::Rgba16Float => crate::lightmap::decode_rgba16f(data, width, height),
+        Encoding::Bc1 | Encoding::Bc1Holes => {
+            let mut rgba = dxt::decode(data, width, height, false)?;
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            Some(rgba)
+        }
+        Encoding::Bc3 => dxt::decode(data, width, height, true),
+        Encoding::Bc5 => dxt::decode_bc5(data, width, height),
+        Encoding::Bc7 => dxt::decode_bc7(data, width, height),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -363,29 +406,41 @@ impl TextureIr {
         self.facts.sort_key.unwrap_or(1.0)
     }
 
+    /// The width and height of a level in texels.
+    pub fn level_size(&self, level: usize) -> (usize, usize) {
+        let side = |side: u32| (side as usize >> level).max(1);
+        (side(self.width), side(self.height))
+    }
+
+    /// The largest stored level with no side over `limit` texels, else the
+    /// smallest one: its RGBA8 pixels, width and height. For a look at a
+    /// texture's colours that need not read every texel.
+    pub fn small_rgba(&self, limit: usize) -> Option<(Vec<u8>, usize, usize)> {
+        let fits = |&level: &usize| {
+            let (width, height) = self.level_size(level);
+            width.max(height) <= limit
+        };
+        let level = (0..self.mips.len())
+            .find(fits)
+            .or(self.mips.len().checked_sub(1))?;
+        let (width, height) = self.level_size(level);
+        let rgba = level_rgba(self.encoding, &self.mips[level], width, height)?;
+        Some((rgba, width, height))
+    }
+
     /// The same texture with its levels as RGBA8, for a GPU without BC
     /// formats.
     pub fn decoded(&self) -> TextureIr {
-        let dxt5 = match self.encoding {
-            Encoding::Rgba8 | Encoding::Rgba16Float => return self.clone(),
-            Encoding::Bc1 | Encoding::Bc1Holes => false,
-            Encoding::Bc3 => true,
-        };
+        if !self.encoding.is_blocks() {
+            return self.clone();
+        }
         let chain = |mips: &Vec<Vec<u8>>| -> Vec<Vec<u8>> {
             mips.iter()
                 .enumerate()
                 .map(|(level, data)| {
-                    let width = (self.width as usize >> level).max(1);
-                    let height = (self.height as usize >> level).max(1);
-                    let mut rgba = dxt::decode(data, width, height, dxt5)
-                        .expect("block levels are sized when they are kept");
-                    // DXT1 has no alpha: a transparent texel is opaque black.
-                    if !dxt5 {
-                        for pixel in rgba.as_chunks_mut::<4>().0 {
-                            pixel[3] = 255;
-                        }
-                    }
-                    rgba
+                    let (width, height) = self.level_size(level);
+                    level_rgba(self.encoding, data, width, height)
+                        .expect("block levels are sized when they are kept")
                 })
                 .collect()
         };
@@ -424,9 +479,7 @@ impl TextureIr {
             fitted.height = (fitted.height >> 1).max(1);
         }
         let whole_blocks = fitted.width.is_multiple_of(4) && fitted.height.is_multiple_of(4);
-        if !matches!(fitted.encoding, Encoding::Rgba8 | Encoding::Rgba16Float)
-            && (!fits(&fitted) || !whole_blocks)
-        {
+        if fitted.encoding.is_blocks() && (!fits(&fitted) || !whole_blocks) {
             fitted = fitted.decoded();
         }
         while !fits(&fitted) {
@@ -455,7 +508,7 @@ impl TextureIr {
         if self.width.max(self.height) <= limit || self.mips.len() <= 1 {
             return None;
         }
-        let is_bc = !matches!(self.encoding, Encoding::Rgba8 | Encoding::Rgba16Float);
+        let is_bc = self.encoding.is_blocks();
         let min_chain_len = std::iter::once(self.mips.len())
             .chain(self.faces.iter().map(Vec::len))
             .chain(self.frame_mips.iter().map(Vec::len))
@@ -502,8 +555,11 @@ impl TextureIr {
     }
 
     /// Whether this texture carries alpha mip chains eligible for Enhanced cutout coverage rescaling.
+    /// A texture whose levels keep their coverage already (`TextureFacts::coverage`) needs none.
+    /// BC7 blocks cannot be rescaled in place, so `kjk mdl tex` does it when it writes them.
     pub fn can_rescale_alpha_mips(&self) -> bool {
         !self.cube
+            && self.facts.coverage.is_none()
             && self.facts.alpha
             && !self.facts.all_transparent
             && self.mips.len() > 1
@@ -656,7 +712,17 @@ fn is_binary_alpha(encoding: Encoding, width: u32, height: u32, mip0: &[u8]) -> 
                 }
             }
         }
-        Encoding::Rgba16Float | Encoding::Bc1 | Encoding::Bc1Holes => return false,
+        Encoding::Bc7 => {
+            let Some(histogram) = dxt::bc7_alpha_histogram(mip0, w, h) else {
+                return false;
+            };
+            clear = histogram[..16].iter().sum();
+            mid = histogram[16..240].iter().sum();
+            solid = histogram[240..].iter().sum();
+        }
+        Encoding::Rgba16Float | Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc5 => {
+            return false;
+        }
     }
     let total = clear + mid + solid;
     total > 0 && clear > 0 && solid > 0 && mid * 100 <= total * 2
@@ -810,7 +876,12 @@ pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
     if ir.cube || ir.mips.is_empty() || ir.encoding == Encoding::Rgba16Float {
         return false;
     }
+    // BC5 holds nothing but normals.
+    if ir.encoding == Encoding::Bc5 {
+        return true;
+    }
     let decoded;
+    let decoded_small;
     let rgba: &[u8] = match ir.encoding {
         Encoding::Rgba8 => &ir.mips[0],
         Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc3 => {
@@ -820,7 +891,14 @@ pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
             };
             first
         }
-        Encoding::Rgba16Float => return false,
+        Encoding::Bc7 => {
+            let Some((small, ..)) = ir.small_rgba(256) else {
+                return false;
+            };
+            decoded_small = small;
+            &decoded_small
+        }
+        Encoding::Bc5 | Encoding::Rgba16Float => return false,
     };
     let texels = rgba.as_chunks::<4>().0;
     if texels.is_empty() {
@@ -939,6 +1017,8 @@ fn encoding(texture: &Texture) -> Encoding {
         PixelFormat::Dxt1 if every_level(|data| !dxt::has_holes(data)) => Encoding::Bc1,
         PixelFormat::Dxt1 if every_level(|_| true) => Encoding::Bc1Holes,
         PixelFormat::Dxt5 if every_level(|_| true) => Encoding::Bc3,
+        PixelFormat::Bc5 if every_level(|_| true) => Encoding::Bc5,
+        PixelFormat::Bc7 if every_level(|_| true) => Encoding::Bc7,
         _ => Encoding::Rgba8,
     }
 }

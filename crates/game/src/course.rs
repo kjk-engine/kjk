@@ -184,6 +184,7 @@ pub(crate) fn model_of(name: &str, meshes: Vec<MeshIr>) -> ModelIr {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

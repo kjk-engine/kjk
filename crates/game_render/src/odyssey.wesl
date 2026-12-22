@@ -35,7 +35,9 @@ import kjk::odyssey_bindings::{
 @if(MATERIAL_MAPS) import kjk::odyssey_bindings::{maps, skin_detail_texture};
 @if(MATERIAL_WEATHER) import kjk::odyssey_bindings::{rain_map_params, weather};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
-import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr, view_distance};
+import kjk::odyssey_helpers::{
+    lamp_strength, max3, safe_normalize, sanitize_hdr, stored_normal, view_distance
+};
 @if(!PARTICLE_SURFACE && WET_SURFACE) import kjk::odyssey_weather::{
     PUDDLE_TAG, WET_DECK_SSR_ROUGH, WET_SSR, plain_reflection, puddle_at, wet_surface
 };
@@ -68,9 +70,19 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
-    skin_apply_micro, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_grazing_sheen,
-    skin_macro_n, skin_mask, skin_oil, skin_params, skin_warm_probe_fill
+    MICRO_SCALE, skin_apply_micro, skin_wrinkle_slope, skin_wrinkled, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
+    rough_edge_mirror, skin_grazing_sheen, skin_macro_n, skin_mask, skin_micro_place, skin_micro_twice,
+    skin_mirror_open, skin_oil, skin_open, skin_params, skin_reached, skin_shadow_from, skin_thin,
+    skin_warm_probe_fill
 };
+@if(EYE_SURFACE) import kjk::odyssey_eye::{
+    EYE_F0, FILM_EDGE, film_around, eye_iris, eye_look, eye_mirror_open, eye_set, eye_shade, kind_diffuse_weight
+};
+@if(WET_LINE) import kjk::odyssey_eye::{WET_F0, FILM_EDGE, film_around, wet_normal, wet_set, wet_water};
+@if(HAIR_SURFACE) import kjk::odyssey_hair::{
+    hair_ambient_mirror, hair_direct, hair_look, hair_shaded, kind_diffuse_weight
+};
+@if(HAIR_SURFACE) import kjk::odyssey_hair_cut::{hair_alpha, hair_kept, hair_samples};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_parallax::{
     parallax_can_shadow, parallax_hit, parallax_lamp_share, parallax_occlusion, parallax_shadow,
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
@@ -396,9 +408,9 @@ fn finish_surface(
     }
 }
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
-    // hides nothing behind it.
+    // hides nothing behind it. Hair is cut before it is lit (`hair_kept`).
 @if(ALPHA_TEST) {
-@if(!ALPHA_TO_COVERAGE) {
+@if(!ALPHA_TO_COVERAGE && !HAIR_SURFACE) {
     if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {
         discard;
     }
@@ -510,6 +522,32 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if (params.flags & OPAQUE_TEXTURE) != 0u {
         texel.a = 1.0;
     }
+@if(EYE_SURFACE) {
+    // The iris lies behind the cornea, so its colour is read where the view
+    // ray meets it (`odyssey_eye.wesl`).
+@if(VERTEX_TANGENTS) {
+    let eye_axis_in = in.world_tangent;
+} @else {
+    let eye_axis_in = vec4<f32>(0.0);
+}
+    let eye_n = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+    let eye_seen = eye_look(
+        eye_n,
+        safe_normalize(view.world_position - in.world_position.xyz, eye_n),
+        uv,
+        eye_axis_in,
+        texel.rgb,
+        dpdx(uv),
+        dpdy(uv),
+    );
+    texel = vec4<f32>(eye_seen.colour, 1.0);
+}
+@if(WET_LINE) {
+    // The film has no colour of its own. Its texture says how much water is
+    // here, how it leans, and how dark the lid's shadow is.
+    let wet_texel = texel;
+    texel = vec4<f32>(vec3<f32>(0.0), texel.a * maps.kind_a.z);
+}
     var shade = tint;
     // A recoloured texture: its whitest part stays white, the rest of its
     // brightness takes the tint's colour.
@@ -551,11 +589,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         a2c_alpha = a2c_alpha * in.color.a;
     }
 }
+@if(HAIR_SURFACE) {
+    let hair_a = hair_alpha(a2c_alpha, params.glow.w, vec2<f32>(textureDimensions(base_texture)), dpdx(uv), dpdy(uv));
+    let a2c_sharpened = hair_samples(hair_a, fwidth(hair_a));
+} @else {
     let a2c_sharpened = clamp(
         (a2c_alpha - PUNCH_THROUGH_CUT) / max(fwidth(a2c_alpha), 1e-4) + 0.5,
         0.0,
         1.0,
     );
+}
+} @else {
+@if(HAIR_SURFACE) {
+    let hair_stays = hair_kept(hair_alpha(base.a, params.glow.w, vec2<f32>(textureDimensions(base_texture)), dpdx(uv), dpdy(uv)));
+}
 }
 @if(ENHANCED_LIGHTING) {
     let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
@@ -577,6 +624,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let pbr_on = false;
     let studio_ibl = false;
     let char_debug = 0u;
+}
+@if(HAS_PAINT_COAT) {
+    // Under Classic lighting its tone is all that the maps give the skin.
+    if !pbr_on && maps.tone.x > 0.0 && (params.flags & HAS_PBR_RM) != 0u {
+        let skin_a = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).a;
+        base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), maps.tone.xyz, smoothstep(0.04, 0.28, 1.0 - skin_a)), base.a);
+    }
 }
     // Neutral 18%-linear (`0.46`-sRGB) clay albedo override for look-dev:
     // preserves alpha cutout and keeps all normals, micro-pores, roughness,
@@ -684,13 +738,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
         if (params.flags & HAS_NORMAL_MAP) != 0u {
-            bump_texel = textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias);
+            bump_texel = stored_normal(textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias));
 @if(HAS_HEIGHT_MAP) {
             // A wall's normals are the rim's stretched like its colour.
             bump_texel = mix(bump_texel, vec4<f32>(0.5, 0.5, 1.0, 1.0), parallax_wall);
 }
         }
-@if(HAS_PBR_RM_TEX) {
+@if(HAS_PBR_RM_TEX && !HAIR_SURFACE) {
         if (params.flags & HAS_PBR_RM) != 0u {
             rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
 @if(HAS_HEIGHT_MAP) {
@@ -710,6 +764,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         dlm_y = dpdy(uv2);
     }
 }
+}
+@if(HAIR_SURFACE) {
+    // Hair reads its `_rm` map under Classic lighting too. The map says where
+    // the roots are and tells the strands apart.
+    var hair_rm = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    if (params.flags & HAS_PBR_RM) != 0u {
+        hair_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
+    }
 }
 @if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var dp1 = vec3<f32>(0.0);
@@ -736,6 +798,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             early_a = early_a * in.color.a;
         }
 }
+@if(WET_LINE) {
+        // The film shows its highlights where it casts no shadow at all.
+        early_a = max(early_a, wet_texel.r);
+}
         if early_a <= 0.001 {
             discard;
         }
@@ -743,7 +809,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 }
 @if(ALPHA_TEST) {
-@if(!ALPHA_TO_COVERAGE) {
+@if(HAIR_SURFACE && !ALPHA_TO_COVERAGE) {
+    if !hair_stays {
+        discard;
+    }
+}
+@if(!ALPHA_TO_COVERAGE && !HAIR_SURFACE) {
     if (params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH)) != 0u
         && (params.flags & (OPAQUE_ALPHA | ENVMAP | WATER | OPAQUE_WATER | SHORE_WATER)) == 0u
     {
@@ -799,12 +870,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         rm_eff = vec4<f32>(rm_texel.r, 0.0, mix(1.0, rm_texel.b, c_scale), rm_texel.a);
     }
 }
+@if(HAS_PAINT_COAT) {
+    // The green of a skin with `skin_thin` is how thin the body is, not metal.
+    if maps.tone.w > 0.0 {
+        rm_eff.g = rm_eff.g * smoothstep(0.72, 0.96, rm_texel.a);
+    }
+}
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_eff, dp1, dp2, duv1, duv2);
     }
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
+@if(EYE_SURFACE || WET_LINE || HAIR_SURFACE) {
+    let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
+} @else {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
+}
 }
     var pbr = PbrProps(0.82, 0.0, vec3<f32>(0.04), 1.0, 0.0);
 @if(WET_SURFACE) {
@@ -844,6 +925,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 duv1 * m_scale,
                 duv2 * m_scale,
             );
+            // Close up, a second sample hides that the first one repeats. From
+            // further away neither shows, so it is not read.
+            let m_px = max(length(duv1), length(duv2)) * m_scale;
+            let m_share = 1.0 - smoothstep(0.02, 0.06, m_px);
+            if m_share > 0.0 {
+                let m_far = textureSampleGrad(
+                    skin_detail_texture,
+                    water_spectrum_sampler,
+                    skin_micro_place(uv * m_scale),
+                    duv1 * (m_scale * MICRO_SCALE),
+                    duv2 * (m_scale * MICRO_SCALE),
+                );
+                skin_micro_sample = skin_micro_twice(skin_micro_sample, m_far, m_share);
+            }
         }
         let coat_share = 1.0 - rm_texel.a;
         skin_mask = 0.0;
@@ -851,6 +946,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         skin_curv = raw_curv;
         skin_diffuse_n = shade_normal;
         skin_macro_n = shade_normal;
+        skin_geom_n = geom_normal;
+        skin_thin = 0.0;
+        skin_open = 1.0;
         skin_oil = vec2<f32>(0.28, 0.0);
         if (params.flags & HAS_PBR_RM) != 0u && coat_share > 0.004 {
             if maps.paint.x > 0.0 {
@@ -864,8 +962,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_mask = s_mask;
                 skin_params = vec2<f32>(maps.glow.z, maps.glow.w) * s_mask;
                 pbr.f0 = mix(pbr.f0, vec3<f32>(0.028), s_mask);
+                var folds = vec4<f32>(0.0);
+                if maps.kind_a.x > 0.0 {
+                    // A moving face wrinkles the skin (`face_rig::wrinkles`).
+                    let deep = skin_wrinkled(mesh_owner(in.instance_index), uv.x);
+                    if max(max(deep.x, deep.y), max(deep.z, deep.w)) > 0.004 {
+                        folds = skin_wrinkle_slope(deep, geom_normal, uv, dp1, dp2, duv1, duv2) * s_mask;
+                        shade_normal = safe_normalize(shade_normal - folds.xyz, geom_normal);
+                        // A furrow keeps light out, and its skin is redder.
+                        pbr.cavity = pbr.cavity * (1.0 - 0.4 * folds.w);
+                        base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.86, 0.84), folds.w), base.a);
+                    }
+                }
                 skin_macro_n = shade_normal;
-                skin_diffuse_n = safe_normalize(mix(geom_normal, shade_normal, 0.35), geom_normal);
+                skin_diffuse_n = safe_normalize(mix(geom_normal, shade_normal, 0.35) - 0.45 * folds.xyz, geom_normal);
                 skin_oil = vec2<f32>(maps.skin.z, clamp(0.15 * maps.skin.w * s_mask, 0.0, 0.5));
                 if raw_has_normal && maps.skin.y > 0.0 {
                     let micro_res = skin_apply_micro(
@@ -886,6 +996,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let micro_ao = mix(1.0, skin_micro_sample.b, clamp(maps.skin.y * s_mask * 0.25, 0.0, 0.22));
                     base = vec4<f32>(base.rgb * micro_ao, base.a);
                 }
+                base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), maps.tone.xyz, s_mask), base.a);
+                skin_thin = maps.tone.w * rm_texel.g * s_mask;
+                skin_open = mix(1.0, skin_mirror_open(max(dot(shade_normal, view_dir), 0.0), pbr.cavity, pbr.roughness), s_mask);
             }
         }
 }
@@ -980,6 +1093,57 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
     }
+}
+@if(EYE_SURFACE) {
+    // The cornea and the tears on it are smooth. The normal map's bumps
+    // outside the iris are the white's, and inside it the iris's own.
+    var eye_rm = vec4<f32>(0.42, 0.0, 1.0, 1.0);
+    var iris_relief = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    if pbr_on {
+        if (params.flags & HAS_PBR_RM) != 0u {
+            eye_rm = rm_texel;
+        }
+        if (params.flags & HAS_NORMAL_MAP) != 0u {
+            iris_relief = textureSampleGrad(bump_normal_texture, base_sampler, eye_seen.iris_uv, eye_seen.dx, eye_seen.dy);
+        }
+    }
+    let eye_rough = eye_set(geom_normal, shade_normal, eye_rm.r, iris_relief.xy, length(fwidth(geom_normal)));
+    shade_normal = geom_normal;
+    pbr = PbrProps(eye_rough, 0.0, vec3<f32>(EYE_F0), mix(eye_rm.b, 1.0, eye_iris), 0.0);
+    if char_debug != 8u {
+        base = vec4<f32>(eye_shade(base.rgb), base.a);
+    }
+}
+@if(WET_LINE) {
+@if(VERTEX_TANGENTS) {
+    let wet_across = in.world_tangent.xyz;
+} @else {
+    let wet_across = vec3<f32>(0.0);
+}
+    shade_normal = wet_normal(geom_normal, wet_across, wet_texel.g);
+    wet_set(wet_texel.r, length(fwidth(shade_normal)));
+    pbr = PbrProps(maps.kind_a.x, 0.0, vec3<f32>(WET_F0), 1.0, 0.0);
+}
+@if(HAIR_SURFACE) {
+@if(VERTEX_TANGENTS) {
+    let hair_along_in = in.world_tangent;
+} @else {
+    let hair_along_in = vec4<f32>(0.0, -1.0, 0.0, 1.0);
+}
+    shade_normal = geom_normal;
+    hair_direct(geom_normal, hair_along_in, bump_texel.xy);
+    let hair_colour = hair_look(texel.rgb, hair_rm);
+    if char_debug != 8u {
+        base = vec4<f32>(hair_colour * shade.rgb, base.a);
+    }
+    pbr = PbrProps(clamp(hair_rm.r * 2.0 * maps.kind_c.y, 0.1, 1.0), 0.0, vec3<f32>(0.046), 1.0, 0.0);
+}
+    // Whether the lamps' highlights are worked out. An eye and a wet line are
+    // nothing without theirs, so they have them under Classic lighting too.
+@if(EYE_SURFACE || WET_LINE) {
+    let mirror_on = true;
+} @else {
+    let mirror_on = pbr_on;
 }
 @if(DETAIL_NORMAL) {
     detail_normal = select(vec3<f32>(0.0), shade_normal, raw_has_normal);
@@ -1436,17 +1600,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     ambient_sum = ambient_sum + strength * ambient_colour;
                 } else {
                     var kept = 1.0;
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                    // Light reaches past the edge of the lit side.
+                    let kind_weight = kind_diffuse_weight(direction);
+                    var trace_shadow = facing > 0.0 || kind_weight.r > 0.0;
+} @else {
                     var trace_shadow = facing > 0.0;
+}
+                    var shadow_from = position;
 @if(HAS_PAINT_COAT) {
-                    if !trace_shadow && skin_params.x > 0.001 && !even && has_normal
-                        && dot(skin_diffuse_n, direction) > -0.32
-                    {
+                    if !trace_shadow && skin_params.x > 0.001 && !even && has_normal && skin_reached(direction) {
                         trace_shadow = true;
+                        shadow_from = skin_shadow_from(position, direction);
                     }
 }
 @if(!TRANSPARENT_SURFACE) {
                     if trace_shadow {
-                        kept = light_visibility(i, light, position, surface_normal, near);
+                        kept = light_visibility(i, light, shadow_from, surface_normal, near);
                     }
 }
                     if trace_shadow && max3(strength) > 0.01 {
@@ -1462,8 +1632,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         lamp_contrib = (strength * s_w * kept) * params.diffuse.rgb;
                     }
 }
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                    if has_normal && !even {
+@if(HAIR_SURFACE) {
+                        lamp_contrib = strength * encode_22(kind_weight * hair_shaded(kept)) * params.diffuse.rgb;
+} @else {
+                        lamp_contrib = (strength * encode_22(kind_weight) * kept) * params.diffuse.rgb;
+}
+                    }
+}
                     diffuse_sum = diffuse_sum + lamp_contrib;
-                    if pbr_on && has_normal && !even {
+                    if mirror_on && has_normal && !even {
                         let lamp_lin = decode_22(max(light.color_multiplier.rgb, vec3<f32>(0.0))) * (lamp_scalar * lamp_spec_scale);
                         pbr_spec = pbr_spec + lamp_lin * ggx_spec(shade_normal, view_dir, direction, pbr.roughness, pbr.f0) * kept;
                     }
@@ -1515,17 +1694,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // Another character's shadow keeps this light off the side
                 // that faces it.
                 var kept = 1.0;
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                // Light reaches past the edge of the lit side.
+                let kind_weight = kind_diffuse_weight(direction);
+                var trace_shadow = facing > 0.0 || kind_weight.r > 0.0;
+} @else {
                 var trace_shadow = facing > 0.0;
+}
+                var shadow_from = position;
 @if(HAS_PAINT_COAT) {
-                if !trace_shadow && skin_params.x > 0.001 && !even && has_normal
-                    && dot(skin_diffuse_n, direction) > -0.32
-                {
+                if !trace_shadow && skin_params.x > 0.001 && !even && has_normal && skin_reached(direction) {
                     trace_shadow = true;
+                    shadow_from = skin_shadow_from(position, direction);
                 }
 }
 @if(!TRANSPARENT_SURFACE) {
                 if trace_shadow {
-                    kept = light_visibility(i, light, position, surface_normal, near);
+                    kept = light_visibility(i, light, shadow_from, surface_normal, near);
                 }
 }
                 if trace_shadow && max3(strength) > 0.01 {
@@ -1541,8 +1726,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     lamp_contrib = (strength * s_w * kept) * params.diffuse.rgb;
                 }
 }
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                if has_normal && !even {
+@if(HAIR_SURFACE) {
+                    lamp_contrib = strength * encode_22(kind_weight * hair_shaded(kept)) * params.diffuse.rgb;
+} @else {
+                    lamp_contrib = (strength * encode_22(kind_weight) * kept) * params.diffuse.rgb;
+}
+                }
+}
                 diffuse_sum = diffuse_sum + lamp_contrib;
-                if pbr_on && has_normal && !even {
+                if mirror_on && has_normal && !even {
                     let lamp_lin = decode_22(max(light.color_multiplier.rgb, vec3<f32>(0.0))) * (lamp_scalar * lamp_spec_scale);
                     pbr_spec = pbr_spec + lamp_lin * ggx_spec(shade_normal, view_dir, direction, pbr.roughness, pbr.f0) * kept;
                 }
@@ -1606,7 +1800,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if probe_list.sun_way.w > 0.5 && sun1_vis > 0.0 {
                 let s1_face = select(1.0, max(0.0, dot(normal, probe_list.sun_way.xyz)), has_normal);
                 var s1_shadow = 1.0;
-                if near.count != 0u && s1_face > 0.0 {
+@if(HAIR_SURFACE) {
+                // The sun behind hair shines through it.
+                let s1_seen = true;
+} @else {
+                let s1_seen = s1_face > 0.0;
+}
+                if near.count != 0u && s1_seen {
                     s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                 }
                 if s1_face > 0.0 {
@@ -1620,7 +1820,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     s1_w = skin_diffuse_weight(skin_diffuse_n, probe_list.sun_way.xyz, view_dir, 0.0, skin_params.x, skin_curv);
                 }
 }
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                if has_normal {
+                    s1_w = kind_diffuse_weight(probe_list.sun_way.xyz);
+                }
+}
+@if(HAIR_SURFACE) {
+                sun_direct = sun_direct + probe_list.sun_colour.rgb * s1_w * hair_shaded(s1_shadow) * sun1_vis;
+} @else {
                 sun_direct = sun_direct + probe_list.sun_colour.rgb * s1_w * (sun1_vis * s1_shadow);
+}
                 if pbr_on && has_normal {
                     pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (sun1_vis * s1_shadow);
                 }
@@ -1628,7 +1837,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if probe_list.sun2_way.w > 0.5 && sun2_vis > 0.0 {
                 let s2_face = select(1.0, max(0.0, dot(normal, probe_list.sun2_way.xyz)), has_normal);
                 var s2_shadow = 1.0;
-                if near.count != 0u && s2_face > 0.0 {
+@if(HAIR_SURFACE) {
+                let s2_seen = true;
+} @else {
+                let s2_seen = s2_face > 0.0;
+}
+                if near.count != 0u && s2_seen {
                     s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                 }
                 if s2_face > 0.0 {
@@ -1642,7 +1856,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     s2_w = skin_diffuse_weight(skin_diffuse_n, probe_list.sun2_way.xyz, view_dir, 0.0, skin_params.x, skin_curv);
                 }
 }
+@if(EYE_SURFACE || HAIR_SURFACE) {
+                if has_normal {
+                    s2_w = kind_diffuse_weight(probe_list.sun2_way.xyz);
+                }
+}
+@if(HAIR_SURFACE) {
+                sun_direct = sun_direct + probe_list.sun2_colour.rgb * s2_w * hair_shaded(s2_shadow) * sun2_vis;
+} @else {
                 sun_direct = sun_direct + probe_list.sun2_colour.rgb * s2_w * (sun2_vis * s2_shadow);
+}
                 if pbr_on && has_normal {
                     pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (sun2_vis * s2_shadow);
                 }
@@ -2197,6 +2420,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
+@if(HAIR_SURFACE) {
+    // The screen's depth holds the outermost strands alone. Light gets past
+    // them, so a contact shadow takes no more than half of it.
+    contact_vis = mix(0.5, 1.0, contact_vis);
+}
     var debug_diff_lin = decode_22(colour) * diffuse_scale;
     var debug_spec_lin = vec3<f32>(0.0);
     if enhanced && !water && !opaque_water {
@@ -2236,7 +2464,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
             let oma = max(1.0 - ndotv, 0.0);
             let oma2 = oma * oma;
-            let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * (oma2 * oma2 * oma);
+            var f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * (oma2 * oma2 * oma);
+@if(HAS_PAINT_COAT) {
+            // Skin is rough, so at its very edge it mirrors far less than a smooth surface does.
+            if skin_params.x > 0.001 || skin_params.y > 0.001 {
+                f_ibl = rough_edge_mirror(pbr.f0, pbr.roughness, ndotv);
+            }
+}
+@if(EYE_SURFACE || WET_LINE) {
+            // The lids, the lashes and the nose hide what a glancing look would mirror.
+            f_ibl = pbr.f0 + (f_ibl - pbr.f0) * FILM_EDGE;
+}
             var ext_luma = 0.0;
             if baked_room {
                 ext_luma = dot(decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept)) + baked_over, LUMA);
@@ -2256,15 +2494,50 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
             } else {
                 let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
+@if(EYE_SURFACE) {
+                let ibl_mask = 1.0;
+} @else {
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
+}
 @if(HAS_HEIGHT_MAP) {
                 ibl_contrib = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
 } @else {
                 ibl_contrib = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
 }
             }
+@if(EYE_SURFACE) {
+            ibl_contrib = ibl_contrib * eye_mirror_open(reflect(-view_dir, shade_normal));
+}
+@if(WET_LINE) {
+            ibl_contrib = ibl_contrib * (wet_water * maps.kind_a.y);
+}
+@if(HAIR_SURFACE) {
+            ibl_contrib = hair_ambient_mirror(env_shine, local_luma);
+}
             extra = extra + ibl_contrib;
         }
+@if(EYE_SURFACE || WET_LINE) {
+        // Without an env map, the film mirrors the room's light as the light
+        // probes hold it, or the area's own ambient light.
+        if pbr_on && !has_env_shine {
+            let way = reflect(-view_dir, shade_normal);
+            var around = params.world_ambient.rgb;
+            if (params.flags & PROBED) != 0u {
+                let probed = probe_light(mesh_owner(in.instance_index), way);
+                around = select(around, probed.rgb, probed.w > 0.5);
+            }
+            around = film_around(around, way);
+            let glance = 1.0 - max(dot(shade_normal, view_dir), 0.0);
+            let glance2 = glance * glance;
+            let share = pbr.f0 + (vec3<f32>(1.0) - pbr.f0) * (glance2 * glance2 * glance * FILM_EDGE);
+@if(EYE_SURFACE) {
+            ibl_contrib = decode_22(around) * share * eye_mirror_open(way);
+} @else {
+            ibl_contrib = decode_22(around) * share * (wet_water * maps.kind_a.y);
+}
+            extra = extra + ibl_contrib;
+        }
+}
         // A shiny surface also mirrors the light itself. The texture's
         // alpha masks that as it masks the env map.
         let lit = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
@@ -2491,6 +2764,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     colour = add_glow(colour, uv, linear_output, enhanced);
 }
 }
+@if(EYE_SURFACE || WET_LINE) {
+    // Under Classic lighting the lamps' highlights are all that is added.
+    if !enhanced {
+        colour = min(encode_22(decode_22(colour) + pbr_spec), vec3<f32>(1.0));
+    }
+}
     var shore_foam = 0.0;
     var shore_edge_fade = 1.0;
 @if(WATER_SURFACE) {
@@ -2671,6 +2950,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     );
     colour = finished.rgb;
     var alpha = finished.a;
+@if(WET_LINE) {
+    // So far the alpha is the lid's shadow, and the colour is the light the
+    // film mirrors. The shadow darkens what is behind, and the light is added.
+    let glint = clamp(max3(colour), 0.0, 1.0);
+    let covered = 1.0 - (1.0 - alpha) * (1.0 - glint);
+    colour = colour / max(covered, 1e-3);
+    alpha = covered;
+}
 @if(ALPHA_TO_COVERAGE) {
     if (params.flags & PUNCH_THROUGH) != 0u {
         alpha = a2c_sharpened;
@@ -2817,6 +3104,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         }
     }
+}
+@if(EYE_SURFACE) {
+    // An eye asks for no screen-space reflections.
+    alpha = 1.0;
 }
     if linear_output {
         colour = sanitize_hdr(colour);

@@ -9,7 +9,9 @@ use odyssey_mdl::check::{CheckMode, CheckOptions, check_model};
 use odyssey_mdl::pack::{PackOptions, pack_file};
 use odyssey_mdl::read_mdl_mdx;
 use odyssey_mdl::sidecar::parse_game;
-use odyssey_mdl::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
+use odyssey_mdl::tex::{
+    TexCompileOptions, TexExtras, compile_image, load_txi_text, write_shared_tpc,
+};
 use odyssey_mdl::unpack::{UnpackOptions, unpack_file};
 use serde_json::json;
 
@@ -110,12 +112,16 @@ pub enum MdlCommand {
     },
     /// Compile a PNG/TGA/JPEG image into a KOTOR `.tpc` texture with mipmaps & TXI footer.
     Tex {
-        /// Input PNG/TGA/JPEG image path.
-        input: PathBuf,
+        /// Input PNG/TGA/JPEG image path. Left out with `--share`.
+        #[arg(required_unless_present = "share")]
+        input: Option<PathBuf>,
         /// Output `.tpc` file path (defaults to `<input_stem>.tpc` beside input).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Pixel format: `dxt1`, `dxt5`, `rgb8`, `rgba8`, or `grey8`.
+        /// Pixel format: `bc7`, `bc5`, `dxt1`, `dxt5`, `rgb8`, `rgba8`, or `grey8`.
+        /// `bc7` is for colour and roughness maps. `bc5` is for normal maps
+        /// without a mask in their alpha, and it implies `--normal-map`. Only
+        /// kjk reads these two, the original games do not.
         #[arg(long, default_value = "dxt5")]
         format: String,
         /// Disable mipmap generation (emit mip 0 only).
@@ -130,6 +136,28 @@ pub enum MdlCommand {
         /// Path to a `.txi` file to append as TXI footer.
         #[arg(long)]
         txi_file: Option<PathBuf>,
+        /// Leave out the largest detail levels until no side is longer than this
+        /// many pixels.
+        #[arg(long, value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+        max_size: Option<u32>,
+        /// Scale the alpha of the smaller detail levels, so that hair or a fence
+        /// covers the same share of its texture far away as close up. Use it for
+        /// the colour of head hair. It is on by default for a `bc7` texture whose
+        /// TXI has `blending punchthrough`.
+        #[arg(long, conflicts_with = "no_keep_coverage")]
+        keep_coverage: bool,
+        /// Never scale the alpha of the smaller detail levels.
+        #[arg(long)]
+        no_keep_coverage: bool,
+        /// Write a small file that takes the pixels of this texture and has its
+        /// own TXI. Needs `--out` and no input image.
+        #[arg(
+            long,
+            value_name = "TEXTURE",
+            requires = "out",
+            conflicts_with_all = ["input", "format", "normal_map", "no_mipmaps", "max_size", "keep_coverage", "no_keep_coverage"]
+        )]
+        share: Option<String>,
         /// Print structured JSON summary.
         #[arg(long)]
         json: bool,
@@ -234,10 +262,31 @@ pub fn run(cmd: MdlCommand) -> ExitCode {
             normal_map,
             txi,
             txi_file,
+            max_size,
+            keep_coverage,
+            no_keep_coverage,
+            share,
             json,
-        } => run_tex(
-            input, out, format, no_mipmaps, normal_map, txi, txi_file, json,
-        ),
+        } => {
+            let extras = TexExtras {
+                max_size: max_size.map(|side| side as usize),
+                keep_coverage: match (keep_coverage, no_keep_coverage) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
+            };
+            match (share, input, out) {
+                (Some(source), _, Some(out)) => run_tex_share(source, out, txi, txi_file, json),
+                (_, Some(input), out) => run_tex(
+                    input, out, format, no_mipmaps, normal_map, txi, txi_file, extras, json,
+                ),
+                _ => {
+                    eprintln!("mdl tex: give an input image, or --share with --out");
+                    ExitCode::from(2)
+                }
+            }
+        }
         MdlCommand::Mannequin {
             game,
             gender,
@@ -521,6 +570,42 @@ fn run_check(
     }
 }
 
+/// `kjk mdl tex --share`: a texture that takes another one's pixels.
+fn run_tex_share(
+    source: String,
+    out: PathBuf,
+    txi: Option<String>,
+    txi_file: Option<PathBuf>,
+    as_json: bool,
+) -> ExitCode {
+    let written = load_txi_text(txi_file.as_deref(), txi.as_deref())
+        .and_then(|txi| write_shared_tpc(&out, &source, txi.as_deref()));
+    match written {
+        Ok(bytes) if as_json => {
+            outln!(
+                "{}",
+                json!({"status": "ok", "output": out, "shares": source, "bytes": bytes})
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(bytes) => {
+            outln!(
+                "wrote {} ({bytes} bytes). It takes the pixels of {source}.",
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if as_json {
+                outln!("{}", json!({"status": "error", "error": error}));
+            } else {
+                eprintln!("mdl tex: {error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_tex(
     input: PathBuf,
@@ -530,6 +615,7 @@ fn run_tex(
     normal_map: bool,
     txi: Option<String>,
     txi_file: Option<PathBuf>,
+    extras: TexExtras,
     as_json: bool,
 ) -> ExitCode {
     let pixel_format = match TexCompileOptions::parse_format(&format) {
@@ -553,8 +639,12 @@ fn run_tex(
         normal_map,
         txi: txi_text,
     };
-    match compile_image_to_tpc(&input, &out_path, &opts) {
-        Ok((w, h, mips, bytes)) => {
+    match compile_image(&input, &out_path, &opts, &extras) {
+        Ok(report) => {
+            let (w, h, mips, bytes) = (report.width, report.height, report.mips, report.bytes);
+            for warning in &report.warnings {
+                eprintln!("mdl tex: {}: {warning}", input.display());
+            }
             if as_json {
                 outln!(
                     "{}",
@@ -566,6 +656,8 @@ fn run_tex(
                         "mipmaps": mips,
                         "format": format,
                         "bytes": bytes,
+                        "kept_coverage": report.kept_coverage,
+                        "warnings": report.warnings,
                     })
                 );
             } else {

@@ -35,6 +35,7 @@ use vfs::resolver::Resolver;
 use crate::anim_catalog::{
     self, ActionReelState, AnimCategory, ClipMeta, ClipSource, JaRigContext, ReelPreset,
 };
+use crate::light_sets::{self, Lamp, LightSet};
 use crate::state::EditorState;
 use crate::theme;
 use crate::watch::{AssetWatcher, WatchChange};
@@ -89,6 +90,31 @@ impl MannequinPreset {
             }
         }
     }
+}
+
+/// Shows the woman or the man of the mounted character mod, or the game's own
+/// mannequin when there is none.
+pub(crate) fn show_mannequin(cs: &mut CharacterState, preset: MannequinPreset) -> String {
+    let own = cs.mpfb.live.mhr_instant_mode
+        || (cs.mounted_mods.iter())
+            .any(|m| m.join("mhr_manifest.json").is_file() || m.join("mpfb_morphs").is_dir());
+    if own {
+        cs.spec.body = None;
+        cs.spec.body_tex = None;
+        cs.spec.head = None;
+        cs.spec.head_tex = None;
+        cs.spec.armor = None;
+        cs.spec.appearance = Some(match preset {
+            MannequinPreset::Female => 4,
+            MannequinPreset::Male => 6,
+        });
+    } else {
+        preset.apply_to(&mut cs.spec);
+    }
+    cs.mpfb.active_female = matches!(preset, MannequinPreset::Female);
+    cs.mpfb.live.live_morph_dirty = true;
+    cs.ask_reload(PendingAction::CharacterOnly);
+    format!("mannequin {}", preset.label())
 }
 
 /// Portrait vertical field of view in degrees (~85 mm full-frame equivalent)
@@ -196,6 +222,8 @@ pub(crate) struct CharacterState {
     pub(crate) yaw_deg: f32,
     /// Neutral 3-point light rig azimuth in degrees.
     pub(crate) light_yaw_deg: f32,
+    /// The neutral stage's light set (`light_sets::SETS`).
+    pub(crate) light_set: String,
     /// Number of static stage models at the start of `LoadedScene.models`
     /// (everything from `stage_model_count..` belongs to the preview character
     /// and optional vanilla compare clone).
@@ -227,6 +255,9 @@ pub(crate) struct CharacterState {
     /// Next clip queued by the showcase reel (or post-reload JA resume),
     /// applied cleanly on the next `run_pending_commands` tick.
     pub(crate) pending_reel_clip: Option<String>,
+    /// The clip in `pending_reel_clip` was playing before the character was
+    /// loaded again, so it goes on from the time it had.
+    pub(crate) resumes_clip: bool,
     /// True when a local Jedi Academy install was detected (respects `KJK_NO_JA`).
     pub(crate) ja_available: bool,
     /// Lazily loaded JA humanoid rig (`kyle/model.glm`, `_humanoid.gla`, `animation.cfg`).
@@ -235,6 +266,8 @@ pub(crate) struct CharacterState {
     pub(crate) ja_clip_cache: HashMap<(String, String), Arc<asset_odyssey::anim::AnimationIr>>,
     /// Optional manual eyelid tuning override `(gain, max_turn_deg)` for Phase 3.
     pub(crate) eyelid_override: Option<(f32, f32)>,
+    /// What the `face` commands asked of a head that has a face file.
+    pub(crate) face: crate::face_cmd::FaceDesk,
     /// Active `.lip`/`.wav` speech preview.
     pub(crate) speech: Option<SpeechPreview>,
     /// Physics sandbox settings.
@@ -300,6 +333,8 @@ pub(crate) struct CharacterState {
     pub(crate) pending_repro: Option<crate::repro::ReproSnapshot>,
     /// Live MakeHuman / MPFB2 slider recipes, asset catalog, and Blender worker bridge.
     pub(crate) mpfb: crate::mpfb::MpfbSliderState,
+    /// The character creator, for characters with a version 2 slider bank.
+    pub(crate) creator: crate::creator::Creator,
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +365,7 @@ impl CharacterState {
             at,
             yaw_deg,
             light_yaw_deg: 0.0,
+            light_set: "studio".into(),
             stage_model_count: 0,
             char_entities: Vec::new(),
             char_blades: Vec::new(),
@@ -346,10 +382,12 @@ impl CharacterState {
             clip_category: AnimCategory::All,
             reel: ActionReelState::default(),
             pending_reel_clip: None,
+            resumes_clip: false,
             ja_available: false,
             ja_rig: None,
             ja_clip_cache: HashMap::new(),
             eyelid_override: None,
+            face: crate::face_cmd::FaceDesk::default(),
             speech: None,
             physics_enabled: true,
             wind_x: 0.0,
@@ -386,6 +424,22 @@ impl CharacterState {
             repro_copied_at: None,
             pending_repro: None,
             mpfb,
+            creator: crate::creator::Creator::default(),
+        }
+    }
+
+    /// Asks for a reload. Two commands in one frame may ask for different ones,
+    /// so a smaller one never takes the place of a larger one that waits.
+    pub(crate) fn ask_reload(&mut self, action: PendingAction) {
+        let size = |action: &PendingAction| match action {
+            PendingAction::CharacterOnly => 0,
+            PendingAction::CharacterLod => 1,
+            PendingAction::Assets(_) => 2,
+            PendingAction::FullStage => 3,
+        };
+        let waiting = self.pending_reload.as_ref().map(size);
+        if waiting.is_none_or(|waiting| size(&action) >= waiting) {
+            self.pending_reload = Some(action);
         }
     }
 
@@ -393,6 +447,7 @@ impl CharacterState {
         self.pending_reload.is_some()
             || self.triptych.is_some()
             || self.pending_repro.is_some()
+            || self.creator.is_busy()
     }
 
     /// Rebuilds the unified human-readable animation catalog for the current
@@ -505,12 +560,6 @@ impl CharacterState {
 /// Procedural studio light/softbox geometry shared by the HDRI cubemap,
 /// 6-axis diffuse irradiance probe, and direct studio point lights.
 const STUDIO_HEAD_CENTER: Vec3 = Vec3::new(0.0, 0.0, 1.55);
-const STUDIO_KEY_AZ_DEG: f32 = -38.0;
-const STUDIO_KEY_EL_DEG: f32 = 28.0;
-const STUDIO_FILL_AZ_DEG: f32 = 58.0;
-const STUDIO_FILL_EL_DEG: f32 = 16.0;
-const STUDIO_RIM_AZ_DEG: f32 = 142.0;
-const STUDIO_RIM_EL_DEG: f32 = 34.0;
 
 #[inline]
 fn studio_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -615,7 +664,13 @@ fn eval_studio_softbox(dir: Vec3, center: Vec3, half_w: f32, half_h: f32, sigma:
 /// When `include_direct` is `false`, omits the direct key & rim point-light softboxes
 /// so diffuse 6-axis studio irradiance captures only the cool fill panel, dark neutral
 /// cyclorama dome, and warm-neutral floor bounce without double-counting direct lights.
-fn eval_studio_env(dir_game: Vec3, yaw_rad: f32, roughness: f32, include_direct: bool) -> Vec3 {
+fn eval_studio_env(
+    set: &LightSet,
+    dir_game: Vec3,
+    yaw_rad: f32,
+    roughness: f32,
+    include_direct: bool,
+) -> Vec3 {
     let d = dir_game.normalize_or(Vec3::Z);
     let r = roughness.clamp(0.0, 1.0);
     let sigma = 0.02 + r * r * 1.15;
@@ -627,53 +682,27 @@ fn eval_studio_env(dir_game: Vec3, yaw_rad: f32, roughness: f32, include_direct:
     let horizon_w = 0.14 + 0.56 * r;
     let sky_t = studio_smoothstep(-horizon_w, horizon_w, d.z);
     let zenith_t = d.z.max(0.0).powf(0.65);
-    let sky = if include_direct {
-        Vec3::new(0.055, 0.056, 0.060).lerp(Vec3::new(0.092, 0.094, 0.100), zenith_t)
-    } else {
-        Vec3::new(0.088, 0.090, 0.096).lerp(Vec3::new(0.140, 0.145, 0.155), zenith_t)
-    };
+    let part = usize::from(!include_direct);
+    let sky = set.sky[part][0].lerp(set.sky[part][1], zenith_t);
     let nadir_t = (-d.z).max(0.0).powf(0.75);
-    let floor = if include_direct {
-        Vec3::new(0.047, 0.045, 0.043).lerp(Vec3::new(0.038, 0.036, 0.034), nadir_t)
-    } else {
-        Vec3::new(0.072, 0.068, 0.065).lerp(Vec3::new(0.056, 0.053, 0.050), nadir_t)
-    };
+    let floor = set.floor[part][0].lerp(set.floor[part][1], nadir_t);
     let mut radiance = floor.lerp(sky, sky_t);
 
-    // Fill softbox: front-left (+58° azimuth, 16° elevation), cool neutral panel.
-    let fill_dir = studio_dir_game(STUDIO_FILL_AZ_DEG, STUDIO_FILL_EL_DEG, yaw_rad);
-    let fill_lobe = eval_studio_softbox(
-        d,
-        fill_dir,
-        32.0_f32.to_radians(),
-        24.0_f32.to_radians(),
-        sigma,
-    );
-    let fill_peak = if include_direct { 1.25 } else { 1.25 * 0.78 };
-    radiance += Vec3::new(0.86, 0.92, 1.0) * (fill_peak * fill_lobe);
-
-    if include_direct {
-        // Key softbox: 38° right (-38° azimuth from +X), 28° elevation, warm daylight.
-        let key_dir = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw_rad);
-        let key_lobe = eval_studio_softbox(
+    // The fill's panel lights the probe a little less than it shows in reflections.
+    let lamps: &[(Lamp, f32)] = if include_direct {
+        &[(set.fill, 1.0), (set.key, 1.0), (set.rim, 1.0)]
+    } else {
+        &[(set.fill, 0.78)]
+    };
+    for (lamp, share) in lamps {
+        let lobe = eval_studio_softbox(
             d,
-            key_dir,
-            22.0_f32.to_radians(),
-            16.0_f32.to_radians(),
+            studio_dir_game(lamp.azimuth, lamp.elevation, yaw_rad),
+            lamp.size[0].to_radians(),
+            lamp.size[1].to_radians(),
             sigma,
         );
-        radiance += Vec3::new(1.0, 0.96, 0.91) * (4.8 * key_lobe);
-
-        // Subtle rim softbox: back-left-high (+142° azimuth, 34° elevation), neutral-cool.
-        let rim_dir = studio_dir_game(STUDIO_RIM_AZ_DEG, STUDIO_RIM_EL_DEG, yaw_rad);
-        let rim_lobe = eval_studio_softbox(
-            d,
-            rim_dir,
-            18.0_f32.to_radians(),
-            14.0_f32.to_radians(),
-            sigma,
-        );
-        radiance += Vec3::new(0.92, 0.96, 1.0) * (1.6 * rim_lobe);
+        radiance += lamp.color * (lamp.panel * share * lobe);
     }
 
     radiance.max(Vec3::ZERO)
@@ -699,7 +728,7 @@ fn cubemap_face_dir(face: usize, s: f32, t: f32) -> Vec3 {
 /// `64x64` × 7 roughness-prefiltered `Rgba16Float` mips), matching 6-axis Bevy-space
 /// gamma-encoded studio diffuse irradiance `[Vec3; 6]`, and key-light `uniform_room_light`
 /// direction + half-angle `Vec4`.
-fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
+fn build_studio_hdri(set: &LightSet, light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
     const BASE_DIM: usize = 64;
     const NUM_MIPS: usize = 7; // 64, 32, 16, 8, 4, 2, 1
 
@@ -719,7 +748,7 @@ fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
                 for x in 0..dim {
                     let s = 2.0 * ((x as f32 + 0.5) * inv_dim) - 1.0;
                     let dir = cubemap_face_dir(face, s, t);
-                    let rgb = eval_studio_env(dir, yaw_rad, roughness, true);
+                    let rgb = eval_studio_env(set, dir, yaw_rad, roughness, true);
                     let off = (y * dim + x) * 8;
                     bytes[off..off + 2].copy_from_slice(&f32_to_f16(rgb.x).to_le_bytes());
                     bytes[off + 2..off + 4].copy_from_slice(&f32_to_f16(rgb.y).to_le_bytes());
@@ -774,7 +803,7 @@ fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
             let (s_phi, c_phi) = phi.sin_cos();
             let w = (n_game * cos_theta + (tangent * c_phi + bitangent * s_phi) * sin_theta)
                 .normalize();
-            let radiance = eval_studio_env(w, yaw_rad, 0.0, false);
+            let radiance = eval_studio_env(set, w, yaw_rad, 0.0, false);
             accum += radiance * cos_theta;
         }
         let linear = (accum * (2.0 / SAMPLES as f32)).clamp(Vec3::ZERO, Vec3::ONE);
@@ -785,9 +814,9 @@ fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
         );
     }
 
-    let key_dir_game = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw_rad);
+    let key_dir_game = studio_dir_game(set.key.azimuth, set.key.elevation, yaw_rad);
     let key_dir_bevy = (game_to_bevy() * key_dir_game).normalize();
-    let room_light = key_dir_bevy.extend(0.10);
+    let room_light = key_dir_bevy.extend(set.softness);
 
     (hdri, irrad, room_light)
 }
@@ -795,7 +824,10 @@ fn build_studio_hdri(light_yaw_deg: f32) -> (TextureIr, [Vec3; 6], Vec4) {
 /// Builds a calibrated dark-neutral 1 m studio floor + rotatable 2-light
 /// photographic key/rim rig (paired with the procedural HDRI cubemap & 6-axis
 /// studio diffuse irradiance probe).
-fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, TextureIr>) {
+fn neutral_stage_models(
+    set: &LightSet,
+    light_yaw_deg: f32,
+) -> (Vec<Placed>, BTreeMap<String, TextureIr>) {
     // 10 m x 10 m dark-neutral matte floor at z = 0 so cast shadows read cleanly.
     let half = 5.0_f32;
     let floor_ir = ModelIr {
@@ -842,6 +874,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
 
     // Subtle dark-neutral matte 1 m tile grid texture (v = 72..90) so the floor
@@ -881,18 +914,41 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         frame_mips: Vec::new(),
     };
 
-    // Calibrated 2-light photographic studio rig aligned to the HDRI softboxes:
-    // - Key light: 38° right (-38° azimuth from +X), 28° elevation, 4.5 m from head center.
-    // - Rim light: back-left-high (+142° azimuth, 34° elevation), 4.2 m from head center.
+    // Point lights stand at the middle of the set's panels. The main light is 4.5 m
+    // from the head's middle and the others are 4.2 m from it.
     // Diffuse fill & floor bounce come from the 6-axis studio irradiance probe + HDRI IBL.
     let yaw = light_yaw_deg.to_radians();
-    let key_dir = studio_dir_game(STUDIO_KEY_AZ_DEG, STUDIO_KEY_EL_DEG, yaw);
-    let rim_dir = studio_dir_game(STUDIO_RIM_AZ_DEG, STUDIO_RIM_EL_DEG, yaw);
+    let key_dir = studio_dir_game(set.key.azimuth, set.key.elevation, yaw);
+    let rim_dir = studio_dir_game(set.rim.azimuth, set.rim.elevation, yaw);
     let key_pos = (STUDIO_HEAD_CENTER + key_dir * 4.5).to_array();
     let rim_pos = (STUDIO_HEAD_CENTER + rim_dir * 4.2).to_array();
+    let fill_dir = studio_dir_game(set.fill.azimuth, set.fill.elevation, yaw);
+    let fill_pos = (STUDIO_HEAD_CENTER + fill_dir * 4.2).to_array();
     let light_specs = [
-        ("key_light", key_pos, [1.0, 0.96, 0.91], 26.0, 1.50, true),
-        ("rim_light", rim_pos, [0.92, 0.96, 1.0], 22.0, 0.48, false),
+        (
+            "key_light",
+            key_pos,
+            set.key.color.to_array(),
+            26.0,
+            set.key.power,
+            true,
+        ),
+        (
+            "rim_light",
+            rim_pos,
+            set.rim.color.to_array(),
+            22.0,
+            set.rim.power,
+            false,
+        ),
+        (
+            "fill_light",
+            fill_pos,
+            set.fill.color.to_array(),
+            22.0,
+            set.fill.power,
+            false,
+        ),
     ];
     let mut light_nodes = vec![NodeIr {
         name: "rig_root".into(),
@@ -903,7 +959,8 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         animated: false,
     }];
     let mut lights = Vec::with_capacity(light_specs.len());
-    for (i, (name, pos, color, radius, multiplier, shadow)) in light_specs.into_iter().enumerate() {
+    let light_specs = light_specs.into_iter().filter(|spec| spec.4 > 0.0);
+    for (i, (name, pos, color, radius, multiplier, shadow)) in light_specs.enumerate() {
         let node_idx = i + 1;
         let mut world = IDENTITY;
         world[0][3] = pos[0];
@@ -939,6 +996,7 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
 
     let models = vec![
@@ -1019,10 +1077,12 @@ pub(crate) fn build_character_scene(
 ) -> Result<LoadedScene, String> {
     let started = Instant::now();
     let is_neutral = char_state.stage.eq_ignore_ascii_case("neutral");
+    let set = light_sets::named(&char_state.light_set);
     let mut scene = if is_neutral {
         let (studio_hdri, studio_irrad, studio_room_light) =
-            build_studio_hdri(char_state.light_yaw_deg);
-        let (stage_models, mut stage_textures) = neutral_stage_models(char_state.light_yaw_deg);
+            build_studio_hdri(set, char_state.light_yaw_deg);
+        let (stage_models, mut stage_textures) =
+            neutral_stage_models(set, char_state.light_yaw_deg);
         stage_textures.insert("kjk_studio_hdri".into(), studio_hdri);
         LoadedScene {
             loose: None,
@@ -1062,7 +1122,7 @@ pub(crate) fn build_character_scene(
             weapons: 0,
             ambient: [0.0, 0.0, 0.0],
             fog: Some(kjk_game::lights::Fog {
-                color: [0.14, 0.145, 0.155],
+                color: set.backdrop,
                 near: 40.0,
                 far: 90.0,
             }),
@@ -1135,6 +1195,13 @@ pub(crate) fn build_character_scene(
     let view = view.expect("checked Some above");
     let body_idx = view.body;
     let head_idx = kjk_game::face::hung_head(&scene.models, body_idx);
+    (char_state.creator).dress(
+        resolver,
+        &char_state.mounted_mods,
+        &mut scene.models,
+        body_idx,
+        head_idx,
+    );
 
     // Populate supermodel clip catalog + optional JA combat catalog (Phase 3).
     char_state.ja_available = anim_catalog::ja_install_available();
@@ -1145,7 +1212,10 @@ pub(crate) fn build_character_scene(
     );
     char_state.refresh_clip_catalog(resolver);
     char_state.active_clip = scene.models[body_idx].clip.as_ref().map(|c| c.name.clone());
-    char_state.active_clip_len = scene.models[body_idx].clip.as_ref().map_or(0.0, |c| c.length);
+    char_state.active_clip_len = scene.models[body_idx]
+        .clip
+        .as_ref()
+        .map_or(0.0, |c| c.length);
 
     // Optional Phase 4 side-by-side vanilla comparison clone (offset +1.1 m X,
     // using `Resolver::stock` + namespaced `stock::` texture keys so stock and
@@ -1197,6 +1267,8 @@ pub(crate) fn build_character_scene(
         kjk_game::viewer::textures(resolver, &scene.models[char_state.stage_model_count..]);
     missing.retain(|m| !is_studio_procedural_texture(m));
     scene.textures.extend(char_textures);
+    char_state.creator.textures_read(|_| true);
+    (char_state.creator).paint(resolver, &scene.models[body_idx], &mut scene.textures);
     scene.textures.extend(stock_textures);
     scene.missing.extend(missing);
     scene.creatures = 1;
@@ -1376,6 +1448,7 @@ fn companion_key_for_stem(stem_lower: &str) -> Option<String> {
         ("_rm", ".kjk_rm"),
         ("_h", ".kjk_h"),
         ("_g", ".kjk_g"),
+        ("_w", ".kjk_w"),
     ] {
         if let Some(base) = stem_lower.strip_suffix(suffix)
             && !base.is_empty()
@@ -1409,6 +1482,7 @@ fn run_tier2_character_respawn(
     // changed while the body stayed untouched, despawn & respawn ONLY the head
     // entity under the existing `headhook` node so a 50k-tri body never rebuilds!
     if !dirty_stems.is_empty()
+        && !char_state.creator.is_active()
         && let (Some(head_idx), Some(body_idx)) =
             (char_state.head_model_idx, char_state.body_model_idx)
         && let (Some(head_placed), Some(body_placed)) =
@@ -1519,6 +1593,13 @@ fn run_tier2_character_respawn(
                 .position(|p| p.attach.is_some() && p.hook.map(|(on, _)| on) == Some(body_idx))
         })
         .map(|i| i + stage_base);
+    (char_state.creator).dress(
+        resolver,
+        &char_state.mounted_mods,
+        &mut new_models,
+        body_idx - stage_base,
+        head_idx.map(|head| head - stage_base),
+    );
 
     // Optional Phase 4 vanilla comparison clone.
     let mut stock_textures = BTreeMap::new();
@@ -1569,12 +1650,18 @@ fn run_tier2_character_respawn(
     }
 
     // Incrementally load ONLY missing or dirty textures (zero copy for unchanged 4K maps!).
-    let (updated_keys, _missing) = kjk_game::viewer::textures_incremental(
+    let (mut updated_keys, _missing) = kjk_game::viewer::textures_incremental(
         resolver,
         &new_models,
         &mut scene.textures,
         dirty_stems,
     );
+    (char_state.creator).textures_read(|name| updated_keys.iter().any(|k| k.starts_with(name)));
+    updated_keys.extend(char_state.creator.paint(
+        resolver,
+        &new_models[body_idx - stage_base],
+        &mut scene.textures,
+    ));
     scene.textures.extend(stock_textures);
     // Replace any dirty textures that were already uploaded in `SharedImages` in-place!
     {
@@ -1616,6 +1703,7 @@ fn run_tier2_character_respawn(
         && char_state.pending_reel_clip.is_none()
     {
         char_state.pending_reel_clip = Some(ja_id);
+        char_state.resumes_clip = true;
     }
 
     // Everything validated cleanly! Now despawn ONLY the old character entities.
@@ -1858,7 +1946,7 @@ pub(crate) fn tick_hot_reload(
                     stale_keys.push(key.clone());
                 } else {
                     dirty_stems.insert(lower.clone());
-                    for sfx in ["_n", "_rm", "_e", "_h"] {
+                    for sfx in ["_n", "_rm", "_e", "_h", "_w"] {
                         dirty_stems.insert(format!("{lower}{sfx}"));
                     }
                     stale_keys.push(key.clone());
@@ -1869,7 +1957,7 @@ pub(crate) fn tick_hot_reload(
                     if let Some(tex) = &mesh.texture {
                         let lower = tex.to_ascii_lowercase();
                         dirty_stems.insert(lower.clone());
-                        for sfx in ["_n", "_rm", "_e", "_h"] {
+                        for sfx in ["_n", "_rm", "_e", "_h", "_w"] {
                             dirty_stems.insert(format!("{lower}{sfx}"));
                         }
                     }
@@ -1977,7 +2065,8 @@ pub(crate) fn tick_hot_reload(
                 }
             }
 
-            // Tier 0: ONLY `models/*.toml` changed -> update eyelid/speech config live (< 2 ms)!
+            // Tier 0: ONLY `models/*.toml` or `models/*.kjkface` changed -> update the
+            // eyelid/speech config and the face file live (< 2 ms)!
             if is_toml_only
                 && let Some(ref mut content) = content
                 && let Some(head_idx) = cs.head_model_idx
@@ -2012,6 +2101,8 @@ pub(crate) fn tick_hot_reload(
                     }
                 }
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
+                // The face file and the settings beside it (`face_cmd::tick`).
+                cs.face.reload = true;
                 state.reload_generation += 1;
                 state.last_reload_ms = ms;
                 state.last_reload_tier = "tier0_toml".into();
@@ -2039,6 +2130,11 @@ pub(crate) fn tick_hot_reload(
                     images,
                 ) {
                     Ok(Some(_count)) => {
+                        cs.creator.textures_read(|name| {
+                            (modified_paths.iter())
+                                .filter_map(|path| path.file_stem()?.to_str())
+                                .any(|stem| stem.to_ascii_lowercase().starts_with(name))
+                        });
                         let ms = started.elapsed().as_secs_f64() * 1000.0;
                         state.reload_generation += 1;
                         state.last_reload_ms = ms;
@@ -2072,7 +2168,7 @@ pub(crate) fn tick_hot_reload(
                         if let Some(tex) = &mesh.texture {
                             let lower = tex.to_ascii_lowercase();
                             dirty_stems.insert(lower.clone());
-                            for suffix in ["_n", "_rm", "_h", "_g"] {
+                            for suffix in ["_n", "_rm", "_h", "_g", "_w"] {
                                 dirty_stems.insert(format!("{lower}{suffix}"));
                             }
                         }
@@ -2241,7 +2337,10 @@ fn resolve_ja_clip_cached(
     resolver: &Resolver,
     clip_name: &str,
 ) -> Result<Arc<asset_odyssey::anim::AnimationIr>, String> {
-    let key = (body.name.to_ascii_lowercase(), clip_name.to_ascii_uppercase());
+    let key = (
+        body.name.to_ascii_lowercase(),
+        clip_name.to_ascii_uppercase(),
+    );
     if let Some(cached) = cs.ja_clip_cache.get(&key) {
         return Ok(Arc::clone(cached));
     }
@@ -2286,13 +2385,22 @@ pub(crate) fn start_speech_preview(
         .ok_or("head entity not spawned yet")?
         .1
         .nodes;
-    let mut cache = BTreeMap::new();
-    let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &placed.ir, "talk")?
-        .ok_or_else(|| format!("no `talk` clip found on {}", placed.ir.name))?;
-    let talk_animator = kjk_game::scene::animator(placed, &talk_clip, nodes);
-    let rig = kjk_game::speech::Rig::bind(&placed.ir, nodes, &talk_clip);
-    let coarticulation =
-        kjk_game::model_file::load(resolver, &placed.ir.name).is_some_and(|cfg| cfg.speech);
+    // A head whose face file has mouth shapes speaks with them, not with the
+    // `talk` clip (`face_cmd::tick`).
+    let own_shapes = (placed.ir.face.as_ref()).is_some_and(|face| face.file.viseme(0).is_some());
+    let (talk_animator, rig) = if own_shapes {
+        (None, None)
+    } else {
+        let mut cache = BTreeMap::new();
+        let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &placed.ir, "talk")?
+            .ok_or_else(|| format!("no `talk` clip found on {}", placed.ir.name))?;
+        (
+            kjk_game::scene::animator(placed, &talk_clip, nodes),
+            kjk_game::speech::Rig::bind(&placed.ir, nodes, &talk_clip),
+        )
+    };
+    let coarticulation = own_shapes
+        || kjk_game::model_file::load(resolver, &placed.ir.name).is_some_and(|cfg| cfg.speech);
     let duration = lip.length;
     cs.speech = Some(SpeechPreview {
         vo_resref: vo_resref.to_string(),
@@ -3032,12 +3140,7 @@ fn extract_rm_channel(rm: &TextureIr, channel: &str) -> Option<TextureIr> {
     let top = rm.mips.first()?;
     let w = rm.width as usize;
     let h = rm.height as usize;
-    let rgba = match rm.encoding {
-        Encoding::Rgba8 => top.clone(),
-        Encoding::Bc1 | Encoding::Bc1Holes => fmt_odyssey::dxt::decode(top, w, h, false)?,
-        Encoding::Bc3 => fmt_odyssey::dxt::decode(top, w, h, true)?,
-        Encoding::Rgba16Float => return None,
-    };
+    let rgba = asset_odyssey::texture::level_rgba(rm.encoding, top, w, h)?;
     let mut out = vec![255u8; w * h * 4];
     for (src, dst) in rgba
         .as_chunks::<4>()
@@ -3216,10 +3319,35 @@ pub(crate) fn handle_command(
         ["light_yaw", deg] => match deg.parse::<f32>() {
             Ok(d) if d.is_finite() => {
                 cs.light_yaw_deg = d.rem_euclid(360.0);
-                cs.pending_reload = Some(PendingAction::FullStage);
+                cs.ask_reload(PendingAction::FullStage);
                 Some(format!("ok: light_yaw {:.1}", cs.light_yaw_deg))
             }
             _ => Some("light_yaw takes degrees".into()),
+        },
+        ["light_set", "load", file @ ..] if !file.is_empty() => {
+            // A path may have spaces in it.
+            match light_sets::load(std::path::Path::new(&file.join(" "))) {
+                Ok(names) => {
+                    cs.ask_reload(PendingAction::FullStage);
+                    Some(format!("ok: light sets {}", names.join(", ")))
+                }
+                Err(why) => Some(why),
+            }
+        }
+        ["light_set", name] => match light_sets::find(name) {
+            Some(set) => {
+                cs.light_set = set.name.into();
+                cs.ask_reload(PendingAction::FullStage);
+                Some(format!("ok: light_set {}", set.name))
+            }
+            None => Some(format!(
+                "light_set takes one of: {}",
+                light_sets::all()
+                    .iter()
+                    .map(|s| s.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
         },
         ["stage", name, rest @ ..] => {
             cs.stage = (*name).to_ascii_lowercase();
@@ -3235,85 +3363,65 @@ pub(crate) fn handle_command(
                     cs.yaw_deg = yaw;
                 }
             }
-            cs.pending_reload = Some(PendingAction::FullStage);
+            cs.ask_reload(PendingAction::FullStage);
             Some(format!("ok: stage {}", cs.stage))
         }
-        ["character", "mannequin", preset] => match MannequinPreset::parse(preset) {
-            Some(p) => {
-                if cs.mpfb.live.mhr_instant_mode
-                    || cs
-                        .mounted_mods
-                        .iter()
-                        .any(|m| m.join("mhr_manifest.json").is_file() || m.join("mpfb_morphs").is_dir())
-                {
-                    cs.spec.body = None;
-                    cs.spec.body_tex = None;
-                    cs.spec.head = None;
-                    cs.spec.head_tex = None;
-                    cs.spec.armor = None;
-                    cs.spec.appearance = Some(match p {
-                        MannequinPreset::Female => 4,
-                        MannequinPreset::Male => 6,
-                    });
-                } else {
-                    p.apply_to(&mut cs.spec);
-                }
-                cs.mpfb.active_female = matches!(p, MannequinPreset::Female);
-                cs.mpfb.live.live_morph_dirty = true;
-                cs.pending_reload = Some(PendingAction::CharacterOnly);
-                Some(format!("ok: mannequin {}", p.label()))
-            }
-            None => Some("mannequin takes female or male".into()),
-        },
+        ["character", words @ ..] if crate::creator::is_command(words) => {
+            Some(crate::creator::command(words, state, cs))
+        }
+        ["character", "mannequin", preset] => Some(MannequinPreset::parse(preset).map_or_else(
+            || "mannequin takes female or male".into(),
+            |preset| format!("ok: {}", show_mannequin(cs, preset)),
+        )),
         ["character", "appearance", row] => match row.parse::<u32>() {
             Ok(n) => {
                 cs.spec.appearance = Some(n);
                 cs.spec.body = None;
                 cs.spec.body_tex = None;
                 cs.mpfb.sync_active_from_appearance(n);
-                cs.pending_reload = Some(PendingAction::CharacterOnly);
+                cs.ask_reload(PendingAction::CharacterOnly);
                 Some(format!("ok: appearance {n}"))
             }
             Err(_) => Some("appearance takes a numeric appearance.2da row".into()),
         },
         ["character", "body", val] => {
             cs.spec.body = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: body {val}"))
         }
         ["character", "body_tex", val] => {
             cs.spec.body_tex = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: body_tex {val}"))
         }
         ["character", "head", val] => {
             cs.spec.head = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: head {val}"))
         }
         ["character", "head_tex", val] => {
             cs.spec.head_tex = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: head_tex {val}"))
         }
         ["character", "armor", val] => {
             cs.spec.armor = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: armor {val}"))
         }
         ["character", "headgear", val] => {
             cs.spec.headgear = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: headgear {val}"))
         }
         ["character", "rhand", val] => {
             cs.spec.rhand = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: rhand {val}"))
         }
         ["character", "lhand", val] => {
             cs.spec.lhand = (!val.eq_ignore_ascii_case("none")).then(|| (*val).to_string());
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: lhand {val}"))
         }
         ["character", "hook", node, mdl] => {
@@ -3325,13 +3433,13 @@ pub(crate) fn handle_command(
                     .custom_hooks
                     .push(((*node).to_string(), (*mdl).to_string()));
             }
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!("ok: hook {node} = {mdl}"))
         }
         ["character", "compare", toggle] => {
             cs.compare_vanilla =
                 matches!(toggle.to_ascii_lowercase().as_str(), "on" | "1" | "true");
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some(format!(
                 "ok: vanilla compare {}",
                 if cs.compare_vanilla { "on" } else { "off" }
@@ -3349,7 +3457,7 @@ pub(crate) fn handle_command(
             kjk_game::scene::set_character_detail(tier);
             kjk_game::scene::set_texture_detail(tier);
             cs.lod_override = label.to_string();
-            cs.pending_reload = Some(PendingAction::CharacterLod);
+            cs.ask_reload(PendingAction::CharacterLod);
             Some(format!("ok: lod {label}"))
         }
         ["shot", "triptych", rest @ ..] => {
@@ -3390,7 +3498,10 @@ pub(crate) fn handle_command(
                 step: 0,
                 pending_ticket: None,
             });
-            Some(format!("ok: triptych queued -> {} ({w}x{h})", out.display()))
+            Some(format!(
+                "ok: triptych queued -> {} ({w}x{h})",
+                out.display()
+            ))
         }
         ["__triptych", out_path, w_str, h_str] => {
             let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else {
@@ -3475,6 +3586,7 @@ pub(crate) fn handle_command(
             "stop" | "off" => {
                 cs.reel.active = false;
                 cs.pending_reel_clip = None;
+                cs.resumes_clip = false;
                 Some("ok: showcase reel stopped".into())
             }
             "next" => match cs.step_reel(1) {
@@ -3490,14 +3602,13 @@ pub(crate) fn handle_command(
                     Ok(msg) => Some(msg),
                     Err(why) => Some(why),
                 },
-                None => Some(
-                    "usage: clip reel [action|move|saber|emote|next|prev|stop]".into(),
-                ),
+                None => Some("usage: clip reel [action|move|saber|emote|next|prev|stop]".into()),
             },
         },
         ["clip", name, rest @ ..] => {
             cs.reel.active = false;
             cs.pending_reel_clip = None;
+            cs.resumes_clip = false;
             if let Some(t) = rest.first().and_then(|s| s.parse::<f32>().ok()) {
                 cs.clip_time = t.max(0.0);
                 cs.clip_playing = false;
@@ -3547,6 +3658,10 @@ pub(crate) fn handle_command(
                 if on { "on" } else { "off" }
             ))
         }
+        ["face", rest @ ..] => {
+            let scene = content.map(|content| &**content);
+            Some(crate::face_cmd::command(rest, cs, scene))
+        }
         ["eyelids", gain, max_deg] => match (gain.parse::<f32>(), max_deg.parse::<f32>()) {
             (Ok(g), Ok(m)) if g.is_finite() && m.is_finite() => {
                 cs.eyelid_override = Some((g, m));
@@ -3579,7 +3694,7 @@ pub(crate) fn handle_command(
         ["physics", "reset"] => {
             cs.impulse = None;
             cs.wind_x = 0.0;
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
             Some("ok: physics reset".into())
         }
         ["physics", "wind", val] => match val.parse::<f32>() {
@@ -3945,7 +4060,7 @@ pub(crate) fn run_builder_command(
                 cs.spec.body_tex = None;
                 cs.spec.armor = None;
             }
-            cs.pending_reload = Some(PendingAction::CharacterOnly);
+            cs.ask_reload(PendingAction::CharacterOnly);
 
             let export_json = serde_json::json!({
                 "out_dir": out_dir,
@@ -4022,7 +4137,9 @@ pub(crate) fn run_pending_commands(
     if let Some(reel_clip) = cs.pending_reel_clip.take()
         && let Some(ref mut content_res) = content
     {
-        cs.clip_time = 0.0;
+        if !std::mem::take(&mut cs.resumes_clip) {
+            cs.clip_time = 0.0;
+        }
         let scene = &mut *content_res.bypass_change_detection().0;
         match apply_clip_live(
             &mut commands,
@@ -4114,6 +4231,8 @@ pub(crate) fn character_panel(
             });
         });
     }
+
+    crate::creator::panel(root, state, cs);
 
     egui::Panel::right("character_preview_panel")
         .default_size(336.0)
@@ -4262,8 +4381,10 @@ pub(crate) fn character_panel(
                 ui.separator();
                 draw_animation_section(ui, state, cs);
 
-                ui.separator();
-                crate::mpfb::draw_mpfb_section(ui, state, cs);
+                if !cs.creator.is_active() {
+                    ui.separator();
+                    crate::mpfb::draw_mpfb_section(ui, state, cs);
+                }
 
                 ui.separator();
                 ui.collapsing("Camera & Stage", |ui| {
@@ -4285,6 +4406,16 @@ pub(crate) fn character_panel(
                         }
                         if ui.small_button("Classic").clicked() {
                             state.pending_commands.push("lighting classic".into());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for set in light_sets::all() {
+                            let on = cs.light_set == set.name;
+                            if ui.selectable_label(on, set.label).clicked() && !on {
+                                state
+                                    .pending_commands
+                                    .push(format!("light_set {}", set.name));
+                            }
                         }
                     });
                     let mut yaw = cs.light_yaw_deg;
@@ -4460,7 +4591,7 @@ fn apply_repro_snapshot(
             cs.mpfb.active_female = is_fem;
         }
         cs.pending_repro = Some(snap);
-        cs.pending_reload = Some(PendingAction::CharacterOnly);
+        cs.ask_reload(PendingAction::CharacterOnly);
         return "ok: repro switching character and applying snapshot".into();
     }
     apply_repro_now(
@@ -4502,6 +4633,11 @@ fn apply_repro_now(
         && (cs.light_yaw_deg - lyaw).abs() > 0.05
     {
         state.pending_commands.push(format!("light_yaw {lyaw:.1}"));
+    }
+    if let Some(set) = &snap.light_set
+        && !cs.light_set.eq_ignore_ascii_case(set)
+    {
+        state.pending_commands.push(format!("light_set {set}"));
     }
     if let Some(ss) = snap.self_shadow
         && cs.self_shadow != ss
@@ -4548,6 +4684,7 @@ fn apply_repro_now(
     // Apply exact clip paused at the reported timestamp so the bug frame is locked.
     cs.reel.active = false;
     cs.pending_reel_clip = None;
+    cs.resumes_clip = false;
     cs.clip_speed = snap.speed;
     cs.clip_time = snap.time_s;
     cs.clip_playing = false;
@@ -4569,7 +4706,10 @@ fn apply_repro_now(
             "ok: repro applied ({msg} @ {:.3}s, f={}, cam d={:.2} y={:.1} p={:.1})",
             snap.time_s, snap.frame_30fps, cs.orbit_distance, cs.orbit_yaw_deg, cs.orbit_pitch_deg
         ),
-        Err(why) => format!("repro applied view/morphs, clip '{}' error: {why}", snap.clip),
+        Err(why) => format!(
+            "repro applied view/morphs, clip '{}' error: {why}",
+            snap.clip
+        ),
     }
 }
 
@@ -4577,11 +4717,7 @@ fn apply_repro_now(
 /// Studio sidebar: Now Playing + scrubber, one-click Showcase Reels, slow-mo
 /// speed presets, natural-language search with dual human-name + raw-ID rows,
 /// and collapsible `.lip` voice preview.
-fn draw_animation_section(
-    ui: &mut egui::Ui,
-    state: &mut EditorState,
-    cs: &mut CharacterState,
-) {
+fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut CharacterState) {
     egui::CollapsingHeader::new("Animation & Action Reel")
         .id_salt("character_animation_action_reel")
         .default_open(true)
@@ -5352,6 +5488,7 @@ pub mod probes {
             affected_by_fog: false,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         }
     }
 

@@ -1,12 +1,14 @@
 //! Binary TPC texture writer with mipmap generation (including normal-map
 //! renormalization), pure-Rust DXT1 (BC1) / DXT5 (BC3) block compression,
-//! uncompressed formats, and appended ASCII TXI footers.
+//! uncompressed formats, and appended ASCII TXI footers. It also writes kjk's
+//! own BC5 and BC7 files. The BC5 encoder is here. The BC7 encoder is a large
+//! library, so the caller brings it (`TpcExtras::bc7`).
 //!
 //! Mirrors [`crate::texture::Texture::parse_tpc`] and [`crate::dxt::decode`]
 //! with zero external image or GPU dependencies.
 
 use crate::FormatError;
-use crate::texture::PixelFormat;
+use crate::texture::{CHECKSUM_AT, PixelFormat, pixel_checksum};
 
 const FORMAT: &str = "TPC";
 const TPC_HEADER_LEN: usize = 128;
@@ -39,6 +41,23 @@ impl TpcWriteOptions {
     }
 }
 
+/// A BC7 encoder: RGBA8 pixels, width and height in, 16-byte blocks out. Width
+/// and height need not be multiples of 4.
+pub type Bc7Encoder<'a> = &'a dyn Fn(&[u8], usize, usize) -> Vec<u8>;
+
+/// What `write_tpc_with` can do beyond `TpcWriteOptions`.
+#[derive(Clone, Copy, Default)]
+pub struct TpcExtras<'a> {
+    /// Needed for `PixelFormat::Bc7`, unused otherwise.
+    pub bc7: Option<Bc7Encoder<'a>>,
+    /// Scale the alpha of every smaller level, so that the share of its texels
+    /// above this alpha (0 to 1) stays that of the first level. For a texture
+    /// drawn as a cut-out: hair, a fence, leaves.
+    pub coverage: Option<f32>,
+    /// Leave out the largest levels until no side is longer than this.
+    pub max_side: Option<usize>,
+}
+
 fn unsupported(what: String) -> FormatError {
     FormatError::Unsupported {
         format: FORMAT,
@@ -52,6 +71,17 @@ pub fn write_tpc(
     height: usize,
     rgba_top_down: &[u8],
     options: &TpcWriteOptions,
+) -> Result<Vec<u8>, FormatError> {
+    write_tpc_with(width, height, rgba_top_down, options, &TpcExtras::default())
+}
+
+/// `write_tpc` with the choices of `TpcExtras`.
+pub fn write_tpc_with(
+    width: usize,
+    height: usize,
+    rgba_top_down: &[u8],
+    options: &TpcWriteOptions,
+    extras: &TpcExtras,
 ) -> Result<Vec<u8>, FormatError> {
     if width == 0 || height == 0 {
         return Err(unsupported(format!("{width}x{height} image")));
@@ -77,16 +107,24 @@ pub fn write_tpc(
         .header_key
         .unwrap_or_else(|| compute_header_key(rgba_top_down, options.format));
 
+    // BC5 has room for red and green only, so it can hold nothing but normals.
+    let normal_map = options.normal_map || options.format == PixelFormat::Bc5;
+    let bc7 = match (options.format, extras.bc7) {
+        (PixelFormat::Bc7, None) => return Err(unsupported("BC7 without an encoder".into())),
+        (_, encoder) => encoder,
+    };
+
     // Build top-down RGBA mip chain.
     let mut mips: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    let mip0 = if options.normal_map {
+    let mip0 = if normal_map {
         renormalize_normal_rgba(rgba_top_down)
     } else {
         rgba_top_down.to_vec()
     };
     mips.push((width, height, mip0));
 
-    if options.mipmaps {
+    let max_side = extras.max_side.unwrap_or(usize::MAX).max(1);
+    if options.mipmaps || width.max(height) > max_side {
         while let Some(&(w, h, _)) = mips.last() {
             if w == 1 && h == 1 {
                 break;
@@ -94,7 +132,7 @@ pub fn write_tpc(
             let nw = (w / 2).max(1);
             let nh = (h / 2).max(1);
             let prev = &mips.last().expect("non-empty").2;
-            let next = downsample_rgba(prev, w, h, nw, nh, options.normal_map);
+            let next = downsample_rgba(prev, w, h, nw, nh, normal_map);
             mips.push((nw, nh, next));
             if mips.len() == 255 {
                 break;
@@ -102,12 +140,23 @@ pub fn write_tpc(
         }
     }
 
+    if let Some(cutoff) = extras.coverage {
+        keep_coverage(&mut mips, cutoff);
+    }
+    mips.retain(|&(w, h, _)| w.max(h) <= max_side);
+    if !options.mipmaps {
+        mips.truncate(1);
+    }
+    let (width, height) = (mips[0].0, mips[0].1);
+
     let mip_count = mips.len();
-    let compressed = matches!(options.format, PixelFormat::Dxt1 | PixelFormat::Dxt5);
+    let compressed = options.format.block_bytes().is_some();
     let encoding: u8 = match options.format {
         PixelFormat::Grey8 => 1,
         PixelFormat::Rgb8 | PixelFormat::Dxt1 => 2,
         PixelFormat::Rgba8 | PixelFormat::Dxt5 => 4,
+        PixelFormat::Bc5 => 5,
+        PixelFormat::Bc7 => 7,
     };
     let first_size = if compressed {
         options.format.size(width, height) as u32
@@ -146,6 +195,18 @@ pub fn write_tpc(
             PixelFormat::Dxt5 => {
                 encode_dxt5_into(&bottom_up, *mw, *mh, &mut pixel_data);
             }
+            PixelFormat::Bc5 => pixel_data.extend(encode_bc5(&bottom_up, *mw, *mh)),
+            PixelFormat::Bc7 => {
+                let blocks = bc7.map_or_else(Vec::new, |encode| encode(&bottom_up, *mw, *mh));
+                let expected = options.format.size(*mw, *mh);
+                if blocks.len() != expected {
+                    return Err(unsupported(format!(
+                        "BC7 encoder output of {} bytes, expected {expected}",
+                        blocks.len()
+                    )));
+                }
+                pixel_data.extend(blocks);
+            }
         }
     }
 
@@ -158,6 +219,9 @@ pub fn write_tpc(
     header[10..12].copy_from_slice(&(height as u16).to_le_bytes());
     header[12] = encoding;
     header[13] = mip_count as u8;
+    if options.format.is_modern() {
+        header[CHECKSUM_AT].copy_from_slice(&pixel_checksum(&pixel_data).to_le_bytes());
+    }
     out.extend_from_slice(&header);
     out.extend_from_slice(&pixel_data);
     out.extend_from_slice(txi_bytes);
@@ -166,7 +230,10 @@ pub fn write_tpc(
 }
 
 fn compute_header_key(rgba: &[u8], format: PixelFormat) -> f32 {
-    if !matches!(format, PixelFormat::Rgba8 | PixelFormat::Dxt5) {
+    if !matches!(
+        format,
+        PixelFormat::Rgba8 | PixelFormat::Dxt5 | PixelFormat::Bc7
+    ) {
         return 1.0;
     }
     let count = rgba.len() / 4;
@@ -180,6 +247,63 @@ fn compute_header_key(rgba: &[u8], format: PixelFormat) -> f32 {
         .map(|px| u64::from(px[3]))
         .sum();
     (sum as f64 / (count as f64 * 255.0)) as f32
+}
+
+/// The share of texels in an alpha histogram whose alpha, times `scale`, is
+/// above `cutoff`.
+fn covered(histogram: &[u32; 256], scale: f32, cutoff: f32) -> f32 {
+    let total: u64 = histogram.iter().map(|&n| u64::from(n)).sum();
+    let above: u64 = (histogram.iter().enumerate())
+        .filter(|&(alpha, _)| scaled_alpha(alpha as u8, scale) as f32 > cutoff * 255.0)
+        .map(|(_, &n)| u64::from(n))
+        .sum();
+    above as f32 / total.max(1) as f32
+}
+
+fn scaled_alpha(alpha: u8, scale: f32) -> u8 {
+    (f32::from(alpha) * scale).round().clamp(0.0, 255.0) as u8
+}
+
+fn alpha_histogram(rgba: &[u8]) -> [u32; 256] {
+    let mut histogram = [0u32; 256];
+    for px in rgba.as_chunks::<4>().0 {
+        histogram[usize::from(px[3])] += 1;
+    }
+    histogram
+}
+
+/// Scales the alpha of every level after the first, so that the share of its
+/// texels above `cutoff` is as near as it can be to the first level's. A level
+/// is scaled up or down, by at most four times.
+fn keep_coverage(mips: &mut [(usize, usize, Vec<u8>)], cutoff: f32) {
+    let Some(((_, _, first), rest)) = mips.split_first_mut() else {
+        return;
+    };
+    let target = covered(&alpha_histogram(first), 1.0, cutoff);
+    if target <= 0.0 || target >= 1.0 {
+        return;
+    }
+    for (_, _, level) in rest {
+        let histogram = alpha_histogram(level);
+        let miss = |scale: f32| (covered(&histogram, scale, cutoff) - target).abs();
+        // 1 comes first, so a level that no scale improves stays as it is.
+        // 201 scales from a quarter to four, each 1.4% over the one before.
+        let scales = std::iter::successors(Some(0.25f32), |scale| Some(scale * 1.013_959_5));
+        // How far a scale is from 1, the same for a half and for two.
+        let far = |scale: f32| scale.max(1.0 / scale);
+        let mut best = (1.0, miss(1.0));
+        for scale in scales.take(201) {
+            let missed = miss(scale);
+            if missed < best.1 || (missed == best.1 && far(scale) < far(best.0)) {
+                best = (scale, missed);
+            }
+        }
+        if best.0 != 1.0 {
+            for px in level.as_chunks_mut::<4>().0 {
+                px[3] = scaled_alpha(px[3], best.0);
+            }
+        }
+    }
 }
 
 fn flip_vertical(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
@@ -661,4 +785,117 @@ fn encode_alpha_block(alphas: &[u8; 16]) -> [u8; 8] {
     }
     let _ = best_err;
     best_block
+}
+
+/// How many threads a texture is encoded on: every core but at most 8, so that
+/// a script that compiles many textures leaves room for other work.
+pub fn encode_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Encodes the red and green of an RGBA8 image as BC5 blocks, on several
+/// threads.
+pub fn encode_bc5(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let (across, down) = (width.div_ceil(4), height.div_ceil(4));
+    let mut out = vec![0u8; across * down * 16];
+    let rows_each = down.div_ceil(encode_threads()).max(1);
+    std::thread::scope(|scope| {
+        for (part, band) in out.chunks_mut(across * 16 * rows_each).enumerate() {
+            scope.spawn(move || {
+                let mut texels = [[0u8; 4]; 16];
+                for (at, block) in band.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let by = part * rows_each + at / across;
+                    extract_block(rgba, width, height, at % across, by, &mut texels);
+                    let red = encode_channel_block(&texels.map(|texel| texel[0]));
+                    let green = encode_channel_block(&texels.map(|texel| texel[1]));
+                    block[..8].copy_from_slice(&red);
+                    block[8..].copy_from_slice(&green);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// The place of each texel on the 8-step ramp from `high` to `low` (0 is
+/// `high`, 7 is `low`), and the sum of the squared errors.
+fn place_on_ramp(values: &[f32; 16], high: f32, low: f32) -> ([u8; 16], f32) {
+    let per_step = (high - low) / 7.0;
+    let mut places = [0u8; 16];
+    let mut error = 0.0;
+    for (place, value) in places.iter_mut().zip(values) {
+        let step = ((high - value) / per_step).round().clamp(0.0, 7.0);
+        let miss = value - (high - step * per_step);
+        *place = step as u8;
+        error += miss * miss;
+    }
+    (places, error)
+}
+
+/// One channel's 8 bytes of a BC5 block. The two ends of the ramp are fitted by
+/// least squares and then searched one step around. Normal maps are smooth, so
+/// the 8-step ramp is always the better of the format's two.
+fn encode_channel_block(channel: &[u8; 16]) -> [u8; 8] {
+    let (min, max) = (channel.iter()).fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if min == max {
+        // Equal ends select the other ramp, whose first step is the end itself.
+        return [min, max, 0, 0, 0, 0, 0, 0];
+    }
+    let values = channel.map(f32::from);
+    let mut best = (max, min);
+    let (mut places, mut error) = place_on_ramp(&values, f32::from(max), f32::from(min));
+    for _ in 0..3 {
+        if error == 0.0 {
+            break;
+        }
+        // The ends that fit these places best.
+        let (mut aa, mut ab, mut bb, mut ax, mut bx) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for (&place, value) in places.iter().zip(&values) {
+            let b = f32::from(place) / 7.0;
+            let a = 1.0 - b;
+            aa += a * a;
+            ab += a * b;
+            bb += b * b;
+            ax += a * value;
+            bx += b * value;
+        }
+        let det = aa * bb - ab * ab;
+        let (high, low) = if det.abs() > 1e-6 {
+            ((bb * ax - ab * bx) / det, (aa * bx - ab * ax) / det)
+        } else {
+            (f32::from(best.0), f32::from(best.1))
+        };
+        let mut better = false;
+        for dh in -1i32..=1 {
+            for dl in -1i32..=1 {
+                let high = (high.round() as i32 + dh).clamp(0, 255);
+                let low = (low.round() as i32 + dl).clamp(0, 255);
+                if high <= low {
+                    continue;
+                }
+                let (tried, missed) = place_on_ramp(&values, high as f32, low as f32);
+                if missed < error {
+                    (best, places, error) = ((high as u8, low as u8), tried, missed);
+                    better = true;
+                }
+            }
+        }
+        if !better {
+            break;
+        }
+    }
+    let mut bits = 0u64;
+    for (texel, &place) in places.iter().enumerate() {
+        // Index 0 is the high end, 1 the low end, and 2 to 7 lie between.
+        let index = match place {
+            0 => 0,
+            7 => 1,
+            between => u64::from(between) + 1,
+        };
+        bits |= index << (3 * texel);
+    }
+    let bits = bits.to_le_bytes();
+    [
+        best.0, best.1, bits[0], bits[1], bits[2], bits[3], bits[4], bits[5],
+    ]
 }

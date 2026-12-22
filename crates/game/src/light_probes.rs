@@ -749,7 +749,9 @@ impl Pixels {
                     .collect()
             }
             Encoding::Bc1 | Encoding::Bc1Holes => bytes(dxt::decode(data, width, height, false)?),
-            Encoding::Bc3 => bytes(dxt::decode(data, width, height, true)?),
+            Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => bytes(
+                asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?,
+            ),
         };
         (rgb.len() == width * height).then_some(Pixels {
             width,
@@ -1435,6 +1437,8 @@ fn cache_key(
             Encoding::Bc1Holes => 2,
             Encoding::Bc3 => 3,
             Encoding::Rgba16Float => 4,
+            Encoding::Bc5 => 5,
+            Encoding::Bc7 => 6,
         }]);
         hasher.update(&[
             u8::from(tex.facts.alpha),

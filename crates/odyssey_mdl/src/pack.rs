@@ -21,9 +21,10 @@ use crate::coord::{
 };
 use crate::glb::GlbDocument;
 use crate::mesh_ops::{
-    FACIAL_LOCK_BONES, PreparedMesh, SimplifyConfig, apply_backface_offset, bake_dangly_curved_rim,
-    compute_tangent_basis, compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache,
-    partition_skin_mesh, simplify_prepared_mesh,
+    FACE_BONE_PREFIX, FACE_DRIVER_BONES, FACE_LOCK_PLACES, FACIAL_LOCK_BONES, PreparedMesh,
+    SimplifyConfig, apply_backface_offset, bake_dangly_curved_rim, compute_tangent_basis,
+    compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache, partition_skin_mesh,
+    simplify_prepared_mesh_locked,
 };
 use crate::sidecar::{LightMeta, MeshKind, MeshMeta, Sidecar};
 use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
@@ -351,9 +352,17 @@ pub fn pack_in_memory(
     // Build lookup from node name -> draft index, and compute draft KOTOR world transforms.
     let mut name_to_draft: HashMap<String, usize> = HashMap::new();
     let mut facial_locked_nodes: HashSet<u16> = HashSet::new();
+    let mut face_bones: HashSet<u16> = HashSet::new();
+    let locks = (sidecar.lod.as_ref()).map_or(&[][..], |lod| lod.lock_bones.as_slice());
     for (i, n) in draft_nodes.iter().enumerate() {
         let lower = n.name.to_ascii_lowercase();
-        if FACIAL_LOCK_BONES.contains(&lower.as_str())
+        if lower.starts_with(FACE_BONE_PREFIX)
+            && let Ok(di) = u16::try_from(i)
+        {
+            face_bones.insert(di);
+        }
+        if (FACIAL_LOCK_BONES.contains(&lower.as_str())
+            || locks.iter().any(|name| name.eq_ignore_ascii_case(&lower)))
             && let Ok(di) = u16::try_from(i)
         {
             facial_locked_nodes.insert(di);
@@ -486,9 +495,26 @@ pub fn pack_in_memory(
             } else {
                 simp.target_ratio
             };
-            prepared = simplify_prepared_mesh(
+            // A face on `fx_` bones keeps its lips and the rims of its eyelids whole.
+            let on_face_bones = (prepared.skin_node_indices.iter())
+                .zip(&prepared.skin_weights)
+                .any(|(nodes, weights)| {
+                    (0..4).any(|k| weights[k] > 0.0 && face_bones.contains(&nodes[k]))
+                });
+            let kept_whole: Vec<(Vec3, f32)> = (FACE_LOCK_PLACES.iter())
+                .filter(|_| on_face_bones)
+                .filter_map(|&(name, radius)| {
+                    let at = draft_worlds[*name_to_draft.get(name)?].w_axis.truncate();
+                    Some((target_world.inverse().transform_point3(at), radius))
+                })
+                .collect();
+            prepared = simplify_prepared_mesh_locked(
                 &prepared,
                 &facial_locked_nodes,
+                |at| {
+                    (kept_whole.iter())
+                        .any(|(place, radius)| place.distance(Vec3::from_array(at)) <= *radius)
+                },
                 is_dangly,
                 SimplifyConfig {
                     target_ratio: ratio,
@@ -552,6 +578,19 @@ pub fn pack_in_memory(
                 skin_splits += partitions.len() - 1;
             }
 
+            // The tangents come from the whole mesh. Were they computed for each partition, a
+            // vertex on a border would miss the triangles on the other side of it, and the
+            // normal map would show the border as a seam.
+            let whole_basis = want_tangents.then(|| {
+                compute_tangent_basis(
+                    &prepared.positions,
+                    &prepared.normals,
+                    &prepared.uv1,
+                    &prepared.triangles,
+                )
+                .0
+            });
+
             for (part_i, part) in partitions.into_iter().enumerate() {
                 let part_name = if part_i == 0 {
                     node_name.clone()
@@ -564,13 +603,10 @@ pub fn pack_in_memory(
                         part.mesh.positions.len()
                     ));
                 }
-                if want_tangents {
-                    let (basis, _) = compute_tangent_basis(
-                        &part.mesh.positions,
-                        &part.mesh.normals,
-                        &part.mesh.uv1,
-                        &part.mesh.triangles,
-                    );
+                if let Some(whole) = &whole_basis {
+                    let basis = (part.source.iter())
+                        .map(|&vertex| whole[vertex as usize])
+                        .collect();
                     tangent_basis_map.insert(part_name.to_ascii_lowercase(), basis);
                 }
                 let mdl_mesh = build_mdl_mesh(&part.mesh, meta, &diffuse_tex, &lightmap_tex, None);
@@ -877,6 +913,15 @@ fn build_draft_node_tree(
             }
         }
 
+        // The bones that a face file reads stay, although the stock eyeballs and eyelids are
+        // rendered leaf meshes that a new head replaces.
+        if (glb.root.nodes.iter())
+            .filter_map(|gnode| gnode.name.as_deref())
+            .any(|name| name.to_ascii_lowercase().starts_with(FACE_BONE_PREFIX))
+        {
+            ref_bones.extend(FACE_DRIVER_BONES.iter().map(|name| (*name).to_string()));
+        }
+
         // Inherit the entire skeleton, hook, and interior hierarchy verbatim from reference.
         // Only rendered leaf mesh nodes not present in the replacement GLB are omitted
         // (they are replaced by the GLB's own mesh nodes below).
@@ -1027,6 +1072,58 @@ fn build_draft_node_tree(
                 mesh: None,
             });
             next_num = next_num.saturating_add(1);
+        }
+
+        // Attach the face bones (`fx_00` and so on) that the reference does not have, at the
+        // place the GLB gives them. Without them, the vertices they move would hang on nothing.
+        let mut new_bones: Vec<usize> = (glb.root.nodes.iter().enumerate())
+            .filter(|(_, gnode)| {
+                gnode.mesh.is_none()
+                    && gnode.name.as_deref().is_some_and(|name| {
+                        let key = name.to_ascii_lowercase();
+                        key.starts_with(FACE_BONE_PREFIX) && !by_name.contains_key(&key)
+                    })
+            })
+            .map(|(gi, _)| gi)
+            .collect();
+        while !new_bones.is_empty() {
+            let left = new_bones.len();
+            new_bones.retain(|&gi| {
+                let gnode = &glb.root.nodes[gi];
+                let name = gnode.name.clone().unwrap_or(String::new());
+                let key = name.to_ascii_lowercase();
+                let parent = (sidecar_node_parents.get(&key))
+                    .cloned()
+                    .flatten()
+                    .or_else(|| glb.root.nodes[gltf_parents[gi]?].name.clone());
+                let Some(&parent) = parent.and_then(|p| by_name.get(&p.to_ascii_lowercase()))
+                else {
+                    return true;
+                };
+                let (t, r, _) = gnode.trs();
+                by_name.insert(key, draft.len());
+                draft.push(DraftNode {
+                    name,
+                    parent: Some(parent),
+                    number: next_num,
+                    animated: true,
+                    flags: FLAG_HEADER,
+                    position: gltf_to_kotor_vec3(t),
+                    orientation: gltf_xyzw_to_kotor_wxyz(r),
+                    controllers: Vec::new(),
+                    light: None,
+                    mesh: None,
+                });
+                next_num = next_num.saturating_add(1);
+                false
+            });
+            if new_bones.len() == left {
+                let name = glb.root.nodes[new_bones[0]].name.as_deref();
+                return Err(format!(
+                    "face bone {:?} has no parent in the reference skeleton",
+                    name.unwrap_or("?")
+                ));
+            }
         }
     } else if !sidecar.nodes.is_empty() {
         // First pass: register all sidecar nodes (preserving order & empty hooks).

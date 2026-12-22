@@ -461,6 +461,37 @@ pub const TEXTURE_DETAIL_HIGH: &str = "High";
 pub const TEXTURE_DETAIL_HELP: &str = "Sets the maximum mip level kept for 3D scene and character textures. Medium caps diffuse textures at 2K and PBR maps at 1K; Low caps diffuse at 1K and PBR maps at 512. Menus, HUD and lightmaps always stay full resolution.
 
 A change applies when the next area loads.";
+pub const CHARACTER_TEXTURES_AUTO: &str = "Auto";
+pub const CHARACTER_TEXTURES_1024: &str = "1024";
+pub const CHARACTER_TEXTURES_2048: &str = "2048";
+pub const CHARACTER_TEXTURES_4096: &str = "4096";
+pub const TEXTURE_HEADS: &str = "Head Textures";
+pub const TEXTURE_HEADS_HELP: &str = "Sets the largest size of the textures of characters' heads, including their eyes and teeth.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
+pub const TEXTURE_BODIES: &str = "Body Textures";
+pub const TEXTURE_BODIES_HELP: &str = "Sets the largest size of the textures of characters' bodies and clothes.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
+pub const TEXTURE_HAIR: &str = "Hair Textures";
+pub const TEXTURE_HAIR_HELP: &str = "Sets the largest size of the textures of characters' hair, brows and eyelashes. It counts for characters whose hair has a texture of its own, made for Enhanced lighting.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
 pub const OVERLAY_KEY: &str = "External Overlay Key";
 pub const OVERLAY_OFF: &str = "Off";
 pub const OVERLAY_INSERT: &str = "Insert";

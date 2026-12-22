@@ -5,6 +5,7 @@
 //! mods compiled and contract-checked through `odyssey_mdl`.
 
 pub mod body;
+pub mod dressing;
 pub mod equip;
 pub mod glb_out;
 pub mod head;
@@ -13,6 +14,7 @@ pub mod notice;
 pub mod recipe;
 pub mod soft_body;
 pub mod textures;
+pub mod wardrobe;
 
 use std::fmt::Write as _;
 use std::fs;

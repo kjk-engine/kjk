@@ -14,6 +14,7 @@ import bevy_pbr::prepass::io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(HAIR_SURFACE) import kjk::odyssey_hair_cut::{hair_alpha, hair_kept, hair_samples};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -137,16 +138,33 @@ fn cut(in: VertexOutput, front: bool) {
 } @else {
 @if(CUT_ZERO_ALPHA) {
     let alpha = coverage(in);
+@if(HAIR_SURFACE) {
+@if(VERTEX_UVS_A) {
+    let hair_a = hair_alpha(alpha, params.glow.w, vec2<f32>(textureDimensions(base_texture)), dpdx(in.uv), dpdy(in.uv));
+} @else {
+    let hair_a = alpha;
+}
+@if(!A2C_PREPASS) {
+    if cut_away || side_off || !hair_kept(hair_a) {
+        discard;
+    }
+}
+}
 @if(A2C_PREPASS) {
+@if(HAIR_SURFACE) {
+    let sharpened = hair_samples(hair_a, fwidth(hair_a));
+} @else {
     let sharpened = clamp(
         (alpha - PUNCH_THROUGH_CUT) / max(fwidth(alpha), 1e-4) + 0.5,
         0.0,
         1.0,
     );
+}
     if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
-} @else {
+}
+@if(!A2C_PREPASS && !HAIR_SURFACE) {
     if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }

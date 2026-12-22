@@ -193,7 +193,6 @@ pub(crate) struct RoomMeasure {
 
 /// Each room's level from the lightmaps of `scene` (`RoomMeasure`).
 fn measure_rooms(scene: &LoadedScene) -> Vec<RoomMeasure> {
-    use asset_odyssey::texture::Encoding;
     let luma = |texture: &asset_odyssey::texture::TextureIr| -> Option<Vec<f32>> {
         // Its first level no wider or taller than 128 texels.
         let size = |level: usize| {
@@ -207,14 +206,7 @@ fn measure_rooms(scene: &LoadedScene) -> Vec<RoomMeasure> {
             .or(texture.mips.len().checked_sub(1))?;
         let (width, height) = size(level);
         let data = &texture.mips[level];
-        let rgba = match texture.encoding {
-            Encoding::Rgba8 => data.clone(),
-            Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
-            Encoding::Bc1 | Encoding::Bc1Holes => {
-                fmt_odyssey::dxt::decode(data, width, height, false)?
-            }
-            Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true)?,
-        };
+        let rgba = asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?;
         Some(
             rgba.as_chunks::<4>()
                 .0

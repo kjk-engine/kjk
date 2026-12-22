@@ -2,7 +2,7 @@
 //! All changes are on private copies, after the rigid rest corrections.
 use std::sync::Arc;
 
-use asset_odyssey::{anim::AnimationIr, model::ModelIr};
+use asset_odyssey::{anim::AnimationIr, face::Life, model::ModelIr};
 use bevy::math::Quat;
 use fmt_odyssey::ResType;
 use vfs::resolver::Resolver;
@@ -11,6 +11,9 @@ use vfs::resolver::Resolver;
 pub struct Settings {
     pub eyelids: Option<LidGain>,
     pub speech: bool,
+    /// How much the face of a head with a face file moves by itself
+    /// (`[face]`, docs/FACE.md).
+    pub life: Life,
 }
 
 /// Optional explicit LOD model stems from `[lod]` in `models/<base>.toml`,
@@ -59,7 +62,27 @@ pub fn parse(text: &str) -> Option<Settings> {
         .and_then(|s| s.get("coarticulation"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    Some(Settings { eyelids, speech })
+    // A number scales the movement. `true` and `false` turn it on and off.
+    let life = |key: &str| {
+        let value = doc.get("face").and_then(|face| face.get(key));
+        let on = value.and_then(|value| value.as_bool());
+        let amount = value.and_then(|value| {
+            let whole = value.as_integer().map(|whole| whole as f64);
+            value.as_float().or(whole)
+        });
+        (on.map(|on| if on { 1.0 } else { 0.0 }))
+            .or(amount.filter(|n| (0.0..=4.0).contains(n)).map(|n| n as f32))
+            .unwrap_or(1.0)
+    };
+    Some(Settings {
+        eyelids,
+        speech,
+        life: Life {
+            blink: life("blink"),
+            saccades: life("saccades"),
+            lid_follow: life("lid_follow"),
+        },
+    })
 }
 
 pub fn parse_lod(text: &str) -> LodNames {
@@ -90,14 +113,17 @@ fn owned_by_mod(resolver: &Resolver, model: &str, owner: &str) -> bool {
         || found.layer.name == format!("mod/{owner}")
 }
 
-pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
+/// The bytes of the file `models/<model>.<extension>`, from the mod that
+/// supplied the MDL. A model for a distance (`<model>_lod1`) without a file
+/// of its own uses the one of its base model.
+pub(crate) fn beside(resolver: &Resolver, model: &str, extension: &str) -> Option<Vec<u8>> {
     let name = model.to_ascii_lowercase();
     let base = base_model_name(&name);
     let (owner, bytes) = resolver
-        .mod_file(&format!("models/{name}.toml"))
+        .mod_file(&format!("models/{name}.{extension}"))
         .or_else(|| {
             (base != name)
-                .then(|| resolver.mod_file(&format!("models/{base}.toml")))
+                .then(|| resolver.mod_file(&format!("models/{base}.{extension}")))
                 .flatten()
         })?;
     if !owned_by_mod(resolver, &name, owner)
@@ -105,7 +131,11 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
     {
         return None;
     }
-    parse(std::str::from_utf8(&bytes.ok()?).ok()?)
+    bytes.ok()
+}
+
+pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
+    parse(std::str::from_utf8(&beside(resolver, model, "toml")?).ok()?)
 }
 
 pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {

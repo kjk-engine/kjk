@@ -1,11 +1,15 @@
-// Real-time human skin shading: curvature-aware hemoglobin SSS wrap, tileable
-// organic pore/micro-relief with LEADR/Toksvig roughness-fourth variance,
-// energy-conserving F0 = 0.028 dual-lobe specular (primary epidermis + sebum oil),
-// warm probe shadow fill, and directional-light-gated grazing peach-fuzz sheen.
+// Real-time human skin shading: light that spreads in the skin with a reach of
+// its own for red, green and blue, light that shines through thin parts,
+// tileable organic pore/micro-relief with LEADR/Toksvig roughness-fourth variance,
+// energy-conserving F0 = 0.028 dual-lobe specular (primary epidermis + sebum oil)
+// that recesses keep out, warm probe shadow fill, and directional-light-gated
+// grazing peach-fuzz sheen.
 //
 // Split out of `odyssey.wesl` and imported under `@if(HAS_PAINT_COAT)`.
 
-@if(HAS_PAINT_COAT) import kjk::odyssey_bindings::{LUMA, PBR_SPEC_CAP, PI};
+@if(HAS_PAINT_COAT) import kjk::odyssey_bindings::{
+    LUMA, PBR_SPEC_CAP, PI, face_wrinkles, maps, water_spectrum_sampler, wrinkle_texture
+};
 @if(HAS_PAINT_COAT) import kjk::odyssey_helpers::{safe_normalize};
 @if(HAS_PAINT_COAT) import kjk::odyssey_material_maps::{tangent_rejected};
 @if(HAS_PAINT_COAT) import kjk::tone::{decode_22};
@@ -26,6 +30,12 @@ var<private> skin_diffuse_n: vec3<f32>;
 var<private> skin_macro_n: vec3<f32>;
 // Dual-lobe sebum oil specular parameters: x = oil roughness, y = mix weight (`0..=0.5`).
 var<private> skin_oil: vec2<f32>;
+// How thin the body is here (`skin_thin`), from 0 to 1: ears, nostrils, fingers.
+var<private> skin_thin: f32;
+// The mesh's own normal, which says where a highlight is behind the surface.
+var<private> skin_geom_n: vec3<f32>;
+// How open a recess is to a mirrored light, from 0 to 1 (`skin_mirror_open`).
+var<private> skin_open: f32;
 
 // Human epidermis / sebum dielectric base reflectance (IOR ~ 1.40).
 const SKIN_F0: vec3<f32> = vec3<f32>(0.028);
@@ -97,8 +107,118 @@ fn skin_apply_micro(
     return SkinMicroOut(out_n, out_rough, out_cavity);
 }
 
-// Restrained, energy-balanced wavelength-dependent subsurface wrap for human skin
-// (subtle warm hemoglobin rolloff across the terminator without artificial orange outlines).
+// The slopes, the relief's occlusion and the variance of two samples of the
+// micro-relief (`skin_micro_twice`). `near` is the ordinary sample. `far` is one
+// at another scale, turned by `MICRO_TURN`. Their sum repeats nowhere that the
+// eye would find. `share` is how much of `far` is used, and at 0 the result is
+// `near` alone.
+const MICRO_TURN: vec2<f32> = vec2<f32>(0.7986, 0.6018);
+const MICRO_SCALE: f32 = 0.37;
+
+fn skin_micro_place(at: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        MICRO_TURN.x * at.x - MICRO_TURN.y * at.y,
+        MICRO_TURN.y * at.x + MICRO_TURN.x * at.y,
+    ) * MICRO_SCALE;
+}
+
+fn skin_micro_twice(near: vec4<f32>, far: vec4<f32>, share: f32) -> vec4<f32> {
+    let a = near.xy * 2.0 - vec2<f32>(1.0);
+    let b = far.xy * 2.0 - vec2<f32>(1.0);
+    let turned = vec2<f32>(
+        MICRO_TURN.x * b.x + MICRO_TURN.y * b.y,
+        MICRO_TURN.x * b.y - MICRO_TURN.y * b.x,
+    );
+    // The two together are as rough as the first alone.
+    let both = vec4<f32>((a * 0.76 + turned * 0.65) * 0.5 + vec2<f32>(0.5), 0.58 * near.zw + 0.42 * far.zw);
+    return mix(near, both, share);
+}
+
+// How deep each channel of the wrinkles' picture is at `u` across the face of
+// body `owner`. The character's left side has the larger `u`.
+fn skin_wrinkled(owner: u32, u: f32) -> vec4<f32> {
+    if owner >= 1024u {
+        return vec4<f32>(0.0);
+    }
+    let row = face_wrinkles[owner];
+    let left = smoothstep(0.46, 0.54, u);
+    return vec4<f32>(
+        mix(unpack2x16unorm(row.x).yx, unpack2x16unorm(row.x), left).x,
+        mix(unpack2x16unorm(row.y).yx, unpack2x16unorm(row.y), left).x,
+        mix(unpack2x16unorm(row.z).yx, unpack2x16unorm(row.z), left).x,
+        mix(unpack2x16unorm(row.w).yx, unpack2x16unorm(row.w), left).x,
+    );
+}
+
+// The wrinkles of depth `deep` at `uv`: xyz what they take from the normal,
+// and w how far down in a furrow the skin lies, from 0 to 1. The slope comes
+// from the picture's heights a texel, or half a pixel, to each side.
+fn skin_wrinkle_slope(
+    deep: vec4<f32>,
+    n: vec3<f32>,
+    uv: vec2<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+) -> vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(wrinkle_texture));
+    let reach = max(texel, 0.5 * max(abs(duv1), abs(duv2)));
+    let x0 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(reach.x, 0.0), duv1, duv2));
+    let x1 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(reach.x, 0.0), duv1, duv2));
+    let y0 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(0.0, reach.y), duv1, duv2));
+    let y1 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(0.0, reach.y), duv1, duv2));
+    let rise = vec2<f32>(x1 - x0, y1 - y0) * maps.kind_a.x / (2.0 * reach);
+    // The slope along the surface, from the slope along the picture.
+    let side1 = cross(dp2, n);
+    let side2 = cross(n, dp1);
+    let area = dot(dp1, side1);
+    if abs(area) < 1e-18 {
+        return vec4<f32>(0.0);
+    }
+    let slope = (dot(rise, duv1) * side1 + dot(rise, duv2) * side2) / area;
+    let steep = length(slope);
+    // Skin with shallow wrinkles gets as little of their shade (`WRINKLE_RELIEF` is 1.2 mm).
+    let shade = min(maps.kind_a.x / 0.0012, 1.0);
+    let down = clamp(dot(deep, vec4<f32>(1.0)) - 0.5 * (x0 + x1 + y0 + y1), 0.0, 1.0) * shade;
+    return vec4<f32>(slope * min(1.0, 1.2 / max(steep, 1e-4)), down);
+}
+
+// How open a recess of cavity `cavity` is to a light mirrored toward the eye.
+// A smooth surface mirrors one way only, so a recess hides its highlight sooner.
+fn skin_mirror_open(ndotv: f32, cavity: f32, roughness: f32) -> f32 {
+    return clamp(pow(ndotv + cavity, exp2(-16.0 * roughness - 1.0)) - 1.0 + cavity, 0.0, 1.0);
+}
+
+// `x` as skin takes light from an angle whose cosine it is. Away from the edge
+// of the light it is the cosine itself. Within `reach` of the edge the light
+// spreads past it, and none is won or lost much.
+fn skin_soft(x: vec3<f32>, reach: vec3<f32>) -> vec3<f32> {
+    let w = max(reach, vec3<f32>(1e-3));
+    let spread = (x + w) * (x + w) / (4.0 * w);
+    return select(select(spread, x, x >= w), vec3<f32>(0.0), x <= -w);
+}
+
+// How far past the light's edge red, green and blue light reach in skin with
+// `skin_sss` at 1.
+const SKIN_REACH: vec3<f32> = vec3<f32>(0.66, 0.29, 0.135);
+
+// Whether the skin takes any of a light toward `l` that it faces away from.
+fn skin_reached(l: vec3<f32>) -> bool {
+    return dot(skin_diffuse_n, l) > -SKIN_REACH.r * skin_params.x * skin_curv || skin_thin > 0.02;
+}
+
+// Where the shadow of a light toward `l` is looked for, on skin that faces away
+// from it. The light that shines through an ear has reached the ear's far side,
+// so the ear itself does not keep it out, and the head behind the ear does.
+fn skin_shadow_from(position: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    return position + l * (0.022 * skin_thin * smoothstep(0.0, 0.3, -dot(skin_geom_n, l)));
+}
+
+// How much of a light toward `l` the skin takes, as red, green and blue. Red
+// light travels the furthest in skin, about 3 times as far as green and 6 times
+// as far as blue. So it reaches the furthest past the light's edge, and it
+// blurs the small relief that green and blue still show.
 fn skin_diffuse_weight(
     n: vec3<f32>,
     l: vec3<f32>,
@@ -107,16 +227,24 @@ fn skin_diffuse_weight(
     sss: f32,
     curv: f32,
 ) -> vec3<f32> {
-    let ndotl = dot(n, l);
-    let sss_c = sss * curv;
-    let w = vec3<f32>(0.22, 0.09, 0.035) * sss_c + vec3<f32>(wrap_base);
-    let wrapped = clamp(
-        (vec3<f32>(ndotl) + w) / ((vec3<f32>(1.0) + w) * (vec3<f32>(1.0) + 0.35 * w)),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    let lit_keep = smoothstep(-0.32, 0.14, ndotl);
-    return wrapped * lit_keep;
+    let smooth_facing = dot(n, l);
+    let fine_facing = dot(skin_macro_n, l);
+    let facing = mix(vec3<f32>(smooth_facing), vec3<f32>(fine_facing), vec3<f32>(0.0, 0.40, 0.62) * min(sss * 1.8, 1.0));
+    let reach = SKIN_REACH * (sss * curv * (1.0 + 0.6 * skin_thin));
+    var taken = skin_soft(facing, reach);
+    if wrap_base > 0.0 {
+        taken = vec3<f32>(wrap_base) + (1.0 - wrap_base) * taken;
+    }
+    // A thin part glows when the light is behind it. Skin takes most of the
+    // green and the blue out of what passes through it.
+    if skin_thin > 0.004 {
+        let behind = max(-dot(skin_geom_n, l), 0.0);
+        let into_eye = max(dot(v, -normalize(l + skin_geom_n * 0.35)), 0.0);
+        let into_eye2 = into_eye * into_eye;
+        let glow = skin_thin * skin_thin * (0.24 * behind + 0.48 * into_eye2 * into_eye2) * min(sss * 1.8, 1.0);
+        taken = taken + glow * vec3<f32>(1.0, 0.42, 0.24);
+    }
+    return taken;
 }
 
 // Single dielectric GGX microfacet lobe at `SKIN_F0 = 0.028` (including NdotL).
@@ -159,12 +287,16 @@ fn skin_dual_lobe_spec(
     let omv2 = omv * omv;
     let omv5 = omv2 * omv2 * omv;
 
+    // A pore's wall may face a light that the skin around it faces away from.
+    // The skin then hides that light, as it does inside a nostril or a mouth.
+    let over_horizon = clamp(1.0 + 4.0 * dot(skin_geom_n, l), 0.0, 1.0);
+    let open = skin_open * over_horizon * over_horizon;
     let primary = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, primary_rough);
     if oil_mix <= 0.001 {
-        return primary;
+        return primary * open;
     }
     let oil = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, oil_rough);
-    return mix(primary, oil, oil_mix);
+    return mix(primary, oil, oil_mix) * open;
 }
 
 // Warm hemoglobin shadow-side tint for probe-lit interiors so shadow faces stay alive
@@ -173,6 +305,15 @@ fn skin_warm_probe_fill(probe_col: vec3<f32>, sss: f32) -> vec3<f32> {
     let shadow_factor = clamp(1.0 - dot(probe_col, LUMA), 0.0, 1.0);
     let warm = vec3<f32>(1.12, 0.94, 0.86);
     return probe_col * mix(vec3<f32>(1.0), warm, shadow_factor * sss * 0.22);
+}
+
+// How much of its surroundings a rough surface mirrors, by how directly it is
+// seen. This is Karis' fit of the usual table for rough reflections.
+fn rough_edge_mirror(f0: vec3<f32>, roughness: f32, ndotv: f32) -> vec3<f32> {
+    let r = roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a + r.zw;
+    return f0 * ab.x + max(ab.y, 0.0);
 }
 
 // Grazing velvet peach-fuzz sheen evaluated on macro `_n` (never tiled micro-normal)

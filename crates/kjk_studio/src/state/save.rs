@@ -635,6 +635,7 @@ pub(crate) fn commands_from_console(
             "talk",
             "speech",
             "eyelids",
+            "face",
             "physics",
             "debug",
         ];

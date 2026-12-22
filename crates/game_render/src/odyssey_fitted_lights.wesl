@@ -6,7 +6,7 @@ import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, shadows};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{scene_rays};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{
     RAY_CHARS, RAY_PROPS, RAY_REACH, RAY_ROOM_DOORS, RAY_START, near_cone_hits, ray_blocks_fitted,
-    ray_noise, ray_number
+    ray_layers, ray_noise, ray_number
 };
 import kjk::odyssey_light_list::{NO_OWNER};
 import kjk::odyssey_casters::{
@@ -16,6 +16,8 @@ import kjk::odyssey_casters::{
 import kjk::odyssey_shadows::{LEAST_SOURCE, SUN_RADIUS, box_occlusion, capsule_occlusion};
 import kjk::odyssey_brdf::{ggx_spec};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_params};
+@if(EYE_SURFACE) import kjk::odyssey_eye::{kind_diffuse_weight};
+@if(HAIR_SURFACE) import kjk::odyssey_hair::{HAIR_PASSED, kind_diffuse_weight};
 
 // Where each room's set `b` direct-light receiving scale starts (`fitted_lights::SCALES_AT`),
 // where the grid's cells start (`fitted_lights::CELLS_AT`), and the strongest colour a list holds.
@@ -117,12 +119,11 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
-            let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
-            if block >= 0.99 {
-                soft_block = 1.0;
+            let number = ray_number(hit.instance_custom_data, hit.geometry_index);
+            let block = ray_blocks_fitted(number, position, direction, distance, near, block_rooms);
+            soft_block = ray_layers(soft_block, block, number);
+            if soft_block >= 0.99 {
                 rayQueryConfirmIntersection(&query);
-            } else {
-                soft_block = max(soft_block, block);
             }
         }
         let hit = rayQueryGetCommittedIntersection(&query);
@@ -288,6 +289,11 @@ fn fitted_lights(
             given = colour * s_w * (falloff * cone * sun_mask);
         }
 }
+@if(EYE_SURFACE || HAIR_SURFACE) {
+        if has_normal {
+            given = colour * kind_diffuse_weight(toward) * (falloff * cone * sun_mask);
+        }
+}
         sum = sum + given;
         if do_spec && has_normal {
             let spec_sun_mask = select(1.0, spec_sunlit, radius >= SUN_RADIUS);
@@ -318,7 +324,11 @@ fn fitted_lights(
             }
             let source = max(atan(FITTED_SOURCE / max(ways[k].w, 1e-3)), LEAST_SOURCE);
             let kept = fitted_visibility(position, surface_normal, ways[k].xyz, ways[k].w, source, near, block_rooms);
+@if(HAIR_SURFACE) {
+            taken = taken + gives[k].xyz * ((1.0 - kept) * (1.0 - HAIR_PASSED));
+} @else {
             taken = taken + gives[k].xyz * (1.0 - kept);
+}
             traced = traced + gives[k].w;
         }
         // The lights not traced lose part of what the traced ones lose, so

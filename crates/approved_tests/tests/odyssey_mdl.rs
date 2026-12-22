@@ -488,6 +488,7 @@ fn tpc_write_roundtrip_all_formats_and_txi() {
                     .unwrap_or(0);
                 assert!(max_a_err <= 8, "DXT5 alpha max error too high: {max_a_err}");
             }
+            PixelFormat::Bc5 | PixelFormat::Bc7 => unreachable!("not in the list above"),
             PixelFormat::Grey8 => {
                 assert_eq!(decoded.len(), src.len());
             }

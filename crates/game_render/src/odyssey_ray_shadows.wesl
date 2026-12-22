@@ -17,13 +17,29 @@ import kjk::odyssey_casters::{
 // `RAY_PROP` marks a placeable or a door, `RAY_DOOR` a door, and `RAY_ROOM`
 // a merged structure of room meshes. `RAY_MERGED` marks a merged structure
 // of placeables' or doors' meshes. Its low 16 bits (`RAY_BASE`) are then
-// where its geometries' numbers start in `ray_numbers`.
+// where its geometries' numbers start in `ray_numbers`. `RAY_HAIR` marks a
+// character's hair cards.
 const RAY_MODEL: u32 = 0x3ffu;
 const RAY_PROP: u32 = 0x10000u;
 const RAY_DOOR: u32 = 0x20000u;
 const RAY_ROOM: u32 = 0x40000u;
 const RAY_MERGED: u32 = 0x80000u;
 const RAY_BASE: u32 = 0xffffu;
+const RAY_HAIR: u32 = 0x100000u;
+// The share of a light that one hair card stops. Three cards stop all of it, so
+// a ray ends at the third.
+const HAIR_CARD: f32 = 0.36;
+
+// How much of a light is stopped past one more hit, which stops `block` of it
+// on the mesh numbered `number`, where the hits before it stopped `stopped`. A
+// ray meets a hair card where its texture is clear too, and does not know
+// which. So each card stops a part, and only thick hair stops all.
+fn ray_layers(stopped: f32, block: f32, number: u32) -> f32 {
+    if (number & RAY_HAIR) != 0u {
+        return min(stopped + HAIR_CARD * block, 1.0);
+    }
+    return max(stopped, block);
+}
 
 // The number of the mesh a hit is on, from the hit's instance's number
 // `custom` and the hit's geometry `geometry`. A merged structure of
@@ -274,7 +290,13 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     let up = cross(across, direction);
     let char_self_on = (lights.enhanced & CHAR_SELF_SHADOW_BIT) != 0u && !fight;
     let char_self = char_self_on && near.owner != NO_OWNER;
+@if(HAIR_SURFACE) {
+    // The strands' own pattern hides the grain of a few rays, and cards lie
+    // over one another, so each pixel of hair is traced more than once.
+    let eff_samples = clamp(ray_samples, 1u, 2u);
+} @else {
     let eff_samples = select(ray_samples, max(ray_samples, 8u), char_self_on);
+}
     let inv_samples = 1.0 / f32(eff_samples);
     let has_n = dot(normal, normal) > 1e-8;
     // Ultra requires temporal AA (FSR/DLSS/TAA), which blends temporally jittered
@@ -346,12 +368,11 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
         rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
-            let block = ray_blocks(ray_number(hit.instance_custom_data, hit.geometry_index), position, near, light_mask, fight);
-            if block >= 0.99 {
-                soft_block = 1.0;
+            let number = ray_number(hit.instance_custom_data, hit.geometry_index);
+            let block = ray_blocks(number, position, near, light_mask, fight);
+            soft_block = ray_layers(soft_block, block, number);
+            if soft_block >= 0.99 {
                 rayQueryConfirmIntersection(&query);
-            } else {
-                soft_block = max(soft_block, block);
             }
         }
         let hit = rayQueryGetCommittedIntersection(&query);

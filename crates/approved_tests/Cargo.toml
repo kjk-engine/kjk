@@ -39,6 +39,9 @@ combat_rtwp_types.workspace = true
 # The `--cmds` script parser (`console::parse`), which builds Bevy: only
 # with `--features rig`.
 console = { workspace = true, optional = true }
+# The images that textures become (`character_textures`): only with
+# `--features rig`.
+bevy = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_ja.workspace = true
@@ -118,6 +121,7 @@ rig = [
     "dep:game_rtwp_hud",
     "dep:kjk_studio",
     "dep:console",
+    "dep:bevy",
     "kjk/probes",
     "game/probes",
     "kjk_studio/probes",
@@ -156,6 +160,12 @@ required-features = ["rig"]
 name = "model_files"
 required-features = ["rig"]
 
+# Heads with a face file (`game::face_rig`, docs/FACE.md), with `--features
+# rig`. The packing of such heads is `tests/face_split.rs`, without it.
+[[test]]
+name = "face_rig"
+required-features = ["rig"]
+
 # Live asset hot-reload caches, VFS mod remounting, atomic `.mdl`/`.mdx`
 # ordering, and headless Character Preview Mode verification (`--features rig`).
 [[test]]
@@ -167,6 +177,12 @@ required-features = ["rig"]
 name = "character_slice1"
 required-features = ["rig"]
 
+# Textures that share pixels, and the options' texture sizes for heads, bodies
+# and hair (`--features rig`).
+[[test]]
+name = "character_textures"
+required-features = ["rig"]
+
 # Phase 3 crowd cloth cap (`loose_parts`) and VFS mod-compatibility gate (`--features rig`).
 [[test]]
 name = "character_phase3_rig"
@@ -175,6 +191,11 @@ required-features = ["rig"]
 # Phase 3A Studio debug-bone classification & MPFB2 real-time morph bank probes (`--features rig`).
 [[test]]
 name = "character_phase3a_studio"
+required-features = ["rig"]
+
+# Studio's character creator (`kjk_studio::creator`, `--features rig`).
+[[test]]
+name = "character_creator"
 required-features = ["rig"]
 
 # The save editor's window for importing saves of the original games: only

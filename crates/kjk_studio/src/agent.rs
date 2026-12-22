@@ -380,8 +380,23 @@ impl Link {
                             "repro requires Character Preview mode".to_string()
                         }
                     }
+                    // The creator answers at once, so the agent reads what
+                    // really happened.
+                    ["character", rest @ ..]
+                        if state.character_mode && crate::creator::runs_at_once(rest, state) =>
+                    {
+                        let answer = match char_state.as_deref_mut() {
+                            Some(cs) => crate::creator::command(rest, state, cs),
+                            None => "no character is loaded".to_string(),
+                        };
+                        if !answer.starts_with("ok") {
+                            self.link_state.record_error(line);
+                        }
+                        answer
+                    }
                     ["lighting", ..]
                     | ["light_yaw", ..]
+                    | ["light_set", ..]
                     | ["stage", ..]
                     | ["character", ..]
                     | ["lod", ..]
@@ -389,6 +404,7 @@ impl Link {
                     | ["talk", ..]
                     | ["speech", ..]
                     | ["eyelids", ..]
+                    | ["face", ..]
                     | ["physics", ..]
                     | ["debug", ..]
                     | ["mpfb", ..]
@@ -972,6 +988,7 @@ impl Link {
                 "at": cs.at,
                 "yaw_deg": cs.yaw_deg,
                 "light_yaw_deg": cs.light_yaw_deg,
+                "light_set": cs.light_set,
                 "active_clip": cs.active_clip,
                 "active_clip_title": cs.active_clip_title(),
                 "clip_playing": cs.clip_playing,
@@ -984,6 +1001,7 @@ impl Link {
                     "total": cs.reel.steps.len(),
                 },
                 "debug": cs.debug.label(),
+                "face": cs.face.report,
                 "compare_vanilla": cs.compare_vanilla,
                 "lod": cs.lod_override,
                 "last_triptych": cs.last_triptych,

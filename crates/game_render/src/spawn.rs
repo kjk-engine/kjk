@@ -32,6 +32,7 @@ use console::{AnimationTime, DumpFacts};
 use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::quad_list::{QuadList, Quads};
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
+use kjk_game::material_maps::SurfaceKind;
 use kjk_game::scene::{
     AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights, ControlledAt,
     ControlledRoom, Culling, DrawnBlades, EncodedView, FlyCamera, LightsPicked, LiveBlade,
@@ -112,6 +113,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::temporal::TemporalPlugin,
                 kjk_game::rolloff::RollOffPlugin,
                 crate::own_fx::OwnFxPlugin,
+                kjk_game::face_rig::FaceRigPlugin,
                 kjk_game::dangly::DanglyPlugin,
                 kjk_game::wind::WindPlugin,
                 crate::weather::WeatherPlugin,
@@ -536,7 +538,9 @@ impl SmallTex {
             Encoding::Bc1 | Encoding::Bc1Holes => {
                 fmt_odyssey::dxt::decode(data, width, height, false)?
             }
-            Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true)?,
+            Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+                asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?
+            }
         };
         if rgba.len() < width * height * 4 {
             return None;
@@ -821,7 +825,7 @@ fn node_rest_transforms(nodes: &[asset_odyssey::model::NodeIr]) -> Vec<Mat4> {
 
 /// The attributes a mesh's key reads, each with the id the key holds for
 /// it. The key also reads the indices.
-const KEY_ATTRIBUTES: [(u8, bevy::mesh::MeshVertexAttribute); 7] = [
+const KEY_ATTRIBUTES: [(u8, bevy::mesh::MeshVertexAttribute); 13] = [
     (0, Mesh::ATTRIBUTE_POSITION),
     (1, Mesh::ATTRIBUTE_NORMAL),
     (2, Mesh::ATTRIBUTE_UV_0),
@@ -829,6 +833,12 @@ const KEY_ATTRIBUTES: [(u8, bevy::mesh::MeshVertexAttribute); 7] = [
     (4, Mesh::ATTRIBUTE_COLOR),
     (5, Mesh::ATTRIBUTE_JOINT_INDEX),
     (6, Mesh::ATTRIBUTE_JOINT_WEIGHT),
+    (7, Mesh::ATTRIBUTE_TANGENT),
+    (8, kjk_game::skin_slopes::JOINTS),
+    (9, kjk_game::skin_slopes::OWN[0]),
+    (10, kjk_game::skin_slopes::OWN[1]),
+    (11, kjk_game::skin_slopes::MORE[0]),
+    (12, kjk_game::skin_slopes::MORE[1]),
 ];
 
 fn mesh_cache_key(
@@ -1291,7 +1301,16 @@ impl<'t> Spawner<'t> {
             {
                 continue;
             }
-            let (handles, pending) = reserve_variant(self.shared, (name, texture), 1, images);
+            // A texture that takes another's pixels takes its cut-out images
+            // too, also while those are only reserved.
+            let source = (texture.facts.shares.as_deref()).and_then(|shares| {
+                let source = self.irs.get(shares)?;
+                let same = (source.width, source.height) == (texture.width, texture.height);
+                let handles = self.cutouts.images.get(shares).filter(|_| same)?.clone();
+                Some((handles, self.cutouts.pending.contains(shares)))
+            });
+            let (handles, pending) =
+                source.unwrap_or_else(|| reserve_variant(self.shared, (name, texture), 1, images));
             if pending {
                 match self.shared {
                     Some(_) => {
@@ -1430,6 +1449,9 @@ impl<'t> Spawner<'t> {
             index,
             nodes: nodes.clone(),
         });
+        if let Some(face) = kjk_game::face_rig::FaceRig::bind(&placed.ir, &nodes, index) {
+            commands.entity(model_root).insert(face);
+        }
         if let Some(bones) = self
             .rest_box
             .and_then(|rest| kjk_game::fixed_bounds::root_bones(&placed.ir, &nodes, rest))
@@ -1678,6 +1700,10 @@ impl<'t> Spawner<'t> {
             return Vec::new();
         }
         let facts_of = |name: Option<&str>| self.irs.get(name?).map(|texture| &texture.facts);
+        let (kind, soft_hair, flesh) = texture.map_or((SurfaceKind::Plain, false, false), |name| {
+            let look = self.maps.look_of(name, self.irs);
+            (look.kind(), look.hair_soft > 0.5, look.is_flesh())
+        });
         // The object's own env map (a creature's body and head,
         // `creature::EnvMap`) is drawn as one its diffuse's TXI names, where
         // that names none: KOTOR's executable draws a mesh env-mapped when
@@ -1691,6 +1717,8 @@ impl<'t> Spawner<'t> {
         // `DefaultEnvMap`.
         let own = (facts_of(part.texture.as_deref()))
             .filter(|facts| allows_worn_envmap(facts, part.transparency_hint))
+            // The alpha of hair and of the wet line is coverage too.
+            .filter(|_| matches!(kind, SurfaceKind::Plain | SurfaceKind::Eye))
             .zip(
                 kjk_game::viewer::WornEnvMap::name(placed.envmap.as_ref())
                     .filter(|name| self.irs.contains_key(*name)),
@@ -1706,6 +1734,15 @@ impl<'t> Spawner<'t> {
             .collect();
         let shore_water = kjk_game::surface::is_shore_water(part.texture.as_deref(), diffuse);
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
+            // A surface of a kind of its own is always drawn one way. One
+            // that fades is drawn as any other mesh that fades.
+            match kind {
+                SurfaceKind::WetLine => return Surface::Blend,
+                SurfaceKind::Eye if alpha >= 1.0 => return Surface::Opaque,
+                SurfaceKind::Hair if soft_hair => return Surface::Blend,
+                SurfaceKind::Hair if alpha >= 1.0 => return Surface::Cutout,
+                _ => {}
+            }
             let base = kjk_game::surface::weapon_surface(
                 kjk_game::surface::surface_for_lighting(
                     (part.transparency_hint, part.skin.is_some()),
@@ -1786,8 +1823,10 @@ impl<'t> Spawner<'t> {
         // Its back faces are culled, as reone and xoreos draw every KOTOR
         // mesh; a decal's are drawn (a textured window or grate seen from
         // both sides, a JA shader's `cull none`), and a mesh whose textures
-        // say nothing is drawn from both sides.
-        let culled = !facts.iter().all(|facts| facts.decal || facts.two_sided);
+        // say nothing is drawn from both sides. Hair is seen from both sides of
+        // its cards.
+        let culled =
+            kind != SurfaceKind::Hair && !facts.iter().all(|facts| facts.decal || facts.two_sided);
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.
@@ -1828,6 +1867,8 @@ impl<'t> Spawner<'t> {
                 )
         });
         let flat_lit = is_room && light.is_some();
+        let tint =
+            kjk_game::surface::garment_tint(&placed.ir.nodes[part.node].name, part.diffuse);
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
@@ -1837,7 +1878,11 @@ impl<'t> Spawner<'t> {
                 own_glow
             },
             ambient: part.ambient,
-            diffuse: part.diffuse,
+            diffuse: if tint.is_some() {
+                [1.0; 3]
+            } else {
+                part.diffuse
+            },
             alpha: part.alpha,
             // A room is static, and so is a room's own mesh without a
             // lightmap. A model hung under it moves as an object would.
@@ -1866,13 +1911,13 @@ impl<'t> Spawner<'t> {
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
         let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
         let envmap = envmap.map(|(name, _)| name.as_str());
-        let kind = match (envmap_name, sphere) {
+        let envmap_kind = match (envmap_name, sphere) {
             (None, _) => None,
             (Some(_), _) if envmap.is_none() => Some("missing"),
             (Some(_), true) => Some("sphere"),
             (Some(_), false) => Some("cube"),
         };
-        if let Some(kind) = kind {
+        if let Some(kind) = envmap_kind {
             *tally.envmaps.entry(kind).or_insert(0) += 1;
         }
         *tally.surfaces.entry(surface.name()).or_insert(0) += 1;
@@ -1882,7 +1927,12 @@ impl<'t> Spawner<'t> {
         let area = self.area;
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
-        let mut bits = lighting.bits();
+        let mut bits = Lighting {
+            // Garments of two colours take two materials.
+            diffuse: part.diffuse,
+            ..lighting
+        }
+        .bits();
         bits[10] |= u32::from(light.is_some()) << 4;
         // A prop's glow that stands in for the room's light
         // (`Placed::room_glow`) takes a material of its own too.
@@ -2015,7 +2065,7 @@ impl<'t> Spawner<'t> {
                         handle(texture)
                     };
                     OdysseyMaterial::new(
-                        Vec4::ONE,
+                        tint.map_or(Vec4::ONE, |[r, g, b]| Vec4::new(r, g, b, 1.0)),
                         diffuse_handle,
                         handle(lightmap),
                         handle(envmap.filter(|_| !sphere)),
@@ -2168,6 +2218,7 @@ impl<'t> Spawner<'t> {
                 && skin.vertex_weights.len() == part.positions.len()
         });
         if let Some(merge) = merge
+            && kind == SurfaceKind::Plain
             && !merge.dynamic.get(part.node).copied().unwrap_or(true)
             && skinned.is_none()
             && part.dangly.is_none()
@@ -2325,6 +2376,9 @@ impl<'t> Spawner<'t> {
             .then(|| kjk_game::first_person::split_mixed_head_mesh(&placed.ir, part))
             .flatten();
         let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
+        if let Some(tangents) = kjk_game::surface_frames::tangents(part, kind) {
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        }
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
@@ -2337,6 +2391,9 @@ impl<'t> Spawner<'t> {
                 VertexAttributeValues::Uint16x4(skin.vertex_joints.clone()),
             );
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
+            if flesh && let Some(slopes) = kjk_game::skin_slopes::slopes(&placed.ir, part) {
+                slopes.put(&mut base_mesh);
+            }
             whole_skin = skin
                 .vertex_weights
                 .iter()
@@ -3339,14 +3396,14 @@ pub(crate) fn spawn_scene(
     );
     kjk_game::launch_times::mark("scene spawned");
     info!(
-        "scene {}: {} models, {tally_drawn} meshes, {} textures ({} as DXT blocks), {} missing, {} refused",
+        "scene {}: {} models, {tally_drawn} meshes, {} textures ({} as compressed blocks), {} missing, {} refused",
         loaded.name,
         loaded.models.len(),
         loaded.textures.len(),
         loaded
             .textures
             .values()
-            .filter(|texture| !matches!(texture.encoding, Encoding::Rgba8 | Encoding::Rgba16Float))
+            .filter(|texture| texture.encoding.is_blocks())
             .count(),
         loaded.missing.len(),
         refused.len()
@@ -5980,6 +6037,7 @@ fn batching_probe_model(
             affected_by_fog: false,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         },
         [0.0; 3],
     );

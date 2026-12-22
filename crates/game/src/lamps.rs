@@ -241,6 +241,7 @@ pub fn light_mesh(ir: ModelIr, node: &str) -> Result<ModelIr, String> {
         affected_by_fog: ir.affected_by_fog,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     })
 }
 

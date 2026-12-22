@@ -50,10 +50,15 @@ pub(crate) struct ReproSnapshot {
     pub(crate) phys_overrides: BTreeMap<String, f32>,
     pub(crate) skin_overrides: BTreeMap<String, f32>,
     pub(crate) light_yaw: Option<f32>,
+    pub(crate) light_set: Option<String>,
     pub(crate) self_shadow: Option<bool>,
     pub(crate) studio_ibl: Option<bool>,
     pub(crate) lod: Option<String>,
     pub(crate) debug: Option<String>,
+    /// What only the character creator reads, such as `look` and `paint`.
+    pub(crate) creator: crate::creator::ReproWords,
+    /// The expression and the face controls that are held, by name.
+    pub(crate) face: BTreeMap<String, f32>,
 }
 
 /// Formats the current Character Studio state into a single ultra-condensed
@@ -103,9 +108,20 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
         parts.push(format!("app={app}"));
     }
     parts.push(format!("sex={}", if rec.is_female { "f" } else { "m" }));
-    parts.push(format!("fit={}", rec.appearance.chest_fit));
-    parts.push(format!("uw={}", rec.appearance.underwear));
-    if rec.appearance.underwear.eq_ignore_ascii_case("athletic")
+    let made = cs.creator.repro();
+    if made.is_some() {
+        let look = &cs.creator.person().look;
+        parts.push(format!("fit={}", look.fit));
+        parts.push("uw=athletic".into());
+        if look.underwear != defaults.appearance.underwear_color {
+            parts.push(format!("uwc={}", look.underwear));
+        }
+    } else {
+        parts.push(format!("fit={}", rec.appearance.chest_fit));
+        parts.push(format!("uw={}", rec.appearance.underwear));
+    }
+    if made.is_none()
+        && rec.appearance.underwear.eq_ignore_ascii_case("athletic")
         && !rec
             .appearance
             .underwear_color
@@ -168,7 +184,7 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
         ("race.asian", m.race.asian, dm.race.asian),
         ("race.african", m.race.african, dm.race.african),
     ] {
-        if (v - dv).abs() > EPS {
+        if made.is_none() && (v - dv).abs() > EPS {
             macro_deltas.push(format!("{k}:{v:.2}"));
         }
     }
@@ -179,12 +195,12 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
 
     // 5. Delta-compressed bipolar/custom face & body morphs (only non-zero!)
     let mut morph_deltas = Vec::new();
-    for (k, &v) in &rec.bipolar_targets {
+    for (k, &v) in rec.bipolar_targets.iter().filter(|_| made.is_none()) {
         if v.abs() > EPS {
             morph_deltas.push(format!("{k}:{v:.2}"));
         }
     }
-    for (k, &v) in &rec.custom_targets {
+    for (k, &v) in rec.custom_targets.iter().filter(|_| made.is_none()) {
         if v.abs() > EPS {
             morph_deltas.push(format!("{k}:{v:.2}"));
         }
@@ -192,6 +208,17 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
     if !morph_deltas.is_empty() {
         parts.push("|".into());
         parts.push(format!("morph={}", morph_deltas.join(",")));
+    }
+    let is_made = made.is_some();
+    parts.extend(made.into_iter().flatten());
+    let held = (cs.face.emotion())
+        .map(|(emotion, amount)| (emotion.name(), amount))
+        .into_iter()
+        .chain(cs.face.controls());
+    let held: Vec<String> = held.map(|(name, x)| format!("{name}:{x:.2}")).collect();
+    if !held.is_empty() {
+        parts.push("|".into());
+        parts.push(format!("face={}", held.join(",")));
     }
 
     // 6. Optional non-default physics & skin shading
@@ -233,7 +260,7 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
             defaults.appearance.skin_micro_strength,
         ),
     ] {
-        if (v - dv).abs() > EPS {
+        if !is_made && (v - dv).abs() > EPS {
             skin_deltas.push(format!("{k}:{v:.2}"));
         }
     }
@@ -245,6 +272,9 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
     // 7. Lighting, LOD & debug shader mode
     parts.push("|".into());
     parts.push(format!("light={:.1}", cs.light_yaw_deg));
+    if cs.light_set != "studio" {
+        parts.push(format!("rig={}", cs.light_set));
+    }
     if !cs.self_shadow {
         parts.push("ss=0".into());
     }
@@ -304,10 +334,13 @@ pub(crate) fn parse_repro(raw: &str) -> Result<ReproSnapshot, String> {
         phys_overrides: BTreeMap::new(),
         skin_overrides: BTreeMap::new(),
         light_yaw: None,
+        light_set: None,
         self_shadow: None,
         studio_ibl: None,
         lod: None,
         debug: None,
+        creator: BTreeMap::new(),
+        face: BTreeMap::new(),
     };
 
     for tok in tokens {
@@ -447,10 +480,15 @@ pub(crate) fn parse_repro(raw: &str) -> Result<ReproSnapshot, String> {
                     snap.light_yaw = Some(l);
                 }
             }
+            "rig" => snap.light_set = Some(val.to_ascii_lowercase()),
             "ss" => snap.self_shadow = Some(!matches!(val, "0" | "false" | "off")),
             "ibl" => snap.studio_ibl = Some(!matches!(val, "0" | "false" | "off")),
             "lod" => snap.lod = Some(val.to_ascii_lowercase()),
             "dbg" => snap.debug = Some(val.to_ascii_lowercase()),
+            "face" => parse_kv_map(val, &mut snap.face),
+            key if crate::creator::REPRO_KEYS.contains(&key) => {
+                snap.creator.insert(key.into(), val.into());
+            }
             _ => {}
         }
     }
@@ -562,6 +600,10 @@ pub(crate) fn apply_recipe_and_view(cs: &mut CharacterState, snap: &ReproSnapsho
             _ => {}
         }
     }
+
+    cs.creator.take_repro(snap);
+    crate::face_cmd::hold(cs, &snap.face);
+    let rec = cs.mpfb.active_recipe_mut();
 
     let swatch_color = (rec.appearance.underwear == "athletic")
         .then(|| rec.appearance.underwear_color.clone());

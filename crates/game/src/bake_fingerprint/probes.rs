@@ -208,6 +208,7 @@ fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
         affected_by_fog: true,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

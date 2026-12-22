@@ -11,9 +11,10 @@
 //! texture's own companion maps' TXI set, under the area look file's table
 //! for that one texture (`AreaMaps::look_of`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
-use asset_odyssey::texture::{Encoding, TextureIr};
+use asset_odyssey::texture::{Encoding, TextureIr, level_rgba};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 
@@ -51,6 +52,55 @@ pub struct MapParams {
     /// x: `skin_micro_scale` (`1..=160`), y: `skin_micro_strength` (`0..=1.5`),
     /// z: `skin_oil_roughness` (`0.12..=0.65`), w: `skin_oil_strength` (`0..=1.5`).
     pub skin: Vec4,
+    /// The skin's tone: xyz what the stored colour of the skin is multiplied
+    /// by, w how much light passes through the thin parts that the `_rm`
+    /// map's green marks (0 where the green is not a thickness).
+    pub tone: Vec4,
+    /// What the surface's kind reads (`SurfaceKind`). `odyssey_eye.wesl` and
+    /// `odyssey_hair.wesl` say what each number is. On skin, x is how many
+    /// metres high the white of the `_w` picture stands above its black, 0
+    /// without such a picture.
+    pub kind_a: Vec4,
+    pub kind_b: Vec4,
+    pub kind_c: Vec4,
+    pub kind_d: Vec4,
+}
+
+/// What a surface is made of, where the main shader draws it in a way of its
+/// own. Each kind is a pipeline of its own, so a surface without a kind pays
+/// nothing for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceKind {
+    /// An ordinary surface, or skin.
+    #[default]
+    Plain,
+    /// An eyeball with a clear cornea over a deep iris (`eye_shader`).
+    Eye,
+    /// The thin film of water along the lids, with the lid's shadow
+    /// (`wet_shader`).
+    WetLine,
+    /// Hair on cards, brows and lashes (`hair_shader`).
+    Hair,
+}
+
+impl SurfaceKind {
+    pub const ALL: [SurfaceKind; 4] = [
+        SurfaceKind::Plain,
+        SurfaceKind::Eye,
+        SurfaceKind::WetLine,
+        SurfaceKind::Hair,
+    ];
+
+    /// The switch the main shader draws it under, which its pipeline's defs
+    /// hold.
+    pub fn def(self) -> Option<&'static str> {
+        match self {
+            SurfaceKind::Plain => None,
+            SurfaceKind::Eye => Some("EYE_SURFACE"),
+            SurfaceKind::WetLine => Some("WET_LINE"),
+            SurfaceKind::Hair => Some("HAIR_SURFACE"),
+        }
+    }
 }
 
 /// A material's maps (`OdysseyMaterial::maps`).
@@ -61,9 +111,18 @@ pub struct MaterialMaps {
     pub height: Option<Handle<Image>>,
     /// The height map's prepared companion (`prepare_height_aux`).
     pub height_aux: Option<Handle<Image>>,
+    /// The relief of the wrinkles that a moving face makes, on skin
+    /// (`face_rig::wrinkles`).
+    pub wrinkles: Option<Handle<Image>>,
     /// Its `_rm` map has texels with an alpha under 1, which carry the
     /// paint coat.
     pub coat: bool,
+    /// What the surface is made of, from its texture's keys.
+    pub kind: SurfaceKind,
+    /// The texture's smaller levels cover as much as its first one
+    /// (`TextureFacts::coverage`), so the shader does not thicken hair that is
+    /// far away.
+    pub keeps_coverage: bool,
 }
 
 /// How the maps are drawn. Each value is a key of the area's look file at
@@ -117,6 +176,83 @@ pub struct MaterialLook {
     /// When `> 0.5` on skin, repurposes `_rm.g` as the muscle-definition mask (`D`)
     /// and `_n.a` as the anatomical fold mask (`F`) modulated live by `maps.paint.yz`.
     pub skin_def_masks: f32,
+    /// What the skin's stored colour is multiplied by, red, green and blue.
+    /// The head's and the body's textures take the same numbers the same way.
+    pub skin_tone: [f32; 3],
+    /// How much light passes through thin skin, from 0 (none) to 1. The `_rm`
+    /// map's green then holds how thin the skin is: 0 is thick, and 255 is as
+    /// thin as the edge of an ear.
+    pub skin_thin: f32,
+    /// How deep the wrinkles of the `_w` picture get when the face moves. 1
+    /// is the usual depth, 0 turns them off, and 3 is the most.
+    pub wrinkles: f32,
+    /// 1 draws the surface as an eye (`SurfaceKind::Eye`).
+    pub eye_shader: f32,
+    /// The iris's radius in the eye's texture.
+    pub eye_iris_r: f32,
+    /// The pupil's size, as a share of the iris's radius.
+    pub eye_pupil: f32,
+    /// How rough the cornea is.
+    pub eye_rough: f32,
+    /// How dark the ring around the iris is, from 0 to 1.
+    pub eye_ring: f32,
+    /// How deep the iris lies behind the cornea, 1 as in life.
+    pub eye_depth: f32,
+    /// How bright the side of the iris away from a lamp is, 1 as in life.
+    pub eye_caustic: f32,
+    /// How dark the lids make the eyeball near them, from 0 to 1.
+    pub eye_occlusion: f32,
+    /// How large a lamp's mirror image in the eye is, in radians.
+    pub eye_light_size: f32,
+    /// What the iris's stored colour is multiplied by.
+    pub eye_tint: [f32; 3],
+    /// The iris's colour in place of the texture's, which then gives only
+    /// its light and dark. A negative number leaves the texture's colour.
+    pub eye_color: [f32; 3],
+    /// What the white of the eye's stored colour is multiplied by.
+    pub sclera_tint: [f32; 3],
+    /// How rough the white of the eye is. The `_rm` map's red is multiplied
+    /// by it.
+    pub sclera_rough: f32,
+    /// 1 draws the surface as a film of water (`SurfaceKind::WetLine`).
+    pub wet_shader: f32,
+    /// How rough the film is.
+    pub wet_rough: f32,
+    /// How bright the film's highlights are.
+    pub wet_strength: f32,
+    /// How dark the shadow in the texture's alpha is, from 0 to 1.
+    pub wet_shadow: f32,
+    /// How large a lamp's mirror image in the film is, in radians.
+    pub wet_light_size: f32,
+    /// 1 draws the surface as hair (`SurfaceKind::Hair`).
+    pub hair_shader: f32,
+    /// What the hair's stored colour is multiplied by.
+    pub hair_tint: [f32; 3],
+    /// The hair's colour in place of the texture's, which then gives only
+    /// its light and dark. A negative number leaves the texture's colour.
+    pub hair_color: [f32; 3],
+    /// How rough a strand is. The `_rm` map's red is multiplied by twice
+    /// this, so 0.5 leaves the map as it is.
+    pub hair_rough: f32,
+    /// How far along the strands the highlight is shifted toward the root,
+    /// in radians.
+    pub hair_shift: f32,
+    /// How strong the hair's highlights are.
+    pub hair_shine: f32,
+    /// How much light passes through the hair from behind.
+    pub hair_through: f32,
+    /// How dark the roots are, from 0 to 1.
+    pub hair_root: f32,
+    /// How much the strands differ from one another, from 0 to 1.
+    pub hair_vary: f32,
+    /// How dark the inside of the hair is where the `_rm` map's blue marks
+    /// it, from 0 to 1.
+    pub hair_inside: f32,
+    /// 1 when the `_n` map's red and green hold the strands' direction.
+    pub hair_flow: f32,
+    /// 1 blends the strands' edges with what is behind them (brows, lashes
+    /// and down), in place of cutting them out. Such hair writes no depth.
+    pub hair_soft: f32,
 }
 
 impl Default for MaterialLook {
@@ -142,13 +278,49 @@ impl Default for MaterialLook {
             skin_oil_roughness: 0.28,
             skin_oil_strength: 0.45,
             skin_def_masks: 0.0,
+            skin_tone: [1.0; 3],
+            skin_thin: 0.0,
+            wrinkles: 1.0,
+            eye_shader: 0.0,
+            eye_iris_r: 0.141,
+            eye_pupil: 0.33,
+            eye_rough: 0.04,
+            eye_ring: 0.55,
+            eye_depth: 1.0,
+            eye_caustic: 1.0,
+            eye_occlusion: 1.0,
+            eye_light_size: 0.11,
+            eye_tint: [1.0; 3],
+            eye_color: UNSET_COLOUR,
+            sclera_tint: [1.0; 3],
+            sclera_rough: 1.0,
+            wet_shader: 0.0,
+            wet_rough: 0.08,
+            wet_strength: 1.0,
+            wet_shadow: 1.0,
+            wet_light_size: 0.12,
+            hair_shader: 0.0,
+            hair_tint: [1.0; 3],
+            hair_color: UNSET_COLOUR,
+            hair_rough: 0.5,
+            hair_shift: 0.09,
+            hair_shine: 0.6,
+            hair_through: 1.0,
+            hair_root: 0.35,
+            hair_vary: 0.7,
+            hair_inside: 1.0,
+            hair_flow: 0.0,
+            hair_soft: 0.0,
         }
     }
 }
 
+/// A colour key that no layer sets. The texture's own colour is kept.
+const UNSET_COLOUR: [f32; 3] = [-1.0; 3];
+
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 53] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -169,7 +341,67 @@ pub const KEYS: [&str; 20] = [
     "skin_oil_roughness",
     "skin_oil_strength",
     "skin_def_masks",
+    "skin_tone",
+    "skin_thin",
+    "wrinkles",
+    "eye_shader",
+    "eye_iris_r",
+    "eye_pupil",
+    "eye_rough",
+    "eye_ring",
+    "eye_depth",
+    "eye_caustic",
+    "eye_occlusion",
+    "eye_light_size",
+    "eye_tint",
+    "eye_color",
+    "sclera_tint",
+    "sclera_rough",
+    "wet_shader",
+    "wet_rough",
+    "wet_strength",
+    "wet_shadow",
+    "wet_light_size",
+    "hair_shader",
+    "hair_tint",
+    "hair_color",
+    "hair_rough",
+    "hair_shift",
+    "hair_shine",
+    "hair_through",
+    "hair_root",
+    "hair_vary",
+    "hair_inside",
+    "hair_flow",
+    "hair_soft",
 ];
+
+/// The keys of `KEYS` that hold a colour: three numbers, red, green and
+/// blue. A TXI writes them after the key (`eye_tint 0.8 0.9 1.0`), and a look
+/// file writes an array (`eye_tint = [0.8, 0.9, 1.0]`).
+pub const COLOUR_KEYS: [&str; 6] = [
+    "skin_tone",
+    "eye_tint",
+    "eye_color",
+    "sclera_tint",
+    "hair_tint",
+    "hair_color",
+];
+
+/// The names a colour key's three numbers are kept under in a `Tuning`.
+fn channels(key: &str) -> [String; 3] {
+    ["r", "g", "b"].map(|channel| format!("{key}.{channel}"))
+}
+
+/// Whether `key` is one of a surface kind's (`SurfaceKind`). These may also
+/// stand in the texture's own TXI, as lashes and the wet line need no `_rm`
+/// map.
+fn is_kind_key(key: &str) -> bool {
+    ["eye_", "sclera_", "wet_", "hair_"]
+        .iter()
+        .any(|start| key.starts_with(start))
+        && KEYS.contains(&key)
+}
 
 /// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
 /// value: what a companion map's TXI sets (`TextureFacts::tuning`), or a
@@ -177,22 +409,42 @@ pub const KEYS: [&str; 20] = [
 pub type Tuning = [(String, f32)];
 
 /// The numbers `txi` sets for `MaterialLook`'s keys, in its order. A key
-/// of `KEYS` without a finite number after it is reported and left out.
-/// The TXI's other keys, such as `mipmap`, are the game's own and are
-/// left to it.
+/// of `KEYS` without a finite number after it is reported and left out, and
+/// so is a colour (`COLOUR_KEYS`) without three of them. The TXI's other
+/// keys, such as `mipmap`, are the game's own and are left to it.
 pub fn tuning_of(txi: &fmt_odyssey::txi::Txi) -> Vec<(String, f32)> {
-    (txi.settings.iter())
-        .filter(|(key, _)| KEYS.contains(&key.as_str()))
-        .filter_map(|(key, values)| {
-            let value = (values.first())
-                .and_then(|value| value.parse::<f32>().ok())
-                .filter(|v| v.is_finite());
-            if value.is_none() {
-                warn!("TXI: {key} is not a number, it is left out");
-            }
-            Some((key.clone(), value?))
-        })
-        .collect()
+    tuning_where(txi, |key| KEYS.contains(&key))
+}
+
+/// The numbers that a texture's own TXI sets for the keys of the surface
+/// kinds (`is_kind_key`). Its other material keys count only in the TXI of
+/// a companion map, as before.
+pub fn own_tuning_of(txi: &fmt_odyssey::txi::Txi) -> Vec<(String, f32)> {
+    tuning_where(txi, is_kind_key)
+}
+
+fn tuning_where(txi: &fmt_odyssey::txi::Txi, wanted: impl Fn(&str) -> bool) -> Vec<(String, f32)> {
+    let number = |value: Option<&String>| {
+        value
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+    };
+    let mut tuning = Vec::new();
+    for (key, values) in txi.settings.iter().filter(|(key, _)| wanted(key)) {
+        if COLOUR_KEYS.contains(&key.as_str()) {
+            let three = [0, 1, 2].map(|at| number(values.get(at)));
+            let [Some(r), Some(g), Some(b)] = three else {
+                warn!("TXI: {key} is not three numbers, it is left out");
+                continue;
+            };
+            tuning.extend(channels(key).into_iter().zip([r, g, b]));
+        } else if let Some(value) = number(values.first()) {
+            tuning.push((key.clone(), value));
+        } else {
+            warn!("TXI: {key} is not a number, it is left out");
+        }
+    }
+    tuning
 }
 
 /// The value the last entry of `tuning` for `key` sets.
@@ -205,23 +457,41 @@ fn tuned(tuning: &Tuning, key: &str) -> Option<f32> {
 impl MaterialLook {
     /// The values `table` sets, over the defaults.
     pub fn from_table(table: &toml_edit::Table) -> MaterialLook {
-        MaterialLook::default().with(|key| crate::look_file::number(table, key))
+        MaterialLook::default().with(
+            |key| crate::look_file::number(table, key),
+            |key| crate::look_file::vec3(table, key),
+        )
     }
 
     /// This look with the values `tuning` sets over it.
     pub fn tuned(&self, tuning: &Tuning) -> MaterialLook {
-        self.with(|key| tuned(tuning, key))
+        self.with(
+            |key| tuned(tuning, key),
+            |key| {
+                let [r, g, b] = channels(key).map(|channel| tuned(tuning, &channel));
+                Some([r?, g?, b?])
+            },
+        )
     }
 
-    /// This look with the values `value` gives over it, each kept in its
-    /// range. The fade's far end is kept past its near end only where it is
-    /// drawn (`MaterialLook::fade`), so a later layer that lowers the near
-    /// end does not keep an earlier layer's far end.
-    fn with(&self, value: impl Fn(&str) -> Option<f32>) -> MaterialLook {
+    /// This look with the values `value` gives over it, and the colours
+    /// `colour` gives (`COLOUR_KEYS`), each kept in its range. The fade's far
+    /// end is kept past its near end only where it is drawn
+    /// (`MaterialLook::fade`), so a later layer that lowers the near end does
+    /// not keep an earlier layer's far end.
+    fn with(
+        &self,
+        value: impl Fn(&str) -> Option<f32>,
+        colour: impl Fn(&str) -> Option<[f32; 3]>,
+    ) -> MaterialLook {
         let base = *self;
         let get = |key: &str, default: f32| {
             debug_assert!(KEYS.contains(&key), "{key} is missing from KEYS");
             value(key).unwrap_or(default)
+        };
+        let colour = |key: &str, default: [f32; 3]| {
+            debug_assert!(COLOUR_KEYS.contains(&key), "{key} is not in COLOUR_KEYS");
+            colour(key).map_or(default, |rgb| rgb.map(|v| v.clamp(0.0, 4.0)))
         };
         let unit = |key: &str, default: f32| get(key, default).clamp(0.0, 1.0);
         MaterialLook {
@@ -253,6 +523,121 @@ impl MaterialLook {
                 .clamp(0.12, 0.65),
             skin_oil_strength: get("skin_oil_strength", base.skin_oil_strength).clamp(0.0, 1.5),
             skin_def_masks: unit("skin_def_masks", base.skin_def_masks),
+            skin_tone: colour("skin_tone", base.skin_tone),
+            skin_thin: unit("skin_thin", base.skin_thin),
+            wrinkles: get("wrinkles", base.wrinkles).clamp(0.0, 3.0),
+            eye_shader: unit("eye_shader", base.eye_shader),
+            eye_iris_r: get("eye_iris_r", base.eye_iris_r).clamp(0.05, 0.3),
+            eye_pupil: get("eye_pupil", base.eye_pupil).clamp(0.12, 0.8),
+            eye_rough: get("eye_rough", base.eye_rough).clamp(0.01, 0.5),
+            eye_ring: unit("eye_ring", base.eye_ring),
+            eye_depth: get("eye_depth", base.eye_depth).clamp(0.0, 2.0),
+            eye_caustic: get("eye_caustic", base.eye_caustic).clamp(0.0, 2.0),
+            eye_occlusion: unit("eye_occlusion", base.eye_occlusion),
+            eye_light_size: get("eye_light_size", base.eye_light_size).clamp(0.02, 0.5),
+            eye_tint: colour("eye_tint", base.eye_tint),
+            eye_color: colour("eye_color", base.eye_color),
+            sclera_tint: colour("sclera_tint", base.sclera_tint),
+            sclera_rough: get("sclera_rough", base.sclera_rough).clamp(0.1, 2.5),
+            wet_shader: unit("wet_shader", base.wet_shader),
+            wet_rough: get("wet_rough", base.wet_rough).clamp(0.02, 0.6),
+            wet_strength: get("wet_strength", base.wet_strength).clamp(0.0, 4.0),
+            wet_shadow: unit("wet_shadow", base.wet_shadow),
+            wet_light_size: get("wet_light_size", base.wet_light_size).clamp(0.02, 0.5),
+            hair_shader: unit("hair_shader", base.hair_shader),
+            hair_tint: colour("hair_tint", base.hair_tint),
+            hair_color: colour("hair_color", base.hair_color),
+            hair_rough: get("hair_rough", base.hair_rough).clamp(0.1, 1.0),
+            hair_shift: get("hair_shift", base.hair_shift).clamp(-0.4, 0.4),
+            hair_shine: get("hair_shine", base.hair_shine).clamp(0.0, 4.0),
+            hair_through: get("hair_through", base.hair_through).clamp(0.0, 4.0),
+            hair_root: unit("hair_root", base.hair_root),
+            hair_vary: unit("hair_vary", base.hair_vary),
+            hair_inside: unit("hair_inside", base.hair_inside),
+            hair_flow: unit("hair_flow", base.hair_flow),
+            hair_soft: unit("hair_soft", base.hair_soft),
+        }
+    }
+
+    /// What the surface is made of. A texture that asks for more than one
+    /// kind is an eye before it is hair, and hair before it is water.
+    pub fn kind(&self) -> SurfaceKind {
+        if self.eye_shader > 0.5 {
+            SurfaceKind::Eye
+        } else if self.hair_shader > 0.5 {
+            SurfaceKind::Hair
+        } else if self.wet_shader > 0.5 {
+            SurfaceKind::WetLine
+        } else {
+            SurfaceKind::Plain
+        }
+    }
+
+    /// Whether it is living skin, which light goes into.
+    pub fn is_flesh(&self) -> bool {
+        self.kind() == SurfaceKind::Plain && (self.skin_sss > 0.0 || self.skin_sheen > 0.0)
+    }
+
+    /// Sets what the surface's kind reads in `params` (`MapParams::kind_a`
+    /// to `kind_d`). `diffuse` is the surface's texture, which a colour that
+    /// takes the texture's place is weighed against.
+    fn set_kind(&self, params: &mut MapParams, diffuse: Option<&TextureIr>) {
+        let tint = |tint: [f32; 3], colour: [f32; 3], bright: &dyn Fn() -> Option<f32>| {
+            if colour[0] < 0.0 {
+                return Vec3::from_array(tint).extend(0.0);
+            }
+            let bright = bright().unwrap_or(0.35).max(0.02);
+            (Vec3::from_array(colour) * Vec3::from_array(tint)).extend(bright)
+        };
+        match self.kind() {
+            SurfaceKind::Plain => {}
+            SurfaceKind::Eye => {
+                let (inner, outer) = (self.eye_iris_r * 0.42, self.eye_iris_r * 0.92);
+                params.kind_a = Vec4::new(
+                    self.eye_iris_r,
+                    self.eye_pupil,
+                    self.eye_rough,
+                    self.eye_ring,
+                );
+                params.kind_b = tint(self.eye_tint, self.eye_color, &|| {
+                    mean_brightness(diffuse?, |uv| {
+                        let from = uv.distance(Vec2::splat(0.5));
+                        from > inner && from < outer
+                    })
+                });
+                params.kind_c = Vec3::from_array(self.sclera_tint).extend(self.sclera_rough);
+                params.kind_d = Vec4::new(
+                    self.eye_caustic,
+                    self.eye_occlusion,
+                    self.eye_depth,
+                    self.eye_light_size,
+                );
+            }
+            SurfaceKind::WetLine => {
+                params.kind_a = Vec4::new(
+                    self.wet_rough,
+                    self.wet_strength,
+                    self.wet_shadow,
+                    self.wet_light_size,
+                );
+            }
+            SurfaceKind::Hair => {
+                params.kind_a = Vec4::new(
+                    self.hair_shift,
+                    self.hair_shine,
+                    self.hair_through,
+                    self.hair_vary,
+                );
+                params.kind_b = tint(self.hair_tint, self.hair_color, &|| {
+                    mean_brightness(diffuse?, |_| true)
+                });
+                params.kind_c = Vec4::new(
+                    self.hair_root,
+                    self.hair_rough,
+                    if self.hair_flow > 0.5 { 1.0 } else { 0.0 },
+                    self.hair_inside,
+                );
+            }
         }
     }
 
@@ -292,14 +677,19 @@ impl MaterialLook {
 }
 
 /// The suffixes of a texture's companion maps: its normal map, its
-/// roughness and metalness map, its glow map and its height map.
-pub const COMPANION_SUFFIXES: [&str; 4] = ["_n", "_rm", "_e", "_h"];
+/// roughness and metalness map, its glow map, its height map and, for skin,
+/// the relief of the wrinkles that a moving face makes.
+pub const COMPANION_SUFFIXES: [&str; 5] = ["_n", "_rm", "_e", "_h", "_w"];
+
+/// How far (metres) the white of a `_w` picture stands above its black where
+/// `MaterialLook::wrinkles` is 1. The skin at rest is halfway between them.
+pub const WRINKLE_RELIEF: f32 = 0.0012;
 
 /// The companion maps of `texture` that `viewer::textures` loads with it
 /// when a mod's override folder holds them (`Resolver::mod_only_texture`):
 /// each one's file name, such as `<texture>_h`, and the key it is kept
 /// under in the area's textures (`companion_key`).
-pub fn companions(texture: &str) -> [(String, String); 4] {
+pub fn companions(texture: &str) -> [(String, String); 5] {
     let lower = texture.to_ascii_lowercase();
     COMPANION_SUFFIXES.map(|suffix| (format!("{lower}{suffix}"), companion_key(&lower, suffix)))
 }
@@ -385,13 +775,19 @@ impl AreaMaps {
         }
     }
 
-    /// How the maps of `texture` are drawn: the area's look, under what its
+    /// How the maps of `texture` are drawn: the area's look, under what the
+    /// texture's own TXI sets for its kind (`own_tuning_of`), under what its
     /// companion maps' TXI set (`TextureFacts::tuning`, in the order of
     /// `COMPANION_SUFFIXES`), under the area look file's table for it. A
     /// texture that neither tunes takes the area's look as it is.
     pub fn look_of(&self, texture: &str, irs: &BTreeMap<String, TextureIr>) -> MaterialLook {
         let lower = texture.to_ascii_lowercase();
         let mut look = self.look;
+        if let Some(ir) = irs.get(&lower)
+            && !ir.facts.tuning.is_empty()
+        {
+            look = look.tuned(&ir.facts.tuning);
+        }
         for suffix in COMPANION_SUFFIXES {
             if let Some(ir) = irs.get(&companion_key(&lower, suffix))
                 && !ir.facts.tuning.is_empty()
@@ -408,8 +804,10 @@ impl AreaMaps {
     /// The maps of a material whose diffuse texture is `texture`: its glow
     /// map and height map, found by `handle`, and its paint coat when it has
     /// a `_rm` map (`with_rm`) whose texture `irs` holds. Its height map is
-    /// left out unless `relief` allows it. None when it has none of them, or
-    /// when `look` turns all of them off.
+    /// left out unless `relief` allows it. A surface of a kind of its own
+    /// (`SurfaceKind`) takes neither a paint coat nor a height map. None when
+    /// it has no kind and none of the maps, or when `look` turns all of them
+    /// off.
     pub fn of(
         &self,
         texture: &str,
@@ -419,25 +817,33 @@ impl AreaMaps {
         irs: &BTreeMap<String, TextureIr>,
     ) -> Option<MaterialMaps> {
         let look = &self.look_of(texture, irs);
-        let [_, rm, glow, height] = COMPANION_SUFFIXES.map(|suffix| companion_key(texture, suffix));
+        let [_, rm, glow, height, folds] =
+            COMPANION_SUFFIXES.map(|suffix| companion_key(texture, suffix));
         let emissive = handle(glow.as_str()).filter(|_| look.emissive_strength > 0.0);
-        let height_map = handle(height.as_str())
-            .filter(|_| relief && look.parallax_depth > 0.0 && !self.flat.contains(&height));
+        let kind = look.kind();
+        let plain = kind == SurfaceKind::Plain;
+        let height_map = handle(height.as_str()).filter(|_| {
+            plain && relief && look.parallax_depth > 0.0 && !self.flat.contains(&height)
+        });
         let coat = with_rm
+            && plain
             && (look.clear_coat > 0.0 || look.skin_sss > 0.0 || look.skin_sheen > 0.0)
             && *self
                 .coats
                 .borrow_mut()
                 .entry(rm.clone())
                 .or_insert_with(|| irs.get(&rm).is_some_and(rm_has_coat));
-        if emissive.is_none() && height_map.is_none() && !coat {
+        if emissive.is_none() && height_map.is_none() && !coat && plain {
             return None;
         }
         let mut params = MapParams::default();
+        let diffuse = irs.get(&texture.to_ascii_lowercase());
+        look.set_kind(&mut params, diffuse);
         if emissive.is_some() {
             params.glow.x = look.emissive_strength;
         }
         let mut height_aux = None;
+        let mut wrinkles = None;
         if height_map.is_some() {
             let prepared = self.prepared.get(&height);
             let relief = prepared.map_or_else(
@@ -483,6 +889,18 @@ impl AreaMaps {
                 params.glow.z = look.skin_sss;
                 params.glow.w = look.skin_sheen;
                 params.skin = look.skin();
+                // With the body's masks the green is a muscle mask, not a
+                // thickness.
+                let thin = if look.skin_def_masks > 0.5 {
+                    0.0
+                } else {
+                    look.skin_thin
+                };
+                params.tone = Vec3::from_array(look.skin_tone).extend(thin);
+                wrinkles = handle(folds.as_str()).filter(|_| look.wrinkles > 0.0);
+                if wrinkles.is_some() {
+                    params.kind_a.x = look.wrinkles * WRINKLE_RELIEF;
+                }
             } else {
                 params.paint = look.paint();
             }
@@ -492,7 +910,10 @@ impl AreaMaps {
             emissive,
             height: height_map,
             height_aux,
+            wrinkles,
             coat,
+            kind,
+            keeps_coverage: diffuse.is_some_and(|ir| ir.facts.coverage.is_some()),
         })
     }
 }
@@ -510,15 +931,20 @@ fn texture_tables(table: &toml_edit::Table) -> HashMap<String, Vec<(String, f32)
                 warn!("look file: texture.{name} is not a table, it is left out");
                 return None;
             };
-            let tuning = (own.iter())
-                .filter_map(|(key, _)| {
-                    if !KEYS.contains(&key) {
-                        warn!("look file: texture.{name}.{key} is not a material key");
-                        return None;
+            let mut tuning = Vec::new();
+            for (key, _) in own.iter() {
+                if COLOUR_KEYS.contains(&key) {
+                    if let Some(rgb) = crate::look_file::vec3(own, key) {
+                        tuning.extend(channels(key).into_iter().zip(rgb));
                     }
-                    Some((key.to_string(), crate::look_file::number(own, key)?))
-                })
-                .collect();
+                } else if KEYS.contains(&key) {
+                    if let Some(value) = crate::look_file::number(own, key) {
+                        tuning.push((key.to_string(), value));
+                    }
+                } else {
+                    warn!("look file: texture.{name}.{key} is not a material key");
+                }
+            }
             Some((name.to_ascii_lowercase(), tuning))
         })
         .collect()
@@ -530,9 +956,15 @@ pub const OCCLUSION_REACH_LEAST: f32 = 0.08;
 pub const OCCLUSION_REACH_MOST: f32 = 0.8;
 
 /// The RGBA bytes of the first mip of `ir` at most 256 texels wide, or
-/// `None` when the texture is not stored as plain RGBA.
-fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
-    if ir.cube || ir.encoding != Encoding::Rgba8 {
+/// `None` when the texture is stored as neither plain RGBA nor BC7.
+fn small_rgba(ir: &TextureIr) -> Option<Cow<'_, [u8]>> {
+    if ir.cube {
+        return None;
+    }
+    if ir.encoding == Encoding::Bc7 {
+        return ir.small_rgba(256).map(|(rgba, ..)| Cow::Owned(rgba));
+    }
+    if ir.encoding != Encoding::Rgba8 {
         return None;
     }
     let level = (0..ir.mips.len())
@@ -542,11 +974,87 @@ fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
         .get(level)
         .map(Vec::as_slice)
         .filter(|m| m.len() >= 4)
+        .map(Cow::Borrowed)
+}
+
+/// The mean brightness, from 0 to 1, of the stored colour of `ir` where
+/// `counts` holds, given a place in the texture. A texel counts as much as
+/// its alpha covers. None when nothing counts. It reads a small level, which
+/// is enough for a mean.
+pub fn mean_brightness(ir: &TextureIr, counts: impl Fn(Vec2) -> bool) -> Option<f32> {
+    if ir.cube {
+        return None;
+    }
+    let level = (0..ir.mips.len())
+        .find(|&level| (ir.width >> level) <= 512)
+        .unwrap_or(ir.mips.len().checked_sub(1)?);
+    let bytes = ir.mips.get(level)?;
+    let wide = (ir.width >> level).max(1);
+    let mut sums = Vec2::ZERO;
+    let mut add = |place: Vec2, rgb: [f32; 3], alpha: f32| {
+        if counts(place) {
+            let bright = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255.0;
+            sums += Vec2::new(bright * alpha, alpha);
+        }
+    };
+    let high = (ir.height >> level).max(1);
+    let size = Vec2::new(wide as f32, high as f32);
+    let unpacked;
+    let texels = match ir.encoding {
+        Encoding::Rgba8 => Some(bytes),
+        Encoding::Bc7 => {
+            unpacked = level_rgba(ir.encoding, bytes, wide as usize, high as usize)?;
+            Some(&unpacked)
+        }
+        _ => None,
+    };
+    if let Some(texels) = texels {
+        for (at, texel) in texels.as_chunks::<4>().0.iter().enumerate() {
+            let at = at as u32;
+            let place = Vec2::new((at % wide) as f32 + 0.5, (at / wide) as f32 + 0.5) / size;
+            add(
+                place,
+                [texel[0], texel[1], texel[2]].map(f32::from),
+                f32::from(texel[3]) / 255.0,
+            );
+        }
+    } else {
+        let (colour, block_size) = bc_layout(ir.encoding)?;
+        let across = wide.div_ceil(4);
+        for (at, block) in bytes.chunks_exact(block_size).enumerate() {
+            let at = at as u32;
+            let place = Vec2::new((at % across) as f32 + 0.5, (at / across) as f32 + 0.5) * 4.0;
+            // The middle of a block's two end colours is near its mean.
+            let ends = [colour, colour + 2].map(|from| {
+                let packed = u16::from_le_bytes([block[from], block[from + 1]]);
+                [
+                    f32::from(packed >> 11) * 255.0 / 31.0,
+                    f32::from((packed >> 5) & 63) * 255.0 / 63.0,
+                    f32::from(packed & 31) * 255.0 / 31.0,
+                ]
+            });
+            let alpha = match ir.encoding {
+                Encoding::Bc3 => (f32::from(block[0]) + f32::from(block[1])) / 510.0,
+                _ => 1.0,
+            };
+            let mean = [0, 1, 2].map(|c| (ends[0][c] + ends[1][c]) * 0.5);
+            add(place / size, mean, alpha);
+        }
+    }
+    (sums.y > 1e-3).then(|| sums.x / sums.y)
 }
 
 /// Readies a single `_rm` map for the shader (`settle_rm_maps`).
 pub fn settle_rm_map(name: &str, ir: &mut TextureIr) {
     if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
+        // The blue of BC7 blocks cannot be set in place.
+        if ir.encoding == Encoding::Bc7 {
+            warn!(
+                "{name}: the blue of this BC7 map is 0 everywhere, so it is unpacked and takes \
+                 four times the memory. Set its blue to 255 before compiling it."
+            );
+            *ir = ir.decoded();
+        }
         open_cavity(ir);
     }
 }
@@ -570,7 +1078,7 @@ fn bc_layout(encoding: Encoding) -> Option<(usize, usize)> {
     match encoding {
         Encoding::Bc1 | Encoding::Bc1Holes => Some((0, 8)),
         Encoding::Bc3 => Some((8, 16)),
-        Encoding::Rgba8 | Encoding::Rgba16Float => None,
+        Encoding::Rgba8 | Encoding::Rgba16Float | Encoding::Bc5 | Encoding::Bc7 => None,
     }
 }
 
@@ -581,7 +1089,8 @@ fn rm_without_cavity(ir: &TextureIr) -> bool {
     };
     match ir.encoding {
         Encoding::Rgba8 => top.as_chunks::<4>().0.iter().all(|texel| texel[2] == 0),
-        Encoding::Rgba16Float => false,
+        Encoding::Rgba16Float | Encoding::Bc5 => false,
+        Encoding::Bc7 => fmt_odyssey::dxt::bc7_without_blue(top),
         encoding => {
             let Some((colour, size)) = bc_layout(encoding) else {
                 return false;
@@ -631,7 +1140,8 @@ pub fn rm_has_coat(ir: &TextureIr) -> bool {
             .0
             .iter()
             .any(|block| bc3_alpha_under_one(block)),
-        Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Rgba16Float => false,
+        Encoding::Bc7 => fmt_odyssey::dxt::bc7_see_through(top),
+        Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc5 | Encoding::Rgba16Float => false,
     }
 }
 

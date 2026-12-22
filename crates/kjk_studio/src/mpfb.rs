@@ -758,7 +758,7 @@ fn find_repo_candidates() -> Vec<PathBuf> {
     roots
 }
 
-fn find_mpfb_work_dir() -> Option<PathBuf> {
+pub(crate) fn find_mpfb_work_dir() -> Option<PathBuf> {
     if let Some(val) = std::env::var_os("MPFB_WORK_DIR") {
         let p = PathBuf::from(val);
         if p.is_dir() {
@@ -1501,14 +1501,25 @@ enum MorphMeshRole {
     BodyBare,
     Underwear,
     Head,
+    /// Clothes. Nothing that belongs to skin ever touches them.
+    Garment,
     Other,
 }
 
 impl MorphMeshRole {
     fn from_spec(spec: &MorphMeshSpec) -> Self {
-        let low = spec.node_name.to_ascii_lowercase();
         if spec.is_head {
             Self::Head
+        } else {
+            Self::from_name(&spec.node_name)
+        }
+    }
+
+    /// The role of a mesh of the body, by the name of its node.
+    fn from_name(name: &str) -> Self {
+        let low = name.to_ascii_lowercase();
+        if low.starts_with(character_gen::wardrobe::GARMENT) {
+            Self::Garment
         } else if low.contains("underwear") || low.contains("undw") {
             Self::Underwear
         } else if low.contains("bare") {
@@ -1682,7 +1693,6 @@ impl MorphNormalMesh {
 }
 
 struct BoundMorphMesh {
-    entity: Entity,
     role: MorphMeshRole,
     handle: Handle<Mesh>,
     base_pos: Vec<[f32; 3]>,
@@ -2056,6 +2066,10 @@ pub(crate) fn apply_live_mpfb_morph(
         return;
     };
     let scene_ref = scene.bypass_change_detection();
+    // A character with a version 2 bank belongs to the character creator.
+    if cs.creator.is_active() {
+        return;
+    }
     let (Some(body_idx), Some(head_idx)) = (cs.body_model_idx, cs.head_model_idx) else {
         return;
     };
@@ -2362,7 +2376,6 @@ pub(crate) fn apply_live_mpfb_morph(
                     used_entities.push(ent);
                     bound_count += 1;
                     new_bindings.push(Some(BoundMorphMesh {
-                        entity: ent,
                         role,
                         handle: fresh_handle,
                         base_pos,
@@ -2424,28 +2437,39 @@ pub(crate) fn apply_live_mpfb_morph(
         .appearance
         .underwear
         .eq_ignore_ascii_case("none");
-    if cs.mpfb.live.underwear_vis_dirty && cs.mpfb.live.mhr_instant_mode {
+    if cs.mpfb.live.underwear_vis_dirty {
         let t0 = Instant::now();
-        for bm in cs.mpfb.live.bound_meshes.iter().flatten() {
-            let target_vis = match bm.role {
-                MorphMeshRole::BodyClothed | MorphMeshRole::Underwear => {
-                    if underwear_on {
-                        Visibility::Inherited
-                    } else {
-                        Visibility::Hidden
-                    }
-                }
-                MorphMeshRole::BodyBare => {
-                    if underwear_on {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    }
-                }
+        // The rule goes by the names of the meshes, so the smaller models for
+        // a distance follow it too. The bank does not fit their points, and
+        // they have no entry in `bound_meshes`.
+        let parts: Vec<(MorphMeshRole, usize)> = (scene_ref.0.models.get(body_idx))
+            .map(|placed| {
+                (placed.ir.meshes.iter())
+                    .map(|mesh| (MorphMeshRole::from_name(&placed.ir.nodes[mesh.node].name), mesh.node))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has = |wanted| parts.iter().any(|(role, _)| *role == wanted);
+        let two_bodies = has(MorphMeshRole::BodyClothed) && has(MorphMeshRole::BodyBare);
+        for (role, node) in parts {
+            let shown = match role {
+                MorphMeshRole::BodyClothed | MorphMeshRole::Underwear => underwear_on,
+                MorphMeshRole::BodyBare => !underwear_on,
                 _ => continue,
             };
-            if let Ok(mut vis) = vis_q.get_mut(bm.entity) {
-                vis.set_if_neq(target_vis);
+            let Some(children) = (body_sm.nodes.get(node)).and_then(|node| children_q.get(*node).ok())
+            else {
+                continue;
+            };
+            let target = if shown || !two_bodies {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            for child in children.iter().filter(|child| mesh_q.contains(*child)) {
+                if let Ok(mut vis) = vis_q.get_mut(child) {
+                    vis.set_if_neq(target);
+                }
             }
         }
         cs.mpfb.live.underwear_vis_dirty = false;
@@ -2683,6 +2707,72 @@ fn sample_region_from_skin_mat(m_skin: Mat4, pivot_kotor: [f32; 3]) -> RegionBon
     }
 }
 
+/// Advances the solver by one frame, or by the time that a command asked for, and notes how far
+/// each region is from its place at rest.
+fn step_soft_body(
+    live: &mut MpfbLiveCache,
+    dt: f32,
+    chest_mat: Mat4,
+    pelvis_mat: Mat4,
+    params: &SoftBodyBodyParams,
+) {
+    if live.phys_reset_requested {
+        live.phys_solver.reset();
+        live.last_phys_disp_z_mm = [0.0; 4];
+        live.peak_phys_disp_mm = [0.0; 4];
+        live.phys_reset_requested = false;
+    }
+    let samples = [
+        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[0]),
+        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[1]),
+        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[2]),
+        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[3]),
+    ];
+    if let Some(dv) = live.pending_phys_impulse.take() {
+        live.phys_solver.apply_impulse(dv, params);
+    }
+    if let Some(step_s) = live.pending_phys_step_s.take() {
+        let mut rem = step_s.clamp(0.0, 3.0);
+        const SUB_DT: f32 = 1.0 / 60.0;
+        while rem > 1e-5 {
+            let h = rem.min(SUB_DT);
+            live.phys_solver
+                .step(h, &samples, [0.0, -9.81, 0.0], params);
+            rem -= h;
+        }
+    } else if !live.phys_manual_freeze {
+        live.phys_solver
+            .step(dt, &samples, [0.0, -9.81, 0.0], params);
+    }
+    let disp_mm = live.phys_solver.displacements_mm();
+    live.last_phys_disp_mm = disp_mm;
+    live.last_phys_disp_z_mm = live.phys_solver.displacements().map(|d| d[2] * 1000.0);
+    for (peak, now) in live.peak_phys_disp_mm.iter_mut().zip(disp_mm) {
+        *peak = peak.max(now);
+    }
+}
+
+/// The same movement for a character of the creator, whose skin and clothes swing together.
+fn tick_creator_soft_body(
+    dt: f32,
+    cs: &mut CharacterState,
+    globals: &Query<&GlobalTransform>,
+    scene: &kjk_game::scene::SceneContent,
+    meshes: &mut Assets<Mesh>,
+) {
+    let Some(on) = cs.creator.carriers(scene, globals) else {
+        return;
+    };
+    let t0 = Instant::now();
+    let settings = cs.mpfb.active_recipe().appearance.soft_body_settings();
+    let params = cs.creator.soft_params(settings);
+    let live = &mut cs.mpfb.live;
+    crate::creator::Creator::stand_upright(&mut live.phys_solver);
+    step_soft_body(live, dt, on.chest, on.hips, &params);
+    cs.creator.show_swing(&live.phys_solver, scene, meshes);
+    live.last_phys_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
+}
+
 /// Real-time Stage C soft-body physics `PostUpdate` system (runs after `TransformSystems::Propagate`).
 /// Advances the 4 independent damped harmonic oscillators (`BreastL/R`, `GluteL/R`) from live
 /// `torsoupr_g` & `pelvis_g` world accelerations, applies volume-preserving root-pivot pendulum
@@ -2692,9 +2782,18 @@ pub(crate) fn tick_soft_body_physics(
     time: Res<Time>,
     mut cs: ResMut<CharacterState>,
     globals: Query<&GlobalTransform>,
+    scene: Option<Res<kjk_game::scene::SceneContent>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    if !cs.mpfb.live.mhr_instant_mode || cs.mpfb.live.bound_meshes.is_empty() {
+    if cs.creator.is_active() {
+        if let Some(scene) = scene {
+            tick_creator_soft_body(time.delta_secs(), &mut cs, &globals, &scene, &mut meshes);
+        }
+        return;
+    }
+    if !cs.mpfb.live.mhr_instant_mode
+        || cs.mpfb.live.bound_meshes.is_empty()
+    {
         return;
     }
     let Some(phys_bank) = cs.mpfb.live.phys_bank.as_ref().map(Arc::clone) else {
@@ -2724,13 +2823,6 @@ pub(crate) fn tick_soft_body_physics(
         settings: rec.appearance.soft_body_settings(),
     };
 
-    if cs.mpfb.live.phys_reset_requested {
-        cs.mpfb.live.phys_solver.reset();
-        cs.mpfb.live.last_phys_disp_z_mm = [0.0; 4];
-        cs.mpfb.live.peak_phys_disp_mm = [0.0; 4];
-        cs.mpfb.live.phys_reset_requested = false;
-    }
-
     let root_mat = cs
         .mpfb
         .live
@@ -2753,47 +2845,7 @@ pub(crate) fn tick_soft_body_physics(
         .and_then(|(e, inv_bind)| globals.get(e).ok().map(|gt| gt.to_matrix() * inv_bind))
         .unwrap_or(root_mat);
 
-    let samples = [
-        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[0]),
-        sample_region_from_skin_mat(chest_mat, REGION_PIVOTS_KOTOR[1]),
-        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[2]),
-        sample_region_from_skin_mat(pelvis_mat, REGION_PIVOTS_KOTOR[3]),
-    ];
-
-    if let Some(dv) = cs.mpfb.live.pending_phys_impulse.take() {
-        cs.mpfb.live.phys_solver.apply_impulse(dv, &params);
-    }
-
-    if let Some(step_s) = cs.mpfb.live.pending_phys_step_s.take() {
-        let mut rem = step_s.clamp(0.0, 3.0);
-        const SUB_DT: f32 = 1.0 / 60.0;
-        while rem > 1e-5 {
-            let h = rem.min(SUB_DT);
-            cs.mpfb
-                .live
-                .phys_solver
-                .step(h, &samples, [0.0, -9.81, 0.0], &params);
-            rem -= h;
-        }
-    } else if !cs.mpfb.live.phys_manual_freeze {
-        let dt = time.delta_secs();
-        cs.mpfb
-            .live
-            .phys_solver
-            .step(dt, &samples, [0.0, -9.81, 0.0], &params);
-    }
-    let disp_mm = cs.mpfb.live.phys_solver.displacements_mm();
-    let disps = cs.mpfb.live.phys_solver.displacements();
-    cs.mpfb.live.last_phys_disp_mm = disp_mm;
-    cs.mpfb.live.last_phys_disp_z_mm = [
-        disps[0][2] * 1000.0,
-        disps[1][2] * 1000.0,
-        disps[2][2] * 1000.0,
-        disps[3][2] * 1000.0,
-    ];
-    for i in 0..4 {
-        cs.mpfb.live.peak_phys_disp_mm[i] = cs.mpfb.live.peak_phys_disp_mm[i].max(disp_mm[i]);
-    }
+    step_soft_body(&mut cs.mpfb.live, time.delta_secs(), chest_mat, pelvis_mat, &params);
 
     let active_nonzero = cs.mpfb.live.phys_solver.is_non_zero();
     if !active_nonzero && !cs.mpfb.live.phys_applied_nonzero {
@@ -2862,9 +2914,23 @@ pub(crate) fn tick_soft_body_physics(
     cs.mpfb.live.last_phys_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
 }
 
+/// True for a mod folder that the Blender worker made or is about to make.
+/// The worker writes its mannequin under the names of the game's own
+/// characters, such as `p_carthba`, so in any other mod it would replace that
+/// mod's finished characters.
+fn worker_may_write(mod_dir: &Path) -> bool {
+    mod_dir.join("mpfb_morphs").is_dir()
+        || mod_dir
+            .file_name()
+            .is_some_and(|name| name == "mod_mpfb_mannequin")
+}
+
 /// Non-blocking Bevy Update system that starts/polls the warm Blender worker,
 /// dispatches coalesced slider builds, and triggers Tier-2 live hot-reload.
 pub(crate) fn tick_mpfb_worker(mut state: ResMut<EditorState>, mut cs: ResMut<CharacterState>) {
+    if cs.creator.is_active() {
+        return;
+    }
     let cs_ref = &mut *cs;
     let mounted_mods = &cs_ref.mounted_mods;
     let mpfb = &mut cs_ref.mpfb;
@@ -2979,6 +3045,16 @@ pub(crate) fn tick_mpfb_worker(mut state: ResMut<EditorState>, mut cs: ResMut<Ch
     // 3. Dispatch next coalesced pending build if idle (spawning worker lazily if needed)
     let mpfb = &mut cs.mpfb;
     if mpfb.in_flight || mpfb.pending_build.is_none() {
+        return;
+    }
+    if let Some((_, mod_dir, _)) = &mpfb.pending_build
+        && !worker_may_write(mod_dir)
+    {
+        mpfb.last_status = format!(
+            "{} has no sliders, so nothing is rebuilt",
+            mod_dir.file_name().unwrap_or_default().to_string_lossy()
+        );
+        mpfb.pending_build = None;
         return;
     }
 
@@ -4318,6 +4394,19 @@ mod mhr_benchmarks_and_button_tests {
         assert!(handle_mpfb_command(&["mpfb", "apply"], &mut cs).starts_with("ok:"));
         assert!(handle_mpfb_command(&["mpfb", "bake"], &mut cs).starts_with("ok:"));
         assert!(cs.mpfb.pending_build.is_none());
+    }
+
+    #[test]
+    fn the_blender_worker_leaves_mods_of_others_alone() {
+        let root = std::env::temp_dir().join(format!("kjk_worker_mods_{}", std::process::id()));
+        let finished = root.join("my_characters");
+        let own = root.join("old_mannequin");
+        std::fs::create_dir_all(finished.join("override")).unwrap();
+        std::fs::create_dir_all(own.join("mpfb_morphs")).unwrap();
+        assert!(!worker_may_write(&finished));
+        assert!(worker_may_write(&own));
+        assert!(worker_may_write(&root.join("mod_mpfb_mannequin")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

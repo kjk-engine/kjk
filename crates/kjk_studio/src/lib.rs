@@ -17,14 +17,17 @@ mod character;
 mod child;
 mod choose;
 mod conversations;
+mod creator;
 mod details;
 mod elsewhere;
+mod face_cmd;
 mod file;
 mod gizmos;
 mod items;
 mod ja_rooms;
 mod keys;
 mod lamps;
+mod light_sets;
 mod lighting;
 mod links;
 mod listen;
@@ -52,6 +55,8 @@ mod workspace;
 
 #[cfg(feature = "probes")]
 pub use character::probes as character_probes;
+#[cfg(feature = "probes")]
+pub use creator::probes as creator_probes;
 #[cfg(feature = "probes")]
 pub use mpfb::probes as mpfb_probes;
 
@@ -663,11 +668,13 @@ fn run_character(cli: &Cli) -> ExitCode {
         "stage",
         "lighting",
         "light_yaw",
+        "light_set",
         "lod",
         "clip",
         "talk",
         "speech",
         "eyelids",
+        "face",
         "physics",
         "debug",
     ];

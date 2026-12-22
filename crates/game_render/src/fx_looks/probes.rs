@@ -64,6 +64,7 @@ fn field_model() -> ModelIr {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

@@ -267,7 +267,8 @@ struct TileJobs {
 /// One mesh of a casting character, for its acceleration structure
 /// (`ray_structures`). `first` is its first matrix, as a `TileDraw`'s.
 /// `number` is its instance's number: the owner's model in bits 0 to 9,
-/// and the character's place among the casters in bits 10 to 15.
+/// the character's place among the casters in bits 10 to 15, and
+/// `ray_structures::HAIR` on hair cards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RayDraw {
     model: u32,
@@ -711,12 +712,15 @@ fn atlas_for(cfg: ShadowAtlasConfig) -> Image {
 /// texture whose alpha cuts its shadow. Opaque surfaces cast. Blended and
 /// added ones (a blade's glow, an effect's card) do not. A surface whose
 /// texture's alpha is its coverage casts only where the alpha is half or
-/// more (`OdysseyMaterial::alpha_is_coverage`).
+/// more (`OdysseyMaterial::alpha_is_coverage`). Hair on cards
+/// (`OdysseyMaterial::is_cut_hair`) casts strand by strand that way.
 pub(crate) fn casts(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> {
-    let solid = matches!(
-        material.surface,
-        Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
-    ) && !material.motion_only
+    let solid = (material.is_cut_hair()
+        || matches!(
+            material.surface,
+            Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
+        ))
+        && !material.motion_only
         && material.emitted.is_none()
         && material.particles.id() == kjk_game::lights::NO_PARTICLES.id();
     solid.then(|| {
@@ -742,6 +746,11 @@ fn casts_for_rays(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> 
             && material.particles.id() == kjk_game::lights::NO_PARTICLES.id())
         .then_some(None)
     })
+}
+
+/// The bit that marks hair cards in an instance's number.
+fn hair_bit(hair: bool) -> u32 {
+    if hair { crate::ray_structures::HAIR } else { 0 }
 }
 
 /// What listing a plan's draws reads.
@@ -896,14 +905,16 @@ fn gather_kept(
 }
 
 /// One mesh of a model that casts into its tiles now: its mesh, where it
-/// is placed, its skin, the texture that cuts it, and the shadow mesh that
-/// may stand for it (the model's root and which of its shadow meshes).
+/// is placed, its skin, the texture that cuts it, the shadow mesh that may
+/// stand for it (the model's root and which of its shadow meshes), and
+/// whether it is hair on cards.
 struct Found<'a> {
     mesh: AssetId<Mesh>,
     placed: &'a GlobalTransform,
     skin: Option<&'a SkinnedMesh>,
     cut: Option<AssetId<Image>>,
     held: Option<(Entity, u32)>,
+    hair: bool,
 }
 
 /// Lists `plan`'s tiles, the meshes of each one's caster and the matrices
@@ -974,7 +985,10 @@ fn draws_of(
             } else {
                 casts_for_rays
             };
-            let Some(cut) = sources.materials.get(&material.0).and_then(listed) else {
+            let Some(material) = sources.materials.get(&material.0) else {
+                continue;
+            };
+            let Some(cut) = listed(material) else {
                 continue;
             };
             let held = baked
@@ -997,6 +1011,7 @@ fn draws_of(
                 skin,
                 cut,
                 held,
+                hair: material.is_cut_hair(),
             });
         }
         for met in &mut met {
@@ -1033,6 +1048,8 @@ fn draws_of(
                 cut: its.cut,
             }));
             if let Some(number) = number {
+                // The meshes of a group share the texture that cuts them.
+                let hair = (found.iter()).any(|mesh| mesh.hair && mesh.held == Some((root, group)));
                 rays.push(RayDraw {
                     model: model as u32,
                     ordinal,
@@ -1041,7 +1058,7 @@ fn draws_of(
                     first,
                     mat_count,
                     cut: its.cut,
-                    number,
+                    number: number | hair_bit(hair),
                 });
                 ordinal = ordinal.wrapping_add(1);
             }
@@ -1093,7 +1110,7 @@ fn draws_of(
                     first,
                     mat_count,
                     cut: mesh.cut,
-                    number,
+                    number: number | hair_bit(mesh.hair),
                 });
                 ordinal = ordinal.wrapping_add(1);
             }

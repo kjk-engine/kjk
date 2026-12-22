@@ -157,7 +157,8 @@ const KEEP_FRAMES: u32 = 600;
 
 /// A character's posed or swayed structure stays cached this many frames after
 /// the character was last listed, so brief frustum-edge culling never drops
-/// and recreates its BLAS.
+/// and recreates its BLAS. A structure whose mesh is gone is dropped at once,
+/// because nothing can show it again.
 const KEEP_POSED_FRAMES: u32 = 600;
 
 /// Bit 16 of an instance's number: a placeable or a door.
@@ -175,6 +176,11 @@ const ROOM: u32 = 1 << 18;
 /// doors' meshes. Its low 16 bits are where its geometries' numbers start
 /// in the numbers buffer.
 const MERGED: u32 = 1 << 19;
+
+/// Bit 20 of an instance's number: a character's hair on cards. A ray meets a
+/// card where the hair's texture is clear too, so each card stops a part of
+/// the light alone (`odyssey_ray_shadows.wesl`'s `ray_layers`).
+pub(crate) const HAIR: u32 = 1 << 20;
 
 /// The mask of the characters' instances (and, combined with `PROP_MASK`,
 /// placeables and doors).
@@ -1719,13 +1725,16 @@ pub(crate) fn build(
         }
     }
     let posed_before = structures.posed.len();
+    let keeps = |mesh: AssetId<Mesh>, shown: u32, frames: u32| {
+        frame.wrapping_sub(shown) <= frames && meshes.get(mesh).is_some()
+    };
     structures
         .posed
-        .retain(|_, held| frame.wrapping_sub(held.shown) <= KEEP_POSED_FRAMES);
+        .retain(|&(_, mesh, _), held| keeps(mesh, held.shown, KEEP_POSED_FRAMES));
     let swayed_before = structures.swayed.len();
     structures
         .swayed
-        .retain(|_, held| frame.wrapping_sub(held.shown) <= KEEP_POSED_FRAMES);
+        .retain(|&(_, mesh, _), held| keeps(mesh, held.shown, KEEP_POSED_FRAMES));
     let dropped_posed = posed_before.saturating_sub(structures.posed.len()) as u64;
     let dropped_swayed = swayed_before.saturating_sub(structures.swayed.len()) as u64;
     if dropped_posed + dropped_swayed > 0 {
@@ -1827,7 +1836,7 @@ pub(crate) fn build(
     let still_before = structures.still.len();
     structures
         .still
-        .retain(|_, still| frame.wrapping_sub(still.shown) <= KEEP_FRAMES);
+        .retain(|&mesh, still| keeps(mesh, still.shown, KEEP_FRAMES));
     let dropped_still = still_before.saturating_sub(structures.still.len()) as u64;
     if dropped_still > 0 {
         BLAS_DROPPED.fetch_add(dropped_still, Ordering::Relaxed);

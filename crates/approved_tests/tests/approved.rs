@@ -12979,6 +12979,7 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
             affected_by_fog: true,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         }
     }
 
@@ -13519,6 +13520,7 @@ fn borrowed_clip_rigid_mesh_compatibility() {
             affected_by_fog: true,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         }
     }
 

@@ -5,6 +5,7 @@
 pub mod anim;
 pub mod creature;
 pub mod emitter;
+pub mod face;
 pub mod font;
 pub mod grass;
 pub mod hooks;

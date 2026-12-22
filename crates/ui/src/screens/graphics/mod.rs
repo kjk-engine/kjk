@@ -52,8 +52,8 @@ use crate::screen::{Pointer, Remembered, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
     ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CHARACTER_DETAIL_KEY, CLOTH_KEY, FRAME_LIMIT,
-    LIGHTING_KEY, SHADOWS_KEY, SHARPENING, TEXTURE_DETAIL_KEY, ULTRA, Values, antialias_label,
-    offered, set_or, setting,
+    LIGHTING_KEY, SHADOWS_KEY, SHARPENING, TEXTURE_BODIES_KEY, TEXTURE_DETAIL_KEY,
+    TEXTURE_HAIR_KEY, TEXTURE_HEADS_KEY, ULTRA, Values, antialias_label, offered, set_or, setting,
 };
 use crate::skin::Source;
 use crate::strings;
@@ -87,7 +87,7 @@ const TABS: [(&str, &str, &str); 3] = [
 ];
 
 /// The row copies of the layouts and their parts.
-const COPIES: usize = 17;
+const COPIES: usize = 19;
 const ROWS: Numbered = Numbered::new("BTN_ROW#", COPIES);
 const NAMES: Numbered = Numbered::new("LBL_NAME#", COPIES);
 const SUBS: Numbered = Numbered::new("LBL_SUB#", COPIES);

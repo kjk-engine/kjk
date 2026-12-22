@@ -172,7 +172,9 @@ impl StoredTexels {
             Encoding::Bc1 | Encoding::Bc1Holes => {
                 fmt_odyssey::dxt::decode(data, width, height, false)
             }
-            Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true),
+            Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+                asset_odyssey::texture::level_rgba(stored.encoding, data, width, height)
+            }
         };
         let rgba =
             rgba.filter(|rgba| width > 0 && height > 0 && rgba.len() >= width * height * 4)?;

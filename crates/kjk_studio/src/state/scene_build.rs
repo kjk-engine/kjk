@@ -370,6 +370,7 @@ pub(super) fn flat_model(
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

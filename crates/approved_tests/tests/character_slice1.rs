@@ -5,20 +5,27 @@
 //! - Corrupt LOD fallback in `viewer::load_lod_model`
 //! - `AreaMaps::of` zeroing `params.paint` for living skin (`skin_sss > 0 || skin_sheen > 0`) & clamping `params.skin`
 //! - `skin_micro::build_skin_micro_image()` deterministic 512x512 10-mip LEADR pyramid
+//! - The surface kinds eye, wet line and hair: their TXI keys, what the shader gets from them
+//!   (`AreaMaps::of`), and the directions their vertices carry (`surface_frames::tangents`)
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use asset_odyssey::model::MeshIr;
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use fmt_odyssey::mdl::{FLAG_HEADER, Model, Node};
 use fmt_odyssey::mdl_write::{AdjacencyMode, GameTarget, WriteOptions, write_model};
 use fmt_odyssey::texture::PixelFormat;
 use fmt_odyssey::tpc_write::{TpcWriteOptions, write_tpc};
-use kjk_game::material_maps::{AreaMaps, MaterialLook, companion_key};
+use glam::{EulerRot, Quat, Vec3};
+use kjk_game::material_maps::{
+    AreaMaps, MaterialLook, SurfaceKind, companion_key, mean_brightness, own_tuning_of, tuning_of,
+};
 use kjk_game::model_file;
 use kjk_game::scene::{self, DetailTier};
 use kjk_game::settings::Settings;
 use kjk_game::skin_micro;
+use kjk_game::surface_frames;
 use kjk_game::viewer;
 use vfs::profile::{Profile, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
@@ -545,6 +552,7 @@ fn model_of(
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 
@@ -611,4 +619,210 @@ fn transparency_hint_above_one_blocks_worn_envmap_and_preserves_blend() {
         ..Default::default()
     };
     assert!(!allows_worn_envmap_probe(&empty, 0));
+}
+
+fn txi(text: &str) -> fmt_odyssey::txi::Txi {
+    fmt_odyssey::txi::Txi::parse(text.as_bytes())
+}
+
+/// A 4x4 texture of one colour, with the numbers `text` sets as a TXI.
+fn flat_texture(texel: [u8; 4], text: &str) -> TextureIr {
+    TextureIr {
+        width: 4,
+        height: 4,
+        encoding: Encoding::Rgba8,
+        mips: vec![texel.repeat(16)],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            tuning: tuning_of(&txi(text)),
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
+#[test]
+fn surface_kind_keys_reach_the_shader() {
+    let kind = |text: &str| MaterialLook::default().tuned(&tuning_of(&txi(text))).kind();
+    assert_eq!(kind("mipmap 0"), SurfaceKind::Plain);
+    assert_eq!(kind("wet_shader 1"), SurfaceKind::WetLine);
+    assert_eq!(kind("wet_shader 1\nhair_shader 1"), SurfaceKind::Hair);
+    assert_eq!(
+        kind("hair_shader 1\neye_shader 1\nwet_shader 1"),
+        SurfaceKind::Eye
+    );
+
+    // A colour is three numbers. One with fewer is left out.
+    let look = MaterialLook::default().tuned(&tuning_of(&txi(
+        "eye_tint 0.5 9 0.25\nsclera_tint 1 0.9\neye_pupil 7",
+    )));
+    assert_eq!(look.eye_tint, [0.5, 4.0, 0.25]);
+    assert_eq!(look.sclera_tint, [1.0; 3]);
+    assert_eq!(look.eye_pupil, 0.8);
+
+    // A texture's own TXI sets the kinds' keys alone.
+    let own = own_tuning_of(&txi("hair_shader 1\nskin_sss 1\nclear_coat 1"));
+    assert_eq!(own, vec![("hair_shader".to_string(), 1.0)]);
+
+    // An eye with a colour of its own is weighed against its texture, and
+    // one with a tint is not.
+    let mut irs = BTreeMap::new();
+    irs.insert("eye".to_string(), flat_texture([102, 102, 102, 255], ""));
+    let text = "eye_shader 1\neye_color 0.2 0.4 0.6\neye_tint 1 0.5 1\neye_pupil 0.5";
+    irs.insert(
+        companion_key("eye", "_rm"),
+        flat_texture([100, 0, 255, 255], text),
+    );
+    let maps = AreaMaps::default()
+        .of("eye", true, true, |_| None, &irs)
+        .expect("an eye has maps");
+    assert_eq!(maps.kind, SurfaceKind::Eye);
+    assert!(!maps.coat);
+    assert_eq!(maps.params.kind_a.to_array(), [0.141, 0.5, 0.04, 0.55]);
+    let [r, g, b, bright] = maps.params.kind_b.to_array();
+    assert_eq!([r, g, b], [0.2, 0.2, 0.6]);
+    assert!((bright - 0.35).abs() < 0.06, "{bright}");
+    let whole = mean_brightness(&irs["eye"], |_| true).expect("a mean");
+    assert!((whole - 0.4).abs() < 1e-3, "{whole}");
+
+    // A texture without a kind has no maps to pay for.
+    irs.insert("wall".to_string(), flat_texture([102, 102, 102, 255], ""));
+    assert!(
+        AreaMaps::default()
+            .of("wall", true, true, |_| None, &irs)
+            .is_none()
+    );
+}
+
+#[test]
+fn skin_tone_is_the_same_on_head_and_body() {
+    let mut irs = BTreeMap::new();
+    let tone = "skin_sss 0.56\nskin_tone 0.8 0.7 0.6\nskin_thin 0.9\n";
+    for (name, more) in [("head", ""), ("body", "skin_def_masks 1")] {
+        irs.insert(
+            companion_key(name, "_rm"),
+            flat_texture([128, 0, 255, 0], &format!("{tone}{more}")),
+        );
+    }
+    let [head, body] = ["head", "body"].map(|name| {
+        AreaMaps::default()
+            .of(name, true, false, |_| None, &irs)
+            .expect("skin has maps")
+            .params
+            .tone
+            .to_array()
+    });
+    assert_eq!(head, [0.8, 0.7, 0.6, 0.9]);
+    // The body's green holds its muscles, so it is no thickness.
+    assert_eq!(body, [0.8, 0.7, 0.6, 0.0]);
+}
+
+/// A mesh with nothing in it.
+fn empty_mesh() -> MeshIr {
+    MeshIr {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uv1: Vec::new(),
+        uv2: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: true,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    }
+}
+
+/// An eyeball of 12 mm that looks along `turn * Z`, with its texture laid out
+/// as docs/TEXTURE-MAPS.md says, mirrored or not.
+fn eyeball(turn: Quat, centre: Vec3, mirrored: bool) -> MeshIr {
+    let (rings, sides) = (24u32, 32u32);
+    let mut part = empty_mesh();
+    for ring in 0..=rings {
+        let angle = std::f32::consts::PI * 0.98 * ring as f32 / rings as f32;
+        let radius = 0.5 * (angle / std::f32::consts::PI).powf(0.7);
+        let bulge = 1.0 + 0.09 * (1.0 - angle / 0.514).max(0.0).sqrt();
+        for side in 0..sides {
+            let round = std::f32::consts::TAU * side as f32 / sides as f32;
+            let (s, c) = round.sin_cos();
+            let place = Vec3::new(angle.sin() * c, angle.sin() * s, angle.cos());
+            part.positions
+                .push((centre + turn * place * 0.012 * bulge).to_array());
+            part.normals.push((turn * place).to_array());
+            let u = if mirrored { -c } else { c };
+            part.uv1.push([0.5 + radius * u, 0.5 - radius * s]);
+        }
+    }
+    for ring in 0..rings {
+        for side in 0..sides {
+            let next = (side + 1) % sides;
+            let [a, b] = [side, next].map(|at| ring * sides + at);
+            part.indices
+                .extend([a, b, a + sides, b, b + sides, a + sides]);
+        }
+    }
+    part
+}
+
+#[test]
+fn eye_axes_follow_each_eyeball() {
+    let left = Quat::from_rotation_y(0.3);
+    let right = Quat::from_euler(EulerRot::XYZ, 0.2, -1.1, 0.7);
+    let mut both = eyeball(left, Vec3::new(-0.031, 1.6, 0.09), false);
+    let other = eyeball(right, Vec3::new(0.031, 1.6, 0.09), true);
+    let first = both.positions.len();
+    both.positions.extend(&other.positions);
+    both.uv1.extend(&other.uv1);
+    both.normals.extend(&other.normals);
+    both.indices
+        .extend(other.indices.iter().map(|at| at + first as u32));
+    let axes = surface_frames::tangents(&both, SurfaceKind::Eye).expect("an eye has axes");
+    for (vertex, axis) in axes.iter().enumerate() {
+        let (turn, hand) = if vertex < first {
+            (left, 1.0)
+        } else {
+            (right, -1.0)
+        };
+        let apart = Vec3::new(axis[0], axis[1], axis[2]).angle_between(turn * Vec3::Z);
+        assert!(apart < 1e-3, "vertex {vertex} is {apart} radians off");
+        assert_eq!(axis[3], hand, "vertex {vertex}");
+    }
+}
+
+#[test]
+fn strands_run_from_root_to_tip() {
+    // A card that hangs down and faces +Z. Its u runs toward +X.
+    let mut card = MeshIr {
+        positions: vec![
+            [0.0, 1.0, 0.0],
+            [0.1, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        indices: vec![0, 2, 1, 1, 2, 3],
+        ..empty_mesh()
+    };
+    assert!(surface_frames::tangents(&card, SurfaceKind::Plain).is_none());
+    for hand in [-1.0, 1.0] {
+        for tangent in surface_frames::tangents(&card, SurfaceKind::Hair).expect("hair has strands")
+        {
+            assert_eq!(tangent, [0.0, -1.0, 0.0, hand]);
+        }
+        for uv in &mut card.uv1 {
+            uv[0] = 1.0 - uv[0];
+        }
+    }
 }

@@ -255,7 +255,13 @@ fn combat_lights_fused(
             let dist2 = dot(to_hl, to_hl);
             if dist2 < radius * radius {
                 if pbr_on {
-                    if dot(shade_normal, to_hl) > 0.0 {
+@if(HAIR_SURFACE) {
+                    // A blade behind hair shines through it.
+                    let faces = true;
+} @else {
+                    let faces = dot(shade_normal, to_hl) > 0.0;
+}
+                    if faces {
                         let inv_d = inverseSqrt(max(dist2, 1e-8));
                         let dist = dist2 * inv_d;
                         let spec = ggx_spec(shade_normal, view_dir, to_hl * inv_d, roughness, f0);

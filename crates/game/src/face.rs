@@ -68,7 +68,12 @@ impl Face {
         phase: f32,
     ) -> Option<Face> {
         let rest: Vec<(Entity, Vec3, Quat)> = (head.ir.nodes.iter().zip(nodes))
-            .filter(|(node, _)| node.animated)
+            // The face bones that `face_rig` computes are not reset here.
+            .filter(|(node, _)| {
+                node.animated
+                    && (head.ir.face.as_ref())
+                        .is_none_or(|face| !face.file.bones.contains(&node.name.to_ascii_lowercase()))
+            })
             .map(|(node, &entity)| {
                 let [x, y, z, w] = node.rotation;
                 (

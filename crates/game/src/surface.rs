@@ -183,6 +183,16 @@ pub fn surface_for_lighting(
     }
 }
 
+/// The colour that a garment is dyed with, as a screen shows it. The hero
+/// characters' clothes are meshes whose names start with `of_`. Such a mesh
+/// keeps its dye in the place where a model file has the diffuse colour, and
+/// the dye multiplies the garment's picture (`docs/CLOTHES.md`). None for any
+/// other mesh, whose diffuse colour weighs the light instead.
+pub fn garment_tint(node: &str, diffuse: [f32; 3]) -> Option<[f32; 3]> {
+    let start = node.get(..3)?;
+    start.eq_ignore_ascii_case("of_").then_some(diffuse)
+}
+
 /// A mesh's self-illumination as the games light it. A mesh whose diffuse
 /// texture's TXI says `decal 1` glows at full light, whatever the model
 /// gives it. KOTOR 2's executable sets the emitted colour of such a mesh

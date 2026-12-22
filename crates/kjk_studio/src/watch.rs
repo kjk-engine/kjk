@@ -77,8 +77,9 @@ impl WatchChange {
             })
     }
 
-    /// True when ONLY `models/*.toml` files were touched (eyelid/speech config),
-    /// eligible for instant sidecar reload without rebuilding meshes.
+    /// True when ONLY `models/*.toml` (eyelid/speech config) and `models/*.kjkface`
+    /// (face file) files were touched, eligible for instant sidecar reload without
+    /// rebuilding meshes.
     pub(crate) fn is_model_toml_only(&self) -> bool {
         let paths = self.all_paths();
         !paths.is_empty() && paths.iter().all(|p| is_model_toml(p))
@@ -89,7 +90,7 @@ fn is_model_toml(path: &Path) -> bool {
     let is_toml = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml") || ext.eq_ignore_ascii_case("kjkface"));
     if !is_toml {
         return false;
     }

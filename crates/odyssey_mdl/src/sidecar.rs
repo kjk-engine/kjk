@@ -30,6 +30,9 @@ pub struct LodMeta {
     pub lod2_name: Option<String>,
     pub head_mode: Option<bool>,
     pub lod2_keep_dangly: Option<bool>,
+    /// More bones whose vertices LOD simplification never removes, beside the face's own
+    /// (`mesh_ops::FACIAL_LOCK_BONES`).
+    pub lock_bones: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -261,6 +264,10 @@ impl Sidecar {
             if let Some(k) = lod.lod2_keep_dangly {
                 let _ = writeln!(s, "lod2_keep_dangly = {k}");
             }
+            if !lod.lock_bones.is_empty() {
+                let names: Vec<String> = lod.lock_bones.iter().map(|name| quote(name)).collect();
+                let _ = writeln!(s, "lock_bones = [{}]", names.join(", "));
+            }
         }
 
         for mesh in &self.meshes {
@@ -483,6 +490,14 @@ impl Sidecar {
             lod2_name: opt_str(tbl, "lod2_name").filter(|s| !s.is_empty()),
             head_mode: opt_bool(tbl, "head_mode"),
             lod2_keep_dangly: opt_bool(tbl, "lod2_keep_dangly"),
+            lock_bones: tbl.get("lock_bones").and_then(Item::as_array).map_or(
+                Vec::new(),
+                |names| {
+                    (names.iter())
+                        .filter_map(|name| Some(name.as_str()?.to_string()))
+                        .collect()
+                },
+            ),
         });
 
         Ok(Sidecar {

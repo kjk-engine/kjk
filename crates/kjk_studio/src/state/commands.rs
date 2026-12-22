@@ -1999,7 +1999,7 @@ pub(super) fn command_words(
         }
         [
             "debug" | "camera" | "light_yaw" | "stage" | "character" | "lod" | "clip" | "talk"
-            | "speech" | "eyelids" | "physics" | "lighting" | "reload" | "char",
+            | "speech" | "eyelids" | "face" | "physics" | "lighting" | "reload" | "char",
             ..,
         ] if state.character_mode => {
             state

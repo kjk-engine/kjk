@@ -3,6 +3,9 @@
 
 import kjk::odyssey_bindings::{PBR_SPEC_CAP, PI, lights};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_dual_lobe_spec, skin_mask, skin_oil};
+@if(EYE_SURFACE) import kjk::odyssey_eye::{eye_spec};
+@if(WET_LINE) import kjk::odyssey_eye::{wet_spec};
+@if(HAIR_SURFACE) import kjk::odyssey_hair::{hair_spec};
 
 fn pbr_specular_scale() -> f32 {
     let raw = lights.visual_scales & 0xffffu;
@@ -10,7 +13,19 @@ fn pbr_specular_scale() -> f32 {
 }
 
 // Cook-Torrance GGX microfacet specular term including NdotL cosine factor.
+// Every light asks here for its highlight, so an eye, a wet line and hair
+// answer with their own (`material_maps::SurfaceKind`).
 fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+@if(EYE_SURFACE) {
+    return eye_spec(n, v, l);
+}
+@if(WET_LINE) {
+    return wet_spec(n, v, l);
+}
+@if(HAIR_SURFACE) {
+    return hair_spec(v, l);
+}
+@if(!EYE_SURFACE && !WET_LINE && !HAIR_SURFACE) {
     let ndotl = max(dot(n, l), 0.0);
     if ndotl <= 1e-4 {
         return vec3<f32>(0.0);
@@ -48,6 +63,7 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     }
 }
     return spec;
+}
 }
 
 @if(HAS_PAINT_COAT || WET_SURFACE) {

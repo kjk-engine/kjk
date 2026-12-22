@@ -51,6 +51,7 @@ use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::material_maps::SurfaceKind;
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, WarmingUp,
     WarmupModule,
@@ -262,7 +263,10 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
 }
 
 /// The `WarmupSpec` of a surface with the flags `odyssey_flags` lists.
-fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
+fn odyssey_spec(
+    (surface, kind): (Surface, SurfaceKind),
+    flags: [bool; ODYSSEY_FLAGS],
+) -> WarmupSpec {
     let [
         culled,
         particles,
@@ -323,6 +327,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         weather,
         wet,
         slot_tint,
+        kind,
     }
 }
 
@@ -332,10 +337,31 @@ fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
         .map(|&on| if on { "1" } else { "0" })
         .collect();
     format!(
-        "odyssey {} {} {shape}",
+        "odyssey {}{} {} {shape}",
         canonical_surface(spec.surface).name(),
+        kind_word(spec.kind),
         flags.join(" ")
     )
+}
+
+/// What a pair line writes behind the surface's name for a surface of a kind
+/// of its own, such as `cutout+hair`. An ordinary surface's line has nothing
+/// there, as the lines stored before the kinds have.
+fn kind_word(kind: SurfaceKind) -> &'static str {
+    match kind {
+        SurfaceKind::Plain => "",
+        SurfaceKind::Eye => "+eye",
+        SurfaceKind::WetLine => "+wet_line",
+        SurfaceKind::Hair => "+hair",
+    }
+}
+
+/// The surface and the kind that the second word of a pair line names.
+fn surface_and_kind(word: &str) -> Option<(Surface, SurfaceKind)> {
+    let name_len = word.find('+').unwrap_or(word.len());
+    let (name, kind) = word.split_at(name_len);
+    let kind = (SurfaceKind::ALL.into_iter()).find(|known| kind_word(*known) == kind)?;
+    Some((Surface::from_name(name)?, kind))
 }
 
 fn parse_bool_flag(word: &str) -> Option<bool> {
@@ -495,7 +521,7 @@ fn spawn_pair_stand_ins(
                     <[bool; ODYSSEY_FLAGS]>::try_from(v).ok()
                 });
                 let (Some(surface), Some(flags), [topo, skinned, attrs]) =
-                    (Surface::from_name(surface), flags, shape)
+                    (surface_and_kind(surface), flags, shape)
                 else {
                     continue;
                 };
@@ -1046,7 +1072,7 @@ fn finish(
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of. A rendering system in a crate of its own names its
 /// own (`SystemCrate::vertex_attributes`).
-pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
+pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 14] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1055,6 +1081,12 @@ pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
     ("joints", Mesh::ATTRIBUTE_JOINT_INDEX),
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
     ("dangly", kjk_game::dangly::SLOT),
+    ("tangent", Mesh::ATTRIBUTE_TANGENT),
+    ("slope-joints", kjk_game::skin_slopes::JOINTS),
+    ("slope-own-1", kjk_game::skin_slopes::OWN[0]),
+    ("slope-own-2", kjk_game::skin_slopes::OWN[1]),
+    ("slope-more-1", kjk_game::skin_slopes::MORE[0]),
+    ("slope-more-2", kjk_game::skin_slopes::MORE[1]),
 ];
 
 const TOPOLOGIES: [(&str, PrimitiveTopology); 5] = [

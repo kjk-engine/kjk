@@ -3810,6 +3810,7 @@ fn crystal_blades_in(
                 ir: ModelIr {
                     meshes: Vec::new(),
                     folded: Vec::new(),
+                    face: None,
                     refusals: Vec::new(),
                     ..ir.clone()
                 },

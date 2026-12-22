@@ -1000,6 +1000,7 @@ fn floor() -> (ModelIr, asset_odyssey::texture::TextureIr) {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     // Two 1 m checks per texture repeat (the quad's UVs run half a unit a
     // metre).

@@ -14,6 +14,8 @@
 //!   inward ribcage penetration and tight-garment poke-through.
 //! - **Armor/Compressed hard-disable + velocity clear** and **teleport / clip-cut velocity reset**.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Binary magic header for compact soft-body weight sidecars (`{prefix}.kjkphys`).
@@ -301,6 +303,15 @@ impl SoftBodySolver {
         }
     }
 
+    /// Sets the gravity in mesh-local space under which nothing sags. Without it, every region
+    /// takes the gravity of its first frame, so a character that appears in a crouch would
+    /// hang differently from one that crouched down.
+    pub fn set_neutral_gravity(&mut self, gravity_local: [f32; 3]) {
+        for r in &mut self.regions {
+            r.neutral_gravity_local = Some(gravity_local);
+        }
+    }
+
     /// Injects an instant KOTOR mesh-local velocity impulse (`dv_local`, m/s) into active regions
     /// (e.g., landing from a hop or quick torso turn). Inactive / Compressed / Armored regions
     /// remain strictly locked at `0.000 mm` with cleared velocity.
@@ -467,21 +478,8 @@ impl SoftBodySolver {
         }
         let n = morphed_pos.len();
         let disps = self.displacements();
+        let (pitch, yaw) = self.turns();
 
-        // Precompute per-region pendulum pitch/yaw angles (radians) around root chest/pelvis pivots!
-        // Lever arms: ~0.065 m breast root-to-apex, ~0.075 m glute root-to-apex.
-        let levers = [0.065f32, 0.065, 0.075, 0.075];
-        let rot_gains = [0.55f32, 0.55, 0.30, 0.30];
-        let mut pitch = [0.0f32; 4];
-        let mut yaw = [0.0f32; 4];
-        for r in 0..4 {
-            // Breasts project along +Y (forward); glutes project along -Y (backward).
-            let sign_y = if r < 2 { 1.0f32 } else { -1.0f32 };
-            pitch[r] = (sign_y * disps[r][2] / levers[r] * rot_gains[r]).clamp(-0.22, 0.22);
-            yaw[r] = (sign_y * disps[r][0] / levers[r] * rot_gains[r]).clamp(-0.18, 0.18);
-        }
-
-        const INV_255: f32 = 1.0 / 255.0;
         for (k, &vi_u32) in mesh_weights.indices.iter().enumerate() {
             let vi = vi_u32 as usize;
             if vi >= n {
@@ -512,6 +510,140 @@ impl SoftBodySolver {
             out_pos[vi] = [p[0] + dx, p[1] + dy, p[2] + dz];
         }
     }
+
+    /// Per-region pendulum pitch/yaw angles (radians) around root chest/pelvis pivots.
+    /// Lever arms: ~0.065 m breast root-to-apex, ~0.075 m glute root-to-apex.
+    fn turns(&self) -> ([f32; 4], [f32; 4]) {
+        let disps = self.displacements();
+        let levers = [0.065f32, 0.065, 0.075, 0.075];
+        let rot_gains = [0.55f32, 0.55, 0.30, 0.30];
+        let mut pitch = [0.0f32; 4];
+        let mut yaw = [0.0f32; 4];
+        for r in 0..4 {
+            // Breasts project along +Y (forward); glutes project along -Y (backward).
+            let sign_y = if r < 2 { 1.0f32 } else { -1.0f32 };
+            pitch[r] = (sign_y * disps[r][2] / levers[r] * rot_gains[r]).clamp(-0.22, 0.22);
+            yaw[r] = (sign_y * disps[r][0] / levers[r] * rot_gains[r]).clamp(-0.18, 0.18);
+        }
+        (pitch, yaw)
+    }
+
+    /// Turns the normals of a mesh along with the points that `apply_to_mesh` moves. `slopes`
+    /// has the slope of the four weights at each active point (`slopes_of`).
+    pub fn turn_normals(
+        &self,
+        morphed_pos: &[[f32; 3]],
+        morphed_nrm: &[[f32; 3]],
+        out_nrm: &mut [[f32; 3]],
+        mesh_weights: &SoftBodyMeshWeights,
+        slopes: &[[[f32; 3]; 4]],
+    ) {
+        out_nrm.copy_from_slice(morphed_nrm);
+        if !self.is_non_zero() {
+            return;
+        }
+        let disps = self.displacements();
+        let (pitch, yaw) = self.turns();
+        let active = mesh_weights.indices.iter().zip(&mesh_weights.weights);
+        for ((&vi, w_u8), slope) in active.zip(slopes) {
+            let vi = vi as usize;
+            let (Some(p), Some(n)) = (morphed_pos.get(vi), morphed_nrm.get(vi)) else {
+                continue;
+            };
+            // A point moves by the sum of w * u(p). The normal turns with the transposed
+            // gradient of that move.
+            let mut out = *n;
+            for r in 0..4 {
+                let wr = f32::from(w_u8[r]) * INV_255;
+                let [rx, ry, rz] = sub3(*p, REGION_PIVOTS_KOTOR[r]);
+                let u = [
+                    disps[r][0] + yaw[r] * ry,
+                    disps[r][1] - yaw[r] * rx - pitch[r] * rz,
+                    disps[r][2] + pitch[r] * ry,
+                ];
+                let along = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+                let turned = [
+                    -yaw[r] * n[1],
+                    yaw[r] * n[0] + pitch[r] * n[2],
+                    -pitch[r] * n[1],
+                ];
+                for axis in 0..3 {
+                    out[axis] -= along * slope[r][axis] + wr * turned[axis];
+                }
+            }
+            let len = len3(out);
+            if len > 1e-6 {
+                out_nrm[vi] = scale3(out, 1.0 / len);
+            }
+        }
+    }
+}
+
+const INV_255: f32 = 1.0 / 255.0;
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// One mesh for `slopes_of`: its points, its triangles and its weights.
+pub type SlopeMesh<'a> = (&'a [[f32; 3]], &'a [u32], &'a SoftBodyMeshWeights);
+
+/// For each mesh and each of its active points, how fast each of the four weights grows along
+/// the surface, per metre. Points of all given meshes that lie at the same place count as one,
+/// so a seam between two pieces of the same skin gets one normal.
+pub fn slopes_of(meshes: &[SlopeMesh]) -> Vec<Vec<[[f32; 3]; 4]>> {
+    let key = |p: &[f32; 3]| p.map(|x| (x * 10_000.0).round() as i32);
+    let mut sums: HashMap<[i32; 3], ([[f32; 3]; 4], f32)> = HashMap::new();
+    for (points, triangles, weights) in meshes {
+        let mut full = vec![[0.0f32; 4]; points.len()];
+        for (&vi, w) in weights.indices.iter().zip(&weights.weights) {
+            if let Some(slot) = full.get_mut(vi as usize) {
+                *slot = w.map(|x| f32::from(x) * INV_255);
+            }
+        }
+        for t in triangles.as_chunks::<3>().0 {
+            let t = t.map(|i| i as usize);
+            if t.iter().any(|&i| i >= points.len()) || t.iter().all(|&i| full[i] == [0.0; 4]) {
+                continue;
+            }
+            let [a, b, c] = t.map(|i| points[i]);
+            let normal = cross3(sub3(b, a), sub3(c, a));
+            let double_area = len3(normal);
+            if double_area < 1e-12 {
+                continue;
+            }
+            // The slope of a value over a triangle, times twice its area.
+            let unit = scale3(normal, 1.0 / double_area);
+            let edges = [sub3(c, b), sub3(a, c), sub3(b, a)].map(|e| cross3(unit, e));
+            for p in [a, b, c] {
+                let (slope, area) = sums.entry(key(&p)).or_default();
+                *area += double_area;
+                for (corner, edge) in t.iter().zip(&edges) {
+                    for r in 0..4 {
+                        for axis in 0..3 {
+                            slope[r][axis] += full[*corner][r] * edge[axis];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (meshes.iter())
+        .map(|(points, _, weights)| {
+            (weights.indices.iter())
+                .map(|&vi| {
+                    let found = points.get(vi as usize).and_then(|p| sums.get(&key(p)));
+                    found.map_or([[0.0; 3]; 4], |(slope, area)| {
+                        slope.map(|s| scale3(s, 1.0 / area.max(1e-12)))
+                    })
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn region_spring_spec(

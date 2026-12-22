@@ -400,10 +400,15 @@ pub(crate) fn register_systems(app: &mut App) {
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::mpfb::apply_live_mpfb_morph
                 .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::creator::apply_live.run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::tick_hot_reload,
             crate::character::tick_triptych
                 .run_if(resource_exists::<crate::character::CharacterState>),
-            crate::character::tick_character_motion
+            (
+                crate::character::tick_character_motion,
+                crate::face_cmd::tick,
+            )
+                .chain()
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::orbit_camera
                 .run_if(resource_exists::<crate::character::CharacterState>),
@@ -428,6 +433,9 @@ pub(crate) fn register_systems(app: &mut App) {
                 .before(kjk_game::shadows::Uploaded),
             (
                 crate::mpfb::tick_soft_body_physics,
+                crate::creator::hold_equipment
+                    .run_if(resource_exists::<crate::character::CharacterState>),
+                crate::creator::check_clothes,
                 crate::character::sync_character_lookdev,
                 crate::character::sync_debug_gizmo_config,
                 crate::character::draw_character_debug,
@@ -936,6 +944,7 @@ fn panels(
                     "reload"
                         | "lighting"
                         | "light_yaw"
+                        | "light_set"
                         | "stage"
                         | "character"
                         | "char"
@@ -946,6 +955,7 @@ fn panels(
                         | "talk"
                         | "speech"
                         | "eyelids"
+                        | "face"
                         | "physics"
                         | "debug"
                         | "camera"
@@ -969,7 +979,8 @@ fn panels(
         // Character Studio: Ctrl+Shift+C copies a KJK-REPRO/1 snapshot to clipboard.
         if state.character_mode
             && let Some(cs) = char_state.as_deref_mut()
-            && ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C))
+            && ctx
+                .input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C))
         {
             let line = crate::repro::format_repro(cs);
             ctx.copy_text(line);
@@ -1099,6 +1110,15 @@ pub(crate) fn shortcuts(
                 if !ui.in_mode {
                     state.editor.select(None, false);
                 }
+                &[]
+            }
+            Action::Undo | Action::Redo if state.character_mode => {
+                let step = if action == Action::Undo {
+                    "undo"
+                } else {
+                    "redo"
+                };
+                (state.pending_char_commands).push(vec!["character".into(), step.into()]);
                 &[]
             }
             Action::Undo => &["undo"],

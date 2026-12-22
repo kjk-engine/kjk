@@ -860,6 +860,50 @@ pub fn set_texture_detail(tier: DetailTier) {
     TEXTURE_DETAIL.store(tier.as_u8(), Ordering::Relaxed);
 }
 
+/// The parts of a character that have a texture size of their own in the
+/// options (`display.texture_heads`, `display.texture_bodies` and
+/// `display.texture_hair`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CharacterPart {
+    Body,
+    /// A head and everything on it but the hair, such as the eyes and teeth.
+    Head,
+    /// Hair, brows and lashes (`material_maps::SurfaceKind::Hair`).
+    Hair,
+}
+
+/// The longest side of each `CharacterPart`'s textures, in texels. 0 follows
+/// `texture_detail`.
+static PART_SIDES: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// Sets the longest side of the textures of `part` for subsequent loads.
+/// `None` follows Texture Detail.
+pub fn set_character_texture_side(part: CharacterPart, side: Option<u32>) {
+    PART_SIDES[part as usize].store(side.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The longest side the options allow the textures of `part`. `None` follows
+/// Texture Detail.
+pub fn character_texture_side(part: CharacterPart) -> Option<u32> {
+    Some(PART_SIDES[part as usize].load(Ordering::Relaxed)).filter(|&side| side > 0)
+}
+
+/// `texture` of `part` of a character with its largest levels dropped as the
+/// options ask. A size chosen for the part counts for every one of its maps,
+/// and in place of Texture Detail.
+pub fn cap_character_texture(
+    texture: TextureIr,
+    part: CharacterPart,
+    is_companion: bool,
+) -> TextureIr {
+    match character_texture_side(part) {
+        Some(limit) if !texture.cube => texture.cap_mips(limit).unwrap_or(texture),
+        Some(_) => texture,
+        None if is_companion => cap_companion_texture(texture),
+        None => cap_scene_texture(texture, false),
+    }
+}
+
 /// Applies the current `display.texture_detail` whole-mip cap to a 3D scene
 /// texture, skipping lightmaps and cube maps.
 pub fn cap_scene_texture(texture: TextureIr, is_lightmap: bool) -> TextureIr {
@@ -942,9 +986,7 @@ pub(crate) fn upload(texture: &TextureIr) -> Image {
     if let Some(fitted) = fit_to_gpu(texture, None) {
         return upload(&fitted);
     }
-    if !matches!(texture.encoding, Encoding::Rgba8 | Encoding::Rgba16Float)
-        && !BLOCKS_ON_GPU.load(Ordering::Relaxed)
-    {
+    if texture.encoding.is_blocks() && !BLOCKS_ON_GPU.load(Ordering::Relaxed) {
         return upload(&texture.decoded());
     }
     let cube = texture.faces.len() == 6;
@@ -959,6 +1001,8 @@ pub(crate) fn upload(texture: &TextureIr) -> Image {
         Encoding::Rgba16Float => TextureFormat::Rgba16Float,
         Encoding::Bc1 | Encoding::Bc1Holes => TextureFormat::Bc1RgbaUnorm,
         Encoding::Bc3 => TextureFormat::Bc3RgbaUnorm,
+        Encoding::Bc5 => TextureFormat::Bc5RgUnorm,
+        Encoding::Bc7 => TextureFormat::Bc7RgbaUnorm,
     };
     let mut image = Image::new_uninit(
         size,
@@ -1081,7 +1125,10 @@ pub struct SharedImages {
     /// Each image by its texture's name, its variant (`0` for the stock
     /// texture, `1` for the cut-out one with rescaled mips) and its frame
     /// (`0` for the texture itself, `n` for flip-book frame `n - 1`).
-    images: std::sync::Mutex<BTreeMap<ImageKey, AssetId<Image>>>,
+    ///
+    /// A texture that takes the pixels of another one (`TextureFacts::shares`)
+    /// has an entry of its own with the other's image, so both draw one image.
+    images: std::sync::Mutex<BTreeMap<ImageKey, SharedImage>>,
     /// One copy of each stock texture that a cut-out material keeps for a
     /// change of lighting mode (`ModeSwapped::rescaled_diffuse`).
     textures: std::sync::Mutex<BTreeMap<String, std::sync::Weak<TextureIr>>>,
@@ -1100,6 +1147,17 @@ pub struct SharedImages {
 /// A texture's name, its variant and its frame (`SharedImages::images`).
 type ImageKey = (String, u8, u16);
 
+/// An image and the texture it was made of.
+#[derive(Debug, Clone)]
+struct SharedImage {
+    id: AssetId<Image>,
+    /// The texture's width and height, in texels.
+    size: (u32, u32),
+    /// The texture whose pixels it takes, when they are not its own
+    /// (`TextureFacts::shares`).
+    shares: Option<String>,
+}
+
 /// A texture's image and, for a flip-book, each frame's image and the rate.
 pub type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
@@ -1108,7 +1166,7 @@ impl SharedImages {
     /// so every mesh drawn with that image shows the new one. False when no
     /// image of that name is loaded.
     pub fn replace(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> bool {
-        let Some(id) = self.known().get(&(name.to_string(), 0, 0)).copied() else {
+        let Some(id) = self.id(&(name.to_string(), 0, 0)) else {
             return false;
         };
         if images.get_strong_handle(id).is_none() {
@@ -1122,17 +1180,33 @@ impl SharedImages {
     /// `variant = 1`, and any flipbook frames `frame = 1..=N`) of `name` in
     /// place without recreating entities or meshes. Returns `true` if at least
     /// one active image handle for `name` was updated.
+    ///
+    /// Textures that share the pixels of `name` change with it. When `name` was
+    /// itself drawn with another texture's image and `texture` is a file that no
+    /// longer shares it, the image is left to the other texture. The answer is
+    /// then `false`, and the next spawn uploads `texture` as an image of its own.
     pub fn replace_variants(
         &self,
         name: &str,
         texture: &TextureIr,
         images: &mut Assets<Image>,
     ) -> bool {
-        let matching: Vec<(u8, u16, AssetId<Image>)> = self
-            .known()
-            .iter()
-            .filter_map(|((k, variant, frame), &id)| (k == name).then_some((*variant, *frame, id)))
-            .collect();
+        // A picture that Studio shows in the place of a texture, such as one
+        // channel of its `_rm` map, is not a file's: a file's own texture has a
+        // sort key, and a companion map has a companion's name.
+        let from_file = texture.facts.sort_key.is_some() || name.contains(".kjk_");
+        let matching: Vec<(u8, u16, AssetId<Image>)> = {
+            let mut known = self.known();
+            if from_file {
+                known.retain(|(k, ..), image| {
+                    k != name || image.shares.is_none() || image.shares == texture.facts.shares
+                });
+            }
+            (known.iter())
+                .filter(|((k, ..), _)| k == name)
+                .map(|((_, variant, frame), image)| (*variant, *frame, image.id))
+                .collect()
+        };
         if matching.is_empty() {
             return false;
         }
@@ -1169,8 +1243,8 @@ impl SharedImages {
     pub fn has_loaded(&self, name: &str, images: &Assets<Image>) -> bool {
         let known = self.known();
         for variant in [0u8, 1u8] {
-            if let Some(&id) = known.get(&(name.to_string(), variant, 0))
-                && images.contains(id)
+            if let Some(image) = known.get(&(name.to_string(), variant, 0))
+                && images.contains(image.id)
             {
                 return true;
             }
@@ -1186,7 +1260,13 @@ impl SharedImages {
         texture: &TextureIr,
         images: &mut Assets<Image>,
     ) -> Handle<Image> {
-        self.image_variant(name, 0, || Cow::Borrowed(texture), images)
+        let key = (name.to_string(), 0, 0);
+        if let Some(handle) = self.loaded_for(&key, texture, images) {
+            return handle;
+        }
+        let handle = images.add(material_image(texture));
+        self.remember(key, texture, handle.id());
+        handle
     }
 
     /// The image of texture `name` in `variant`. It is the image uploaded before when that one
@@ -1202,12 +1282,13 @@ impl SharedImages {
         if let Some(handle) = self.loaded(&key, images) {
             return handle;
         }
-        let handle = images.add(material_image(&build()));
-        self.remember(key, handle.id());
+        let texture = build();
+        let handle = images.add(material_image(&texture));
+        self.remember(key, &texture, handle.id());
         handle
     }
 
-    fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, AssetId<Image>>> {
+    fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, SharedImage>> {
         self.images
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1215,12 +1296,57 @@ impl SharedImages {
 
     /// The image of `key` when it is still loaded.
     fn loaded(&self, key: &ImageKey, images: &mut Assets<Image>) -> Option<Handle<Image>> {
-        let id = *self.known().get(key)?;
-        images.get_strong_handle(id)
+        images.get_strong_handle(self.id(key)?)
     }
 
-    fn remember(&self, key: ImageKey, id: AssetId<Image>) {
-        self.known().insert(key, id);
+    fn id(&self, key: &ImageKey) -> Option<AssetId<Image>> {
+        self.known().get(key).map(|image| image.id)
+    }
+
+    /// The image of `key` when it is still loaded, else the loaded image of the
+    /// texture whose pixels `texture` takes. The other's image counts only at
+    /// the size of `texture`, since the options can ask for another size for
+    /// a head than for a body.
+    fn loaded_for(
+        &self,
+        key: &ImageKey,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        if let Some(handle) = self.loaded(key, images) {
+            return Some(handle);
+        }
+        let source = (texture.facts.shares.clone()?, key.1, key.2);
+        let size = self.known().get(&source)?.size;
+        let Some(handle) = self.loaded(&source, images) else {
+            // Its image is gone, so the next upload takes its place.
+            self.known().remove(&source);
+            return None;
+        };
+        if size != (texture.width, texture.height) {
+            return None;
+        }
+        self.remember(key.clone(), texture, handle.id());
+        Some(handle)
+    }
+
+    /// Keeps the image of `key`, which was made of `texture`. An image of
+    /// another texture's pixels is kept for that texture too, so that it is
+    /// found when that one is drawn, and when its file changes.
+    fn remember(&self, key: ImageKey, texture: &TextureIr, id: AssetId<Image>) {
+        let size = (texture.width, texture.height);
+        let shares = texture.facts.shares.clone();
+        let mut known = self.known();
+        if let Some(source) = &shares {
+            known
+                .entry((source.clone(), key.1, key.2))
+                .or_insert(SharedImage {
+                    id,
+                    size,
+                    shares: None,
+                });
+        }
+        known.insert(key, SharedImage { id, size, shares });
     }
 
     /// One shared copy of the stock texture `name`. Every material that keeps it holds the same
@@ -1265,13 +1391,13 @@ pub fn reserve_variant(
     let mut pending = false;
     let mut take = |frame: u16| {
         let key = (name.to_string(), variant, frame);
-        if let Some(handle) = shared.and_then(|shared| shared.loaded(&key, images)) {
+        if let Some(handle) = shared.and_then(|shared| shared.loaded_for(&key, texture, images)) {
             return handle;
         }
         pending = true;
         let handle = images.reserve_handle();
         if let Some(shared) = shared {
-            shared.remember(key, handle.id());
+            shared.remember(key, texture, handle.id());
         }
         handle
     };
