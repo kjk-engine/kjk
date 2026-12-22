@@ -2556,6 +2556,7 @@ impl OdysseyMaterial {
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
+            metal: self.metal.is_some() && !self.ground,
         }
     }
 
@@ -2640,6 +2641,9 @@ impl OdysseyMaterial {
             }));
         }
         mat.slot_tint = spec.slot_tint;
+        if spec.metal {
+            mat.metal = Some(0);
+        }
         mat
     }
 
@@ -3861,6 +3865,8 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+    /// The material has the close-ups of a metal or a cloth (`METAL_SURFACE`).
+    pub metal: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes

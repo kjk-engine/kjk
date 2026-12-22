@@ -1051,7 +1051,7 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
 /// `mesh`, whose vertices are all white, in 24 bytes a vertex and not 56.
 /// Its colours go, and its normals and texture coordinates are kept in 16
 /// bits each. The positions stay whole, because the ray structures read them.
-fn packed(mut mesh: Mesh) -> Mesh {
+pub(crate) fn packed(mut mesh: Mesh) -> Mesh {
     use bevy::mesh::{MeshAttributeCompressionFlags as Packs, MeshCompressionArgs};
     mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
     let args = MeshCompressionArgs {
