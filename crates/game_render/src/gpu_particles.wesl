@@ -16,6 +16,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 import kjk::air_light;
+import kjk::lighting::fog_share;
 
 struct Emitter {
     // xyz one end of the line particles are born along, w the radius round it.
@@ -54,6 +55,9 @@ struct Frame {
     fog_colour: vec4<f32>,
     // x where the fog starts, y where it is whole (metres).
     fog_range: vec4<f32>,
+    // The haze that the area shares with the land beyond it: low_most, low_m
+    // and thin_m (`kjk::lighting::fog_share`).
+    haze: vec4<f32>,
     // xyz where the lightning's flash is, w its reach (none when 0).
     flash_at: vec4<f32>,
     flash_colour: vec4<f32>,
@@ -268,6 +272,9 @@ fn vertex(vertex: Vertex) -> Out {
     var fog = 0.0;
     if frame.fog_colour.w > 0.5 && frame.fog_range.y > frame.fog_range.x {
         fog = saturate((distance - frame.fog_range.x) / (frame.fog_range.y - frame.fog_range.x));
+    }
+    if frame.haze.y > 0.0 {
+        fog = fog_share(vec4<f32>(0.0, 0.0, frame.haze.yz), frame.haze.x, distance);
     }
     out.depth.z = fog;
     out.clip = position_world_to_clip(world);

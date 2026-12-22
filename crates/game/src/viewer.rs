@@ -562,6 +562,13 @@ impl SceneGrass {
     }
 }
 
+/// The haze of the area's far view (`distance_file`). `game_distance` says
+/// why a file does not read.
+fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_file::Haze> {
+    let mods: Vec<&std::path::Path> = area_data.mod_dirs().collect();
+    crate::distance_file::find(mods.into_iter(), area_data.area())?.ok()?.1.haze
+}
+
 impl LoadedScene {
     /// The area's light, with its fog as its look file sets it
     /// (`look_file::look_fog`).
@@ -1101,7 +1108,7 @@ static MODEL_FX: Mutex<LruCache<ModelFxKey, Arc<ModelFx>>> = Mutex::new(LruCache
 static TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
     Mutex::new(LruCache::new(1024, 192 * 1024 * 1024));
 
-fn texture_byte_size(tex: &TextureIr) -> usize {
+pub(crate) fn texture_byte_size(tex: &TextureIr) -> usize {
     tex.mips.iter().map(Vec::len).sum::<usize>()
         + tex.faces.iter().flatten().map(Vec::len).sum::<usize>()
         + tex.frame_mips.iter().flatten().map(Vec::len).sum::<usize>()
@@ -5458,6 +5465,7 @@ pub fn module_scene_with(
             color: unpack_colour(fog.color),
             near: fog.near,
             far: fog.far,
+            haze: far_haze(&area_data),
         }),
         cameras: area.cameras.clone(),
         pull_backs: pull_backs(resolver),
@@ -5522,13 +5530,119 @@ pub fn module_scene_with(
     if let Some(stones) = stones {
         scene.builds.insert(Arc::new(stones));
     }
-    match area_data.metals() {
-        Ok(metals) if metals.is_empty() => {}
-        Ok(metals) => scene.builds.insert(Arc::new(crate::surface_metal::AreaMetals::load(metals, None))),
-        Err(why) => bevy::log::warn!("metal: {why}, so no metal is drawn"),
+    match area_data.built() {
+        Ok(entries) if entries.is_empty() => {}
+        Ok(entries) => {
+            let built = crate::surface_built::AreaBuilt::load(entries, None);
+            let wear = WearMaps::load(&mut scene, resolver);
+            scene.builds.insert(Arc::new(wear));
+            built.report(crate::material_maps::wear_maps(&scene.textures));
+            scene.builds.insert(Arc::new(built));
+            laps.lap("built surfaces");
+        }
+        Err(why) => bevy::log::warn!("built: {why}, so no built material is drawn"),
     }
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)
+}
+
+/// The light pictures of an area's rooms, by name in lower case, each with
+/// the files of its wear map (`material_maps::WEAR_SUFFIX`) as they were
+/// when the map was read. A light picture without a wear map has no files.
+#[derive(Clone, Default)]
+pub struct WearMaps(BTreeMap<String, Vec<crate::surface_walls::PictureStamp>>);
+
+impl WearMaps {
+    /// Loads the wear maps of `scene`'s rooms into its textures.
+    fn load(scene: &mut LoadedScene, resolver: &Resolver) -> WearMaps {
+        let mut lights: BTreeSet<String> = BTreeSet::new();
+        for index in scene.rooms.iter().filter_map(|room| room.model) {
+            let ir = &scene.models[index].ir;
+            let drawn = crate::replacement::draw_meshes(&scene.area_data, ir, true);
+            let meshes = drawn.as_ref().map_or(&ir.meshes, |drawn| drawn.as_ref());
+            let names = meshes.iter().filter_map(|mesh| mesh.lightmap.as_ref());
+            lights.extend(names.map(|name| name.to_ascii_lowercase()));
+        }
+        let lights: Vec<String> = lights.into_iter().collect();
+        read_wear_maps(&mut scene.textures, &lights, resolver);
+        let files = |light: &String| scene.area_data.texture_files(&wear_name(light));
+        WearMaps(lights.iter().map(|light| (light.clone(), files(light))).collect())
+    }
+
+    /// Reads the wear maps of `scene` whose files changed on disk again, and
+    /// gives the keys of their textures. A map whose files are gone is taken
+    /// out of the scene's textures.
+    pub(crate) fn reload(scene: &mut LoadedScene) -> Vec<String> {
+        let (Some(held), Some(source)) = (scene.builds.get::<WearMaps>(), &scene.area_source) else {
+            return Vec::new();
+        };
+        let now = scene.area_data.with_files_now();
+        let mut fresh = held.clone();
+        let mut changed = Vec::new();
+        for (light, files) in &mut fresh.0 {
+            let found = now.texture_files(&wear_name(light));
+            if *files != found {
+                *files = found;
+                changed.push(light.clone());
+            }
+        }
+        if changed.is_empty() {
+            return changed;
+        }
+        let resolver = now.with_model_files(&source.resolver);
+        let keys: Vec<String> = (changed.iter())
+            .map(|light| {
+                crate::material_maps::companion_key(light, crate::material_maps::WEAR_SUFFIX)
+            })
+            .collect();
+        for key in &keys {
+            scene.textures.remove(key);
+        }
+        changed.retain(|light| !fresh.0[light].is_empty());
+        read_wear_maps(&mut scene.textures, &changed, &resolver);
+        scene.builds.insert(Arc::new(fresh));
+        keys
+    }
+
+    /// Whether every file of `paths` belongs to the wear map of one of these
+    /// light pictures.
+    pub fn hold(&self, paths: &BTreeSet<std::path::PathBuf>) -> bool {
+        paths.iter().all(|path| {
+            wear_light(path).is_some_and(|light| self.0.contains_key(&light))
+        })
+    }
+}
+
+fn wear_name(light: &str) -> String {
+    format!("{light}{}", crate::material_maps::WEAR_SUFFIX)
+}
+
+/// The light picture whose wear map the file at `path` would be, by its name
+/// alone.
+pub fn wear_light(path: &std::path::Path) -> Option<String> {
+    let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    name.strip_suffix(crate::material_maps::WEAR_SUFFIX).map(str::to_string)
+}
+
+/// Reads the wear map of each of the light pictures `lights` into `textures`,
+/// when a mod's override folder holds it.
+fn read_wear_maps(textures: &mut BTreeMap<String, TextureIr>, lights: &[String], resolver: &Resolver) {
+    let found: Vec<&String> =
+        (lights.iter()).filter(|light| resolver.mod_only_texture(&wear_name(light))).collect();
+    let read = par_map(&found, |light| companion_texture(resolver, &wear_name(light)));
+    for (light, map) in found.into_iter().zip(read) {
+        let Some(mut map) = map else { continue };
+        if !map.facts.alpha {
+            warn!(
+                "wear map {} has no alpha channel, or one that is full everywhere. Its alpha says where edges are worn, so the map is not used",
+                wear_name(light)
+            );
+            continue;
+        }
+        map.facts.clamp = true;
+        let key = crate::material_maps::companion_key(light, crate::material_maps::WEAR_SUFFIX);
+        textures.insert(key, map);
+    }
 }
 
 /// The ground's pieces of `area_data`'s area (`ground_stones`), when it has

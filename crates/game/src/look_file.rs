@@ -1046,6 +1046,7 @@ pub fn look_fog(
             color: [0.06, 0.08, 0.09],
             near: 25.0,
             far: 200.0,
+            haze: None,
         });
         if let Some(c) = look.fog_color {
             f.color = c;

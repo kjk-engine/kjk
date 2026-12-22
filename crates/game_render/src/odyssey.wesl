@@ -10,7 +10,7 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::mesh_functions::{get_world_from_local, get_tag};
-import kjk::lighting::{flash, fog};
+import kjk::lighting::{flash, fog, fog_share};
 import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
@@ -55,7 +55,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
     bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
-@if(METAL_SURFACE) import kjk::odyssey_metal::{metal_bounce, metal_mirror, metal_normal, metal_pbr, metal_surface};
+@if(BUILT_SURFACE) import kjk::odyssey_built::{built_bounce, built_mirror, built_normal, built_pbr, built_surface};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -244,7 +244,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(MATERIAL_WEATHER) {
         let fog_dist = length(in.world_position.xyz - view.world_position);
         let fog_range = fog_range_now();
-        let fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
+        let fog_amount = fog_share(vec4<f32>(fog_range, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
             if linear_output {
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -257,7 +257,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 } @else {
         let fog_dist = length(in.world_position.xyz - view.world_position);
-        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        let fog_amount = fog_share(vec4<f32>(params.fog_range.xy, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
             if linear_output {
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -394,7 +394,7 @@ fn finish_surface(
 @if(MATERIAL_WEATHER) {
         let fog_dist = length(in.world_position.xyz - view.world_position);
         let fog_range = fog_range_now();
-        var fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
+        var fog_amount = fog_share(vec4<f32>(fog_range, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         // How much of the light over 1 the fog keeps: a look file's fog of
         // low ground leaves the far sky's lamps brighter.
         var hdr_keep = 1.0 - fog_amount;
@@ -428,7 +428,7 @@ fn finish_surface(
         }
 } @else {
         let fog_dist = length(in.world_position.xyz - view.world_position);
-        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        let fog_amount = fog_share(vec4<f32>(params.fog_range.xy, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
             if linear_output {
                 // Blend [0, 1] perceptually so distant fog matches Classic contrast
@@ -798,8 +798,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
     }
 }
-@if(METAL_SURFACE) {
-    texel = vec4<f32>(metal_surface(in.world_position.xyz, uv, safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0)), texel.rgb), texel.a);
+@if(BUILT_SURFACE) {
+    texel = vec4<f32>(built_surface(in.world_position.xyz, uv, uv2, safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0)), texel.rgb), texel.a);
 }
     // A texture without alpha (DXT1 kept in blocks): its transparent texel
     // is opaque black, as the games drew DXT1.
@@ -1069,9 +1069,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
     }
-@if(METAL_SURFACE) {
+@if(BUILT_SURFACE) {
     if pbr_on && raw_has_normal {
-        shade_normal = metal_normal(shade_normal);
+        shade_normal = built_normal(shade_normal);
     }
 }
 @if(GROUND_LAYERS) {
@@ -1108,8 +1108,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
-@if(METAL_SURFACE) {
-        pbr = metal_pbr(pbr, base.rgb, shade_normal);
+@if(BUILT_SURFACE) {
+        pbr = built_pbr(pbr, base.rgb, shade_normal);
 }
 @if(GROUND_LAYERS) {
         if ground_on {
@@ -2544,10 +2544,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + reflected));
     }
 }
-@if(METAL_SURFACE && ENHANCED_LIGHTING) {
-    let metal_unbaked = !baked_trial && (params.flags & HAS_LIGHTMAP) == 0u;
-    if metal_unbaked {
-        lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + metal_bounce(shade_normal, pbr.metalness)));
+@if(BUILT_SURFACE && ENHANCED_LIGHTING) {
+    let built_unbaked = !baked_trial && (params.flags & HAS_LIGHTMAP) == 0u;
+    if built_unbaked {
+        lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + built_bounce(shade_normal, pbr.metalness)));
     }
 }
     var colour = lighting * base.rgb;
@@ -3271,10 +3271,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
     }
-@if(METAL_SURFACE && ENHANCED_LIGHTING) {
+@if(BUILT_SURFACE && ENHANCED_LIGHTING) {
     if pbr_on && !has_env_shine {
-        let metal_sky = select(vec3<f32>(0.0), decode_22(params.fog_color.rgb), (params.flags & FOG) != 0u);
-        let mirrored = metal_mirror(shade_normal, view_dir, pbr, decode_22(lighting), dot(decode_22(room_kept), LUMA), metal_sky, metal_unbaked);
+        let built_sky = select(vec3<f32>(0.0), decode_22(params.fog_color.rgb), (params.flags & FOG) != 0u);
+        let mirrored = built_mirror(shade_normal, view_dir, pbr, decode_22(lighting), dot(decode_22(room_kept), LUMA), built_sky, built_unbaked);
         if linear_output {
             colour = colour + mirrored;
         } else {

@@ -228,7 +228,7 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.weather,
         spec.wet,
         spec.slot_tint,
-        spec.metal,
+        spec.built,
     ]
 }
 
@@ -256,7 +256,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         weather,
         wet,
         slot_tint,
-        metal,
+        built,
     ] = flags;
     WarmupSpec {
         surface,
@@ -281,7 +281,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         weather,
         wet,
         slot_tint,
-        metal,
+        built,
     }
 }
 
