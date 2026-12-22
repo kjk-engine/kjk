@@ -1,0 +1,260 @@
+//! Which cells of a universe each player is sent, and from which place the
+//! player sees each of them.
+//!
+//! A host asks between two ticks. The answer is read from the universe and
+//! changes nothing in it, so it is in no hash, no save and no recording.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use collision::UNIT;
+use sim_core::universe::{CellFrame, FramePos, Portal};
+use sim_core::{CellId, SimId};
+
+use crate::input::Seat;
+
+use crate::snapshot::Snapshot;
+use crate::universe::{Universe, seam_engagement};
+
+/// The most cells that one player is sent.
+pub const MAX_SEEN_CELLS: usize = 4;
+/// The most entities of one cell that are always sent to one player.
+pub const MAX_ALWAYS: usize = 16;
+/// How near a character is to a portal, in metres, when its player is sent the
+/// cell behind it. A character that runs at 5 m/s needs 6 seconds for this way.
+const PORTAL_M: f32 = 30.0;
+
+/// Why a player is sent a cell. A cell with an earlier reason goes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Why {
+    /// The character that the player plays is there.
+    Body,
+    /// The craft that the player flies is there.
+    Craft,
+    /// The player sees it through a window.
+    Window,
+    /// It is behind an open portal near the character.
+    Portal,
+}
+
+/// What a player is sent of one cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellInterest {
+    pub cell: CellId,
+    pub why: Why,
+    /// The place in the cell from which the player sees it. What is nearer to
+    /// it is sent first.
+    pub eye: FramePos,
+    /// The entities there whose changes are always sent, at most `MAX_ALWAYS`.
+    /// The player's own body and craft are the first of them.
+    pub always: Vec<SimId>,
+    /// The character stands in a doorway to the cell. Until the player's client
+    /// has the cell, it cannot go through, so this cell is sent before others.
+    pub waited_for: bool,
+}
+
+/// What a player is sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeatInterest {
+    pub seat: Seat,
+    /// The body that the player moves. There is none while the player watches.
+    pub body: Option<SimId>,
+    /// At most `MAX_SEEN_CELLS`. The first is the cell of the body.
+    pub cells: Vec<CellInterest>,
+    /// What the player may not know of, in every cell.
+    pub hidden: Arc<BTreeSet<SimId>>,
+}
+
+/// What a host adds to the interest of its players. It is empty in KOTOR and
+/// TSL, so their players are sent the same as without it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddedInterest {
+    /// The craft that a player flies from another cell.
+    pub crafts: BTreeMap<Seat, SimId>,
+    /// The cells that a player sees through windows, the most important first.
+    pub windows: BTreeMap<Seat, Vec<CellId>>,
+    /// More entities whose changes a player is always sent.
+    pub always: BTreeMap<Seat, BTreeSet<SimId>>,
+    /// The entities that a player may not know of. A player's own body cannot
+    /// be hidden from that player.
+    pub hidden: BTreeMap<Seat, Arc<BTreeSet<SimId>>>,
+}
+
+type Snapshots = BTreeMap<CellId, Arc<Snapshot>>;
+
+/// The portals of each cell. It is made once for all players.
+pub struct Doors<'a> {
+    universe: &'a Universe,
+    portals: BTreeMap<CellId, Vec<&'a Portal>>,
+}
+
+impl<'a> Doors<'a> {
+    pub fn of(universe: &'a Universe) -> Self {
+        let mut portals: BTreeMap<CellId, Vec<&Portal>> = BTreeMap::new();
+        for portal in universe.portals() {
+            for cell in BTreeSet::from([portal.spec.cell_a, portal.spec.cell_b]) {
+                portals.entry(cell).or_default().push(portal);
+            }
+        }
+        Self { universe, portals }
+    }
+
+    /// The portals that lead out of `cell`, each with the cell behind it.
+    fn out_of(&self, cell: CellId) -> impl Iterator<Item = (&'a Portal, CellId)> {
+        (self.portals.get(&cell).into_iter().flatten())
+            .filter_map(move |portal| Some((*portal, portal.other_side(cell)?)))
+    }
+
+    /// The numbers of the portals through which the character of `seat` can go
+    /// now. A closed portal is not one of them, and neither is one to a cell
+    /// that the player's client has not loaded, when portals wait for clients.
+    /// Neither is one next to which the character fights, because the host then
+    /// decides on which side the fight is.
+    pub fn gates(&self, seat: Seat, snapshots: &Snapshots) -> Vec<u32> {
+        let Some(cell) = self.universe.seat_cell(seat) else {
+            return Vec::new();
+        };
+        let body = snapshots.get(&cell).and_then(|cell| cell.body(seat));
+        let now_ms = self.universe.campaign().clock.time_ms;
+        let fights = body.filter(|body| {
+            (body.fighter.as_ref()).is_some_and(|fighter| seam_engagement(fighter, now_ms))
+        });
+        let at = fights.map(|body| body.position.map(units));
+        let mut gates: Vec<u32> = self
+            .out_of(cell)
+            .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
+            .filter(|(portal, _)| !at.is_some_and(|at| portal.in_seam_band(cell, at)))
+            .map(|(portal, _)| portal.spec.id)
+            .collect();
+        gates.sort_unstable();
+        gates
+    }
+
+    /// What `seat` is sent after a tick with these `snapshots`.
+    pub fn interest(
+        &self,
+        seat: Seat,
+        snapshots: &Snapshots,
+        added: &AddedInterest,
+    ) -> SeatInterest {
+        let frames = self.universe.frames();
+        let place = |id: SimId| {
+            let cell = self.universe.entity_cell(id)?;
+            Some((cell, snapshots.get(&cell)?.get(id)?.position))
+        };
+        let home = (self.universe.seat_cell(seat)).unwrap_or_else(|| self.universe.primary_cell());
+        let body = snapshots.get(&home).and_then(|cell| cell.body(seat));
+        let from = eye(frames, home, body.map(|body| body.position));
+
+        let mut set = Set::default();
+        set.add(home, Why::Body, from);
+        let craft = added.crafts.get(&seat).copied();
+        if let Some((cell, at)) = craft.and_then(place) {
+            set.add(cell, Why::Craft, eye(frames, cell, Some(at)));
+        }
+        for cell in added.windows.get(&seat).into_iter().flatten() {
+            set.add(
+                *cell,
+                Why::Window,
+                eye(frames, *cell, from.seen_from(frames, *cell)),
+            );
+        }
+        if let Some(body) = body {
+            for (portal, other) in self.nearest_open(home, body.position) {
+                let there = (from.seen_from(frames, other))
+                    .or_else(|| Some(portal.middle(other)?.map(|units| units * UNIT)));
+                set.add(other, Why::Portal, eye(frames, other, there));
+                set.wait_for(portal.crossing_target(home, body.position.map(units)));
+            }
+        }
+
+        let own = body.map(|body| body.id);
+        let more = added.always.get(&seat).into_iter().flatten().copied();
+        for id in own.into_iter().chain(craft).chain(more) {
+            // The body can be in its cell's snapshot and not in the index yet.
+            let cell = match Some(id) == own {
+                true => Some(home),
+                false => self.universe.entity_cell(id),
+            };
+            set.always(cell, id);
+        }
+        let mut hidden = (added.hidden.get(&seat)).map_or_else(Arc::default, Arc::clone);
+        if own.is_some_and(|own| hidden.contains(&own)) {
+            Arc::make_mut(&mut hidden).retain(|id| Some(*id) != own);
+        }
+        SeatInterest {
+            seat,
+            body: own,
+            cells: set.0,
+            hidden,
+        }
+    }
+
+    /// The open portals of `cell` within `PORTAL_M` metres of `at`, the nearest
+    /// first.
+    fn nearest_open(&self, cell: CellId, at: [f32; 3]) -> Vec<(&'a Portal, CellId)> {
+        let at = at.map(units);
+        let mut near: Vec<_> = self
+            .out_of(cell)
+            .filter(|(portal, _)| portal.spec.open)
+            .filter_map(|(portal, other)| {
+                let metres = portal.distance(cell, at)? * UNIT;
+                (metres <= PORTAL_M).then_some((metres, portal, other))
+            })
+            .collect();
+        near.sort_by(|a, b| (a.0.total_cmp(&b.0)).then_with(|| a.1.spec.id.cmp(&b.1.spec.id)));
+        near.into_iter()
+            .map(|(_, portal, other)| (portal, other))
+            .collect()
+    }
+}
+
+/// The cells of one player while they are put together.
+#[derive(Default)]
+struct Set(Vec<CellInterest>);
+
+impl Set {
+    /// Adds `cell`, unless it is there already or there is no room for it.
+    fn add(&mut self, cell: CellId, why: Why, eye: FramePos) {
+        if self.0.len() < MAX_SEEN_CELLS && self.0.iter().all(|has| has.cell != cell) {
+            self.0.push(CellInterest {
+                cell,
+                why,
+                eye,
+                always: Vec::new(),
+                waited_for: false,
+            });
+        }
+    }
+
+    fn wait_for(&mut self, cell: Option<CellId>) {
+        for has in self.0.iter_mut().filter(|has| Some(has.cell) == cell) {
+            has.waited_for = true;
+        }
+    }
+
+    fn always(&mut self, cell: Option<CellId>, id: SimId) {
+        let there = self.0.iter_mut().find(|has| Some(has.cell) == cell);
+        if let Some(there) = there
+            && there.always.len() < MAX_ALWAYS
+            && !there.always.contains(&id)
+        {
+            there.always.push(id);
+        }
+    }
+}
+
+/// A length in metres as sim units.
+fn units(metres: f32) -> f32 {
+    metres / UNIT
+}
+
+/// `at` as a place of `cell`, or the cell's origin when the place is unknown.
+/// The cell has no frame when it is not active yet.
+fn eye(frames: &BTreeMap<CellId, CellFrame>, cell: CellId, at: Option<[f32; 3]>) -> FramePos {
+    FramePos {
+        cell,
+        moved_steps: frames.get(&cell).map_or([0; 3], |frame| frame.moved_steps),
+        at: at.unwrap_or([0.0; 3]),
+    }
+}

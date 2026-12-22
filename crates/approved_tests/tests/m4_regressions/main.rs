@@ -8,6 +8,7 @@ mod anchors;
 mod campaign;
 mod crossing;
 mod ids;
+mod interest;
 mod loading;
 mod origins;
 mod places;

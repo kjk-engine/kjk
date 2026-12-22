@@ -38,6 +38,7 @@ mod install;
 pub mod instance;
 #[cfg(feature = "probes")]
 pub mod instance_probes;
+pub mod interest;
 pub mod inventory;
 pub mod kv;
 pub mod levels;
