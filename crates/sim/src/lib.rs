@@ -22,6 +22,8 @@ pub mod action;
 mod anchor;
 pub mod campaign;
 mod campaign_merge;
+mod cell_index;
+mod cell_pool;
 pub mod cell_world;
 pub mod combat;
 pub mod components;

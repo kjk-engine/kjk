@@ -585,27 +585,27 @@ pub(super) fn told(
 /// since the last one heard from that seat (the first heard is where
 /// counting starts), with the body the seat drives (`INVALID` for a
 /// watching seat, I30 P3). `dialogue::advance` lets a conversation's
-/// player answer it and any other seat mark.
+/// player answer it and any other seat mark. `universe` tells which seats
+/// play in other cells.
 pub(super) fn answers(
     state: &mut State,
     inputs: &crate::input::TickInput,
     bodies: &[(crate::input::Seat, ObjectId)],
+    universe: Option<&sim_world::UniversePartyView>,
 ) -> BTreeMap<u8, Answer> {
-    // A seat with no command has dropped: its marks go, and its next byte
-    // starts the count again.
-    let dropped: Vec<u32> = state
-        .talk
-        .heard
-        .keys()
-        .filter(|seat| {
-            u8::try_from(**seat).is_ok_and(|seat| inputs.get(crate::input::Seat(seat)).is_none())
-        })
-        .copied()
+    // A seat with no command has dropped, or it plays in another cell. Its
+    // marks go. The next byte of a seat that dropped starts the count again,
+    // and the other cell goes on counting for a seat that plays there.
+    let gone: Vec<crate::input::Seat> = (state.talk.heard.keys())
+        .filter_map(|seat| u8::try_from(*seat).ok().map(crate::input::Seat))
+        .filter(|seat| inputs.get(*seat).is_none())
         .collect();
-    for seat in dropped {
-        state.talk.heard.remove(&seat);
+    for seat in gone {
+        if !universe.is_some_and(|universe| universe.commands.contains(&seat)) {
+            state.talk.heard.remove(&u32::from(seat.0));
+        }
         for c in &mut state.talk.conversations {
-            c.marks.retain(|marker, _| u32::from(*marker) != seat);
+            c.marks.retain(|marker, _| *marker != seat.0);
         }
     }
     let mut answers = BTreeMap::new();

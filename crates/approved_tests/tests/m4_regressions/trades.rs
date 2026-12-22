@@ -438,11 +438,13 @@ fn a_visitor_keeps_its_facts_in_a_tick_done_again() {
 }
 
 /// Random deals of the players in `ids`, who share a small purse. The universe
-/// ends each tick the same, whichever cell steps first. Returns how many deals
-/// the players got, how many were refused, and how many ticks were done again.
+/// ends each tick the same, whether each cell steps on a thread of its own or
+/// one steps after the other, the last one first. Returns how many deals the
+/// players got, how many were refused, and how many ticks were done again.
 fn random_deals(seed: u64, ids: &[CellId], ticks: u64) -> [u64; 3] {
     let open = || Market::open(ids, [2, 2], &[(GEM, 1), (GEM, 1), (PART, 2)]);
     let (mut forward, mut backward) = (open(), open());
+    forward.universe.set_threads(ids.len());
     let rng = &mut SimRng::new(seed, 11);
     let [mut done, mut refused] = [0, 0];
     for _ in 0..ticks {

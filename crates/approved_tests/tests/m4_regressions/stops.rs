@@ -7,10 +7,10 @@ use approved_tests::dialogue::{dialogue, line, link};
 use fmt_odyssey::ncs::{Const, Op};
 use script_ncs::vm::ObjectId;
 use sim::pazaak::{Card, Match, Phase, SIDE_DECK};
-use sim::script::dialogue::{Conversation, Start};
+use sim::script::dialogue::{Conversation, Pick, Start, answer};
 use sim::{
-    CampaignIntent, CellId, Command, Level, MAX_ACTIVE_CELLS, ModuleTransition, Seat, StepReason,
-    TickInput, TimeRule, TransitionRule, Universe, UniverseMode, WorldConfig,
+    CampaignIntent, CellId, Command, Level, MAX_ACTIVE_CELLS, ModuleTransition, Seat, SimId,
+    StepReason, TickInput, TimeRule, TransitionRule, Universe, UniverseMode, WorldConfig,
 };
 
 use crate::trades::trade;
@@ -26,6 +26,80 @@ fn talking() -> Level {
     let talk = dialogue(vec![greets], vec![line("vo_yes", 2), line("vo_no", 3)]);
     let library = library().with_dialogues([("talk".to_string(), talk)].into(), BTreeMap::new());
     approved_tests::proving_ground().with_scripts(library)
+}
+
+/// Lets `speaker` start its conversation with `player` in the next tick.
+fn speak(universe: &mut Universe, cell: CellId, speaker: SimId, player: SimId) {
+    universe.with_cell_script_state_mut(cell, |state| {
+        state.talk.asked.push(Start {
+            owner: ObjectId(speaker.0),
+            pc: ObjectId(player.0),
+            asker: ObjectId::INVALID,
+            partner: ObjectId::INVALID,
+            dialog: "talk".into(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+    });
+}
+
+fn talks(universe: &Universe, cell: CellId) -> &[Conversation] {
+    let state = universe.cell_script_state(cell).expect("an active cell");
+    &state.talk.conversations
+}
+
+/// The player of seat 1 answers in cell B, and seat 0 plays in cell A. Each
+/// answer is heard, whichever tick it comes in.
+#[test]
+fn an_answer_is_heard_in_every_tick() {
+    for wait in 0..2 {
+        let mut universe = universe(&[(A, talking()), (B, talking())], 2);
+        step(&mut universe, 1);
+        let player = avatar(&mut universe, Seat(1));
+        move_over(&mut universe, player, A, B);
+        let speaker = commoner(&mut universe, B);
+        speak(&mut universe, B, speaker, player);
+        let mut tick = 2;
+        let mut hold = |reply: u8, ticks: u64| {
+            let mut input = TickInput::default();
+            let command = Command {
+                reply,
+                ..Command::default()
+            };
+            for seat in [0, 1] {
+                input.insert(Seat(seat), command);
+            }
+            for _ in 0..ticks {
+                universe.step(tick, &input, 8, StepReason::Authority);
+                tick += 1;
+            }
+            talks(&universe, B).len()
+        };
+        assert_eq!(hold(0, 4 + wait), 1, "{wait}: they talk");
+        let replies = answer(0, Pick::Reply(0));
+        assert_eq!(hold(replies, 4), 0, "{wait}: the reply ends it");
+    }
+}
+
+/// A universe goes back to one cell. The cell then no longer goes by what the
+/// universe told it about the seats, so it forgets the answers of seat 1 when
+/// that player leaves the game.
+#[test]
+fn a_cell_alone_forgets_what_the_universe_told_it() {
+    let mut universe = universe(&[(A, talking())], 2);
+    let mut heard_after = |tick: u64, seats: &[u8]| {
+        let mut input = TickInput::default();
+        for seat in seats {
+            input.insert(Seat(*seat), Command::default());
+        }
+        universe.step(tick, &input, 8, StepReason::Authority);
+        universe.set_mode(UniverseMode::SingleCell);
+        let state = universe.cell_script_state(A).expect("cell A");
+        state.talk.heard.keys().copied().collect::<Vec<u32>>()
+    };
+    assert_eq!(heard_after(1, &[0, 1]), [0, 1]);
+    assert_eq!(heard_after(2, &[0]), [0]);
 }
 
 /// A script starts a conversation with the player in seat 0. Seat 1 is in the
@@ -45,23 +119,11 @@ fn a_conversation_stops_a_cell_by_its_time_rule() {
             move_over(&mut universe, body, A, B);
         }
         let speaker = commoner(&mut universe, B);
-        universe.with_cell_script_state_mut(B, |state| {
-            state.talk.asked.push(Start {
-                owner: ObjectId(speaker.0),
-                pc: ObjectId(player.0),
-                asker: ObjectId::INVALID,
-                partner: ObjectId::INVALID,
-                dialog: "talk".into(),
-                bark: false,
-                cue: None,
-                after_talk: None,
-            });
-        });
+        speak(&mut universe, B, speaker, player);
         for tick in 2..6 {
             step(&mut universe, tick);
         }
-        let talks = &universe.cell_script_state(B).expect("cell B").talk;
-        assert_eq!(talks.conversations.len(), 1, "{time:?}: they talk");
+        assert_eq!(talks(&universe, B).len(), 1, "{time:?}: they talk");
         assert_eq!(snapshot(&mut universe, B).holds_world(), stops, "{time:?}");
         let mut universe = load(&save(&mut universe), &talking());
         let places = |universe: &mut Universe| {

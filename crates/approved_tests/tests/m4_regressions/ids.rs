@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Starts `cell`, or brings it back, beside the cells that are there.
-fn enter(universe: &mut Universe, cell: CellId, level: Level) -> Result<(), String> {
+pub(crate) fn enter(universe: &mut Universe, cell: CellId, level: Level) -> Result<(), String> {
     universe.activate_cell(
         cell,
         frame(cell, cell.0 as usize),
@@ -174,6 +174,85 @@ fn a_cell_without_ids_makes_nothing_more() {
         (universe.step_with_order(2, &input, 8, StepReason::Authority, reversed)).universe_hash
     });
     assert_eq!(hashes[0], hashes[1]);
+}
+
+/// Two cells use up the last ids of the campaign (experiment E6c of the M4
+/// follow-up plan). The universe goes on, and a save of it does too. Only a new
+/// cell cannot start.
+#[test]
+fn a_universe_goes_on_without_ids() {
+    let mut universe = load(&nearly_empty(20_000, &[]), &Level::arena());
+    enter(&mut universe, B, Level::arena()).expect("it is stored");
+    let mut made = Vec::new();
+    let mut tick = 1;
+    loop {
+        tick += 1;
+        let before = made.len();
+        for cell in [A, B] {
+            made.extend(volley(&mut universe, cell, 3_000));
+        }
+        step(&mut universe, tick);
+        if made.len() == before {
+            break;
+        }
+    }
+    assert!(made.len() > 20_000, "{}", made.len());
+    assert_all_different(made);
+    assert_eq!(
+        [A, B].map(|cell| ids(&universe, cell).entity.left()),
+        [0; 2]
+    );
+
+    let before = universe.to_head().encode();
+    assert!(enter(&mut universe, C, Level::arena()).is_err());
+    assert!(universe.to_head().encode() == before);
+    let mut after = load(&save(&mut universe), &Level::arena());
+    for tick in tick + 1..tick + 20 {
+        let [before, after] = [&mut universe, &mut after].map(|one| step(one, tick));
+        assert_eq!(before.universe_hash, after.universe_hash, "tick {tick}");
+    }
+}
+
+/// Fires up to `shots` shots in `cell`, until it has no ids left. They end in
+/// the next tick.
+fn volley(universe: &mut Universe, cell: CellId, shots: usize) -> Vec<SimId> {
+    let owner = avatar(universe, Seat(0));
+    let mut bolt = shot(owner, [0.0, 0.0, 40.0], [100.0, 0.0, 0.0]);
+    bolt.until_ms = 0;
+    (0..shots)
+        .map_while(|_| universe.spawn_bolt_in_cell(cell, bolt))
+        .collect()
+}
+
+/// Fires volleys of 5,000 shots, by turns in two cells, one in each tick. Every
+/// shot gets an id that no other shot had.
+fn fire(volleys: u64) {
+    let mut universe = universe(&arenas(&[A, B]), 1);
+    step(&mut universe, 1);
+    let mut seen = Seen::default();
+    for at in 0..volleys {
+        let cell = [A, B][at as usize % 2];
+        let made = volley(&mut universe, cell, 5_000);
+        assert_eq!(made.len(), 5_000, "volley {at}: a shot got no id");
+        for id in made {
+            seen.add(id.0);
+        }
+        step(&mut universe, at + 2);
+    }
+}
+
+#[test]
+fn every_shot_of_a_volley_has_an_id() {
+    fire(20);
+}
+
+/// Experiment E6b of the M4 follow-up plan: one billion shots.
+#[test]
+#[ignore = "runs for up to an hour; run by hand in a release build"]
+fn a_billion_shots_have_different_ids() {
+    let started = std::time::Instant::now();
+    fire(200_000);
+    println!("done in {:.1} s", started.elapsed().as_secs_f64());
 }
 
 /// A checkpoint takes a cell back to an earlier time, but not its counters.

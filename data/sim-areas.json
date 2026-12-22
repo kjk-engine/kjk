@@ -89,6 +89,8 @@
       "replay",
       "campaign",
       "campaign_merge",
+      "cell_index",
+      "cell_pool",
       "cell_world",
       "anchor",
       "universe",

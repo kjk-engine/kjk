@@ -12,6 +12,7 @@ mod origins;
 mod places;
 mod scripts;
 mod stops;
+mod threads;
 mod trades;
 
 use std::sync::Arc;
@@ -50,8 +51,9 @@ fn universe(cells: &[(CellId, Level)], seats: u8) -> Universe {
         ..WorldConfig::one_seat()
     };
     let (first, level) = cells[0].clone();
+    let most = cells.len().max(3) as u8;
     let mut universe =
-        Universe::new_multi_cell(3, first, frame(first, 0), config, level).expect("first cell");
+        Universe::new_multi_cell(most, first, frame(first, 0), config, level).expect("first cell");
     for (place, (id, level)) in cells.iter().enumerate().skip(1) {
         universe
             .activate_cell(*id, frame(*id, place), level.clone(), config)

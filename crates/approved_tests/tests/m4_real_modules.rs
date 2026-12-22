@@ -12,8 +12,8 @@ use sim::rng::SimRng;
 use sim::script::State;
 use sim::script::dialogue::Pick;
 use sim::{
-    CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate,
-    Universe, WorldConfig, buttons,
+    CellFrame, CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot, StepReason, TickInput,
+    TickRate, Universe, UniverseMode, WorldConfig, buttons,
 };
 use vfs::Game;
 
@@ -307,4 +307,76 @@ fn one_cell_step_times() {
             "every run ends the same"
         );
     });
+}
+
+/// A universe of `cells` cells with the modules of `starts` in turn. The player
+/// is in the first one.
+fn cells_of(starts: &[Start], cells: u32) -> Universe {
+    let mut universe = Universe::from_single_cell(starts[0].cell(), 1);
+    universe.set_mode(UniverseMode::multi_cell(cells as u8));
+    for number in 1..cells {
+        let start = &starts[number as usize % starts.len()];
+        let id = CellId(number);
+        let frame = CellFrame::at_units(id, [number as i32 * 40_000, 0, 0]);
+        let config = WorldConfig::one_seat();
+        (universe.activate_cell(id, frame, start.level.clone(), config))
+            .unwrap_or_else(|why| panic!("{} as cell {number}: {why}", start.name));
+    }
+    universe
+}
+
+/// Experiment E4 of the M4 follow-up plan. The same cells step one after the
+/// other and side by side. They end every tick the same, and the test prints
+/// how long both take.
+#[test]
+#[ignore = "takes minutes"]
+fn many_cells_step_side_by_side() {
+    const BLOCKS: usize = 40;
+    const TICKS: u64 = 50;
+    approved_tests::init_stage_plugins();
+    let discovery = approved_tests::discovery();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        let modules = MODULES.iter().filter(|(of, _)| *of == game);
+        let starts: Vec<Start> = modules
+            .filter_map(|(game, name)| Start::of(&discovery, *game, name).ok())
+            .collect();
+        if starts.is_empty() {
+            println!("{game:?} skipped: it is not installed");
+            continue;
+        }
+        for (cells, classic) in [2, 4, 8, 16].into_iter().zip([false, true].iter().cycle()) {
+            let [mut one_by_one, mut together] = [(); 2].map(|()| cells_of(&starts, cells));
+            one_by_one.set_threads(1);
+            let mut times = [Vec::new(), Vec::new()];
+            for block in 0..BLOCKS as u64 {
+                let mut hashes = [Vec::new(), Vec::new()];
+                for (which, universe) in [&mut one_by_one, &mut together].into_iter().enumerate() {
+                    let begin = Instant::now();
+                    for tick in block * TICKS + 1..=(block + 1) * TICKS {
+                        let at = starts[0].snapshot.tick + tick;
+                        let (input, msec) = (walk(tick, *classic), TickRate::default().msec(tick));
+                        let step = universe.step(at, &input, msec, StepReason::Authority);
+                        hashes[which].push(step.universe_hash);
+                    }
+                    times[which].push(begin.elapsed().as_secs_f64() * 1e6 / TICKS as f64);
+                }
+                assert_eq!(hashes[0], hashes[1], "{cells} cells, block {block}");
+            }
+            for times in &mut times {
+                times.sort_by(f64::total_cmp);
+            }
+            let [least, middle] = [0, BLOCKS / 2].map(|at| [times[0][at], times[1][at]]);
+            println!(
+                "{game:?}, {cells} cells{}: least {:.0} us one by one and {:.0} us together, \
+                 {:.2} times as fast; middle {:.0} us and {:.0} us, {:.2} times as fast",
+                if *classic { " in Classic mode" } else { "" },
+                least[0],
+                least[1],
+                least[0] / least[1],
+                middle[0],
+                middle[1],
+                middle[0] / middle[1],
+            );
+        }
+    }
 }

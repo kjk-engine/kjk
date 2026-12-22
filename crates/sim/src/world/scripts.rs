@@ -1007,7 +1007,7 @@ pub(super) fn scripts(
     }
     list.truncate(filled);
     party.sort();
-    let mut picks = answers(&mut scripts.state, &inputs.0, &party);
+    let mut picks = answers(&mut scripts.state, &inputs.0, &party, party_view.as_deref());
     // The companion leading answers for its player where it stands: a
     // conversation a script started with the party leader (Trask's Security
     // tutorial), or one its use started.
