@@ -74,6 +74,8 @@ struct AreaLand {
     pieces: Vec<land::Piece>,
     /// The height of its plain.
     plain: f32,
+    /// The colour of its pale layers of rock.
+    pale: Vec4,
     sand: Vec4,
     rock: Vec4,
 }
@@ -183,6 +185,7 @@ fn make(
             land.ripples.streaks,
             0.0,
         ),
+        pale: Vec3::from_array(land.layers.colour).extend(0.0),
     })
 }
 
@@ -201,6 +204,7 @@ struct LandParams {
     rock: Vec4,
     horizon: Vec4,
     plain: Vec4,
+    pale: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -309,7 +313,11 @@ fn follow(
         let [from, to] = far.from_m;
         Vec4::new(far.most, from, to.max(from + 1.0), far.high_m.max(1.0))
     });
-    let plain = (scene.0.builds.get::<AreaLand>()).map_or(0.0, |land| land.plain);
+    let sky_m = fog
+        .and_then(|fog| fog.haze)
+        .map_or([300.0, 2500.0], |haze| haze.sky_m);
+    let (plain, pale) = (scene.0.builds.get::<AreaLand>())
+        .map_or((0.0, Vec4::ZERO), |land| (land.plain, land.pale));
     let (sand, rock) = (scene.0.builds.get::<AreaLand>())
         .map_or((Vec4::ONE, Vec4::ONE), |land| (land.sand, land.rock));
     let params = LandParams {
@@ -340,7 +348,8 @@ fn follow(
         sand,
         rock,
         horizon,
-        plain: Vec4::splat(plain),
+        plain: Vec4::new(plain, sky_m[0], sky_m[1].max(sky_m[0] + 1.0), 0.0),
+        pale,
     };
     for (material, mut visibility) in &mut lands {
         visibility.set_if_neq(if off {

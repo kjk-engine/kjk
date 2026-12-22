@@ -31,8 +31,11 @@ struct Land {
     // x how much the haze on the horizon covers, y where it begins, z where
     // it is complete, w its height (`distance_file::Horizon`).
     horizon: vec4<f32>,
-    // x the height of the plain.
+    // x the height of the plain, yz the metres over which the haze goes from
+    // the area's colour to the sky's.
     plain: vec4<f32>,
+    // rgb the pale layers of rock (stored levels).
+    pale: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
@@ -92,11 +95,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fine = (noise(vec2<f32>(run / 95.0, across / 9.0)) - 0.5) * smoothstep(9.0, 3.0, pixel);
     let wide = (noise(vec2<f32>(run / 420.0, across / 62.0)) - 0.5) * smoothstep(60.0, 20.0, pixel);
     let streaks = 1.0 + land.rock.z * sand * (1.2 * fine + 1.8 * wide);
-    // Layers of rock, seen from the side.
-    let level = (at.y + 14.0 * bend) / land.rock.x;
-    let band = noise(vec2<f32>(level, 3.0)) * 0.6 + noise(vec2<f32>(level * 2.7, 9.0)) * 0.4;
-    let layers = 1.0 + land.rock.y * stone * (band - 0.5) * 2.6;
-    let albedo = decode_22(in.color.rgb) * streaks * layers;
+    // Level beds of rock, pale and dark, each with its own thickness. The
+    // stone between them is streaked where water ran down.
+    let level = (at.y - land.plain.x + 5.0 * bend) / land.rock.x;
+    let bed = noise(vec2<f32>(level, 3.0)) * 0.7 + noise(vec2<f32>(level * 2.3, 9.0)) * 0.3;
+    let run_off = noise(at.xz / 31.0);
+    let pale = smoothstep(0.50, 0.60, bed) * land.rock.y * stone * (0.65 + 0.5 * run_off);
+    let colour_here = mix(in.color.rgb, land.pale.rgb, clamp(pale, 0.0, 1.0));
+    let albedo = decode_22(colour_here) * streaks * (1.0 - 0.45 * stone * (run_off - 0.5));
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
@@ -117,7 +123,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if land.more.x > 0.5 {
         let way = normalize(vec3<f32>(from_eye.x, mix(max(from_eye.y - 0.028 * distance, 0.0) + 0.012 * distance, max(from_eye.y, 0.006 * distance), far * step(0.001, land.horizon.x)), from_eye.z));
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
-        haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(300.0, 2500.0, distance));
+        haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(land.plain.y, land.plain.z, distance));
     }
     let seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
     if land.soft.w > 0.5 {

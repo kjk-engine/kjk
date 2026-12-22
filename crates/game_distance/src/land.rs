@@ -438,23 +438,37 @@ fn dunes(shape: &Shape, p: Vec2, seed: u32) -> f32 {
     height * ridge * along * here
 }
 
-/// Rock with steep sides that rain once cut, and a broken top, and how much
-/// of the place is rock.
+/// Flat-topped rock, and how much of the place is bare rock. From the plain
+/// up it has a slope that rain once cut into gullies, with sand in them, and
+/// then a cliff of harder rock at the rim.
 fn ridges(shape: &Shape, p: Vec2, seed: u32, here: f32) -> (f32, f32) {
     let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
-    let wide = noise(p / length, seed) * 0.62
-        + noise(p / (length * 0.37), seed + 1) * 0.28
-        + noise(p / (length * 0.13), seed + 2) * 0.10;
+    let wide = noise(p / length, seed) * 0.66
+        + noise(p / (length * 0.37), seed + 1) * 0.26
+        + noise(p / (length * 0.13), seed + 2) * 0.08;
     // Where the shape begins or ends, only its highest parts stand.
     let start = 0.74 - 0.52 * shape.cover + 0.45 * (1.0 - here);
-    let foot = smooth((wide - start) / 0.05);
-    let side = ((wide - start) / 0.17).clamp(0.0, 1.0);
-    let cut = (noise(p / (length * 0.09), seed + 4) - 0.5).abs() * 2.0;
-    let top =
-        noise(p / (length * 0.45), seed + 3) * 0.8 + noise(p / (length * 0.08), seed + 6) * 0.2;
+    let gully = |across: f32, seed: u32| (noise(p / across, seed) - 0.5).abs() * 2.0;
+    let cut = 0.65 * gully(length * 0.085, seed + 4) + 0.35 * gully(length * 0.036, seed + 5);
+    // 0 at the foot, 1 at the rim. A gully bites deepest halfway up.
+    let side = (wide - start) / 0.15;
+    if side <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let bite = 0.34
+        * (1.0 - smooth(cut / 0.45))
+        * smooth(side / 0.25)
+        * (1.0 - smooth((side - 0.8) / 0.5));
+    let side = (side - bite).max(0.0);
+    let slope = 0.68 * (side / 0.86).min(1.0).powf(1.35);
+    let cliff = 0.32 * smooth((side - 0.86) / 0.07);
+    // The tops lie on a few levels, each one nearly flat.
+    let level = noise(p / (length * 1.5), seed + 3) * 2.99;
+    let level = (level.floor() + smooth((level.fract() - 0.42) / 0.16)) / 2.0;
+    let top = level.clamp(0.0, 1.0) * 0.94 + 0.06 * noise(p / (length * 0.2), seed + 6);
     let height = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * top;
-    let rise = (side * (0.55 + 0.45 * cut) * 1.35).min(1.0);
-    (height * (0.18 * foot + 0.82 * smooth(rise)), foot)
+    let sand = smooth((bite - 0.10) / 0.16) * 0.85;
+    (height * (slope + cliff), smooth(side / 0.16) * (1.0 - sand))
 }
 
 fn smooth(t: f32) -> f32 {

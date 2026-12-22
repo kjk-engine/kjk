@@ -91,8 +91,10 @@ impl Default for Ripples {
 pub struct Layers {
     /// The height of one layer.
     pub thick_m: f32,
-    /// How much lighter and darker they are, from 0 to 1.
+    /// How much of their own colour the pale layers show, from 0 to 1.
     pub shade: f32,
+    /// The colour of the pale layers. The dark ones have the rock's.
+    pub colour: [f32; 3],
 }
 
 impl Default for Layers {
@@ -100,6 +102,7 @@ impl Default for Layers {
         Layers {
             thick_m: 24.0,
             shade: 0.3,
+            colour: [0.6, 0.45, 0.3],
         }
     }
 }
@@ -149,6 +152,10 @@ pub struct Landmark {
     pub hill_m: Option<[f32; 2]>,
 }
 
+fn sky_from() -> [f32; 2] {
+    [300.0, 2500.0]
+}
+
 fn whole() -> f32 {
     1.0
 }
@@ -173,6 +180,10 @@ pub struct Haze {
     pub low_m: f32,
     /// The same for the thin haze, which covers the rest.
     pub thin_m: f32,
+    /// The metres from the eye over which the haze goes from the area's own
+    /// colour to the sky's.
+    #[serde(default = "sky_from")]
+    pub sky_m: [f32; 2],
     /// The haze that lies on the horizon, in which the foot of a very far
     /// thing gets lost. Only the land has it.
     #[serde(default)]
