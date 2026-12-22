@@ -2,6 +2,7 @@
 //! items and models. They cover the blades of a lightsaber, the numbers of
 //! item models and the mistakes that `kjk mod check` finds.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -9,6 +10,7 @@ use asset_odyssey::model::ModelIr;
 use fmt_odyssey::mdl::Model;
 use fmt_odyssey::mdl_write::GameTarget;
 use fmt_odyssey::twoda::TwoDa;
+use fmt_odyssey::{ResType, rim};
 use kjk::cli_mod::{OutputFormat, exec_check_among};
 use kjk::model_numbers::{self, Owner, Taken};
 use kjk_game::weapons::kotor_blades;
@@ -19,6 +21,7 @@ use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::game_profiles::discovery;
 use crate::mod_manager_m1::{Kjk, Temp, disable, kjk, write_files};
+use crate::mod_manager_m5_models::png;
 
 /// A grip with the blade that every lightsaber has.
 const HILT: &str = r#"
@@ -119,15 +122,8 @@ fn mod_toml(id: &str) -> String {
     )
 }
 
-/// The game's table of item kinds, with lightsabers in row 1. The made-up
-/// installs of these tests have no tables.
-fn base_items() -> Vec<u8> {
-    let columns = ["itemclass", "itemtype", "bodyvar", "modeltype"];
-    let rows = [
-        ["w_lngswrd", "2", "", "0"],
-        [HILTS, "7", "", "0"],
-        ["ia_jedirobe", "36", "I", "1"],
-    ];
+/// The bytes of a table of the game with rows from 0.
+fn table<const N: usize>(columns: [&str; N], rows: &[[&str; N]]) -> Vec<u8> {
     let bytes = |cell: &str| cell.as_bytes().to_vec();
     TwoDa {
         columns: columns.map(bytes).to_vec(),
@@ -137,6 +133,19 @@ fn base_items() -> Vec<u8> {
         row_separator: b'\t',
     }
     .write()
+}
+
+/// The game's table of item kinds, with lightsabers in row 1. The made-up
+/// installs of these tests have no tables.
+fn base_items() -> Vec<u8> {
+    table(
+        ["itemclass", "itemtype", "bodyvar", "equipableslots"],
+        &[
+            ["w_lngswrd", "2", "", "0x00030"],
+            [HILTS, "39", "", "0x00030"],
+            ["a_jedirobe", "36", "I", "0x00002"],
+        ],
+    )
 }
 
 /// A record file with the lightsaber `template`, which has the model number
@@ -318,5 +327,328 @@ fn a_taken_number_is_found_with_its_line() {
         let (alone, _) = warnings(&ours, &discovery, None);
         let game_has_it = alone.iter().any(|text| text.contains("is taken"));
         assert_eq!(game_has_it, number == 150, "case {n}: {alone:?}");
+    }
+}
+
+/// A made-up KOTOR II with the tables, the texture of a blade and the script
+/// that the mod of `whole_mod` uses.
+fn small_game(temp: &Temp) -> Discovery {
+    let texture = mod_source::picture("w_lsabrered01", &png(8, 8, 255), None).expect("a texture");
+    let looks = table(
+        ["label", "modeltype", "texi"],
+        &[
+            ["Woman", "B", "PFBI"],
+            ["Man", "B", "PMBI"],
+            ["Droid", "F", "****"],
+        ],
+    );
+    let portraits = table(
+        ["forpc", "appearancenumber"],
+        &[["1", "0"], ["1", "1"], ["0", "2"]],
+    );
+    let spells = table(
+        ["label", "iconresref", "impactscript"],
+        &[["CURE", "****", "****"]],
+    );
+    let known = b"NCS V1.0".to_vec();
+    let rim = |files: &[(&str, ResType, Vec<u8>)]| {
+        let files = files.iter().cloned();
+        let files: Vec<_> = files
+            .map(|(name, kind, bytes)| (name.into(), kind, bytes))
+            .collect();
+        rim::write(&files).expect("writes the archive")
+    };
+    let global = rim(&[
+        ("baseitems", ResType::TWO_DA, base_items()),
+        ("appearance", ResType::TWO_DA, looks),
+        ("portraits", ResType::TWO_DA, portraits),
+        ("spells", ResType::TWO_DA, spells),
+        ("iw_lngswrd_143", ResType::TPC, texture.clone()),
+        ("w_lsabrered01", ResType::TPC, texture),
+        ("known", ResType::NCS, known.clone()),
+    ]);
+    // A mod may name a script that only one module of the game has.
+    let module = rim(&[("in_a_module", ResType::NCS, known)]);
+    let files = [
+        ("rims/global.rim", &global),
+        ("modules/002ebo.rim", &module),
+    ];
+    let files = files.map(|(rel, bytes)| (rel, bytes.as_slice()));
+    write_files(&temp.0.join("tsl"), &files);
+    discovery(temp)
+}
+
+const ITEMS: &str = r#"[[records]]
+record = "tsl:override/uti/my_saber"
+[records.fields]
+BaseItem = 1
+ModelVariation = 143
+
+[[records]]
+record = "tsl:override/uti/my_robe"
+[records.fields]
+BaseItem = 2
+TextureVar = 12
+
+[[records]]
+record = "tsl:override/utp/my_chest"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "my_saber" }] }
+OnOpen = "known"
+
+[[records]]
+record = "tsl:2da/spells/MY_POWER"
+[records.fields]
+iconresref = "my_icon"
+"#;
+
+const TALK: &str = r#"[[records]]
+record = "tsl:override/utc/my_friend"
+[records.fields]
+# Conversation = "a comment"
+Conversation = "my_talk"
+ScriptSpawn = "known"
+
+[[records]]
+record = "tsl:override/dlg/my_talk"
+[records.fields]
+EndConversation = ""
+EndConverAbort = "in_a_module"
+EntryList = { add = [
+    { __struct_id = 0, Text = { text = "Hello." }, Script = "known", Quest = "my_quest", QuestEntry = 10 },
+] }
+
+[[records]]
+record = "tsl:override/jrl/global"
+[records.fields.Categories]
+add = [
+    { Tag = "my_quest", Name = { text = "Quest" }, EntryList = [{ ID = 10, Text = { text = "It starts." }, End = 0 }] },
+]
+"#;
+
+/// The files of a mod with an item of each kind, a power, a character, a
+/// conversation and a quest. `kjk mod check` finds nothing to improve in it.
+fn whole_mod() -> BTreeMap<String, Vec<u8>> {
+    let hilt = HILT.replace("w_lghtsbr_001", "my_metal");
+    let picture = || png(8, 8, 255);
+    let files = [
+        ("mod.toml", mod_toml("ours").into_bytes()),
+        ("models/w_lghtsbr_143.kjkmdl.toml", hilt.into_bytes()),
+        ("textures/my_metal.png", picture()),
+        ("textures/iw_lghtsbr_143.png", picture()),
+        ("textures/ia_jedirobe_012.png", picture()),
+        ("textures/pfbi12.png", picture()),
+        ("textures/pmbi12.png", picture()),
+        ("textures/my_icon.png", picture()),
+        ("records/items.rec.toml", ITEMS.into()),
+        ("records/talk.rec.toml", TALK.into()),
+    ];
+    files.map(|(rel, bytes)| (rel.to_string(), bytes)).into()
+}
+
+/// `kjk mod check` finds each of these mistakes in a mod that is right in all
+/// other things. The warning names the file and the line.
+#[test]
+fn a_mistake_in_the_content_is_found_with_its_line() {
+    let game = Temp::new("content-game");
+    let discovery = small_game(&game);
+    let check = |files: &BTreeMap<String, Vec<u8>>| {
+        let temp = Temp::new("content-mod");
+        let files: Vec<(&str, &[u8])> = (files.iter())
+            .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
+            .collect();
+        write_files(&temp.0, &files);
+        warnings(&temp.0, &discovery, None)
+    };
+    let (found, strict) = check(&whole_mod());
+    assert!(found.is_empty() && strict, "{found:?}");
+
+    let hilt = "models/w_lghtsbr_143.kjkmdl.toml";
+    let (items, talk) = ("records/items.rec.toml", "records/talk.rec.toml");
+    let blades = HILT.split_once("[[blades]]").expect("a blade").1;
+    let blades = format!("[[blades]]{blades}");
+    // A file, the words that change in it, what the warning starts with after
+    // the mod's ID, and what else it says. Without words the file is removed.
+    let cases = [
+        (hilt, blades.as_str(), "", hilt.to_string(), "has no blade"),
+        (
+            hilt,
+            "my_metal",
+            "my_mtal",
+            format!("{hilt}: line 8"),
+            "textures/my_mtal.png",
+        ),
+        (
+            "textures/my_metal.png",
+            "",
+            "",
+            format!("{hilt}: line 8"),
+            "textures/my_metal.png",
+        ),
+        (
+            items,
+            "BaseItem = 1",
+            "BaseItem = 77",
+            format!("{items}: line 4"),
+            "a row of baseitems.2da",
+        ),
+        (
+            items,
+            "BaseItem = 1",
+            "BaseItem = 0",
+            format!("{items}: line 5"),
+            "the model w_lngswrd_143",
+        ),
+        (
+            "textures/iw_lghtsbr_143.png",
+            "",
+            "",
+            format!("{items}: line 5"),
+            "textures/iw_lghtsbr_143.png",
+        ),
+        (
+            "textures/ia_jedirobe_012.png",
+            "",
+            "",
+            format!("{items}: line 11"),
+            "textures/ia_jedirobe_012.png",
+        ),
+        (
+            "textures/pmbi12.png",
+            "",
+            "",
+            format!("{items}: line 11"),
+            "Add textures/pmbi12.png",
+        ),
+        (
+            items,
+            "\"my_saber\" }",
+            "\"my_sabre\" }",
+            format!("{items}: line 16"),
+            "the item \"my_sabre\"",
+        ),
+        (
+            items,
+            "OnOpen = \"known\"",
+            "OnOpen = \"unknown\"",
+            format!("{items}: line 17"),
+            "the script \"unknown\"",
+        ),
+        (
+            "textures/my_icon.png",
+            "",
+            "",
+            format!("{items}: line 22"),
+            "textures/my_icon.png",
+        ),
+        (
+            talk,
+            "= \"my_talk\"",
+            "= \"my_tlak\"",
+            format!("{talk}: line 5"),
+            "the conversation \"my_tlak\"",
+        ),
+        (
+            talk,
+            "ScriptSpawn = \"known\"",
+            "ScriptSpawn = \"spawned\"",
+            format!("{talk}: line 6"),
+            "the script \"spawned\"",
+        ),
+        (
+            talk,
+            "EndConversation = \"\"",
+            "EndConversation = \"ended\"",
+            format!("{talk}: line 11"),
+            "the script \"ended\"",
+        ),
+        (
+            talk,
+            "Script = \"known\"",
+            "Script = \"said\"",
+            format!("{talk}: line 14"),
+            "the script \"said\"",
+        ),
+        (
+            talk,
+            "Quest = \"my_quest\"",
+            "Quest = \"quest_two\"",
+            format!("{talk}: line 14"),
+            "\"quest_two\", which is not in the journal",
+        ),
+        (
+            talk,
+            "QuestEntry = 10",
+            "QuestEntry = 20",
+            format!("{talk}: line 14"),
+            "only the entries 10",
+        ),
+    ];
+    for (file, old, new, start, words) in cases {
+        let mut files = whole_mod();
+        if old.is_empty() {
+            files.remove(file).expect(file);
+        } else {
+            let text = files.get_mut(file).expect(file);
+            let before = String::from_utf8(text.clone()).expect("a text file");
+            assert_eq!(before.matches(old).count(), 1, "{file}: {old}");
+            *text = before.replace(old, new).into_bytes();
+        }
+        let (found, strict) = check(&files);
+        let [found] = found.as_slice() else {
+            panic!("{file} {old}: {found:?}");
+        };
+        assert!(
+            found.starts_with(&format!("ours/{start}: ")),
+            "{file} {old}: {found}"
+        );
+        assert!(found.contains(words), "{file} {old}: {found}");
+        assert!(!strict, "{file} {old}: a strict check passes");
+    }
+}
+
+/// Some mods do not run alone. `kjk mod check` then says why it did not look
+/// at the content, and that is no mistake of the mod.
+#[test]
+fn a_mod_that_does_not_run_alone_is_not_checked_alone() {
+    let game = Temp::new("alone-game");
+    let small = small_game(&game);
+    let none = Discovery {
+        installs: Vec::new(),
+        refusals: Vec::new(),
+    };
+    let cases = [
+        ("", &small, None),
+        ("", &none, Some("No install")),
+        (
+            "\n[requires]\nmods = [\"other\"]\n",
+            &small,
+            Some("needs other mods"),
+        ),
+    ];
+    for (more, discovery, why) in cases {
+        let temp = Temp::new("alone-mod");
+        let mut files = whole_mod();
+        files
+            .get_mut("mod.toml")
+            .expect("a manifest")
+            .extend(more.bytes());
+        let items = files.get_mut("records/items.rec.toml").expect("the items");
+        *items = ITEMS.replace("BaseItem = 1", "BaseItem = 77").into_bytes();
+        let files: Vec<(&str, &[u8])> = (files.iter())
+            .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
+            .collect();
+        write_files(&temp.0, &files);
+        let (_, text) = exec_check_among(&temp.0, OutputFormat::Json, true, discovery, None);
+        let json: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));
+        let skipped = json["skipped_checks"].to_string();
+        assert_eq!(
+            text.contains("baseitems.2da"),
+            why.is_none(),
+            "{more}: {text}"
+        );
+        if let Some(why) = why {
+            assert!(skipped.contains(why), "{more}: {text}");
+        }
     }
 }

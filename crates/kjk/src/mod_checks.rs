@@ -1,17 +1,25 @@
 //! What `kjk mod check` says about a mod's own content.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use asset_odyssey::creature::{self, Tables};
+use asset_odyssey::item;
+use asset_odyssey::module::Source as _;
 use fmt_odyssey::ResType;
+use fmt_odyssey::gff::Gff;
 use kjk_game::installs::{self, Install};
 use kjk_game::profile::LoadedProfile;
-use kjk_game::viewer::ResolverSource;
+use kjk_game::viewer::{self, ResolverSource};
+use kjk_game::weapons::kotor_blades;
 use mod_assets::{Failure, Source, Sources};
+use odyssey_mdl::mod_source;
 use record::{ModManifest, RecordId, RecordPatch};
+use vfs::resolver::Resolver;
 use vfs::{DirIndex, Discovery};
 
+use crate::mod_names::names_checked;
 use crate::model_numbers::{self, Owner, Taken};
 
 /// Converts the models and pictures of `mods`, each a manifest and its
@@ -80,6 +88,30 @@ struct ItemUse {
 }
 
 impl Checked<'_> {
+    /// Why kjk cannot open the game with only this mod to look at what the
+    /// mod does there.
+    fn not_alone(&self, discovery: &Discovery) -> Option<&'static str> {
+        let mod_toml = self.manifest;
+        let sim = mod_toml.wasm.iter().map(|wasm| &wasm.module);
+        let view = mod_toml.view_wasm.iter().map(|wasm| &wasm.module);
+        let built = |module: &String| self.dir.join(module).is_file();
+        if !mod_toml.requires_mods.is_empty() {
+            Some(
+                "The mod needs other mods, so kjk did not check its items, models and names. Try the mod together with the mods that it needs.",
+            )
+        } else if discovery.get(mod_toml.game).is_none() {
+            Some(
+                "No install of the mod's game was found, so kjk did not check the mod's items, models and names.",
+            )
+        } else if !sim.chain(view).all(built) {
+            Some(
+                "The mod's WASM module is not built yet, so kjk did not check the mod's items, models and names. Run kjk mod build and check again.",
+            )
+        } else {
+            None
+        }
+    }
+
     /// The paths of the mod's game files.
     fn files(&self) -> impl Iterator<Item = &str> {
         self.index
@@ -88,17 +120,29 @@ impl Checked<'_> {
             .map(|(rel, _)| rel)
     }
 
+    /// Whether the mod has the game file `name`, with its ending, in one of
+    /// its folders.
+    pub(crate) fn has_file(&self, name: &str) -> bool {
+        self.files()
+            .any(|rel| rel.rsplit('/').next().is_some_and(|file| file == name))
+    }
+
+    /// The path in the mod of a record file, whose name in a message starts
+    /// with the mod's ID.
+    pub(crate) fn own_path<'p>(&self, path: &'p str) -> &'p str {
+        let own = path.strip_prefix(&self.manifest.id);
+        own.and_then(|rest| rest.strip_prefix('/')).unwrap_or(path)
+    }
+
     /// The mod's items: the records of item templates, and the `.uti` files.
     fn items(&self) -> Vec<ItemUse> {
         let records = self.patches.iter().filter_map(|(_, patch)| {
             let RecordId::OverrideGff { kind, resref, .. } = &patch.record else {
                 return None;
             };
-            let own = format!("{}/", self.manifest.id);
-            let file = patch.source_file.strip_prefix(&own);
             (*kind == ResType::UTI && !patch.deleted).then(|| ItemUse {
                 template: resref.clone(),
-                file: file.unwrap_or(&patch.source_file).to_string(),
+                file: self.own_path(&patch.source_file).to_string(),
                 record: Some(patch.record.to_string()),
             })
         });
@@ -128,43 +172,67 @@ impl Checked<'_> {
         models
     }
 
-    /// The line of `item`'s file on which the item sets `field`, or else the
-    /// line with the record's name.
-    fn line(&self, item: &ItemUse, field: &str) -> Option<usize> {
-        let record = item.record.as_ref()?;
-        let text = std::fs::read_to_string(self.dir.join(&item.file)).ok()?;
-        let mut lines = text
-            .lines()
-            .enumerate()
-            .map(|(n, line)| (n + 1, line.trim()));
-        let (start, _) = lines.find(|(_, line)| {
-            let value = line.strip_prefix("record").map(str::trim_start);
-            value.is_some_and(|value| value.starts_with('=') && value.contains(record))
-        })?;
-        let set = lines
+    /// The first line of the record `record` in the mod's record file `file`
+    /// for which `is` answers yes. Without such a line it is the line with the
+    /// record's name.
+    pub(crate) fn line(
+        &self,
+        file: &str,
+        record: &str,
+        is: &dyn Fn(&str) -> bool,
+    ) -> Option<usize> {
+        let text = std::fs::read_to_string(self.dir.join(file)).ok()?;
+        let mut lines = lines_of(&text);
+        let name = format!("{record:?}");
+        let names_it = |value: &str| value.to_ascii_lowercase().starts_with(&name);
+        let (start, _) = lines.find(|(_, line)| value_of(line, "record").is_some_and(names_it))?;
+        let found = lines
             .take_while(|(_, line)| !line.starts_with("[["))
-            .find(|(_, line)| {
-                let value = line.strip_prefix(field).map(str::trim_start);
-                value.is_some_and(|value| value.starts_with('='))
-            });
-        Some(set.map_or(start, |(line, _)| line))
+            .find(|(_, line)| is(line));
+        Some(found.map_or(start, |(line, _)| line))
+    }
+
+    /// The line on which `item` sets `field`, or else the line with the
+    /// record's name.
+    fn item_line(&self, item: &ItemUse, field: &str) -> Option<usize> {
+        self.line(&item.file, item.record.as_ref()?, &|line| {
+            value_of(line, field).is_some()
+        })
     }
 }
 
-/// What the game makes of the items and models of a mod folder. It adds a
-/// warning for each mistake. `taken` finds who else has which model, and it
-/// runs only for a mod with a model that has a number. Without an install of
-/// the game nothing is checked.
+/// The lines of a text file with their numbers, without the comments.
+fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let lines = text.lines().enumerate();
+    lines
+        .map(|(n, line)| (n + 1, line.trim()))
+        .filter(|(_, line)| !line.starts_with('#'))
+}
+
+/// The value that a line of a TOML file sets `key` to.
+fn value_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
+    let after = line.strip_prefix(key)?.trim_start();
+    Some(after.strip_prefix('=')?.trim())
+}
+
+/// What the game makes of the items, models and names of a mod folder. It adds
+/// a warning for each mistake. `taken` finds who else has which model, and it
+/// runs only for a mod with a model that has a number. The result says why
+/// nothing was checked, when that is so.
 pub fn content_checked(
     checked: &Checked,
     discovery: &Discovery,
     taken: &dyn Fn() -> Taken,
     warnings: &mut Vec<String>,
-) {
+) -> Option<&'static str> {
     let (items, models) = (checked.items(), checked.models());
-    let ModManifest { id, game, .. } = checked.manifest;
-    if (items.is_empty() && models.is_empty()) || discovery.get(*game).is_none() {
-        return;
+    let id = &checked.manifest.id;
+    let nothing = items.is_empty() && models.is_empty() && checked.patches.is_empty();
+    if nothing {
+        return None;
+    }
+    if let Some(why) = checked.not_alone(discovery) {
+        return Some(why);
     }
     let install = play(checked, discovery);
     let opened = install.as_ref().map_err(Clone::clone);
@@ -174,17 +242,38 @@ pub fn content_checked(
             warnings.push(format!(
                 "{id}: the game does not start with this mod: {why}"
             ));
-            return;
+            return None;
         }
     };
     let source = ResolverSource(resolver);
+    let mut tables = Tables::default();
     let mut found = Vec::new();
     // The items that use each model of the mod.
     let mut used: BTreeMap<String, &ItemUse> = BTreeMap::new();
+    let mut hilts = BTreeSet::new();
     for item in &items {
-        if let Some(model) = asset_odyssey::creature::item_model(&source, &item.template) {
-            used.insert(model, item);
+        let Some(look) = ItemLook::of(&source, &item.template, &mut tables) else {
+            if tables.get(&source, "baseitems").is_some() {
+                found.push(Failure {
+                    file: item.file.clone(),
+                    line: checked.item_line(item, "BaseItem"),
+                    why: format!(
+                        "the game cannot make the item {}. BaseItem must be the number of a row of baseitems.2da",
+                        item.template
+                    ),
+                });
+            }
+            continue;
+        };
+        if creature::lightsaber(&source, &item.template, &mut tables) == Some(true) {
+            hilts.insert(look.model.clone());
         }
+        found.extend(item_checked(checked, resolver, item, &look));
+        used.insert(look.model, item);
+    }
+    for (name, file) in &models {
+        let hilt = hilts.contains(name) || mod_source::is_hilt(name);
+        found.extend(model_checked(checked, resolver, name, file, hilt));
     }
     let numbered: Vec<&String> = models
         .keys()
@@ -202,7 +291,182 @@ pub fn content_checked(
             ));
         }
     }
+    found.extend(names_checked(checked, resolver, discovery));
     warnings.extend(found.iter().map(|failure| format!("{id}/{failure}")));
+    None
+}
+
+/// The files that the game shows for an item.
+struct ItemLook {
+    /// The model, which is also the name of a model on the floor.
+    model: String,
+    /// Whether a character has the item in a hand. The game shows any other
+    /// item on the floor with a model of its kind when it has no own model.
+    in_hand: bool,
+    /// The picture in the inventory, unless only creatures have the item.
+    icon: Option<String>,
+    /// The pictures of the player's bodies with the item on.
+    bodies: Vec<String>,
+}
+
+impl ItemLook {
+    /// The look of the item template `template`. An item that the game cannot
+    /// read, or whose kind the game does not have, has none.
+    fn of(source: &ResolverSource, template: &str, tables: &mut Tables) -> Option<ItemLook> {
+        let uti = Gff::parse(&source.read(template, ResType::UTI)?).ok()?;
+        let number = |field| uti.root.int(field).unwrap_or(0);
+        let kinds = tables.get(source, "baseitems")?;
+        let kind = usize::try_from(uti.root.int("BaseItem")?).ok()?;
+        let class = kinds.resref(kind, "itemclass")?;
+        let slots = kinds.hex(kind, "equipableslots").unwrap_or(0);
+        let on_body = slots & item::BODY_SLOT != 0;
+        let of_creature = slots & item::CREATURE_SLOTS != 0;
+        let paint = number("TextureVar");
+        let icon = item::icon_name(&class, on_body, number("ModelVariation"), paint);
+        let letter = kinds.text(kind, "bodyvar");
+        let letter = letter.filter(|cell| on_body && paint > 0 && cell.len() == 1);
+        let bodies = letter.map(|letter| player_bodies(source, &letter, tables));
+        Some(ItemLook {
+            model: creature::item_model_with(source, template, tables)?,
+            in_hand: slots & item::HAND_SLOTS != 0 && !of_creature,
+            icon: (!of_creature).then_some(icon),
+            bodies: (bodies.into_iter().flatten())
+                .map(|body| format!("{body}{paint:02}"))
+                .collect(),
+        })
+    }
+}
+
+/// The names of the pictures on the bodies that a player can choose, for
+/// clothes with the letter `letter`, without the number at the end.
+fn player_bodies(source: &ResolverSource, letter: &str, tables: &mut Tables) -> BTreeSet<String> {
+    let portraits = tables.get(source, "portraits");
+    let looks = tables.get(source, "appearance");
+    let Some((portraits, looks)) = portraits.zip(looks) else {
+        return BTreeSet::new();
+    };
+    let column = format!("tex{}", letter.to_ascii_lowercase());
+    (0..portraits.cells.len())
+        .filter(|row| portraits.int(*row, "forpc") == Some(1))
+        .filter_map(|row| usize::try_from(portraits.int(row, "appearancenumber")?).ok())
+        .filter_map(|look| looks.resref(look, &column))
+        .collect()
+}
+
+/// The mistakes in what the game shows for `item`: a model or a picture that
+/// neither the mod nor the game has.
+fn item_checked(
+    checked: &Checked,
+    resolver: &Resolver,
+    item: &ItemUse,
+    look: &ItemLook,
+) -> Vec<Failure> {
+    let failure = |field, why| Failure {
+        file: item.file.clone(),
+        line: checked.item_line(item, field),
+        why,
+    };
+    let drawn = |name: &str| viewer::texture_arc(resolver, name).is_some();
+    let ItemLook {
+        model,
+        in_hand,
+        icon,
+        bodies,
+    } = look;
+    let mut found = Vec::new();
+    if *in_hand && resolver.find(model, ResType::MDL).is_none() {
+        let why = format!(
+            "the item {} uses the model {model}, which neither the mod nor the game has. Add models/{model}.glb, or use the ModelVariation of another model",
+            item.template
+        );
+        found.push(failure("ModelVariation", why));
+    }
+    let number = if bodies.is_empty() {
+        "ModelVariation"
+    } else {
+        "TextureVar"
+    };
+    if let Some(icon) = icon.as_ref().filter(|icon| !drawn(icon)) {
+        let why = format!(
+            "the item {} has no icon in the inventory. Add the picture textures/{icon}.png",
+            item.template
+        );
+        found.push(failure(number, why));
+    }
+    let missing: Vec<String> = (bodies.iter())
+        .filter(|body| !drawn(body))
+        .map(|body| format!("textures/{body}.png"))
+        .collect();
+    if !missing.is_empty() {
+        let why = format!(
+            "the game shows the clothes {} with their first picture, because it has no picture with this number. Add {}",
+            item.template,
+            missing.join(" and ")
+        );
+        found.push(failure(number, why));
+    }
+    found
+}
+
+/// The mistakes in the mod's model `name`, which comes from `file`: a file
+/// that the game cannot read, a texture that neither the mod nor the game
+/// has, and a lightsaber's hilt without a blade.
+fn model_checked(
+    checked: &Checked,
+    resolver: &Resolver,
+    name: &str,
+    file: &str,
+    hilt: bool,
+) -> Vec<Failure> {
+    let failure = |why| Failure {
+        file: file.to_string(),
+        line: None,
+        why,
+    };
+    let model = match viewer::model(resolver, name) {
+        Ok(Some(model)) => model,
+        Ok(None) => return Vec::new(),
+        Err(why) => return vec![failure(format!("the game cannot read the model: {why}"))],
+    };
+    let sidecar = sidecar_of(file);
+    let mut found = Vec::new();
+    let placed = viewer::Placed::at(model.clone(), [0.0; 3]);
+    let (_, missing) = viewer::textures(resolver, [&placed]);
+    for texture in missing {
+        let quoted = format!("{texture:?}");
+        let text = std::fs::read_to_string(checked.dir.join(&sidecar));
+        let line = text.ok().and_then(|text| {
+            let mut lines = lines_of(&text);
+            lines
+                .find(|(_, line)| line.to_ascii_lowercase().contains(&quoted))
+                .map(|(line, _)| line)
+        });
+        found.push(Failure {
+            file: line.map_or(file, |_| &sidecar).to_string(),
+            line,
+            why: format!(
+                "the model {name} uses the texture {texture}, which neither the mod nor the game has. Add the picture textures/{texture}.png, or use the name of another texture"
+            ),
+        });
+    }
+    if hilt && kotor_blades(model).is_none() {
+        let mut lack = failure(format!(
+            "the hilt {name} has no blade, so nothing lights up when a character draws it. Add a [[blades]] table to {sidecar}, which says where the blade starts and how long it is"
+        ));
+        if checked.dir.join(&sidecar).is_file() {
+            lack.file = sidecar;
+        }
+        found.push(lack);
+    }
+    found
+}
+
+/// The path of the text file that describes the model in `file`.
+fn sidecar_of(file: &str) -> String {
+    let stem = [".kjkmdl.toml", ".glb", ".mdl"]
+        .iter()
+        .find_map(|ending| file.strip_suffix(ending));
+    format!("{}.kjkmdl.toml", stem.unwrap_or(file))
 }
 
 /// Opens the game with only the mod of `checked` over it.
@@ -249,7 +513,7 @@ fn number_checked(
     });
     Some(Failure {
         file: item.map_or(file, |item| &item.file).to_string(),
-        line: item.and_then(|item| checked.line(item, "ModelVariation")),
+        line: item.and_then(|item| checked.item_line(item, "ModelVariation")),
         why: format!("the model {name} has a number that is taken: {who}{advice}"),
     })
 }

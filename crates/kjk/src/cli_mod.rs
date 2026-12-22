@@ -605,19 +605,15 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    // A mod that needs other mods works only with them, so what its own files
-    // do in the game says little.
-    if manifest.requires_mods.is_empty() {
-        let checked = crate::mod_checks::Checked {
-            manifest: &manifest,
-            dir: mod_dir,
-            index: indices[0].as_ref(),
-            patches: &all_patches,
-        };
-        let taken =
-            || crate::model_numbers::Taken::read(discovery, paths, manifest.game, &manifest.id);
+    let checked = crate::mod_checks::Checked {
+        manifest: &manifest,
+        dir: mod_dir,
+        index: indices[0].as_ref(),
+        patches: &all_patches,
+    };
+    let taken = || crate::model_numbers::Taken::read(discovery, paths, manifest.game, &manifest.id);
+    let not_checked =
         crate::mod_checks::content_checked(&checked, discovery, &taken, &mut warnings);
-    }
 
     if manifest.capabilities.rules && rule_files.is_empty() {
         warnings.push("`capabilities.rules = true` but no `rules/*.toml` files found".to_string());
@@ -679,6 +675,7 @@ fn check_single_mod(
     {
         skipped_checks.push(line);
     }
+    skipped_checks.extend(not_checked.map(str::to_string));
 
     let ok = !strict || warnings.is_empty();
     let code = if ok {
@@ -760,11 +757,13 @@ fn check_single_mod(
             warnings.len(),
         ),
     };
-    let out = match (format, warnings.is_empty()) {
-        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
-        _ => out,
-    };
-    (code, out)
+    if format == OutputFormat::Json {
+        return (code, out);
+    }
+    let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
+    let more = found.into_iter().chain(not_checked.map(str::to_string));
+    let lines: Vec<String> = std::iter::once(out).chain(more).collect();
+    (code, lines.join("\n"))
 }
 
 /// The `spells.2da` label that `record` adds or changes, if it is a row of

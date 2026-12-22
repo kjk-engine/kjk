@@ -177,7 +177,10 @@ pub fn model(
     if !drawn && !has_saber(&sidecar) {
         return Err("the file has no mesh, so there is nothing to draw".into());
     }
-    check_sidecar_names(&glb, &sidecar).map_err(SidecarError::from)?;
+    check_sidecar_names(&glb, &sidecar).map_err(|(name, why)| SidecarError {
+        line: text.and_then(|text| line_with(text, name)),
+        why,
+    })?;
     limits::check(&glb)?;
     split_materials(&mut glb, &mut sidecar)?;
     tidy_names(&mut glb, &mut sidecar);
@@ -238,9 +241,26 @@ fn capital(text: &str) -> String {
         .unwrap_or_else(String::new)
 }
 
+/// The number of the first line of a TOML file that sets something to `name`.
+fn line_with(text: &str, name: &str) -> Option<usize> {
+    let value = format!("{name:?}");
+    let sets = |line: &str| {
+        let line = line.trim();
+        !line.starts_with('#')
+            && line
+                .split_once('=')
+                .is_some_and(|(_, set)| set.contains(&value))
+    };
+    text.lines().position(sets).map(|at| at + 1)
+}
+
 /// Refuses a sidecar that describes a mesh or an animation the `.glb` does
-/// not have. The message lists the names that the file does have.
-fn check_sidecar_names(glb: &GlbDocument, sidecar: &Sidecar) -> Result<(), String> {
+/// not have. The error is the name and a message, which lists the names that
+/// the file does have.
+fn check_sidecar_names<'a>(
+    glb: &GlbDocument,
+    sidecar: &'a Sidecar,
+) -> Result<(), (&'a str, String)> {
     let meshes: Vec<&str> = (glb.root.nodes.iter())
         .filter(|node| node.mesh.is_some())
         .filter_map(|node| node.name.as_deref())
@@ -266,7 +286,7 @@ fn all_known<'a>(
     what: &str,
     mut wanted: impl Iterator<Item = &'a str>,
     known: &[&str],
-) -> Result<(), String> {
+) -> Result<(), (&'a str, String)> {
     let missing = wanted.find(|name| !known.iter().any(|one| one.eq_ignore_ascii_case(name)));
     let Some(missing) = missing else {
         return Ok(());
@@ -286,9 +306,9 @@ fn all_known<'a>(
         };
         format!("The file has {}{more}", shown.join(", "))
     };
-    Err(format!(
-        "{table} names the {what} {missing:?}, which the .glb does not have. {known}"
-    ))
+    let why =
+        format!("{table} names the {what} {missing:?}, which the .glb does not have. {known}");
+    Err((missing, why))
 }
 
 /// Makes a mesh of its own from the parts of each material of a mesh. A

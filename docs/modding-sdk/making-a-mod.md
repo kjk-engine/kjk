@@ -43,3 +43,26 @@ The profile uses the folder in My mods itself. kjk makes no copy of it, so the g
 ### Names
 
 The game's names of files have at most 16 characters. The names in a new mod start with a short form of the mod's ID, so that two mods do not use the same name by accident. A new item with a model gets a model number that neither the game nor another mod in the profile or in My mods uses. [Models and Pictures](models-and-pictures.md) describes these numbers.
+
+## Checking the mod
+
+```sh
+kjk mod check kylo-saber
+```
+
+`kjk mod check` reads every file of the mod. When the game is on the computer, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
+
+The check finds these mistakes in the content of a mod:
+
+- A `.kjkmdl.toml` file names a mesh or an animation that its `.glb` does not have.
+- A lightsaber's hilt has no blade.
+- A model uses a texture that neither the mod nor the game has.
+- An item for a character's hand uses a model that neither the mod nor the game has.
+- An item has no icon.
+- Clothes have no picture for one of the bodies that a player can choose.
+- An item's `BaseItem` is no row of `baseitems.2da`.
+- A model has a number that the game or another mod already uses. The message names a number that is free.
+- A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
+- A line of a conversation writes a journal entry that no quest has.
+
+The check compares names with the game's own files and the mod's files only. It does not look into the player's Override folder, because other players do not have those files. A mod that names other mods in `[requires]` is not checked in this way, and the answer says so.

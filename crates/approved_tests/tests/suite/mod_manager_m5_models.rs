@@ -387,7 +387,7 @@ fn a_mistake_in_a_sidecar_names_the_line() {
         ),
         (
             "\n[[meshes]]\nnode = \"seat\"\n[[meshes]]\nnode = \"arm\"\n",
-            None,
+            Some(5),
             "names the mesh \"arm\", which the .glb does not have. The file has \"seat\", \"leg_left\", \"leg_right\"",
         ),
         (

@@ -24,6 +24,10 @@ pub const RANGED_WEAPON_TYPE: i64 = 4;
 
 /// The body slot's bit in `baseitems.2da` `equipableslots`.
 pub const BODY_SLOT: u32 = 0x2;
+/// The slots of the two hands.
+pub const HAND_SLOTS: u32 = 0x30;
+/// The slots of a creature's own weapons and hide, which no player sees.
+pub const CREATURE_SLOTS: u32 = 0x3_C000;
 
 /// How an item's model is turned lying on the floor, before its facing
 /// turns it about Z: by its base item's `baseitems.2da` `rotateonground`, a

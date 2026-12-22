@@ -375,8 +375,8 @@ impl ItemLook {
 }
 
 /// The hands' `INVENTORY_SLOT_*` bits; a creature's own.
-const HANDS: u32 = 0x30;
-const CREATURE: u32 = 0x3_C000;
+const HANDS: u32 = asset_odyssey::item::HAND_SLOTS;
+const CREATURE: u32 = asset_odyssey::item::CREATURE_SLOTS;
 
 /// The install the screens' layouts and art come from (`skin`).
 struct Skin {
