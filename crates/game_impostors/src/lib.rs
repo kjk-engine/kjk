@@ -81,7 +81,14 @@ impl Plugin for ImpostorPlugin {
                     .after(scene::SceneSpawn)
                     .before(kjk_game::pipelines::WarmupStart),
             )
-            .add_systems(Update, (show.after(scene::RoomsCulled), tick));
+            .add_systems(
+                Update,
+                (
+                    show.after(scene::RoomsCulled),
+                    tick,
+                    follow_sun.after(spawn),
+                ),
+            );
     }
 }
 
@@ -310,6 +317,9 @@ pub struct ImpostorParams {
     /// xy the wind (game space), z how far a 20 m tree's top leans in a full
     /// gust (metres).
     pub wind: Vec4,
+    /// xyz the way toward the first sun of the area's sky file (game space),
+    /// w 1 when there is one.
+    pub sun: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -565,6 +575,7 @@ fn spawn(
                     Vec4::new(near, far, band.fog_most, 0.0)
                 }),
                 wind: Vec4::new(wind.x, wind.y, band.lean_m, 0.0),
+                sun: Vec4::ZERO,
             },
             color,
             normal,
@@ -633,6 +644,29 @@ fn show(
     };
     for mut visibility in &mut strips {
         visibility.set_if_neq(want);
+    }
+}
+
+/// The sun the band is shaded by, when the area has a sky file.
+fn follow_sun(
+    sky: Res<kjk_game::sky_now::SkyNow>,
+    bands: Query<&MeshMaterial3d<ImpostorMaterial>, With<BandOf>>,
+    mut materials: ResMut<Assets<ImpostorMaterial>>,
+) {
+    if bands.is_empty() {
+        return;
+    }
+    let sun = (sky.file())
+        .and(sky.suns(kjk_game::sky_now::Reader::FarTrees).first)
+        .map_or(Vec4::ZERO, |sun| {
+            (scene::game_to_bevy().inverse() * sun.way).extend(1.0)
+        });
+    for material in &bands {
+        if (materials.get(&material.0)).is_some_and(|material| material.params.sun != sun)
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
+            material.params.sun = sun;
+        }
     }
 }
 

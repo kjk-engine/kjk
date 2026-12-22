@@ -102,6 +102,7 @@ impl Workspace for SceneWorkspace {
         crate::conversations::conversation_window(ctx, state, ui_state);
         crate::items::adventure_window(ctx, state, ui_state);
         crate::lighting::room_levels(ctx, state);
+        crate::sky::window(ctx, state);
     }
 }
 
@@ -200,6 +201,22 @@ fn cached_problems<'a>(
         .1
 }
 
+/// What is wrong with the drawn area's sky: suns named twice, a file that
+/// does not parse, and a bake made for another sky.
+pub(crate) fn sky_problems(state: &EditorState) -> impl Iterator<Item = String> {
+    let data = state.area_data.as_deref();
+    let conflict = data
+        .and_then(|data| data.sky_conflict())
+        .map(str::to_string);
+    let refused = (data.into_iter())
+        .flat_map(kjk_game::area_data::AreaData::refused)
+        .filter(|(system, _)| *system == kjk_game::area_data::System::Sky)
+        .map(|(_, why)| format!("{why}. The last sky that parsed is kept"));
+    let misfit = (state.bake_misfit.as_ref())
+        .map(|why| format!("the bake no longer fits the sky: {why}. Bake the lighting again"));
+    conflict.into_iter().chain(refused).chain(misfit)
+}
+
 /// Draws the workspace switcher tabs (`Scene | Scripts | Agent`) and Problems
 /// toggle button inside the top bar.
 pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
@@ -221,7 +238,9 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
         }
     }
     ui.separator();
-    let problem_count = cached_problems(state, ui_state).len() + state.script_errors.len();
+    let problem_count = cached_problems(state, ui_state).len()
+        + state.script_errors.len()
+        + sky_problems(state).count();
     let label = if problem_count > 0 {
         format!("Problems ({problem_count})")
     } else {
@@ -261,7 +280,10 @@ pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state:
             });
             ui.separator();
             let project_problems = cached_problems(state, ui_state).to_vec();
-            if project_problems.is_empty() && state.script_errors.is_empty() {
+            if project_problems.is_empty()
+                && state.script_errors.is_empty()
+                && sky_problems(state).next().is_none()
+            {
                 ui.label(egui::RichText::new("No problems found.").weak());
                 return;
             }
@@ -278,6 +300,16 @@ pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state:
                             ui_state.viewing = Some(name.clone());
                             ui_state.workspace = WorkspaceId::Scripts;
                         }
+                    });
+                }
+                for problem in sky_problems(state) {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("[sky]")
+                                .color(egui::Color32::from_rgb(255, 110, 110))
+                                .strong(),
+                        );
+                        ui.label(problem);
                     });
                 }
                 for problem in &project_problems {

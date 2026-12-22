@@ -27,10 +27,16 @@ module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
 # table, as kjk Studio reads it. kjk prints that table in bake.toml's layout,
 # and it then takes the place of data/lights/bake.toml.
 SETTINGS=$ROOT/data/lights/bake.toml
+SKY=/dev/null
 "$KJK" detail-bake "$module" --game "$game" --bake-settings > "$HERE/settings-$label.toml" 2> "$HERE/settings-$label.log" || { tail -3 "$HERE/settings-$label.log"; exit 1; }
-if [ -s "$HERE/settings-$label.toml" ]; then
+if grep -q '^\[modules\.' "$HERE/settings-$label.toml"; then
   SETTINGS=$HERE/settings-$label.toml
   echo "$module takes its bake settings from its light file"
+fi
+# A sky file owns the area's suns and its soft light.
+if grep -q '^\[sky' "$HERE/settings-$label.toml"; then
+  SKY=$HERE/settings-$label.toml
+  echo "$module takes its suns from its sky file"
 fi
 set -- $(python -I - "$SETTINGS" "$module" <<'PY'
 import sys, tomllib
@@ -43,10 +49,11 @@ else:
     print('share', entry['share'], entry.get('ceiling', 'none'), entry.get('of', 'original'))
 PY
 )
-KJK_BAKE_SUN=$(python -I - "$SETTINGS" "$module" <<'PY'
+KJK_BAKE_SUN=$(python -I - "$SETTINGS" "$module" "$SKY" <<'PY'
 import sys, tomllib
 data = tomllib.load(open(sys.argv[1], 'rb'))
-sun = data.get('modules', {}).get(sys.argv[2], {}).get('sun')
+sky = tomllib.load(open(sys.argv[3], 'rb')).get('sky')
+sun = data.get('modules', {}).get(sys.argv[2], {}).get('sun') if sky is None else sky.get('sun')
 if sun:
     print(' '.join(str(number) for key in ('toward', 'colour', 'sky', 'toward2', 'colour2') for number in sun.get(key, [])), sun.get('width', ''))
 PY

@@ -2878,6 +2878,7 @@ pub(super) fn bake_lights(
         PROBES_HYBRID_BIN,
         kjk_game::placeable_light::FILE,
         INDIRECT_FILE,
+        kjk_game::sky_now::RECORD_FILE,
     ] {
         let _ = std::fs::remove_file(folder.join("b").join(name));
     }
@@ -2885,6 +2886,21 @@ pub(super) fn bake_lights(
         let path = folder.join("b").join(INDIRECT_FILE);
         let text = "# This set's lightmaps leave out the suns' direct light. The game draws the suns over them itself.\n";
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if let Some(sun) = &options.sun {
+        let suns = std::iter::once((sun.toward, sun.colour))
+            .chain(sun.second)
+            .filter(|(_, colour)| *colour != Vec3::ZERO)
+            .map(|(way, colour)| (way.to_array(), colour.to_array()))
+            .collect();
+        let record = kjk_game::sky_now::Record {
+            suns,
+            soft_light: sun.sky.to_array(),
+            width: sun.width,
+        };
+        let path = folder.join("b").join(kjk_game::sky_now::RECORD_FILE);
+        std::fs::write(&path, record.text())
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     if !fills_b.is_empty() {
         let mut text = String::from(

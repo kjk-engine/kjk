@@ -1,0 +1,392 @@
+//! Sky files (`game::sky_file`, `game::sky_now`): a file reads with its
+//! mod's presets, a mistyped key is refused, the suns of a sky are the ones
+//! a light file's `[bake.sun]` gave with the same numbers, an area without a
+//! sky file keeps its bake's suns, a sky file overrules them, a moved sun
+//! reaches the surfaces' list, no other code reads the suns an area was
+//! loaded with, and a bake says when it no longer fits.
+//!
+//! Proposed 2026-12-22, awaiting approval. Built only with `--features
+//! rig`, as it reads the game's library.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bevy::math::Vec3;
+use bevy::prelude::*;
+use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
+use kjk_game::area_data::{AreaData, System};
+use kjk_game::level_data::LevelData;
+use kjk_game::scene::SceneContent;
+use kjk_game::sky_file::Sky;
+use kjk_game::sky_now::{Reader, Record, SceneSky, SkyNow, Sun, Suns, has_moved};
+use record::ModSource;
+
+const PRESETS: &str = "[desert]\nshadow_width = 0.01\nsoft_light = [0.9, 0.9, 0.9]\n";
+
+const SKY: &str = r#"
+like = "desert"
+soft_light = [0.166, 0.137, 0.115]
+[[sun]]
+toward = [0.444, -0.289, 0.848]
+colour = [0.743, 0.662, 0.532]
+[[sun]]
+toward = [0.547, 0.428, 0.719]
+colour = [0.697, 0.585, 0.448]
+"#;
+
+const LIGHTS: &str = r#"
+[bake]
+share = 1.0
+[bake.sun]
+toward = [0.444, -0.289, 0.848]
+colour = [0.743, 0.662, 0.532]
+sky = [0.166, 0.137, 0.115]
+toward2 = [0.547, 0.428, 0.719]
+colour2 = [0.697, 0.585, 0.448]
+width = 0.01
+"#;
+
+fn sky() -> Sky {
+    Sky::parse(SKY, Some(PRESETS)).unwrap()
+}
+
+#[test]
+fn a_file_fills_in_its_preset_and_its_own_keys_win() {
+    let sky = sky();
+    assert_eq!(sky.lights.len(), 2);
+    assert_eq!(sky.soft_light, Some([0.166, 0.137, 0.115]));
+    assert_eq!(sky.shadow_width, Some(0.01));
+    assert!(Sky::parse(SKY, None).unwrap_err().contains("presets.toml"));
+    assert!(
+        Sky::parse("like = \"ice\"", Some(PRESETS))
+            .unwrap_err()
+            .contains("ice")
+    );
+}
+
+#[test]
+fn a_wrong_file_is_refused_with_what_is_wrong() {
+    let refused = |text: &str| Sky::parse(text, None).unwrap_err();
+    assert!(refused("sof_light = [1, 1, 1]").contains("sof_light"));
+    assert!(refused("[[sun]]\ncolour = [1, 1, 1]").contains("toward"));
+    assert!(refused("[[sun]]\ntoward = [0, 0, 0]\ncolour = [1, 1, 1]").contains("toward"));
+    assert!(refused("[[sun]]\ntoward = [0, 0, 1]\ncolour = [1, -1, 1]").contains("colour"));
+    let sun = "[[sun]]\ntoward = [0, 0, 1]\ncolour = [1, 1, 1]\n";
+    let moon = sun.replace("sun", "moon");
+    assert!(Sky::parse(&format!("{sun}{moon}"), None).is_ok());
+    assert!(refused(&format!("{sun}{sun}{moon}")).contains("3 suns and moons"));
+}
+
+#[test]
+fn a_calculated_sky_takes_a_few_keys_and_keeps_the_rest() {
+    let read = |text: &str| Sky::parse(text, None);
+    assert!(!sky().calculated);
+    let own = "draw = \"calculated\"\nreplaces = [\"m18aa_05a\"]\n[air]\ndust = 4\n[top]\ncolour = [0, 0, 1]\n";
+    let sky = read(own).unwrap();
+    assert!(sky.calculated);
+    assert_eq!(sky.replaces, ["m18aa_05a"]);
+    assert_eq!((sky.air.dust, sky.air.gas), (4.0, 1.0));
+    assert_eq!((sky.top.colour, sky.top.strength), ([0.0, 0.0, 1.0], 0.0));
+    assert!(
+        read("[zenith]\nfrom_deg = 60\nfull_deg = 20")
+            .unwrap_err()
+            .contains("full_deg")
+    );
+    // A disc keeps the brightness of its light whatever its own colour is.
+    let sun = "[[sun]]\ntoward = [0, 0, 1]\ncolour = [0.7, 0.6, 0.5]\nbrightness = 2\n";
+    let luma = |text: &str| {
+        let light = &read(text).unwrap().lights[0];
+        light
+            .disc(light.linear())
+            .dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    };
+    let own = format!("{sun}disc_colour = [0.2, 0.2, 1.0]\n");
+    assert!((luma(sun) - luma(&own)).abs() < 1e-4);
+    assert!(read("draw = \"painted\"").unwrap_err().contains("draw"));
+    assert!(
+        read("[air]\ndust = -1")
+            .unwrap_err()
+            .contains("[air] `dust`")
+    );
+    assert!(read("[air]\nsmog = 1").unwrap_err().contains("smog"));
+    assert!(
+        read("[air]\ndust_colour = [1, 1, 2]")
+            .unwrap_err()
+            .contains("over 1")
+    );
+    // A file's table is filled in from its preset key by key.
+    let preset = "[desert.air]\ndust = 3\nozone = 2\n";
+    let filled = Sky::parse("like = \"desert\"\n[air]\ndust = 5\n", Some(preset)).unwrap();
+    assert_eq!((filled.air.dust, filled.air.ozone), (5.0, 2.0));
+}
+
+#[test]
+fn the_bake_gets_the_numbers_a_light_file_gave_it() {
+    let light_file = studio_core::levels::light_file_entry(LIGHTS).unwrap();
+    assert_eq!(sky().bake_args(), light_file.sun_args);
+    let table = format!("[bake.sun]\n{}", sky().bake_table().unwrap());
+    let again = studio_core::levels::light_file_entry(&table).unwrap();
+    assert_eq!(again.sun_args, light_file.sun_args);
+    assert_eq!(Sky::parse("", None).unwrap().bake_args(), None);
+}
+
+fn baked() -> Suns {
+    Suns {
+        first: Some(Sun {
+            way: Vec3::Y,
+            colour: Vec3::ONE,
+        }),
+        second: None,
+        curve: Some(Vec3::ONE),
+    }
+}
+
+#[test]
+fn a_sky_file_overrules_the_bakes_suns_and_an_area_without_one_keeps_them() {
+    let without = SceneSky {
+        baked: baked(),
+        ..Default::default()
+    };
+    assert_eq!(without.suns(), baked());
+    let with = SceneSky {
+        file: Some(Arc::new(sky())),
+        ..without
+    };
+    let suns = with.suns();
+    let first = suns.first.unwrap();
+    // Game space's Z is up, and Bevy's is Y.
+    assert!(
+        first
+            .way
+            .distance(Vec3::new(0.444, 0.848, 0.289).normalize())
+            < 1e-6
+    );
+    assert!((first.colour.x - 0.743_f32.powf(2.2)).abs() < 1e-6);
+    assert!(suns.second.is_some());
+    // A sky without suns has none, even over a bake that has.
+    let dark = SceneSky {
+        file: Some(Arc::new(Sky::default())),
+        baked: baked(),
+        record: None,
+    };
+    assert!(dark.suns().first.is_none());
+}
+
+/// A folder of mods, removed when dropped.
+struct Mods(PathBuf);
+
+impl Mods {
+    fn new(name: &str) -> Mods {
+        let dir = std::env::temp_dir().join(format!("kjk-sky-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Mods(dir)
+    }
+
+    fn put(&self, rel: &str, text: &str) {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    // LevelData has private fields, so it cannot be built with `..Default::default()`.
+    #[allow(clippy::field_reassign_with_default)]
+    fn load(&self, mods: &[&str]) -> AreaData {
+        let mut level_data = LevelData::default();
+        level_data.mods = mods
+            .iter()
+            .map(|name| ModSource::Dir(self.0.join(name)))
+            .collect();
+        AreaData::load(&level_data, "TAT_M18AA")
+    }
+}
+
+impl Drop for Mods {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn an_area_that_names_suns_twice_says_so_and_a_broken_file_keeps_the_last_sky() {
+    let mods = Mods::new("conflict");
+    mods.put("shared/lights/tat_m18aa.toml", LIGHTS);
+    assert!(mods.load(&["shared"]).sky().is_none());
+    mods.put("own/sky/tat_m18aa.toml", SKY);
+    mods.put("own/sky/presets.toml", PRESETS);
+    let mut data = mods.load(&["shared", "own"]);
+    assert_eq!(data.sky().as_deref(), Some(&sky()));
+    assert!(data.sky_conflict().unwrap().contains("[bake.sun]"));
+
+    mods.put("own/sky/tat_m18aa.toml", "[[sun]]\ntoward = [0, 0");
+    let changed = data.reload();
+    assert!(!changed.has(System::Sky));
+    assert_eq!(changed.refused().len(), 1);
+    assert_eq!(data.sky().as_deref(), Some(&sky()));
+
+    mods.put("own/sky/tat_m18aa.toml", SKY);
+    mods.put("shared/lights/tat_m18aa.toml", "[bake]\nshare = 1.0\n");
+    assert!(data.reload().has(System::Lights));
+    assert_eq!(data.sky_conflict(), None);
+}
+
+#[test]
+fn a_bake_says_what_of_the_sky_it_was_not_made_for() {
+    let record = Record::parse(&Record::of(&sky()).text()).unwrap();
+    assert_eq!(record.misfit(&sky()), None);
+    let lower = SKY.replace("0.848]", "0.4]");
+    let moved = Sky::parse(&lower, Some(PRESETS)).unwrap();
+    let why = record.misfit(&moved).unwrap();
+    assert!(
+        why.contains("sun 1 stands") && !why.contains("sun 2"),
+        "{why}"
+    );
+    let softer = Sky::parse(&SKY.replace("0.166", "0.3"), Some(PRESETS)).unwrap();
+    assert!(record.misfit(&softer).unwrap().contains("soft light"));
+    assert!(record.misfit(&Sky::default()).unwrap().contains("2 suns"));
+    // A bake older than sky files has no record, and nothing is said of it.
+    let old = SceneSky {
+        file: Some(Arc::new(sky())),
+        ..Default::default()
+    };
+    assert_eq!(old.misfit(), None);
+}
+
+/// An app that shows an area with `sky` and runs the reader that hands the
+/// suns to the main shader, the grass and the water.
+fn app(sky: SceneSky) -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<ShaderBuffer>()
+        .init_resource::<kjk_game::scene::Culling>()
+        .init_resource::<kjk_game::scene::SceneLights>()
+        .init_resource::<kjk_game::lights::AreaLights>()
+        .init_resource::<console::DumpFacts>()
+        .add_plugins(kjk_game::light_probes::LightProbesPlugin)
+        .insert_resource(SceneContent(Box::new(kjk_game::viewer::LoadedScene {
+            name: "tat_m18aa".into(),
+            sky,
+            ..Default::default()
+        })));
+    app
+}
+
+/// Whether the surfaces' list holds the numbers of `sun`.
+fn on_surfaces(app: &App, sun: Sun) -> bool {
+    let list = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&kjk_game::light_probes::AREA_PROBES)
+        .unwrap();
+    let ShaderBufferData::Initialized { data: bytes, .. } = &list.data else {
+        return false;
+    };
+    // `ProbeList`: two numbers and their padding, then the first sun.
+    let held = bytes[16..]
+        .chunks_exact(4)
+        .map(|number| f32::from_le_bytes(number.try_into().unwrap()));
+    let wanted = (sun.way.to_array().into_iter())
+        .chain([1.0])
+        .chain(sun.colour.to_array());
+    // The way is made a unit vector again, so its last digit may differ.
+    held.zip(wanted)
+        .all(|(held, wanted)| (held - wanted).abs() < 1e-5)
+}
+
+#[test]
+fn a_moved_sun_reaches_the_surfaces_in_the_same_frame() {
+    let file = SceneSky {
+        file: Some(Arc::new(sky())),
+        baked: baked(),
+        record: None,
+    };
+    let mut app = app(file.clone());
+    app.update();
+    assert!(on_surfaces(&app, file.suns().first.unwrap()));
+
+    let mut suns = file.suns();
+    for degrees in [1.0_f32, 2.0, 40.0] {
+        let first = suns.first.as_mut().unwrap();
+        first.way = Quat::from_rotation_z(degrees.to_radians()) * first.way;
+        app.world_mut().resource_mut::<SkyNow>().set_suns(suns);
+        app.update();
+        assert!(
+            on_surfaces(&app, suns.first.unwrap()),
+            "after {degrees} degrees"
+        );
+    }
+    let sky = app.world().resource::<SkyNow>();
+    assert!(
+        sky.readers()
+            .any(|(reader, current)| reader == Reader::Surfaces && current)
+    );
+
+    // A changed file moves the suns too, without another area.
+    let lower = Sky::parse(&SKY.replace("0.848]", "0.4]"), Some(PRESETS)).unwrap();
+    let mut scene = app.world_mut().resource_mut::<SceneContent>();
+    scene.bypass_change_detection().0.sky.file = Some(Arc::new(lower));
+    let wanted = scene.0.sky.suns().first.unwrap();
+    app.update();
+    assert!(on_surfaces(&app, wanted));
+}
+
+#[test]
+fn what_is_stored_for_a_sun_is_made_again_once_it_moved_far_enough() {
+    let turned = |degrees: f32| Some(Quat::from_rotation_z(degrees.to_radians()) * Vec3::Y);
+    assert!(!has_moved(turned(0.0), turned(0.4), 0.5));
+    assert!(has_moved(turned(0.0), turned(0.6), 0.5));
+    assert!(has_moved(None, turned(0.0), 0.5));
+    assert!(!has_moved(None, None, 0.5));
+}
+
+/// The files that may name the suns an area was loaded with (`SceneSky`):
+/// the owner itself, the load, and work done while an area loads.
+const MAY_NAME_THE_LOADED_SUNS: [&str; 4] = [
+    "crates/game/src/sky_now.rs",
+    "crates/game/src/viewer.rs",
+    "crates/game_render/src/fog_beams.rs",
+    "crates/approved_tests/tests/rig/sky_files.rs",
+];
+
+fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, found);
+        } else if path.extension().is_some_and(|ending| ending == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_other_reader_takes_the_suns_from_their_owner() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 100);
+    for file in files {
+        let rel = file
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if MAY_NAME_THE_LOADED_SUNS.contains(&rel.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        for held in ["sky.suns()", "sky.baked", "probes.sun"] {
+            assert!(
+                !text.contains(held),
+                "{rel} reads `{held}` and not `SkyNow::suns`"
+            );
+        }
+    }
+}

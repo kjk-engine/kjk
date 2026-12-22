@@ -65,6 +65,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
 use crate::scene::{SceneContent, SceneModel};
+use crate::sky_now::{Reader, SkyNow, Sun};
 use crate::viewer::{Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
@@ -385,24 +386,6 @@ pub struct BakedProbe {
     pub sun2: f32,
 }
 
-/// The live sun of the baked trial (`KJK_PROBE_SUN=on` with
-/// `KJK_BAKED_PROBES=on`), from `probes-sun.txt` in a bake's set. The bake's
-/// probes then hold their linear light without the sun's direct light and
-/// before the bake's curve. The shader adds the sun's colour times how
-/// squarely a surface faces the sun times the probes' share of it, and puts
-/// the sum through the bake's curve (`eased_level` in
-/// `crates/kjk/src/detail_bake/gpu.rs`). Without the sun on a model's
-/// sides, Yoda in danm13 was 0.42 of his floor against 0.70 today.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ProbeSun {
-    /// The way toward the sun (Bevy's space, as the shader's normals).
-    pub way: Vec3,
-    /// The sun's linear colour.
-    pub colour: Vec3,
-    /// The curve: its gamma, its knee and the most it lets over the knee.
-    pub curve: Vec3,
-}
-
 /// One room's probes, and a grid of them across the floor to find the
 /// ones near a point.
 #[derive(Default)]
@@ -539,10 +522,6 @@ pub struct AreaProbes {
     /// number in the scene (`placeable_light`). Empty but under the baked
     /// trial with a bake that holds it.
     pub placeables: BTreeMap<usize, std::sync::Arc<crate::placeable_light::BakedPlaceable>>,
-    /// Primary live sun, when probes carry sun visibility separately.
-    pub sun: Option<ProbeSun>,
-    /// Secondary live sun (`(way, linear_colour)` in Bevy space), for twin-sun areas.
-    pub sun2: Option<(Vec3, Vec3)>,
     /// True when loaded from `probes-hybrid.txt` (indirect-only 3D probes +
     /// live direct fitted lights & suns).
     pub hybrid: bool,
@@ -626,7 +605,7 @@ fn sun_on_particle(way: Vec3, colour: Vec3, share: f32) -> Vec3 {
 /// itself hold their level as the lightmaps store it, sun included. Under
 /// the baked trial the shader doubles a probe's stored level
 /// (`stored_fill::GAIN`). Probes that hold linear light without the sun
-/// (`ProbeSun`, and Phase 3 hybrid probes) take the sun's light added as
+/// (a legacy bake's `probes-sun.txt`, and Phase 3 hybrid probes) take the sun's light added as
 /// `odyssey.wesl` adds it to a surface with no normal. Their sum is turned
 /// into a level by the bake's curve (`stored_fill::level_of`), or for a
 /// hybrid probe by the power 1 / 2.2, as the shader does. A hybrid probe's
@@ -637,30 +616,25 @@ pub fn particle_light(
     probes: &AreaProbes,
     (rooms, room): (&[RoomView], Option<usize>),
     at: Vec3,
-    lamps: &[GpuLight],
+    (sky, lamps): (&SkyNow, &[GpuLight]),
     baked: bool,
 ) -> Option<Vec3> {
     let sample = probes.layer_light_at(rooms, room, at).ok()?;
     let mean = sample.light.iter().copied().sum::<Vec3>() / AXES.len() as f32;
+    let baked_suns = sky.suns(Reader::Particles);
     let level = if probes.hybrid && sample.hybrid {
-        let (fallback, fallback2) = match probes.sun {
-            Some(_) => (None, None),
-            None => fallback_suns(lamps),
-        };
-        let sun = probes.sun.map(|sun| (sun.way, sun.colour)).or(fallback);
-        let sun2 = probes.sun2.or(fallback2);
-        let linear = mean.max(Vec3::ZERO)
-            + sun.map_or(Vec3::ZERO, |(way, colour)| {
-                sun_on_particle(way, colour, sample.sun)
+        let suns = sky.suns_or(Reader::Particles, lamps);
+        let share = |sun: Option<Sun>, share: f32| {
+            sun.map_or(Vec3::ZERO, |sun| {
+                sun_on_particle(sun.way, sun.colour, share)
             })
-            + sun2.map_or(Vec3::ZERO, |(way, colour)| {
-                sun_on_particle(way, colour, sample.sun2)
-            });
+        };
+        let linear =
+            mean.max(Vec3::ZERO) + share(suns.first, sample.sun) + share(suns.second, sample.sun2);
         linear.min(Vec3::ONE).powf(1.0 / crate::stored_fill::GAMMA)
-    } else if let Some(sun) = probes
-        .sun
-        .filter(|sun| sun.curve.x > 0.01 && !(probes.hybrid && !sample.hybrid))
-    {
+    } else if let Some(sun) = baked_suns.first.filter(|_| {
+        baked_suns.curve.is_some_and(|curve| curve.x > 0.01) && !(probes.hybrid && !sample.hybrid)
+    }) {
         crate::stored_fill::level_of(mean + sun_on_particle(sun.way, sun.colour, sample.sun))
     } else if baked {
         mean * crate::stored_fill::GAIN
@@ -1294,8 +1268,6 @@ pub fn bake(
         lightmapped,
         unlit,
         placeables: BTreeMap::new(),
-        sun: None,
-        sun2: None,
         hybrid: false,
     }
 }
@@ -1513,8 +1485,6 @@ pub fn bake_cached(
             lightmapped: cached.lightmapped,
             unlit: cached.unlit,
             placeables: BTreeMap::new(),
-            sun: None,
-            sun2: None,
             hybrid: false,
         };
     }
@@ -1644,7 +1614,7 @@ pub struct ProbeList {
     pub mode: u32,
     /// 1 under `KJK_MODEL_LAMPS=off` (`lamps_off`).
     pub lamps_off: u32,
-    /// The live sun (`ProbeSun`): its way with w 1 when there is one, its
+    /// The live sun (`sky_now`): its way with w 1 when there is one, its
     /// linear colour (with w 1 when probes are Phase 3 hybrid), and the bake's curve.
     pub sun_way: Vec4,
     pub sun_colour: Vec4,
@@ -1796,7 +1766,8 @@ impl Plugin for LightProbesPlugin {
                 &AREA_PROBES,
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
-        app.init_resource::<ProbesSwapped>();
+        app.init_resource::<ProbesSwapped>()
+            .add_plugins(crate::sky_now::SkyNowPlugin);
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1887,7 +1858,7 @@ fn own_armed_meshes(
 pub(crate) type FallbackSuns = (Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>);
 
 /// Extracts up to two primary directional suns from `scene_lights` when an area
-/// has no baked `ProbeSun` metadata (e.g. unbaked Dune Sea / custom mods).
+/// has no baked suns (e.g. unbaked Dune Sea / custom mods).
 pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
     let mut suns = lights.iter().filter_map(|light| {
         if light.position_radius.w < crate::shadows::SUN_RADIUS
@@ -2009,7 +1980,12 @@ fn light_objects(
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
-    (room_objects, mut commands, swapped): (RoomObjects, Commands, Res<ProbesSwapped>),
+    (room_objects, mut commands, swapped, sky): (
+        RoomObjects,
+        Commands,
+        Res<ProbesSwapped>,
+        Res<SkyNow>,
+    ),
 ) {
     let Some(scene) = scene else { return };
     let loaded = &scene.0;
@@ -2160,38 +2136,16 @@ fn light_objects(
         state.shown |= state.entries.iter().any(|entry| entry.valid);
     }
     let hybrid = loaded.probes.hybrid;
-    let (fb_sun1, fb_sun2) = if loaded.probes.sun.is_some() {
-        (None, None)
-    } else {
-        fallback_suns(&scene_lights.all)
+    let suns = sky.suns_or(Reader::Surfaces, &scene_lights.all);
+    let [(sun_way, sun_colour), (sun2_way, sun2_colour)] = suns.packed();
+    let sun_colour = sun_colour.truncate().extend(if hybrid { 1.0 } else { 0.0 });
+    // A sun that no bake holds has w 1, so that `probe_sun()` in
+    // `odyssey_probes.wesl` does not put the probes through a bake's curve.
+    let sun_curve = match (suns.first, suns.curve) {
+        (None, _) => Vec4::ZERO,
+        (Some(_), Some(curve)) => curve.extend(0.0),
+        (Some(_), None) => Vec4::new(0.0, 0.0, 0.0, 1.0),
     };
-    let sun_way = loaded.probes.sun.map_or_else(
-        || fb_sun1.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
-        |sun| sun.way.extend(1.0),
-    );
-    let sun_colour = loaded
-        .probes
-        .sun
-        .map_or_else(
-            || fb_sun1.map_or(Vec3::ZERO, |(_, col)| col),
-            |sun| sun.colour,
-        )
-        .extend(if hybrid { 1.0 } else { 0.0 });
-    // Legacy probes-sun.txt sets curve.x >= 1.0; live unbaked sun uses curve.x = 0.0, w = 1.0
-    // so `probe_sun()` in odyssey_probes.wesl does not apply `probe_sun_curve`.
-    let sun_curve = loaded.probes.sun.map_or_else(
-        || {
-            if fb_sun1.is_some() {
-                Vec4::new(0.0, 0.0, 0.0, 1.0)
-            } else {
-                Vec4::ZERO
-            }
-        },
-        |sun| sun.curve.extend(0.0),
-    );
-    let sun2_src = loaded.probes.sun2.or(fb_sun2);
-    let sun2_way = sun2_src.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0));
-    let sun2_colour = sun2_src.map_or(Vec4::ZERO, |(_, colour)| colour.extend(0.0));
     let sun_pack = [sun_way, sun_colour, sun_curve, sun2_way, sun2_colour];
     if *last_sun != Some(sun_pack) {
         *last_sun = Some(sun_pack);

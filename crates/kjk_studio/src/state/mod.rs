@@ -357,10 +357,17 @@ pub struct EditorState {
     pub(crate) levels_original: BTreeMap<String, f32>,
     pub(crate) room_measures: Option<Vec<RoomMeasure>>,
     pub(crate) show_levels: bool,
+    /// Whether the Sky window is shown, and its changes (`sky`).
+    pub(crate) show_sky: bool,
+    pub(crate) sky_draft: Option<crate::sky::SkyDraft>,
+    pub(crate) suns_now: kjk_game::sky_now::Suns,
     /// Why each of the project's scripts did not compile at the last save,
     /// by name, and how many times they have been compiled, so the script
     /// viewer reads them again.
     pub(crate) script_errors: BTreeMap<String, String>,
+    /// What of the area's sky file the shown bake was not made for
+    /// (`watch_bake_sky`).
+    pub(crate) bake_misfit: Option<String>,
     pub(crate) script_round: u32,
     /// The scripts written in the script viewer, by name, as they are being
     /// edited (`script_edit`), and the names of the scripts in the
@@ -673,7 +680,11 @@ impl EditorState {
             levels_original,
             room_measures: None,
             show_levels: false,
+            show_sky: false,
+            sky_draft: None,
+            suns_now: Default::default(),
             script_errors: BTreeMap::new(),
+            bake_misfit: None,
             script_round: 0,
             drafts: BTreeMap::new(),
             project_scripts,
@@ -818,6 +829,10 @@ impl EditorState {
         self.editor.unsaved()
             || self.drafts.values().any(crate::script_edit::Draft::changed)
             || self.rules_unsaved
+            || self
+                .sky_draft
+                .as_ref()
+                .is_some_and(crate::sky::SkyDraft::unsaved)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is

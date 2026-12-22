@@ -18,6 +18,7 @@ mod return_to_menu;
 mod room_parts;
 mod rock_materials;
 mod sand_relief;
+mod sky_files;
 mod studio_baselines;
 mod wall_shape_reference;
 mod wall_shapes;

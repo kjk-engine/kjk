@@ -63,6 +63,7 @@ game_render = { path = "crates/game_render" }
 game_effects = { path = "crates/game_effects" }
 game_water = { path = "crates/game_water" }
 game_fires = { path = "crates/game_fires" }
+game_sky = { path = "crates/game_sky" }
 game_impostors = { path = "crates/game_impostors" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }

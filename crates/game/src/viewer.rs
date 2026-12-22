@@ -318,6 +318,8 @@ pub struct LoadedScene {
     /// The area's light probes (`light_probes`), made as it loads. Empty
     /// outside a module, and for an area with no lightmapped room mesh.
     pub probes: Arc<crate::light_probes::AreaProbes>,
+    /// The area's sky as it was loaded. What a sun is now is `sky_now::SkyNow`.
+    pub sky: crate::sky_now::SceneSky,
     /// Whether the area loaded with the options' Enhanced Lightmaps
     /// (`lighting_bakes::next_area` as it loaded). When the scene is drawn,
     /// the game's lighting follows it (`settings::follow_area`).
@@ -1672,7 +1674,7 @@ fn indirect_bake(used: &[Used], area: &str, module: &str) -> bool {
 ///
 /// Under `KJK_PROBE_SUN=on` the probes come from `probes-sun.txt` instead,
 /// with their light without the sun and their share of it, and the second
-/// part is the sun (`light_probes::ProbeSun`).
+/// part is the sun (`sky_now::Suns`).
 ///
 /// A probe whose room takes its fill from the stored light holds its light
 /// without it, and the game adds the fill from the player's own stored
@@ -1684,9 +1686,43 @@ fn indirect_bake(used: &[Used], area: &str, module: &str) -> bool {
 /// trial probes (`probes-sun.txt` / `probes.txt` under `KJK_BAKED_PROBES=on`).
 struct LoadedBakedProbes {
     probes: Option<Vec<crate::light_probes::BakedProbe>>,
-    sun: Option<crate::light_probes::ProbeSun>,
-    sun2: Option<(bevy::math::Vec3, bevy::math::Vec3)>,
+    suns: crate::sky_now::Suns,
     hybrid: bool,
+}
+
+/// The sky of an area with the bakes `used`, whose suns are `baked`. Says in
+/// the log when the bake was made for another sky than the area's file.
+fn scene_sky(
+    area_data: &crate::area_data::AreaData,
+    used: &[Used],
+    baked: crate::sky_now::Suns,
+    (area_baked, classic): (bool, bool),
+) -> crate::sky_now::SceneSky {
+    let file = area_data.sky().filter(|_| !classic);
+    let shown = used.last().filter(|_| area_baked);
+    let record = shown
+        .and_then(|used| used.folder.source.read_text(crate::sky_now::RECORD_FILE))
+        .and_then(|text| crate::sky_now::Record::parse(&text));
+    let sky = crate::sky_now::SceneSky {
+        file,
+        baked,
+        record,
+    };
+    if let (Some(_), Some(shown)) = (&sky.file, shown) {
+        let (area, bake) = (area_data.area(), shown.folder.source.label());
+        match (&sky.record, sky.misfit()) {
+            (None, _) => bevy::log::info!(
+                "sky: {area}: the bake in {bake} does not say which sky it was made for, and is shown as it is"
+            ),
+            (Some(_), Some(why)) => bevy::log::warn!(
+                "sky: {area}: the bake in {bake} no longer fits the sky file: {why}. Bake the area again"
+            ),
+            (Some(_), None) => {
+                bevy::log::info!("sky: {area}: the bake in {bake} was made for this sky")
+            }
+        }
+    }
+    sky
 }
 
 fn baked_probes(
@@ -1696,8 +1732,7 @@ fn baked_probes(
 ) -> LoadedBakedProbes {
     let empty = LoadedBakedProbes {
         probes: None,
-        sun: None,
-        sun2: None,
+        suns: Default::default(),
         hybrid: false,
     };
     if !area_baked {
@@ -1715,8 +1750,7 @@ fn baked_probes(
         .collect();
     if crate::light_probes::hybrid_enabled() {
         let mut probes = Vec::new();
-        let mut sun = None;
-        let mut sun2 = None;
+        let mut suns = crate::sky_now::Suns::default();
         for Used { folder, .. } in used.iter().rev() {
             if let Some(bytes) = folder.source.read(crate::light_probes::HYBRID_BIN_FILE)
                 && let Some(bin) = asset_odyssey::lightmap::decode_hybrid_probes(&bytes)
@@ -1725,17 +1759,17 @@ fn baked_probes(
                     continue;
                 }
                 if let Some((way, col)) = bin.sun1 {
-                    sun = Some(crate::light_probes::ProbeSun {
+                    suns.first = Some(crate::sky_now::Sun {
                         way: bevy::math::Vec3::from(way).normalize_or_zero(),
                         colour: bevy::math::Vec3::from(col),
-                        curve: bevy::math::Vec3::ONE,
                     });
+                    suns.curve = Some(bevy::math::Vec3::ONE);
                 }
                 if let Some((way, col)) = bin.sun2 {
-                    sun2 = Some((
-                        bevy::math::Vec3::from(way).normalize_or_zero(),
-                        bevy::math::Vec3::from(col),
-                    ));
+                    suns.second = Some(crate::sky_now::Sun {
+                        way: bevy::math::Vec3::from(way).normalize_or_zero(),
+                        colour: bevy::math::Vec3::from(col),
+                    });
                 }
                 let maps: Vec<crate::stored_fill::StoredMap> = bin
                     .maps
@@ -1811,16 +1845,15 @@ fn baked_probes(
                 if first == "sun" || first == "sun2" {
                     let numbers: Vec<f32> = words.filter_map(|word| word.parse().ok()).collect();
                     if numbers.len() == 6 {
-                        let way = bevy::math::Vec3::from_slice(&numbers[..3]).normalize_or_zero();
-                        let colour = bevy::math::Vec3::from_slice(&numbers[3..6]);
+                        let sun = Some(crate::sky_now::Sun {
+                            way: bevy::math::Vec3::from_slice(&numbers[..3]).normalize_or_zero(),
+                            colour: bevy::math::Vec3::from_slice(&numbers[3..6]),
+                        });
                         if first == "sun" {
-                            sun = Some(crate::light_probes::ProbeSun {
-                                way,
-                                colour,
-                                curve: bevy::math::Vec3::ONE,
-                            });
+                            suns.first = sun;
+                            suns.curve = Some(bevy::math::Vec3::ONE);
                         } else {
-                            sun2 = Some((way, colour));
+                            suns.second = sun;
                         }
                     }
                     continue;
@@ -1876,8 +1909,7 @@ fn baked_probes(
         if !probes.is_empty() {
             return LoadedBakedProbes {
                 probes: Some(probes),
-                sun,
-                sun2,
+                suns,
                 hybrid: true,
             };
         }
@@ -1889,7 +1921,7 @@ fn baked_probes(
     }
     let live_sun = std::env::var("KJK_PROBE_SUN").is_ok_and(|value| value == "on");
     let mut probes = Vec::new();
-    let mut sun = None;
+    let mut suns = crate::sky_now::Suns::default();
     for Used { folder, .. } in used {
         let file = if live_sun {
             "probes-sun.txt"
@@ -1933,11 +1965,11 @@ fn baked_probes(
             if live_sun && first == "sun" {
                 let numbers: Vec<f32> = words.filter_map(|word| word.parse().ok()).collect();
                 if numbers.len() == 9 {
-                    sun = Some(crate::light_probes::ProbeSun {
+                    suns.first = Some(crate::sky_now::Sun {
                         way: bevy::math::Vec3::from_slice(&numbers[..3]).normalize_or_zero(),
                         colour: bevy::math::Vec3::from_slice(&numbers[3..6]),
-                        curve: bevy::math::Vec3::from_slice(&numbers[6..9]),
                     });
+                    suns.curve = Some(bevy::math::Vec3::from_slice(&numbers[6..9]));
                 }
                 continue;
             }
@@ -1999,8 +2031,7 @@ fn baked_probes(
     }
     LoadedBakedProbes {
         probes: Some(probes),
-        sun,
-        sun2: None,
+        suns,
         hybrid: false,
     }
 }
@@ -5355,8 +5386,6 @@ pub fn module_scene_with(
         baked.probes,
         baked.hybrid,
     );
-    probes.sun = baked.sun;
-    probes.sun2 = baked.sun2;
     probes.hybrid = baked.hybrid;
     probes.placeables = baked_placeables(
         (stored, &used),
@@ -5372,6 +5401,7 @@ pub fn module_scene_with(
         .area(module)
         .map_or_else(Vec::new, |area| area.effects.clone());
     let sun = crate::sun::of_area(&level_data, module);
+    let sky = scene_sky(&area_data, &used, baked.suns, (area_baked, classic));
     let used_bake_sources: Vec<crate::level_data::BakeSource> = used
         .iter()
         .map(|entry| entry.folder.source.clone())
@@ -5380,6 +5410,7 @@ pub fn module_scene_with(
         game: Some(game),
         loose: None,
         probes: Arc::new(probes),
+        sky,
         lightmaps,
         baked: area_baked,
         lighting_mode,

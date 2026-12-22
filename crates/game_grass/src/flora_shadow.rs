@@ -59,6 +59,7 @@ fn casts(scene: &SceneContent) -> bool {
 fn keep_light(
     scene: Option<Res<SceneContent>>,
     contact: Res<crate::GrassContact>,
+    sky: Res<kjk_game::sky_now::SkyNow>,
     mut lights: Query<(Entity, &mut Transform, &mut DirectionalLight), With<FloraSun>>,
     mut commands: Commands,
 ) {
@@ -69,8 +70,7 @@ fn keep_light(
         }
         return;
     }
-    let Some(scene) = scene else { return };
-    let (way, dark) = match &scene.0.probes.sun {
+    let (way, dark) = match sky.suns(kjk_game::sky_now::Reader::PlantShadows).first {
         Some(sun) if sun.way.length_squared() > 1e-6 => (sun.way.normalize(), DARK_SUN),
         _ => (Vec3::new(0.15, 1.0, 0.1).normalize(), DARK_SKY),
     };
