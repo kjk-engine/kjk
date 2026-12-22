@@ -11,8 +11,10 @@
 //!           varint(len) tail
 //!           the hashes of the 9 shared parts (`sim::Parts::shared`)
 //!           the digest and the highest id of the modules left
+//!           the hash of the visitors, if there are any (`visitors`)
 //! hash    = the first 16 bytes of the BLAKE3 of varint(len) bytes for each
-//!           of the row's three parts, or of a shared part's bytes
+//!           of the row's three parts, or of a shared part's or the visitors'
+//!           bytes
 //! ```
 //!
 //! `CellState` is what both sides keep of a snapshot. The host makes one from
@@ -41,6 +43,7 @@ use sim::{
 
 use super::cell::put_part;
 use super::frame::proved;
+use super::visitors::RowVisitors;
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode_blob, encode_row,
     encode_with, put_varint, unpack,
@@ -80,6 +83,7 @@ pub struct CellState {
     pub check: Check,
     /// The hash of each row of `parts`.
     rows: Arc<[PartHash]>,
+    visitors: RowVisitors,
     /// The hashes of `Parts::shared`.
     shared: [PartHash; 9],
     /// The rows that wait, by rising place. Only a view has some.
@@ -104,15 +108,27 @@ impl CellState {
             Some(before) => snapshot.split_onto(&before.parts),
             None => snapshot.split(),
         };
-        CellState::of(snapshot.tick, parts, frame, before)
+        let known = before.map(|before| &before.visitors);
+        let visitors = RowVisitors::among(&snapshot.visitors, &parts.entities, known);
+        CellState::made(snapshot.tick, parts, visitors, frame, before)
     }
 
     /// The state that `parts` are of. The host needs it when a player goes
     /// from the classic form to the cell form (`CellActivate::adopt`). The
     /// player's last classic snapshot was filtered, so it exists only as
     /// `Parts`. No row waits in it, because the classic form does not say
-    /// which rows do.
+    /// which rows do. That form does not have visitors either.
     pub fn of(tick: u64, parts: Parts, frame: Arc<[u8]>, before: Option<&CellState>) -> CellState {
+        CellState::made(tick, parts, RowVisitors::default(), frame, before)
+    }
+
+    pub(super) fn made(
+        tick: u64,
+        parts: Parts,
+        visitors: RowVisitors,
+        frame: Arc<[u8]>,
+        before: Option<&CellState>,
+    ) -> CellState {
         let known: &[EntityPart] = before.map_or(&[], |before| &before.parts.entities);
         let ids = parts.entities.iter().map(|row| row.id);
         let mut record = Vec::new();
@@ -128,14 +144,15 @@ impl CellState {
                 }
             })
             .collect();
-        CellState::with_rows(tick, parts, rows, frame, before)
+        CellState::with_rows(tick, parts, rows, visitors, frame, before)
     }
 
-    /// `of`, with the hashes of the rows known.
+    /// `made`, with the hashes of the rows known.
     fn with_rows(
         tick: u64,
         parts: Parts,
         rows: Arc<[PartHash]>,
+        visitors: RowVisitors,
         frame: Arc<[u8]>,
         before: Option<&CellState>,
     ) -> CellState {
@@ -158,12 +175,16 @@ impl CellState {
         outline.extend_from_slice(shared.as_flattened());
         outline.extend_from_slice(&parts.stash.digest());
         outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
+        if !visitors.bytes.is_empty() {
+            outline.extend_from_slice(&part_hash(&visitors.bytes));
+        }
         CellState {
             tick,
             check: Check::first_of(blake3::hash(&outline).as_bytes()),
             parts: Arc::new(parts),
             frame,
             rows,
+            visitors,
             shared,
             waiting: Arc::default(),
         }
@@ -186,12 +207,26 @@ impl CellState {
         self.rows[at] == other.rows[other_at]
     }
 
-    /// Whether a client is shown the same with `other`: the same rows, shared
-    /// parts, tail and frame. The head is not compared, because it has the tick
-    /// and changes in every step.
+    /// Whether the entity `id` has the number in this state that it has in
+    /// `other`. The number of an object changes when the object leaves the cell
+    /// and comes back.
+    pub fn same_number(&self, id: SimId, other: &CellState) -> bool {
+        Arc::ptr_eq(&self.visitors.who, &other.visitors.who)
+            || self.visitors.number_of(id) == other.visitors.number_of(id)
+    }
+
+    /// How many bytes the facts of the visitors take.
+    pub fn visitor_bytes(&self) -> usize {
+        self.visitors.bytes.len()
+    }
+
+    /// Whether a client is shown the same with `other`: the same rows,
+    /// visitors, shared parts, tail and frame. The head is not compared, because
+    /// it has the tick and changes in every step.
     pub fn shows_what(&self, other: &CellState) -> bool {
         let (rows, others) = (&self.parts.entities, &other.parts.entities);
         self.rows == other.rows
+            && self.visitors.bytes == other.visitors.bytes
             && self.shared == other.shared
             && self.parts.tail == other.parts.tail
             && self.frame == other.frame
@@ -242,6 +277,8 @@ impl CellState {
                 }),
             "a row waits although the list of component sections changed"
         );
+        let known = base.map(|base| &base.visitors);
+        let visitors = RowVisitors::among(&self.visitors.who, &entities, known);
         let parts = parts_with(&self.parts, entities, redacted);
         CellState {
             waiting: waiting.into(),
@@ -249,6 +286,7 @@ impl CellState {
                 self.tick,
                 parts,
                 rows.into(),
+                visitors,
                 self.frame.clone(),
                 Some(self),
             )
@@ -335,6 +373,7 @@ pub fn encode_state<'a>(
 ) -> usize {
     let base = base.filter(|base| base.tick < now.tick);
     let mut exact = Vec::new();
+    (now.visitors).put(base.map(|base| &base.visitors), &mut exact);
     encode_blob(base.map(|base| &base.frame[..]), &now.frame, &mut exact);
     encode_with(
         base.map(|base| &*base.parts),
@@ -475,12 +514,14 @@ impl CellRebuilt {
             if seen.since >= earlier.state.tick {
                 continue;
             }
-            let id = self.snapshot.entities[row.at as usize].id;
-            let Some(there) = earlier.seen_of(id) else {
+            let entity = &self.snapshot.entities[row.at as usize];
+            let Some(there) = earlier.seen_of(entity.id) else {
                 more = true;
                 continue;
             };
-            if there.since > seen.since {
+            // It can have been another object of the table in between.
+            let same_kind = there.snapshot.entities[there.at].kind == entity.kind;
+            if there.since > seen.since && same_kind {
                 *seen = there;
             }
         }
@@ -521,23 +562,32 @@ pub fn rebuild_state(
         bytes: &exact,
         at: 0,
     };
+    let visitors = RowVisitors::take(&mut input, base.map(|base| &base.state.visitors))?;
     let bytes = decode_blob(
         &mut input,
         base.map(|base| &base.state.frame[..]),
         "cell frame",
     )?;
     let parts = decode(base.map(|base| &*base.state.parts), &exact[input.at..])?;
-    let mut state = CellState::of(
+    let mut state = CellState::made(
         header.tick,
         parts,
+        visitors,
         bytes.into(),
         base.map(|base| &base.state),
     );
     state.waiting = kept_rows(&state, base.map(|base| &base.state), waiting)?;
-    let snapshot = proved(header, &state.parts, state.check, |parts| match base {
+    let mut snapshot = proved(header, &state.parts, state.check, |parts| match base {
         Some(base) => Snapshot::join_onto(parts, (&base.state.parts, &base.snapshot)),
         None => Snapshot::join(parts),
     })?;
+    if !state.visitors.fit(&snapshot) {
+        return Err(CodecError::Invalid {
+            what: "visitors",
+            at: 0,
+        });
+    }
+    snapshot.visitors = state.visitors.who.clone();
     let frame = sim::read_cell_frame(&state.frame).map_err(CodecError::Snapshot)?;
     if frame.id.0 != cell {
         return Err(CodecError::Invalid {

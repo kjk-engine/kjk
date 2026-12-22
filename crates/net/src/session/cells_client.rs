@@ -610,11 +610,10 @@ impl CellClient {
     pub fn act(&mut self, action: Action) {
         let home = (self.home()).filter(|_| self.switched && !of_universe(&action));
         let asked = match home.and_then(|cell| Some((cell, self.cells.cells.get(&cell)?))) {
-            Some((cell, there)) => Message::CellAction(CellAction {
-                cell,
-                epoch: there.ring.epoch(),
-                action,
-            }),
+            Some((cell, there)) => {
+                let newest = there.ring.newest().map(|made| &*made.snapshot);
+                Message::CellAction(CellAction::new(cell, there.ring.epoch(), action, newest))
+            }
             None => Message::Action(action),
         };
         self.send(&asked);

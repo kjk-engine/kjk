@@ -77,7 +77,7 @@ macro_rules! copy_all_but_entities {
 
 copy_all_but_entities! {
     tick time_ms place transition stash area_sound fade world_fade_in video_effect talk goods
-    spawned roster progress personas seats_held lost in_combat paused_by ready kept leading solo
+    spawned visitors roster progress personas seats_held lost in_combat paused_by ready kept leading solo
     minigame pazaak explored visuals departing screens remotes standing puppets saber_rules
     targeted_blocks waiting damage_taken cheats combat_exchanges force_leaps mod_pause
     world_conversations ai_styles mod_nav_goals mod_facing_goals link_crossings shared authority

@@ -837,6 +837,11 @@ impl Solo {
                                 seat.0
                             );
                         }
+                        ServerEvent::CellRefused { cell, why } => bevy::log::warn!(
+                            target: "net",
+                            "no player is sent cell {}: {why}",
+                            cell.0
+                        ),
                         event => bevy::log::info!(target: "net", "{event:?}"),
                     }
                 }

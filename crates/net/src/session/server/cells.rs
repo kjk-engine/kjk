@@ -458,7 +458,8 @@ impl HostCells {
                 continue;
             };
             let last = before.remove(cell);
-            if last.is_none() {
+            let visitors = last.as_ref().map(|last| &last.snapshot.visitors);
+            if visitors.is_none_or(|visitors| !Arc::ptr_eq(visitors, &snapshot.visitors)) {
                 check.insert(*cell);
             }
             (self.now).insert(*cell, CellNow::new(snapshot.clone(), *frame, last));
@@ -957,6 +958,8 @@ impl Server {
             return;
         };
         let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
+        let now = (self.cells.as_deref()).and_then(|host| host.now.get(&asked.cell));
+        let newest = now.map(|now| now.snapshot.clone());
         let Some(conn) = self.connection_mut(from) else {
             return;
         };
@@ -967,7 +970,8 @@ impl Server {
                 epoch: stay.epoch,
                 loaded: stay.loaded,
             });
-        match asked.admit(stay, waiting < MAX_WAITING_ACTIONS && !installing) {
+        let room = waiting < MAX_WAITING_ACTIONS && !installing;
+        match asked.admit(stay, newest.as_deref(), room) {
             Ok(action) => self.actions.push((seat, action)),
             Err(_) => conn.stats.actions_dropped += 1,
         }
@@ -1312,8 +1316,8 @@ impl SeatCells {
     /// Takes what a job made for this player.
     fn sent(&mut self, conn: &mut Connection, now: NetTime, target: TargetDone) {
         for done in target.cells {
-            if let Some(len) = done.too_large {
-                super::too_large(conn, len);
+            if done.too_large.is_some() {
+                conn.control_failed = done.too_large;
                 return;
             }
             let Some(stay) = self.stay(done.cell, done.epoch) else {

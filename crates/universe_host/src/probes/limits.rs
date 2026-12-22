@@ -103,6 +103,7 @@ fn send_lies(rng: &mut SimRng, client: &mut CellClient, tick: u64) {
         _ => Message::CellAction(CellAction {
             cell,
             epoch,
+            object: (rng.below(4) == 0).then(|| SimId(rng.next_u32())),
             action: any_action(rng),
         }),
     });

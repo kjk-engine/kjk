@@ -118,6 +118,9 @@ mod ring;
 mod rows;
 #[cfg(feature = "probes")]
 pub(crate) mod rows_probes;
+mod visitors;
+#[cfg(feature = "probes")]
+mod visitors_probes;
 
 pub use cell::{Form, encode_cell};
 pub use frame::{
@@ -126,6 +129,7 @@ pub use frame::{
 };
 pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
 pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, parts_with, rebuild_state};
+pub use visitors::{MAX_SENT_VISITOR_BYTES, MAX_SENT_VISITORS};
 
 /// The most entities a rebuilt snapshot may have.
 pub const MAX_ENTITIES: usize = 65_536;

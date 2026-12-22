@@ -35,12 +35,13 @@
 //! there is no room. So no view has an older state of a row than that.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use sim::{Portal, Snapshot};
 
 use super::cells_msg::MAX_GATES;
 use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta};
-use crate::codec::{CellState, Pick, pack};
+use crate::codec::{CellState, MAX_SENT_VISITORS, Pick, pack};
 
 /// The most bytes of changed rows for a cell in which the body is not.
 const OTHER_BYTES: usize = 300;
@@ -62,11 +63,26 @@ pub enum TooLarge {
     Portals(usize),
     /// It has so many creatures, more than `MAX_CREATURES`.
     Creatures(usize),
+    /// So many came to it from other cells, more than `MAX_SENT_VISITORS`.
+    Visitors(usize),
+}
+
+impl fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (count, what, most) = match self {
+            TooLarge::Portals(count) => (count, "portals", MAX_GATES),
+            TooLarge::Creatures(count) => (count, "creatures", MAX_CREATURES),
+            TooLarge::Visitors(count) => (count, "visitors from other cells", MAX_SENT_VISITORS),
+        };
+        write!(f, "it has {count} {what}, and {most} are allowed")
+    }
 }
 
 /// Whether players can be in the cell of `snapshot`, which has `portals`. The
-/// host asks before it makes the cell active.
+/// host asks before it makes the cell active, and when somebody comes from
+/// another cell.
 pub fn fits(portals: &[Portal], snapshot: &Snapshot) -> Result<(), TooLarge> {
+    let visitors = snapshot.visitors.here.len();
     let creatures = (snapshot.entities.iter())
         .filter(|entity| entity.sheet.is_some())
         .count();
@@ -75,6 +91,9 @@ pub fn fits(portals: &[Portal], snapshot: &Snapshot) -> Result<(), TooLarge> {
     }
     if creatures > MAX_CREATURES {
         return Err(TooLarge::Creatures(creatures));
+    }
+    if visitors > MAX_SENT_VISITORS {
+        return Err(TooLarge::Visitors(visitors));
     }
     Ok(())
 }
@@ -155,7 +174,9 @@ struct Change {
 ///
 /// A row names the sections of its mod components by their numbers in the
 /// cell's list of sections. An old row under a new list would show the values
-/// of another mod, or none. So nothing waits when the list has changed.
+/// of another mod, or none. So nothing waits when the list has changed. In the
+/// same way a row names its object by a number, and the row of an object that
+/// has another number now does not wait.
 fn changed_rows(
     cell: &mut CellRows<'_>,
     limit: usize,
@@ -186,7 +207,9 @@ fn changed_rows(
             let sent = match (cell.wishes[at], had) {
                 (Wish::Hidden, _) => false,
                 (Wish::Near(distance), None) => new(distance, at),
-                (Wish::Near(distance), Some(had)) if changed.is_some() => {
+                (Wish::Near(distance), Some(had))
+                    if changed.is_some() && cell.now.same_number(rows[at].id, base) =>
+                {
                     let skipped = cell.skips.get(&rows[at].id.0).copied().unwrap_or(0);
                     let age = cell.now.tick.saturating_sub(base.since(had));
                     if age < MAX_STATE_AGE {

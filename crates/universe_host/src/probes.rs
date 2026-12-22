@@ -11,6 +11,7 @@ mod players;
 mod rig;
 mod sessions;
 mod times;
+mod visitors;
 
 use std::thread;
 
@@ -34,6 +35,7 @@ pub fn sessions() -> Vec<Session> {
         limits::SESSIONS,
         players::SESSIONS,
         ahead::SESSIONS,
+        visitors::SESSIONS,
     ]
     .concat()
 }

@@ -24,9 +24,11 @@ use sim::{
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
 use super::super::cells_rows::{CellRows, Skips, Wish, choose_rows};
 use super::super::msg::put_cell_seats;
-use super::super::parts::{Kind, MAX_PARTS, PART};
+use super::super::parts::Kind;
 use super::IDLE_TICKS;
-use crate::codec::{CellState, Check, MAX_DELTA, Pick, RowCache, Sent, encode_state};
+use crate::codec::{
+    CellState, Check, MAX_DELTA, MAX_SENT_VISITOR_BYTES, Pick, RowCache, Sent, encode_state,
+};
 
 /// What a player was sent of a cell at one tick.
 #[derive(Debug, Clone)]
@@ -206,8 +208,8 @@ pub(super) struct CellDone {
     pub skips: Skips,
     /// What goes in message 29 instead of a datagram.
     pub reliable: Option<(Kind, Vec<u8>)>,
-    /// The snapshot has so many bytes, which is more than a client takes.
-    pub too_large: Option<usize>,
+    /// Why a client does not take the snapshot, if it is too large.
+    pub too_large: Option<String>,
 }
 
 /// The finished bytes of a cell, by the place of the cell in the job, the base
@@ -326,13 +328,27 @@ fn finish(
                 Some(_) => Kind::Difference,
                 None => Kind::Keyframe,
             };
-            let most = bytes.len() > MAX_PARTS * PART || unpacked > MAX_DELTA;
+            let sizes = [
+                ("the snapshot", bytes.len().max(unpacked), MAX_DELTA),
+                (
+                    "what is known of the visitors",
+                    view.state.visitor_bytes(),
+                    MAX_SENT_VISITOR_BYTES,
+                ),
+            ];
+            let too_large = sizes.iter().find(|(_, size, most)| size > most);
+            let told = |(what, size, most): &(&str, usize, usize)| {
+                format!(
+                    "{what} of cell {} takes {size} bytes, more than {most}",
+                    cell.0
+                )
+            };
             Some(CellDone {
                 cell,
                 epoch: from.epoch,
                 view,
                 skips: from.skips,
-                too_large: most.then(|| bytes.len().max(unpacked)),
+                too_large: too_large.map(told),
                 reliable: reliable.then_some((kind, bytes)),
             })
         })

@@ -693,6 +693,8 @@ pub const LEFT_AT_START: &[&str] = &[
     "snapshot.authority",
     // Never saved: the world makes the droids again (`crate::remote`).
     "snapshot.remotes",
+    // Beside the snapshot in what keeps a cell (`crate::visitors`).
+    "snapshot.visitors",
     // Need a module's sounds, a conversation, a minigame, pazaak,
     // a map, scripts' visuals.
     "snapshot.area_sound",
@@ -774,6 +776,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         talk: _,
         goods: _,
         spawned: _,
+        visitors: _,
         roster: _,
         progress: _,
         personas: _,
@@ -822,7 +825,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
-        world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
+        world_fade_in, video_effect, talk, goods, spawned, visitors, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, ids, next_cell,

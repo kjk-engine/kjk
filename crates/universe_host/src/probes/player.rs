@@ -15,7 +15,8 @@ use net::session::client::{REBASE_EVERY_US, RebaseOn};
 use net::session::probes::credentials;
 use net::session::{Cause, Client, ClientConfig, ClientEvent, LevelRequest};
 use net::{NetTime, Peer};
-use sim::{CellId, Command, Level};
+use sim::module::ObjectData;
+use sim::{CellId, Command, Instances, Level, SimId, SimWorld, Snapshot};
 
 use super::compared::{Compared, World};
 use super::drawn::Drawn;
@@ -94,6 +95,10 @@ pub struct Player {
     pub seen: Compared,
     pub drawn: Drawn,
     pub levels: BTreeMap<CellId, Level>,
+    /// Creatures, and what the client has to know of them wherever they are.
+    pub known: Vec<(SimId, ObjectData)>,
+    /// In how many snapshots of each cell the client had them.
+    pub found: BTreeMap<(CellId, SimId), u32>,
     /// How long the player's disk needs for the level of a cell.
     pub load_us: u64,
     /// The player has no level for this cell.
@@ -128,6 +133,8 @@ impl Player {
             seen: Compared::new(1),
             drawn: Drawn::default(),
             levels,
+            known: Vec::new(),
+            found: BTreeMap::new(),
             load_us: 0,
             lacks: None,
             loads: BTreeMap::new(),
@@ -224,6 +231,17 @@ impl Player {
         for made in self.client.take_cell_audit() {
             let rebuilt = self.client.cell_snapshot(made.cell, made.tick);
             self.seen.look(made.cell, rebuilt, past, None);
+            if let Some(rebuilt) = rebuilt.filter(|_| !self.known.is_empty()) {
+                let level = &self.levels[&made.cell];
+                match right_facts(level, &rebuilt.snapshot, &self.known) {
+                    Ok(here) => {
+                        for id in here {
+                            *self.found.entry((made.cell, id)).or_default() += 1;
+                        }
+                    }
+                    Err(why) => self.seen.fault(&why),
+                }
+            }
         }
         self.seen.compared += self.client.take_audit().len() as u32;
     }
@@ -284,6 +302,32 @@ impl Player {
             .collect();
         format!("{} of {} {causes:?}", stats.mismatches, stats.compared)
     }
+}
+
+/// Builds a world from `snapshot` as the game does, and compares what it knows
+/// of its creatures with `known`. Returns those of them that are in it.
+fn right_facts(
+    level: &Level,
+    snapshot: &Snapshot,
+    known: &[(SimId, ObjectData)],
+) -> Result<Vec<SimId>, String> {
+    let mut world = SimWorld::from_snapshot(snapshot, level.clone())
+        .map_err(|why| format!("no world from a snapshot: {why}"))?;
+    let made = world.snapshot();
+    let table = Instances::in_snapshot(level, &made);
+    let here = known.iter().filter_map(|(id, known)| {
+        let entity = made.get(*id)?;
+        let facts = table.of_entity(entity);
+        let is_known = facts.is_some_and(|facts| {
+            let of = |facts: &ObjectData| (facts.name.clone(), facts.body, facts.faction);
+            of(facts) == of(known)
+        });
+        Some(match is_known {
+            true => Ok(*id),
+            false => Err(format!("other facts of {}", known.name)),
+        })
+    });
+    here.collect()
 }
 
 /// Whether the host asks for `level`.

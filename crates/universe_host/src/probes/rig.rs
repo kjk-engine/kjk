@@ -25,7 +25,8 @@ use sim::combat::sheet::Sheet;
 use sim::interest::AddedInterest;
 use sim::{
     Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, RecordedCellLifecycle,
-    Seat, SimId, Snapshot, TickInput, Universe, UniverseLoadPolicy, UniverseRecording, WorldConfig,
+    Seat, SimId, SimWorld, Snapshot, TickInput, Universe, UniverseLoadPolicy, UniverseRecording,
+    WorldConfig,
 };
 
 use super::compared::{Compared, World};
@@ -211,9 +212,14 @@ struct RigCells {
 impl Cells for RigCells {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         let known = self.cells.get(&cell)?;
+        let level = &known.level;
+        let announced = level.module().and_then(|_| {
+            let world = SimWorld::new(WorldConfig::one_seat(), level.clone());
+            Announcement::new(level, None, &world.ok()?.snapshot())
+        });
         Some(CellAbout {
             place: CellPlace::Record(format!("arena {}", known.id.0)),
-            level: None,
+            level: announced,
         })
     }
 

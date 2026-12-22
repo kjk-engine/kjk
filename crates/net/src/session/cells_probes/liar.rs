@@ -583,6 +583,10 @@ fn send_lie(rng: &mut SimRng, liar: &mut Liar<'_>, sample: &Sample, corpus: &[Ve
         2 => {
             let mut told = snapshots(rng, &sample.noise);
             told.universe.tick = tick;
+            // No message can say that a crossing is after its own tick.
+            for crossing in &mut told.universe.crossings.entries {
+                crossing.tick = crossing.tick.min(tick);
+            }
             for piece in &mut told.pieces {
                 piece.cell = CellId(1 + rng.below(4));
                 piece.epoch = 1 + rng.below(3) as u16;

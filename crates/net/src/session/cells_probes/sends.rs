@@ -8,12 +8,12 @@ use std::sync::Arc;
 use sim::determinism as pinned;
 use sim::{
     CellFrame, CellId, Level, Portal, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate,
+    TickRate, Visitor, Visitors,
 };
 
 use super::viewer::{Found, Lane, Past, send};
 use super::{cells, epoch, portal, universe};
-use crate::codec::{CellState, Pick, pack};
+use crate::codec::{CellState, MAX_SENT_VISITORS, Pick, pack};
 use crate::link::Link;
 use crate::probes::Probes;
 use crate::session::cells_msg::{
@@ -393,19 +393,34 @@ fn limits_of_a_cell(probes: &mut Probes) {
         snapshot
     };
     let (full, over) = (snapshot_of(MAX_CREATURES), snapshot_of(MAX_CREATURES + 1));
+    let with_visitors = |count: usize| {
+        let visitor = Visitor {
+            number: 0,
+            who: None,
+            facts: None,
+        };
+        let mut snapshot = full.clone();
+        snapshot.visitors = Arc::new(Visitors {
+            here: vec![visitor; count],
+            away: Vec::new(),
+        });
+        snapshot
+    };
     let found = [
-        fits(&portals[..MAX_GATES], &full),
+        fits(&portals[..MAX_GATES], &with_visitors(MAX_SENT_VISITORS)),
         fits(&portals, &full),
         fits(&portals[..MAX_GATES], &over),
+        fits(&portals[..MAX_GATES], &with_visitors(MAX_SENT_VISITORS + 1)),
     ];
     probes.check(
         "cells: what one cell can have",
-        "a cell with 8 portals and 200 creatures is taken, one with 9 portals or with 201 creatures is refused",
+        "a cell with 8 portals, 200 creatures and 256 visitors is taken, one with 9 portals, 201 creatures or 257 visitors is refused",
         found
             == [
                 Ok(()),
                 Err(TooLarge::Portals(MAX_GATES + 1)),
                 Err(TooLarge::Creatures(MAX_CREATURES + 1)),
+                Err(TooLarge::Visitors(MAX_SENT_VISITORS + 1)),
             ],
         format!("{found:?}"),
     );

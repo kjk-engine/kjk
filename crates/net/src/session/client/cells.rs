@@ -936,12 +936,10 @@ impl Session {
             return Some(Message::Action(action));
         };
         let cell = self.view().cell?;
-        let epoch = set.epoch(cell)?;
-        Some(Message::CellAction(CellAction {
-            cell,
-            epoch,
-            action,
-        }))
+        let stay = set.stay(cell)?;
+        let newest = stay.ring.newest().map(|made| &*made.snapshot);
+        let asked = CellAction::new(cell, stay.epoch, action, newest);
+        Some(Message::CellAction(asked))
     }
 
     /// Ends the cell form. The client plays in the classic form again.
