@@ -128,17 +128,17 @@ impl Lane {
             Path::Ellipse {
                 radius_x, radius_y, ..
             } => {
-                let mean = 0.5 * (radius_x + radius_y);
+                let mean = 0.5 * (radius_x.abs() + radius_y.abs());
                 std::f64::consts::TAU * mean.max(10.0) / self.speed.abs().max(1e-6)
             }
         }
     }
 
-    /// Where the path is at `share` of a round, from 0 to 1.
+    /// Where the path is at `share` of a round, from 0 to 1, and how a ship
+    /// there is turned.
     pub fn place(&self, share: f64) -> Placed {
         let up = Vec3::Z * self.height as f32;
         let back = self.speed < 0.0;
-        let share = if back { 1.0 - share } else { share };
         let mut placed = match &self.path {
             Path::Ellipse {
                 centre,

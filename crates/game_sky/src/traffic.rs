@@ -4,11 +4,17 @@
 //! All ships with one texture are one mesh and one draw. Each corner carries
 //! its ship's number, and the shader reads that ship's place from a buffer
 //! that is written once a frame. The simulation never sees a ship.
+//!
+//! A streak is a glowing card that turns to the camera. The streaks of one
+//! kind share a card and a material, so they are one draw too. The old
+//! `[[traffic]]` entries of a look file are lanes of streaks
+//! (`look_file::TrafficLane::as_lane`), drawn under every lighting.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{
@@ -19,14 +25,19 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
+use game_render::material::OdysseyMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
+use kjk_game::lights::{AreaLight, Lighting};
+use kjk_game::look_file::Look;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
 use kjk_game::sky_file::Sky;
-use kjk_game::sky_file::traffic::{Lane, Path, Traffic};
+use kjk_game::sky_file::traffic::{Kind, Lane, Path, Streak, Traffic};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
+use kjk_game::surface::Surface;
 use kjk_game::viewer::LoadedScene;
 
 use crate::{SHADERS, SKY_TABLE};
@@ -120,6 +131,10 @@ impl Material for ShipMaterial {
 #[derive(Component)]
 struct Fleet;
 
+/// The streak of a ship, by the ship's number.
+#[derive(Component)]
+struct Glow(usize);
+
 /// The buffer of every ship's place.
 #[derive(Resource)]
 struct Places(Handle<ShaderBuffer>);
@@ -131,6 +146,7 @@ pub(crate) fn add(app: &mut App) {
             Update,
             (build, fly)
                 .chain()
+                .run_if(any_traffic)
                 .after(SkySet)
                 .before(kjk_game::pipelines::WarmupStart),
         );
@@ -206,32 +222,138 @@ impl Corners {
     }
 }
 
-/// The models of every ship in the order `places` puts them.
-fn models(traffic: &Traffic) -> Vec<Option<String>> {
-    (traffic.lanes.iter())
-        .flat_map(|lane| {
-            (0..lane.count).map(|ship| {
-                let kind = lane.kinds[ship % lane.kinds.len()];
-                traffic.kinds[kind].model.clone()
+/// The traffic drawn now: the sky file's lanes, then the look file's old
+/// entries. Each lane carries its number in its own file, which its ships'
+/// dice are thrown with.
+#[derive(Default)]
+struct Drawn {
+    sky: Option<Arc<Sky>>,
+    old: Traffic,
+}
+
+impl Drawn {
+    /// The sky file's ships are drawn under Enhanced lighting.
+    /// `KJK_SKY=original` brings the game's own sky back with its ships, so
+    /// ours go.
+    fn now(now: &SkyNow, lighting: Option<&LightingMode>, look: Option<&Look>) -> Drawn {
+        let enhanced = lighting.is_some_and(|mode| mode.enhanced());
+        let mut old = Traffic::default();
+        for entry in Look::area(look).map_or(&[][..], |look| &look.traffic) {
+            let (kind, lane) = entry.as_lane(old.kinds.len());
+            old.kinds.push(kind);
+            old.lanes.push(lane);
+        }
+        Drawn {
+            sky: (now.file())
+                .filter(|sky| enhanced && sky.calculated == now.calculated().is_some())
+                .cloned(),
+            old,
+        }
+    }
+
+    /// Every ship: its lane, the lane's number, its number on the lane, and
+    /// its kind.
+    fn ships(&self) -> impl Iterator<Item = (&Lane, usize, usize, &Kind)> {
+        let own = self.sky.as_ref().map(|sky| &sky.traffic);
+        own.into_iter().chain([&self.old]).flat_map(|traffic| {
+            (traffic.lanes.iter().enumerate()).flat_map(move |(index, lane)| {
+                (0..lane.count).map(move |ship| {
+                    let kind = &traffic.kinds[lane.kinds[ship % lane.kinds.len()]];
+                    (lane, index, ship, kind)
+                })
             })
         })
-        .collect()
+    }
 }
 
-/// The sky file whose ships are drawn now. `KJK_SKY=original` brings the
-/// game's own sky back with its ships, so ours go.
-fn shown(now: &SkyNow, lighting: Option<&LightingMode>) -> Option<Arc<Sky>> {
-    let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    (now.file())
-        .filter(|sky| enhanced && sky.calculated == now.calculated().is_some())
-        .cloned()
+/// Whether there is traffic to draw, or was a frame ago.
+fn any_traffic(
+    now: Res<SkyNow>,
+    scene: Option<Res<SceneContent>>,
+    drawn: Query<(), Or<(With<Fleet>, With<Glow>)>>,
+) -> bool {
+    !drawn.is_empty()
+        || (now.file()).is_some_and(|sky| !sky.traffic.lanes.is_empty())
+        || scene.is_some_and(|scene| {
+            Look::area(scene.0.look.as_deref()).is_some_and(|look| !look.traffic.is_empty())
+        })
 }
 
-/// What the fleets were last made from.
+/// Tapered additive light-streak texture for far ships:
+/// bright glowing headlight/engine core near u=0.88 with silky fading tail to u=0.0.
+fn make_streak_texture() -> Image {
+    const W: u32 = 128;
+    const H: u32 = 32;
+    let mut data = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let v = (y as f32 + 0.5) / H as f32 * 2.0 - 1.0;
+        let radial_y = (-v * v * 5.5).exp();
+        let core_y = (-v * v * 16.0).exp();
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32;
+            // Leading nose tapers sharply past u=0.88; trailing tail fades smoothly back to u=0.0.
+            let along = if u > 0.88 {
+                let d = (u - 0.88) / 0.12;
+                (1.0 - d * d).clamp(0.0, 1.0)
+            } else {
+                (u / 0.88).powf(2.1)
+            };
+            let head_hot = (-(u - 0.88) * (u - 0.88) * 95.0).exp() * core_y;
+            let glow = (along * radial_y * 0.78 + head_hot * 0.95).clamp(0.0, 1.0);
+            let white_core = (head_hot * 0.65).clamp(0.0, 1.0);
+            let idx = ((y * W + x) * 4) as usize;
+            let base = (glow * 255.0).round() as u8;
+            let boost = ((glow + white_core).clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx] = boost;
+            data[idx + 1] = boost;
+            data[idx + 2] = base;
+            data[idx + 3] = (glow * 255.0).round() as u8;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// A streak's material: added to what is behind it, unlit and without fog.
+fn streak_material(streak: &Streak, picture: Handle<Image>, area: [f32; 3]) -> OdysseyMaterial {
+    let lighting = Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let [r, g, b] = streak.colour.map(|part| part as f32);
+    OdysseyMaterial::new(
+        Vec4::new(r, g, b, streak.alpha as f32),
+        Some(picture),
+        None,
+        None,
+        Surface::Additive,
+        &lighting,
+        &AreaLight::ambient(area),
+    )
+    .faded_additive()
+}
+
+/// What the ships were last made from.
 #[derive(Default)]
 struct Built {
     area: String,
-    models: Vec<Option<String>>,
+    kinds: Vec<(Option<String>, Option<Streak>)>,
+    card: Option<(Handle<Mesh>, Handle<Image>)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -239,28 +361,65 @@ fn build(
     now: Res<SkyNow>,
     scene: Option<Res<SceneContent>>,
     lighting: Option<Res<LightingMode>>,
-    fleets: Query<Entity, With<Fleet>>,
+    old: Query<Entity, Or<(With<Fleet>, With<Glow>)>>,
     mut built: Local<Built>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ShipMaterial>>,
+    (mut materials, mut glows): (
+        ResMut<Assets<ShipMaterial>>,
+        ResMut<Assets<OdysseyMaterial>>,
+    ),
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut commands: Commands,
 ) {
     let Some(scene) = scene else { return };
-    let wanted = (shown(&now, lighting.as_deref())).map_or(Vec::new(), |sky| models(&sky.traffic));
-    if !scene.is_changed() && built.models == wanted && built.area == scene.0.name {
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let wanted: Vec<_> = (drawn.ships())
+        .map(|(.., kind)| (kind.model.clone(), kind.streak.clone()))
+        .collect();
+    if !scene.is_changed() && built.kinds == wanted && built.area == scene.0.name {
         return;
     }
-    for fleet in &fleets {
-        commands.entity(fleet).despawn();
+    for ship in &old {
+        commands.entity(ship).despawn();
     }
     let mut made: BTreeMap<String, Corners> = BTreeMap::new();
-    for (ship, model) in wanted.iter().enumerate() {
-        let Some(model) = model else { continue };
-        if let Err(why) = add_room_model(&scene.0, model, ship as u32, &mut made) {
+    let mut glowing: Vec<(&Streak, Handle<OdysseyMaterial>)> = Vec::new();
+    for (ship, (model, streak)) in wanted.iter().enumerate() {
+        if let Some(model) = model
+            && let Err(why) = add_room_model(&scene.0, model, ship as u32, &mut made)
+        {
             warn!("sky: {why}, so that ship is not drawn");
         }
+        let Some(streak) = streak else { continue };
+        let (card, picture) = built
+            .card
+            .get_or_insert_with(|| {
+                (
+                    meshes.add(game_render::atmosphere::make_unit_quad()),
+                    images.add(make_streak_texture()),
+                )
+            })
+            .clone();
+        let known = glowing.iter().find(|(other, _)| *other == streak);
+        let material = match known {
+            Some((_, material)) => material.clone(),
+            None => {
+                let ambient = scene.0.area_light().ambient;
+                let material = glows.add(streak_material(streak, picture, ambient));
+                glowing.push((streak, material.clone()));
+                material
+            }
+        };
+        commands.spawn((
+            Glow(ship),
+            Name::new("sky streak"),
+            Mesh3d(card),
+            MeshMaterial3d(material),
+            Aabb::from_min_max(Vec3::splat(-45.0), Vec3::splat(45.0)),
+            Transform::from_scale(Vec3::ZERO),
+            Visibility::Visible,
+        ));
     }
     if !made.is_empty() {
         let places = buffers.add(kjk_game::shader_data::buffer_of(&vec![
@@ -295,10 +454,8 @@ fn build(
             ));
         }
     }
-    *built = Built {
-        area: scene.0.name.clone(),
-        models: wanted,
-    };
+    built.area.clone_from(&scene.0.name);
+    built.kinds = wanted;
 }
 
 /// Two numbers from 0 to 1 that stay with a ship of a lane.
@@ -316,7 +473,7 @@ fn place(lane: &Lane, index: usize, ship: usize, seconds: f64) -> (Vec3, Quat, f
     let (one, two) = dice(index, ship);
     let gap = 1.0 / lane.count as f64;
     let start = ship as f64 * gap + (one - 0.5) * gap * vary.spacing;
-    let speed = 1.0 + (two - 0.5) * vary.speed;
+    let speed = (1.0 + (two - 0.5) * vary.speed) * lane.speed.signum();
     let rounds = start + seconds / lane.round_s() * speed;
     let mut placed = lane.place(rounds.rem_euclid(1.0));
     if let Path::Ellipse { centre, .. } = &lane.path {
@@ -352,58 +509,121 @@ fn light(sky: &Sky, suns: &Suns, calculated: bool, linear: bool) -> Light {
     }
 }
 
+/// How far a ship `far` metres away is its streak and not its model, from 0
+/// to 1.
+fn as_streak(kind: &Kind, far: f32, night: bool) -> f32 {
+    match (&kind.model, &kind.streak) {
+        (_, None) => 0.0,
+        (None, Some(_)) => 1.0,
+        (Some(_), Some(_)) if night && kind.streak_at_night => 1.0,
+        (Some(_), Some(_)) => {
+            let whole = kind.streak_from_m as f32;
+            if whole <= 0.0 {
+                return 0.0;
+            }
+            ((far / whole - 0.7) / 0.3).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// The card of a streak at `at` that flies along `way`, turned to the camera.
+fn card(at: Vec3, way: Vec3, eye: Vec3, size: Vec2) -> Transform {
+    let to_eye = (eye - at).normalize_or_zero();
+    let up = to_eye.cross(way).normalize_or_zero();
+    let rotation = if up.length_squared() > 1e-4 {
+        Quat::from_mat3(&Mat3::from_cols(way, up, way.cross(up).normalize_or_zero()))
+    } else {
+        Quat::IDENTITY
+    };
+    Transform {
+        translation: at,
+        rotation,
+        scale: size.extend(1.0),
+    }
+}
+
 /// Moves every ship and lights it.
 #[allow(clippy::too_many_arguments)]
 fn fly(
     now: Res<SkyNow>,
+    scene: Option<Res<SceneContent>>,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
+    eyes: Query<&GlobalTransform, SceneCamera>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     fleets: Query<&MeshMaterial3d<ShipMaterial>, With<Fleet>>,
+    mut glows: Query<(&Glow, &mut Transform)>,
     places: Option<Res<Places>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<ShipMaterial>>,
     mut last: Local<Vec<(ShipNow, i64)>>,
 ) {
-    let (Some(places), Some(sky)) = (places, shown(&now, lighting.as_deref())) else {
+    let (Some(scene), Some(eye)) = (scene, eyes.iter().next()) else {
         return;
     };
-    if fleets.is_empty() {
+    if fleets.is_empty() && glows.is_empty() {
         last.clear();
         return;
     }
+    let eye = eye.translation();
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let suns = now.suns(Reader::Ships);
+    let night = drawn.sky.is_some() && suns.iter().all(|sun| sun.way.y <= 0.0);
     let seconds = f64::from(animation_seconds(&time, &held));
     let to_bevy = game_to_bevy();
     let mut ships = Vec::with_capacity(last.len());
-    for (index, lane) in sky.traffic.lanes.iter().enumerate() {
-        for ship in 0..lane.count {
-            let kind = &sky.traffic.kinds[lane.kinds[ship % lane.kinds.len()]];
-            let (at, turn, size, round) = place(lane, index, ship, seconds);
-            let at = (to_bevy * at).extend(size * kind.size as f32);
-            let turn = Vec4::from((to_bevy * turn).normalize());
-            let was = last.get(ships.len()).filter(|(_, was)| *was == round);
-            let (was_at, was_turn) = was.map_or((at.truncate().extend(0.0), turn), |(was, _)| {
-                (was.at.truncate().extend(1.0), was.turn)
-            });
-            let ship = ShipNow {
-                at,
+    let mut cards = Vec::with_capacity(last.len());
+    for (lane, index, ship, kind) in drawn.ships() {
+        let (at, turn, size, round) = place(lane, index, ship, seconds);
+        let (at, turn) = (to_bevy * at, (to_bevy * turn).normalize());
+        let glow = as_streak(kind, at.distance(eye), night);
+        cards.push(kind.streak.as_ref().filter(|_| glow > 0.0).map(|streak| {
+            // The widths differ less from ship to ship than the lengths.
+            let (_, two) = dice(index, ship);
+            let wide = 1.0 + (two - 0.5) * lane.variation.size * (0.30 / 0.44);
+            let size = Vec2::new(
+                streak.length as f32 * size,
+                (streak.width * wide) as f32 * glow,
+            );
+            card(at, turn * Vec3::Y, eye, size)
+        }));
+        let model = if glow < 1.0 {
+            size * kind.size as f32
+        } else {
+            0.0
+        };
+        let turn = Vec4::from(turn);
+        let was = last.get(ships.len()).filter(|(_, was)| *was == round);
+        let (was_at, was_turn) = was.map_or((at.extend(0.0), turn), |(was, _)| {
+            (was.at.truncate().extend(1.0), was.turn)
+        });
+        ships.push((
+            ShipNow {
+                at: at.extend(model),
                 turn,
                 was_at,
                 was_turn,
-            };
-            ships.push((ship, round));
-        }
+            },
+            round,
+        ));
     }
-    if *last != ships
+    for (glow, mut transform) in &mut glows {
+        let card = (cards.get(glow.0).copied().flatten())
+            .unwrap_or_else(|| Transform::from_scale(Vec3::ZERO));
+        transform.set_if_neq(card);
+    }
+    if let (Some(places), false) = (&places, fleets.is_empty())
+        && *last != ships
         && let Some(mut buffer) = buffers.get_mut(&places.0)
     {
         let all: Vec<ShipNow> = ships.iter().map(|(ship, _)| *ship).collect();
         kjk_game::shader_data::set(&mut buffer, &all);
-        *last = ships;
     }
+    *last = ships;
+    let Some(sky) = &drawn.sky else { return };
     let light = light(
-        &sky,
-        &now.suns(Reader::Ships),
+        sky,
+        &suns,
         now.calculated().is_some(),
         linear_main_active(lighting.as_deref(), &cameras),
     );

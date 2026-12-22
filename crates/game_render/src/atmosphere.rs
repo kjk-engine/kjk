@@ -36,19 +36,6 @@ struct SteamPuff {
     material: Handle<OdysseyMaterial>,
 }
 
-/// A far speeder's glowing streak (`[[traffic]]`), drawn only for the view.
-#[derive(Component)]
-struct TrafficStreak {
-    center_bevy: Vec3,
-    rx: f32,
-    rz: f32,
-    angle0: f32,
-    omega: f32,
-    y_offset: f32,
-    length: f32,
-    width: f32,
-}
-
 /// View-only soft Gaussian volumetric light-shaft billboard (zero hard cone edges!).
 #[derive(Component)]
 struct LightBeam {
@@ -66,7 +53,6 @@ struct LightBeam {
 struct AtmosphereAssets {
     mesh: Option<Handle<Mesh>>,
     texture: Option<Handle<Image>>,
-    streak_tex: Option<Handle<Image>>,
     cone_tex: Option<Handle<Image>>,
 }
 
@@ -234,50 +220,6 @@ fn make_steam_texture() -> Image {
     )
 }
 
-/// Tapered additive light-streak texture for distant speeder traffic:
-/// bright glowing headlight/engine core near u=0.88 with silky fading tail to u=0.0.
-fn make_streak_texture() -> Image {
-    const W: u32 = 128;
-    const H: u32 = 32;
-    let mut data = vec![0u8; (W * H * 4) as usize];
-    for y in 0..H {
-        let v = (y as f32 + 0.5) / H as f32 * 2.0 - 1.0;
-        let radial_y = (-v * v * 5.5).exp();
-        let core_y = (-v * v * 16.0).exp();
-        for x in 0..W {
-            let u = (x as f32 + 0.5) / W as f32;
-            // Leading nose tapers sharply past u=0.88; trailing tail fades smoothly back to u=0.0.
-            let along = if u > 0.88 {
-                let d = (u - 0.88) / 0.12;
-                (1.0 - d * d).clamp(0.0, 1.0)
-            } else {
-                (u / 0.88).powf(2.1)
-            };
-            let head_hot = (-(u - 0.88) * (u - 0.88) * 95.0).exp() * core_y;
-            let glow = (along * radial_y * 0.78 + head_hot * 0.95).clamp(0.0, 1.0);
-            let white_core = (head_hot * 0.65).clamp(0.0, 1.0);
-            let idx = ((y * W + x) * 4) as usize;
-            let base = (glow * 255.0).round() as u8;
-            let boost = ((glow + white_core).clamp(0.0, 1.0) * 255.0).round() as u8;
-            data[idx] = boost;
-            data[idx + 1] = boost;
-            data[idx + 2] = base;
-            data[idx + 3] = (glow * 255.0).round() as u8;
-        }
-    }
-    Image::new(
-        Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-}
-
 /// Soft 2D Gaussian volumetric beam billboard texture (zero hard edges from any angle!).
 /// U in [0..1] = across beam width (tapers from narrow top to wide soft Gaussian bottom),
 /// V in [0..1] = along beam length (0 = lamp fixture, 1 = smooth misty fade-out).
@@ -319,7 +261,8 @@ fn make_cone_texture() -> Image {
     )
 }
 
-fn make_unit_quad() -> Mesh {
+/// A card one metre wide and high, seen from both sides.
+pub fn make_unit_quad() -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -459,60 +402,7 @@ fn spawn_atmosphere(
         }
     }
 
-    // 2. Lanes of far speeder traffic
-    if !look.traffic.is_empty() {
-        let streak_tex = steam_assets
-            .streak_tex
-            .get_or_insert_with(|| images.add(make_streak_texture()))
-            .clone();
-        for (l_idx, lane) in look.traffic.iter().enumerate() {
-            let center_bevy = to_bevy * Vec3::from_array(lane.center);
-            let mat = OdysseyMaterial::new(
-                Vec4::new(lane.tint[0], lane.tint[1], lane.tint[2], lane.alpha),
-                Some(streak_tex.clone()),
-                None,
-                None,
-                Surface::Additive,
-                &lighting,
-                &unlit_area,
-            )
-            .faded_additive();
-            let mat_handle = materials.add(mat);
-            let avg_r = 0.5 * (lane.radius_x + lane.radius_y);
-            let base_omega = lane.speed / avg_r.max(10.0);
-            for i in 0..lane.count {
-                let h = ((l_idx as f32 * 13.7 + i as f32 * 5.31).sin() * 43_758.547).fract();
-                let h2 = ((l_idx as f32 * 7.1 + i as f32 * 19.17).cos() * 21_317.13).fract();
-                let angle0 = (i as f32 / lane.count as f32) * std::f32::consts::TAU
-                    + (h - 0.5) * (std::f32::consts::TAU / lane.count as f32 * 0.55);
-                let r_jit = 1.0 + (h2 - 0.5) * 0.14;
-                let y_offset = (h - 0.5) * 14.0;
-                let omega = base_omega * (0.88 + 0.24 * h2);
-                let len = lane.length * (0.78 + 0.44 * h);
-                let wid = lane.width * (0.85 + 0.30 * h2);
-                commands.spawn((
-                    Mesh3d(quad.clone()),
-                    MeshMaterial3d(mat_handle.clone()),
-                    Transform::from_translation(center_bevy),
-                    Aabb::from_min_max(Vec3::splat(-45.0), Vec3::splat(45.0)),
-                    SceneEntity,
-                    AtmosphereEntity,
-                    TrafficStreak {
-                        center_bevy,
-                        rx: lane.radius_x * r_jit,
-                        rz: lane.radius_y * r_jit,
-                        angle0,
-                        omega,
-                        y_offset,
-                        length: len,
-                        width: wid,
-                    },
-                ));
-            }
-        }
-    }
-
-    // 3. Soft camera-aligned Gaussian volumetric light shafts (zero hard cone edges!)
+    // 2. Soft camera-aligned Gaussian volumetric light shafts (zero hard cone edges!)
     if !look.cones.is_empty() {
         let cone_tex = steam_assets
             .cone_tex
@@ -557,7 +447,7 @@ fn spawn_atmosphere(
         }
     }
 
-    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`),
+    // 3. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`),
     // and only when its material plugin was added (`RainInProfile`).
     if let Some(rain) = look.rain.as_ref().filter(|_| drawn.is_some_and(|d| d.0)) {
         let zones = rain.zones_in_bevy();
@@ -610,11 +500,10 @@ fn spawn_atmosphere(
 fn animate_atmosphere(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<&GlobalTransform, SceneCamera>,
-    mut puffs: Query<(&SteamPuff, &mut Transform), (Without<TrafficStreak>, Without<LightBeam>)>,
-    mut streaks: Query<(&TrafficStreak, &mut Transform), (Without<SteamPuff>, Without<LightBeam>)>,
+    mut puffs: Query<(&SteamPuff, &mut Transform), Without<LightBeam>>,
     mut beams: Query<
         (&LightBeam, &mut Transform, &mut Visibility),
-        (Without<SteamPuff>, Without<TrafficStreak>),
+        Without<SteamPuff>,
     >,
     (mut materials, mut animated): (
         ResMut<Assets<OdysseyMaterial>>,
@@ -670,27 +559,7 @@ fn animate_atmosphere(
         }
     }
 
-    // 2. Far speeder traffic
-    for (s, mut tf) in &mut streaks {
-        let ang = s.angle0 + s.omega * t;
-        let (sa, ca) = ang.sin_cos();
-        let pos = s.center_bevy + Vec3::new(s.rx * ca, s.y_offset, s.rz * sa);
-        // Velocity tangent along the ellipse (leading nose points in +X of unit quad).
-        let dir = Vec3::new(-s.rx * sa * s.omega, 0.0, s.rz * ca * s.omega).normalize_or_zero();
-        let to_cam = (cam_pos - pos).normalize_or_zero();
-        let up = to_cam.cross(dir).normalize_or_zero();
-        let rot = if dir.length_squared() > 1e-4 && up.length_squared() > 1e-4 {
-            let fwd = dir.cross(up).normalize_or_zero();
-            Quat::from_mat3(&Mat3::from_cols(dir, up, fwd))
-        } else {
-            Quat::IDENTITY
-        };
-        tf.translation = pos;
-        tf.rotation = rot;
-        tf.scale = Vec3::new(s.length, s.width, 1.0);
-    }
-
-    // 3. Orient soft Gaussian volumetric light beams around their beam axis toward camera
+    // 2. Orient soft Gaussian volumetric light beams around their beam axis toward camera
     for (beam, mut tf, mut visibility) in &mut beams {
         // A cone handed to the grid shows whenever the grid does not run,
         // such as with Volumetrics off, under Classic lighting or with MSAA.
