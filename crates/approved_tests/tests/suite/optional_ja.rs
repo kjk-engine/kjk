@@ -252,11 +252,11 @@ fn ja_free_save_and_area_transition_do_not_retrigger_reconcile() {
     );
 }
 
-/// A save made with Jedi Academy holds the frames of its skeleton that each
+/// A save made with Jedi Academy records which frames of its skeleton each
 /// character played. A session without Jedi Academy has no skeleton, and kjk
 /// crashed when it drew such a frame. The load therefore drops every pose
-/// there. A level that owns the frames keeps them. (proposed 2026-12-22,
-/// awaiting approval)
+/// there. A level that has the frames keeps them. (proposed and approved
+/// 2026-12-22)
 #[test]
 fn a_save_made_with_jedi_academy_loads_without_its_poses() {
     approved_tests::init_stage_plugins();
