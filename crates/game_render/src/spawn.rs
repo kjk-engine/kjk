@@ -281,6 +281,20 @@ impl Plugin for ScenePlugin {
             max_side,
         );
         app.world_mut().insert_resource(gpu_class);
+        // On a card with little memory, a mesh buffer grows to at most
+        // 64 MiB, and a mesh of over 32 MiB gets a buffer of its own. With
+        // Bevy's 512 MiB, a growing buffer needed the old and the new buffer
+        // at once, up to 1.3 GiB in one piece.
+        if gpu_class.low_vram
+            && let Some(mut settings) = app.get_sub_app_mut(RenderApp).and_then(|render| {
+                render
+                    .world_mut()
+                    .get_resource_mut::<bevy::render::mesh::allocator::MeshAllocatorSettings>()
+            })
+        {
+            settings.slab_allocator_settings.max_slab_size = 64 << 20;
+            settings.slab_allocator_settings.large_threshold = 32 << 20;
+        }
         if !blocks {
             info!("no BC texture formats on this GPU: DXT textures are decoded to RGBA8");
         }
