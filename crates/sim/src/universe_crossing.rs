@@ -132,7 +132,10 @@ fn carry(from: &mut State, to: &mut State, id: u32) {
 }
 
 /// Takes the entries that are `mine` out of `list`, in their order.
-fn drawn<T>(list: &mut Vec<T>, mine: impl Fn(&T) -> bool) -> Vec<T> {
+fn drawn<T, L>(list: &mut L, mine: impl Fn(&T) -> bool) -> L
+where
+    L: Default + Extend<T> + IntoIterator<Item = T>,
+{
     let (taken, kept) = std::mem::take(list).into_iter().partition(mine);
     *list = kept;
     taken

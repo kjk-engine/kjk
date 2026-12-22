@@ -406,10 +406,11 @@ fn state() -> Check {
             hide_replies: true,
             ..Talk::default()
         },
-        pending: vec![crate::script::Pending {
+        pending: [crate::script::Pending {
             asker: Some(ObjectId(2)),
             ..crate::script::Pending::new("k_def_dialogue01", ObjectId(8))
-        }],
+        }]
+        .into(),
         ..State::default()
     };
     let queued = |action| Queued {

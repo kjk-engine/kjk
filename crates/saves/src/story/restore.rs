@@ -1193,7 +1193,7 @@ impl Restore<'_> {
         for companion in companions {
             let mut pending = Pending::new(script, AREA);
             pending.entering = Some(ObjectId(companion));
-            self.state.pending.push(pending);
+            self.state.pending.push_back(pending);
         }
     }
 

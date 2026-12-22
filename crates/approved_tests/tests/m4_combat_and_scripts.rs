@@ -136,7 +136,7 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         st.last.insert((npc_id.0, 2), 99);
         st.uncommandable.insert(npc_id.0);
         st.kept.insert(npc_id.0);
-        st.pending.push(sim::script::Pending::new(
+        st.pending.push_back(sim::script::Pending::new(
             "k_on_death",
             script_ncs::vm::ObjectId(npc_id.0),
         ));

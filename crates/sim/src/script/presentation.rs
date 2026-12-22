@@ -219,7 +219,7 @@ impl super::Step<'_> {
         self.state.summary_owed = false;
         if self.library.program(SUMMARY_CLOSED).is_some() {
             let closed = super::Pending::new(SUMMARY_CLOSED, super::MODULE);
-            self.state.pending.push(closed);
+            self.state.pending.push_back(closed);
             self.run_pending();
         }
         self.level_up_dlg();
@@ -236,7 +236,7 @@ impl super::Step<'_> {
         set_global(&mut self.state.numbers, LEVEL_DLG_FIRED, 1);
         self.state
             .pending
-            .push(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
+            .push_back(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
         self.run_pending();
     }
 }

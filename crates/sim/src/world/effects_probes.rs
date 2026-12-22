@@ -603,7 +603,7 @@ fn scene_round_unheard() -> Result<String, String> {
         let caller = ObjectId(target.0);
         state
             .pending
-            .push(Pending::new("probe_scene_attack", caller));
+            .push_back(Pending::new("probe_scene_attack", caller));
     });
     let scene = tokens(&wait(&mut world, 7000), 31..=31);
     script(&mut world, |state| {
@@ -720,7 +720,7 @@ fn effect_icon() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_icon", crate::script::MODULE));
+            .push_back(Pending::new("probe_icon", crate::script::MODULE));
     });
     let seen = |world: &mut SimWorld, now: u64| {
         fighter(world, target).map_or((Vec::new(), false), |f| {
@@ -929,7 +929,7 @@ fn whirlwind_takes_sentinel() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_link", crate::script::MODULE));
+            .push_back(Pending::new("probe_link", crate::script::MODULE));
     });
     let immune = tokens(&wait(&mut world, 300), 50..=51);
     put(&mut world, target, Effect::Hold(Hold::Stun), 2000, 1);
@@ -1018,7 +1018,7 @@ fn routines() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_apply", crate::script::MODULE));
+            .push_back(Pending::new("probe_apply", crate::script::MODULE));
     });
     wait(&mut world, 300);
     // Turned across first, so that turning away is seen.
@@ -1034,7 +1034,7 @@ fn routines() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_read", crate::script::MODULE));
+            .push_back(Pending::new("probe_read", crate::script::MODULE));
     });
     let read = wait(&mut world, 300);
     let types = tokens(&read, 1..=9);
@@ -1441,7 +1441,7 @@ fn use_skill_stealth() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_stealth", ObjectId(target.0)));
+            .push_back(Pending::new("probe_stealth", ObjectId(target.0)));
     });
     wait(&mut world, 300);
     let after = fighter(&mut world, target).is_some_and(|f| f.covert.stealth);
@@ -1466,7 +1466,7 @@ fn lasting_at_once_stays() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_assure_now", crate::script::MODULE));
+            .push_back(Pending::new("probe_assure_now", crate::script::MODULE));
     });
     wait(&mut world, 300);
     let at_once = assured(&mut world);
@@ -1505,7 +1505,7 @@ fn recast_after_end() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_recast", crate::script::MODULE));
+            .push_back(Pending::new("probe_recast", crate::script::MODULE));
     });
     let read = wait(&mut world, 300);
     let has = tokens(&read, 40..=40);
@@ -1528,7 +1528,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
 
     let (mut world, player, target, _) = world(soldier(&[]))?;
     script(&mut world, |state| {
-        state.pending.push(Pending::new(
+        state.pending.push_back(Pending::new(
             "probe_assured_deflection",
             crate::script::MODULE,
         ));
@@ -1612,7 +1612,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_force_jump", crate::script::MODULE));
+            .push_back(Pending::new("probe_force_jump", crate::script::MODULE));
     });
     let at_launch = wait(&mut world, 2 * u64::from(MSEC));
     let vz = world

@@ -409,7 +409,7 @@ fn run_as(world: &mut SimWorld, seats: u8, forward: i8, reason: StepReason) -> S
 fn queue(world: &mut SimWorld, script: &str) {
     let mut scripts = world.world.resource_mut::<super::super::scripts::Scripts>();
     let pending = Pending::new(script, crate::script::MODULE);
-    scripts.state.pending.push(pending);
+    scripts.state.pending.push_back(pending);
 }
 
 /// The custom tokens `numbers` set, in order ("" for one not set).

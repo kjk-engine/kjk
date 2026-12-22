@@ -382,7 +382,7 @@ fn raise_by(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.leads = guest_body(view, by);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -408,7 +408,7 @@ fn raise_with(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.perception = perception;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -1661,7 +1661,7 @@ pub(super) fn scripts(
         if let Some(script) = view.hook(ObjectId(thing.0), Hook::UserDefined) {
             let mut pending = Pending::new(&script, ObjectId(thing.0));
             pending.number = damage;
-            state.pending.push(pending);
+            state.pending.push_back(pending);
         }
     }
     for &(door, by, opening) in &opened.0 {
@@ -2125,7 +2125,10 @@ pub(super) fn scripts(
     *next_id = out.ids;
     for made in &out.made {
         if let Some(script) = Hook::Spawn.of(&made.facts) {
-            scripts.state.pending.push(Pending::new(script, made.id));
+            scripts
+                .state
+                .pending
+                .push_back(Pending::new(script, made.id));
         }
     }
     scripts.made = out.made;
@@ -2914,7 +2917,7 @@ impl SimWorld {
                 if let Some(script) = hook.in_scripts(holder, scripts) {
                     let mut pending = Pending::new(script, caller);
                     pending.entering = entering;
-                    state.pending.push(pending);
+                    state.pending.push_back(pending);
                 }
             };
             queue(Hook::ModuleLoad, MODULE, None);
@@ -3092,7 +3095,7 @@ fn come_alive(
     }
     for (id, facts) in placed.iter().filter(|_| spawns) {
         if let Some(script) = Hook::Spawn.of(facts) {
-            state.pending.push(Pending::new(script, ObjectId(*id)));
+            state.pending.push_back(Pending::new(script, ObjectId(*id)));
         }
     }
     let pc_level = state.pc_level();

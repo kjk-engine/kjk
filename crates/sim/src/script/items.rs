@@ -648,7 +648,7 @@ impl State {
         if let Some(script) = hook.in_scripts(super::Holder::Module, &module.module_scripts) {
             let mut pending = super::Pending::new(script, super::MODULE);
             pending.entering = Some(ObjectId(kit));
-            self.pending.push(pending);
+            self.pending.push_back(pending);
         }
     }
 

@@ -216,7 +216,7 @@ fn call(routine: u16, args: u8) -> Op {
 fn run_script(universe: &mut Universe, cell: CellId, name: &str, caller: ObjectId) {
     let mut run = Pending::new(name, caller);
     run.origin_cell = cell;
-    universe.with_cell_script_state_mut(cell, |state| state.pending.push(run));
+    universe.with_cell_script_state_mut(cell, |state| state.pending.push_back(run));
 }
 
 /// An item with nothing special about it.

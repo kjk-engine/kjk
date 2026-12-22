@@ -482,7 +482,7 @@ fn scripted_save() -> Result<String, String> {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(crate::script::Pending::new("probe_stuns", ObjectId(foe.0)));
+        .push_back(crate::script::Pending::new("probe_stuns", ObjectId(foe.0)));
     world.set_script_state(state);
     let (now, fighter) = after(&mut world, player, 2).ok_or("no player")?;
     let force = fighter.force;

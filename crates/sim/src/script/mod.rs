@@ -5039,8 +5039,9 @@ impl Step<'_> {
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
-        while self.runs < RUNS_PER_STEP && !self.state.pending.is_empty() {
-            let pending = self.state.pending.remove(0);
+        while self.runs < RUNS_PER_STEP
+            && let Some(pending) = self.state.pending.pop_front()
+        {
             if self.gone(pending.caller) {
                 continue;
             }
@@ -5498,7 +5499,7 @@ pub fn run_due_with_rules(
     for &(player, planet) in view.travels {
         if state.galaxy.travels_to(planet) {
             state.galaxy.selected = Some(planet);
-            state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
+            state.pending.push_back(Pending::new(TRAVEL_SCRIPT, player));
         }
     }
 }
@@ -5865,7 +5866,7 @@ pub(crate) fn forfeit(view: &View, state: &mut State, broken: u32) {
     if let Some(script) = view.hook(AREA, Hook::UserDefined) {
         let mut pending = Pending::new(&script, AREA);
         pending.number = party::forfeit::EVENT;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 

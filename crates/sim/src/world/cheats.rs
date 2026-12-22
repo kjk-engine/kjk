@@ -287,7 +287,7 @@ fn carry(
                     string: fmt_odyssey::code_page_bytes(&params.text),
                 })
             });
-            state.pending.push(pending);
+            state.pending.push_back(pending);
             Outcome::Done
         }
     }

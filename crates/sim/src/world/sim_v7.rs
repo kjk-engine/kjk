@@ -3234,7 +3234,7 @@ fn exec_fire_script_event(
     if hook == ScriptHook::EndRound {
         state.rounds.insert(c.actor, now + round_ms);
     }
-    state.pending.push(pending);
+    state.pending.push_back(pending);
 }
 
 fn exec_set_fighter_target(
