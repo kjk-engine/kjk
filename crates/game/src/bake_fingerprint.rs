@@ -38,6 +38,11 @@
 //!   are split, the normals and the textures.
 //! - The lightmaps the bake knew and left alone are the backdrops. The game
 //!   draws them as it always has.
+//! - Each room that a mod replaced in the bake (`replacement`) is listed with
+//!   a digest of all its drawn meshes. A bake is refused when the player's
+//!   mods replace a room that it does not list, or that it lists with another
+//!   digest. Such a room is drawn replaced only under a bake, and its new
+//!   lightmaps have no light in any other bake.
 //! - Each lit placeable the bake lit is listed with its number among the
 //!   area's instances, its model, its place and its direction as stored.
 //!   Each lit placeable model has one digest of its lit meshes
@@ -63,7 +68,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use asset_odyssey::model::{Matrix, ModelIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use asset_odyssey::module::{AreaIr, Direction, Instance, Kind, RoomIr};
 use fmt_odyssey::ResType;
 use serde::{Deserialize, Serialize};
@@ -129,6 +134,12 @@ pub struct Exact {
     /// The lightmaps of the area's rooms that the bake knew and left alone,
     /// by name in lower case. The `stored.txt` lightmaps are among them.
     pub backdrops: BTreeSet<String>,
+    /// The rooms that the bake drew as a mod replaces them, by their model's
+    /// name in lower case, each with the digest of its drawn meshes
+    /// (`replaced_digest`). A bake stamped before kjk listed them has none,
+    /// and only its `rooms` digest tells of them.
+    #[serde(default)]
+    pub replaced: BTreeMap<String, String>,
     /// The lit placeables the bake lit, in the order of the area's
     /// instances.
     pub placed: Vec<Placed>,
@@ -222,6 +233,14 @@ impl Digest {
         }
     }
 
+    /// Numbers by their bits with -0 written as 0, as the exact digests read
+    /// them.
+    fn exact_numbers(&mut self, numbers: &[f32]) {
+        for number in numbers {
+            self.0.update(&bits(*number).to_le_bytes());
+        }
+    }
+
     /// Bits from `bits`, as the exact digests read numbers.
     fn bits(&mut self, bits: &[u32]) {
         for bits in bits {
@@ -256,7 +275,7 @@ fn model_files(digest: &mut Digest, resolver: &Resolver, name: &str) {
 /// A model as the game reads it (`viewer::parsed`), or `None` when it is
 /// missing or does not read.
 fn model_ir(resolver: &Resolver, name: &str) -> Option<ModelIr> {
-    crate::viewer::parsed(resolver, name)
+    crate::viewer::parsed_arc(resolver, name)
         .ok()
         .flatten()
         .map(|parsed| ModelIr::from_model(&parsed))
@@ -267,15 +286,12 @@ fn model_ir(resolver: &Resolver, name: &str) -> Option<ModelIr> {
 type RoomModels = BTreeMap<String, Option<ModelIr>>;
 
 fn room_models(resolver: &Resolver, area: &AreaIr) -> RoomModels {
-    (area.rooms.iter())
+    let names: BTreeSet<String> = (area.rooms.iter())
         .map(|room| room.model.to_ascii_lowercase())
-        .collect::<BTreeSet<String>>()
-        .into_iter()
-        .map(|name| {
-            let ir = model_ir(resolver, &name);
-            (name, ir)
-        })
-        .collect()
+        .collect();
+    let names: Vec<String> = names.into_iter().collect();
+    let models = crate::viewer::par_map(&names, |name| model_ir(resolver, name));
+    names.into_iter().zip(models).collect()
 }
 
 /// The stored lightmaps that any mesh of `models` names, in lower case.
@@ -638,10 +654,7 @@ pub fn model_approx_digest(ir: &ModelIr) -> String {
         if !lit.get(number).copied().unwrap_or(false) {
             continue;
         }
-        let rest = ir
-            .nodes
-            .get(mesh.node)
-            .map_or([[0.0; 4]; 4], |node| node.world);
+        let rest = rest_place(ir, mesh);
         let corner = |index: u32| -> Option<[i32; 3]> {
             let at = apply(&rest, *mesh.positions.get(index as usize)?);
             Some([
@@ -669,6 +682,12 @@ pub fn model_approx_digest(ir: &ModelIr) -> String {
     digest.finish()
 }
 
+/// The rest place of the node of mesh `mesh` of `ir`, or a matrix of zeros
+/// when the model has no such node.
+fn rest_place(ir: &ModelIr, mesh: &MeshIr) -> Matrix {
+    (ir.nodes.get(mesh.node)).map_or([[0.0; 4]; 4], |node| node.world)
+}
+
 /// The digest of a lit placeable model. It covers each lit mesh's number
 /// among the model's meshes, its node's rest place, which holds the
 /// ancestors' scale, its vertices in order and its triangles' corners.
@@ -680,30 +699,38 @@ pub fn model_digest(ir: &ModelIr) -> String {
             continue;
         }
         digest.count(number as u64);
-        let rest = ir
-            .nodes
-            .get(mesh.node)
-            .map_or([[0.0; 4]; 4], |node| node.world);
-        digest.bits(
-            &rest
-                .as_flattened()
-                .iter()
-                .copied()
-                .map(bits)
-                .collect::<Vec<u32>>(),
-        );
+        digest.exact_numbers(rest_place(ir, mesh).as_flattened());
         digest.count(mesh.positions.len() as u64);
-        digest.bits(
-            &mesh
-                .positions
-                .as_flattened()
-                .iter()
-                .copied()
-                .map(bits)
-                .collect::<Vec<u32>>(),
-        );
+        digest.exact_numbers(mesh.positions.as_flattened());
         digest.count(mesh.indices.len() as u64);
         digest.bits(&mesh.indices);
+    }
+    digest.finish()
+}
+
+/// The digest of a replaced room, whose drawn meshes are those of `ir`. It
+/// covers everything the bake reads of each mesh. That is its node's rest
+/// place, its corners with their normals and coordinates, its triangles, and
+/// the names of its texture and its lightmap.
+fn replaced_digest(ir: &ModelIr) -> String {
+    let mut digest = Digest::new("replaced room");
+    digest.count(ir.meshes.len() as u64);
+    for mesh in &ir.meshes {
+        digest.exact_numbers(rest_place(ir, mesh).as_flattened());
+        for numbers in [
+            mesh.positions.as_flattened(),
+            mesh.normals.as_flattened(),
+            mesh.uv1.as_flattened(),
+            mesh.uv2.as_flattened(),
+        ] {
+            digest.count(numbers.len() as u64);
+            digest.exact_numbers(numbers);
+        }
+        digest.count(mesh.indices.len() as u64);
+        digest.bits(&mesh.indices);
+        for name in [&mesh.texture, &mesh.lightmap] {
+            digest.text(&name.as_deref().unwrap_or("").to_ascii_lowercase());
+        }
     }
     digest.finish()
 }
@@ -728,6 +755,13 @@ pub struct Current {
     pub models: BTreeMap<String, String>,
     /// Quantized geometry-tolerant digest of each lit placeable model.
     pub models_approx: BTreeMap<String, String>,
+    /// The names that the room models have in their own files, in lower
+    /// case. A mod's file replaces a room by this name (`replacement`).
+    pub room_names: BTreeSet<String>,
+    /// The rooms that the player's mods replace, by their model's name in
+    /// lower case, each with the digest of its drawn meshes
+    /// (`replaced_digest`). Only `current_drawn` fills it.
+    pub replaced: BTreeMap<String, String>,
 }
 
 impl Current {
@@ -749,7 +783,7 @@ impl Current {
     }
 }
 
-const FINGERPRINT_CACHE_KIND: &str = "cache/bake-fingerprint-v2";
+const FINGERPRINT_CACHE_KIND: &str = "cache/bake-fingerprint-v3";
 
 fn path_stamp<'a>(
     cache: &mut HashMap<&'a Path, (bool, u64, u128)>,
@@ -888,6 +922,50 @@ pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
     computed
 }
 
+/// Area `area` in the files that `resolver` reads, as `current` gives it,
+/// with each room drawn as the mods of `area_data` replace it
+/// (`replacement::draw_meshes`). The exact lines then judge the replaced
+/// triangles and their lightmap coordinates, `replaced` lists each replaced
+/// room, and `rooms` also holds a digest of each one's meshes. An area with
+/// no replaced room has the same fingerprint as `current` gives, and its
+/// room models are not read for it.
+pub fn current_drawn(
+    resolver: &Resolver,
+    area: &AreaIr,
+    area_data: &crate::area_data::AreaData,
+) -> Current {
+    let mut current = current(resolver, area);
+    if !(current.room_names.iter()).any(|name| area_data.replaces_room(name)) {
+        return current;
+    }
+    let mut models = room_models(resolver, area);
+    let mut replaced: Vec<(String, String)> = Vec::new();
+    for (name, ir) in &mut models {
+        let Some(ir) = ir else { continue };
+        if let Some(drawn) = crate::replacement::draw_meshes(area_data, ir, true) {
+            ir.meshes = drawn.to_vec();
+            replaced.push((name.clone(), model_digest(ir)));
+            (current.replaced).insert(name.clone(), replaced_digest(ir));
+        }
+    }
+    if replaced.is_empty() {
+        return current;
+    }
+    let (lightmaps, rooms_of) = lightmap_digests(&area.rooms, &models);
+    current.lightmaps = lightmaps;
+    current.lightmaps_approx = lightmap_approx_digests(&area.rooms, &models);
+    current.rooms_of = rooms_of;
+    current.named = named_lightmaps(&models);
+    let mut digest = Digest::new("replaced rooms");
+    digest.text(&current.print.rooms);
+    for (name, meshes) in &replaced {
+        digest.text(name);
+        digest.text(meshes);
+    }
+    current.print.rooms = digest.finish();
+    current
+}
+
 fn compute_current(resolver: &Resolver, area: &AreaIr) -> Current {
     let models = room_models(resolver, area);
     let (lit, lit_models) = lit_placeables(resolver, area);
@@ -915,6 +993,10 @@ fn compute_current(resolver: &Resolver, area: &AreaIr) -> Current {
         models_approx: (lit_models.iter())
             .map(|(name, ir)| (name.clone(), model_approx_digest(ir)))
             .collect(),
+        room_names: (models.values().flatten())
+            .map(|ir| ir.name.to_ascii_lowercase())
+            .collect(),
+        replaced: BTreeMap::new(),
     }
 }
 
@@ -958,6 +1040,7 @@ pub fn stamp(current: &Current, pngs: &BTreeSet<String>) -> (Fingerprint, Vec<St
             .filter_map(|name| Some((name.clone(), current.lightmaps_approx.get(name)?.clone())))
             .collect(),
         backdrops: current.named.difference(pngs).cloned().collect(),
+        replaced: current.replaced.clone(),
         placed: current.placed.clone(),
         models: current.models.clone(),
         models_approx: current.models_approx.clone(),
@@ -1022,15 +1105,7 @@ impl Fit {
     }
 }
 
-/// What the game may take from a bake stamped `stamp` over the files
-/// `current`, judged lightmap by lightmap. `None` when the stamp has no
-/// exact lines of version `EXACT`, and the caller then takes `verdict`. The
-/// reason when the format differs.
-///
-/// A baked lightmap matches when its digest is the one of the player's
-/// files. A lit placeable of the player's files matches a baked one with
-/// the same model, place and direction, when its model's digest is also the
-/// baked one's. Each baked placeable matches at most one placeable.
+/// Whether the places `a` and `b`, as bits, are at most `tol` metres apart.
 fn pos_within(a: [u32; 3], b: [u32; 3], tol: f32) -> bool {
     let mut d2 = 0.0;
     for i in 0..3 {
@@ -1067,10 +1142,31 @@ fn facing_within(a: Facing, b: Facing, tol: f32) -> bool {
     (va[0] * vb[0] + va[1] * vb[1]) >= tol.cos()
 }
 
+/// What the game may take from a bake stamped `stamp` over the files
+/// `current`, judged lightmap by lightmap. `None` when the stamp has no
+/// exact lines of version `EXACT`, and the caller then takes `verdict`. The
+/// reason when the format differs, or when the player's mods replace a room
+/// in another way than the bake was made with.
+///
+/// A baked lightmap matches when its digest is the one of the player's
+/// files. A lit placeable of the player's files matches a baked one with
+/// the same model, place and direction, when its model's digest is also the
+/// baked one's. Each baked placeable matches at most one placeable.
 pub fn fit(stamp: &Fingerprint, current: &Current) -> Option<Result<Fit, String>> {
     let exact = stamp.exact.as_ref()?;
     if stamp.format != current.print.format {
         return Some(Err(format_differs(stamp.format, current.print.format)));
+    }
+    let unlit = (current.replaced.iter()).find(|(name, digest)| match exact.replaced.get(*name) {
+        Some(baked) => baked != *digest,
+        // A bake stamped before kjk listed the replaced rooms was made with
+        // them when its `rooms` digest is the same.
+        None => stamp.rooms != current.print.rooms,
+    });
+    if let Some((name, _)) = unlit {
+        return Some(Err(format!(
+            "a mod replaces the room {name}, and the bake was not made with that replacement"
+        )));
     }
     let mut fit = Fit {
         backdrops: exact.backdrops.clone(),
@@ -1155,6 +1251,7 @@ impl Exact {
     ///
     /// - `lightmap <name> <digest>` for each lightmap with a PNG,
     /// - `backdrop <name>` for each lightmap the bake left alone,
+    /// - `replaced <model> <digest>` for each room that a mod replaced,
     /// - `placeable <instance> <model> <x> <y> <z> bearing <radians>`, or
     ///   `... vector <x> <y>`, for each lit placeable,
     /// - `model <name> <digest>` for each lit placeable model.
@@ -1169,6 +1266,9 @@ impl Exact {
         }
         for name in &self.backdrops {
             let _ = writeln!(text, "backdrop {name}");
+        }
+        for (name, digest) in &self.replaced {
+            let _ = writeln!(text, "replaced {name} {digest}");
         }
         for placed in &self.placed {
             let [x, y, z] = placed.position.map(written);
@@ -1207,6 +1307,11 @@ impl Exact {
             }
             ["backdrop", name] => {
                 self.backdrops.insert(name.to_ascii_lowercase());
+                Ok(())
+            }
+            ["replaced", name, digest] => {
+                self.replaced
+                    .insert(name.to_ascii_lowercase(), (*digest).to_string());
                 Ok(())
             }
             ["placeable", instance, model, x, y, z, facing @ ..] => {

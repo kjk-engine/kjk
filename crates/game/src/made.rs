@@ -91,6 +91,7 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot, Spawned};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::area_data::AreaData;
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{ActiveScenes, LiveBlades, SceneRoot};
@@ -379,6 +380,9 @@ pub struct Made {
     wearing: Vec<SimId>,
     guises_loading: BTreeMap<SimId, (Guise, Task<Result<Ready, String>>)>,
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
+    /// The mods' files for the scene's area. The loads prepare the
+    /// replacements that they hold (`viewer::drawn_textures`).
+    area_data: Arc<AreaData>,
     /// The stealth field's texture and its flip-book's frames and rate,
     /// once read (`stealth_view`'s fallback look).
     pub stealth_field: Option<(TextureIr, crate::scene::Frames)>,
@@ -425,6 +429,7 @@ impl Made {
             wearing: Vec::new(),
             guises_loading: BTreeMap::new(),
             guises: BTreeMap::new(),
+            area_data: Arc::default(),
             stealth_field: None,
             stealth_loading: None,
             hologram_filter: None,
@@ -547,6 +552,7 @@ impl Made {
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
         let names = self.names(level);
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
             let installer = installer.ok_or("no install to make creatures from")?;
@@ -576,7 +582,7 @@ impl Made {
                 &sabers,
                 &mut notes,
             );
-            let (mut textures, missing) = viewer::textures(resolver, &models);
+            let (mut textures, missing) = viewer::drawn_textures(resolver, &area_data, &models);
             if !blades.is_empty() {
                 textures.extend(blade_textures);
             }
@@ -617,6 +623,7 @@ impl Made {
             .module()
             .and_then(|module| sim::remains::bag_of(module, &template))
             .map(|row| row.placeable());
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to make placeables from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -652,7 +659,7 @@ impl Made {
                 facing: yaw.to_radians(),
                 ..Placed::at(ir, at)
             }];
-            let (mut textures, _) = viewer::textures(resolver, &models);
+            let (mut textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             if let Some(own) = &own {
                 crate::model_fx::add_textures(resolver, (&own.fx, &own.chunks), &mut textures);
             }
@@ -677,6 +684,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let model = model.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw mines from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -693,7 +701,7 @@ impl Made {
             viewer::held(&mut parsed, "detect");
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let models = vec![Placed::at(ir, at)];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -716,6 +724,7 @@ impl Made {
         let modules = self.modules.clone();
         let names = self.names(level);
         let template = template.to_string();
+        let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let installer = installer.ok_or("no install to draw items from")?;
             let module = module_with(&installer, &modules, &names, |_, resolver| {
@@ -741,7 +750,7 @@ impl Made {
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
                 ..Placed::at(ir, lying.at)
             }];
-            let (textures, _) = viewer::textures(resolver, &models);
+            let (textures, _) = viewer::drawn_textures(resolver, &area_data, &models);
             Ok(Prop {
                 models,
                 textures,
@@ -1050,6 +1059,7 @@ fn track_with(
         made.present = crate::emptied(present);
         return;
     };
+    made.area_data = Arc::clone(&scene.area_data);
     let gone: Vec<u32> = made
         .drawn
         .iter()

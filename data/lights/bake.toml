@@ -58,6 +58,9 @@
 #   only its bright texels keep their light.
 # - `floor`. Each texel of the bake shows at least this share of its stored
 #   linear light. A wall that no lamp reaches is then not black.
+# - `fields = "cpu"`. The bake smooths the light of its bounces on the main
+#   processor. By default it keeps that light on the graphics card and
+#   smooths it there (`--gpu-fields`), in kjk Studio and in bake.sh alike.
 #
 # A module that is not listed takes `[default]`: each room as bright as
 # today where the game lights it.

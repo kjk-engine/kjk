@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::creature;
 use asset_odyssey::hooks;
-use asset_odyssey::model::{Matrix, ModelIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use asset_odyssey::module::{AreaGrass, AreaWeather, Kind, Missing, ModuleIr, Source};
 use asset_odyssey::texture::TextureIr;
 use asset_odyssey::weather::Fall;
@@ -332,6 +332,9 @@ pub struct LoadedScene {
     pub lighting_mode: crate::light_mode::Mode,
     /// Merged Studio level data of the install that built this scene.
     pub level_data: Arc<crate::level_data::LevelData>,
+    /// The area's remaster data, read from the profile's mods when the
+    /// area loaded (`area_data`).
+    pub area_data: Arc<crate::area_data::AreaData>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
@@ -740,7 +743,7 @@ pub struct BladeSpec {
     /// their own textures (`weapons::kotor_blades`). It grows and shrinks
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
-    pub meshes: Vec<asset_odyssey::model::MeshIr>,
+    pub meshes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -935,7 +938,7 @@ struct LruNode<K, V> {
 
 /// O(1) lookup, promotion, insertion and eviction LRU cache with optional byte
 /// cap and non-reordering `peek()` for speculative background reads.
-struct LruCache<K, V> {
+pub(crate) struct LruCache<K, V> {
     index: HashMap<K, usize>,
     slots: Vec<Option<LruNode<K, V>>>,
     free: Vec<usize>,
@@ -993,7 +996,7 @@ impl ViewerCacheStats {
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    fn new(max_entries: usize, max_bytes: usize) -> Self {
+    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             index: HashMap::new(),
             slots: Vec::new(),
@@ -1077,7 +1080,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         Some(node)
     }
 
-    fn get(&mut self, key: &K) -> Option<&V> {
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
         let Some(&idx) = self.index.get(key) else {
             self.misses += 1;
             return None;
@@ -1117,7 +1120,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.total_bytes = 0;
     }
 
-    fn insert(&mut self, key: K, value: V, bytes: usize) {
+    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(&idx) = self.index.get(&key) {
             self.detach(idx);
             if let Some(node) = self.slots[idx].as_mut() {
@@ -1516,21 +1519,19 @@ pub fn strip_texture_pixels(tex: &mut TextureIr) {
     tex.frame_mips.shrink_to_fit();
 }
 
+/// Approximate heap byte footprint of a [`MeshIr`] for LRU budgeting.
+pub(crate) fn mesh_byte_size(mesh: &MeshIr) -> usize {
+    mesh.positions.len() * 12
+        + mesh.normals.len() * 12
+        + mesh.uv1.len() * 8
+        + mesh.uv2.len() * 8
+        + mesh.indices.len() * 4
+        + 256
+}
+
 /// Approximate heap byte footprint of a [`ModelIr`] for LRU budgeting.
 fn model_ir_byte_size(ir: &ModelIr) -> usize {
-    let mesh_bytes: usize = ir
-        .meshes
-        .iter()
-        .chain(&ir.folded)
-        .map(|m| {
-            m.positions.len() * 12
-                + m.normals.len() * 12
-                + m.uv1.len() * 8
-                + m.uv2.len() * 8
-                + m.indices.len() * 4
-                + 256
-        })
-        .sum();
+    let mesh_bytes: usize = ir.meshes.iter().chain(&ir.folded).map(mesh_byte_size).sum();
     let anim_bytes: usize = ir
         .animations
         .iter()
@@ -2038,7 +2039,7 @@ fn judge(
 /// returns the accepted `Used` entries in list order.
 fn resolve_used_bakes(
     resolver: &Resolver,
-    area: &asset_odyssey::module::AreaIr,
+    (area, area_data): (&asset_odyssey::module::AreaIr, &crate::area_data::AreaData),
     candidates: Vec<Arc<BakeFolder>>,
 ) -> Vec<Used> {
     use crate::bake_fingerprint::Verdict;
@@ -2060,7 +2061,7 @@ fn resolve_used_bakes(
         BTreeMap::new();
     if !stamped.is_empty() {
         let started = std::time::Instant::now();
-        let current = crate::bake_fingerprint::current(resolver, area);
+        let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
         let name = current.print.area.as_str();
         bevy::log::info!(
             "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
@@ -4329,6 +4330,100 @@ fn room_lightmaps(rooms: &[RoomView], models: &[Placed]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The lightmaps that the replacements of `rooms` add and the game files do
+/// not have (`replacement::room_new_lightmaps`).
+fn new_room_lightmaps(
+    area_data: &crate::area_data::AreaData,
+    rooms: &[RoomView],
+    models: &[Placed],
+) -> Vec<crate::replacement::NewLightmap> {
+    let mut out: Vec<crate::replacement::NewLightmap> = Vec::new();
+    if !area_data.has_replacements() {
+        return out;
+    }
+    for placed in rooms.iter().filter_map(|room| models.get(room.model?)) {
+        for new in crate::replacement::room_new_lightmaps(area_data, &placed.ir) {
+            if !out.iter().any(|known| known.name == new.name) {
+                out.push(new);
+            }
+        }
+    }
+    out
+}
+
+/// Adds the textures to `textures` that the replacements of `models` draw
+/// with and the models' own meshes do not name (`replacement::draw_meshes`),
+/// such as the texture of a mesh a replacement adds. `rooms` say which models
+/// are rooms.
+fn add_replacement_textures(
+    resolver: &Resolver,
+    (area_data, rooms, models): (&crate::area_data::AreaData, &[RoomView], &[Placed]),
+    textures: &mut BTreeMap<String, TextureIr>,
+) {
+    if !area_data.has_replacements() {
+        return;
+    }
+    let mut names = BTreeSet::new();
+    let room_models: BTreeSet<usize> = rooms.iter().filter_map(|room| room.model).collect();
+    for (index, placed) in models.iter().enumerate() {
+        let is_room = room_models.contains(&index);
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, is_room) else {
+            continue;
+        };
+        let own: BTreeSet<&str> = (placed.ir.meshes.iter())
+            .filter_map(|mesh| mesh.texture.as_deref())
+            .collect();
+        names.extend(
+            (drawn.iter())
+                .filter_map(|mesh| mesh.texture.as_deref())
+                .filter(|name| !own.contains(name) && !textures.contains_key(*name))
+                .map(str::to_string),
+        );
+    }
+    for name in names {
+        if let Some(texture) = texture(resolver, &name) {
+            textures.insert(name, texture);
+        }
+    }
+}
+
+/// The textures that `models`, none of them a room, are drawn with, by name,
+/// and the names of the models' own textures that are missing. The
+/// replacements that the mods of `area_data` have for `models` are built
+/// here, in the loading task, so that the frame that spawns the models finds
+/// them built.
+pub(crate) fn drawn_textures(
+    resolver: &Resolver,
+    area_data: &crate::area_data::AreaData,
+    models: &[Placed],
+) -> (BTreeMap<String, TextureIr>, Vec<String>) {
+    let (mut found, missing) = textures(resolver, models);
+    add_replacement_textures(resolver, (area_data, &[], models), &mut found);
+    (found, missing)
+}
+
+/// The stored picture of a new lightmap (`new_room_lightmaps`), in its
+/// fallback colour (`NewLightmap::fallback`), which a bake replaces.
+/// `stood_for` is the lightmap it stands for, when that is loaded.
+fn new_lightmap_picture(
+    new: &crate::replacement::NewLightmap,
+    stood_for: Option<&TextureIr>,
+) -> TextureIr {
+    const SIDE: u32 = 4;
+    let [r, g, b] = new.fallback(stood_for).map(|v| (v * 255.0).round() as u8);
+    TextureIr {
+        width: SIDE,
+        height: SIDE,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: vec![[r, g, b, 255].repeat((SIDE * SIDE) as usize)],
+        cube: false,
+        frames: 1,
+        facts: Default::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
 /// The scene of `ir`'s area `area`: rooms, doors and placeables, creatures.
 pub fn module_scene(
     resolver: &Resolver,
@@ -4359,6 +4454,7 @@ pub fn module_scene_with(
     let module = ir.name.as_str();
     let area = &ir.areas[area];
     let mut laps = crate::launch_times::Laps::new("kotor stage/scene");
+    let area_data = Arc::new(crate::area_data::AreaData::load(&level_data, module));
     // The options' Enhanced Lightmaps and Classic lighting as the load begins.
     let lightmaps = crate::lighting_bakes::next_area();
     let classic = crate::light_mode::classic();
@@ -4373,7 +4469,7 @@ pub fn module_scene_with(
         lightmaps,
         classic,
     );
-    let used = resolve_used_bakes(resolver, area, candidates);
+    let used = resolve_used_bakes(resolver, (area, &area_data), candidates);
     let has_accepted_bake = takes_bake(&used, &area.resref);
     let (lighting_mode, area_baked) = crate::light_mode::resolve_mode(
         crate::light_mode::chosen(),
@@ -4419,6 +4515,9 @@ pub fn module_scene_with(
                 None
             };
             let ir = ModelIr::from_model(&parsed);
+            // Builds the room's replacement off the main thread, so the
+            // scene's spawn finds it built.
+            let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
             let fx = ModelFx::read(&parsed);
             let (loops, scripted) = room_clips(&ir);
             let fx_item = (!loops.is_empty() || !scripted.is_empty() || !fx.emitters.is_empty())
@@ -5003,7 +5102,22 @@ pub fn module_scene_with(
             textures.insert(name.clone(), texture);
         }
     }
-    let lm_names = room_lightmaps(&rooms, &models);
+    add_replacement_textures(resolver, (&area_data, &rooms, &models), &mut textures);
+    let mut lm_names = room_lightmaps(&rooms, &models);
+    for new in new_room_lightmaps(&area_data, &rooms, &models) {
+        if !textures.contains_key(&new.name) {
+            let stood_for = (new.stands_for.as_deref())
+                .and_then(|name| {
+                    textures
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                })
+                .map(|(_, texture)| texture);
+            let picture = new_lightmap_picture(&new, stood_for);
+            textures.insert(new.name.clone(), picture);
+        }
+        lm_names.insert(new.name);
+    }
     let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
@@ -5061,6 +5175,7 @@ pub fn module_scene_with(
         baked: area_baked,
         lighting_mode,
         level_data: Arc::clone(&level_data),
+        area_data: Arc::clone(&area_data),
         dark_unlit: dark,
         stored_lightmaps,
         water_sdf: None,
@@ -6117,6 +6232,23 @@ pub fn pull_backs(resolver: &Resolver) -> Vec<f32> {
                 .map(|row| table.float(row, "CU_PB_Range").unwrap_or(0.0))
                 .collect()
         })
+}
+
+/// Model + walkable world-space triangles exported for a single room.
+pub type RoomExport = (Option<ModelIr>, Vec<[[f32; 3]; 3]>);
+
+/// A room as `module_scene` builds it (same mesh order), with its walkable
+/// walkmesh faces in world space: what `kjk export-room` writes.
+pub fn room_for_export(resolver: &Resolver, room: &str) -> Result<RoomExport, String> {
+    let ir = parsed_or_left_out_arc(resolver, room).map(|parsed| ModelIr::from_model(&parsed));
+    let walkable = walkable_surfaces(resolver);
+    Ok((ir, floor(resolver, room, &walkable)?))
+}
+
+/// Any standalone placeable or door model as `kjk` builds it (same mesh
+/// order and node hierarchy): what `kjk export-model` writes.
+pub fn model_for_export(resolver: &Resolver, model: &str) -> Option<ModelIr> {
+    parsed_or_left_out_arc(resolver, model).map(|parsed| ModelIr::from_model(&parsed))
 }
 
 /// Rows of `surfacemat.2da` whose `Walk` is set (`collision_odyssey::Surfaces`).

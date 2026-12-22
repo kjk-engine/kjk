@@ -563,7 +563,8 @@ impl Design {
     }
 }
 
-fn threads() -> usize {
+/// The machine's threads.
+pub(crate) fn threads() -> usize {
     std::thread::available_parallelism()
         .map_or(4, usize::from)
         .max(1)
@@ -572,18 +573,28 @@ fn threads() -> usize {
 /// Runs `work` on blocks of `count` items across the machine's threads and
 /// returns each item's result in order.
 pub(crate) fn parallel<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    const BLOCK: usize = 256;
+    parallel_on((threads(), 256), count, work)
+}
+
+/// `parallel` on `workers` threads, which take `block` items at a time.
+/// The threads end with the call, and no more run at once.
+pub(crate) fn parallel_on<T: Send>(
+    (workers, block): (usize, usize),
+    count: usize,
+    work: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let block = block.max(1);
     let taken = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Vec<T>)>> = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..threads() {
+        for _ in 0..workers.clamp(1, count.div_ceil(block).max(1)) {
             scope.spawn(|| {
                 loop {
-                    let first = taken.fetch_add(BLOCK, Ordering::Relaxed);
+                    let first = taken.fetch_add(block, Ordering::Relaxed);
                     if first >= count {
                         return;
                     }
-                    let block: Vec<T> = (first..(first + BLOCK).min(count)).map(&work).collect();
+                    let block: Vec<T> = (first..(first + block).min(count)).map(&work).collect();
                     done.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push((first, block));

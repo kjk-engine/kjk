@@ -31,6 +31,7 @@ use console::DumpFacts;
 use sim::combat::sheet::Sheet;
 use sim::{Instances, Kind, SimId};
 
+use crate::area_data::AreaData;
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{LiveBlades, PrimaryScene, SceneRoot};
@@ -269,8 +270,14 @@ impl Armory {
     }
 
     /// Reads and readies `sheet`'s weapon models (those `worn`) on a
-    /// thread, through the current module's resources where it has them.
-    fn load(&self, sheet: Sheet, worn: [Option<String>; 2]) -> Option<Task<Result<Ready, String>>> {
+    /// thread, through the current module's resources where it has them, with
+    /// the replacements that the mods of `area_data` have for them.
+    fn load(
+        &self,
+        sheet: Sheet,
+        worn: [Option<String>; 2],
+        area_data: Arc<AreaData>,
+    ) -> Option<Task<Result<Ready, String>>> {
         let resources = self.setup.resources.clone();
         if !resources.is_some() {
             return None;
@@ -303,7 +310,7 @@ impl Armory {
                 &sabers,
                 &mut Vec::new(),
             );
-            let (mut textures, missing) = viewer::textures(&resolver, &models);
+            let (mut textures, missing) = viewer::drawn_textures(&resolver, &area_data, &models);
             textures.extend(blade_textures);
             Ok(Ready {
                 models,
@@ -364,6 +371,7 @@ fn arm_with(
     let current = presented.0.current();
     let objects = Instances::in_snapshot(&swap.level, current);
     let catalog = swap.level.scripts().map(|library| library.items());
+    let scene = primary.get();
     for entity in &current.entities {
         let Some(sheet) = entity.sheet.as_ref() else {
             continue;
@@ -398,7 +406,8 @@ fn arm_with(
         if armory.failed.get(&owner) == Some(&wanted) {
             continue;
         }
-        if let Some(task) = armory.load(*sheet, worn) {
+        let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
+        if let Some(task) = armory.load(*sheet, worn, area_data) {
             let draws = changed
                 || armory
                     .loading
@@ -419,7 +428,7 @@ fn arm_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
-    let Some(scene) = primary.get() else {
+    let Some(scene) = scene else {
         return;
     };
     let done: Vec<Owner> = armory

@@ -1059,6 +1059,10 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+
+    /// The area's remaster data. Everything spawned in the area later is
+    /// drawn with its replacements too (`replacement`).
+    pub area_data: std::sync::Mutex<Option<Arc<crate::area_data::AreaData>>>,
     /// Per-texture physical VFS/synthetic provenance (`TextureProvenance`) used
     /// by `AssetTexturePool` for zero-hash cross-area texture reuse without
     /// same-name or Studio same-bytes aliasing.
