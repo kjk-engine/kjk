@@ -3898,7 +3898,14 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
     // another. The faces of a crest are flat where the swell bends.
     sand_hidden = abs(mark - SAND_MARK) > 0.1 || off > 0.05 + 0.1 * abs(near);
 } @else {
-    sand_hidden = off > 0.006 + 0.0008 * far;
+    // Without the mark, a flat view or a bend in the swell may put the point
+    // farther off than this, so the face's own trace then decides.
+    if off > 0.006 + 0.0008 * far {
+        let own = sand_found(face, bed);
+        sand_hidden = depth > sand_depth(own) * 1.0002;
+        return own;
+    }
+    sand_hidden = false;
 }
     return select(found, face, sand_hidden);
 }
