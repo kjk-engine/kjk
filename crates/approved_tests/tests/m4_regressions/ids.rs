@@ -195,6 +195,7 @@ fn a_universe_goes_on_without_ids() {
         if made.len() == before {
             break;
         }
+        assert!(made.len() < 100_000, "the ids do not run out");
     }
     assert!(made.len() > 20_000, "{}", made.len());
     assert_all_different(made);
