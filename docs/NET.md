@@ -336,6 +336,50 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   while a pool is full), player state and place, last command and timers
   (`kjk net bandwidth`).
 
+## Several active cells (`session::cells_msg`)
+A cell is one of the places that a universe simulates at once, such as a
+module, a ship's inside or a sector of space. This is the format for a session
+in which a player sees up to 4 cells (protocol 25). The server and the client do
+not use it yet. A session with one module has the same bytes as before.
+
+- Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
+  sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 31
+  prepare a cell, activate it, confirm that it is loaded, bring its keyframe in
+  parts, end it, and ask for an action in it. The layouts are in the module's
+  comment.
+- An epoch counts the cells that one player was told to activate. It names one
+  stay of a cell in the player's set. A cell that comes back has a new epoch.
+- Datagrams (`datagrams`): each one starts with the tick, the campaign's time,
+  the open portals and the crossings, so it can be used without the others. The
+  cell of the player's body goes first. A cell's change that does not fit in one
+  datagram is cut into at most 16 fragments. A longer one goes in parts. A
+  datagram has at most 1,120 bytes, also with 4 cells, 8 portals and a full list
+  of crossings.
+- Rows (`cells_rows`): in each send the cell of the body has 900 bytes for
+  changed rows, and every other cell has 300. All other cells together have
+  2,000 bytes for entities that the player does not know yet, the nearest first.
+  A row that waited for 4 sends goes before nearer ones.
+- States (`codec::CellState`): the check of a cell's snapshot is made of one hash
+  for each row, and it covers the cell's frame. A row that did not change is the
+  same memory in the next state. The host does not hash it again, and the client
+  does not decode it again. `codec::RowCache` encodes a changed row once for all
+  players who have the same earlier row. A cell can have at most 200 creatures
+  and 8 portals (`cells_rows::fits`).
+- Crossings (`crossings`): the datagrams of two cells can be lost one without the
+  other. The host lists each entity that went from one cell to another until the
+  client confirms it. The client draws the entity in the first cell until it has
+  a snapshot from after the crossing of both cells. A datagram lists at most 256
+  bytes of crossings, and the host remembers at most 1,024 for each player.
+- The keyframe of a cell in which the body is not (`Large::send_beside`): each
+  part waits for twice the time that the part before it needs at the link's rate.
+  It also waits until less than a quarter of a round trip of data is on its way.
+  At 1 Mbps a keyframe of 300 KiB so needs 3.5 to 3.9 s. A notice then arrives
+  within 0.6 s, and the body's cell waits at most 133 ms for a snapshot.
+- Actions: an action for a cell names the cell and its epoch in message 31. The
+  host drops and counts one for an unknown cell, an old epoch or a cell that the
+  client has not loaded (`CellAction::admit`). In every session the host refuses
+  an action in message 7 that names a cell.
+
 ## Mod component bandwidth and limits
 
 Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:

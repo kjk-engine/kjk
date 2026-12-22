@@ -16,7 +16,8 @@ use crate::codec::{CellState, Pick, pack};
 use crate::link::Link;
 use crate::probes::Probes;
 use crate::session::cells_msg::{
-    CellChange, Cells, Crossing, Epochs, MAX_CELLS, MAX_GATES, ROOM, UniversePart, datagrams,
+    CellChange, CellPiece, Cells, Crossing, Epochs, MAX_CELLS, MAX_GATES, ROOM, UniversePart,
+    datagrams,
 };
 use crate::session::cells_rows::{
     CellRows, MAX_CREATURES, Skips, TooLarge, Wish, choose_rows, fits,
@@ -31,6 +32,7 @@ use crate::{MAX_DATAGRAM, NetTime};
 pub(super) fn probes(probes: &mut Probes) {
     largest_datagram(probes);
     random_sends(probes);
+    hostile_pieces(probes);
     epochs(probes);
     limits_of_a_cell(probes);
     rows_of_many_sends(probes, 40, 31);
@@ -194,6 +196,36 @@ fn random_sends(probes: &mut Probes) {
         "every datagram has the universe part, the cell of the body goes first, and the changes of all cells are joined again in any order; what needs more than 16 fragments is left to the parts",
         wrong.is_empty() && cut > 0 && large > 0,
         format!("{payloads} datagrams, {cut} fragments, {large} changes for parts, wrong: {wrong:?}"),
+    );
+}
+
+/// Pieces that do not belong together, as a hostile host can send them.
+fn hostile_pieces(probes: &mut Probes) {
+    const PIECES: u32 = 1_000_000;
+    let mut rng = SimRng::new(69, 1);
+    let mut fragments = Fragments::default();
+    let (mut refused, mut joined, mut most) = (0, 0, 0);
+    for _ in 0..PIECES {
+        let count = 1 + rng.below(MAX_FRAGMENTS as u32) as usize;
+        let piece = CellPiece {
+            cell: CellId(1),
+            epoch: 1,
+            index: rng.below(count as u32) as usize,
+            count,
+            bytes: &[1; 8],
+        };
+        match piece.join(u64::from(rng.below(9)), &mut fragments) {
+            Ok(Some(whole)) => joined += u32::from(whole.len() == 8 * count),
+            Ok(None) => {}
+            Err(_) => refused += 1,
+        }
+        most = most.max(fragments.len());
+    }
+    probes.check(
+        "cells: pieces that do not belong together",
+        "nothing panics, a client keeps the pieces of at most 4 ticks, and refuses a piece with another count than those before it",
+        most == 4 && refused > 0 && joined > 0,
+        format!("{PIECES} pieces, {refused} refused, {joined} changes joined, at most {most} ticks"),
     );
 }
 

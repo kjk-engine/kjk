@@ -27,7 +27,7 @@ use super::probes::loaded_host;
 use crate::NetTime;
 use crate::codec::Check;
 use crate::probes::{Probes, mutate, quietly};
-use crate::wire::{MAX_TEXT, WireError};
+use crate::wire::{MAX_TEXT, WireError, frame};
 
 /// Random values of each kind that are written and read again.
 const TRIPS: u64 = 100_000;
@@ -39,6 +39,7 @@ pub(crate) fn probes() -> Probes {
     round_trips(&mut probes);
     damaged_bytes(&mut probes);
     classic_in_cell_action(&mut probes);
+    new_messages_in_a_classic_session(&mut probes);
     refused_actions(&mut probes);
     longest_commands(&mut probes);
     crossings::probes(&mut probes);
@@ -541,6 +542,42 @@ fn classic_in_cell_action(probes: &mut Probes) {
             *connected == 1 && matches!(actions[..], [(_, Action::TakeAll(3))])
         }),
         format!("{taken:?}"),
+    );
+}
+
+/// A host with one active cell hears 3,000 of the new messages, and the new
+/// frames that fit in a datagram.
+fn new_messages_in_a_classic_session(probes: &mut Probes) {
+    let mut rng = SimRng::new(68, 1);
+    let sample = Sample::new(&mut rng);
+    let heard = loaded_host().map(|(mut server, mut hand, _)| {
+        let mut now = NetTime(0);
+        let mut frames = 0;
+        for _ in 0..3_000 {
+            now = now.plus(2_000);
+            let message = message(&mut rng, sample.announcement.as_ref());
+            hand.send(&mut server, now, &message);
+            let cells = snapshots(&mut rng, &sample.noise);
+            let commands = commands(&mut rng);
+            let cells = frame_bytes(|out| cells.put(out));
+            let commands = frame_bytes(|out| commands.put(out));
+            for (kind, bytes) in [(frame::CELLS, cells), (frame::CELL_COMMANDS, commands)] {
+                frames += u32::from(bytes.len() <= ROOM);
+                hand.send_frame(&mut server, now, kind, &bytes);
+            }
+        }
+        let taken = server.actions();
+        hand.send(&mut server, now, &Message::Action(Action::TakeAll(3)));
+        let connected = server.stats().connections.len();
+        (frames, taken, server.actions(), connected)
+    });
+    probes.check(
+        "cells: the new messages in a session with one active cell",
+        "the host takes no action from them, keeps the player, and still takes the player's next action",
+        heard.as_ref().is_some_and(|(frames, taken, next, connected)| {
+            *frames > 3_000 && taken.is_empty() && *connected == 1 && matches!(next[..], [(_, Action::TakeAll(3))])
+        }),
+        format!("frames, actions taken, the next action, players: {heard:?}"),
     );
 }
 

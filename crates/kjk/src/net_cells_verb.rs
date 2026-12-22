@@ -830,6 +830,48 @@ fn still_rows(snapshots: &[Snapshot]) -> String {
     )
 }
 
+/// How many bytes of a cell's differences are for the campaign's state. Every
+/// cell of a player has that state, so a change of it is sent once for each
+/// cell. The differences are those of a send in every fourth tick to a client
+/// that confirmed the snapshot of 8 ticks before.
+fn campaign_bytes(snapshots: &[Snapshot]) -> String {
+    let (mut sends, mut all, mut without) = (0, 0, 0);
+    for ticks in snapshots.windows(9).step_by(4) {
+        let (old, now) = (&ticks[0], &ticks[8]);
+        let base = old.split();
+        let sent = |now: &Snapshot| {
+            let mut exact = Vec::new();
+            codec::encode(Some(&base), &now.split(), &mut exact);
+            codec::pack(&exact).len()
+        };
+        sends += 1;
+        all += sent(now);
+        let mut quiet = now.clone();
+        quiet.time_ms = old.time_ms;
+        quiet.stash.clone_from(&old.stash);
+        quiet.goods.clone_from(&old.goods);
+        quiet.progress.clone_from(&old.progress);
+        quiet.personas.clone_from(&old.personas);
+        quiet.roster.clone_from(&old.roster);
+        quiet.lost = old.lost;
+        quiet.paused_by = old.paused_by;
+        quiet.ready.clone_from(&old.ready);
+        quiet.kept.clone_from(&old.kept);
+        quiet.leading = old.leading;
+        quiet.solo = old.solo;
+        quiet.waiting.clone_from(&old.waiting);
+        quiet.damage_taken = old.damage_taken;
+        quiet.cheats.clone_from(&old.cheats);
+        quiet.mod_kv.clone_from(&old.mod_kv);
+        without += sent(&quiet);
+    }
+    format!(
+        "{sends} differences of a cell have {all} bytes, and {} of them ({:.2}%) are the campaign's state",
+        all - without,
+        100.0 * (all - without) as f64 / all.max(1) as f64
+    )
+}
+
 /// The first three steps in one form: the milliseconds to split a snapshot, to
 /// encode it for one receiver and for eight, and to rebuild it, and the
 /// snapshot that a client has then.
@@ -906,6 +948,7 @@ pub fn snapshot_time(
         let level = &cell.level;
         let rows = still_rows(&cell.snapshots);
         outln!("{rows}");
+        outln!("{}", campaign_bytes(&cell.snapshots));
         outln!("milliseconds, median (slowest 1%), with one active cell and with several");
         outln!(
             "entities  creatures  cells     1 split       2 encode      2 for eight   3 rebuild     4 restore     together"

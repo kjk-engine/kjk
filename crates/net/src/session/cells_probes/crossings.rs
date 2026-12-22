@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use sim::{CellId, SimId, SimRng};
 
-use super::yes;
+use super::{number, universe, yes};
 use crate::codec::{CLIENT_RING, Check, ClientRing, Held};
 use crate::probes::Probes;
 use crate::session::cells_msg::{
@@ -17,6 +17,7 @@ use crate::session::crossings::{ClientCrossings, CrossingList, Drawn, drawn};
 pub(super) fn probes(probes: &mut Probes) {
     long_runs(probes);
     cases(probes);
+    hostile_lists(probes);
 }
 
 /// The entities in one cell at one tick.
@@ -376,6 +377,71 @@ fn play(run: &Run, seed: u64) -> Found {
         found.settled = right == run.entities && host.list.listed().count() == 0;
     }
     found
+}
+
+/// Lists with any numbers, ticks and cells, as a hostile host can send them,
+/// and a client's confirmation of any number.
+fn hostile_lists(probes: &mut Probes) {
+    const LISTS: u32 = 100_000;
+    let mut rng = SimRng::new(85, 1);
+    let mut crossings = ClientCrossings::default();
+    let mut list = CrossingList::default();
+    let mut ring = ClientRing::<Shot>::new(1, 8);
+    let (mut most, mut back, mut listed) = (0, 0, 0);
+    let mut next = 1;
+    for at in 0..LISTS {
+        // A new client after every 5,000 lists. Most lists go on where the
+        // last one ended, and the others start anywhere.
+        if at % 5_000 == 0 {
+            crossings = ClientCrossings::default();
+            next = 1;
+        }
+        let mut run = universe(&mut rng).crossings;
+        run.first = match rng.below(2_000) {
+            0 => run.first.max(1),
+            _ => next + u64::from(rng.below(2)),
+        };
+        for crossing in &mut run.entries {
+            crossing.source = CellId(rng.below(3));
+            crossing.target = CellId(3 + rng.below(2));
+            // Half of the crossings are of a tick that never comes.
+            crossing.tick |= u64::from(rng.below(2)) << 62;
+        }
+        let confirmed = crossings.confirmed();
+        if let Some(end) = run.first.checked_add(run.entries.len() as u64) {
+            crossings.receive(&run);
+            next = end.min(u64::MAX - 100);
+        }
+        let tick = u64::from(at);
+        let ids = vec![SimId(rng.below(9))];
+        let _ = ring.keep(Shot { tick, ids });
+        let cells = [(CellId(rng.below(3)), &ring), (CellId(4), &ring)];
+        crossings.advance(&cells, tick.saturating_sub(4));
+        most = most.max(crossings.entities().count());
+        back += u32::from(crossings.confirmed() < confirmed);
+        let first = crossings.entities().next();
+        let _ = first.and_then(|id| drawn(id, tick, &crossings, &cells, Shot::has));
+        list.add(
+            Crossing {
+                tick,
+                source: CellId(1),
+                target: CellId(2),
+                entity: SimId(3),
+                portal: None,
+            },
+            |_| true,
+        );
+        listed = listed.max(list.listed().count());
+        if rng.below(5_000) == 0 {
+            list.confirm(number(&mut rng));
+        }
+    }
+    probes.check(
+        "crossings: lists with any numbers",
+        "nothing panics, a client remembers at most 1,024 crossings, its confirmed number never goes back, and a host is not confused by the confirmation of a number that it never used",
+        most > 500 && most <= 1_024 && back == 0 && listed == 1_024,
+        format!("{LISTS} lists, at most {most} crossings that wait or are drawn, and {listed} listed"),
+    );
 }
 
 /// One rule of the drawing. The entity is `SimId(5)`.

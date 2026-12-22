@@ -1792,6 +1792,20 @@ impl Hand {
         self.keep(server, now);
     }
 
+    /// Sends a frame of `kind`, straight into `server`, and hears what the
+    /// host answers.
+    pub(super) fn send_frame(
+        &mut self,
+        server: &mut Server,
+        now: NetTime,
+        kind: u8,
+        payload: &[u8],
+    ) {
+        let _ = self.link.queue_unreliable(kind, payload);
+        self.keep(server, now);
+        self.pump(server, now);
+    }
+
     /// Sends what its link has due at `now` (a keepalive when idle).
     fn keep(&mut self, server: &mut Server, now: NetTime) {
         while let Some(bytes) = self.link.poll_transmit(now) {

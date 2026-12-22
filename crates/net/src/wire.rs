@@ -85,7 +85,11 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// fragments, goes in parts (`Message::CellSnapshot`, tag 29).
 /// `Message::Installed` says whether the host sends the keyframe of the
 /// install's result.
-pub const PROTOCOL_VERSION: u16 = 24;
+/// 25: the format for a session with several active cells: the frames
+/// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
+/// and 31 (`session::cells_msg`). A session with one active cell has the same
+/// bytes as before.
+pub const PROTOCOL_VERSION: u16 = 25;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
