@@ -38,10 +38,10 @@ use kjk_game::passes::RtDirectEnabled;
 
 use crate::ray_structures::RayStructures;
 use kjk_game::lifecycle_view::SceneCamera;
-use kjk_game::sky_now::{Reader, SkyNow};
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, rt_direct_active_for};
 use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::sky_now::{Reader, SkyNow};
 
 const SHADER: Handle<Shader> = crate::shaders::RT_DIRECT.handle();
 
@@ -186,8 +186,9 @@ fn update_state(
     }
 
     let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
-    let suns = (sky.as_ref().filter(|_| scene.is_some()))
-        .map_or_else(Default::default, |sky| sky.suns_or(Reader::TracedSuns, lamps));
+    let suns = (sky.as_ref().filter(|_| scene.is_some())).map_or_else(Default::default, |sky| {
+        sky.suns_or(Reader::TracedSuns, lamps)
+    });
     let [(sun1_dir_on, sun1_col), (sun2_dir_on, sun2_col)] = suns.packed();
 
     state.active = true;

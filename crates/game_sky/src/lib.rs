@@ -195,6 +195,7 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
 
 /// Puts the box up while the shown area draws a calculated sky, and hands the
 /// air and the suns now to the tables and to the box.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     now: Res<SkyNow>,
     lighting: Option<Res<LightingMode>>,

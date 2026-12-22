@@ -274,10 +274,13 @@ impl Plugin for SkyNowPlugin {
     }
 }
 
+/// The area's name, its sky file and its suns that were taken last.
+type Taken = (String, Option<Arc<Sky>>, Suns);
+
 /// Takes the shown area's sky when it is another than the last one taken.
 pub fn follow_scene(
     scene: Option<Res<crate::scene::SceneContent>>,
-    mut taken: Local<Option<(String, Option<Arc<Sky>>, Suns)>>,
+    mut taken: Local<Option<Taken>>,
     mut now: ResMut<SkyNow>,
 ) {
     let Some(scene) = scene else { return };

@@ -204,7 +204,10 @@ pub fn print_bake_settings(
             eprintln!("detail-bake: {why}");
         }
         let mut table = toml::Table::new();
-        if let Some(sun) = sky.bake_table().and_then(|text| text.parse::<toml::Table>().ok()) {
+        if let Some(sun) = sky
+            .bake_table()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        {
             table.insert("sun".into(), toml::Value::Table(sun));
         }
         settings.insert("sky".into(), toml::Value::Table(table));

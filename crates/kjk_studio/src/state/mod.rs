@@ -826,7 +826,10 @@ impl EditorState {
         self.editor.unsaved()
             || self.drafts.values().any(crate::script_edit::Draft::changed)
             || self.rules_unsaved
-            || self.sky_draft.as_ref().is_some_and(crate::sky::SkyDraft::unsaved)
+            || self
+                .sky_draft
+                .as_ref()
+                .is_some_and(crate::sky::SkyDraft::unsaved)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is

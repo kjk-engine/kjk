@@ -625,11 +625,12 @@ pub fn particle_light(
     let level = if probes.hybrid && sample.hybrid {
         let suns = sky.suns_or(Reader::Particles, lamps);
         let share = |sun: Option<Sun>, share: f32| {
-            sun.map_or(Vec3::ZERO, |sun| sun_on_particle(sun.way, sun.colour, share))
+            sun.map_or(Vec3::ZERO, |sun| {
+                sun_on_particle(sun.way, sun.colour, share)
+            })
         };
-        let linear = mean.max(Vec3::ZERO)
-            + share(suns.first, sample.sun)
-            + share(suns.second, sample.sun2);
+        let linear =
+            mean.max(Vec3::ZERO) + share(suns.first, sample.sun) + share(suns.second, sample.sun2);
         linear.min(Vec3::ONE).powf(1.0 / crate::stored_fill::GAMMA)
     } else if let Some(sun) = baked_suns.first.filter(|_| {
         baked_suns.curve.is_some_and(|curve| curve.x > 0.01) && !(probes.hybrid && !sample.hybrid)

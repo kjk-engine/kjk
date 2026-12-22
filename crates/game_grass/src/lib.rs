@@ -104,12 +104,12 @@ use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
 use bevy::mesh::{MeshVertexAttribute, VertexFormat};
-use kjk_game::sky_now::{Reader, SkyNow, Suns};
 use kjk_game::display::Display;
 use kjk_game::grass_load::{FloraRedraw, FloraView, prepare};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
+use kjk_game::sky_now::{Reader, SkyNow, Suns};
 use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 mod flora_cull;
@@ -1398,9 +1398,7 @@ fn spawn(
             patch
                 .tufts
                 .iter()
-                .map(|tuft| {
-                    unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position)
-                })
+                .map(|tuft| unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position))
                 .collect()
         });
         let material = GrassMaterial {
@@ -1494,11 +1492,7 @@ fn spawn(
                         tufts
                             .iter()
                             .map(|tuft| {
-                                unlightmapped_tuft_color(
-                                    (loaded, &suns),
-                                    patch.room,
-                                    tuft.position,
-                                )
+                                unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position)
                             })
                             .collect()
                     });

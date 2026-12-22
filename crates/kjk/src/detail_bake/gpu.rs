@@ -2899,7 +2899,8 @@ pub(super) fn bake_lights(
             width: sun.width,
         };
         let path = folder.join("b").join(kjk_game::sky_now::RECORD_FILE);
-        std::fs::write(&path, record.text()).map_err(|error| format!("{}: {error}", path.display()))?;
+        std::fs::write(&path, record.text())
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     if !fills_b.is_empty() {
         let mut text = String::from(
