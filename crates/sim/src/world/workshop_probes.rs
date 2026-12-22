@@ -24,6 +24,9 @@
 //!   refuses the whole visit; its changes made together; a crystal fits
 //!   whatever its level; a worn item its wearer may no longer wear goes to
 //!   the party's pack.
+//! - A stack of pistols scoped alike: one of it equipped keeps its scope,
+//!   and a pistol taken off, or replaced by another, joins the stack it
+//!   matches.
 
 use super::SimWorld;
 use crate::action::{Action, Fitting, Workbench};
@@ -626,6 +629,98 @@ fn assembled(world: &mut SimWorld, me: u32) -> Checks {
     checks.extend(lone_unscoped(&mut self::world()));
     checks.extend(plot_pistol_unscoped(&mut self::world()));
     checks.extend(charged_pistol_unscoped(&mut self::world()));
+    checks.extend(worn_from_upgraded_stack(&mut self::world()));
+    checks
+}
+
+/// A player's report of 2026-12-21. Two pistols upgraded alike at the
+/// bench make one stack of 2. Equipping one of that stack used to make a
+/// new pistol from its template, so the pistol worn lost its scope, and the
+/// scope was gone for good. Now one of a stack is a copy of it, and a
+/// pistol taken off joins the stack it matches, as both games do.
+fn worn_from_upgraded_stack(world: &mut SimWorld) -> Checks {
+    let me = world
+        .snapshot()
+        .body(Seat(0))
+        .map_or(0, |entity| entity.id.0);
+    let pistols = [0; 2].map(|_| give(world, "survivor", PARTY, None))[0];
+    let scope = [0; 2].map(|_| give(world, "scope", PARTY, None))[0];
+    let scoped = |item| Action::Assemble {
+        item,
+        changes: vec![Fitting::In {
+            upgrade: scope,
+            replace: None,
+        }],
+    };
+    step(world, &[scoped(pistols)]);
+    step(world, &[scoped(pistols)]);
+    let equip = |item| Action::Equip {
+        item,
+        slot: slots::RIGHT_WEAPON,
+    };
+    let stack = |world: &SimWorld| {
+        let state = world.script_state();
+        state.carried(PARTY).into_iter().find(|id| {
+            state
+                .items
+                .get(&id.0)
+                .is_some_and(|held| held.template == "survivor")
+        })
+    };
+    // The parts of the pistol in the main hand, and the pistols carried.
+    let seen = |world: &SimWorld| {
+        let state = world.script_state();
+        let worn = (state.in_slot(me, slots::RIGHT_WEAPON))
+            .and_then(|id| state.items.get(&id.0))
+            .map(|held| {
+                let parts = held.fitted.iter().filter(|part| !part.is_empty());
+                parts.cloned().collect::<Vec<String>>()
+            });
+        (worn, survivors(world))
+    };
+    let scope_only = || vec!["scope".to_string()];
+    let mut checks: Checks = Vec::new();
+    let mut expect = |world: &mut SimWorld,
+                      what,
+                      actions: &[Action],
+                      worn: Option<Vec<String>>,
+                      carried: Vec<(u16, Vec<String>)>| {
+        step(world, actions);
+        let now = seen(world);
+        checks.push((what, check(now == (worn, carried), format!("{now:?}"))));
+    };
+    expect(
+        world,
+        "two pistols scoped at the bench: one stack of 2",
+        &[],
+        None,
+        vec![(2, scope_only())],
+    );
+    let first = stack(world).map_or(0, |id| id.0);
+    expect(
+        world,
+        "one of the scoped stack equipped: the pistol worn keeps its scope, and so does the one left",
+        &[equip(first)],
+        Some(scope_only()),
+        vec![(1, scope_only())],
+    );
+    expect(
+        world,
+        "the scoped pistol taken off: it joins the scoped one carried, a stack of 2 again",
+        &[Action::Unequip(slots::RIGHT_WEAPON)],
+        None,
+        vec![(2, scope_only())],
+    );
+    let again = stack(world).map_or(0, |id| id.0);
+    step(world, &[equip(again)]);
+    let plain = give(world, "survivor", PARTY, None);
+    expect(
+        world,
+        "a plain pistol equipped over the scoped one: the scoped one joins the scoped stack",
+        &[equip(plain)],
+        Some(Vec::new()),
+        vec![(2, scope_only())],
+    );
     checks
 }
 

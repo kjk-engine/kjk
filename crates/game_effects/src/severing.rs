@@ -896,17 +896,20 @@ pub fn apply(
             {
                 continue;
             }
+            // The cut halves are lasting copies of the material, so they
+            // take its own look, also while a creature made in play is
+            // drawn with a substitute (`game_render::substitute`).
             let is_opaque_body = matches!(
-                odyssey_mat.surface,
+                odyssey_mat.own_surface(),
                 kjk_game::surface::Surface::Opaque
                     | kjk_game::surface::Surface::OpaqueEnvMasked
                     | kjk_game::surface::Surface::Cutout
             );
             let base_mat_for_cap = (shared_cap_mat.is_none()
                 || (is_saber && shared_collar_mat.is_none()))
-            .then(|| odyssey_mat.clone());
+            .then(|| odyssey_mat.own_look());
             let base_mat_for_slice = (!fx.sever_fx.sliced_mats.contains_key(&material.0.id()))
-                .then(|| odyssey_mat.clone());
+                .then(|| odyssey_mat.own_look());
             // Lazily create ONE shared `wound_cap` + ONE shared `wound_collar` material for this cut.
             let cap_mat_handle = shared_cap_mat
                 .get_or_insert_with(|| {
@@ -949,7 +952,7 @@ pub fn apply(
                                 .unwrap_or_else(|| {
                                     materials
                                         .get(&material.0)
-                                        .cloned()
+                                        .map(OdysseyMaterial::own_look)
                                         .expect("material present")
                                 })
                                 .sliced_body();

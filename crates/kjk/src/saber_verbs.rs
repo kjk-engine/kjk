@@ -1457,8 +1457,10 @@ fn cycling(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Report) {
 /// medium kata, a jump forward starts the flip, and forward at an enemy who
 /// lies ahead starts the stab down. The pair fights in the fast style, which
 /// is Jedi Academy's secondary style. Forward and attack start the downward
-/// swing and the crouched lunge starts, but both attacks start no kata and
-/// forward at an enemy who lies ahead stabs no one down.
+/// swing and the crouched lunge starts. Both attacks start the fast kata,
+/// which costs what a single lightsaber's fast kata costs. Jedi Academy gives
+/// such a pair no kata, and kjk gives it one by the owner's decision. Forward
+/// at an enemy who lies ahead stabs no one down.
 fn one_blade_lit(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Report) {
     // The weapon, the move tried, its setup and keys, the move looked for,
     // and whether that move starts.
@@ -1472,14 +1474,11 @@ fn one_blade_lit(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Rep
         (Style::Staff, "stab down", lying_ahead, forward, Move::STABDOWN, true),
         (Style::Dual, "forward swing", nothing, forward, Move::S_T2B, true),
         (Style::Dual, "lunge", crouched, forward.up(-127), Move::A_LUNGE, true),
-        (Style::Dual, "kata", nothing, kata, Move::A1_SPECIAL, false),
+        (Style::Dual, "kata", nothing, kata, Move::A1_SPECIAL, true),
         (Style::Dual, "stab down", lying_ahead, forward, Move::STABDOWN, false),
     ];
     for (weapon, name, setup, keys, wanted, starts) in cases {
-        let mut duel = duelist(weapon, world, anims);
-        duel.step(Keys::press(buttons::SABER_STYLE));
-        duel.step(Keys::default());
-        duel.settle();
+        let mut duel = one_blade_off(weapon, world, anims);
         let style = duel.fighter.saber.style.map_or("-", Style::name);
         setup(&mut duel);
         let from = duel.starts.len();
@@ -1506,6 +1505,46 @@ fn one_blade_lit(world: &dyn CollisionWorld, anims: &AnimTable, report: &mut Rep
             ),
         );
     }
+    let pair = fast_kata_paid(one_blade_off(Style::Dual, world, anims));
+    let single = fast_kata_paid(duelist(Style::Fast, world, anims));
+    let shown = |paid: Option<i32>| {
+        paid.map_or("no kata".to_string(), |paid| {
+            format!("{:.2} FP", f64::from(paid) / 100.0)
+        })
+    };
+    report.check(
+        "dual with one blade lit, fast, kata: costs what one lightsaber's fast kata costs",
+        pair.is_some() && pair == single,
+        format!(
+            "two lightsabers {}, one lightsaber {}",
+            shown(pair),
+            shown(single)
+        ),
+    );
+}
+
+/// A character with a staff or a pair (`weapon`) who has pressed the saber
+/// style key once, so that the second blade is off, standing ready.
+fn one_blade_off<'a>(
+    weapon: Style,
+    world: &'a dyn CollisionWorld,
+    anims: &'a AnimTable,
+) -> Duel<'a> {
+    let mut duel = duelist(weapon, world, anims);
+    duel.step(Keys::press(buttons::SABER_STYLE));
+    duel.step(Keys::default());
+    duel.settle();
+    duel
+}
+
+/// The Force points `duel`'s fighter pays for the fast kata, or `None` when
+/// the kata does not start.
+fn fast_kata_paid(mut duel: Duel) -> Option<i32> {
+    let fp = duel.fighter.fp;
+    let came = duel.until(3000, Keys::press(ATTACK | ALT), |duel| {
+        duel.fighter.saber.current_move == Move::A1_SPECIAL
+    });
+    came.then(|| fp - duel.fighter.fp)
 }
 
 /// Every animation the move table plays in the styles, found in the

@@ -1712,18 +1712,26 @@ fn level_files_round_trip_hash_and_refuse() {
 const BAKE_PATHS: &[(&str, bool)] = &[
     ("bakes/danm13/m13aa_01a.klm", true),
     ("bakes/danm13/m13aa_01a.dir.png", true),
+    ("bakes/danm13/m13aa_01a.png", true),
     ("bakes/danm13/fill.txt", true),
+    ("bakes/danm13/probes-hybrid.txt", true),
     ("bakes/danm13/probes-hybrid.bin", true),
+    ("bakes/danm13/stored.txt", true),
+    ("bakes/danm13/placeables.txt", true),
+    ("bakes/danm13/fingerprint.txt", true),
+    ("bakes/danm13/detail-bake.txt", false),
+    ("bakes/danm13/bake.toml", false),
     ("bakes/danm13/evil_fill.txt", false),
     ("bakes/danm13/not_props.txt", false),
     ("bakes/danm13/.klm", false),
     ("bakes/danm13/.dir.png", false),
+    ("bakes/danm13/.png", false),
     ("bakes//fill.txt", false),
     ("bakes/danm13/deeper/fill.txt", false),
 ];
 
-/// A bake folder holds the five files with a fixed name, and files whose
-/// name ends in `.klm` or `.dir.png` after a name of their own.
+/// A bake folder holds the nine files with a fixed name, and files whose
+/// name ends in `.klm`, `.png` or `.dir.png` after a name of their own.
 #[test]
 fn bake_files_are_named_exactly() {
     approved_tests::init_stage_plugins();

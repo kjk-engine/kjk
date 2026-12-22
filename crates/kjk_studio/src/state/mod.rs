@@ -375,6 +375,10 @@ pub struct EditorState {
     /// lights).
     pub(crate) bake_job: Option<crate::bake::BakeJob>,
     bake_request: Option<String>,
+    /// Whether the shown scene was drawn from the project as it is. A moved
+    /// or turned thing shown by moving its entity (`follow`) leaves the
+    /// scene's own record of it behind, and a bake then draws the area again.
+    drawn_exact: bool,
     /// What the bake asked for or running was made from (`light_digest`),
     /// written into its folder when it is done.
     bake_from: Option<String>,
@@ -586,6 +590,7 @@ impl EditorState {
             module_facts: BTreeMap::new(),
             bake_job: None,
             bake_request: None,
+            drawn_exact: false,
             bake_from: None,
             bake_renew: false,
             shown_lights: (light_view, None, false),
@@ -738,6 +743,7 @@ impl EditorState {
             module_facts: BTreeMap::new(),
             bake_job: None,
             bake_request: None,
+            drawn_exact: false,
             bake_from: None,
             bake_renew: false,
             shown_lights: (kjk_game::light_mode::Mode::Off, None, false),

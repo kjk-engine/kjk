@@ -100,7 +100,7 @@ fn near_cut_tags(
                     {
                         cached.clone()
                     } else {
-                        let mut copied = materials.get(id).cloned().unwrap();
+                        let mut copied = materials.get(id).map(OdysseyMaterial::own_look).unwrap();
                         copied.near_cut = true;
                         let handle = materials.add(copied);
                         cut_materials.insert(id, handle.clone());

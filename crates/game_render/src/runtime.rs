@@ -286,16 +286,17 @@ pub fn run(options: RunOptions) -> AppExit {
         ..default()
     };
     // `KJK_RAYS=off` makes the render device without ray queries, as on a
-    // card that has none (`ray_structures`).
+    // card that has none (`ray_structures`). `KJK_VIDEO_MEMORY_REFUSE_PERCENT`
+    // makes wgpu refuse allocations as a full card does (`video_memory`).
+    let mut wgpu_settings = bevy::render::settings::WgpuSettings::default();
+    if kjk_game::render_options::asked() == Some(false) {
+        wgpu_settings.disabled_features = Some(kjk_game::render_options::RAY_FEATURES);
+    }
+    wgpu_settings
+        .instance_memory_budget_thresholds
+        .for_resource_creation = kjk_game::video_memory::refuse_over();
     let render = bevy::render::RenderPlugin {
-        render_creation: match kjk_game::render_options::asked() {
-            Some(false) => bevy::render::settings::WgpuSettings {
-                disabled_features: Some(kjk_game::render_options::RAY_FEATURES),
-                ..default()
-            }
-            .into(),
-            _ => default(),
-        },
+        render_creation: wgpu_settings.into(),
         ..default()
     };
     let mut laps = kjk_game::launch_times::Laps::new("app");

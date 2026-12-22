@@ -484,11 +484,13 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
       higher than a metre over its solid. Every other spot is judged as
       before.
   - `walls whole` in a module's clip file keeps every wall whole there:
-    the module's rooms are open somewhere above their furniture. Two
-    modules have it. In Tatooine's tat_m17ac a plain jump from one piece
-    left the level and Force jumps of rank 2 and 3 fell out of the world
-    (729 leaks). In the unknown world's unk_m42aa Force jumps of rank 1
-    to 3 did (16 182 leaks).
+    the module's rooms are open somewhere above their furniture, or it has
+    nothing worth standing on. Three modules have it. In Tatooine's
+    tat_m17ac a plain jump from one piece left the level and Force jumps
+    of rank 2 and 3 fell out of the world (729 leaks). In the unknown
+    world's unk_m42aa Force jumps of rank 1 to 3 did (16 182 leaks). In
+    the Taris lower sewers, tar_m05ab, a leap came to rest on a catwalk's
+    rail (playtest of 2026-12-21).
   - Measured (2026-11-12, `kjk sweep <game> --skip scripts,render` with
     `KJK_FURNITURE_TOPS=off` and without; the switch builds the verbs'
     levels with every wall whole). No module of K1's 117 or TSL's 82 has

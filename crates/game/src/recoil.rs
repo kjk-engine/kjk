@@ -3,7 +3,9 @@
 //!
 //! - **The gun:** each shot pushes the gun back along its barrel and lifts
 //!   its muzzle at the wrist (`push`). A blaster pistol goes back 5 cm and
-//!   lifts 3° (`PISTOL_PUSH`). A blaster rifle at the hip goes back 8 cm
+//!   lifts 3° (`PISTOL_PUSH`). Each gun of a pair seen from outside goes
+//!   back 6 cm and flips 18°, as KOTOR's two-pistol shots flip them
+//!   (`PAIR_PUSH`). A blaster rifle at the hip goes back 8 cm
 //!   and lifts 1.2° (`HIP_RIFLE_PUSH`). A gun held like a rifle goes back
 //!   less the further it is raised, down to 2.5 cm fully raised
 //!   (`RAISED_RIFLE_BACK_M`), so it stays out of the face. The arm's solver
@@ -85,9 +87,17 @@ pub(crate) const RAISED_RIFLE_SHOULDER_DEG: f32 = 11.0;
 pub(crate) const RAISED_RIFLE_CHEST_DEG: f32 = 4.5;
 
 /// How far a blaster pistol's shot lifts its muzzle (degrees) and pushes
-/// it back (metres), alone or in a pair. Every other pistol pushes by its
+/// it back (metres), held alone. Every other pistol pushes by its
 /// kick rule against the blaster pistol's (`scale`).
 pub(crate) const PISTOL_PUSH: (f32, f32) = (3.0, 0.05);
+
+/// How far each gun of a pair seen from outside flips its muzzle up on a
+/// shot (degrees) and pushes it back (metres). KOTOR's two-pistol shots
+/// flip each gun about 40° up from the wrist (`b6a1`, `b6a2` in
+/// `s_male02`). This flip is under half of KOTOR's, so a pair fired quickly
+/// still points near its aim between shots. Every other pair pushes by its
+/// kick rule against the blaster pistol's (`scale`).
+pub(crate) const PAIR_PUSH: (f32, f32) = (18.0, 0.06);
 /// How far a blaster rifle's shot lifts its muzzle (degrees) and pushes it
 /// back (metres) while it is held at the hip. Every other gun held like a
 /// rifle pushes by its kick rule against the blaster rifle's (`scale`).
@@ -483,7 +493,8 @@ pub(crate) fn push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
         crate::weapons::handling(blaster).kick((now_ms - last) as f32, gap.map(|gap| gap as f32));
     let scale = scale(wield, kick_of(blaster));
     let (up_deg, back_m) = match wield {
-        Wield::Pistol | Wield::Pair => (PISTOL_PUSH.0 * scale, PISTOL_PUSH.1 * scale),
+        Wield::Pistol => (PISTOL_PUSH.0 * scale, PISTOL_PUSH.1 * scale),
+        Wield::Pair => (PAIR_PUSH.0 * scale, PAIR_PUSH.1 * scale),
         Wield::Rifle => {
             let raise = firing.raise.clamp(0.0, 1.0);
             let back = HIP_RIFLE_PUSH.1 * scale;
@@ -1360,7 +1371,8 @@ mod checks {
     /// back (metres).
     fn reference_push(wield: Wield) -> (f32, f32) {
         match wield {
-            Wield::Pistol | Wield::Pair => PISTOL_PUSH,
+            Wield::Pistol => PISTOL_PUSH,
+            Wield::Pair => PAIR_PUSH,
             Wield::Rifle => HIP_RIFLE_PUSH,
         }
     }

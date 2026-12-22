@@ -174,12 +174,14 @@ fn send(mut asked: ResMut<Asked>, outgoing: Option<ResMut<Outgoing>>) {
 fn show(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
+    joined: Option<Res<crate::net_join::Joined>>,
     ui: Option<ResMut<Ui>>,
     mut states: ResMut<console::States>,
     mut facts: ResMut<console::DumpFacts>,
     mut seen: Local<Seen>,
 ) {
-    let calls = presented
+    let rejoining = joined.as_deref().is_some_and(|j| j.rejoining);
+    let mut calls = presented
         .as_ref()
         .map_or_else(CallsView::default, |presented| {
             let snapshot = presented.0.current();
@@ -191,6 +193,10 @@ fn show(
                     .map_or(BreakButton::Break, |_| button(snapshot)),
             }
         });
+    if rejoining {
+        calls.banner = Some(ui::strings::RECONNECTING_HOST.into());
+        calls.only_paused = false;
+    }
     let shown_banner = calls.banner.clone();
     if let Some(mut ui) = ui {
         ui.vm.calls = calls;

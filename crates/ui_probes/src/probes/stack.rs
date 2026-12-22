@@ -1328,6 +1328,105 @@ fn popup_in(
     }
 }
 
+/// A message of `lines` lines in the list `LB_MESSAGE` of `confirm`, as
+/// the message box shows one (`screens::message`).
+struct Asked {
+    lines: usize,
+}
+
+impl Screen for Asked {
+    fn id(&self) -> ScreenId {
+        ScreenId("asked")
+    }
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+    fn state(&self, control: &Control, _: &ViewModel) -> ControlState {
+        if control.tag == "LB_MESSAGE" {
+            let words = vec![&b"a"[..]; self.lines].join(&b'\n');
+            crate::screens::pages::description(&words)
+        } else {
+            ControlState::default()
+        }
+    }
+    fn press(&mut self, _: &str, _: &ViewModel, _: &mut Vec<Intent>) {}
+}
+
+/// The message box (`confirm_layout`) with its message: a list 226 × 30
+/// at 40, 8 of the box, and its scroll bar 12 wide beside it, with arrow
+/// and thumb pictures.
+fn message_box_layout() -> Gui {
+    let picture = |name: &str| Image {
+        image: name.into(),
+        ..Image::default()
+    };
+    let bar = Control {
+        kind: Kind::ScrollBar,
+        dir: Some(picture("arrow")),
+        thumb: Some(picture("thumb")),
+        ..button("SCROLLBAR", [270, 8, 12, 30], b"")
+    };
+    let mut gui = confirm_layout();
+    gui.controls.push(Control {
+        kind: Kind::ListBox,
+        proto: Some(Box::new(button("PROTOITEM", [40, 8, 226, 10], b""))),
+        scrollbar: Some(Box::new(bar)),
+        ..button("LB_MESSAGE", [40, 8, 226, 30], b"")
+    });
+    gui
+}
+
+/// How many arrows of its scroll bar the message box (`message_box_layout`)
+/// draws over a menu for a message of `lines` lines, in a window of
+/// `window` pixels with `vm`'s settings.
+fn message_bar_arrows(lines: usize, vm: &ViewModel, window: (f32, f32)) -> usize {
+    let mut assets = Fake::new();
+    assets.layouts = BTreeMap::from([
+        ("centred", centred_layout()),
+        ("confirm", message_box_layout()),
+    ]);
+    let mut stack = stack_on("centred");
+    stack.push(Box::new(Asked { lines }));
+    let input = UiInput {
+        window,
+        ..keys(&[])
+    };
+    let frame = stack.step(&mut assets, vm, &input);
+    frame.layers.get(1).map_or(0, |layer| {
+        (layer.quads.iter())
+            .filter(|quad| assets.named(quad.texture).as_deref() == Some("arrow"))
+            .count()
+    })
+}
+
+/// A popup's message shows its scroll bar only while its words do not fit,
+/// in every window. The popup is told from a menu by its layout as read,
+/// not as stretched. Stretched for a 16:9 or 16:10 window, the message box
+/// reaches past KOTOR 2's 800 × 600 frame, and its message showed its bar
+/// with all its words in view, as a menu's description does.
+pub(super) fn popup_message_bar() -> Vec<Check> {
+    let unset = ViewModel::default();
+    let kept = interface(&[(MenuWidth::SETTING, "4x3")]);
+    let windows = [(1920.0, 1080.0), (1280.0, 800.0), (1024.0, 768.0)];
+    let fits: Vec<usize> = (windows.iter())
+        .map(|&window| message_bar_arrows(1, &unset, window))
+        .collect();
+    let fits_kept = message_bar_arrows(1, &kept, (1920.0, 1080.0));
+    let overflows = message_bar_arrows(20, &unset, (1920.0, 1080.0));
+    vec![check(
+        "popup_message_bar_only_when_it_overflows",
+        expect(
+            &format!(
+                "arrows for a message that fits at 1920 × 1080, 1280 × 800 and 1024 × 768: \
+                 {fits:?}; at 1920 × 1080 with the menus at 4:3: {fits_kept}; \
+                 for one that overflows: {overflows}"
+            ),
+            fits == [0, 0, 0] && fits_kept == 0 && overflows == 2,
+        )
+        .map(|()| "no bar while the message fits, a bar while it does not".into()),
+    )]
+}
+
 /// Popups stretched as KOTOR 2 stretches them: the message box's place
 /// and size times the window's width over 800 and height over 600, then
 /// centred in the window; a popup KOTOR 2 does not centre left where the

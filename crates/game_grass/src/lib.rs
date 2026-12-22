@@ -252,6 +252,11 @@ impl Plugin for GrassPlugin {
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
+                game_render::vram_pressure::rebind_material::<GrassMaterial>
+                    .after(game_render::vram_pressure::rebind_replaced),
+            )
+            .add_systems(
+                Update,
                 // Before the warm-up, which reads the patches' meshes.
                 // It also runs when the lighting changes between Classic
                 // and Enhanced, and does nothing in other frames.
@@ -320,6 +325,15 @@ pub struct GrassMaterial {
     pub clock: Handle<ShaderBuffer>,
     /// A motion twin's (see the module docs): drawn in the prepass alone.
     pub motion: bool,
+}
+
+impl game_render::vram_pressure::SamplesImages for GrassMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        [&self.art, &self.lightmap]
+            .into_iter()
+            .flatten()
+            .any(|image| ids.contains(&image.id()))
+    }
 }
 
 /// What the pipeline differs by: the twin's vs the patch's, and whether the

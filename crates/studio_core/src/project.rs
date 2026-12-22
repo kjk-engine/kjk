@@ -1445,6 +1445,65 @@ fn check_git_entries(owner: &str, git: &Gff, out: &mut Vec<Problem>) {
     }
 }
 
+/// The folder of the bake that the project in `folder` keeps of `module`:
+/// `bakes/<module>/`.
+pub fn kept_bake_path(folder: &Path, module: &str) -> PathBuf {
+    folder.join("bakes").join(module.to_ascii_lowercase())
+}
+
+/// Copies the bake in `shown` into the project in `folder`, in place of the
+/// bake that the project kept of `module` before. Returns the folder of the
+/// kept bake (`kept_bake_path`) and how many baked lightmaps it holds.
+///
+/// Only the files that the game reads are copied (`level_data::is_bake_file`),
+/// because `kjk mod check` refuses a mod with any other file there. The copy
+/// is made in the editor's own folder first, so a file that cannot be copied
+/// leaves the bake kept before as it was.
+pub fn keep_bake(shown: &Path, folder: &Path, module: &str) -> Result<(PathBuf, usize), String> {
+    let kept = kept_bake_path(folder, module);
+    if shown == kept {
+        return Err("Active bake is already saved in this project.".into());
+    }
+    let new = kept_bake_path(&folder.join(STUDIO_DIR), &format!("{module}.new"));
+    let result = copy_bake(shown, &new).and_then(|lightmaps| {
+        remove_dir_if_exists(&kept)?;
+        let into = kept.parent().unwrap_or(folder);
+        std::fs::create_dir_all(into).map_err(|err| format!("{}: {err}", into.display()))?;
+        std::fs::rename(&new, &kept).map_err(|err| format!("{}: {err}", kept.display()))?;
+        Ok((kept, lightmaps))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+    }
+    result
+}
+
+/// Copies the files of the bake in `from` that the game reads into the new
+/// folder `to`. Returns how many of them are baked lightmaps. A bake with no
+/// lightmap is refused.
+fn copy_bake(from: &Path, to: &Path) -> Result<usize, String> {
+    remove_dir_if_exists(to)?;
+    std::fs::create_dir_all(to).map_err(|err| format!("{}: {err}", to.display()))?;
+    let reading = |err| format!("reading {}: {err}", from.display());
+    let mut lightmaps = 0;
+    for entry in std::fs::read_dir(from).map_err(reading)? {
+        let path = entry.map_err(reading)?.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !path.is_file() || !level_data::is_bake_file(name) {
+            continue;
+        }
+        std::fs::copy(&path, to.join(name))
+            .map_err(|err| format!("copying {}: {err}", path.display()))?;
+        lightmaps += usize::from(level_data::is_baked_lightmap(name));
+    }
+    if lightmaps == 0 {
+        return Err(format!("{} has no baked lightmaps.", from.display()));
+    }
+    Ok(lightmaps)
+}
+
 fn has_kept_bakes(folder: &Path) -> bool {
     let bakes = folder.join("bakes");
     let Ok(entries) = std::fs::read_dir(bakes) else {
@@ -1492,6 +1551,15 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("removing {}: {err}", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 

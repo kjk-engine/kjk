@@ -486,11 +486,31 @@ impl MotionStepCtx<'_> {
         }
     }
 
+    /// Returns true when the command asks to throw a lightsaber via the Force
+    /// power button (`throw::is_throw`) and the fighter can pay for and launch
+    /// it right now (ignoring weapon timer and ahead room, which the action
+    /// layer checks).
+    #[inline]
+    pub fn can_power_throw(&self, arms: &Arms<'_>) -> bool {
+        let Some(known) = arms.kit.throw else {
+            return false;
+        };
+        let fighter = &*arms.fighter;
+        self.cmd.buttons & buttons::FORCE_POWER != 0
+            && crate::saber::throw::is_throw(self.cmd.force)
+            && self.cmd.force == known.row
+            && fighter.saber.thrown.is_none()
+            && fighter.force.gripped_by.is_none()
+            && !fighter.force.stunned(self.time_ms)
+            && fighter.fp >= known.cost
+    }
+
     /// Returns true when a lightsaber in hand is kept unlit because of Stealth Mode.
     #[inline]
-    pub fn blade_dark(&self, arms: &Arms<'_>) -> bool {
+    pub fn blade_dark(&self, arms: &Arms<'_>, power_throw: bool) -> bool {
         arms.fighter.covert.stealth
             && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
+            && !power_throw
             && matches!(
                 arms.fighter.saber.current_move,
                 SaberMove::READY | SaberMove::NONE | SaberMove::DRAW | SaberMove::PUTAWAY
@@ -499,10 +519,11 @@ impl MotionStepCtx<'_> {
 
     /// Returns true when a blade in hand is in low ready (`holds::LOWERED`).
     #[inline]
-    fn blade_lowered(&self, arms: &Arms<'_>) -> bool {
+    fn blade_lowered(&self, arms: &Arms<'_>, power_throw: bool) -> bool {
         self.cmd.holds & holds::LOWERED != 0
             && self.cmd.holds & holds::BLOCK == 0
             && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
+            && !power_throw
             && matches!(
                 arms.fighter.saber.current_move,
                 SaberMove::READY | SaberMove::NONE | SaberMove::DRAW | SaberMove::PUTAWAY
@@ -511,13 +532,14 @@ impl MotionStepCtx<'_> {
 
     /// Returns true when a lit blade in hand turns off for Stealth Mode or low ready.
     #[inline]
-    pub fn blade_goes_dark(&self, arms: &Arms<'_>, saber: bool) -> bool {
+    pub fn blade_goes_dark(&self, arms: &Arms<'_>, saber: bool, power_throw: bool) -> bool {
         let state = &arms.fighter.saber;
         state.on
             && matches!(arms.fighter.sheath, Sheath::Fight | Sheath::Drawn)
             && state.change == Change::None
             && state.thrown.is_none()
-            && ((saber && self.blade_dark(arms)) || self.blade_lowered(arms))
+            && ((saber && self.blade_dark(arms, power_throw))
+                || self.blade_lowered(arms, power_throw))
     }
 
     /// Returns true when a lit blade in hand goes away because combat ended, the
@@ -540,7 +562,7 @@ impl MotionStepCtx<'_> {
     /// Returns true when an unlit blade in hand lights without an attack (player
     /// draw, combat start, or TSL fake combat).
     #[inline]
-    pub fn blade_draws(&self, arms: &Arms<'_>, saber: bool) -> bool {
+    pub fn blade_draws(&self, arms: &Arms<'_>, saber: bool, power_throw: bool) -> bool {
         let fighter = &*arms.fighter;
         let wanted = match fighter.sheath {
             Sheath::Fight => saber && (fighter.target.is_some() || fighter.in_combat(self.time_ms)),
@@ -548,8 +570,8 @@ impl MotionStepCtx<'_> {
             Sheath::Holstered | Sheath::Holstering | Sheath::Lit => false,
         };
         !arms.at_rest
-            && !(saber && self.blade_dark(arms))
-            && !self.blade_lowered(arms)
+            && !(saber && self.blade_dark(arms, power_throw))
+            && !self.blade_lowered(arms, power_throw)
             && !fighter.saber.on
             && wanted
             && fighter.saber.change == Change::None
@@ -589,7 +611,7 @@ impl MotionStepCtx<'_> {
         self.weapon_draw_and_sheath(arms, false);
         let hand = arms.fighter.hand;
         if let Some(blade) = arms.kit.blade(hand) {
-            if self.blade_goes_dark(arms, blade.saber) {
+            if self.blade_goes_dark(arms, blade.saber, false) {
                 arms.fighter.saber.on = false;
                 if arms.keyed {
                     arms.fighter.sheath = Sheath::Drawn;
@@ -601,7 +623,7 @@ impl MotionStepCtx<'_> {
                 }
                 arms.fighter.saber.on = false;
             }
-            if self.blade_draws(arms, blade.saber) {
+            if self.blade_draws(arms, blade.saber, false) {
                 self.ignite_blade(arms);
             }
         } else {
