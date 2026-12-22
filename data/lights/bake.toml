@@ -205,6 +205,16 @@ even = false
 least = 0.1
 most = 0.7
 
+# The bridge of the Leviathan in the cutscenes with Malak. The lamps cannot
+# reach the level of the stored lightmaps there, so they were scaled by 6 and
+# the walls around the windows burned out to white ("way too bright",
+# 21 December 2026). `stunt_06` takes these settings too.
+[modules.stunt_03a]
+share = 1.0
+of = "lit"
+even = false
+most = 1.2
+
 [modules.sta_m45ab]
 share = 0.6
 of = "lit"

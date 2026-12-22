@@ -1659,24 +1659,6 @@ pub fn without_lamps(
     light
 }
 
-/// The most a room's lamps are scaled by on the characters and placeables
-/// in it. A room whose target its lamps could not reach was baked at 6, and
-/// they stood white in it. The room's own surfaces keep its scale, so a
-/// character is lit less than the floor in any room baked at more than 2.5,
-/// a reachable one too. The shader has the same number
-/// (`odyssey_bindings.wesl`), and a probe holds the two equal.
-pub const MAX_CHAR_DIRECT_SCALE: f32 = 2.5;
-
-/// A room's lamp scale as the characters and placeables in it take it:
-/// `MAX_CHAR_DIRECT_SCALE` at most.
-pub(crate) fn clamp_char_direct_scale(scale: f32) -> f32 {
-    if scale.is_finite() {
-        scale.clamp(0.0, MAX_CHAR_DIRECT_SCALE)
-    } else {
-        1.0
-    }
-}
-
 /// One placed model's light as the shader reads it: the six colours of
 /// `AXES`, and in the first's w 1 when it holds light, else 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -1748,9 +1730,26 @@ struct Entry {
     room_now: Vec4,
     valid: bool,
     hybrid: bool,
+    /// Whether the model is a creature's body. The light of a room's lamps
+    /// levels off on it (`character_lamp_limit` in
+    /// `odyssey_fitted_lights.wesl`). A door or a placeable is a part of its
+    /// room, so it keeps all of that light, as the walls beside it do.
+    character: bool,
     worked: bool,
     seen: bool,
     why: Option<Fallback>,
+}
+
+/// What a model is, as the shader reads it from its entry: above 0.5 when its
+/// probes are hybrid (`probe_is_hybrid`), and 2 or -1 when it is a character
+/// (`probe_is_character`).
+fn model_kind(hybrid: bool, character: bool) -> f32 {
+    match (hybrid, character) {
+        (true, true) => 2.0,
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        (false, false) => 0.0,
+    }
 }
 
 /// Midpoint height above a model's origin for 3D probe sampling, clamped to `[0.4, 1.8]` m.
@@ -2011,6 +2010,7 @@ fn light_objects(
                 continue;
             }
             entry.worked = true;
+            entry.character = model_placed.envmap.is_some();
             entry.at = game_origin;
             let height = state
                 .sample_heights
@@ -2030,7 +2030,7 @@ fn light_objects(
                         entry.valid = false;
                     }
                     entry.raw = probed.light;
-                    entry.direct_scale_target = clamp_char_direct_scale(probed.direct_scale);
+                    entry.direct_scale_target = probed.direct_scale;
                     entry.sun_target = probed.sun;
                     entry.sun2_target = probed.sun2;
                     // Under the baked trial the lightmaps hold the fitted
@@ -2177,8 +2177,9 @@ fn light_objects(
         {
             if entry.valid {
                 // Slot metadata in `.w`:
-                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: hybrid flag.
-                let hybrid_flag = if entry.hybrid { 1.0 } else { 0.0 };
+                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
+                // (`model_kind`).
+                let kind = model_kind(entry.hybrid, entry.character);
                 slot.light = std::array::from_fn(|axis| {
                     entry.now[axis].extend(match axis {
                         0 => 1.0,
@@ -2186,7 +2187,7 @@ fn light_objects(
                         2 => entry.direct_scale_now,
                         3 => entry.sun2_now,
                         4 => entry.room as f32,
-                        5 => hybrid_flag,
+                        5 => kind,
                         _ => 0.0,
                     })
                 });

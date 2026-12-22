@@ -451,7 +451,6 @@ fn tell_shader(
     lighting: Res<LightingMode>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
-    temporal: Option<Res<crate::temporal::Temporal>>,
     primary: crate::scene::PrimaryScene,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
@@ -502,22 +501,7 @@ fn tell_shader(
         } else {
             0
         };
-        let temporal_aa = if temporal.is_some_and(|t| t.used.temporal()) {
-            crate::render_options::TEMPORAL_AA_BIT
-        } else {
-            0
-        };
-        ENHANCED_BIT
-            | linear
-            | pbr
-            | cs
-            | water
-            | ssr
-            | soft
-            | rt_direct
-            | rt_gi
-            | rt_refl
-            | temporal_aa
+        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft | rt_direct | rt_gi | rt_refl
     } else {
         0
     };

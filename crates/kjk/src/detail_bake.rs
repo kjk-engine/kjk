@@ -2112,61 +2112,6 @@ pub fn probes() -> sim::probe::Checks {
                 format!("env_mean={env_mean:?}, op_mean={op_mean:?}"),
             ),
         ),
-        (
-            "unreachable_room_scale_stops_at_saturation_knee",
-            {
-                let eased = |lin: f32| -> f32 {
-                    let s = lin.max(0.0).powf(1.0 / 2.2);
-                    if s <= 0.8 {
-                        s
-                    } else {
-                        0.8 + 0.45 * (1.0 - (-(s - 0.8) / 0.45).exp())
-                    }
-                };
-                // 20% of weighted texels hit by bright lamps (linear 1.2), 80% unlit:
-                // mean saturates near 0.25, well below target 0.484.
-                let saturated_mean = |k: f32| 0.2 * eased(1.2 * k);
-                let (sat_scale, sat_unreach) =
-                    gpu::solve_room_scale(0.5, 6.0, 0.484, 30, saturated_mean);
-                let sat_top = saturated_mean(6.0);
-                let sat_got = saturated_mean(sat_scale);
-                // Reachable room: exact target preserved.
-                let normal_mean = |k: f32| eased(0.25 * k);
-                let (norm_scale, norm_unreach) =
-                    gpu::solve_room_scale(0.5, 6.0, 0.55, 30, normal_mean);
-                // Dark room with zero lamp light: returns least instead of 6.0.
-                let (dark_scale, dark_unreach) =
-                    gpu::solve_room_scale(0.5, 6.0, 0.484, 30, |_| 0.0);
-                // Bright room already above target: returns least, reachable.
-                let (bright_scale, bright_unreach) =
-                    gpu::solve_room_scale(0.5, 6.0, 0.2, 30, normal_mean);
-                // `--fill-stored` on a saturated unreachable room keeps lamp
-                // scale at or below the knee instead of climbing back to 6.0,
-                // letting fill cover the rest of the target shortfall.
-                let fill_mean = |fill: f32, k: f32| 0.2 * eased(1.2 * k + fill) + 0.8 * eased(fill);
-                let (fill_out, fill_scale) =
-                    gpu::solve_fill_and_scale(sat_scale, 0.484, 0.05, 4.0, 30, fill_mean);
-                let fill_after = fill_mean(fill_out, fill_scale);
-                let ok = sat_unreach
-                    && sat_scale > 0.5
-                    && sat_scale < 3.0
-                    && (sat_got - game_render::fitted_lights::UNREACHABLE_KNEE * sat_top).abs() < 1e-3
-                    && !norm_unreach
-                    && (normal_mean(norm_scale) - 0.55).abs() < 1e-4
-                    && dark_unreach
-                    && (dark_scale - 0.5).abs() < 1e-6
-                    && !bright_unreach
-                    && (bright_scale - 0.5).abs() < 1e-6
-                    && fill_scale <= sat_scale + 1e-4
-                    && (fill_after - 0.484).abs() < 1e-3;
-                check(
-                    ok,
-                    format!(
-                        "sat=({sat_scale:.3}, unreach={sat_unreach}, got={sat_got:.4}/top={sat_top:.4}), norm=({norm_scale:.3}, unreach={norm_unreach}), dark=({dark_scale:.3}, unreach={dark_unreach}), bright=({bright_scale:.3}, unreach={bright_unreach}), fill=({fill_out:.3}, scale={fill_scale:.3}, after={fill_after:.4})"
-                    ),
-                )
-            },
-        ),
     ]
 }
 

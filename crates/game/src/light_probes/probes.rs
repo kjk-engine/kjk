@@ -9,8 +9,8 @@
 use bevy::prelude::*;
 
 use super::{
-    AreaProbes, Fallback, MAX_CHAR_DIRECT_SCALE, Pixels, Probe, ProbeSample, RoomProbes, Surface,
-    bake_rooms, clamp_char_direct_scale, without_lamps,
+    AreaProbes, Fallback, Pixels, Probe, ProbeSample, RoomProbes, Surface, bake_rooms, model_kind,
+    without_lamps,
 };
 use crate::lights::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
@@ -31,38 +31,26 @@ pub fn probes() -> Checks {
         ("outside_keeps_flat_ambient", outside_keeps_flat_ambient()),
         ("room_light_direction", room_light_direction()),
         ("fallback_room_brightness", fallback_room_brightness()),
-        ("char_direct_scale_cap", char_direct_scale_cap()),
+        ("characters_are_marked", characters_are_marked()),
     ]
 }
 
-/// Character runtime `direct_scale` stays untouched for normal rooms up to
-/// `MAX_CHAR_DIRECT_SCALE` (2.5) and clamps saturated older bakes (6.0) down
-/// to the cap.
-fn char_direct_scale_cap() -> Result<String, String> {
-    let normal = clamp_char_direct_scale(1.4);
-    let at_cap = clamp_char_direct_scale(MAX_CHAR_DIRECT_SCALE);
-    let blown = clamp_char_direct_scale(6.0);
-    let neg = clamp_char_direct_scale(-0.5);
-    let nan = clamp_char_direct_scale(f32::NAN);
-    // The shader's own copy of the number, read from the source tree.
-    let bindings = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../game_render/src/odyssey_bindings.wesl"
-    );
-    let shader = std::fs::read_to_string(bindings)
-        .map_err(|error| format!("{bindings}: {error}"))?
-        .lines()
-        .find_map(|line| line.strip_prefix("const MAX_CHAR_DIRECT_SCALE: f32 = "))
-        .and_then(|value| value.trim_end().trim_end_matches(';').parse::<f32>().ok());
+/// The shader tells a character from a door or a placeable by the kind in its
+/// entry (`model_kind`), and reads the same number for whether its probes are
+/// hybrid. The four kinds pass both of its tests (`probe_is_hybrid` and
+/// `probe_is_character` in `odyssey_probes.wesl`).
+fn characters_are_marked() -> Result<String, String> {
+    let read = |hybrid: bool, character: bool| {
+        let kind = model_kind(hybrid, character);
+        (kind > 0.5, kind > 1.5 || kind < -0.5)
+    };
+    let all = [(true, true), (true, false), (false, true), (false, false)];
     check(
-        (normal - 1.4).abs() < 1e-6
-            && (at_cap - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
-            && (blown - MAX_CHAR_DIRECT_SCALE).abs() < 1e-6
-            && neg == 0.0
-            && (nan - 1.0).abs() < 1e-6
-            && shader == Some(MAX_CHAR_DIRECT_SCALE),
+        all.iter()
+            .all(|&(hybrid, character)| read(hybrid, character) == (hybrid, character)),
         format!(
-            "normal={normal}, at_cap={at_cap}, blown={blown}, neg={neg}, nan={nan}, in the shader {shader:?}"
+            "{:?}",
+            all.map(|(hybrid, character)| read(hybrid, character))
         ),
     )
 }

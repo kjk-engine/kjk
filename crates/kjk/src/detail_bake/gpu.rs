@@ -1577,7 +1577,7 @@ pub(super) fn bake_lights(
         (&counted, &even_weights),
         (&base, &added),
         &live_target,
-        (Some((ROOM_LEAST, ROOM_MOST)), false),
+        Some((ROOM_LEAST, ROOM_MOST)),
         &stored_level,
     );
     let shown_a: Vec<Vec3> = (0..count)
@@ -1631,10 +1631,7 @@ pub(super) fn bake_lights(
             (&counted, &lit_weights),
             (&sun_light, &lamps_alone),
             &b_target,
-            (
-                Some((options.least.unwrap_or(B_LEAST).min(b_most), b_most)),
-                options.most.is_some(),
-            ),
+            Some((options.least.unwrap_or(B_LEAST), b_most)),
             &stored_level,
         );
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
@@ -1665,7 +1662,7 @@ pub(super) fn bake_lights(
         let fill_most = 4.0f32;
         let mut even_of_room: HashMap<String, (f32, f32)> = HashMap::new();
         for room in &rooms.rooms {
-            if !options.fill_stored || options.no_even || !room.unreachable || room.after >= room.target {
+            if !options.fill_stored || options.no_even || room.scale < b_most || room.after >= room.target {
                 continue;
             }
             let (mut low, mut high) = (0.0f32, 1.0f32);
@@ -1677,7 +1674,7 @@ pub(super) fn bake_lights(
                     high = middle;
                 }
             }
-            let fill = 0.5 * (low + high);
+            let mut fill = 0.5 * (low + high);
             let texels = &texels_of_room[&room.name];
             let weight = texels.iter().map(|&i| lit_weights[i]).sum::<f32>().max(1e-9);
             let mean_of = |fill: f32, scale: f32| {
@@ -1690,14 +1687,28 @@ pub(super) fn bake_lights(
                     .sum::<f32>()
                     / weight
             };
-            let (fill, scale) = solve_fill_and_scale(
-                room.scale,
-                room.target,
-                fill,
-                fill_most,
-                30,
-                mean_of,
-            );
+            let (mut low, mut high) = (0.0f32, b_most);
+            for _ in 0..30 {
+                let middle = 0.5 * (low + high);
+                if mean_of(fill, middle) < room.target {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let scale = 0.5 * (low + high);
+            if mean_of(fill, scale) < room.target - 1e-4 {
+                let (mut low, mut high) = (fill, fill_most);
+                for _ in 0..30 {
+                    let middle = 0.5 * (low + high);
+                    if mean_of(middle, scale) < room.target {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                fill = 0.5 * (low + high);
+            }
             outln!(
                 "    {} takes a stored fill of {fill:.4} (linear) and its lamps x{scale:.3}: its level is {:.4}",
                 room.name,
@@ -2271,14 +2282,9 @@ pub(super) fn bake_lights(
         "  each room: texels, live; a before its scale, a, its scale; b's target, b before its scale, b, its scale"
     );
     for (room, b) in rooms_a.rooms.iter().zip(&rooms_b.rooms) {
-        let note = if b.unreachable {
-            format!(" [unreachable cap={:.4}]", b.cap_mean)
-        } else {
-            String::new()
-        };
         let _ = writeln!(
             report,
-            "    {}: {}, live {:.4}; a {:.4} {:.4} x{:.3}; b {:.4} {:.4} {:.4} x{:.3}{note}",
+            "    {}: {}, live {:.4}; a {:.4} {:.4} x{:.3}; b {:.4} {:.4} {:.4} x{:.3}",
             room.name,
             room.texels,
             room.target,
@@ -3245,52 +3251,6 @@ struct RoomLevel {
     before: f32,
     after: f32,
     scale: f32,
-    /// True when even `most` could not reach `target`, so the solver settled
-    /// at the `UNREACHABLE_KNEE` knee instead of clamping to `most`.
-    unreachable: bool,
-    /// Mean achieved at `most` when `range` is set (for auditing unreachable rooms).
-    cap_mean: f32,
-}
-
-/// Shared saturation-knee solver from `game_render::fitted_lights`.
-pub(crate) use game_render::fitted_lights::solve_room_scale;
-
-/// Solves lamp scale and stored-light fill for an unreachable `--fill-stored`
-/// room. Caps the lamp scale search at `knee_scale` (so saturated lamps do not
-/// climb back to `B_MOST = 6.0`) and lets `fill` make up the remaining
-/// shortfall toward `target`.
-pub(crate) fn solve_fill_and_scale(
-    knee_scale: f32,
-    target: f32,
-    base_fill: f32,
-    fill_most: f32,
-    steps: u32,
-    mean_of: impl Fn(f32, f32) -> f32,
-) -> (f32, f32) {
-    let mut fill = base_fill;
-    let (mut low, mut high) = (0.0f32, knee_scale);
-    for _ in 0..steps {
-        let middle = 0.5 * (low + high);
-        if mean_of(fill, middle) < target {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    let scale = 0.5 * (low + high);
-    if mean_of(fill, scale) < target - 1e-4 {
-        let (mut low, mut high) = (fill, fill_most);
-        for _ in 0..steps {
-            let middle = 0.5 * (low + high);
-            if mean_of(middle, scale) < target {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        fill = 0.5 * (low + high);
-    }
-    (fill, scale)
 }
 
 /// The room a lightmap belongs to: its name before `_lm`. A prop's
@@ -3325,18 +3285,13 @@ fn read_levels(path: Option<&Path>) -> Result<HashMap<String, f32>, String> {
 /// mean stored level is its `target`, within the `range`. A room is the
 /// lightmaps that share its name before `_lm`. With no range, every scale
 /// is 1 and only the levels are reported.
-///
-/// A room whose target even `most` does not reach stops at the knee
-/// (`solve_room_scale`), unless the module states its own `most`
-/// (`data/lights/bake.toml`, `stated`). Such a limit was set by eye, so the
-/// room's lamps go all the way to it.
 fn room_levels(
     maps: &[Stored],
     points: &[Point],
     (counted, weights): (&[usize], &[f32]),
     (base, added): (&[Vec3], &[Vec3]),
     target: &dyn Fn(&[usize]) -> f32,
-    (range, stated): (Option<(f32, f32)>, bool),
+    range: Option<(f32, f32)>,
     level: &dyn Fn(Vec3) -> Vec3,
 ) -> RoomLevels {
     let mut by_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
@@ -3358,11 +3313,25 @@ fn room_levels(
                 / weight
         };
         let live_mean = target(&texels);
-        let (scale, unreachable, cap_mean) = if let Some((least, most)) = range {
-            let (s, u) = solve_room_scale(least, most, live_mean, 30, mean);
-            (if u && stated { most } else { s }, u, mean(most))
+        let scale = if let Some((least, most)) = range {
+            let (mut low, mut high) = (least, most);
+            if mean(high) <= live_mean {
+                high
+            } else if mean(low) >= live_mean {
+                low
+            } else {
+                for _ in 0..30 {
+                    let middle = 0.5 * (low + high);
+                    if mean(middle) < live_mean {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                0.5 * (low + high)
+            }
         } else {
-            (1.0, false, mean(1.0))
+            1.0
         };
         rooms.push(RoomLevel {
             name: name.clone(),
@@ -3371,8 +3340,6 @@ fn room_levels(
             before: mean(1.0),
             after: mean(scale),
             scale,
-            unreachable,
-            cap_mean,
         });
         scale_of_room.insert(name, scale);
     }
