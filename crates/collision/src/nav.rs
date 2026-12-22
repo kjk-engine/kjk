@@ -41,7 +41,7 @@ const WELD: f32 = 0.001;
 /// least `SEAM_OVERLAP` of it, at most `SEAM_RISE` apart in height.
 const SEAM_OFF: f32 = 0.02;
 const SEAM_OVERLAP: f32 = 0.05;
-const SEAM_RISE: f32 = 0.3;
+pub const SEAM_RISE: f32 = 0.3;
 /// The lookup grid's cell (metres).
 const CELL: f32 = 2.0;
 
@@ -511,7 +511,7 @@ impl NavMesh {
         radius: f32,
         walk_radius: f32,
     ) -> NavMesh {
-        Self::build_inner(triangles, radius, walk_radius, true, SEAM_RISE)
+        Self::build_inner(triangles, radius, walk_radius, true, SEAM_RISE).measured(SEAM_RISE)
     }
 
     /// As `build_with_walk_radius`, with seams joined up to `seam_rise`
@@ -526,6 +526,21 @@ impl NavMesh {
         walk_radius: f32,
         seam_rise: f32,
     ) -> NavMesh {
+        Self::build_inner(triangles, radius, walk_radius, true, seam_rise).measured(seam_rise)
+    }
+
+    /// As `build_stepped`, without the walk corners and clearances that
+    /// `compute_clearance_stepped` finds: for a bake that marks the mesh
+    /// next with `mark_measured` or `mark_stepped`, which find them. A
+    /// mesh built so and marked is the same as one built with
+    /// `build_stepped` and marked, and it is measured once instead of
+    /// twice.
+    pub fn build_unmeasured(
+        triangles: &[[Vec3; 3]],
+        radius: f32,
+        walk_radius: f32,
+        seam_rise: f32,
+    ) -> NavMesh {
         Self::build_inner(triangles, radius, walk_radius, true, seam_rise)
     }
 
@@ -533,6 +548,14 @@ impl NavMesh {
     /// used by `kjk collision nav` to verify bit-identical `JaBox` routes.
     pub fn build_ja_only(triangles: &[[Vec3; 3]], radius: f32) -> NavMesh {
         Self::build_inner(triangles, radius, DEFAULT_WALK_RADIUS_M, false, SEAM_RISE)
+            .measured(SEAM_RISE)
+    }
+
+    /// With the walk corners and clearances found, no entity a placeable
+    /// (`compute_clearance_stepped`).
+    fn measured(mut self, seam_rise: f32) -> NavMesh {
+        self.compute_clearance_stepped(&|_| false, seam_rise);
+        self
     }
 
     fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
@@ -732,7 +755,6 @@ impl NavMesh {
         mesh.step_off_ja(&ja_walls, seam_rise);
         mesh.ja_islands = mesh.label_ja();
         mesh.islands = mesh.label();
-        mesh.compute_clearance_stepped(&|_| false, seam_rise);
         mesh
     }
 
@@ -952,6 +974,19 @@ impl NavMesh {
     /// The edges that `bridge` joined count as walls for `JaBox` here, as
     /// they did when the mesh was built.
     pub fn mark_stepped(&mut self, level: &crate::Level, seam_rise: f32) -> usize {
+        self.mark_measured(level, seam_rise, &|_| false)
+    }
+
+    /// As `mark_stepped`, then the walk corners and clearances found with
+    /// `is_placeable` (`compute_clearance_stepped`): the same as
+    /// `mark_stepped` and then `compute_clearance_stepped`, which would
+    /// find them twice.
+    pub fn mark_measured(
+        &mut self,
+        level: &crate::Level,
+        seam_rise: f32,
+        is_placeable: &dyn Fn(u32) -> bool,
+    ) -> usize {
         const SHAPE: crate::Contents = crate::Contents::SHAPE;
         let extents = crate::Extents {
             mins: [-self.radius, -self.radius, 0.45],
@@ -1131,7 +1166,7 @@ impl NavMesh {
             }
             self.islands = self.label();
         }
-        self.compute_clearance_stepped(&|_| false, seam_rise);
+        self.compute_clearance_stepped(is_placeable, seam_rise);
         self.faces
             .iter()
             .filter(|face| !face.steep && (face.entity.is_some() || face.covered))

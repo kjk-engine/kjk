@@ -59,6 +59,12 @@ diagonal edge 5.5 km long then touches about 3 cells for each of its
 such a box nine times (probe `diagonal_edge_nav`). A search still meets
 every edge that can change its answer, so the mesh is the same.
 
+**Measured once.** An area's bake measures the walk corners and the
+clearance of the mesh once, after it marks what stands on it
+(`NavMesh::build_unmeasured` and `NavMesh::mark_measured`). The build and
+the marking each measured it before, and the next step threw that
+away.
+
 **A route.** A* over faces (whole-millimetre costs, ties to the lower
 face), over faces whose entity the caller lets by and not covered (the
 start's and the goal's always: one stands in a doorway, or walks up to a
