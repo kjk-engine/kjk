@@ -2448,6 +2448,135 @@ fn kjk_keeps_the_added_archives_when_the_player_turns_that_on() {
     assert_eq!(folders::keep_download(paths, &other).ok(), Some(None));
 }
 
+/// Starts to move the library to `to` and ends after the first copied file,
+/// as a crash of kjk would.
+fn stop_a_move(kjk: &Kjk, to: &Path) {
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        folders::move_library(kjk.paths(), to, &mut |_| {
+            std::panic::resume_unwind(Box::new(()))
+        })
+    }));
+    assert!(stopped.is_err(), "the move stops");
+}
+
+/// A second move that starts while kjk moves the library is refused, and the
+/// first one ends as if it were alone.
+#[test]
+fn two_library_moves_never_run_at_once() {
+    let kjk = with_alpha("m2-move-twice");
+    let paths = kjk.paths();
+    let count = library_files(&paths.library()).len();
+    let to = kjk.temp.0.join("disk");
+    let mut second = None;
+    let first = folders::move_library(paths, &to, &mut |_| {
+        second.get_or_insert_with(|| folders::move_library(paths, &to, &mut |_| {}));
+    });
+    let refused = second.expect("a second move").expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::BadRequest);
+    assert!(first.expect("moves").is_some());
+    assert_eq!(paths.library(), to);
+    assert_eq!(library_files(&to).len(), count);
+    assert_mods_in(&kjk, &to);
+}
+
+/// kjk moves the library into a folder with files only when its own stopped
+/// move made every one of them. Otherwise it deletes nothing.
+#[test]
+fn a_library_move_deletes_only_its_own_copies() {
+    let kjk = with_alpha("m2-move-own");
+    let paths = kjk.paths();
+    let old = paths.library();
+    let count = library_files(&old).len();
+    let to = kjk.temp.0.join("disk");
+    stop_a_move(&kjk, &to);
+    let mark = fs::read(to.join(".kjk-move")).expect("the mark");
+    let refused = |to: &Path, why: &str| {
+        let error = change_folders(&kjk, Caller::Person, move_to(to)).0;
+        assert_eq!(error.expect_err(why).code, ErrorCode::BadRequest, "{why}");
+        assert_eq!(library_files(&old).len(), count, "{why}");
+    };
+    // The player put a file in the folder of the stopped move.
+    let mine = to.join("mine.txt");
+    fs::write(&mine, "mine").expect("writes");
+    refused(&to, "a file of the player");
+    assert_eq!(fs::read(&mine).ok(), Some(b"mine".to_vec()));
+    fs::remove_file(&mine).expect("deletes");
+    // Marks that this kjk folder did not make.
+    for (n, foreign) in ["{}", "{\"token\":\"move-1\"}", "", "[1]"]
+        .iter()
+        .enumerate()
+    {
+        let folder = kjk.temp.0.join(format!("foreign-{n}"));
+        write_files(
+            &folder,
+            &[(".kjk-move", foreign.as_bytes()), ("a.txt", b"a")],
+        );
+        refused(&folder, foreign);
+        assert!(folder.join("a.txt").exists(), "{foreign}");
+    }
+    // The stopped move can still start again.
+    assert_eq!(fs::read(to.join(".kjk-move")).ok(), Some(mark));
+    // Another program changes the library during the copy, so the move
+    // fails. The player's new file in the folder stays.
+    let extra = old.join("alpha").join("new.txt");
+    let failed = folders::move_library(paths, &to, &mut |step| {
+        if step.stage == "check" {
+            fs::write(&mine, "mine").expect("writes");
+            fs::write(&extra, "new").expect("writes");
+        }
+    });
+    assert!(failed.is_err());
+    assert_eq!(library_files(&to), [mine]);
+    assert!(!to.join(".kjk-move").exists());
+    assert_eq!(library_files(&old).len(), count + 1);
+    assert_mods_in(&kjk, &old);
+}
+
+/// The library, the kjk folder and the new folder are compared by their real
+/// places, so another path to the same folder changes nothing.
+#[cfg(unix)]
+#[test]
+fn a_library_move_sees_other_paths_to_a_folder() {
+    use std::os::unix::fs::symlink;
+    let kjk = with_alpha("m2-move-alias");
+    let paths = kjk.paths();
+    let temp = &kjk.temp.0;
+    let library = temp.join("Disk");
+    let moved = change_folders(&kjk, Caller::Person, move_to(&library)).0;
+    assert!(moved.expect("moves").moved.is_some());
+    let count = library_files(&library).len();
+    // A move that crashed at the wrong moment could leave its mark in the
+    // library.
+    fs::write(library.join(".kjk-move"), "{}").expect("writes");
+    let link = temp.join("link");
+    symlink(&library, &link).expect("links");
+    let into_kjk = temp.join("into-kjk");
+    symlink(paths.mods(), &into_kjk).expect("links");
+    symlink(temp.join("nowhere"), temp.join("dangling")).expect("links");
+    let mut same = vec![link.clone()];
+    // The system does not tell upper case from lower case.
+    if temp.join("disk").exists() {
+        same.push(temp.join("disk"));
+    }
+    for path in same {
+        let changed = change_folders(&kjk, Caller::Person, move_to(&path)).0;
+        let changed = changed.expect("the library is there already");
+        assert_eq!(changed.moved, None, "{}", path.display());
+        assert_eq!(library_files(&library).len(), count);
+    }
+    for path in [
+        link.join(".inner"),
+        into_kjk.join("other"),
+        temp.join("dangling"),
+    ] {
+        let refused = change_folders(&kjk, Caller::Person, move_to(&path)).0;
+        assert!(refused.is_err(), "{}", path.display());
+        assert_eq!(paths.library(), library);
+        assert_eq!(library_files(&library).len(), count);
+    }
+    assert_mods_in(&kjk, &library);
+}
+
 #[test]
 fn the_player_moves_the_library_and_every_profile_follows() {
     let kjk = with_alpha("m2-move-library");
@@ -2463,7 +2592,12 @@ fn the_player_moves_the_library_and_every_profile_follows() {
     assert!(count > 0);
     // A move that stopped half way left its mark and a file in the folder.
     let to = kjk.temp.0.join("big disk").join("library");
-    write_files(&to, &[(".kjk-move", b"{}"), ("half.2da", b"h")]);
+    stop_a_move(&kjk, &to);
+    assert_eq!(library_files(&to).len(), 1);
+    assert_eq!(
+        (paths.library(), library_files(&old).len()),
+        (old.clone(), count)
+    );
     let (changed, stages) = change_folders(&kjk, Caller::Person, move_to(&to));
     let changed = changed.expect("moves the library");
     let moved = changed.moved.clone().expect("the library moved");

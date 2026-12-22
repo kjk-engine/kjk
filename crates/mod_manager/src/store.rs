@@ -20,6 +20,10 @@ pub struct State {
     pub undo: Vec<u64>,
     /// The revisions that `redo` applies again, newest last.
     pub redo: Vec<u64>,
+    /// The token of the library move that runs now, or of the last one when
+    /// it did not end ([`crate::folders`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_move: Option<String>,
 }
 
 impl State {

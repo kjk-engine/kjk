@@ -180,6 +180,12 @@ impl Paths {
         self.mods().join(".lock")
     }
 
+    /// `<kjk>/mods/.move.lock`, which a move of the library keeps until it
+    /// ends.
+    pub fn move_lock(&self) -> PathBuf {
+        self.mods().join(".move.lock")
+    }
+
     /// `<kjk>/mods/running.lock`, which a running game keeps a shared lock
     /// on.
     pub fn running(&self) -> PathBuf {

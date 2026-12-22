@@ -6,21 +6,26 @@
 //! another folder, such as one on a larger disk ([`move_library`]). kjk
 //! copies every file to the new folder and checks each copy. Then it points
 //! every profile at the new folder, and only then does it delete the old
-//! files. A move that fails at any step leaves the library where it was.
+//! files. A move that fails at any step leaves the library where it was. kjk
+//! deletes only files that it copied itself, and it compares folders by
+//! their real places on the disk.
 //!
 //! The copies of the original archives go in `<kjk>/mods/downloads`, which
 //! stays in the kjk folder ([`keep_download`]).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vfs::profile::Profile;
 
 use crate::access::{self, Caller};
 use crate::import::Progress;
 use crate::paths::clean;
+use crate::store::State;
 use crate::{Error, Paths, Result, fsio, live, store};
 
 /// The `settings.json` key of the library folder. kjk uses
@@ -31,9 +36,9 @@ pub const LIBRARY_KEY: &str = "mods.library";
 /// archive, `"true"` or `"false"`. The switch starts off.
 pub const KEEP_DOWNLOADS_KEY: &str = "mods.keep_downloads";
 
-/// The file that marks a folder as the copy of a move that has not ended.
-/// kjk may empty a folder that has it, so that a move that stopped half way
-/// can start again.
+/// The file that marks a folder as the copy of a move that has not ended
+/// ([`Mark`]). A move that stopped half way can start again in the folder
+/// that has its mark.
 const MOVE_MARK: &str = ".kjk-move";
 
 /// The message of the refusal to change the mods folders.
@@ -139,10 +144,10 @@ type LibraryFile = (String, PathBuf, u64);
 /// `.staging`, where kjk prepares a mod before it joins the library. A
 /// library folder that does not exist has no files.
 fn library_files(library: &Path) -> Result<Vec<LibraryFile>> {
-    if !library.exists() {
+    let io = |error| Error::io(library.display(), error);
+    if !library.try_exists().map_err(io)? {
         return Ok(Vec::new());
     }
-    let io = |error| Error::io(library.display(), error);
     crate::import::walk(library)
         .map_err(io)?
         .into_iter()
@@ -154,73 +159,199 @@ fn library_files(library: &Path) -> Result<Vec<LibraryFile>> {
         .collect()
 }
 
-/// Refuses `to` as the new library folder, when it is not a full path, when
-/// it is inside the old library `from` or holds it, when it is inside the
-/// kjk folder but is not `<kjk>/mods/library`, or when it is a folder with
-/// files in it.
-fn check_target(paths: &Paths, from: &Path, to: &Path) -> Result<()> {
+/// The real place of the folder `path`, with its links followed and in the
+/// letter case that the disk has. `path` need not exist.
+fn real(path: &Path) -> Result<PathBuf> {
+    agent_guard::resolved(path).map_err(|_| {
+        Error::bad(format!(
+            "kjk cannot read the folder {}, so the library stays where it is.",
+            path.display()
+        ))
+    })
+}
+
+/// Whether the real places `a` and `b` are the same folder.
+fn same_place(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+        if let (Ok(a), Ok(b)) = (id(a), id(b)) {
+            return a == b;
+        }
+    }
+    a == b
+}
+
+/// Whether the real place `inner` is the folder `outer` or is inside it.
+fn is_in(inner: &Path, outer: &Path) -> bool {
+    inner.ancestors().any(|folder| same_place(folder, outer))
+}
+
+/// Refuses `to` as the new library folder when it is not a full path.
+fn check_plain(to: &Path) -> Result<()> {
     let plain = to.is_absolute()
         && !(to.components()).any(|part| matches!(part, Component::ParentDir | Component::CurDir));
-    if !plain {
-        return Err(Error::bad(format!(
-            "The library folder must be a full path without . or .., and {} is not.",
-            to.display()
-        )));
-    }
-    let (from, to) = (clean(from), clean(to));
-    if to.starts_with(&from) || from.starts_with(&to) {
-        return Err(Error::bad(format!(
-            "The new library folder {} cannot be inside the old one or hold it.",
-            to.display()
-        )));
-    }
-    if to.starts_with(clean(&paths.root)) && to != clean(&paths.default_library()) {
-        return Err(Error::bad(format!(
-            "A library inside the kjk folder must be {}, so kjk refuses {}.",
-            paths.default_library().display(),
-            to.display()
-        )));
-    }
-    let Ok(meta) = fs::metadata(&to) else {
-        return Ok(());
-    };
-    let names: Vec<String> = match meta.is_dir().then(|| fs::read_dir(&to)) {
-        Some(Ok(dir)) => (dir.flatten())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect(),
-        _ => {
-            return Err(Error::bad(format!(
-                "{} is a file, and the library needs a folder.",
-                to.display()
-            )));
-        }
-    };
-    if names.is_empty() || names.iter().any(|name| name == MOVE_MARK) {
+    if plain {
         return Ok(());
     }
     Err(Error::bad(format!(
-        "The folder {} has files in it, so kjk cannot move the library there.",
+        "The library folder must be a full path without . or .., and {} is not.",
         to.display()
-    ))
-    .hint("choose an empty folder or a new one"))
+    )))
 }
 
-/// Deletes what a move that failed copied into `to`. A folder that kjk made
-/// is deleted. A folder that was there before is emptied.
-fn discard(to: &Path, made: bool) {
-    if made {
-        let _ = fs::remove_dir_all(to);
-        return;
+/// Refuses `to` as the new library folder when it is inside the old library
+/// `from` or around it, or when it is inside the kjk folder but is not
+/// `<kjk>/mods/library`.
+fn check_place(paths: &Paths, from: &Path, to: &Path) -> Result<()> {
+    let (real_from, real_to) = (real(from)?, real(to)?);
+    if is_in(&real_to, &real_from) || is_in(&real_from, &real_to) {
+        return Err(Error::bad(format!(
+            "The new library folder {} cannot be inside the old one or around it.",
+            to.display()
+        )));
     }
-    if let Ok(dir) = fs::read_dir(to) {
-        for entry in dir.flatten() {
-            let path = entry.path();
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
+    let default = paths.default_library();
+    if is_in(&real_to, &real(&paths.root)?) && !same_place(&real_to, &real(&default)?) {
+        return Err(Error::bad(format!(
+            "A library inside the kjk folder must be {}, so kjk refuses {}.",
+            default.display(),
+            to.display()
+        )));
+    }
+    Ok(())
+}
+
+/// What the file [`MOVE_MARK`] contains.
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    /// The token of the move, which `state.json` has too
+    /// ([`State::library_move`]).
+    token: String,
+}
+
+/// The token of the mark in the folder `to`, when a move left one there.
+fn read_mark(to: &Path) -> Option<String> {
+    let file = to.join(MOVE_MARK);
+    if !file.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mark: Mark = fsio::read_json(&file).ok()??;
+    Some(mark.token)
+}
+
+/// Writes the token of the move that runs now to `state.json`, or takes it
+/// out. The caller keeps the mods folder's lock.
+fn write_token(paths: &Paths, token: Option<&str>) -> Result<()> {
+    let mut state = State::read(paths)?;
+    state.library_move = token.map(str::to_string);
+    let file = paths.state();
+    fsio::write_json(&file, &state).map_err(|error| Error::io(file.display(), error))
+}
+
+/// Whether the folder `to` has anything that is not a mark or a file with
+/// the name of one of `files`. A link counts as something else.
+fn has_other_files(to: &Path, files: &[LibraryFile]) -> std::io::Result<bool> {
+    let known: BTreeSet<&str> = files.iter().map(|(rel, ..)| rel.as_str()).collect();
+    let mut folders = vec![(String::new(), to.to_path_buf())];
+    while let Some((prefix, folder)) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if kind.is_dir() {
+                folders.push((format!("{rel}/"), entry.path()));
+            } else if !kind.is_file() || (rel != MOVE_MARK && !known.contains(rel.as_str())) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The new library folder while kjk copies the files into it.
+struct Target<'a> {
+    folder: &'a Path,
+    /// The token of this move.
+    token: String,
+    /// Whether kjk made the folder.
+    made: bool,
+}
+
+impl<'a> Target<'a> {
+    /// Marks the folder `to` for the copies of `files`. The folder must be
+    /// new or empty. It may also have the mark of a move that stopped, when
+    /// `state.json` has the same token and the folder has nothing but copies
+    /// of `files`. kjk deletes nothing here.
+    fn claim(paths: &Paths, to: &'a Path, files: &[LibraryFile]) -> Result<Target<'a>> {
+        let io = |error| Error::io(to.display(), error);
+        let made = match fs::metadata(to) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(Error::bad(format!(
+                    "{} is a file, and the library needs a folder.",
+                    to.display()
+                )));
+            }
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(io(error)),
+        };
+        if !made && fs::read_dir(to).map_err(io)?.next().is_some() {
+            let token = State::read(paths)?.library_move;
+            return match token.filter(|token| read_mark(to).as_ref() == Some(token)) {
+                Some(token) if !has_other_files(to, files).map_err(io)? => Ok(Target {
+                    folder: to,
+                    token,
+                    made: false,
+                }),
+                _ => Err(Error::bad(format!(
+                    "The folder {} has files in it, so kjk cannot move the library there.",
+                    to.display()
+                ))
+                .hint("choose an empty folder or a new one")),
             };
         }
+        let token = store::new_id("move-");
+        {
+            let _lock = store::lock(paths)?;
+            write_token(paths, Some(&token))?;
+        }
+        fs::create_dir_all(to).map_err(io)?;
+        let target = Target {
+            folder: to,
+            token,
+            made,
+        };
+        let mark = serde_json::json!({ "token": target.token }).to_string();
+        if let Err(error) = fsio::write_new(&to.join(MOVE_MARK), mark.as_bytes()) {
+            target.remove_folder();
+            return Err(io(error));
+        }
+        Ok(target)
+    }
+
+    /// Whether the folder still has this move's mark.
+    fn is_marked(&self) -> bool {
+        read_mark(self.folder).as_ref() == Some(&self.token)
+    }
+
+    /// Deletes the folder when kjk made it and it is empty.
+    fn remove_folder(&self) {
+        if self.made {
+            let _ = fs::remove_dir(self.folder);
+        }
+    }
+
+    /// Takes back a move that failed: deletes the copies of `files`, the
+    /// mark and the folders that are empty then. Any other file stays.
+    fn discard(&self, files: &[LibraryFile]) {
+        let copies: Vec<PathBuf> = (files.iter())
+            .map(|(rel, ..)| self.folder.join(rel))
+            .collect();
+        delete_files(self.folder, &copies);
+        let _ = fsio::remove_file(&self.folder.join(MOVE_MARK));
+        self.remove_folder();
     }
 }
 
@@ -238,6 +369,8 @@ fn copy_and_check(
         if let Some(parent) = copy.parent() {
             fs::create_dir_all(parent).map_err(io)?;
         }
+        // A stopped move can leave a copy that is read-only.
+        fsio::remove_file(&copy).map_err(io)?;
         fs::copy(path, &copy).map_err(io)?;
         progress(Progress {
             stage: "copy",
@@ -269,11 +402,13 @@ fn copy_and_check(
 
 /// Moves the library to the folder `to` and answers what the move did, or
 /// `None` when the library is there already. kjk refuses the move while kjk
-/// runs, because the game reads the library's files.
+/// runs, because the game reads the library's files. It also refuses a
+/// second move while one runs: this move keeps the lock file
+/// [`Paths::move_lock`] from its first check until its last delete.
 ///
-/// 1. kjk copies every file of the library into `to`, without the lock, and
-///    checks each copy.
-/// 2. Under the lock, kjk refuses the move when the library changed during
+/// 1. kjk copies every file of the library into `to`, without the lock of
+///    the mods folder, and checks each copy.
+/// 2. Under that lock, kjk refuses the move when the library changed during
 ///    the copy. Otherwise it points every profile at `to` and writes the
 ///    new folder to `settings.json`. The move is no revision, because the
 ///    game loads the same files from the new folder.
@@ -284,8 +419,18 @@ pub fn move_library(
     to: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Option<Moved>> {
+    let lock = paths.move_lock();
+    let moving = fsio::Lock::acquire_within(&lock, Duration::ZERO)
+        .map_err(|error| Error::io(lock.display(), error))?;
+    let Some(_moving) = moving else {
+        return Err(Error::bad(
+            "kjk is moving the library already, so a second move cannot start.",
+        )
+        .hint("wait until that move ends"));
+    };
     let from = paths.library();
-    if clean(&from) == clean(to) {
+    check_plain(to)?;
+    if same_place(&real(&from)?, &real(to)?) {
         return Ok(None);
     }
     let running = || {
@@ -295,25 +440,10 @@ pub fn move_library(
     if live::running(paths) {
         return Err(running());
     }
-    check_target(paths, &from, to)?;
-    let made = !to.exists();
-    let io = |error| Error::io(to.display(), error);
-    discard(to, false);
-    fs::create_dir_all(to).map_err(io)?;
-    let copied = (|| -> Result<Vec<LibraryFile>> {
-        fsio::write_json(&to.join(MOVE_MARK), &serde_json::json!({ "from": from })).map_err(io)?;
-        let files = library_files(&from)?;
-        copy_and_check(&files, to, progress)?;
-        Ok(files)
-    })();
-    let files = match copied {
-        Ok(files) => files,
-        Err(error) => {
-            discard(to, made);
-            return Err(error);
-        }
-    };
-    let switched = (|| -> Result<Vec<(String, String)>> {
+    check_place(paths, &from, to)?;
+    let files = library_files(&from)?;
+    let target = Target::claim(paths, to, &files)?;
+    let moved = copy_and_check(&files, to, progress).and_then(|()| {
         let _lock = store::lock(paths)?;
         if live::running(paths) {
             return Err(running());
@@ -322,12 +452,16 @@ pub fn move_library(
             now.len() == files.len()
                 && (now.iter().zip(&files)).all(|(a, b)| (&a.0, a.2) == (&b.0, b.2))
         };
-        if !unchanged(&library_files(&from)?) {
+        if paths.library() != from || !target.is_marked() || !unchanged(&library_files(&from)?) {
             return Err(Error::bad(
                 "Another program changed the library while kjk copied it, so the library stays where it was.",
             )
             .hint("move the library again"));
         }
+        // The mark goes before any file names the new folder, so the folder
+        // that the settings name never has one.
+        let mark = to.join(MOVE_MARK);
+        fsio::remove_file(&mark).map_err(|error| Error::io(mark.display(), error))?;
         let profiles = point_profiles(paths, &from, to)?;
         let settings = (|| -> Result<()> {
             remember_old_library(paths, &from)?;
@@ -343,21 +477,24 @@ pub fn move_library(
             put_back(paths, &profiles);
             return Err(error);
         }
-        let _ = fsio::remove_file(&to.join(MOVE_MARK));
+        let _ = write_token(paths, None);
         let _ = live::write_locked(paths);
         Ok(profiles)
-    })();
-    let profiles = match switched {
+    });
+    let profiles = match moved {
         Ok(profiles) => profiles,
         Err(error) => {
-            discard(to, made);
+            target.discard(&files);
             return Err(error);
         }
     };
+    let old: Vec<PathBuf> = files.iter().map(|(_, path, _)| path.clone()).collect();
+    let left_behind = delete_files(&from, &old);
+    let _ = fs::remove_dir(&from);
     Ok(Some(Moved {
         files: files.len() as u64,
         bytes: files.iter().map(|(_, _, size)| size).sum(),
-        left_behind: delete_old(&from, &files),
+        left_behind,
         profiles: profiles.into_iter().map(|(slug, _)| slug).collect(),
         from,
         to: to.to_path_buf(),
@@ -418,20 +555,16 @@ fn old_libraries(paths: &Paths) -> Vec<PathBuf> {
     found
 }
 
-/// Deletes each old file of `files` and then each old folder that is empty,
-/// deepest first. It answers how many files stayed.
-fn delete_old(from: &Path, files: &[LibraryFile]) -> u64 {
+/// Deletes each file of `files`, and then each folder inside `root` that is
+/// empty because of it, deepest first. It answers how many files stayed.
+fn delete_files(root: &Path, files: &[PathBuf]) -> u64 {
     let mut left = 0;
-    let mut folders = std::collections::BTreeSet::new();
-    for (_, path, _) in files {
+    let mut folders = BTreeSet::new();
+    for path in files {
         if fsio::remove_file(path).is_err() {
             left += 1;
         }
-        let mut folder = path.parent();
-        while let Some(dir) = folder.filter(|dir| dir.starts_with(from)) {
-            folders.insert(dir.to_path_buf());
-            folder = dir.parent();
-        }
+        folders.extend((path.ancestors().skip(1)).take_while(|folder| *folder != root));
     }
     for folder in folders.iter().rev() {
         let _ = fs::remove_dir(folder);
