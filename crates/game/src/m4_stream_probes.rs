@@ -364,7 +364,6 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
     for tick in 1..=100u64 {
         if tick == 10 {
             stepper.queue_activate_cell(
-                &mut slot,
                 CellId(1),
                 CellFrame::at_units(CellId(1), [200, 0, 64]),
                 Level::arena(),
@@ -374,7 +373,6 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         }
         if tick == 30 {
             stepper.queue_activate_cell(
-                &mut slot,
                 CellId(2),
                 CellFrame::at_units(CellId(2), [400, 0, 128]),
                 Level::arena(),
@@ -395,7 +393,7 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         stepper.queue_step(tick, ti, 8, StepReason::Authority);
     }
 
-    let landed = stepper.wait_all();
+    let landed = stepper.wait_all(&mut slot);
     if landed.len() != 100 {
         return Err(format!(
             "M4-15: expected 100 landed ticks, got {}",
