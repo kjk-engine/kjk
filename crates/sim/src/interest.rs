@@ -17,6 +17,7 @@ use crate::snapshot::Snapshot;
 use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
 use crate::universe_band::{Band, fighter_of};
+pub use crate::universe_traveller::take_through;
 
 /// The most cells that one player is sent.
 pub const MAX_SEEN_CELLS: usize = 4;
