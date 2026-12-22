@@ -1,0 +1,56 @@
+# The far view
+
+The far view is everything a player sees but can never reach. Examples are the dunes beyond the last dune, the towers beyond a landing pad, and the trees beyond the trees. The sky is a system of its own, and it holds what never shifts when the player walks.
+
+A person or an AI builds a level's far view by hand, with the tools on this page. Each tool is a `kjk distance` command. kjk Studio runs the same command from its Distance menu, and its agent link and `--cmds` run it with `distance inspect` and `distance check`.
+
+Two tools exist today. They read a level and change nothing in it.
+
+## Inspect
+
+```
+kjk distance inspect tat_m18aa --game k1 --out FOLDER
+```
+
+It reads the original level. With `--profile`, it reads the level with that profile's mods. It writes three files:
+
+- `inspect.png` shows the level from above. It marks where the playable ground ends and where the drawn ground ends. A pink dot is an end of the ground that a standing character can see. An orange dot can be seen only from the top of the highest Force Jump. A larger dot is seen from more of the level. A blue dot is hidden from every place. The right side shows the painted walls around the level and the paths of what flies. The bottom shows the painted walls all the way round, and their horizon again at twice the size.
+- `inspect.md` is the report for reading. It has one table for the edge on each side of the level and one for every model, painted wall and flying thing.
+- `inspect.json` has the same facts for a program, with each place of the edge.
+
+These words have one meaning in all three files:
+
+- **The playable ground** is the walkable floor that joins the module's entry.
+- **Ground** is a mesh whose texture covers at least 5% of the playable ground.
+- **A painted backdrop** is a mesh at least as long as the playable ground, in a room without a walkable floor.
+- **A moving thing** is a mesh in such a room that one of the room's clips moves by more than 1 m.
+- **A thing** is every other mesh.
+- **Shift** is by how many degrees a thing moves against the far sky while a player crosses the whole level.
+- **A bearing** is in degrees counterclockwise from east (+X), as the `camera` command takes it.
+
+Inspect reads the meshes as they are in the files. Under Enhanced lighting the game raises the sand of an area with a `sand_wind` by up to 2 m where nobody walks (`dune_mesh` in `crates/game_render/src/spawn.rs`), and inspect does not show that.
+
+What a placeable or a creature draws is not in the report, because it stands on the playable ground.
+
+## Check
+
+```
+kjk distance check tat_m18aa --game k1 --profile PROFILE.toml --out FOLDER
+```
+
+It runs the game without a window and takes pictures from places that a player can reach. The original is above, and the level with the profile's mods is below. It writes these files:
+
+- `check.jpg` has every place, all the way round.
+- `check-PLACE.jpg` has one place at a larger size, in two halves.
+- `check-PLACE-camera.jpg` has four turns of the game's own camera behind the character, for each place that asks for it.
+- `views/` has every single picture and the log of each run.
+
+The first run chooses the places from the walkable floor and writes them to `places.toml` in the folder. It takes the module's entry, the three places that see farthest over the level, the edge on four sides, and the place that sees least. Edit that file to move, add or remove places. The next run uses the file as it is. `--choose-only` writes the places and takes no pictures. `--only NAME,NAME` takes only some places. `--sheets-only` makes the sheets again from the pictures in `views/`.
+
+The original is drawn with Classic lighting and the profile's side with Enhanced Lightmaps. `--original-lighting` and `--our-lighting` change that. `--our-program` draws the profile's side with another build of kjk. The graphics options are those of kjk's own folder (`KJK_HOME`).
+
+Check does not measure the cost of the far view yet. Measure it with the perf server, with the far view on and off.
+
+## The code
+
+`crates/distance` holds the tools. `area` reads the level, `ground` finds the edge and what can be seen, `inspect` and `map` write the report, `places` chooses the places, and `check` runs the game and makes the sheets with `panorama`. `crates/kjk/src/distance_cli.rs` is the command, and `crates/kjk_studio/src/distance.rs` is the menu and its window.

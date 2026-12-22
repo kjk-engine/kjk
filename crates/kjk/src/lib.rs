@@ -60,6 +60,7 @@ mod talk_run;
 mod texture_export;
 mod floor_bake_cli;
 mod hanging_bake_cli;
+mod distance_cli;
 mod impostor_bake_cli;
 mod sky_ships_cli;
 mod wall_bake_cli;
@@ -746,6 +747,12 @@ enum Command {
         /// The file to write. Without it the tables are printed.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+    },
+    /// The tools of the far view, everything a player sees but can never
+    /// reach (`docs/DISTANCE.md`)
+    Distance {
+        #[command(subcommand)]
+        verb: distance_cli::Verb,
     },
     /// List the seams of a module's rock walls, where one rock wall mesh
     /// ends against another, longest first, each with a camera that looks
@@ -2268,6 +2275,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        Some(Command::Distance { verb }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            distance_cli::run(&discover(), verb, profile.as_deref(), cli.profile)
         }
         Some(Command::RockSeams {
             module,

@@ -1,0 +1,27 @@
+[package]
+name = "distance"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The tools of the far view: what a level draws beyond its playable ground, and pictures of it from the places a player can reach."
+
+# The tools need no renderer of their own, so this crate is no rendering
+# system (docs/SYSTEM-CRATES.md): `kjk distance` runs it, and kjk Studio runs
+# that command.
+
+[dependencies]
+game.workspace = true
+bevy.workspace = true
+vfs.workspace = true
+asset_odyssey.workspace = true
+fonts.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = "1"
+ab_glyph = "0.2.32"
+
+[lints]
+workspace = true

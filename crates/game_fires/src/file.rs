@@ -16,6 +16,7 @@
 //! each place, and which blocks of the box are empty.
 
 use std::collections::BTreeSet;
+#[cfg(feature = "disk-shaders")]
 use std::path::PathBuf;
 
 use bevy::prelude::*;
@@ -129,8 +130,10 @@ pub struct Shimmer {
 pub struct AreaFires {
     /// The fires file they were read from, when it is a file of its own and
     /// not one of a packed mod.
+    #[cfg(feature = "disk-shaders")]
     pub path: Option<PathBuf>,
     /// The names of the volumes' files, in the order of `volumes`.
+    #[cfg(feature = "disk-shaders")]
     pub names: Vec<String>,
     pub volumes: Vec<Volume>,
     pub places: Vec<Place>,
@@ -307,11 +310,13 @@ fn parse(source: &ModSource, relative: &str, scene: &LoadedScene) -> Result<Area
         }
     }
     Ok(AreaFires {
+        #[cfg(feature = "disk-shaders")]
         path: match source {
             ModSource::Dir(root) => Some(root.join(relative)),
             ModSource::Archive(_) => None,
         },
         volumes,
+        #[cfg(feature = "disk-shaders")]
         names,
         places,
         embers: embers(&document),
