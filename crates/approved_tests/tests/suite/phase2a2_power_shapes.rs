@@ -29,8 +29,8 @@ fn knowing(rows: &[u16]) -> Powers {
 /// The rows a set lists are the rows it has, lowest first, and the best row
 /// of a power is the one a search of every row of the table finds. Each case
 /// is the rows a character knows. They cover both ends of the set's words
-/// and the two chains that share a button (proposed 2026-12-22, not yet
-/// approved).
+/// and the two chains that share a button (proposed and approved
+/// 2026-12-22).
 #[test]
 fn a_set_lists_the_rows_it_has() {
     approved_tests::init_stage_plugins();

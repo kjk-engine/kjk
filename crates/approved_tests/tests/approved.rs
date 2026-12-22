@@ -939,7 +939,8 @@ fn statuses_after_reload_in_place() {
 /// characters"`): the lobby's plan given to the world, players seated again
 /// after a load, refusals told to the right player, and the name a line of
 /// a conversation is filled with when players changed seats. Needs
-/// `--features rig`; no installs (proposed 2026-12-21, not yet approved).
+/// `--features rig`; no installs (proposed 2026-12-21, approved
+/// 2026-12-22).
 #[test]
 fn players_own_characters_on_the_host() {
     approved_tests::init_stage_plugins();
@@ -6741,7 +6742,7 @@ fn guests_drive_companions() {
 /// their mirrored lightsaber and robe, and their place in saves and area
 /// changes. The party is lost only when everyone is down. A solo session is
 /// unchanged. The sim alone, no installs
-/// (proposed 2026-12-21, not yet approved).
+/// (proposed 2026-12-21, approved 2026-12-22).
 #[test]
 fn players_own_characters() {
     approved_tests::init_stage_plugins();
