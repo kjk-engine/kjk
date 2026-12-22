@@ -573,6 +573,11 @@ impl NavMesh {
             if (tri_idx & 255) == 0 && crate::task_budget::is_cancelled() {
                 return Self::empty_nav(radius, walk_radius);
             }
+            // A corner that is not a number, or is infinite, makes no face.
+            // Left in, its key would weld it to a real corner at the origin.
+            if !triangle.iter().flatten().all(|value| value.is_finite()) {
+                continue;
+            }
             let mut ids = triangle.map(|p| {
                 let next = points.len() as u32;
                 *vertices.entry(key(p)).or_insert_with(|| {
@@ -585,7 +590,8 @@ impl NavMesh {
             }
             let [a, b, c] = ids.map(|id| points[id as usize]);
             let turn = cross_z(sub(b, a), sub(c, a));
-            if turn.abs() < 1e-6 {
+            // Corners so far apart that the turn overflows make no face.
+            if !turn.is_finite() || turn.abs() < 1e-6 {
                 continue;
             }
             // Steeper than JA's walkable slope: KOTOR calls it floor, but
