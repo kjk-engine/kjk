@@ -145,6 +145,19 @@ impl LoadedProfile {
         Self::from_file_here(path, JediAcademy::On)
     }
 
+    /// The profile that `--profile` names, and its file ([`named_file`]).
+    /// The session keeps the file, because the game reads the profile again
+    /// and stores the player's combat mode in it.
+    pub fn from_flag(
+        named: &Path,
+        manager: Option<&mod_manager::Paths>,
+        here: JediAcademy,
+    ) -> Result<(PathBuf, Arc<Self>), String> {
+        let file = named_file(named, manager);
+        let loaded = Self::from_file_here(&file, here)?;
+        Ok((file, Arc::new(loaded)))
+    }
+
     /// Like [`Self::from_file`], on a computer where Jedi Academy's state is
     /// `here` ([`crate::jedi_academy_here`]). While Jedi Academy is off or
     /// missing, each mod that needs it pauses.
@@ -506,6 +519,14 @@ pub fn for_session(
     profile
         .map(|loaded| loaded.with_jedi_academy(state))
         .transpose()
+}
+
+/// The profile file that `path` names. A bare slug
+/// (`mod_manager::slug::named_by`) names a profile of the mod manager, whose
+/// files are in `manager`.
+pub fn named_file(path: &Path, manager: Option<&mod_manager::Paths>) -> PathBuf {
+    (mod_manager::slug::named_by(path).zip(manager))
+        .map_or_else(|| path.to_path_buf(), |(slug, paths)| paths.profile(&slug))
 }
 
 /// The mod manager's paths, with this program's own way to find the games

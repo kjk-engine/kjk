@@ -357,13 +357,11 @@ pub(crate) fn run(
         saber_rules,
         combat_mode,
     } = args;
-    let profile = match crate::cli_profile::load_flag(profile_flag) {
+    let run_profile = match crate::cli_profile::load_flag_with_file(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let run_profile = profile_flag
-        .zip(profile.as_ref())
-        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let profile = (run_profile.as_ref()).map(|(_, loaded)| std::sync::Arc::clone(loaded));
     let run_bake = bake.clone();
     let Start {
         stage,

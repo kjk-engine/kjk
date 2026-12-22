@@ -45,8 +45,9 @@ pub fn temp_profile_path(
 /// 1. `CleanInstall` (default): `Install` enabled, `Override` and
 ///    `Workshop` explicitly disabled, `project.requires_mods` mounted in
 ///    order, and `project.folder` mounted last.
-/// 2. `BaseProfile(name)`: starts from `base_profile` (required), appends
-///    any missing required mods, and appends `project.folder` last.
+/// 2. `BaseProfile(name)`: starts from `base_profile` (required) with its
+///    Game setup, appends any missing required mods, and appends
+///    `project.folder` last.
 /// 3. `WithInstallOverrides`: `Install`, `Override`, and `Workshop` all
 ///    enabled, followed by required mods and `project.folder` last.
 pub fn build_test_profile(
@@ -58,6 +59,7 @@ pub fn build_test_profile(
         .ok_or_else(|| format!("unknown game key {:?}", project.game))?;
     let mut layers = Vec::new();
     let mut rules_override = None;
+    let mut foundation = Default::default();
 
     match &project.test_play {
         TestPlayMode::CleanInstall => {
@@ -104,6 +106,7 @@ pub fn build_test_profile(
                     .cloned(),
             );
             rules_override = base.rules_override.clone();
+            foundation = base.foundation.clone();
         }
         TestPlayMode::WithInstallOverrides => {
             layers.push(ProfileLayer {
@@ -179,7 +182,7 @@ pub fn build_test_profile(
         game,
         layers,
         rules_override,
-        foundation: Default::default(),
+        foundation,
         manager: Default::default(),
     })
 }

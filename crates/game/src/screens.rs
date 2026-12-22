@@ -92,14 +92,16 @@ pub fn screen_assets() -> Result<GuiAssets, String> {
 /// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on
 /// its shared install): the menu's New Game of it, a session of it. What
 /// character creation chose from is read again; an install that does not
-/// open leaves them as they are. When no mod profile is active, this keeps
-/// cached textures and fonts through `GuiAssets::set_campaign`.
+/// open leaves them as they are. The profile that `campaign` plays now goes
+/// with it (`installs::played`). Without one, this keeps cached textures and
+/// fonts through `GuiAssets::set_campaign`.
 pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
     let Some(assets) = ui.assets.as_mut() else {
         return;
     };
-    if assets.has_active_profile() {
-        set_campaign_with_profile(ui, campaign, None);
+    let profile = crate::installs::played(campaign);
+    if profile.is_some() || assets.has_active_profile() {
+        set_campaign_with_profile(ui, campaign, profile.as_deref());
         return;
     }
     if assets.game == campaign {
@@ -140,30 +142,9 @@ pub fn set_campaign_with_profile(
         return;
     }
     let discovery = crate::discover();
-    let matching = profile.filter(|loaded| loaded.profile.game == campaign);
-    let opened = match matching {
-        Some(loaded) => crate::installs::open_with_profile(&discovery, campaign, loaded, None),
-        None => crate::installs::open(&discovery, campaign),
-    }
-    .and_then(|install| {
-        let base = install.base()?.clone();
-        let digest = install.profile_digest();
-        let skin_base = skin_resolver_with_profile(&discovery, profile, &base.overlay_dirs)?;
-        Ok((install.index.clone(), base, skin_base, digest))
-    });
-    match opened {
-        Ok((index, base, skin_base, digest)) => {
+    match mount_profile(assets, &discovery, campaign, profile) {
+        Ok(()) => {
             info!(target: "ui", campaign = campaign.key(), "the screens read its data");
-            assets.set_profile(campaign, index, base, Some(skin_base), digest);
-            for surface in ui::assets::Surface::ALL {
-                let replacers: Vec<String> = profile
-                    .into_iter()
-                    .flat_map(|loaded| loaded.solved_mods.iter())
-                    .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
-                    .map(|m| m.manifest.id.clone())
-                    .collect();
-                assets.set_surface_replacers(surface, &replacers);
-            }
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
@@ -171,6 +152,39 @@ pub fn set_campaign_with_profile(
                 crate::combat_modes::combat_options_here(profile, &ui.combat_modes, &discovery);
         }
         Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
+    }
+}
+
+/// Moves `assets` to `campaign`'s data with `profile`, and KOTOR 2's skin
+/// with it. When a file of either does not open, `assets` stays as it is.
+fn mount_profile(
+    assets: &mut GuiAssets,
+    discovery: &vfs::Discovery,
+    campaign: vfs::Game,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<(), String> {
+    let install = match profile.filter(|loaded| loaded.profile.game == campaign) {
+        Some(loaded) => crate::installs::open_with_profile(discovery, campaign, loaded, None),
+        None => crate::installs::open(discovery, campaign),
+    }?;
+    let base = install.base()?.clone();
+    let skin = skin_resolver_with_profile(discovery, profile, &base.overlay_dirs)?;
+    let (index, digest) = (install.index.clone(), install.profile_digest());
+    assets.set_profile(campaign, index, base, Some(skin), digest);
+    set_replacers(assets, profile);
+    Ok(())
+}
+
+/// Tells `assets` which mods of `profile` replace each of the game's screens.
+fn set_replacers(assets: &mut GuiAssets, profile: Option<&crate::profile::LoadedProfile>) {
+    for surface in ui::assets::Surface::ALL {
+        let replacers: Vec<String> = profile
+            .into_iter()
+            .flat_map(|loaded| loaded.solved_mods.iter())
+            .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
+            .map(|m| m.manifest.id.clone())
+            .collect();
+        assets.set_surface_replacers(surface, &replacers);
     }
 }
 
@@ -224,15 +238,23 @@ fn skin_resolver_with_profile(
 }
 
 /// The screens' assets on `campaign`'s shared install (its index, base
-/// resolver and talk table: the menu's is KOTOR 1's), skinned (`skinned`).
+/// resolver and talk table: the menu's is KOTOR 1's), skinned (`skinned`),
+/// with the profile that `campaign` plays now. A profile that does not open
+/// leaves the game's own screens.
 fn campaign_screens(campaign: vfs::Game) -> Result<GuiAssets, String> {
     let discovery = crate::discover();
     let install = crate::installs::open(&discovery, campaign)?;
     let base = install.base()?.clone();
-    skinned(
+    let mut assets = skinned(
         GuiAssets::with(install.game, install.index.clone(), base),
         &discovery,
-    )
+    )?;
+    if let Some(profile) = crate::installs::played(campaign)
+        && let Err(why) = mount_profile(&mut assets, &discovery, campaign, Some(&profile))
+    {
+        warn!(target: "ui", campaign = campaign.key(), %why, "the screens leave the profile out");
+    }
+    Ok(assets)
 }
 
 /// The campaign's screens in KOTOR 2's layouts and art: KOTOR 2 is
@@ -249,15 +271,7 @@ pub fn skinned_with_profile(
 ) -> Result<GuiAssets, String> {
     let overlays = assets.resolver().overlay_dirs.clone();
     let base = skin_resolver_with_profile(discovery, profile, &overlays)?;
-    for surface in ui::assets::Surface::ALL {
-        let replacers: Vec<String> = profile
-            .into_iter()
-            .flat_map(|loaded| loaded.solved_mods.iter())
-            .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
-            .map(|m| m.manifest.id.clone())
-            .collect();
-        assets.set_surface_replacers(surface, &replacers);
-    }
+    set_replacers(&mut assets, profile);
     Ok(assets.with_skin(vfs::Game::Kotor2, base))
 }
 

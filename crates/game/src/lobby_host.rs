@@ -131,7 +131,16 @@ pub fn choose(
     let meta = read.as_ref().map(|(_, meta)| meta);
     let game = game_of(meta, read.as_ref().map(|(save, _)| save), campaign);
     let character = meta.and_then(|meta| meta.character.clone()).or(character);
-    let mut assets = ui::assets::GuiAssets::open(discovery, game).ok();
+    let mut assets = crate::installs::open_played(discovery, game)
+        .and_then(|install| {
+            let base = install.base()?.clone();
+            Ok(ui::assets::GuiAssets::with(
+                game,
+                install.index.clone(),
+                base,
+            ))
+        })
+        .ok();
     let save = read.as_ref().map(|(save, _)| save);
     let (summary, companions, current) =
         summarize(save, meta, character.as_ref(), game, assets.as_mut());

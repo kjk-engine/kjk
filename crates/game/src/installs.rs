@@ -190,6 +190,26 @@ pub fn check_ja_assets_requirement(
     Ok(())
 }
 
+/// Refuses to replay a recording that was made with Jedi Academy when
+/// Jedi Academy is not installed and one of the recording's mods needs it.
+/// Without that mod, the replay would differ from the recording. A mod that
+/// requires such a mod is never there alone, so the message names the mod
+/// that needs Jedi Academy itself.
+pub fn check_replay_mods(
+    solved_mods: &[record::SolvedMod],
+    ja_installed: bool,
+) -> Result<(), String> {
+    let needs = (solved_mods.iter()).find(|solved| solved.manifest.needs_jedi_academy());
+    match needs {
+        Some(solved) if !ja_installed => Err(format!(
+            "The recording was made with the mod {:?}, which needs Jedi Academy, and kjk cannot find Jedi Academy (set {}).",
+            solved.manifest.id,
+            Game::JediAcademy.env_var()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
@@ -253,6 +273,56 @@ pub fn open_with_profile_in_store_with_ja(
         Some((loaded.profile.digest(), mount, loaded, store)),
         ja,
     )
+}
+
+/// The profiles that the games play now, at most one for each game.
+static PLAYED: Mutex<Vec<Arc<crate::profile::LoadedProfile>>> = Mutex::new(Vec::new());
+
+/// Tells the readers that no session hands a profile to which profiles the
+/// games play now ([`open_played`]). A run starts with the profile of
+/// `--profile`, or with the active profile of each game. A session then
+/// plays its own profile alone.
+pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    *PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
+}
+
+/// The profile that `game` plays now ([`play_profiles`]).
+pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let profiles = PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let loaded = profiles.iter().find(|loaded| loaded.profile.game == game);
+    loaded.cloned()
+}
+
+/// `game`'s install with the profile that it plays now, for the readers that
+/// no session hands a profile to: the main menu, the character creation, the
+/// music and the movies. A profile that does not open leaves the game alone,
+/// so that the main menu still opens.
+pub fn open_played(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
+    let Some(loaded) = played(game) else {
+        return open(discovery, game);
+    };
+    open_with_profile(discovery, game, &loaded, None).or_else(|why| {
+        bevy::log::warn!(target: "installs", game = game.key(), %why, "the profile does not open, so its mods are left out");
+        open(discovery, game)
+    })
+}
+
+/// Opens the profile of each game that plays one, each on a thread of its
+/// own, so that the main menu changes between the games at once.
+pub fn warm_played() {
+    for game in [Game::Kotor1, Game::Kotor2] {
+        if played(game).is_some() {
+            std::thread::spawn(move || {
+                if let Ok(install) = open_played(&crate::discover(), game) {
+                    let _ = install.base();
+                }
+            });
+        }
+    }
 }
 
 /// Forgets every opened install, so that the next caller reads the files

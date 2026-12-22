@@ -746,7 +746,7 @@ pub fn load_for(
         && let Some(loaded) = &options.profile
     {
         let recorded = loaded.with_jedi_academy(vfs::profile::JediAcademy::On)?;
-        crate::installs::check_ja_assets_requirement(&recorded.solved_mods, ja_installed)?;
+        crate::installs::check_replay_mods(&recorded.solved_mods, ja_installed)?;
     }
     // The mods that need Jedi Academy pause in a session without it.
     let profile = &crate::profile::for_session(

@@ -585,8 +585,8 @@ pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode,
     exec_check_with_discovery(path, format, strict, &discovery)
 }
 
-/// Like [`exec_check`], using an explicit [`vfs::Discovery`] to locate game
-/// installs for stock texture comparisons.
+/// Like [`exec_check`], using an explicit [`vfs::Discovery`] to locate the
+/// game installs that the mods are checked against.
 pub fn exec_check_with_discovery(
     path: &Path,
     format: OutputFormat,
@@ -754,7 +754,7 @@ fn check_single_mod(
         true => Ok(ScriptCheck::skipped(
             "the mod names text lines of another mod. Check the profile to compile them",
         )),
-        false => scripts_checked(&profile, None, &solved, &all_patches),
+        false => scripts_checked(&profile, None, &solved, &all_patches, discovery),
     };
     let scripts = match scripts {
         Ok(scripts) => {
@@ -1212,6 +1212,7 @@ fn check_profile(
         Some(&loaded.base_dir),
         &loaded.solved_mods,
         &patches,
+        discovery,
     ) {
         Ok(scripts) => {
             warnings.extend(scripts.warnings.iter().cloned());
@@ -2110,6 +2111,7 @@ fn scripts_checked(
     base_dir: Option<&Path>,
     mods: &[record::SolvedMod],
     patches: &[(String, RecordPatch)],
+    discovery: &vfs::Discovery,
 ) -> Result<ScriptCheck, String> {
     let game = profile.game;
     let rows = spells_rows(patches);
@@ -2126,18 +2128,16 @@ fn scripts_checked(
     if game == Game::JediAcademy || (scripts == 0 && rows.is_empty() && wasm_rows.is_empty()) {
         return Ok(check);
     }
-    let discovery = kjk_game::discover();
     let Some(found) = discovery.get(game) else {
         return Ok(ScriptCheck::skipped("no {game} install was found"));
     };
-    let install = kjk_game::installs::open(&discovery, game)?;
+    let index = DirIndex::of_install_for(found, profile).map_err(|err| err.to_string())?;
     let mount =
         vfs::profile::ProfileMount::stage(profile.clone(), base_dir, &found.data_root, None)
             .map_err(|err| err.to_string())?;
-    let base = Resolver::base_with_profile(game, &install.index, TextureQuality::High, &mount)
+    let base = Resolver::base_with_profile(game, &index, TextureQuality::High, &mount)
         .map_err(|err| err.to_string())?;
-    let db = record::RecordDB::build(game, &install.index, &base, mods)
-        .map_err(|err| err.to_string())?;
+    let db = record::RecordDB::build(game, &index, &base, mods).map_err(|err| err.to_string())?;
     let merged = match db.global_layer() {
         Some(layer) => base.with_layer(layer),
         None => base.clone(),

@@ -1549,6 +1549,8 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         {
             warn!(target: "mods", "failed to mount view_wasm mods: {err}");
         }
+        // The session's profile alone plays from now on.
+        crate::installs::play_profiles(view_profile.iter().cloned().collect());
         let campaign = level
             .module()
             .and_then(|module| vfs::Game::from_key(&module.game))

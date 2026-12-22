@@ -1524,9 +1524,6 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if let Some(game) = cli.game {
         kjk_game::screens::choose(game);
     }
-    if cli.command.is_none() {
-        kjk_game::screens::open_screens_default();
-    }
     if cli.back_to_menu {
         session_flow::came_back();
     }
@@ -1726,13 +1723,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         // A plain start whose games are not all found, or that never had its
         // setup, opens on the setup.
         None if cli.plain_start() && setup::needed(&discover()) => {
-            let profile = match cli.profile.as_deref() {
-                Some(path) => match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
-                    Ok(None) => unreachable!(),
-                    Err(code) => return code,
-                },
-                None => None,
+            let profile = match cli_profile::load_flag_with_file(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
             play_with_context(
                 "",
@@ -1744,13 +1737,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             )
         }
         None => {
-            let profile = match cli.profile.as_deref() {
-                Some(path) => match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
-                    Ok(None) => unreachable!(),
-                    Err(code) => return code,
-                },
-                None => None,
+            let profile = match cli_profile::load_flag_with_file(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
             if let Some(id) = cli.load {
                 session_flow::load_at_start(id);
@@ -1759,8 +1748,17 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             // the mod manager.
             let active = match &profile {
                 Some(_) => Vec::new(),
-                None => kjk_game::profile::active_profiles(),
+                None => {
+                    let active = kjk_game::profile::active_profiles();
+                    let profiles = active.iter().map(|(_, loaded)| loaded.clone());
+                    installs::play_profiles(profiles.collect());
+                    active
+                }
             };
+            // The main menu's screens open on a thread while the rest starts.
+            // They need the profile, so they wait until it is known.
+            installs::warm_played();
+            kjk_game::screens::open_screens_default();
             play_with_context(
                 cli.cmds.as_deref().unwrap_or(""),
                 cli.headless,

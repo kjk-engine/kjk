@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use kjk_game::profile::LoadedProfile;
+use kjk_game::profile::{LoadedProfile, manager_paths, named_file};
 use serde_json::json;
 use vfs::Game;
 use vfs::profile::{CleanManifest, InstallPurity, check_install_purity};
@@ -40,17 +40,27 @@ pub(crate) enum ProfileCommand {
     Manage(crate::cli_manager::ProfileManage),
 }
 
-/// Shared loader for `--profile` flags across `play`, `host`, `join`, `sim replay`, and `sim view`.
+/// Shared loader for `--profile` flags of the commands that only read the
+/// profile, such as `sim replay` and `sim view`.
 pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>>, ExitCode> {
+    Ok(load_flag_with_file(path)?.map(|(_, loaded)| loaded))
+}
+
+/// Like [`load_flag`], with the profile's file, for the commands that start
+/// the game (`play`, `host`, `join` and the start without a command). The
+/// run plays the profile (`installs::play_profiles`).
+pub(crate) fn load_flag_with_file(
+    path: Option<&Path>,
+) -> Result<Option<(PathBuf, Arc<LoadedProfile>)>, ExitCode> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let path = &slug_path(path);
     let here = kjk_game::jedi_academy_here(&kjk_game::discover());
-    match LoadedProfile::from_file_here(path, here) {
-        Ok(loaded) => {
-            loaded.say_paused(&path.display());
-            Ok(Some(Arc::new(loaded)))
+    match LoadedProfile::from_flag(path, manager_paths().as_ref(), here) {
+        Ok((file, loaded)) => {
+            loaded.say_paused(&file.display());
+            kjk_game::installs::play_profiles(vec![Arc::clone(&loaded)]);
+            Ok(Some((file, loaded)))
         }
         Err(error) => {
             eprintln!("--profile: {error}");
@@ -59,23 +69,13 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
     }
 }
 
-/// The file of `path`. A bare slug (`mod_manager::slug::named_by`) names a
-/// profile of the mod manager.
-pub(crate) fn slug_path(path: &Path) -> PathBuf {
-    match (
-        mod_manager::slug::named_by(path),
-        kjk_game::profile::manager_paths(),
-    ) {
-        (Some(slug), Some(paths)) => paths.profile(&slug),
-        _ => path.to_path_buf(),
-    }
-}
-
 /// Runs a `kjk profile` command. `profile` is the global `--profile` flag.
 pub(crate) fn run(cmd: ProfileCommand, profile: Option<&Path>) -> ExitCode {
     match cmd {
         ProfileCommand::Manage(cmd) => crate::cli_manager::run_profile(cmd, profile),
-        ProfileCommand::Check { path, json } => run_check(&slug_path(&path), json),
+        ProfileCommand::Check { path, json } => {
+            run_check(&named_file(&path, manager_paths().as_ref()), json)
+        }
         ProfileCommand::Purity {
             game,
             manifest,
