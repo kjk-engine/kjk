@@ -1691,13 +1691,21 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Presented::shared(last.clone()),
             vec![last.clone()],
         ));
+        // The first module's resolver, as a later area change hands in its
+        // own. Without it, the video memory pressure system could not read a
+        // texture of the first area again, and dialogue would open the
+        // module's archives on the main thread at its first line.
+        let resolver = (lifecycle.as_ref())
+            .zip(world.level().module())
+            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
+            .map(Arc::new);
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
             body: None,
             level: world.level().clone(),
             scene: false,
-            resolver: None,
+            resolver,
         });
         app.get_resource_or_insert_with(States::default)
             .0
