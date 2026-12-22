@@ -18,6 +18,7 @@ use crate::export::ProfileExport;
 use crate::import::{self, Limits, Progress};
 use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
+use crate::mcp::call_hint;
 use crate::pending::{self, Plan, Reason, Touches};
 use crate::store::{self, Change, Revision, State};
 use crate::{Error, ErrorCode, Paths, Result, folders, fsio, live, scan, untrusted};
@@ -433,7 +434,14 @@ impl Service {
                     state.rev
                 ),
             )
-            .hint("read the changes with kjk mod history, and send the request again"));
+            .hints(
+                "read the changes with kjk mod history, and send the request again",
+                format!(
+                    "{}, then send this call again with \"expect_rev\": {}",
+                    call_hint("history", &[]),
+                    state.rev
+                ),
+            ));
         }
         let now = fsio::now();
         let plan = match approving {
@@ -966,7 +974,8 @@ pub fn bare_name(path: &Path) -> bool {
 
 /// The refusal to approve the plan `id`, because `why`.
 fn refused(id: &str, why: &str) -> Error {
-    Error::bad(format!("The plan {id} cannot be approved, because {why}.")).hint("kjk mod pending")
+    Error::bad(format!("The plan {id} cannot be approved, because {why}."))
+        .hints("kjk mod pending", call_hint("pending", &[]))
 }
 
 /// Who makes a revision.
@@ -1230,10 +1239,16 @@ impl<'a> Work<'a> {
             [slug] => Ok(slug.clone()),
             [] => Err(
                 Error::new(ErrorCode::ProfileNotFound, "no profile is active")
-                    .hint("kjk profile use <slug>, or run kjk once to make the Default profiles"),
+                    .hints(
+                        "kjk profile use <slug>, or run kjk once to make the Default profiles",
+                        "call the tool profile_use with a \"slug\", or ask the player to start kjk once, which makes the Default profiles",
+                    ),
             ),
             _ => Err(Error::bad("both games have an active profile")
-                .hint("add --game k1, --game tsl or --profile <slug>")),
+                .hints(
+                    "add --game k1, --game tsl or --profile <slug>",
+                    "add \"game\": \"k1\", \"game\": \"tsl\" or a \"profile\" to the arguments of this call",
+                )),
         }
     }
 
@@ -1246,7 +1261,7 @@ impl<'a> Work<'a> {
                 ErrorCode::ProfileNotFound,
                 format!("{slug:?} is not a profile slug"),
             )
-            .hint("kjk profile list"));
+            .hints(store::PROFILE_LIST, call_hint("profiles", &[])));
         }
         let text = store::read_profile_text(self.paths, slug)?;
         self.disk.insert(slug.to_string(), text.clone());
@@ -1264,7 +1279,7 @@ impl<'a> Work<'a> {
                 ErrorCode::ProfileNotFound,
                 format!("there is no profile {slug:?}"),
             )
-            .hint("kjk profile list")
+            .hints(store::PROFILE_LIST, call_hint("profiles", &[]))
         })?;
         Profile::from_toml(&text).map_err(|error| Error::bad(format!("profile {slug:?}: {error}")))
     }
@@ -1408,7 +1423,10 @@ impl<'a> Work<'a> {
                     return Err(Error::bad(format!(
                         "{name} is part of the game, so it cannot be removed"
                     ))
-                    .hint(format!("kjk mod disable {name}")));
+                    .hints(
+                        format!("kjk mod disable {name}"),
+                        call_hint("disable", &[("name", json!(name))]),
+                    ));
                 }
                 let removed = p.layers.remove(index).name;
                 p.manager.pins.retain(|pin| *pin != removed);
@@ -1523,7 +1541,10 @@ impl<'a> Work<'a> {
                         "{slug} is the active profile of {}",
                         game.key()
                     ))
-                    .hint("kjk profile use <another profile>, then delete it"));
+                    .hints(
+                        "kjk profile use <another profile>, then delete it",
+                        "call the tool profile_use with the \"slug\" of another profile, then delete this one",
+                    ));
                 }
                 self.profiles.insert(slug.clone(), None);
                 Ok(json!({ "changed": true }))
@@ -1611,7 +1632,8 @@ impl<'a> Work<'a> {
             }
             ModCommand::Restore { rev } => {
                 if *rev > state.rev {
-                    return Err(Error::bad(format!("revision {rev} does not exist yet")));
+                    return Err(Error::bad(format!("revision {rev} does not exist yet"))
+                        .hints("kjk mod history", call_hint("history", &[])));
                 }
                 // The state at `rev` is the `before` of the first later
                 // revision that changed each profile or key.
@@ -1658,15 +1680,16 @@ impl<'a> Work<'a> {
             let (now, then) = pick(change);
             let (now, then) = (moved(now), moved(then));
             if self.text(&slug)? != now {
+                let before = revision.rev.saturating_sub(1);
                 return Err(Error::bad(format!(
                     "the profile {slug} changed after revision {}. kjk cannot {} that revision without losing the later change.",
                     revision.rev,
                     if undo { "undo" } else { "redo" }
                 ))
-                .hint(format!(
-                    "kjk mod restore {}",
-                    revision.rev.saturating_sub(1)
-                )));
+                .hints(
+                    format!("kjk mod restore {before}"),
+                    call_hint("restore", &[("rev", json!(before))]),
+                ));
             }
             self.profiles.insert(slug, then);
         }
@@ -1698,7 +1721,7 @@ impl<'a> Work<'a> {
         {
             return Err(
                 Error::bad(format!("{} has no install option {option:?}", entry.id))
-                    .hint(format!("kjk mod inspect {}", entry.key())),
+                    .hints(format!("kjk mod inspect {}", entry.key()), LISTS_OPTIONS),
             );
         }
         let namespace = option
@@ -1773,8 +1796,30 @@ pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
                 ErrorCode::ModNotFound,
                 format!("the profile {:?} has no mod {name:?}", profile.name),
             )
-            .hint("kjk mod list")
+            .hints("kjk mod list", call_hint("list", &[]))
         })
+}
+
+/// The hint of an MCP call that names an unknown install option.
+const LISTS_OPTIONS: &str =
+    "call the tool library, which lists the install options of each mod in untrusted_metadata";
+
+impl Error {
+    /// This error with the hint to move the mod `name` after the mod `other`.
+    fn move_after(self, name: &str, other: &str) -> Error {
+        let quote = crate::text::quote;
+        self.hints(
+            format!("kjk mod move {} after {}", quote(name), quote(other)),
+            call_hint(
+                "move",
+                &[
+                    ("name", json!(name)),
+                    ("place", json!("after")),
+                    ("other", json!(other)),
+                ],
+            ),
+        )
+    }
 }
 
 fn set_enabled(profile: &mut Profile, name: &str, on: bool) -> Result<()> {
@@ -1847,8 +1892,9 @@ fn set_option(
             "{name} has no install option {}.",
             crate::text::quote(value)
         ))
-        .hint(
+        .hints(
             "kjk mod library --json lists the install options of each mod in untrusted_metadata",
+            LISTS_OPTIONS,
         ));
     }
     layer.namespace = Some(value.to_string());
@@ -1888,11 +1934,7 @@ fn prefer(profile: &mut Profile, base: &Path, name: &str, file: &str) -> Result<
                     "{} is a .kjkmod file, and kjk cannot hide the files of a .kjkmod yet.",
                     layer.name
                 ))
-                .hint(format!(
-                    "kjk mod move {} after {}",
-                    crate::text::quote(name),
-                    crate::text::quote(&layer.name)
-                )));
+                .move_after(name, &layer.name));
             }
             _ => Vec::new(),
         };
@@ -1932,11 +1974,7 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
         return Err(Error::bad(format!(
             "{first} loads after {then} now, so kjk cannot keep {then} after it."
         ))
-        .hint(format!(
-            "kjk mod move {} after {}",
-            crate::text::quote(then),
-            crate::text::quote(first)
-        )));
+        .move_after(then, first));
     }
     let stamps = issues::stamps_of(profile, &mods).expect("both mods are in the profile");
     let manager = &mut profile.manager;
@@ -2057,7 +2095,10 @@ fn find_group(profile: &Profile, name: &str) -> Result<usize> {
                 "the profile has no group {}",
                 crate::text::quote(name)
             ))
-            .hint("kjk mod list --json lists the groups")
+            .hints(
+                "kjk mod list --json lists the groups",
+                "call the tool list, which lists the groups",
+            )
         })
 }
 

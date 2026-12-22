@@ -1094,6 +1094,113 @@ fn mcp_refuses_requests_that_it_cannot_serve() {
     assert_eq!(refused["structuredContent"]["error_code"], "AI_PAUSED");
 }
 
+/// Each change tool builds its command from its arguments. A dry run shows
+/// that without a change.
+/// An MCP client has no command line, so a hint for it names tools and
+/// their arguments.
+#[test]
+fn mcp_hints_name_tools_and_arguments() {
+    let kjk = with_alpha("m2-mcp-hints");
+    kjk.add("beta");
+    let both = [vfs::Game::Kotor1, vfs::Game::Kotor2];
+    store::ensure_defaults(kjk.paths(), &both).expect("makes the Default profiles");
+    let newest = rev(&kjk);
+    let mut mcp = Mcp::new(&kjk, None);
+    for (tool, arguments, hint) in [
+        (
+            "list",
+            json!({}),
+            "add \"game\": \"k1\", \"game\": \"tsl\" or a \"profile\" to the arguments of this call".to_string(),
+        ),
+        (
+            "list",
+            json!({ "profile": "nope" }),
+            "call the tool profiles".into(),
+        ),
+        (
+            "enable",
+            json!({ "name": "nope", "game": "tsl" }),
+            "call the tool list".into(),
+        ),
+        (
+            "enable",
+            json!({ "name": "alpha", "game": "tsl", "expect_rev": 0 }),
+            format!(
+                "call the tool history, then send this call again with \"expect_rev\": {newest}"
+            ),
+        ),
+        (
+            "keep",
+            json!({ "name": "alpha", "place": "after", "other": "beta", "game": "tsl" }),
+            "call the tool move with \"name\": \"alpha\", \"place\": \"after\", \"other\": \"beta\"".into(),
+        ),
+        (
+            "remove",
+            json!({ "name": "override", "game": "tsl" }),
+            "call the tool disable with \"name\": \"override\"".into(),
+        ),
+        (
+            "explain",
+            json!({ "code": "M202", "game": "tsl" }),
+            "call the tool issues".into(),
+        ),
+        (
+            "add",
+            json!({ "path": "nope", "game": "tsl" }),
+            "call the tool library".into(),
+        ),
+        (
+            "group_remove",
+            json!({ "group": "Nope", "game": "tsl" }),
+            "call the tool list, which lists the groups".into(),
+        ),
+        (
+            "pending",
+            json!({ "plan_id": "nope" }),
+            "call the tool pending".into(),
+        ),
+        (
+            "restore",
+            json!({ "rev": 99 }),
+            "call the tool history".into(),
+        ),
+        (
+            "profile_delete",
+            json!({ "slug": "default-tsl" }),
+            "call the tool profile_use with the \"slug\" of another profile, then delete this one".into(),
+        ),
+    ] {
+        let answer = mcp.call(tool, arguments)["structuredContent"].clone();
+        assert_eq!(answer["ok"], false, "{tool}: {answer}");
+        assert_eq!(answer["hint"], json!(hint), "{tool}: {answer}");
+        let message = answer["message"].as_str().expect("a message");
+        assert!(!message.contains("--"), "{tool}: {message}");
+    }
+    // The same refusal on the command line names a command.
+    let error = query::list(&kjk.service, &Target::default()).expect_err("two games");
+    assert_eq!(
+        error.hint.as_deref(),
+        Some("add --game k1, --game tsl or --profile <slug>")
+    );
+    // An argument with a fixed list of values takes no other value, and
+    // move needs the other mod.
+    for (tool, arguments, message) in [
+        (
+            "add",
+            json!({ "path": "nope", "at": "start" }),
+            "The argument at of add must be one of: suggested, end.",
+        ),
+        (
+            "move",
+            json!({ "name": "alpha", "place": "after" }),
+            "The tool move needs the argument other with the places before and after, and takes none with top and bottom.",
+        ),
+    ] {
+        let answer = mcp.call(tool, arguments)["structuredContent"].clone();
+        assert_eq!(answer["message"], message, "{tool}");
+    }
+}
+
 #[test]
 fn mcp_change_tools_take_their_arguments() {
     let kjk = kjk("m2-mcp-args");

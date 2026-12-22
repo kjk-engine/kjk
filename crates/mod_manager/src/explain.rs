@@ -22,6 +22,7 @@ use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use crate::bus::{Service, Target};
 use crate::issues::{FILES_SHOWN, Issue, Severity};
 use crate::library;
+use crate::mcp::call_hint;
 use crate::{Error, ErrorCode, Result, scan, store, untrusted};
 
 /// How many folder entries `explain` reads in one mod, at most.
@@ -175,11 +176,11 @@ fn not_found(slug: &str, code: &str, mods: &[String]) -> Error {
     Error::new(
         ErrorCode::IssueNotFound,
         format!(
-            "The profile {slug} has no issue {}{named}, so read the issues with kjk mod issues, which also runs the full check.",
+            "The profile {slug} has no issue {}{named}, but a new full check can find more issues.",
             untrusted::clean(code)
         ),
     )
-    .hint("kjk mod issues")
+    .hints("kjk mod issues", call_hint("issues", &[]))
 }
 
 /// The files of `issue` that the answer covers: `file` alone when the
@@ -203,7 +204,10 @@ fn asked_files(issue: &Issue, file: Option<&str>) -> Result<Vec<String>> {
                     untrusted::clean(file)
                 ),
             )
-            .hint("kjk mod issues --json lists the files of each issue")
+            .hints(
+                "kjk mod issues --json lists the files of each issue",
+                "call the tool issues, which lists the files of each issue",
+            )
         })
 }
 

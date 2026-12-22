@@ -473,6 +473,19 @@ impl<'a> Server<'a> {
     }
 }
 
+/// A hint to call the tool `tool` with `args`, such as
+/// `call the tool move with "name": "beta", "place": "bottom"`.
+pub(crate) fn call_hint(tool: &str, args: &[(&str, Value)]) -> String {
+    let args: Vec<String> = (args.iter())
+        .map(|(name, value)| format!("\"{name}\": {value}"))
+        .collect();
+    if args.is_empty() {
+        format!("call the tool {tool}")
+    } else {
+        format!("call the tool {tool} with {}", args.join(", "))
+    }
+}
+
 fn failure(id: &Value, fault: Fault) -> Value {
     let mut error = json!({ "code": fault.code, "message": fault.message });
     if let Some(data) = fault.data {
@@ -487,11 +500,15 @@ fn to_value(value: impl Serialize) -> Result<Value> {
 
 /// The result of a tool call: the answer as JSON text, and as structured
 /// content where the version has it. A refusal is a result with `isError`,
-/// so that the AI reads its `error_code` and `hint`.
+/// so that the AI reads its `error_code` and `hint`. The hint names tools
+/// and their arguments.
 fn tool_result(era: Era, answer: Result<Value>) -> Value {
     let (value, refused) = match answer {
         Ok(value) => (ok_json(value), false),
-        Err(error) => (error_json(&error), true),
+        Err(mut error) => {
+            error.hint = error.tool_hint.take().or(error.hint);
+            (error_json(&error), true)
+        }
     };
     let mut result = json!({
         "content": [{ "type": "text", "text": value.to_string() }],
@@ -725,6 +742,16 @@ fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
             return Err(Error::bad(format!(
                 "The argument {name} of {} has the wrong type.",
                 tool.name
+            )));
+        }
+        if let Some(text) = value.as_str()
+            && !arg.choices.is_empty()
+            && !arg.choices.contains(&text)
+        {
+            return Err(Error::bad(format!(
+                "The argument {name} of {} must be one of: {}.",
+                tool.name,
+                arg.choices.join(", ")
             )));
         }
     }
@@ -1035,9 +1062,14 @@ static TOOLS: [Tool; 43] = [
             maybe("other", "The mod to move before or after."),
         ],
         |args| {
+            let to = text::place(&needed(args, "place")?, text_arg(args, "other"));
             Ok(ModCommand::Move {
                 name: needed(args, "name")?,
-                to: text::place(&needed(args, "place")?, text_arg(args, "other"))?,
+                to: to.map_err(|_| {
+                    Error::bad(
+                        "The tool move needs the argument other with the places before and after, and takes none with top and bottom.",
+                    )
+                })?,
             })
         },
     ),

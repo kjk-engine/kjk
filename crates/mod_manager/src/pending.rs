@@ -17,6 +17,7 @@ use vfs::Game;
 
 use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Target};
+use crate::mcp::call_hint;
 use crate::store::{Revision, State};
 use crate::{Error, ErrorCode, Paths, Result, fsio, live, untrusted};
 
@@ -170,7 +171,7 @@ pub fn read(paths: &Paths, id: &str) -> Result<Plan> {
             ErrorCode::PlanNotFound,
             format!("No plan has the ID {}.", crate::text::quote(id)),
         )
-        .hint("kjk mod pending")
+        .hints("kjk mod pending", call_hint("pending", &[]))
     };
     if !crate::slug::is_slug(id) {
         return Err(missing());

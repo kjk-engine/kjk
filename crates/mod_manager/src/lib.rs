@@ -122,6 +122,10 @@ pub struct Error {
     /// The next command to try, when one helps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// The hint in the words of the MCP tools, when `hint` names a command
+    /// or a flag of the command line.
+    #[serde(skip)]
+    pub tool_hint: Option<String>,
     /// The newest revision when the request was refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_rev: Option<u64>,
@@ -136,6 +140,7 @@ impl Error {
             code,
             message: untrusted::clean(&message.into()),
             hint: None,
+            tool_hint: None,
             current_rev: None,
         }
     }
@@ -149,7 +154,17 @@ impl Error {
     /// This error with `hint` as the next command to try.
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(untrusted::clean(&hint.into()));
+        self.tool_hint = None;
         self
+    }
+
+    /// This error with the next step for two kinds of caller. `command` is
+    /// for the command line. `call` is for an MCP client, which calls tools
+    /// and has no flags ([`mcp::call_hint`]).
+    pub fn hints(self, command: impl Into<String>, call: impl Into<String>) -> Error {
+        let mut error = self.hint(command);
+        error.tool_hint = Some(untrusted::clean(&call.into()));
+        error
     }
 
     pub fn bad(message: impl Into<String>) -> Error {

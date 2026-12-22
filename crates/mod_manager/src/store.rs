@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use vfs::Game;
 use vfs::profile::{LayerKind, Profile};
 
+use crate::mcp::call_hint;
 use crate::{Error, ErrorCode, Paths, Result, fsio};
 
 /// `<kjk>/mods/state.json`.
@@ -86,7 +87,8 @@ impl Revision {
         fsio::read_json(&file)
             .map_err(|error| Error::io(file.display(), error))?
             .ok_or_else(|| {
-                Error::bad(format!("revision {rev} does not exist")).hint("kjk mod history")
+                Error::bad(format!("revision {rev} does not exist"))
+                    .hints("kjk mod history", call_hint("history", &[]))
             })
     }
 
@@ -406,6 +408,9 @@ pub fn read_profile_text(paths: &Paths, slug: &str) -> Result<Option<String>> {
     }
 }
 
+/// The command that lists the profiles, as a hint.
+pub(crate) const PROFILE_LIST: &str = "kjk profile list";
+
 /// The profile `slug`.
 pub fn read_profile(paths: &Paths, slug: &str) -> Result<Profile> {
     let text = read_profile_text(paths, slug)?.ok_or_else(|| {
@@ -413,7 +418,7 @@ pub fn read_profile(paths: &Paths, slug: &str) -> Result<Profile> {
             ErrorCode::ProfileNotFound,
             format!("there is no profile {slug:?}"),
         )
-        .hint("kjk profile list")
+        .hints(PROFILE_LIST, call_hint("profiles", &[]))
     })?;
     Profile::from_toml(&text).map_err(|error| Error::bad(format!("profile {slug:?}: {error}")))
 }

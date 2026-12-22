@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::import::{Budget, Inspection, Limits, ModKind, PatchOption, walk};
+use crate::mcp::call_hint;
 use crate::{Error, ErrorCode, Paths, Result, fsio};
 
 /// One mod in the library (`entry.json`).
@@ -328,7 +329,7 @@ pub fn find(paths: &Paths, key: &str) -> Result<Entry> {
             ErrorCode::ModNotFound,
             format!("the library has no mod {key:?}"),
         )
-        .hint("kjk mod library")),
+        .hints("kjk mod library", call_hint("library", &[]))),
         _ => Err(
             Error::bad(format!("the library has several versions of {key:?}"))
                 .hint(format!("name one as {id}@<version>")),

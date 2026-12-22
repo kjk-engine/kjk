@@ -1261,7 +1261,10 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
                 issues::game_name(profile.game)
             ),
         )
-        .hint("kjk installs shows the game folders that kjk finds"));
+        .hints(
+            "kjk installs shows the game folders that kjk finds",
+            "ask the player to choose the game's folder in kjk's setup",
+        ));
     }
     let failed = |error: String| Error::new(ErrorCode::Io, error);
     let loaded =
