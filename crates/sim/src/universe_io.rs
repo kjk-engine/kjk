@@ -485,6 +485,11 @@ pub enum RecordedCellLifecycle {
         cell: CellId,
         steps: [i32; 3],
     },
+    /// The host does not move the players of a cell to the module that a script
+    /// there asked for (`Universe::refuse_module_transition`).
+    RefuseModule {
+        cell: CellId,
+    },
 }
 
 /// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
@@ -610,6 +615,10 @@ impl UniverseRecording {
                             out.u32(*steps as u32);
                         }
                     }
+                    RecordedCellLifecycle::RefuseModule { cell } => {
+                        out.u8(5);
+                        out.u32(cell.0);
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -668,6 +677,9 @@ impl UniverseRecording {
                     4 => lifecycle.push(RecordedCellLifecycle::RebaseFrame {
                         cell: CellId(r.u32()?),
                         steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
+                    }),
+                    5 => lifecycle.push(RecordedCellLifecycle::RefuseModule {
+                        cell: CellId(r.u32()?),
                     }),
                     _ => {
                         return Err(DecodeError::Invalid {
@@ -752,6 +764,11 @@ impl UniverseRecording {
                     }
                     RecordedCellLifecycle::RebaseFrame { cell, steps } => {
                         universe.rebase_frame(*cell, *steps)?;
+                    }
+                    RecordedCellLifecycle::RefuseModule { cell } => {
+                        if !universe.refuse_module_transition(*cell) {
+                            return Err(format!("no script of cell {} asks for a module", cell.0));
+                        }
                     }
                 }
             }

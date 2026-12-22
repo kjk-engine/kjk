@@ -3,9 +3,11 @@
 //!
 //! [`StreamPolicy`] decides. A cell that a player is sent or needs is pinned. A
 //! cell that nobody needs any more goes through the policy's cooldown first, so
-//! it is not loaded again when a player comes back soon. The policy's barrier at
-//! a portal is not used here: in a session with several cells every portal
-//! waits for the players' clients (`sim::Universe::set_portals_wait`).
+//! it is not loaded again when a player comes back soon. When a character waits
+//! for a cell and every place is taken, a cell that is only near a player goes
+//! at once. It is loaded again, and runs when there is room. The policy's
+//! barrier at a portal is not used here: in a session with several cells every
+//! portal waits for the players' clients (`sim::Universe::set_portals_wait`).
 //!
 //! No game mode starts this loop yet. The probes and the city experiment do.
 //!
@@ -136,6 +138,7 @@ impl GameCells {
         known
             .map(|(cell, known)| {
                 let used = used.get(&cell);
+                let near = used.is_some_and(|used| used.is_only_near());
                 CellApproachSample {
                     cell_id: cell,
                     key: known.key.clone(),
@@ -143,7 +146,8 @@ impl GameCells {
                     mandatory_seam_reached: used.is_some_and(|used| used.waited_for),
                     pins: CellKeepAlivePins {
                         occupied_seats: used.is_some_and(|used| used.occupied),
-                        in_a_players_set: used.is_some(),
+                        in_a_players_set: used.is_some() && !near,
+                        near_a_player: near,
                         ..CellKeepAlivePins::default()
                     },
                 }
@@ -209,5 +213,9 @@ impl Cells for GameCells {
     fn not_stored(&mut self, cell: CellId, error: &str) {
         bevy::log::warn!("cell {} still runs: {error}", cell.0);
         self.policy.notify_demotion_refused(cell, self.tick);
+    }
+
+    fn has_no_room(&self, cell: CellId) -> bool {
+        self.policy.has_no_room(cell)
     }
 }

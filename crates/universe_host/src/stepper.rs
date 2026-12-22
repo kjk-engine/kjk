@@ -182,6 +182,12 @@ pub enum UniverseStepCmd {
         cell_id: CellId,
         steps: [i32; 3],
     },
+    /// The host does not move the players of a cell to another module
+    /// (`Universe::refuse_module_transition`).
+    RefuseModule {
+        generation: u64,
+        cell_id: CellId,
+    },
     StepTick {
         generation: u64,
         tick: u64,
@@ -217,6 +223,7 @@ pub enum Tried {
     /// The cell still runs.
     Store,
     MoveOrigin,
+    RefuseModule,
     Step,
 }
 
@@ -363,6 +370,18 @@ impl UniverseStepper {
                 generation: self.generation,
                 cell_id,
                 steps,
+            });
+        }
+    }
+
+    /// Queues that the players of `cell_id` are not moved to the module that a
+    /// script there asked for (`Universe::refuse_module_transition`). The
+    /// recording gets it with the next tick.
+    pub fn queue_refuse_module(&mut self, cell_id: CellId) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(UniverseStepCmd::RefuseModule {
+                generation: self.generation,
+                cell_id,
             });
         }
     }
@@ -529,6 +548,7 @@ fn change_cell<T>(
         Tried::Activate => "activating",
         Tried::Store => "demoting",
         Tried::MoveOrigin => "moving the origin of",
+        Tried::RefuseModule => "refusing the new module of",
         Tried::Step => "stepping",
     };
     let task = format!("{doing} cell {}", cell.0);
@@ -620,6 +640,18 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                         cell: cell_id,
                         steps,
                     });
+                }
+            }
+            UniverseStepCmd::RefuseModule {
+                generation,
+                cell_id,
+            } => {
+                let cell = (generation, cell_id, Tried::RefuseModule);
+                let done = change_cell(&mut current, &evt_tx, cell, |u| {
+                    Ok(u.refuse_module_transition(cell_id))
+                });
+                if done == Some(true) {
+                    pending_lifecycle.push(RecordedCellLifecycle::RefuseModule { cell: cell_id });
                 }
             }
             UniverseStepCmd::StepTick {

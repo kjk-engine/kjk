@@ -184,6 +184,18 @@ pub fn goes_through(
     if own.fighter.as_ref().is_some_and(attacks) {
         return None;
     }
+    leads_on(portal, frames, level, cell, at)
+}
+
+/// The cell on the other side of `portal`, when `at` in `cell` is in the doorway,
+/// or behind it with nothing in between. `level` is the level of `cell`.
+pub(crate) fn leads_on(
+    portal: &Portal,
+    frames: &BTreeMap<CellId, CellFrame>,
+    level: &Level,
+    cell: CellId,
+    at: [f32; 3],
+) -> Option<CellId> {
     let sees = |door| level.sees(None, door, at);
     let passed = || portal.passed(frames, cell, at);
     (portal.crossing_target(cell, at))

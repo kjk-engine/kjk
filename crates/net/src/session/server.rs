@@ -1314,11 +1314,14 @@ impl Server {
     /// for the link, so effects never fill the queue the others need.
     fn tell_effect(&mut self, seat: Seat, message: &Message) {
         let slot = self.connections.get_mut(usize::from(seat.0));
-        if let Some(slot) = slot.and_then(Option::as_mut)
-            && !slot.conn.control_queue.is_empty()
-        {
-            slot.conn.stats.effects_dropped += 1;
-            return;
+        if let Some(slot) = slot.and_then(Option::as_mut) {
+            if slot.conn.hides(message) {
+                return;
+            }
+            if !slot.conn.control_queue.is_empty() {
+                slot.conn.stats.effects_dropped += 1;
+                return;
+            }
         }
         self.tell(seat, message);
     }
@@ -2078,7 +2081,8 @@ impl Server {
                 continue;
             }
             any_remote = true;
-            let effective = effective_every(slot.conn.every, false, self.idle_ticks);
+            let idle_ticks = slot.conn.idle_ticks(self.idle_ticks);
+            let effective = effective_every(slot.conn.every, false, idle_ticks);
             let stagger = if seats > 4 {
                 u64::from(slot.conn.seat.0)
             } else {
@@ -2175,6 +2179,7 @@ impl Server {
             let in_process = in_proc.then_some(in_process_every);
             let base = base_every(&self.config, in_process, peer);
             adapt(connection, now, base);
+            let idle_ticks = connection.idle_ticks(idle_ticks);
             let effective = effective_every(connection.every, in_proc, idle_ticks);
             let stagger = if seats > 4 {
                 u64::from(connection.seat.0)

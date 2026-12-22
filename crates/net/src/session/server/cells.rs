@@ -271,6 +271,23 @@ impl Stay {
         (self.keyframe_at).map_or(NetTime(0), |at| at.plus(KEYFRAME_EVERY_US))
     }
 
+    /// Takes the client's word that it has no snapshot of the cell. Returns
+    /// whether the player is owed a keyframe since then.
+    ///
+    /// A client needs some time to rebuild a keyframe after the last part has
+    /// come, and may say this in between. The host believes it only when the
+    /// next keyframe could start.
+    fn has_nothing(&mut self, now: NetTime) -> bool {
+        let has = self.confirmed.0.map(|(_, tick)| tick);
+        let rebuilds = now < self.keyframe_from()
+            && (self.pinned.as_ref()).is_some_and(|pin| has < Some(pin.state.tick));
+        if self.keyframe_owed || self.large.brings_keyframe() || rebuilds {
+            return false;
+        }
+        self.owe_keyframe();
+        true
+    }
+
     /// Takes the client's word that it has the snapshot of `tick`.
     fn confirm(&mut self, tick: u64, mask: u8) {
         if self
@@ -474,7 +491,10 @@ impl HostCells {
                 continue;
             };
             let doors = self.doors.get(cell).map_or(&[][..], Vec::as_slice);
-            match fits(doors, &now.snapshot) {
+            // A new portal does not send the players away from a cell that has
+            // got more creatures since it began to run.
+            let begins = check.contains(cell) || self.refused.contains(cell);
+            match fits(doors, begins.then_some(&*now.snapshot)) {
                 Ok(()) => {
                     self.refused.remove(cell);
                 }
@@ -996,10 +1016,7 @@ impl Server {
                 continue;
             };
             let Some(tick) = *tick else {
-                if !stay.keyframe_owed && !stay.large.brings_keyframe() {
-                    stay.owe_keyframe();
-                    cells.due = true;
-                }
+                cells.due |= stay.has_nothing(now);
                 continue;
             };
             let began = stay.pinned.as_ref().map_or(0, |pin| pin.state.tick);
@@ -1138,6 +1155,9 @@ impl Server {
         let Some(conn) = slot.and_then(Option::as_mut).map(|slot| &mut slot.conn) else {
             return false;
         };
+        if conn.hides(&message) {
+            return false;
+        }
         // A sound is worth nothing later, so it does not wait for the link.
         let waits = !matches!(message, Message::Sound(_) | Message::Explosion(_));
         let bytes = match conn.switched_cells() {
@@ -1510,6 +1530,13 @@ impl Connection {
     /// Whether the player's client uses the cell form.
     pub(super) fn is_switched(&self) -> bool {
         self.cells.as_ref().is_some_and(|cells| cells.switched)
+    }
+
+    /// For how many ticks nothing has happened for this player. `classic` is
+    /// the number for the cell of the classic form. It says nothing of the
+    /// cells of a player in the cell form (`Target::with_idle` is for them).
+    pub(super) fn idle_ticks(&self, classic: u32) -> u32 {
+        if self.is_switched() { 0 } else { classic }
     }
 
     /// The bytes of a message to this player from a caller who names no cell.

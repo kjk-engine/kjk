@@ -631,6 +631,16 @@ impl Universe {
         (!self.transitions.is_empty()).then(|| self.transitions.remove(0))
     }
 
+    /// Drops what a script of `cell` asked for with `StartNewModule`, because
+    /// the host does not move those players. They play on, and the script has to
+    /// ask again. Returns whether there was a request of `cell` alone. A
+    /// recording has it as `RecordedCellLifecycle::RefuseModule`.
+    pub fn refuse_module_transition(&mut self, cell: CellId) -> bool {
+        let waiting = self.transitions.len();
+        self.transitions.retain(|asked| asked.cell != Some(cell));
+        self.transitions.len() < waiting
+    }
+
     /// Checks line-of-sight across an open portal seam using BOTH cells' static
     /// collision geometry and Step 1 door states (`H9` / `M4-7`).
     pub fn check_cross_seam_los(

@@ -7,6 +7,7 @@ mod places;
 mod rig;
 mod sessions;
 mod times;
+mod waits;
 
 use std::thread;
 
@@ -25,7 +26,13 @@ pub fn groups() -> Vec<Group> {
 
 /// Every session.
 pub fn sessions() -> Vec<Session> {
-    [sessions::SESSIONS, changes::SESSIONS, limits::SESSIONS].concat()
+    [
+        sessions::SESSIONS,
+        changes::SESSIONS,
+        limits::SESSIONS,
+        waits::SESSIONS,
+    ]
+    .concat()
 }
 
 /// Plays `sessions` at the same time, each on its own thread.

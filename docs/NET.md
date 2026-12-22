@@ -432,8 +432,18 @@ needs (`Server::set_interest`).
 - Which cells: `sim::interest` finds them. A player is sent the cell of the
   character, the cell of the craft that the player flies, the cells that the host
   adds as windows, and the cells behind open portals that are at most 30 m from
-  the character. There are at most 4, in this order. The host reads them every 8
-  ticks, after every crossing, and at once when the list of players changes.
+  the character. There are at most 4, in this order. Only the cell for which the
+  character waits goes before the windows, because the character cannot go on
+  without it. The character waits for a cell when it stands in the doorway to it,
+  or has walked on behind that doorway. The host reads the cells every 8 ticks,
+  after every crossing, and at once when the list of players changes.
+- Which cells run: a cell runs while a player is sent it, and while the character
+  of a seat is in it. The character of a player who lost the connection counts
+  too. The game can let fewer cells run at once than the players need (`Cells`).
+  When a character then waits for a cell, the game can store another cell that is
+  only near a player (`Used::is_only_near`). When every cell that runs has to
+  stay, the host tells the game once who waits for which cell
+  (`HostEvent::NoRoom`).
 - Stages: a cell that the host does not run yet is `Preparing`. When it runs, the
   host sends its activation and its keyframe, and the cell is `Sending`. When the
   client reports it with the right check (`CELL_LOADED`), it is `Live`. A cell
@@ -447,7 +457,8 @@ needs (`Server::set_interest`).
 - A fight at a portal: fighters reach each other only in the same cell. Whoever
   is near an enemy at an open portal, or attacks near anybody there, is taken into
   one of its two cells and is kept there until the fight is over
-  (`sim::universe_band`). The gates of a snapshot leave out a portal at which an
+  (`sim::universe_band`). An enemy behind a wall or a closed door does not count.
+  The gates of a snapshot leave out a portal at which an
   enemy keeps the character. The client knows the attacks of its own character,
   and `sim::interest::goes_through` tells it where the character goes. A character
   that was kept, or whose client loaded the cell late, can have left the doorway's
@@ -468,10 +479,33 @@ needs (`Server::set_interest`).
 - Keyframes: a player gets a keyframe of one cell at most every 2 seconds. When
   the snapshot that a player confirmed is older than the last 64 snapshots of the
   cell, the host sends a new keyframe.
+- What a client has to know of keyframes:
+  - A confirmation without a tick says that the client has no snapshot of the
+    cell. The host believes it only when the next keyframe could start, which is
+    2 seconds after the client got the last part of the one before. Until then
+    the client may still be rebuilding that one. A client that lost its
+    snapshots waits for the same time.
+  - The host does not read `CELL_LOADED` for a cell while it still sends parts of
+    that cell's keyframe or of a large difference, and it does not answer. The
+    client therefore sends the message again after each reliable snapshot of the
+    cell (`CELL_PART`).
+  - `CELL_LOADED` names the tick of a snapshot that the client has. When that is
+    not among the last 64 snapshots of the cell, or its check is wrong, the host
+    sends a new keyframe. A client that loads a level slowly names the newest
+    snapshot that it has, and not the first one.
+- Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
+  sends. This is counted for each cell. In the classic form it is counted for the
+  one cell that those players see, and it changes nothing for a player in the
+  cell form.
+- Too large cells: a cell with more than 200 creatures that can fight, or with
+  more than 8 portals, is sent to nobody (`ServerEvent::CellRefused`). The
+  creatures are counted once, when the cell begins to run.
 - Hidden entities: `AddedInterest::hidden` lists for each player the entities that
   the player may not know of. `Server::set_hidden` is told before a player joins,
   so the first keyframe does not name them either. The list works in both forms
-  and also in a session with one cell. It is empty in KOTOR and TSL.
+  and also in a session with one cell. It is empty in KOTOR and TSL. The sounds
+  and the explosions of hidden entities are not sent. A screen that a script opens
+  for a player, and the notices of a mod, are sent as they are.
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not
@@ -482,7 +516,12 @@ needs (`Server::set_interest`).
   most 320 more at the host's loop while a conversation or a menu stops the world.
 - New modules: a script that starts a new module moves everybody. A universe
   whose rule moves only the players in the script's cell is told that this is not
-  possible (`HostEvent::Refused`), and everybody plays on.
+  possible while another player is elsewhere (`HostEvent::Refused`), and everybody
+  plays on. The host then takes the request out of the universe before the next
+  tick, and the recording has that (`RecordedCellLifecycle::RefuseModule`). So the
+  players are not moved later, and the script has to ask again. The conversations,
+  the trades and the pazaak matches of the cell end once, in the tick of the
+  request.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `kjk net host-time` measures the

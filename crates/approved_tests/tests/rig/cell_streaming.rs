@@ -501,6 +501,68 @@ fn a_character_without_a_player_keeps_its_cell() {
     assert_eq!(*host.active(), BTreeSet::from([A, B]));
 }
 
+/// Three cells may run. When a character waits in a doorway to a fourth one, a
+/// cell that is only near a player is stored for it, and that cell comes back
+/// only when there is room. When all three have to stay, nothing is stored, and
+/// the game can say that there is no room.
+#[test]
+fn a_cell_that_a_character_waits_for_goes_first() {
+    let ids: [CellId; 5] = std::array::from_fn(|id| CellId(id as u32));
+    let [a, b, third, near, waited] = ids;
+    let occupied = Used {
+        occupied: true,
+        ..Used::default()
+    };
+    let waited_for = Used {
+        waited_for: true,
+        ..Used::default()
+    };
+    let seen = Used {
+        seen: true,
+        ..Used::default()
+    };
+    for (used, waits, goes) in [
+        (Used::default(), true, true),
+        (Used::default(), false, false),
+        (occupied, true, false),
+        (waited_for, true, false),
+        (seen, true, false),
+    ] {
+        let mut cells = known(&ids, &ids[..3], Box::new(AtOnce(Vec::new())));
+        let mut active = BTreeSet::from([a, b, third]);
+        let behind = if waits { waited_for } else { Used::default() };
+        let needed = BTreeMap::from([
+            (a, occupied),
+            (b, occupied),
+            (third, used),
+            (near, Used::default()),
+            (waited, behind),
+        ]);
+        let mut changes = Vec::new();
+        for tick in 1..=2_000 {
+            for change in cells.choose(tick, &needed, &active) {
+                let (cell, runs) = match change {
+                    CellChange::Activate(new) => (new.cell, true),
+                    CellChange::Store(cell) => (cell, false),
+                    CellChange::MoveOrigin { .. } => panic!("no origin moves"),
+                };
+                match runs {
+                    true => assert!(active.insert(cell)),
+                    false => assert!(active.remove(&cell)),
+                }
+                assert!(active.len() <= 3);
+                changes.push((cell, runs));
+            }
+        }
+        let expected: &[(CellId, bool)] = match goes {
+            true => &[(third, false), (waited, true)],
+            false => &[],
+        };
+        assert_eq!(changes, expected, "{used:?}, waits: {waits}");
+        assert_eq!(cells.has_no_room(waited), waits && !goes);
+    }
+}
+
 /// A load that fails is not tried again. A load that nobody needs any more is
 /// cancelled, and when it finishes all the same, the cell does not run.
 #[test]

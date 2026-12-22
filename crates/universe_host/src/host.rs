@@ -25,7 +25,7 @@ use net::NetTime;
 use net::session::msg::Message;
 use net::session::server::{CellAbout, CellsStep, GroupMove, MAX_WAITING_ACTIONS, Server};
 use sim::action::Action;
-use sim::interest::{AddedInterest, SeatInterest};
+use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
     CellFrame, CellId, CrossingEntry, Level, Seat, Snapshot, StepReason, TickInput, TickRate,
@@ -47,8 +47,19 @@ pub struct Used {
     /// The character of a seat is there. It stays there when its player loses
     /// the connection, and the simulation refuses to store the cell.
     pub occupied: bool,
-    /// The character of a player stands in a doorway to it.
+    /// The character of a player waits for it (`CellInterest::waited_for`).
     pub waited_for: bool,
+    /// A player's craft is there, or a player sees it through a window.
+    pub seen: bool,
+}
+
+impl Used {
+    /// Whether players are sent the cell only because an open doorway to it is
+    /// near, or was. Such a cell can be stored when a character waits for
+    /// another one.
+    pub fn is_only_near(self) -> bool {
+        self == Used::default()
+    }
 }
 
 /// A cell that becomes active.
@@ -64,7 +75,8 @@ pub struct NewCell {
 /// What changes before the next tick.
 pub enum CellChange {
     Activate(Box<NewCell>),
-    /// The cell is stored. The host does not do it while a player uses the cell.
+    /// The cell is stored. The host does not do it while a player uses the cell,
+    /// unless the cell is only near (`Used::is_only_near`).
     Store(CellId),
     /// The origin of the cell moves by so many steps (`Universe::rebase_frame`).
     MoveOrigin {
@@ -96,6 +108,12 @@ pub trait Cells: Send {
     /// that it stores has nothing to do here.
     fn not_stored(&mut self, _cell: CellId, _error: &str) {}
 
+    /// Whether `cell` cannot run, because as many cells run as may, and none of
+    /// them can be stored for it. A game without such a limit always has room.
+    fn has_no_room(&self, _cell: CellId) -> bool {
+        false
+    }
+
     /// Whether an action of a player is taken while somebody holds the game. A
     /// game with mods also lets through the actions of its mods that may.
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
@@ -115,8 +133,14 @@ pub enum HostEvent {
     /// The caller stops this host (`UniverseHost::stop`) and installs the module.
     NewModule { module: String, waypoint: String },
     /// A script wanted to start a new module for some of the players. They stay
-    /// where they are, and everybody plays on.
+    /// where they are, and everybody plays on. The request is gone, so the
+    /// script has to ask again.
     Refused { module: String, why: GroupMove },
+    /// The character of `seat` waits for `cell`, which cannot run.
+    /// Every cell that runs has a character in it, or a player sees it, or a
+    /// character waits for it too. The character goes on when one of them is
+    /// stored.
+    NoRoom { seat: Seat, cell: CellId },
     /// Something to tell a player in words, which only the game has.
     Notice {
         seat: Seat,
@@ -173,10 +197,15 @@ pub struct UniverseHost {
     asks_now: bool,
     /// The cells of the players in the last interest.
     needed: BTreeMap<CellId, Used>,
+    /// The players whose characters wait for a cell in the last interest, each
+    /// with that cell. And those of them whose cell has no room.
+    waits: BTreeSet<(Seat, CellId)>,
+    no_room: BTreeSet<(Seat, CellId)>,
     /// The cells that the server knows.
     described: BTreeSet<CellId>,
     active: BTreeSet<CellId>,
-    refused: Vec<Leaving>,
+    /// The modules that were refused after the last tick.
+    refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
 }
 
@@ -227,6 +256,8 @@ impl UniverseHost {
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
+            waits: BTreeSet::new(),
+            no_room: BTreeSet::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
             refused: Vec::new(),
@@ -453,7 +484,7 @@ impl UniverseHost {
             match tried {
                 Tried::Activate => self.cells.failed(cell, &error),
                 Tried::Store => self.cells.not_stored(cell, &error),
-                Tried::MoveOrigin | Tried::Step => {}
+                Tried::MoveOrigin | Tried::RefuseModule | Tried::Step => {}
             }
             self.events.push_back(HostEvent::Failed { cell, error });
         }
@@ -506,11 +537,18 @@ impl UniverseHost {
         inhabited: &BTreeSet<CellId>,
     ) {
         self.needed.clear();
+        self.waits.clear();
         for cell in inhabited {
             self.needed.entry(*cell).or_default().occupied = true;
         }
-        for cell in interest.iter().flat_map(|seat| &seat.cells) {
-            self.needed.entry(cell.cell).or_default().waited_for |= cell.waited_for;
+        for seat in interest {
+            for cell in &seat.cells {
+                let used = self.needed.entry(cell.cell).or_default();
+                used.waited_for |= cell.waited_for;
+                used.seen |= cell.why != Why::Portal;
+                let waits = cell.waited_for.then_some((seat.seat, cell.cell));
+                self.waits.extend(waits);
+            }
         }
         for cell in self.needed.keys() {
             if !self.described.contains(cell)
@@ -550,24 +588,33 @@ impl UniverseHost {
 
     /// A script starts a new module.
     fn note_leaving(&mut self, server: &Server, leaving: Vec<Leaving>) {
-        for left in &leaving {
-            if self.refused.contains(left) {
-                continue;
-            }
-            let module = left.module.clone();
-            match server.can_move(&left.movers) {
+        let before = std::mem::take(&mut self.refused);
+        for left in leaving {
+            let module = left.module;
+            let why = match server.can_move(&left.movers) {
                 Ok(()) => {
                     self.state = State::Over;
                     self.events.push_back(HostEvent::NewModule {
                         module,
-                        waypoint: left.waypoint.clone(),
+                        waypoint: left.waypoint,
                     });
                     break;
                 }
-                Err(why) => (self.events).push_back(HostEvent::Refused { module, why }),
+                Err(why) => why,
+            };
+            // Otherwise the players of the cell would be moved later, when
+            // nobody expects it. A request for everybody waits for the players
+            // who have no character yet.
+            if let Some(cell) = left.cell {
+                self.stepper.queue_refuse_module(cell);
             }
+            let refused = (module, why);
+            if !before.contains(&refused) {
+                let (module, why) = refused.clone();
+                self.events.push_back(HostEvent::Refused { module, why });
+            }
+            self.refused.push(refused);
         }
-        self.refused = leaving;
     }
 
     /// Holds the players' worlds while somebody pauses the game.
@@ -605,7 +652,9 @@ impl UniverseHost {
                     } = *new;
                     (self.stepper).queue_activate_cell(cell, frame, level, config, digest);
                 }
-                CellChange::Store(cell) if !used.contains_key(&cell) => {
+                CellChange::Store(cell)
+                    if used.get(&cell).is_none_or(|used| used.is_only_near()) =>
+                {
                     self.stepper.queue_demote_cell(cell);
                 }
                 CellChange::Store(_) => {}
@@ -614,6 +663,12 @@ impl UniverseHost {
                 }
             }
         }
+        let full = |(_, cell): &&(Seat, CellId)| self.cells.has_no_room(*cell);
+        let no_room: BTreeSet<_> = self.waits.iter().filter(full).copied().collect();
+        for (seat, cell) in no_room.difference(&self.no_room).copied() {
+            self.events.push_back(HostEvent::NoRoom { seat, cell });
+        }
+        self.no_room = no_room;
     }
 }
 

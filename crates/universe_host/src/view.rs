@@ -22,6 +22,8 @@ pub struct Asks {
 /// A script sends players to another module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leaving {
+    /// Only the players in this cell go. None when all of them do.
+    pub cell: Option<CellId>,
     pub module: String,
     pub waypoint: String,
     /// The seats that go, by rising number.
@@ -95,6 +97,7 @@ impl Viewer {
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .map(|transition| Leaving {
+                    cell: transition.cell,
                     module: transition.module.clone(),
                     waypoint: transition.waypoint.clone(),
                     movers: universe.movers(transition),

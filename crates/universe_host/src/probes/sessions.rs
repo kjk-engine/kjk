@@ -16,6 +16,7 @@ use sim::{CellId, Seat, SimId, Universe};
 
 use super::Session;
 use super::rig::{Rig, Setup, change_world};
+use super::waits::hides_notices;
 
 pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
@@ -204,12 +205,13 @@ fn hidden(probes: &mut Probes) {
     let kept_back: BTreeSet<SimId> = others.difference(&mine).copied().collect();
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
     let named = [A, B].map(|cell| names_beside_rows(&rig, cell, &secret));
+    let quiet = hides_notices(&mut rig, A, &secret);
     rig.end(
         probes,
         "6 hidden entities",
-        "their ids are in no row, no other part and no crossing of any snapshot, and no command of a hidden character is sent",
-        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2],
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}", others.len(), mine.len()),
+        "their ids are in no row, no other part and no crossing of any snapshot, no command of a hidden character is sent, and none of their sounds and explosions",
+        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2] && quiet,
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}; only the other player hears them: {quiet}", others.len(), mine.len()),
     );
 }
 
