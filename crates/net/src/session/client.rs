@@ -604,6 +604,33 @@ impl Play {
     }
 }
 
+/// What came in of a cell's snapshots. A classic session has one cell, so it
+/// has one of these.
+struct Received {
+    ring: ClientRing,
+    /// Seat commands of rebuilt snapshots, by tick.
+    seat_commands: VecDeque<(u64, TickInput)>,
+    reassembly: VecDeque<Reassembly>,
+    /// The large snapshot coming in parts, by its epoch and tick.
+    large: Assembly<(u16, u64)>,
+    resync_asked: bool,
+    /// Frames in a row that named a baseline not held.
+    unbased: u32,
+}
+
+impl Received {
+    fn new(ring: ClientRing) -> Received {
+        Received {
+            ring,
+            seat_commands: VecDeque::new(),
+            reassembly: VecDeque::new(),
+            large: Assembly::default(),
+            resync_asked: false,
+            unbased: 0,
+        }
+    }
+}
+
 /// The connected session.
 struct Session {
     link: Link,
@@ -614,12 +641,7 @@ struct Session {
     rules: Arc<sim::RuleBook>,
     seat: Seat,
     epoch: u16,
-    ring: ClientRing,
-    /// Seat commands of rebuilt snapshots, by tick.
-    seat_commands: VecDeque<(u64, TickInput)>,
-    reassembly: VecDeque<Reassembly>,
-    /// The large snapshot coming in parts, by its epoch and tick.
-    large: Assembly<(u16, u64)>,
+    bases: Received,
     /// The level this side's authority copy is in.
     level: Option<Level>,
     /// The level asked for, not yet provided.
@@ -643,9 +665,6 @@ struct Session {
     acked_through: u64,
     /// Ticks the host reported missed.
     misses: VecDeque<u64>,
-    resync_asked: bool,
-    /// Frames in a row that named a baseline not held.
-    unbased: u32,
     /// The newest snapshot a sent commands frame confirmed.
     confirmed_sent: Option<u64>,
     last_frame: Option<NetTime>,
@@ -852,7 +871,7 @@ impl Client {
         let Some(session) = self.session_mut() else {
             return false;
         };
-        let Some(rebuilt) = session.ring.newest_mut() else {
+        let Some(rebuilt) = session.bases.ring.newest_mut() else {
             return false;
         };
         if rebuilt.parts.mod_components.len() <= 2 {
@@ -895,7 +914,7 @@ impl Client {
     #[cfg(feature = "probes")]
     pub fn seat_command_ticks(&self) -> Vec<u64> {
         self.session().map_or_else(Vec::new, |session| {
-            (session.seat_commands.iter())
+            (session.bases.seat_commands.iter())
                 .map(|(tick, _)| *tick)
                 .collect()
         })
@@ -908,9 +927,9 @@ impl Client {
         };
         let play = session.play.as_ref();
         Memory {
-            ring: session.ring.len(),
-            seat_commands: session.seat_commands.len(),
-            reassembly: session.reassembly.len(),
+            ring: session.bases.ring.len(),
+            seat_commands: session.bases.seat_commands.len(),
+            reassembly: session.bases.reassembly.len(),
             own: play.map_or(0, |play| play.own.len()),
             history: play.map_or(0, |play| play.history.len()),
             held_bytes: session.link.held_bytes(),
@@ -927,6 +946,7 @@ impl Client {
     /// The newest authority snapshot rebuilt.
     pub fn authority(&self) -> Option<&Snapshot> {
         self.session()?
+            .bases
             .ring
             .newest()
             .map(|rebuilt| &*rebuilt.snapshot)
@@ -935,6 +955,7 @@ impl Client {
     /// The newest authority snapshot handle rebuilt.
     pub fn authority_arc(&self) -> Option<Arc<Snapshot>> {
         self.session()?
+            .bases
             .ring
             .newest()
             .map(|rebuilt| rebuilt.snapshot.clone())
@@ -1081,10 +1102,7 @@ impl Client {
             rules: Arc::clone(&self.config.rules),
             seat: Seat(0),
             epoch: 0,
-            ring: ClientRing::new(0, self.ring_size()),
-            seat_commands: VecDeque::new(),
-            reassembly: VecDeque::new(),
-            large: Assembly::default(),
+            bases: Received::new(ClientRing::new(0, self.ring_size())),
             level: None,
             wanted: None,
             install: None,
@@ -1100,8 +1118,6 @@ impl Client {
             idle_cmds: 0,
             acked_through: 0,
             misses: VecDeque::new(),
-            resync_asked: false,
-            unbased: 0,
             confirmed_sent: None,
             last_frame: None,
             kept: self.config.keep.then(Kept::default),
@@ -1189,7 +1205,7 @@ impl Client {
         }
         let rebuilding =
             (session.rebuilding.as_ref()).map(|rebuilding| rebuilding.after.header.tick);
-        let newest = session.ring.newest().map(|newest| newest.tick);
+        let newest = session.bases.ring.newest().map(|newest| newest.tick);
         if newest
             .max(rebuilding)
             .is_some_and(|newest| newest >= fragment.tick)
@@ -1197,33 +1213,34 @@ impl Client {
             return;
         }
         let at = match session
+            .bases
             .reassembly
             .iter()
             .position(|held| held.tick == fragment.tick)
         {
-            Some(at) if session.reassembly[at].count == fragment.count => at,
+            Some(at) if session.bases.reassembly[at].count == fragment.count => at,
             Some(_) => {
                 session.stats.malformed += 1;
                 return;
             }
             None => {
-                if session.reassembly.len() == REASSEMBLY {
-                    session.reassembly.pop_front();
+                if session.bases.reassembly.len() == REASSEMBLY {
+                    session.bases.reassembly.pop_front();
                 }
-                session.reassembly.push_back(Reassembly {
+                session.bases.reassembly.push_back(Reassembly {
                     tick: fragment.tick,
                     count: fragment.count,
                     parts: vec![None; fragment.count],
                 });
-                session.reassembly.len() - 1
+                session.bases.reassembly.len() - 1
             }
         };
-        let held = &mut session.reassembly[at];
+        let held = &mut session.bases.reassembly[at];
         if held.parts[fragment.index].is_none() {
             held.parts[fragment.index] = Some(fragment.bytes.to_vec());
         }
         if held.parts.iter().all(Option::is_some) {
-            let Some(held) = session.reassembly.remove(at) else {
+            let Some(held) = session.bases.reassembly.remove(at) else {
                 return;
             };
             let whole: Vec<u8> = held.parts.into_iter().flatten().flatten().collect();
@@ -1281,17 +1298,17 @@ impl Client {
             return None;
         };
         let header = payload.header;
-        if header.epoch != session.ring.epoch() {
+        if header.epoch != session.bases.ring.epoch() {
             stats.other_epoch += 1;
             return None;
         }
-        if session.ring.holds(&header) {
+        if session.bases.ring.holds(&header) {
             return Some(header.tick);
         }
         let empty = TickInput::default();
         let base = match header.baseline {
             None => &empty,
-            Some(tick) => match seat_commands_at(&session.seat_commands, tick) {
+            Some(tick) => match seat_commands_at(&session.bases.seat_commands, tick) {
                 Some(base) => base,
                 None => {
                     stats.no_baseline += 1;
@@ -1311,10 +1328,10 @@ impl Client {
             since_us: payload.since_us,
             every: payload.every,
             reliable,
-            newest: session.ring.newest().map(|newest| newest.tick),
+            newest: session.bases.ring.newest().map(|newest| newest.tick),
         };
         if allow_beside && self.config.rebuild_beside {
-            match session.ring.begin(header, payload.packed) {
+            match session.bases.ring.begin(header, payload.packed) {
                 Ok(Begun::New { base, .. }) => {
                     let frame = Packed {
                         header,
@@ -1339,7 +1356,7 @@ impl Client {
                 }
             }
         }
-        match (session.ring).receive_read(header, payload.form, payload.packed) {
+        match (session.bases.ring).receive_read(header, payload.form, payload.packed) {
             Ok(rebuilt) => counted(
                 &mut session.stats,
                 &mut session.kept,
@@ -1377,7 +1394,7 @@ impl Client {
             after,
         } = rebuilding;
         let result = thread.wait().unwrap_or_else(|| frame.rebuild());
-        match result.and_then(|rebuilt| session.ring.keep(rebuilt)) {
+        match result.and_then(|rebuilt| session.bases.ring.keep(rebuilt)) {
             Ok(rebuilt) => counted(
                 &mut session.stats,
                 &mut session.kept,
@@ -1472,7 +1489,7 @@ impl Client {
                 self.token = Some(welcome.token);
                 session.rate = TickRate::new(welcome.hz).unwrap_or(TickRate::default());
                 session.epoch = welcome.epoch;
-                session.ring = ClientRing::new(welcome.epoch, session.ring.capacity());
+                session.bases.ring = ClientRing::new(welcome.epoch, session.bases.ring.capacity());
                 let (rtt, rtt_min) = (session.clocks.rtt_us, session.clocks.rtt_min_us);
                 session.clocks = Clocks::new(session.rate, welcome.every, self.config.margins);
                 session.clocks.rtt_us = rtt;
@@ -1503,7 +1520,7 @@ impl Client {
             }) => {
                 if cell != 0 {
                     session.stats.malformed += 1;
-                } else if let Some(bytes) = session.large.take((epoch, tick), &part) {
+                } else if let Some(bytes) = session.bases.large.take((epoch, tick), &part) {
                     let cell = Some((epoch, tick));
                     let bytes = bytes.into();
                     self.take_snapshot(now, Arrived { cell, bytes });
@@ -1519,7 +1536,7 @@ impl Client {
                     return;
                 };
                 let before = tick
-                    .and_then(|tick| session.ring.get(tick))
+                    .and_then(|tick| session.bases.ring.get(tick))
                     .map(|rebuilt| (*rebuilt.snapshot).clone());
                 session.running = false;
                 session.was_held = false;
@@ -1557,7 +1574,7 @@ impl Client {
                 session.last_idle_cmd = None;
                 session.idle_cmds = 0;
                 let held = tick
-                    .and_then(|tick| session.ring.get(tick))
+                    .and_then(|tick| session.bases.ring.get(tick))
                     .map(|rebuilt| (*rebuilt.snapshot).clone());
                 let needs_start = session.play.is_none();
                 if let (Some(held), Some(play)) = (held, session.play.as_mut()) {
@@ -1585,8 +1602,8 @@ impl Client {
                     // commit; the level and a keyframe follow the resume.
                     None => {
                         session.epoch = epoch;
-                        session.ring.begin_epoch(epoch, None);
-                        session.seat_commands.clear();
+                        session.bases.ring.begin_epoch(epoch, None);
+                        session.bases.seat_commands.clear();
                         session.play = None;
                         session.told_loaded = false;
                         self.unsent.clear();
@@ -1806,7 +1823,7 @@ impl Client {
         let State::Connected(session) = &mut self.state else {
             return None;
         };
-        let (Some(level), Some(newest)) = (&session.level, session.ring.newest()) else {
+        let (Some(level), Some(newest)) = (&session.level, session.bases.ring.newest()) else {
             return None;
         };
         let snapshot = newest.snapshot.clone();
@@ -1901,18 +1918,22 @@ impl Client {
         session.install = None;
         session.epoch = epoch;
         // A keyframe asked for in the last epoch never comes in this one.
-        session.resync_asked = false;
+        session.bases.resync_asked = false;
         // The next epoch starts at the install's tick. The commands kept
         // for later ticks are the last epoch's.
-        session.seat_commands.retain(|(kept, _)| *kept == tick);
+        session
+            .bases
+            .seat_commands
+            .retain(|(kept, _)| *kept == tick);
         session.level = Some(level);
-        session.reassembly.clear();
+        session.bases.reassembly.clear();
         let old = session.play.take();
         let loaded = |check| Message::Loaded { epoch, tick, check }.to_bytes();
         let started = match (committed, keyframe) {
             (Some((world, after)), _) => {
                 let check = Check::of(&after.hash());
                 session
+                    .bases
                     .ring
                     .begin_epoch(epoch, Some(Rebuilt::of(after.clone())));
                 session.play = Some(Play::new(world, &after, session.seat));
@@ -1921,12 +1942,12 @@ impl Client {
             }
             (None, Some(keyframe)) => {
                 session.stats.installs_sent += 1;
-                session.ring.begin_epoch(epoch, None);
+                session.bases.ring.begin_epoch(epoch, None);
                 self.take_payload(now, keyframe.read(), true, false);
                 self.play_newest(now)
             }
             (None, None) => {
-                session.ring.begin_epoch(epoch, None);
+                session.bases.ring.begin_epoch(epoch, None);
                 None
             }
         };
@@ -2533,8 +2554,8 @@ impl Session {
 
     /// Asks the host for a keyframe, once until one arrives.
     fn ask_keyframe(&mut self) {
-        if !self.resync_asked {
-            self.resync_asked = true;
+        if !self.bases.resync_asked {
+            self.bases.resync_asked = true;
             self.send(&Message::Resync);
         }
     }
@@ -2570,6 +2591,7 @@ fn tell_loaded(session: &mut Session, loaded: &[u8], unsent: &mut Vec<sim::actio
 /// the host for a keyframe.
 fn rebuild_failed(session: &mut Session, error: CodecError) {
     let cell = session
+        .bases
         .ring
         .newest()
         .and_then(|rebuilt| rebuilt.snapshot.place.as_ref())
@@ -2662,17 +2684,17 @@ fn take_rebuilt(session: &mut Session, after: AfterRebuild) -> u64 {
         reliable,
         newest,
     } = after;
-    session.unbased = 0;
+    session.bases.unbased = 0;
     if header.baseline.is_none() {
-        session.resync_asked = false;
+        session.bases.resync_asked = false;
     }
     let tick = header.tick;
-    match (session.seat_commands).binary_search_by_key(&tick, |(held, _)| *held) {
-        Ok(at) => session.seat_commands[at].1 = commands,
-        Err(at) => session.seat_commands.insert(at, (tick, commands)),
+    match (session.bases.seat_commands).binary_search_by_key(&tick, |(held, _)| *held) {
+        Ok(at) => session.bases.seat_commands[at].1 = commands,
+        Err(at) => session.bases.seat_commands.insert(at, (tick, commands)),
     }
-    while session.seat_commands.len() > SEAT_COMMANDS {
-        session.seat_commands.pop_front();
+    while session.bases.seat_commands.len() > SEAT_COMMANDS {
+        session.bases.seat_commands.pop_front();
     }
     if !reliable {
         session.clocks.sample(now, tick, since_us);
@@ -2705,7 +2727,7 @@ fn next_generation() -> u64 {
 /// The other seats' commands the host used at `tick` (what prediction
 /// repeats for them), and this seat's.
 fn others_at(session: &Session, tick: u64) -> (TickInput, Option<Command>) {
-    let all = seat_commands_at(&session.seat_commands, tick)
+    let all = seat_commands_at(&session.bases.seat_commands, tick)
         .cloned()
         .unwrap_or(TickInput::default());
     let mut others = TickInput::default();
@@ -2726,7 +2748,7 @@ fn observe(session: &mut Session) {
     let Some(play) = session.play.as_ref() else {
         return;
     };
-    let Some(newest) = session.ring.newest() else {
+    let Some(newest) = session.bases.ring.newest() else {
         return;
     };
     let tick = newest.tick;
@@ -2914,7 +2936,7 @@ fn rebase_if_due(session: &mut Session, now: NetTime, every_us: u64) {
     if session.rebaser.busy() {
         return;
     }
-    let (Some(play), Some(newest)) = (session.play.as_ref(), session.ring.newest()) else {
+    let (Some(play), Some(newest)) = (session.play.as_ref(), session.bases.ring.newest()) else {
         return;
     };
     if newest.tick <= play.authority {
@@ -2935,7 +2957,7 @@ fn rebase_if_due(session: &mut Session, now: NetTime, every_us: u64) {
 fn start_rebase(session: &mut Session, now: NetTime) {
     let (Some(play), Some(newest), Some(level)) = (
         session.play.as_ref(),
-        session.ring.newest(),
+        session.bases.ring.newest(),
         session.level.clone(),
     ) else {
         return;
@@ -3336,7 +3358,7 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     // confirms a newer snapshot, with the commands not acked yet. The host
     // deltas against the snapshot confirmed last, and one confirmed long
     // ago leaves this side's ring.
-    let newest = session.ring.newest().map(|newest| newest.tick);
+    let newest = session.bases.ring.newest().map(|newest| newest.tick);
     if made == 0 && newest > session.confirmed_sent {
         send_commands(session);
     }
@@ -3431,12 +3453,12 @@ fn send_commands(session: &mut Session) {
     let Some(play) = session.play.as_mut() else {
         return;
     };
-    let confirmed = session.ring.newest().map(|newest| newest.tick);
+    let confirmed = session.bases.ring.newest().map(|newest| newest.tick);
     if session.last_commands_made == Some(play.made) && confirmed <= session.confirmed_sent {
         return;
     }
     let mut frame = Commands::new(session.epoch, confirmed);
-    frame.confirmed_mask = confirmed_mask(&session.ring, confirmed);
+    frame.confirmed_mask = confirmed_mask(&session.bases.ring, confirmed);
     let first =
         (session.acked_through + 1).max((play.made + 1).saturating_sub(MAX_COMMANDS as u64));
     let mut from = play.made + 1;
@@ -3507,14 +3529,15 @@ const UNBASED_RESYNC: u32 = 16;
 /// than `UNBASED_RESYNC` frames would never be the one the frames name.
 fn lost_baseline(session: &mut Session, baseline: u64) {
     if session
+        .bases
         .ring
         .newest()
         .is_none_or(|newest| baseline > newest.tick)
     {
         return;
     }
-    session.unbased += 1;
-    if session.unbased >= UNBASED_RESYNC {
+    session.bases.unbased += 1;
+    if session.bases.unbased >= UNBASED_RESYNC {
         session.ask_keyframe();
     }
 }
@@ -3525,14 +3548,14 @@ fn lost_baseline(session: &mut Session, baseline: u64) {
 /// client's ring.
 fn confirm_idle(session: &mut Session) {
     let playing = session.running && session.play.as_ref().is_some_and(|play| play.started);
-    let Some(newest) = session.ring.newest().map(|newest| newest.tick) else {
+    let Some(newest) = session.bases.ring.newest().map(|newest| newest.tick) else {
         return;
     };
     if playing || session.confirmed_sent.is_some_and(|sent| sent >= newest) {
         return;
     }
     let mut frame = Commands::new(session.epoch, Some(newest));
-    frame.confirmed_mask = confirmed_mask(&session.ring, Some(newest));
+    frame.confirmed_mask = confirmed_mask(&session.bases.ring, Some(newest));
     let mut payload = Vec::with_capacity(16);
     frame.encode(&mut payload);
     if session
@@ -3568,7 +3591,7 @@ fn present(session: &mut Session, now: NetTime, elapsed: i64) {
 
     let remote = session.clocks.remote_at(now);
     let tick = tick_at(rate, remote);
-    let (before, after) = session.ring.around(tick);
+    let (before, after) = session.bases.ring.around(tick);
     match (before, after) {
         (Some(a), Some(b)) => {
             play.starving = false;

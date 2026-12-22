@@ -153,6 +153,8 @@ pub struct CellPart<'a> {
 /// A large snapshot on its way to a client.
 #[derive(Debug)]
 pub struct Sender {
+    /// The cell the snapshot is of: 0 in a classic session.
+    pub cell: u32,
     pub epoch: u16,
     pub tick: u64,
     /// The joined bytes.
@@ -280,7 +282,7 @@ impl Large {
                 break;
             };
             let message = Message::CellSnapshot(CellPart {
-                cell: 0,
+                cell: sender.cell,
                 epoch: sender.epoch,
                 tick: sender.tick,
                 part,

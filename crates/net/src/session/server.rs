@@ -580,6 +580,53 @@ struct Encoding {
     keyframe: bool,
 }
 
+/// What one player has of a cell's snapshots, and what is on its way. A
+/// classic session has one cell, so a connection has one of these.
+#[derive(Debug, Default)]
+struct BaseState {
+    confirmed: Confirmed,
+    confirmed_mask: u8,
+    pinned: Option<Base>,
+    /// A snapshot waits to go.
+    due: bool,
+    /// The off-lock encode job that runs for this player.
+    encoding: Option<Encoding>,
+    /// Recent per-seat filtered `Parts` sent for `seats > 4` interest culling.
+    sent_views: VecDeque<(u64, Arc<Parts>)>,
+    pinned_view: Option<(u64, Arc<Parts>)>,
+    /// Consecutive budget-skips per entity id in `seats > 4` interest culling.
+    entity_skips: BTreeMap<u32, u8>,
+    /// The player asked for a keyframe, or holds a world the host cannot
+    /// check: its next frame is a keyframe, whatever it confirms meanwhile
+    /// (`owe_keyframe`).
+    keyframe_owed: bool,
+    /// When the last keyframe of this epoch started (`keyframe_waits`).
+    keyframe_at: Option<NetTime>,
+    /// The large snapshots on their way to the player, and what waits for
+    /// them.
+    large: Large,
+}
+
+impl BaseState {
+    /// The player's next frame is a keyframe, and nothing it was sent before
+    /// is a baseline until that keyframe starts (`owe_keyframe`).
+    fn owe_keyframe(&mut self) {
+        self.keyframe_owed = true;
+        self.encoding.take_if(|running| !running.keyframe);
+        self.forget();
+    }
+
+    /// Forgets every baseline and every view that was sent.
+    fn forget(&mut self) {
+        self.confirmed = Confirmed::default();
+        self.confirmed_mask = 0;
+        self.pinned = None;
+        self.sent_views.clear();
+        self.pinned_view = None;
+        self.entity_skips.clear();
+    }
+}
+
 /// One client.
 struct Connection {
     id: u64,
@@ -591,13 +638,7 @@ struct Connection {
     /// Welcome sent; level and keyframe sent (`joined`).
     joined: bool,
     loaded: Option<u16>,
-    confirmed: Confirmed,
-    confirmed_mask: u8,
-    pinned: Option<Base>,
-    /// A snapshot waits to go.
-    due: bool,
-    /// The off-lock encode job that runs for this connection.
-    encoding: Option<Encoding>,
+    bases: BaseState,
     every: u8,
     /// Subsequent fragments of a multi-fragment snapshot delta queued to go
     /// one every `FRAGMENT_PACE_US` so datagrams do not microburst.
@@ -618,11 +659,6 @@ struct Connection {
     /// What the player came with, kept while the lobby lasts: `begin`
     /// checks it again against the credentials of the world started.
     theirs: Option<Credentials>,
-    /// Recent per-seat filtered `Parts` sent for `seats > 4` interest culling.
-    sent_views: VecDeque<(u64, Arc<Parts>)>,
-    pinned_view: Option<(u64, Arc<Parts>)>,
-    /// Consecutive budget-skips per entity id in `seats > 4` interest culling.
-    entity_skips: BTreeMap<u32, u8>,
     /// Reliable control messages waiting for room in `link`'s send window.
     /// Flushed in FIFO order before keyframes, save copies, and mod notices.
     control_queue: VecDeque<Vec<u8>>,
@@ -639,15 +675,6 @@ struct Connection {
     last_notice_drop_log: Option<NetTime>,
     /// Client-only mod display IDs reported over the reliable stream after join.
     client_mods: Vec<String>,
-    /// The player asked for a keyframe, or holds a world the host cannot
-    /// check: its next frame is a keyframe, whatever it confirms meanwhile
-    /// (`owe_keyframe`).
-    keyframe_owed: bool,
-    /// When the last keyframe of this epoch started (`keyframe_waits`).
-    keyframe_at: Option<NetTime>,
-    /// The large snapshots on their way to the player, and what waits for
-    /// them.
-    large: Large,
     /// The player knows only the digest of the modules left before (their
     /// `Stash`), because it was sent a keyframe: it cannot compute an
     /// install's result.
@@ -1544,11 +1571,7 @@ impl Server {
             name: name.clone(),
             joined: false,
             loaded: None,
-            confirmed: Confirmed::default(),
-            confirmed_mask: 0,
-            pinned: None,
-            due: false,
-            encoding: None,
+            bases: BaseState::default(),
             every: base_every(&self.config, self.in_process_every(peer), peer),
             paced_fragments: VecDeque::new(),
             paced_at: now,
@@ -1561,9 +1584,6 @@ impl Server {
             stats: ConnectionStats::default(),
             copies: VecDeque::new(),
             theirs: self.lobby.is_some().then(|| credentials.clone()),
-            sent_views: VecDeque::new(),
-            pinned_view: None,
-            entity_skips: BTreeMap::new(),
             control_queue: VecDeque::new(),
             control_stalled_since: None,
             control_acked: 0,
@@ -1571,9 +1591,6 @@ impl Server {
             dropped_mod_notices: 0,
             last_notice_drop_log: None,
             client_mods: Vec::new(),
-            keyframe_owed: false,
-            keyframe_at: None,
-            large: Large::default(),
             stash_unknown: false,
         };
         // In the lobby the welcome waits for `begin`. A player who joins
@@ -1616,14 +1633,9 @@ impl Server {
             .filter(|slot| !slot.conn.joined)
         {
             slot.conn.joined = true;
-            slot.conn.confirmed = Confirmed::default();
-            slot.conn.confirmed_mask = 0;
+            slot.conn.bases.forget();
             slot.conn.paced_fragments.clear();
-            slot.conn.pinned = None;
-            slot.conn.sent_views.clear();
-            slot.conn.pinned_view = None;
-            slot.conn.entity_skips.clear();
-            slot.conn.due = true;
+            slot.conn.bases.due = true;
             send_control(&mut slot.conn, None, level.clone());
         }
     }
@@ -1659,7 +1671,7 @@ impl Server {
             return;
         }
         if let Some(connection) = self.connection_mut(from) {
-            connection.large.heard(&connection.link);
+            connection.bases.large.heard(&connection.link);
             flush_control(connection, now);
         }
         if let Some(commands) = commands {
@@ -1692,16 +1704,16 @@ impl Server {
             } if theirs == epoch => {
                 // The client may have started from a filtered snapshot, which
                 // is not the host's whole one.
-                let known = lookup_view(connection, tick)
+                let known = lookup_view(&connection.bases, tick)
                     .map(|view| Check::of(&view.hash()))
                     .or_else(|| {
-                        (connection.pinned.as_ref())
+                        (connection.bases.pinned.as_ref())
                             .filter(|pin| pin.stepped.tick == tick)
                             .map(|pin| pin.stepped.check())
                     })
                     .or_else(|| self.ring.get(tick).map(Stepped::check));
                 let newer_confirmed = matches!(
-                    connection.confirmed,
+                    connection.bases.confirmed,
                     Confirmed(Some((at, newer))) if at == epoch && newer >= tick
                 );
                 if known.is_some_and(|known| known != check) {
@@ -1710,33 +1722,34 @@ impl Server {
                     // own client gates its steps, and a reload's install
                     // never agrees, I30 P13).
                     owe_keyframe(connection);
-                    connection.due = true;
+                    connection.bases.due = true;
                     self.events
                         .push_back(ServerEvent::InstallDiffers { peer: from, epoch });
                 } else if known.is_some() {
-                    self.ring.confirm(&mut connection.confirmed, epoch, tick);
-                    connection.large.base_arrived();
+                    self.ring
+                        .confirm(&mut connection.bases.confirmed, epoch, tick);
+                    connection.bases.large.base_arrived();
                 } else if !newer_confirmed {
                     // The host no longer has the snapshot, so nobody can say
                     // whether the player's world is right.
                     owe_keyframe(connection);
-                    connection.due = true;
+                    connection.bases.due = true;
                 }
                 connection.loaded = Some(epoch);
-                connection.large.committed();
+                connection.bases.large.committed();
                 self.events
                     .push_back(ServerEvent::Loaded { peer: from, epoch });
             }
             // The player asked before it had the keyframe on its way.
-            Message::Resync if connection.large.brings_keyframe() => {}
+            Message::Resync if connection.bases.large.brings_keyframe() => {}
             Message::Resync => {
                 // What waits behind a difference in parts is made against
                 // it, so the keyframe then follows both.
-                if connection.large.behind.is_empty() {
-                    connection.large.cancel();
+                if connection.bases.large.behind.is_empty() {
+                    connection.bases.large.cancel();
                 }
                 owe_keyframe(connection);
-                connection.due = true;
+                connection.bases.due = true;
             }
             Message::Choose { pick, swap } if lobby == Some(Lobby::Gathering) => {
                 let slot = usize::from(connection.seat.0);
@@ -1786,21 +1799,24 @@ impl Server {
         if commands.epoch == epoch
             && let Some(tick) = commands.confirmed
         {
-            let advanced = self.ring.confirm(&mut connection.confirmed, epoch, tick);
-            if advanced || connection.confirmed == Confirmed(Some((epoch, tick))) {
-                connection.confirmed_mask = commands.confirmed_mask;
+            let advanced = self
+                .ring
+                .confirm(&mut connection.bases.confirmed, epoch, tick);
+            if advanced || connection.bases.confirmed == Confirmed(Some((epoch, tick))) {
+                connection.bases.confirmed_mask = commands.confirmed_mask;
             }
             // By the pin's own tick: a keyframe that took seconds is older
             // than the ring.
-            if (connection.pinned.as_ref()).is_some_and(|pin| tick >= pin.stepped.tick) {
-                connection.large.base_arrived();
+            if (connection.bases.pinned.as_ref()).is_some_and(|pin| tick >= pin.stepped.tick) {
+                connection.bases.large.base_arrived();
             }
             if connection
+                .bases
                 .pinned
                 .as_ref()
                 .is_some_and(|pin| pin.stepped.tick < tick && self.ring.get(tick).is_some())
             {
-                connection.pinned = None;
+                connection.bases.pinned = None;
             }
         }
 
@@ -2050,10 +2066,10 @@ impl Server {
                 && ((was_idle && idle_ticks == 0 && !in_proc)
                     || (tick + stagger).is_multiple_of(u64::from(effective)))
             {
-                connection.due = true;
+                connection.bases.due = true;
                 // No delta goes while the player waits for a large
                 // snapshot, so the report goes by itself.
-                if !connection.large.base_ready() && connection.paced_fragments.is_empty() {
+                if !connection.bases.large.base_ready() && connection.paced_fragments.is_empty() {
                     connection.reported_ahead = false;
                     attach_clock_report(connection, &mut self.scratch);
                     connection.reported_ahead = true;
@@ -2147,27 +2163,30 @@ impl Server {
             if !connection.joined {
                 continue;
             }
-            connection.due = false;
-            connection.encoding = None;
+            connection.bases.due = false;
+            connection.bases.encoding = None;
             connection.paced_fragments.clear();
             // Reports of commands before the stop mean nothing after.
             connection.report = ClockReport::default();
             connection.report_due = false;
-            let filter_view = newest_filtered || !connection.sent_views.is_empty();
-            let already_holds = (connection.confirmed == Confirmed(Some((epoch, newest.tick)))
+            let filter_view = newest_filtered || !connection.bases.sent_views.is_empty();
+            let already_holds = (connection.bases.confirmed
+                == Confirmed(Some((epoch, newest.tick)))
                 || connection
+                    .bases
                     .pinned
                     .as_ref()
                     .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install))
-                && lookup_view(connection, newest.tick)
+                && lookup_view(&connection.bases, newest.tick)
                     .is_none_or(|v| Check::of(&v.hash()) == newest.check());
-            let base =
-                baseline(ring, applied, connection).filter(|base| base.stepped.tick < newest.tick);
+            let base = baseline(ring, applied, &connection.bases)
+                .filter(|base| base.stepped.tick < newest.tick);
             let own = in_process.contains(&slot.peer);
             let nothing = !own && !already_holds && base.is_none();
-            let busy = connection.large.sending() || !connection.large.behind.is_empty();
-            if !own && !holds && (nothing || busy || connection.large.uncommitted()) {
-                connection.large.cancel();
+            let busy =
+                connection.bases.large.sending() || !connection.bases.large.behind.is_empty();
+            if !own && !holds && (nothing || busy || connection.bases.large.uncommitted()) {
+                connection.bases.large.cancel();
                 keyframe_next(connection);
                 send_control(connection, None, wrap(&[]));
                 continue;
@@ -2188,7 +2207,8 @@ impl Server {
                 put_payload_body_for(&mut payload, &header, &empty, &empty, only_seat);
             } else if filter_view {
                 let base_view = base.and_then(|base| {
-                    lookup_view_for_base(connection, &base.stepped).map(|parts| (base, parts))
+                    lookup_view_for_base(&connection.bases, &base.stepped)
+                        .map(|parts| (base, parts))
                 });
                 let full = Arc::clone(newest.shared_parts());
                 let mut frame = Vec::new();
@@ -2203,7 +2223,7 @@ impl Server {
                 };
                 encode_parts_frame(epoch, newest.tick, &full, base_pair, &mut frame);
                 put_payload_body_for(&mut payload, &frame, commands, base_commands, only_seat);
-                record_view(connection, ring, newest.tick, full);
+                record_view(&mut connection.bases, ring, newest.tick, full);
             } else {
                 body(
                     newest,
@@ -2218,7 +2238,7 @@ impl Server {
                 keyframe_next(connection);
             }
             if nothing || busy {
-                connection.large.behind.push_back(wrap(&payload));
+                connection.bases.large.behind.push_back(wrap(&payload));
             } else {
                 send_control(connection, None, wrap(&payload));
             }
@@ -2235,12 +2255,12 @@ impl Server {
             if !slot.conn.joined {
                 continue;
             }
-            if slot.conn.large.sending() {
-                slot.conn.large.behind.push_back(resume.clone());
+            if slot.conn.bases.large.sending() {
+                slot.conn.bases.large.behind.push_back(resume.clone());
             } else {
                 // A hold whose keyframe has not started never reached the
                 // player.
-                slot.conn.large.behind.clear();
+                slot.conn.bases.large.behind.clear();
                 send_control(&mut slot.conn, Some(now), resume.clone());
             }
         }
@@ -2315,23 +2335,27 @@ impl Server {
             // The host's own client keeps what it was told: it starts from
             // a keyframe once the world runs, as fast as ever.
             let own = in_process.contains(&slot.peer);
-            let whole = !own && (reload || connection.stash_unknown || connection.keyframe_owed);
+            let whole =
+                !own && (reload || connection.stash_unknown || connection.bases.keyframe_owed);
             if !own {
-                connection.large.installed(whole);
+                connection.bases.large.installed(whole);
             }
             // The first keyframe of an epoch waits for none before it.
             keyframe_next(connection);
             if !whole {
-                connection.keyframe_owed = false;
-                connection.due = false;
-                connection.pinned = Some(Base {
+                connection.bases.keyframe_owed = false;
+                connection.bases.due = false;
+                connection.bases.pinned = Some(Base {
                     stepped: first.clone(),
                     commands: commands.clone(),
                     from_install: true,
                 });
-                connection.pinned_view = filter_view.then(|| {
+                connection.bases.pinned_view = filter_view.then(|| {
                     let parts = Arc::clone(first.shared_parts());
-                    connection.sent_views.push_back((tick, Arc::clone(&parts)));
+                    connection
+                        .bases
+                        .sent_views
+                        .push_back((tick, Arc::clone(&parts)));
                     (tick, parts)
                 });
             }
@@ -2365,7 +2389,7 @@ impl Server {
             total += 1;
             if slot.conn.loaded != Some(epoch) {
                 late.push(slot.peer);
-                downloading += usize::from(slot.conn.large.awaits_install());
+                downloading += usize::from(slot.conn.bases.large.awaits_install());
             }
         }
         let loaded = total.saturating_sub(late.len());
@@ -2433,10 +2457,10 @@ impl Server {
         }
         let slot = self.connections[idx].as_mut()?;
         let conn = &mut slot.conn;
-        if !conn.due
-            || conn.encoding.is_some()
+        if !conn.bases.due
+            || conn.bases.encoding.is_some()
             || !conn.paced_fragments.is_empty()
-            || conn.large.sending()
+            || conn.bases.large.sending()
         {
             return None;
         }
@@ -2447,19 +2471,19 @@ impl Server {
         let filter_view = single_seat || newest.positions().is_some();
         let seat = conn.seat;
         let only_seat = single_seat.then_some(seat);
-        let base = baseline(&self.ring, &self.applied, conn);
+        let base = baseline(&self.ring, &self.applied, &conn.bases);
         if running
             && base
                 .as_ref()
                 .is_some_and(|base| base.stepped.tick >= newest.tick)
         {
-            conn.due = false;
+            conn.bases.due = false;
             return None;
         }
         let (base, base_view) = with_view(conn, base, filter_view);
         let waits = match &base {
             None => cached || (own && !running) || keyframe_waits(conn, now),
-            Some(_) => !running || !conn.large.base_ready(),
+            Some(_) => !running || !conn.bases.large.base_ready(),
         };
         if waits {
             return None;
@@ -2493,7 +2517,7 @@ impl Server {
         {
             let payload = job.payload(frame);
             if own || payload.len() <= whole_limit(own, false) {
-                conn.due = false;
+                conn.bases.due = false;
                 enqueue_delta(conn, now, job.newest.tick, &payload);
                 attach_clock_report(conn, &mut self.scratch);
                 return None;
@@ -2502,11 +2526,11 @@ impl Server {
         if cached {
             return None;
         }
-        conn.due = false;
+        conn.bases.due = false;
         self.next_encode_id += 1;
         job.job_id = self.next_encode_id;
-        job.entity_skips = conn.entity_skips.clone();
-        conn.encoding = Some(Encoding {
+        job.entity_skips = conn.bases.entity_skips.clone();
+        conn.bases.encoding = Some(Encoding {
             job_id: job.job_id,
             keyframe: job.is_keyframe(),
         });
@@ -2522,11 +2546,11 @@ impl Server {
         let Some(slot) = self.connections[slot_idx].as_mut() else {
             return;
         };
-        let running = slot.conn.encoding.map(|encoding| encoding.job_id);
+        let running = slot.conn.bases.encoding.map(|encoding| encoding.job_id);
         if slot.conn.id != done.conn_id || running != Some(done.job_id) {
             return;
         }
-        slot.conn.encoding = None;
+        slot.conn.bases.encoding = None;
         if done.epoch != self.epoch || done.encode_gen != self.encode_gen {
             return;
         }
@@ -2540,14 +2564,16 @@ impl Server {
             Encoded::Whole(payload) => enqueue_delta(conn, now, tick, &payload),
             Encoded::Parts(bytes) => {
                 conn.stats.reliable_deltas += 1;
-                conn.large.start(Sender {
+                conn.bases.large.start(Sender {
+                    cell: 0,
                     epoch: self.epoch,
                     tick,
                     bytes,
                     kind: Kind::Difference,
                 });
-                conn.pinned_view = (done.filtered_view.as_ref()).map(|view| (tick, view.clone()));
-                conn.pinned = Some(Base {
+                conn.bases.pinned_view =
+                    (done.filtered_view.as_ref()).map(|view| (tick, view.clone()));
+                conn.bases.pinned = Some(Base {
                     stepped: done.newest,
                     commands: done.applied_now,
                     from_install: false,
@@ -2560,9 +2586,9 @@ impl Server {
         }
         attach_clock_report(conn, &mut self.scratch);
         if let Some(view) = done.filtered_view {
-            record_view(conn, &self.ring, tick, view);
+            record_view(&mut conn.bases, &self.ring, tick, view);
             apply_entity_skips(
-                &mut conn.entity_skips,
+                &mut conn.bases.entity_skips,
                 &done.selected_entities,
                 &done.skipped_entities,
             );
@@ -2845,16 +2871,16 @@ impl Server {
             .filter_map(|slot| {
                 let queued = slot.conn.control_queue.front();
                 if queued.map_or_else(
-                    || slot.conn.large.can_send(&slot.conn.link),
+                    || slot.conn.bases.large.can_send(&slot.conn.link),
                     |message| slot.conn.link.has_room(message.len()),
                 ) || slot.conn.control_failed.is_some()
                 {
                     return Some(NetTime(0));
                 }
-                let due = slot.conn.due
-                    && slot.conn.encoding.is_none()
+                let due = slot.conn.bases.due
+                    && slot.conn.bases.encoding.is_none()
                     && slot.conn.paced_fragments.is_empty()
-                    && !slot.conn.large.sending();
+                    && !slot.conn.bases.large.sending();
                 let starts = due.then(|| self.starts_at(slot)).flatten();
                 if starts == Some(NetTime(0)) {
                     return starts;
@@ -2878,18 +2904,18 @@ impl Server {
     fn starts_at(&self, slot: &Slot) -> Option<NetTime> {
         let connection = &slot.conn;
         let running = self.phase == Phase::Running;
-        let keyframe = baseline(&self.ring, &self.applied, connection).is_none();
+        let keyframe = baseline(&self.ring, &self.applied, &connection.bases).is_none();
         let waits = match self.phase {
             Phase::Installing { .. } => true,
             _ if keyframe => {
                 keyframe_blocked(connection) || (!running && self.in_process.contains(&slot.peer))
             }
-            _ => !running || !connection.large.base_ready(),
+            _ => !running || !connection.bases.large.base_ready(),
         };
         if waits {
             return None;
         }
-        let allowed = keyframe_allowed_at(connection).filter(|_| keyframe);
+        let allowed = keyframe_allowed_at(&connection.bases).filter(|_| keyframe);
         Some(allowed.unwrap_or(NetTime(0)))
     }
 
@@ -3005,11 +3031,11 @@ fn enqueue_delta(connection: &mut Connection, now: NetTime, tick: u64, payload: 
 fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, done: EncodedJob) {
     flush_control(connection, now);
     if !connection.control_queue.is_empty() {
-        connection.due = true;
+        connection.bases.due = true;
         return;
     }
     let tick = done.newest.tick;
-    let kind = if connection.large.awaits_install() {
+    let kind = if connection.bases.large.awaits_install() {
         Kind::Install
     } else {
         Kind::Keyframe
@@ -3019,12 +3045,13 @@ fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, 
             let message = Message::Snapshot(&payload).to_bytes();
             let sent = connection.link.send_reliable(&message);
             if let Ok(id) = sent {
-                connection.large.sent_whole(id, kind);
+                connection.bases.large.sent_whole(id, kind);
             }
             sent.is_ok()
         }
         Encoded::Parts(bytes) => {
-            connection.large.start(Sender {
+            connection.bases.large.start(Sender {
+                cell: 0,
                 epoch: done.epoch,
                 tick,
                 bytes,
@@ -3039,26 +3066,26 @@ fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, 
     };
     if !sent {
         owe_keyframe(connection);
-        connection.keyframe_at = Some(now);
-        connection.due = true;
+        connection.bases.keyframe_at = Some(now);
+        connection.bases.due = true;
         return;
     }
     connection.stats.keyframes += 1;
-    connection.entity_skips.clear();
-    connection.keyframe_owed = false;
-    connection.keyframe_at = Some(now);
+    connection.bases.entity_skips.clear();
+    connection.bases.keyframe_owed = false;
+    connection.bases.keyframe_at = Some(now);
     connection.stash_unknown = done.newest.parts().stash != sim::Stash::default();
-    let should_pin = connection.confirmed != Confirmed(Some((done.epoch, tick)))
-        && (connection.pinned.as_ref()).is_none_or(|pin| pin.stepped.tick < tick);
+    let should_pin = connection.bases.confirmed != Confirmed(Some((done.epoch, tick)))
+        && (connection.bases.pinned.as_ref()).is_none_or(|pin| pin.stepped.tick < tick);
     if let Some(view) = done.filtered_view {
-        let view = lookup_view(connection, tick).unwrap_or(view);
-        record_view(connection, ring, tick, Arc::clone(&view));
+        let view = lookup_view(&connection.bases, tick).unwrap_or(view);
+        record_view(&mut connection.bases, ring, tick, Arc::clone(&view));
         if should_pin {
-            connection.pinned_view = Some((tick, view));
+            connection.bases.pinned_view = Some((tick, view));
         }
     }
     if should_pin {
-        connection.pinned = Some(Base {
+        connection.bases.pinned = Some(Base {
             stepped: done.newest,
             commands: done.applied_now,
             from_install: false,
@@ -3081,10 +3108,10 @@ fn send_large(connection: &mut Connection, now: NetTime) {
     if !connection.control_queue.is_empty() {
         return;
     }
-    connection.stats.snapshot_parts += connection.large.send(&mut connection.link);
-    while !connection.large.sending()
-        && !connection.keyframe_owed
-        && let Some(message) = connection.large.behind.pop_front()
+    connection.stats.snapshot_parts += connection.bases.large.send(&mut connection.link);
+    while !connection.bases.large.sending()
+        && !connection.bases.keyframe_owed
+        && let Some(message) = connection.bases.large.behind.pop_front()
     {
         send_control(connection, Some(now), message);
     }
@@ -3097,19 +3124,19 @@ fn applied_at(applied: &VecDeque<(u64, Arc<TickInput>)>, tick: u64) -> Option<&A
     (*at == tick).then_some(input)
 }
 
-/// The baseline for a connection's next frame: its confirmed snapshot if
+/// The baseline for a player's next frame of a cell: its confirmed snapshot if
 /// held (with the commands applied then), falling back through recent
 /// `confirmed_mask` bits, else its pin; none means a keyframe.
 fn baseline(
     ring: &ServerRing,
     applied: &VecDeque<(u64, Arc<TickInput>)>,
-    connection: &Connection,
+    bases: &BaseState,
 ) -> Option<Base> {
-    if connection.keyframe_owed {
+    if bases.keyframe_owed {
         return None;
     }
     let confirmed = ring
-        .baseline(&connection.confirmed)
+        .baseline(&bases.confirmed)
         .and_then(|stepped| {
             applied_at(applied, stepped.tick).map(|commands| Base {
                 stepped: stepped.clone(),
@@ -3118,14 +3145,14 @@ fn baseline(
             })
         })
         .or_else(|| {
-            let Confirmed(Some((epoch, top))) = connection.confirmed else {
+            let Confirmed(Some((epoch, top))) = bases.confirmed else {
                 return None;
             };
             if epoch != ring.epoch() {
                 return None;
             }
             (0..8u64).find_map(|bit| {
-                if (connection.confirmed_mask & (1 << bit)) == 0 {
+                if (bases.confirmed_mask & (1 << bit)) == 0 {
                     return None;
                 }
                 let tick = top.checked_sub(bit + 1)?;
@@ -3137,7 +3164,7 @@ fn baseline(
                 })
             })
         });
-    match (confirmed, &connection.pinned) {
+    match (confirmed, &bases.pinned) {
         (Some(confirmed), Some(pin)) if pin.stepped.tick > confirmed.stepped.tick => {
             Some(pin.clone())
         }
@@ -3157,7 +3184,8 @@ fn with_view(
     if !filter {
         return (base, None);
     }
-    let view = (base.as_ref()).and_then(|base| lookup_view_for_base(connection, &base.stepped));
+    let view =
+        (base.as_ref()).and_then(|base| lookup_view_for_base(&connection.bases, &base.stepped));
     if base.is_some() && view.is_none() {
         owe_keyframe(connection);
     }
@@ -3169,32 +3197,23 @@ fn with_view(
 /// kept: it is the one that the player is owed, and a peer that keeps asking
 /// cannot start another encode before it is done.
 fn owe_keyframe(connection: &mut Connection) {
-    connection.keyframe_owed = true;
-    connection.encoding.take_if(|running| !running.keyframe);
-    connection.pinned = None;
-    connection.pinned_view = None;
-    connection.sent_views.clear();
-    connection.confirmed = Confirmed::default();
-    connection.confirmed_mask = 0;
+    connection.bases.owe_keyframe();
     connection.paced_fragments.clear();
-    connection.entity_skips.clear();
 }
 
 /// The player's next frame is a new keyframe, which starts as soon as it can.
 fn keyframe_next(connection: &mut Connection) {
     owe_keyframe(connection);
-    connection.encoding = None;
-    connection.keyframe_at = None;
-    connection.due = true;
+    connection.bases.encoding = None;
+    connection.bases.keyframe_at = None;
+    connection.bases.due = true;
 }
 
 /// When a keyframe the player is owed may start: `KEYFRAME_EVERY_US` after
 /// the last one, so a peer that keeps asking cannot fill the link. None when
 /// nothing holds it back.
-fn keyframe_allowed_at(connection: &Connection) -> Option<NetTime> {
-    let last = connection
-        .keyframe_at
-        .filter(|_| connection.keyframe_owed)?;
+fn keyframe_allowed_at(bases: &BaseState) -> Option<NetTime> {
+    let last = bases.keyframe_at.filter(|_| bases.keyframe_owed)?;
     Some(last.plus(KEYFRAME_EVERY_US))
 }
 
@@ -3207,7 +3226,8 @@ fn keyframe_blocked(connection: &Connection) -> bool {
 /// Whether a keyframe for the player must wait at `now`: for the player's
 /// acks, or for `keyframe_allowed_at`.
 fn keyframe_waits(connection: &Connection, now: NetTime) -> bool {
-    keyframe_blocked(connection) || keyframe_allowed_at(connection).is_some_and(|at| now < at)
+    keyframe_blocked(connection)
+        || keyframe_allowed_at(&connection.bases).is_some_and(|at| now < at)
 }
 
 /// Appends a payload's body: the frame of `now` against `base`, and the
@@ -3251,14 +3271,16 @@ fn world_content_eq(a: &sim::Parts, b: &sim::Parts) -> bool {
         })
 }
 
-fn lookup_view(conn: &Connection, tick: u64) -> Option<Arc<Parts>> {
-    conn.sent_views
+fn lookup_view(bases: &BaseState, tick: u64) -> Option<Arc<Parts>> {
+    bases
+        .sent_views
         .iter()
         .rev()
         .find(|(t, _)| *t == tick)
         .map(|(_, p)| Arc::clone(p))
         .or_else(|| {
-            conn.pinned_view
+            bases
+                .pinned_view
                 .as_ref()
                 .filter(|(t, _)| *t == tick)
                 .map(|(_, p)| Arc::clone(p))
@@ -3268,8 +3290,8 @@ fn lookup_view(conn: &Connection, tick: u64) -> Option<Arc<Parts>> {
 /// Like [`lookup_view`], falling back to `base.shared_parts()` when `base` was
 /// never interest-filtered (`positions().is_none()`) so dynamic transitions into
 /// crowded modded culling never trigger spurious keyframes.
-fn lookup_view_for_base(conn: &Connection, base: &Stepped) -> Option<Arc<Parts>> {
-    lookup_view(conn, base.tick).or_else(|| {
+fn lookup_view_for_base(bases: &BaseState, base: &Stepped) -> Option<Arc<Parts>> {
+    lookup_view(bases, base.tick).or_else(|| {
         base.positions()
             .is_none()
             .then(|| Arc::clone(base.shared_parts()))
@@ -3278,18 +3300,18 @@ fn lookup_view_for_base(conn: &Connection, base: &Stepped) -> Option<Arc<Parts>>
 
 /// Keeps what the player was sent of `tick` as long as `ring` has the
 /// snapshots a later frame may be made against.
-fn record_view(conn: &mut Connection, ring: &ServerRing, tick: u64, parts: Arc<Parts>) {
+fn record_view(bases: &mut BaseState, ring: &ServerRing, tick: u64, parts: Arc<Parts>) {
     // Preserve the first recorded view for `tick` so a same-tick reliable
     // keyframe never overwrites a filtered delta the client already accepted.
-    if lookup_view(conn, tick).is_some() {
+    if lookup_view(bases, tick).is_some() {
         return;
     }
-    conn.sent_views.push_back((tick, parts));
+    bases.sent_views.push_back((tick, parts));
     let oldest = ring.oldest().map_or(0, |oldest| oldest.tick);
-    while (conn.sent_views.front()).is_some_and(|(sent, _)| *sent < oldest)
-        || conn.sent_views.len() > SERVER_RING
+    while (bases.sent_views.front()).is_some_and(|(sent, _)| *sent < oldest)
+        || bases.sent_views.len() > SERVER_RING
     {
-        conn.sent_views.pop_front();
+        bases.sent_views.pop_front();
     }
 }
 
@@ -3719,7 +3741,7 @@ fn record_notice_drop(
 /// more than itself.
 fn feed_copy(connection: &mut Connection) {
     if !connection.control_queue.is_empty()
-        || connection.large.sending()
+        || connection.bases.large.sending()
         || connection.link.reliable_in_flight() > 0
     {
         return;
