@@ -33,6 +33,39 @@ const SOLE_REACH_M: f32 = 0.25;
 /// know whether the boot broke a crest from its windward or its lee side.
 const SOLE_WIND_M: f32 = 0.055;
 
+/// The most obstacles whose wind shadows an area's sand may show
+/// (`SandWake`), as in `ground_compose.wesl`.
+pub const MAX_WAKES: usize = 8;
+
+/// An obstacle whose wind shadow gathers sand: a `[[sand_wakes]]` entry of
+/// the ground file. The traced sand draws its wake.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandWake {
+    /// The game X and Y of the obstacle's foot.
+    pub at: [f32; 2],
+    /// The wake's half width at the obstacle and its length down the wind.
+    pub half_m: f32,
+    pub length_m: f32,
+}
+
+impl SandWake {
+    /// The wake as `GroundParams::sand_wakes` holds it.
+    pub fn row(&self) -> Vec4 {
+        Vec4::new(self.at[0], self.at[1], self.half_m, self.length_m)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let sound = self.at.iter().all(|v| v.is_finite())
+            && [self.half_m, self.length_m]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0);
+        sound.then_some(()).ok_or_else(|| {
+            "`[[sand_wakes]]` needs a place, and a `half_m` and a `length_m` over 0".into()
+        })
+    }
+}
+
 /// A ground file's `[sand]` table. Every number of the sand's look is in
 /// it. The optional mineral controls default to zero for older files.
 #[derive(Deserialize)]
@@ -313,7 +346,12 @@ impl Sand {
                 self.near_m[0],
                 self.near_m[1],
             ),
-            Vec4::new(self.height, self.lip_round_m, self.small_ripples_m, self.swell_m),
+            Vec4::new(
+                self.height,
+                self.lip_round_m,
+                self.small_ripples_m,
+                self.swell_m,
+            ),
             Vec4::new(
                 self.lip_light,
                 self.lee_shade,
@@ -326,7 +364,12 @@ impl Sand {
                 self.glints,
                 self.print_shade,
             ),
-            Vec4::new(self.colour[0], self.colour[1], self.colour[2], self.wind_sort),
+            Vec4::new(
+                self.colour[0],
+                self.colour[1],
+                self.colour[2],
+                self.wind_sort,
+            ),
             Vec4::new(
                 self.print_floor_m,
                 self.print_depth,
@@ -431,7 +474,8 @@ impl SandFloor<'_> {
         let spur = 0.5 + 0.5 * (3.53 * x - 1.86 * y + 1.26 * bend).cos();
         let share = 0.65 + 0.31 * (0.69 * y - 0.54 * x).sin();
         let lift = share * crest * crest + (1.0 - share) * spur * spur;
-        s.swell_m * lift
+        s.swell_m
+            * lift
             * (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
             * (1.0 - smooth(s.near_m[0], s.near_m[1], game.distance(self.camera)))
     }
@@ -453,12 +497,12 @@ impl SandFloor<'_> {
         let unit = s.unit_m * s.height;
         let mut height = 0.0;
         let mut grade = 0.0;
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, (wx, dw)) in wx.into_iter().zip(dw).enumerate() {
+            for (j, wy) in wy.into_iter().enumerate() {
                 let at = c.as_ivec2() + IVec2::new(i as i32 - 1, j as i32 - 1);
-                let row = wy[j] * f32::from(s.field.at(at)) * unit;
-                height += wx[i] * row;
-                grade += s.per_m * dw[i] * row;
+                let row = wy * f32::from(s.field.at(at)) * unit;
+                height += wx * row;
+                grade += s.per_m * dw * row;
             }
         }
         let k = s.height;

@@ -21,7 +21,7 @@ fn sand_facet(p: vec2<f32>, half_way: vec3<f32>, normal: vec3<f32>, dx: vec2<f32
     let delta = vec2<f32>(offset.x * along.y - offset.y * along.x,
                          offset.y * across.x - offset.x * across.y);
     let pixels = length(delta) / max(det, 0.000001);
-    let radius = 0.64 + 0.32 * h.y;
+    let radius = 0.94 + 0.55 * h.y;
     let point = (1.0 - smoothstep(0.13, radius, pixels)) * (1.0 - smoothstep(0.18, 0.28, length(offset)));
     let angle = h.z * 6.2831853;
     let tip = vec3<f32>(cos(angle), 0.0, sin(angle)) * (0.08 + 1.08 * h.y);
@@ -88,6 +88,10 @@ fn sand_drift(flat_game: vec2<f32>, wind: vec2<f32>, face: vec3<f32>, eye: vec3<
         let fine = (1.0 - smoothstep(0.01, 0.06, footprint)) * (grains - 0.5);
         mass += (1.0 - t) * smoothstep(0.37, 0.83, clump + 0.47 * fine);
     }
+@if(SAND_RELIEF) {
     return min(0.23, veil * mass * (0.072 + 0.013 / rise));
+} @else {
+    return min(0.145, veil * mass * (0.052 + 0.006 / rise));
+}
 }
 }

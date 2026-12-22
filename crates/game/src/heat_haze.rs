@@ -121,7 +121,6 @@ impl Plugin for HeatHazePlugin {
             .init_resource::<AnyWater>()
             .add_plugins((
                 ExtractComponentPlugin::<KeepTransmission>::default(),
-                ExtractComponentPlugin::<DuneAir>::default(),
                 ExtractResourcePlugin::<TransmissionNeed>::default(),
                 MaterialPlugin::<HeatHazeMaterial>::default(),
             ))
@@ -394,6 +393,7 @@ pub struct HeatHazeMaterial {
     #[texture(0)]
     #[sampler(1)]
     art: Option<Handle<Image>>,
+    /// 1 for the hot air over a dune (`DuneAir`), which needs no art.
     #[uniform(2)]
     dune: u32,
 }
@@ -443,11 +443,13 @@ impl Material for HeatHazeMaterial {
     }
 }
 
-/// Local translation to the upper boundary of the hot air over a dune.
-#[derive(Component, Clone, Copy, ExtractComponent)]
-#[extract_app(bevy::render::RenderApp)]
+/// On a dune's mesh: how far over it the top of its shimmering hot air
+/// lies, in the mesh's own space.
+#[derive(Component, Clone, Copy)]
 pub struct DuneAir(pub Vec3);
 
+/// Draws the hot air over each new dune: the dune's own mesh, lifted, that
+/// bends the picture behind it.
 fn dune_air(
     mut commands: Commands,
     dunes: Query<(Entity, &Mesh3d, &DuneAir), Added<DuneAir>>,
