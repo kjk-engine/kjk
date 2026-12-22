@@ -380,6 +380,10 @@ pub struct ObjectData {
     pub opens: Opens,
     pub state: u8,
     pub ways: Ways,
+    /// How long a door takes to open before a body can pass it, in ms: from
+    /// the start of its opening clip to the moment its open walkmesh takes
+    /// over (`session::door_open_ms`). 0 for a door that opens at once and
+    /// for every other object.
     pub open_ms: u16,
     pub scripts: Vec<(String, String)>,
     pub conversation: String,
@@ -407,6 +411,12 @@ pub struct ObjectData {
     pub interruptable: bool,
     pub not_reorienting: bool,
     pub will_not_render: bool,
+    /// The `portraits.2da` row a creature's template names (`PortraitId`).
+    /// It is `None` for an object that is not a creature, for a template
+    /// without the field, and for a companion's template that a save from
+    /// before the field keeps. Only the views read it: the sim never does,
+    /// so it is not part of the module's digest.
+    pub portrait: Option<u16>,
     pub pitch_variation: f32,
     pub encounter: Option<Box<Encounter>>,
     pub spared_locks: Vec<String>,
@@ -531,6 +541,7 @@ impl ObjectData {
             interruptable: true,
             not_reorienting: false,
             will_not_render: false,
+            portrait: None,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
@@ -828,6 +839,9 @@ pub struct ObjectState {
     pub hidden: bool,
     pub player_closed: bool,
     pub faction: Option<u8>,
+    /// How many ms an opening door still blocks bodies and sight. It starts
+    /// at the door's `open_ms` when it begins to open and counts down to 0
+    /// (`blocking_opening`).
     pub opening_ms: u16,
 }
 
@@ -974,17 +988,13 @@ impl ObjectState {
         self.opening_ms = open_ms;
     }
 
-    /// Whether an opening door still blocks collision and visibility until
-    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
+    /// Whether an opening door still blocks bodies and sight as if it were
+    /// closed. It does until its `open_ms` (`ObjectData::open_ms`) have
+    /// passed since it began to open, which is when the games put in its
+    /// open walkmesh. A door whose `open_ms` is 0 never blocks this way.
     #[inline]
     pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
-            return false;
-        }
-        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(open_ms))
-        .round() as u16;
-        self.opening_ms > clear_remaining
+        self.state != 0 && self.opening_ms != 0 && open_ms != 0
     }
 
     pub fn open_by_other(&mut self, state: u8, open_ms: u16) {

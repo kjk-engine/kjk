@@ -611,6 +611,24 @@ impl State {
             .unwrap_or(!not_reorienting)
     }
 
+    /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
+    /// a number), its index and its value.
+    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+        self.locals
+            .range((of, u8::MIN, i32::MIN)..=(of, u8::MAX, i32::MAX))
+            .map(|(&(_, kind, index), &value)| (kind, index, value))
+    }
+
+    /// Copies the local booleans and numbers of object `from` to object
+    /// `to`. Object `from` keeps its own.
+    pub(super) fn copy_locals(&mut self, from: u32, to: u32) {
+        let copied: Vec<((u32, u8, i32), i32)> = self
+            .locals_of(from)
+            .map(|(kind, index, value)| ((to, kind, index), value))
+            .collect();
+        self.locals.extend(copied);
+    }
+
     pub(super) fn defer(
         &mut self,
         due_ms: u64,

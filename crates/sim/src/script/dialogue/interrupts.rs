@@ -140,6 +140,54 @@ impl Step<'_> {
         });
     }
 
+    /// Moves the first seat's own conversation to the body the seat acts
+    /// through now. A script can hand the lead back to the player's own
+    /// character while the companion who led is talking. K1's
+    /// `k_ptar_candtlk` does this with Canderous in the Taris cantina
+    /// (issue 1210). The conversation's listener was then still the
+    /// companion. The view shows a seat only the conversation its body
+    /// stands in (`Snapshot::talk_for`), so no player saw that
+    /// conversation, and the screen the script blacked out stayed black.
+    /// In KOTOR the conversation stays on the player's screen whoever leads
+    /// [verify]. So here the seat's body becomes its listener and its
+    /// asker, and a covering fade is lifted as it is when a conversation
+    /// starts (`Step::open`).
+    ///
+    /// Only a player's own conversation (not the party's) counts, one that
+    /// a seat's body asked for and whose listener is no seat's body any
+    /// more. Its listener must also be neither of the host's two bodies
+    /// (`host`). While the host leads through a companion, a conversation
+    /// of the host's own character stays with that character, because the
+    /// two bodies count as one (`answers`). A guest's seat that lets its
+    /// body go is handled by `released`, which cuts the conversation short
+    /// or hands it to the host. A conversation between two others has no
+    /// asker, and one that waits on someone has `waits_for` set. Both are
+    /// left alone. So is the conversation when the seat's body already
+    /// stands in another one.
+    pub(super) fn follow_lead(&mut self) {
+        let (view, host) = (self.view, self.host());
+        let leader = crate::world::LEADER_SEAT.0;
+        let Some(&(_, body)) = (view.seats.iter()).find(|(seat, _)| *seat == leader) else {
+            return;
+        };
+        if self.state.talk.holding(body).is_some() {
+            return;
+        }
+        let Some(c) = self.state.talk.conversations.iter_mut().find(|c| {
+            !c.party
+                && c.asker != ObjectId::INVALID
+                && c.asker == c.listener
+                && c.waits_for == ObjectId::INVALID
+                && view.seat_of(c.listener).is_none()
+                && !host.contains(&c.listener)
+        }) else {
+            return;
+        };
+        c.listener = body;
+        c.asker = body;
+        self.out.lift_fade(view);
+    }
+
     /// Something happened to `body` (`hurt`, `released`): each player's own
     /// conversation it listens in goes as `rule` has it (none: on), cut
     /// short noted with `why`; one it joined it steps out of, its request

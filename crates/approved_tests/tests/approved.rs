@@ -470,17 +470,42 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// The movement keys with Always Face Forward off
+/// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
+/// around the standing character, then picks an object and the character
+/// walks toward it, turning 90 degrees away from where the camera looks.
+/// [Forward] pressed during the walk, on the frame it ends, or after the
+/// character has stood still for a moment runs the character where the
+/// camera looks. The test needs `--features rig` and no game installs
+/// (proposed 2026-12-18, awaiting approval).
+#[test]
+fn orbit_after_walk() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("orbit_after_walk skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "orbit after a walk",
+        &kjk_game::camera_tune::orbit_probes(),
+        3,
+    );
+}
+
 /// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
 /// records the live `SceneCamera` pose across all four yaw quadrants and
 /// positive/negative pitch without `scene::fly` overwriting it with stale
-/// `FlyCamera` angles. Needs `--features rig`; no installs.
+/// `FlyCamera` angles. A report made in play after the main menu told of a
+/// crash contains that crash, its log and its breadcrumbs as `previous-`
+/// files, and only the first such report does (`report_in_play_after_crash`,
+/// from the Iziz crash report of 18 December 2026, proposed on 2026-12-18
+/// and awaiting approval). Needs `--features rig`; no installs.
 #[test]
 fn report_camera() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("report_camera skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("report", &kjk_game::report::probes(), 13);
+    probed("report", &kjk_game::report::probes(), 15);
 }
 
 /// Both blades of a double-bladed lightsaber whose blade nodes share one
@@ -559,6 +584,22 @@ fn heap_flank_stops_a_walker() {
         &sim::motion::prop_step_probes::heap_probes(),
         3,
     );
+}
+
+/// A body freed from inside the level (`sim::motion::unbury_probes`). The
+/// level is a corridor drawn as triangles, with a hollow between it and
+/// the hull. A body whose head is a tenth of a unit into the corridor's
+/// ceiling falls to the floor. Before, it hung there for good (the Ebon
+/// Hawk's roof, TSL bug report of 2026-12-17). A body wedged four units
+/// into the ceiling is freed under the ceiling and lands on the floor. It
+/// is never put through the corridor's wall into the hollow, though the
+/// hollow is the nearest place with room for it. A body pushed into the
+/// corridor's wall is freed back into the corridor beside the wall, as
+/// before. No installs (proposed 2026-12-18, awaiting approval).
+#[test]
+fn unbury_keeps_a_body_on_its_side() {
+    approved_tests::init_stage_plugins();
+    probed("unbury", &sim::motion::unbury_probes::probes(), 3);
 }
 
 /// Which bolt hits leave a burn (`kjk_game::bolt_hits::probes`). A bolt
@@ -4506,6 +4547,26 @@ fn persuade_roll() {
     probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
 }
 
+/// TSL's Handmaiden at the door of the Telos academy
+/// (`sim::academy_surrender_probes`, also `kjk sim probes --only "academy
+/// surrender"`, `QUIRKS.md` "The Handmaiden's surrender reply leads to the
+/// imprisonment"), on the proving ground with a conversation shaped as
+/// `handmaiden` is. In `handmaiden`, the reply "All right - we mean no
+/// harm." leads to the imprisonment entry, and the imprisonment script
+/// runs its steps 1, 2 and 3. The same conversation under another name
+/// ends after the reply, with the script run at step 0. A `handmaiden`
+/// whose reply has another talk-table line is left as it is. Proposed
+/// 2026-12-18, awaiting approval. The sim alone.
+#[test]
+fn academy_surrender() {
+    approved_tests::init_stage_plugins();
+    probed(
+        "academy surrender",
+        &sim::academy_surrender_probes::probes(),
+        3,
+    );
+}
+
 /// A save against a module whose placements changed: where each old number
 /// stands in the new list, the roster's encoding, and saves loaded and
 /// modules left entered again on the proving ground after a placement was
@@ -5037,11 +5098,14 @@ fn crosshair_drawn_meshes() {
 /// it is hostile raises its `OnMeleeAttacked` and takes no damage; one that
 /// is not plot is hurt; one a script turned neutral is spared; a blow on a
 /// second tank while the player aims elsewhere is no attack (added and
-/// approved 2026-11-13, issue 366). The sim alone.
+/// approved 2026-11-13, issue 366). A use waits behind a script's attack
+/// only while the player stands close enough to strike its target. Farther
+/// away, the use goes through at once and the attack stays queued (proposed
+/// 2026-12-18, issue 1267). The sim alone.
 #[test]
 fn bash_doors() {
     approved_tests::init_stage_plugins();
-    probed("bash", &sim::objects::probes(), 26);
+    probed("bash", &sim::objects::probes(), 27);
 }
 
 /// Placeables' looks and the visuals on objects (proposed 2026-10-06, the
@@ -5125,7 +5189,8 @@ fn security_walk() {
 /// rolls, and on the proving ground a mine detected, sprung on a hostile
 /// (its script run), spared by its own faction, disarmed and recovered,
 /// one laid and sprung, the trap routines, a laid mine kept through a
-/// snapshot; the sim alone.
+/// snapshot; the sim alone. The mine kit the player picks on the power
+/// wheel is the one laid (#1184, `lay_picked_kit`).
 #[test]
 fn traps_lifecycle() {
     approved_tests::init_stage_plugins();
@@ -6629,11 +6694,16 @@ fn dialogue_coop() {
 /// base on Taris) awaits approval. The check that a non-player's lines naming
 /// no listener, in a conversation another non-player started with it, are said
 /// to that other non-player and not to the host (`partner_listens`, Mira and
-/// the refugee in Nar Shaddaa's `ref_mira`) awaits approval.
+/// the refugee in Nar Shaddaa's `ref_mira`) awaits approval. The check that
+/// a player's own conversation moves to the player's own character when a
+/// script of that conversation hands the lead back from the companion who
+/// started it, and that the screen the script blacked out clears again
+/// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
+/// 1210), awaits approval.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim::scene_probes::all(), 165);
+    probed("scene", &sim::scene_probes::all(), 166);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,
@@ -8367,11 +8437,20 @@ fn item_properties() {
 /// when switching back (TSL's prologue, added 2026-11-24, awaiting
 /// approval); a creature added by object without joining the party keeps
 /// its own experience instead of inheriting the party's pool (TSL's B-4D4
-/// and Bao-Dur's Remote, added 2026-12-02); the sim alone.
+/// and Bao-Dur's Remote, added 2026-12-02); the creature played carried
+/// into a module that ships its own template of the same name with another
+/// portrait, one that ships none, and one whose template matches, with the
+/// portrait the party table kept in all three and the module's own facts
+/// otherwise (TSL's B-4D4 in 203TEL and 209TEL, added 2026-12-18, awaiting
+/// approval); a companion out of the party whose conversations set its
+/// local booleans and numbers keeps them when the party table makes it
+/// again after a module change, and again after that, while the creature
+/// the table kept keeps its own (TSL's Bao-Dur and Atton on the Ebon Hawk,
+/// added 2026-12-18, awaiting approval); the sim alone.
 #[test]
 fn switch_player_character() {
     approved_tests::init_stage_plugins();
-    probed("switch", &sim::switch::probes(), 31);
+    probed("switch", &sim::switch::probes(), 38);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
@@ -9587,6 +9666,76 @@ fn off_hand_rifle_not_held() {
     let look = asset_odyssey::creature::resolve(&source, "dan14ad_mand02").expect("he resolves");
     assert!(look.right_weapon.is_some(), "a rifle in his main hand");
     assert_eq!(look.left_weapon, None, "nothing in his off hand");
+}
+
+/// A creature speaks with the sound set recorded for its own body when its
+/// template names a set recorded for another kind of body
+/// (`asset_odyssey::creature::body_sound_set`, `QUIRKS.md` Q-0362). A
+/// player reported on Discord on 17 December 2026 that the insane Selkath
+/// in K1's Hrakert Station sound like droids. Their templates name the war
+/// droid's set, and kjk played it, as KOTOR's executable does.
+///
+/// With a K1 install (else skipped), every insane Selkath speaks with the
+/// Selkath's set: its pain grunts are the Selkath's, and it dies with the
+/// Selkath's death cry. The war droid beside them, whose template names
+/// the sentry droid's set, speaks with the war droid's set. A Selkath whose
+/// template names the Selkath's set keeps it. With a TSL install (else
+/// skipped), Kelborn, a Mandalorian whose template names a dark Jedi's set,
+/// keeps that human voice (proposed 2026-12-18, Discord report).
+#[test]
+fn creatures_speak_with_their_own_bodys_set() {
+    approved_tests::init_stage_plugins();
+    use asset_odyssey::creature::{resolve_with, sets_spoken, sound_set_line};
+    use fmt_odyssey::ssf::slots::PAIN_GRUNTS;
+    let discovery = discovery();
+    let installed = |game: vfs::Game, module: &str| {
+        let source = discovery
+            .get(game)
+            .map(|_| module_source(&discovery, game, module).expect("it opens"));
+        if source.is_none() {
+            println!("{module} skipped: no {} install", game.key());
+        }
+        source
+    };
+    if let Some(source) = installed(vfs::Game::Kotor1, "manm28aa") {
+        let insane = [
+            "man28_inssel",
+            "man28_inssel001",
+            "man28_inssel002",
+            "man28_inssel003",
+            "man28_inssel004",
+            "man28_inssel005",
+            "man28_inssel006",
+            "man28_inssel02",
+            "man28_inssel03",
+            "man28_inssel04",
+        ];
+        for (template, set) in insane.iter().zip(sets_spoken(&source, &insane)) {
+            assert_eq!(set.as_deref(), Some("n_selkath"), "{template}");
+        }
+        let tables = &mut asset_odyssey::tables::Tables::default();
+        let look = resolve_with(&source, "man28_inssel", tables).expect("it resolves");
+        let row = look.sound_set.expect("a sound set");
+        let pain = PAIN_GRUNTS.map(|slot| sound_set_line(&source, row, slot, tables));
+        assert_eq!(
+            pain,
+            [Some("n_selkath_hit1".into()), Some("n_selkath_hit2".into())],
+            "pain grunts"
+        );
+        assert_eq!(look.death_sound.as_deref(), Some("n_selkath_dead"));
+        assert_eq!(
+            sets_spoken(&source, &["man28_pdroid", "n_selkath"]),
+            [Some("c_drdwar".into()), Some("n_selkath".into())],
+            "the war droid and a Selkath"
+        );
+    }
+    if let Some(source) = installed(vfs::Game::Kotor2, "003ebo") {
+        assert_eq!(
+            sets_spoken(&source, &["npc_kelborn"]),
+            [Some("n_darkjedim".into())],
+            "Kelborn"
+        );
+    }
 }
 
 /// A model's reference node carries the model it names, as the games draw
@@ -12535,6 +12684,105 @@ fn door_zero_open_ms_does_not_block() {
     };
     assert!(!active.blocking_opening(0));
     assert!(active.blocking_opening(1000));
+}
+
+/// A door's `open_ms` (`session::door_open_ms`) runs to the first event of
+/// its `opening1` clip that swaps the door's walkmesh in the games (`door`,
+/// or `done` followed by an opening or closing clip's name, in any case),
+/// or to the clip's end when it has none. Issue #1259: Manaan's heavy
+/// doors play a 4.1 s clip whose `door` event comes at 0.9 s.
+#[test]
+fn door_opens_at_its_door_event() {
+    use fmt_odyssey::mdl::Timing;
+    let clip = |name: &str, length: f32, events: &[(f32, &str)]| Timing {
+        name: name.to_string(),
+        length,
+        events: (events.iter())
+            .map(|&(at, event)| (at, event.to_string()))
+            .collect(),
+    };
+    let manaan = clip(
+        "opening1",
+        4.1,
+        &[
+            (0.0, "ManaanDoor01_03"),
+            (0.833, "ManaanDoor01_03"),
+            (0.9, "door"),
+        ],
+    );
+    let cases: [(&str, Vec<Timing>, u16); 8] = [
+        ("Manaan's heavy door", vec![manaan], 900),
+        ("no event", vec![clip("opening1", 3.233, &[])], 3233),
+        (
+            "a sound event only",
+            vec![clip("Opening1", 0.667, &[(0.0, "snd")])],
+            667,
+        ),
+        (
+            "the event in capitals",
+            vec![clip("opening1", 2.0, &[(1.567, "DOOR")])],
+            1567,
+        ),
+        (
+            "a done event",
+            vec![clip("opening1", 2.0, &[(1.2, "doneopening1")])],
+            1200,
+        ),
+        (
+            "an event past the end",
+            vec![clip("opening1", 1.0, &[(1.5, "door")])],
+            1000,
+        ),
+        (
+            "the model's own clip first",
+            vec![
+                clip("closing1", 1.0, &[(0.1, "door")]),
+                clip("opening1", 1.0, &[]),
+                clip("opening1", 2.0, &[(0.5, "door")]),
+            ],
+            1000,
+        ),
+        ("no opening clip", vec![clip("closing1", 1.0, &[])], 0),
+    ];
+    for (case, clips, ms) in cases {
+        assert_eq!(session::door_open_ms(&clips), ms, "{case}");
+    }
+}
+
+/// Issue #1259: the doors of Manaan's underwater facility (`manm28ac`,
+/// generic door 13, model `dor_lma01`) let a body through 0.9 s after they
+/// start to open, at their clip's `door` event, as in K1. They used to
+/// block for three quarters of their 4.1 s clip, about 3.1 s.
+#[test]
+fn manaan_facility_doors_open_at_their_door_event() {
+    approved_tests::init_stage_plugins();
+    let discovery = discovery();
+    let source = match module_source(&discovery, vfs::Game::Kotor1, "manm28ac") {
+        Ok(source) => source,
+        Err(why) => {
+            println!("skipped: {why}");
+            return;
+        }
+    };
+    let request = session::Request::new("k1", "manm28ac", None, 1);
+    let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
+    let plan = session::plan(&source, &request, anims).expect("manm28ac plans");
+    let open_ms: Vec<u16> = (plan.level.placed().iter())
+        .filter(|facts| facts.tag == "man28ac_door01")
+        .map(|facts| facts.open_ms)
+        .collect();
+    assert_eq!(open_ms, [900; 3], "the three facility doors");
+    let opening = sim::ObjectState {
+        state: 1,
+        opening_ms: 900,
+        ..sim::ObjectState::GONE
+    };
+    let after = |ms: u16| sim::ObjectState {
+        opening_ms: opening.opening_ms.saturating_sub(ms),
+        ..opening
+    };
+    assert!(after(890).blocking_opening(900));
+    assert!(!after(900).blocking_opening(900));
 }
 
 #[test]

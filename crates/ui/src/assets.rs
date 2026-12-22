@@ -1961,6 +1961,24 @@ impl GuiAssets {
         self.portrait(row?, step)
     }
 
+    /// A creature's portrait at dark step `step`. `row` is the
+    /// `portraits.2da` row the creature's facts name (the sim's
+    /// `ObjectData::portrait`), read from the template it was made from,
+    /// which may be another module's. When the facts name none, the
+    /// portrait is that of `template` (`portrait_of`), read from the files
+    /// of the module entered.
+    pub fn creature_portrait(
+        &mut self,
+        template: &str,
+        row: Option<u16>,
+        step: u8,
+    ) -> Option<String> {
+        match row {
+            Some(row) => self.portrait(usize::from(row), step),
+            None => self.portrait_of(template, step),
+        }
+    }
+
     /// `portraits.2da` row `row`'s portrait at dark step `step`
     /// (`creature::portrait_at`). If the dark step's texture is missing
     /// from the install while the base portrait exists, falls back to the

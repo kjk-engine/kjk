@@ -84,6 +84,8 @@ mod minds;
 #[cfg(feature = "probes")]
 pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
+pub mod academy_surrender_probes;
+#[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
     reason = "checks and traces set up their own cases on one machine"

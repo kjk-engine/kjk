@@ -308,6 +308,7 @@ pub(super) fn containers(
             | Action::Form(_)
             | Action::NextFeat { .. }
             | Action::PickItem { .. }
+            | Action::PickMine { .. }
             | Action::Bar { .. }
             | Action::Feat { .. }
             | Action::Grenade(_)

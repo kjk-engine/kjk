@@ -585,7 +585,14 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 155: Swing contacts store `started_ms` and `delivered_ms` (two u64 fields)
 /// for per-pass cadence and continuous-contact delivery. Old saves: old saves
 /// read `started_ms = touched_ms` and `delivered_ms = 0` for each contact.
-pub const VERSION: u32 = 155 + crate::pending::SNAPSHOT;
+/// 156: each body part keeps the speed it plays its animation at
+/// (`Part::speed`). Old saves: old saves read `speed = 1.0`: a clip under way
+/// in the save plays on as the pose saved it, and the next clip starts at its
+/// own speed.
+/// 157: a character keeps the mine kit picked for its mine key (`Picks::mine`).
+/// Old saves: old saves read no mine kit picked: the mine key lays the
+/// deadliest kit the character can set, as before.
+pub const VERSION: u32 = 157 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -4363,7 +4370,13 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
         out.bytes(&sheet.force_levels);
         out.u8((sheet.flags >> 8) as u8);
     }
+    if versions.snapshot >= crate::since::snapshot::MINE_KIT_PICK.1 {
+        out.u8(sheet.picks.mine.unwrap_or(NO_MINE));
+    }
 }
+
+/// A sheet's mine pick when the player picked no kit (`Picks::mine`).
+const NO_MINE: u8 = u8::MAX;
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
 /// that part as empty.
@@ -4392,6 +4405,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
         sheet.force_levels = input.array()?;
         sheet.flags |= u16::from(input.u8()?) << 8;
+    }
+    if input.since(crate::since::snapshot::MINE_KIT_PICK) {
+        sheet.picks.mine = Some(input.u8()?).filter(|row| *row != NO_MINE);
     }
     Ok(sheet)
 }
