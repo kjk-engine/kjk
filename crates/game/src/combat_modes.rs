@@ -945,6 +945,7 @@ fn publish_modes(
         _ => (Vec::new(), ActiveModeCapabilities::default()),
     };
     if active.0 != now {
+        info!(target: "session", modes = ?now, "the combat modes in use changed");
         active.0 = now;
     }
     if *caps != caps_now {

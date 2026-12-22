@@ -1236,6 +1236,12 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         forecast,
     } = loaded;
     info!(target: "session", "installed");
+    // `play::load` says why the session has no Jedi Academy. A run that
+    // starts with a stage loads it before the log is open, so that line is
+    // lost there, and this one is not.
+    if sim.level.odyssey_only() {
+        info!(target: "session", "the session runs on stand-ins, without Jedi Academy");
+    }
     crate::sim_host::log_undeclared_globals(&sim.level);
     // What is played here, for the main menu, whoever's game it is.
     let module = sim.level.module();
