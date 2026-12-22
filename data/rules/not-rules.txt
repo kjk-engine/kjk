@@ -732,6 +732,7 @@ crates/sim_world/src/object.rs DEFAULT  # snapshot field value
 crates/sim_world/src/object.rs DISABLED  # bit flag
 crates/sim_world/src/object.rs HOSTILE  # bit flag
 crates/sim/src/snapshot.rs KEPT_MS  # transport: how long a status waits for every view
+crates/sim/src/snapshot.rs MOST  # how many bytes are collected before they are hashed at once
 crates/sim_world/src/object.rs LOCKED  # snapshot field value
 crates/sim_world/src/object.rs OFF  # snapshot field value
 crates/sim_world/src/object.rs ON  # snapshot field value
@@ -1463,6 +1464,7 @@ crates/sim_core/src/id_counter.rs ALL  # the list of the kinds of ids
 crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
 crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
 crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
+crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
