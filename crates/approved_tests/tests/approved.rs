@@ -10788,7 +10788,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 27] = [
+const PREPASS_READERS: [(&str, &str); 28] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -10896,6 +10896,10 @@ const PREPASS_READERS: [(&str, &str); 27] = [
     (
         "frame_gen/render.rs",
         "FSR 3.1 frame generation reads the depth and the motion. `frame_gen::render::declare_prepass_needs` declares `Need::TEMPORAL` for it.",
+    ),
+    (
+        "draw.rs",
+        "The fires (`game_fires`) read full depth, so that smoke and flames stop at what is nearer. `draw::mark` declares `fires` (`PrepassNeeds`) for them while the area has fires.",
     ),
 ];
 

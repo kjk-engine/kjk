@@ -3203,6 +3203,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e90a5dd66beeca277ae954f8055b02a712792b6b6b43f2bc2f92b0b7d8291614"
 
 [[package]]
+name = "distance"
+version = "0.0.0"
+dependencies = [
+ "ab_glyph",
+ "asset_odyssey",
+ "bevy",
+ "fonts",
+ "game",
+ "image",
+ "serde",
+ "serde_json",
+ "toml",
+ "vfs",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5013,6 +5029,7 @@ dependencies = [
  "combat_rtwp_types",
  "commands",
  "console",
+ "distance",
  "fmt_ja",
  "fmt_odyssey",
  "game",
@@ -5069,6 +5086,7 @@ dependencies = [
  "game",
  "game_render",
  "glam 0.33.11",
+ "image",
  "level_data",
  "map_build",
  "record",

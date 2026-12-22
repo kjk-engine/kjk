@@ -29,6 +29,7 @@ script_ncs.workspace = true
 patcher.workspace = true
 record.workspace = true
 level_data.workspace = true
+distance.workspace = true
 map_build.workspace = true
 store.workspace = true
 reflink-copy.workspace = true
