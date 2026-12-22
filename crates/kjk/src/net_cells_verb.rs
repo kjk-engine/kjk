@@ -967,7 +967,8 @@ pub fn snapshot_time(
                 .map_err(|error| error.to_string())?;
             let classic = codec::Stepped::new(&crowd);
             let frame = CellFrame::at_mm(CellId(0), [0; 3]);
-            let several = codec::CellRebuilt::adopted(&codec::Rebuilt::of(crowd.clone()), frame);
+            let several = codec::Rebuilt::of(crowd.clone());
+            let several = codec::CellRebuilt::adopted(&several, frame, None);
             let one = |now: &Snapshot| classic_steps(now, &classic);
             let many = |now: &Snapshot| cell_steps(now, &several);
             let forms: [(&str, TakesSteps); 2] = [("one", &one), ("several", &many)];

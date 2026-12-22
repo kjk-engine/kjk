@@ -599,6 +599,22 @@ impl World<'_> {
         }
     }
 
+    /// Tells the client what it has to load for a cell of the player's set,
+    /// unless it knows that and how urgent it is.
+    fn prepare(&self, conn: &mut Connection, cell: &mut SeatCell, about: Option<&CellAbout>) {
+        let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
+        let Some(about) = about.filter(|_| cell.prepared != Some(urgent)) else {
+            return;
+        };
+        cell.prepared = Some(urgent);
+        let prepare = CellPrepare {
+            cell: cell.interest.cell,
+            urgent,
+            place: about.place.clone(),
+        };
+        self.tell(conn, &Message::CellPrepare(prepare));
+    }
+
     /// Tells the client what follows from the cells that the host runs now.
     fn settle(&self, slot: &mut Slot, cells: &mut SeatCells, follows: &mut Follows) {
         let conn = &mut slot.conn;
@@ -609,19 +625,8 @@ impl World<'_> {
                 if cell.stay.is_some() {
                     self.leave(conn, cell, follows);
                 }
-                let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
-                if cell.ended.is_none()
-                    && cell.prepared != Some(urgent)
-                    && let Some(about) = about
-                {
-                    cell.prepared = Some(urgent);
-                    let place = about.place.clone();
-                    let prepare = CellPrepare {
-                        cell: id,
-                        urgent,
-                        place,
-                    };
-                    self.tell(conn, &Message::CellPrepare(prepare));
+                if cell.ended.is_none() {
+                    self.prepare(conn, cell, about);
                 }
                 continue;
             }
@@ -632,6 +637,7 @@ impl World<'_> {
                 Some(stay) if cell.doors_changed && conn.control_queue.is_empty() => stay.epoch,
                 Some(_) => continue,
                 None => {
+                    self.prepare(conn, cell, about);
                     let epoch = cells.epochs.next_stay();
                     cell.stay = Some(Stay::new(epoch, None));
                     cells.due = true;

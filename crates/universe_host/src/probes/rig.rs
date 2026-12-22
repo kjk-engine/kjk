@@ -11,28 +11,31 @@ use std::time::Instant;
 
 use collision::UNIT;
 use collision::trig::atan2_deg;
+use net::NetTime;
 use net::codec::{CellRebuilt, CellState};
-use net::netem::{Conditions, Shaper};
+use net::netem::Conditions;
 use net::probes::Probes;
-use net::session::cells_client::{CellClient, Made, Past};
+use net::session::ClientConfig;
+use net::session::cells_client::{CellClient, Made};
 use net::session::cells_msg::CellPlace;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
-use net::{NetTime, Peer};
 use sim::interest::AddedInterest;
 use sim::{
     Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, RecordedCellLifecycle,
     Seat, SimId, Snapshot, TickInput, Universe, UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
 
+use super::compared::{Compared, World};
+use super::player::{Line, Player};
 use super::times::times;
 use crate::host::{CellChange, Cells, HostEvent, Landed, NewCell, UniverseHost, Used};
 
 /// The time between two turns of the session, and between two frames of a
 /// client's game.
 const TURN_US: u64 = 2_000;
-const FRAME_US: u64 = 8_000;
+pub const FRAME_US: u64 = 8_000;
 /// A client's commands arrive this many ticks before their tick on a link
 /// without jitter.
 const LEAD: u64 = 3;
@@ -246,40 +249,22 @@ impl Cells for RigCells {
     }
 }
 
-/// A player: the client, and its link in both directions.
+/// A player with the plain client, and its link.
 pub struct Guest {
     pub client: CellClient,
-    peer: Peer,
-    up: Shaper,
-    down: Shaper,
-    /// The link lets nothing through.
-    pub cut: bool,
+    pub line: Line,
     /// Where the character goes to, in sim units along x from the beginning of
-    /// the first cell. It walks in a lane of its own, so nobody is in its way.
-    /// None: it stands.
+    /// the first cell. None: it stands.
     pub goal: Option<f32>,
     /// What the player does besides walking.
     pub held: Command,
-    /// What the player may not know of.
-    pub hidden: BTreeSet<SimId>,
     /// The characters that are always in exactly one of the client's cells.
     pub watched: Vec<SimId>,
     /// The tick of the last snapshot of the classic form that was looked at.
     classic_at: Option<u64>,
     frame_at: NetTime,
-    /// The snapshots of cells that the client rebuilt, how many of them are
-    /// compared with the host's world, and how many were.
-    made: u32,
-    compares_every: u32,
-    pub compared: u32,
-    /// In how many of them the change of a row waited, and the most ticks that
-    /// a row was old.
-    pub waited: u32,
-    pub oldest: u64,
-    /// What was wrong in them.
-    pub faults: BTreeMap<String, u32>,
-    /// The cells whose snapshots the client was sent.
-    pub sent_cells: BTreeSet<CellId>,
+    /// What the client rebuilt.
+    pub seen: Compared,
 }
 
 impl Guest {
@@ -312,86 +297,32 @@ impl Guest {
 
     /// The command of this frame: a step towards the goal in the player's lane.
     fn command(&self) -> Command {
-        let lane = self.client.seat.map_or(0.0, |seat| f32::from(seat.0 % 4));
-        let way = (self.goal.zip(self.place()))
-            .map_or([0.0; 2], |(goal, at)| [goal - at[0], lane * LANE - at[1]]);
-        let there = way[0].abs() < NEAR && way[1].abs() < NEAR;
-        Command {
-            angles: sim::moves::view_angles(0.0, atan2_deg(way[1], way[0])),
-            // The client sees the character where it was, so it slows down in time.
-            forward: if there {
-                0
-            } else {
-                way[0].hypot(way[1]).clamp(30.0, 127.0) as i8
-            },
-            ..self.held
-        }
-    }
-
-    fn fault(&mut self, what: &str) {
-        *self.faults.entry(what.into()).or_default() += 1;
+        steer(self.client.seat, self.goal, self.place(), self.held)
     }
 
     /// Compares the snapshots that the client rebuilt with the host's worlds.
     fn compare(&mut self, past: &BTreeMap<CellId, World>) {
-        for Made { cell, tick, .. } in self.client.take_made() {
-            self.sent_cells.insert(cell);
+        let made = self.client.take_made();
+        let classic = self.client.newest_classic();
+        for Made { cell, tick, .. } in made {
             let here = self.client.cells.cells.get(&cell);
-            let made = here.and_then(|here| here.ring.get(tick)).cloned();
-            let (Some(made), Some(world)) = (made, past.get(&cell)) else {
-                continue;
-            };
-            self.made += 1;
-            if !self.made.is_multiple_of(self.compares_every) {
-                continue;
-            }
-            self.compared += 1;
-            let since = (0..made.state.parts.entities.len()).map(|at| made.state.since(at));
-            let age = tick - since.min().unwrap_or(tick);
-            self.waited += u32::from(age > 0);
-            self.oldest = self.oldest.max(age);
-            let from = match world.newest.as_ref() {
-                Some((_, newest)) if newest.seats() > 4 => {
-                    (self.client.newest_classic()).map_or(0, |last| last.tick + 1)
-                }
-                _ => 0,
-            };
-            let hidden = &self.hidden;
-            for what in world.past.faults(&made, from, |id| hidden.contains(&id)) {
-                self.fault(what);
-            }
-            if self.names_hidden(&made.snapshot) {
-                self.fault("a hidden entity in the rest of a snapshot");
-            }
+            let made = here.and_then(|here| here.ring.get(tick));
+            (self.seen).look(cell, made, past, classic.map(|last| last.tick));
         }
-        let newest = (self.client.newest_classic()).filter(|_| !self.client.switched);
+        let newest = classic.filter(|_| !self.client.switched);
         if let Some(newest) = newest.filter(|newest| Some(newest.tick) != self.classic_at) {
             self.classic_at = Some(newest.tick);
-            self.compared += 1;
-            if self.names_hidden(newest) {
-                self.fault("a hidden entity in a snapshot of the classic form");
-            }
+            self.seen.look_classic(newest);
         }
         let crossings = &self.client.cells.crossings;
-        if crossings.entities().any(|id| self.hidden.contains(&id)) {
-            self.fault("a hidden entity in a crossing");
+        if (crossings.entities()).any(|id| self.seen.hidden.contains(&id)) {
+            self.seen.fault("a hidden entity in a crossing");
         }
         for body in self.watched.clone() {
             if self.is_in_two_or_none(body) {
-                self.fault("a character in two cells or in none");
+                self.seen.fault("a character in two cells or in none");
             }
         }
-    }
-
-    /// Whether any part of `snapshot` names a hidden entity.
-    fn names_hidden(&self, snapshot: &Snapshot) -> bool {
-        if self.hidden.is_empty() {
-            return false;
-        }
-        let text = format!("{snapshot:?}");
-        self.hidden
-            .iter()
-            .any(|id| text.contains(&format!("{id:?}")))
     }
 
     /// Whether `body` is not in exactly one of the client's cells, when it has
@@ -420,11 +351,27 @@ pub fn change_world(universe: &mut Universe, cell: CellId, change: impl FnOnce(&
     cell.restore_from(&snapshot, &level).expect("it restores");
 }
 
-/// The worlds of one cell on the host.
-#[derive(Default)]
-struct World {
-    past: Past,
-    newest: Option<(CellState, Arc<Snapshot>)>,
+/// The command that takes a character from `place` to `goal`. Each seat walks
+/// in a lane of its own, so nobody is in its way.
+pub fn steer(
+    seat: Option<Seat>,
+    goal: Option<f32>,
+    place: Option<[f32; 2]>,
+    held: Command,
+) -> Command {
+    let lane = seat.map_or(0.0, |seat| f32::from(seat.0 % 4));
+    let way = (goal.zip(place)).map_or([0.0; 2], |(goal, at)| [goal - at[0], lane * LANE - at[1]]);
+    let there = way[0].abs() < NEAR && way[1].abs() < NEAR;
+    Command {
+        angles: sim::moves::view_angles(0.0, atan2_deg(way[1], way[0])),
+        // The client sees the character where it was, so it slows down in time.
+        forward: if there {
+            0
+        } else {
+            way[0].hypot(way[1]).clamp(30.0, 127.0) as i8
+        },
+        ..held
+    }
 }
 
 /// A second server that gets the same packets and the same ticks, but each tick
@@ -449,6 +396,8 @@ pub struct Rig {
     pub server: Server,
     pub host: UniverseHost,
     pub guests: Vec<Guest>,
+    /// The players with the game's client.
+    pub players: Vec<Player>,
     pub link: Conditions,
     /// Only a session with one cell has it.
     pub mirror: Option<Mirror>,
@@ -496,6 +445,7 @@ impl Rig {
             server,
             host,
             guests: Vec::new(),
+            players: Vec::new(),
             link: setup.link,
             mirror,
             past: BTreeMap::new(),
@@ -512,42 +462,49 @@ impl Rig {
 
     /// Another player joins. Returns its place in `guests`.
     pub fn join(&mut self) -> usize {
-        let at = self.guests.len();
-        let number = at as u32 + 1;
+        let number = self.next_number();
         self.guests.push(Guest {
             client: CellClient::connect(self.now, number.into()),
-            peer: Peer::Local(number),
-            up: Shaper::new(self.link, u64::from(number) * 2),
-            down: Shaper::new(self.link, u64::from(number) * 2 + 1),
-            cut: false,
+            line: Line::new(number, self.link),
             goal: None,
             held: Command::default(),
-            hidden: BTreeSet::new(),
             watched: Vec::new(),
             classic_at: None,
             frame_at: self.now,
-            made: 0,
-            compares_every: if self.server.seats() > 16 { 8 } else { 1 },
-            compared: 0,
-            waited: 0,
-            oldest: 0,
-            faults: BTreeMap::new(),
-            sent_cells: BTreeSet::new(),
+            seen: Compared::new(if self.server.seats() > 16 { 8 } else { 1 }),
         });
-        at
+        self.guests.len() - 1
+    }
+
+    /// Another player joins with the game's client. Returns its place in
+    /// `players`.
+    pub fn join_player(&mut self, config: ClientConfig) -> usize {
+        let number = self.next_number();
+        let levels = self.recordings.last().expect("a universe").1.clone();
+        let player = Player::connect(self.now, number, self.link, levels, config);
+        self.players.push(player);
+        self.players.len() - 1
+    }
+
+    fn next_number(&self) -> u32 {
+        (self.guests.len() + self.players.len()) as u32 + 1
+    }
+
+    fn lines(&mut self) -> impl Iterator<Item = &mut Line> {
+        let guests = self.guests.iter_mut().map(|guest| &mut guest.line);
+        guests.chain(self.players.iter_mut().map(|player| &mut player.line))
     }
 
     /// One turn of everybody's loop.
     fn turn(&mut self) {
         self.now = self.now.plus(TURN_US);
         let now = self.now;
-        for guest in &mut self.guests {
-            while let Some(packet) = guest.up.pop_due(now) {
-                if !guest.cut {
-                    self.server.receive(now, guest.peer, &packet.bytes);
-                    if let Some(mirror) = &mut self.mirror {
-                        mirror.server.receive(now, guest.peer, &packet.bytes);
-                    }
+        let to_host = |line: &mut Line| (line.peer, line.at_host(now));
+        for (peer, packets) in self.lines().map(to_host).collect::<Vec<_>>() {
+            for bytes in packets {
+                self.server.receive(now, peer, &bytes);
+                if let Some(mirror) = &mut self.mirror {
+                    mirror.server.receive(now, peer, &bytes);
                 }
             }
         }
@@ -559,18 +516,15 @@ impl Rig {
                 mirror.sent += 1;
                 mirror.differ += u32::from(!same);
             }
-            let guest = self.guests.iter_mut().find(|guest| guest.peer == peer);
-            if let Some(guest) = guest.filter(|guest| !guest.cut) {
-                guest.down.send(now, peer, &bytes);
+            if let Some(line) = self.lines().find(|line| line.peer == peer) {
+                line.send_down(now, &bytes);
             }
         }
         let ahead = LEAD + (self.link.delay_us + 2 * self.link.jitter_us).div_ceil(FRAME_US);
         let tick = self.host.tick() + ahead;
         for guest in &mut self.guests {
-            while let Some(packet) = guest.down.pop_due(now) {
-                if !guest.cut {
-                    guest.client.receive(now, &packet.bytes);
-                }
+            for bytes in guest.line.at_player(now) {
+                guest.client.receive(now, &bytes);
             }
             guest.compare(&self.past);
             if now >= guest.frame_at {
@@ -579,10 +533,11 @@ impl Rig {
                 guest.client.frame(now, tick, command);
             }
             while let Some(bytes) = guest.client.poll_transmit(now) {
-                if !guest.cut {
-                    guest.up.send(now, guest.peer, &bytes);
-                }
+                guest.line.send_up(now, &bytes);
             }
+        }
+        for player in &mut self.players {
+            player.turn(now, &self.past);
         }
         self.server_events
             .extend(std::iter::from_fn(|| self.server.poll_event()));
@@ -738,10 +693,31 @@ impl Rig {
         self.wait_for(&what, |rig| rig.is_live(seat, cell))
     }
 
+    /// Lets `players` players join with the game's client, and waits until each
+    /// of them plays.
+    pub fn gather_players(&mut self, players: usize, config: &ClientConfig) {
+        for _ in 0..players {
+            self.join_player(config.clone());
+        }
+        self.wait_for("everybody plays", |rig| {
+            (rig.players.iter()).all(|player| player.client.predicted().is_some())
+        });
+        self.players.sort_by_key(|player| player.client.seat());
+    }
+
+    /// Where the character of `seat` goes to.
+    pub fn goal_of(&mut self, seat: u8) -> &mut Option<f32> {
+        let has_seat = |player: &Player| player.client.seat() == Some(Seat(seat));
+        match self.players.iter().position(has_seat) {
+            Some(at) => &mut self.players[at].goal,
+            None => &mut self.guests[usize::from(seat)].goal,
+        }
+    }
+
     /// Sends the character of `seat` to the middle of `cell`, and waits until it
     /// is there.
     pub fn walk(&mut self, seat: u8, cell: CellId) -> f64 {
-        self.guests[usize::from(seat)].goal = Some(begins(cell));
+        *self.goal_of(seat) = Some(begins(cell));
         let what = format!("player {seat} is in cell {}", cell.0);
         self.wait_for(&what, |rig| rig.home(seat) == Some(cell))
     }
@@ -777,6 +753,10 @@ impl Rig {
         self.server.set_hidden(setup.added.hidden.clone());
         self.server.installed(self.now, announced, &after);
         let recording = UniverseRecording::start(&mut universe);
+        for player in &mut self.players {
+            player.levels.clone_from(&levels);
+            player.installs = Some(head.primary_cell);
+        }
         self.recordings.push((recording, levels));
         self.past.clear();
         self.frames.clear();
@@ -839,13 +819,16 @@ impl Rig {
         for (at, guest) in self.guests.iter().enumerate() {
             let errors = guest.client.cells.errors.iter();
             let errors = errors.map(|(what, times)| ((*what).to_string(), times));
-            let faults = guest
-                .faults
-                .iter()
-                .map(|(what, times)| (what.clone(), times));
+            let faults = guest.seen.faults.iter();
+            let faults = faults.map(|(what, times)| (what.clone(), times));
             for (what, times) in errors.chain(faults) {
                 found.push(format!("player {at}: {what} ({times} times)"));
             }
+        }
+        for player in &self.players {
+            let seat = player.client.seat().map_or(0, |seat| seat.0);
+            let faults = player.faults().into_iter();
+            found.extend(faults.map(|what| format!("player {seat}: {what}")));
         }
         for event in &self.host_events {
             if let HostEvent::Failed { cell, error } = event {
@@ -866,7 +849,9 @@ impl Rig {
     /// replay to the same hashes without a server.
     pub fn end(self, probes: &mut Probes, name: &str, expect: &str, pass: bool, detail: &str) {
         let faults = self.faults();
-        let compared: u32 = self.guests.iter().map(|guest| guest.compared).sum();
+        let guests = self.guests.iter().map(|guest| &guest.seen);
+        let seen = guests.chain(self.players.iter().map(|player| &player.seen));
+        let compared: u32 = seen.map(|seen| seen.compared).sum();
         let mut ticks = 0;
         let mut differ = Vec::new();
         for (recording, levels) in &self.recordings {

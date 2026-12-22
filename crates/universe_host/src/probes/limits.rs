@@ -170,7 +170,7 @@ fn hostile(probes: &mut Probes) {
     let ended = rig.connection(1).is_none();
 
     // What its own client makes of the lies is not looked at.
-    rig.guests[1].faults.clear();
+    rig.guests[1].seen.faults.clear();
     rig.guests[1].client.cells.errors.clear();
     let crossed = rig.crossings;
     rig.end(
@@ -266,11 +266,11 @@ fn crowd(probes: &mut Probes) {
     };
     let before = keyframes(&rig);
     for guest in &mut rig.guests[..CUT] {
-        guest.cut = true;
+        guest.line.cut = true;
     }
     rig.run(3.0);
     for guest in &mut rig.guests[..CUT] {
-        guest.cut = false;
+        guest.line.cut = false;
     }
     let is_back = |rig: &Rig, guest: usize| {
         let cells = &rig.guests[guest].client.cells.cells;
@@ -288,7 +288,8 @@ fn crowd(probes: &mut Probes) {
     for guest in &mut rig.guests[..CUT] {
         guest.client.cells.errors.remove("no baseline");
     }
-    let oldest = rig.guests[CUT..].iter().map(|guest| guest.oldest).max();
+    let oldest = rig.guests[CUT..].iter().map(|guest| guest.seen.oldest);
+    let oldest = oldest.max();
     let after = keyframes(&rig);
     let more: Vec<u64> = before.iter().zip(&after).map(|(a, b)| b - a).collect();
     let (cut, others) = more.split_at(CUT);
@@ -353,8 +354,8 @@ fn watch_everybody(rig: &mut Rig) {
     let bodies: Vec<SimId> = bodies.map(|one| one.id).collect();
     for guest in &mut rig.guests {
         guest.watched.clone_from(&bodies);
-        guest.waited = 0;
-        guest.compared = 0;
+        guest.seen.waited = 0;
+        guest.seen.compared = 0;
     }
 }
 
@@ -405,10 +406,11 @@ fn many_rows(probes: &mut Probes) {
         rig.walk(1, A);
         rig.walk(0, A);
     }
-    let waited: Vec<String> = (rig.guests.iter())
-        .map(|guest| format!("{} of {}", guest.waited, guest.compared))
+    let seen = || rig.guests.iter().map(|guest| &guest.seen);
+    let waited: Vec<String> = seen()
+        .map(|seen| format!("{} of {}", seen.waited, seen.compared))
         .collect();
-    let full = (rig.guests.iter()).all(|guest| guest.waited * 10 > guest.compared * 9);
+    let full = seen().all(|seen| seen.waited * 10 > seen.compared * 9);
     let crossings = rig.crossings;
     rig.end(
         probes,

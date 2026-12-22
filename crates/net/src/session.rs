@@ -19,6 +19,8 @@
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
+//!   `client::cells` the cells of the player's set; `cells_client` a plain
+//!   client of the cell form for the probes;
 //! - `clock`: the client's two timelines and how they are steered;
 //! - `probes`: whole sessions over `io::SimNet` in virtual time, the
 //!   evidence `kjk net session` runs;

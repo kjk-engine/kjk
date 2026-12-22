@@ -369,10 +369,12 @@ pub struct CellRebuilt {
 impl CellRebuilt {
     /// The snapshot that a client rebuilt last in the classic form, as the
     /// first one of its cell in the cell form (`CellActivate::adopt`). `frame`
-    /// is the cell's frame in the activation.
-    pub fn adopted(last: &Rebuilt, frame: CellFrame) -> CellRebuilt {
+    /// is the cell's frame in the activation. `before` is an earlier snapshot
+    /// that was adopted. What did not change since then is not hashed again.
+    pub fn adopted(last: &Rebuilt, frame: CellFrame, before: Option<&CellRebuilt>) -> CellRebuilt {
         let bytes = sim::cell_frame_bytes(&frame).into();
-        let state = CellState::of(last.tick, (*last.parts).clone(), bytes, None);
+        let before = before.map(|before| &before.state);
+        let state = CellState::of(last.tick, (*last.parts).clone(), bytes, before);
         CellRebuilt {
             state,
             frame,

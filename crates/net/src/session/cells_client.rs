@@ -1,5 +1,5 @@
-//! A player's client for the probes of the cell form. The game's own client
-//! does not know the cell form yet.
+//! A second, plain client of the cell form for the probes. The game's client is
+//! `client`.
 //!
 //! [`ClientCells`] has the cells of the player's set and rebuilds their
 //! snapshots. [`CellClient`] is a whole client around it: the handshake, the
@@ -15,7 +15,7 @@ use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickI
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
-    CellPrepare, Cells, UniversePart,
+    CellPrepare, Cells, UniversePart, of_universe,
 };
 pub use super::cells_probes::viewer::Past;
 use super::client::confirmed_mask;
@@ -573,8 +573,8 @@ impl CellClient {
             let Some(commands) = classic.commands.get(&made.tick) else {
                 continue;
             };
-            let kept = cell.ring.keep(CellRebuilt::adopted(made, cell.frame));
-            if kept.is_ok() {
+            let adopted = CellRebuilt::adopted(made, cell.frame, cell.ring.newest());
+            if cell.ring.keep(adopted).is_ok() {
                 cell.commands.insert(made.tick, commands.clone());
             }
         }
@@ -605,9 +605,10 @@ impl CellClient {
         }
     }
 
-    /// The player asks for something in the cell of its character.
+    /// The player asks for something in the cell of its character, or for the
+    /// whole universe.
     pub fn act(&mut self, action: Action) {
-        let home = self.home().filter(|_| self.switched);
+        let home = (self.home()).filter(|_| self.switched && !of_universe(&action));
         let asked = match home.and_then(|cell| Some((cell, self.cells.cells.get(&cell)?))) {
             Some((cell, there)) => Message::CellAction(CellAction {
                 cell,

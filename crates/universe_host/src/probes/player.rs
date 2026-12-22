@@ -1,0 +1,281 @@
+//! A player with the game's own client, in virtual time.
+//!
+//! The client gets levels as the game would load them: some time after it
+//! asked. It draws 125 frames in a second. What it rebuilds is compared with
+//! the host's worlds (`Compared`).
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use collision::UNIT;
+use net::handshake::Refusal;
+use net::netem::{Conditions, Shaper};
+use net::session::client::cells::{CellView, Stage};
+use net::session::client::{REBASE_EVERY_US, RebaseOn};
+use net::session::probes::credentials;
+use net::session::{Cause, Client, ClientConfig, ClientEvent, LevelRequest};
+use net::{NetTime, Peer};
+use sim::{CellId, Command, Level};
+
+use super::compared::{Compared, World};
+use super::rig::{FRAME_US, begins, steer};
+
+/// The host, for every client.
+const HOST: Peer = Peer::Local(0);
+
+/// The link of a player in both directions.
+pub struct Line {
+    pub peer: Peer,
+    up: Shaper,
+    down: Shaper,
+    /// The link lets nothing through.
+    pub cut: bool,
+}
+
+impl Line {
+    pub fn new(number: u32, link: Conditions) -> Line {
+        let stream = u64::from(number) * 2;
+        Line {
+            peer: Peer::Local(number),
+            up: Shaper::new(link, stream),
+            down: Shaper::new(link, stream + 1),
+            cut: false,
+        }
+    }
+
+    pub fn send_up(&mut self, now: NetTime, bytes: &[u8]) {
+        if !self.cut {
+            self.up.send(now, self.peer, bytes);
+        }
+    }
+
+    pub fn send_down(&mut self, now: NetTime, bytes: &[u8]) {
+        if !self.cut {
+            self.down.send(now, self.peer, bytes);
+        }
+    }
+
+    /// The packets that reach the host now.
+    pub fn at_host(&mut self, now: NetTime) -> Vec<Vec<u8>> {
+        arrived(&mut self.up, now, self.cut)
+    }
+
+    /// The packets that reach the player now.
+    pub fn at_player(&mut self, now: NetTime) -> Vec<Vec<u8>> {
+        arrived(&mut self.down, now, self.cut)
+    }
+}
+
+fn arrived(way: &mut Shaper, now: NetTime, cut: bool) -> Vec<Vec<u8>> {
+    let packets = std::iter::from_fn(|| way.pop_due(now));
+    packets
+        .filter(|_| !cut)
+        .map(|packet| packet.bytes)
+        .collect()
+}
+
+/// A level that the player's disk reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Until(NetTime),
+    Done,
+}
+
+/// A player with the game's client.
+pub struct Player {
+    pub client: Client,
+    pub line: Line,
+    /// Where the character goes to, in sim units along x from the beginning of
+    /// the first cell. None: it stands.
+    pub goal: Option<f32>,
+    /// What the player does besides walking.
+    pub held: Command,
+    pub seen: Compared,
+    pub levels: BTreeMap<CellId, Level>,
+    /// How long the player's disk needs for the level of a cell.
+    pub load_us: u64,
+    /// The player has no level for this cell.
+    pub lacks: Option<CellId>,
+    loads: BTreeMap<CellId, Load>,
+    /// The first cell of the module that the host installs.
+    pub installs: Option<CellId>,
+    pub events: Vec<(NetTime, ClientEvent)>,
+    pub ended: Option<Refusal>,
+    frame_at: NetTime,
+    /// The longest time that one call of the client took, in microseconds.
+    pub longest_us: f64,
+}
+
+impl Player {
+    pub fn connect(
+        now: NetTime,
+        number: u32,
+        link: Conditions,
+        levels: BTreeMap<CellId, Level>,
+        config: ClientConfig,
+    ) -> Player {
+        let client = Client::connect(credentials("player"), HOST, number.into(), now, config);
+        Player {
+            client: client.expect("a probe's handshake"),
+            line: Line::new(number, link),
+            goal: None,
+            held: Command::default(),
+            seen: Compared::new(1),
+            levels,
+            load_us: 0,
+            lacks: None,
+            loads: BTreeMap::new(),
+            installs: None,
+            events: Vec::new(),
+            ended: None,
+            frame_at: now,
+            longest_us: 0.0,
+        }
+    }
+
+    /// The configuration of the game's client, but everything happens in the
+    /// call that causes it, so a session is the same in each run.
+    pub fn config() -> ClientConfig {
+        ClientConfig {
+            audit: true,
+            rebase_on: RebaseOn::Caller,
+            rebase_every_us: REBASE_EVERY_US,
+            ..ClientConfig::default()
+        }
+    }
+
+    /// One turn of the player's loop.
+    pub fn turn(&mut self, now: NetTime, past: &BTreeMap<CellId, World>) {
+        for bytes in self.line.at_player(now) {
+            self.timed(|client| client.receive(now, HOST, &bytes));
+        }
+        self.load(now);
+        if now >= self.frame_at {
+            self.frame_at = now.plus(FRAME_US);
+            let command = steer(self.client.seat(), self.goal, self.place(), self.held);
+            self.timed(|client| client.frame(now, command).is_some());
+        }
+        self.compare(past);
+        while let Some((_, bytes)) = self.timed(|client| client.poll_transmit(now)) {
+            self.line.send_up(now, &bytes);
+        }
+    }
+
+    /// Calls the client, and keeps the longest time that a call took.
+    fn timed<R>(&mut self, call: impl FnOnce(&mut Client) -> R) -> R {
+        let begun = Instant::now();
+        let result = call(&mut self.client);
+        self.longest_us = (self.longest_us).max(begun.elapsed().as_secs_f64() * 1e6);
+        result
+    }
+
+    /// Hands over the levels that the client asked for.
+    fn load(&mut self, now: NetTime) {
+        while let Some(event) = self.client.poll_event() {
+            match &event {
+                ClientEvent::NeedLevel(request) => {
+                    let level = self.levels.values().find(|level| is_for(request, level));
+                    self.client.provide_level(now, or_why(level));
+                }
+                ClientEvent::NeedCell { cell, .. } => {
+                    let until = Load::Until(now.plus(self.load_us));
+                    self.loads.entry(*cell).or_insert(until);
+                }
+                ClientEvent::CellLeft { cell } => {
+                    self.loads.remove(cell);
+                }
+                ClientEvent::Ended(why) => self.ended = Some(why.clone()),
+                _ => {}
+            }
+            self.events.push((now, event));
+        }
+        if self.client.awaits_level()
+            && let Some(cell) = self.installs.take()
+        {
+            let level = self.levels[&cell].clone();
+            self.client.provide_level(now, Ok(level));
+        }
+        for (cell, load) in &mut self.loads {
+            if matches!(load, Load::Until(until) if *until <= now) {
+                *load = Load::Done;
+                let level = (self.levels.get(cell)).filter(|_| self.lacks != Some(*cell));
+                self.client.provide_cell(now, *cell, or_why(level));
+            }
+        }
+    }
+
+    fn compare(&mut self, past: &BTreeMap<CellId, World>) {
+        for made in self.client.take_cell_audit() {
+            let rebuilt = self.client.cell_snapshot(made.cell, made.tick);
+            self.seen.look(made.cell, rebuilt, past, None);
+        }
+        self.seen.compared += self.client.take_audit().len() as u32;
+    }
+
+    /// Where the player sees its character in the first cell's units along x
+    /// and y.
+    pub fn place(&self) -> Option<[f32; 2]> {
+        let body = self.client.predicted()?.body(self.client.seat()?)?;
+        let begins = begins(self.client.home_cell().unwrap_or(CellId::ROOT));
+        let at = body.position;
+        Some([begins + at[0] / UNIT, at[1] / UNIT])
+    }
+
+    /// The client's record of `cell`.
+    pub fn cell(&self, cell: CellId) -> Option<CellView> {
+        let mut cells = self.client.cells().into_iter();
+        cells.find(|view| view.cell == cell)
+    }
+
+    pub fn is_ready(&self, cell: CellId) -> bool {
+        self.cell(cell)
+            .is_some_and(|view| view.stage == Stage::Ready)
+    }
+
+    /// How often something of this kind happened.
+    pub fn count(&self, is_it: impl Fn(&ClientEvent) -> bool) -> usize {
+        self.events.iter().filter(|(_, event)| is_it(event)).count()
+    }
+
+    /// What was wrong for this player, in words.
+    pub fn faults(&self) -> Vec<String> {
+        let stats = self.client.stats();
+        let counts = [
+            ("a snapshot with another check", stats.check_failures),
+            ("a malformed message", stats.malformed),
+            ("a rewind that failed", stats.rewinds_failed),
+        ];
+        let counts = counts.map(|(what, times)| (what.to_string(), times));
+        let seen = self.seen.faults.iter();
+        let seen = seen.map(|(what, times)| (what.clone(), u64::from(*times)));
+        let mut found: Vec<String> = (counts.into_iter().chain(seen))
+            .filter(|(_, times)| *times > 0)
+            .map(|(what, times)| format!("{what} ({times} times)"))
+            .collect();
+        found.extend(self.ended.iter().map(|why| format!("it ended: {why:?}")));
+        found
+    }
+
+    /// How often the prediction differed from the host, by cause.
+    pub fn mismatches(&self) -> String {
+        let stats = self.client.stats();
+        let causes = Cause::ALL.iter().zip(stats.by_cause);
+        let causes: Vec<String> = causes
+            .filter(|(_, times)| *times > 0)
+            .map(|(cause, times)| format!("{times} {}", cause.name()))
+            .collect();
+        format!("{} of {} {causes:?}", stats.mismatches, stats.compared)
+    }
+}
+
+/// Whether the host asks for `level`.
+fn is_for(request: &LevelRequest, level: &Level) -> bool {
+    match request {
+        LevelRequest::Stage(id) => id.check(level).is_ok(),
+        LevelRequest::Module(announcement) => announcement.check_all(level).is_empty(),
+    }
+}
+
+fn or_why(level: Option<&Level>) -> Result<Level, String> {
+    level.cloned().ok_or_else(|| "no such level".into())
+}

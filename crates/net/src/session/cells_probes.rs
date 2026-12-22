@@ -1,8 +1,10 @@
 //! The evidence for sessions with several active cells (`cells_msg`), part of
 //! `kjk net probes`: every new message and frame written and read again,
-//! damaged bytes in every new reader, and the actions that a host refuses.
+//! damaged bytes in every new reader, the actions that a host refuses, and the
+//! game's client against a host that lies (`liar`).
 
 mod crossings;
+mod liar;
 mod sends;
 mod table;
 pub(crate) mod viewer;
@@ -53,6 +55,7 @@ pub(crate) fn probes() -> Probes {
     sends::probes(&mut probes);
     waits::probes(&mut probes);
     table::probes(&mut probes);
+    liar::probes(&mut probes);
     probes
 }
 

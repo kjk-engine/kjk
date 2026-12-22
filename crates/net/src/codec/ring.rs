@@ -415,13 +415,29 @@ impl ClientRing<CellRebuilt> {
         delta: &[u8],
         waiting: &[u32],
     ) -> Result<&CellRebuilt, CodecError> {
-        let known = self.holds(&header);
-        self.take(header, delta, |header, delta, base| {
-            rebuild_state(cell, header, delta, base.as_ref(), waiting)
-        })?;
+        match self.begin(header, delta)? {
+            Begun::Held(at) => Ok(&self.held[at]),
+            Begun::New {
+                header,
+                delta,
+                base,
+            } => {
+                let rebuilt = rebuild_state(cell, &header, delta, base.as_ref(), waiting)?;
+                self.keep_cell(rebuilt)
+            }
+        }
+    }
+
+    /// Keeps a snapshot of a cell that the caller rebuilt from a frame `begin`
+    /// took (`keep`), and tells it and the later ones the newest states of the
+    /// rows that wait in them.
+    pub fn keep_cell(&mut self, rebuilt: CellRebuilt) -> Result<&CellRebuilt, CodecError> {
+        let (tick, check) = (rebuilt.tick(), rebuilt.check());
+        let known = self.get(tick).is_some_and(|held| held.check() == check);
+        self.keep(rebuilt)?;
         let at = (self.held)
-            .binary_search_by_key(&header.tick, CellRebuilt::tick)
-            .map_err(|_| CodecError::Stale { tick: header.tick })?;
+            .binary_search_by_key(&tick, CellRebuilt::tick)
+            .map_err(|_| CodecError::Stale { tick })?;
         if !known {
             remember(&mut self.held, at);
         }

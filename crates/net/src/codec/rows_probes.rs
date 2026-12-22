@@ -298,7 +298,7 @@ fn adopted(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
     let here = CellState::of(last.tick, filtered, last.frame.clone(), None);
     let found = there.map_err(|error| error.kind()).and_then(|there| {
         let frame = sim::read_cell_frame(&last.frame).map_err(|_| "no frame")?;
-        let there = CellRebuilt::adopted(&there, frame);
+        let there = CellRebuilt::adopted(&there, frame, None);
         let equal = there.state.check == here.check && there.state.parts == here.parts;
         // Every third row waits.
         let ids = next.parts.entities.iter().map(|row| row.id);

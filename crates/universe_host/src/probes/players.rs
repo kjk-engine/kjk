@@ -1,0 +1,202 @@
+//! Sessions with the game's own client: how it takes cells into the player's
+//! set, keeps them, and gives them up.
+
+use net::probes::Probes;
+use net::session::client::cells::Stage;
+use net::session::{ClientConfig, ClientEvent};
+use sim::action::Action;
+use sim::interest::AddedInterest;
+use sim::{CellId, Seat};
+
+use super::Session;
+use super::player::Player;
+use super::rig::Rig;
+use super::sessions::{A, B, C, two_and_one};
+
+/// Every session of this file with its name.
+pub const SESSIONS: &[Session] = &[
+    ("the game's client takes and gives up cells", stages),
+    ("the game's client joins in the cell form", joins),
+    ("the game's client over a break and a cut", breaks),
+    ("the game's client gets another module", installs),
+];
+
+/// Waits until the client of each player has these cells, and no others, and
+/// the host knows it.
+fn wait_ready(rig: &mut Rig, seat: u8, cells: &[CellId]) -> f64 {
+    let what = format!("player {seat} has the cells {cells:?}");
+    rig.wait_for(&what, |rig| {
+        let player = &rig.players[usize::from(seat)];
+        let mut has: Vec<CellId> = player.client.cells().iter().map(|one| one.cell).collect();
+        has.sort();
+        has == cells
+            && (cells.iter()).all(|cell| player.is_ready(*cell) && rig.is_live(seat, *cell))
+    })
+}
+
+fn stages(probes: &mut Probes) {
+    let begins = 1200;
+    let mut setup = two_and_one(2, [6, 6, 4], AddedInterest::default());
+    setup.cells[2].from = begins;
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather_players(2, &Player::config());
+    let classic = rig.players.iter().all(|one| one.client.cells().is_empty());
+    rig.players[1].load_us = 500_000;
+    let took = [
+        wait_ready(&mut rig, 0, &[A, B]),
+        wait_ready(&mut rig, 1, &[A, B]),
+    ];
+    let keyframes: Vec<u64> = (rig.players.iter())
+        .map(|player| player.client.stats().keyframes)
+        .collect();
+    let window = |cells: Vec<CellId>| AddedInterest {
+        windows: [(Seat(0), cells)].into(),
+        ..AddedInterest::default()
+    };
+    // The third cell is prepared before the host runs it.
+    rig.add_interest(window(vec![C]));
+    rig.wait_for("the third cell is prepared", |rig| {
+        rig.players[0].cell(C).is_some()
+    });
+    let early = rig.players[0]
+        .cell(C)
+        .map(|view| (view.stage, rig.host.tick()));
+    wait_ready(&mut rig, 0, &[A, B, C]);
+    rig.add_interest(window(vec![]));
+    wait_ready(&mut rig, 0, &[A, B]);
+    let left =
+        rig.players[0].count(|event| matches!(event, ClientEvent::CellLeft { cell } if *cell == C));
+    rig.walk(1, B);
+    rig.walk(0, B);
+    rig.walk(1, A);
+    rig.run(2.0);
+    let homes = [0, 1].map(|at| rig.players[at].client.home_cell());
+    let plays: Vec<String> = rig.players.iter().map(Player::mismatches).collect();
+    rig.end(
+        probes,
+        "the game's client takes and gives up cells",
+        "goes on from its snapshots of the classic form, gets one keyframe for each other cell, and tells the host when it has loaded it",
+        classic
+            && matches!(early, Some((Stage::Preparing, tick)) if tick < begins)
+            && keyframes == [2, 2]
+            && left == 1
+            && homes == [Some(B), Some(A)],
+        &format!("prepared: {early:?}; the cells were loaded after {took:.2?} s; {keyframes:?} keyframes; predictions that differ: {plays:?}"),
+    );
+}
+
+fn joins(probes: &mut Probes) {
+    let mut rig = Rig::new(two_and_one(3, [6, 6, 0], AddedInterest::default()), |_| {});
+    rig.gather_players(2, &Player::config());
+    wait_ready(&mut rig, 0, &[A, B]);
+    rig.walk(0, B);
+    let begun = rig.now;
+    let third = rig.join_player(Player::config());
+    rig.wait_for("the third player plays", |rig| {
+        rig.players[third].client.predicted().is_some()
+    });
+    let took = rig.now.since(begun) as f64 / 1e6;
+    let asked = rig.players[third].count(|event| matches!(event, ClientEvent::NeedLevel(_)));
+    wait_ready(&mut rig, 2, &[A, B]);
+    rig.walk(2, B);
+    rig.players[third].client.act(Action::SwitchWeapons);
+    rig.run(1.0);
+    let dropped = rig.connection(2).map(|view| view.stats.actions_dropped);
+    rig.end(
+        probes,
+        "the game's client joins in the cell form",
+        "gets no level of the classic form, plays in the cell of its character, and its actions reach the host",
+        asked == 0 && dropped == Some(0),
+        &format!("played after {took:.2} s; {asked} levels of the classic form; actions dropped: {dropped:?}"),
+    );
+}
+
+fn breaks(probes: &mut Probes) {
+    let mut rig = Rig::new(two_and_one(2, [6, 6, 0], AddedInterest::default()), |_| {});
+    rig.gather_players(2, &Player::config());
+    for seat in 0..2 {
+        wait_ready(&mut rig, seat, &[A, B]);
+    }
+    let mut shown = true;
+    for round in 0..3 {
+        rig.players[1].goal = Some(if round % 2 == 0 { 0.0 } else { 200.0 });
+        rig.run(0.3);
+        rig.players[0].client.act(Action::Break);
+        let is_held = |player: &Player| !player.client.running();
+        rig.wait_for("everybody holds", |rig| rig.players.iter().all(is_held));
+        rig.run(0.5);
+        let tick = rig.host.tick();
+        // What the players see during the break is the host's last tick.
+        shown &= rig.players.iter().all(|player| {
+            let same =
+                |snapshot: Option<&sim::Snapshot>| snapshot.map(|one| one.tick) == Some(tick);
+            same(player.client.predicted()) && same(player.client.authority())
+        });
+        rig.players[0].client.act(Action::Resume);
+        rig.wait_for("everybody goes on", |rig| {
+            rig.players.iter().all(|player| player.client.running())
+        });
+        rig.run(0.5);
+    }
+    // The bases of the first player leave the ring while its link is cut.
+    let before = rig.players[0].client.stats().keyframes;
+    rig.players[0].line.cut = true;
+    rig.run(3.0);
+    rig.players[0].line.cut = false;
+    let again = rig.wait_for("the first player is back", |rig| {
+        let newest = rig.players[0].client.authority().map(|one| one.tick);
+        newest.is_some_and(|tick| tick + 60 > rig.host.tick())
+    });
+    rig.run(1.0);
+    let more = rig.players[0].client.stats().keyframes - before;
+    rig.end(
+        probes,
+        "the game's client over a break and a cut",
+        "shows the host's last tick during a break; after 3 seconds without packets it gets new keyframes within 2.5 seconds",
+        shown && again < 2.5 && (1..=4).contains(&more),
+        &format!("shown: {shown}; back after {again:.2} s with {more} keyframes"),
+    );
+}
+
+fn installs(probes: &mut Probes) {
+    let config = ClientConfig {
+        rejoin_us: 0,
+        ..Player::config()
+    };
+    let mut rig = Rig::new(two_and_one(2, [6, 6, 0], AddedInterest::default()), |_| {});
+    rig.gather_players(2, &config);
+    wait_ready(&mut rig, 0, &[A, B]);
+    rig.walk(1, B);
+    // The first one does not come.
+    rig.begin_install();
+    rig.run(1.0);
+    let stood = rig.players.iter().all(|player| !player.client.running());
+    rig.server.abandon_install(rig.now);
+    rig.run(1.0);
+    let went_on = rig.players.iter().all(|player| player.client.running());
+
+    rig.begin_install();
+    rig.run(0.5);
+    let tick = rig.host.tick();
+    let mut second = two_and_one(2, [6, 6, 0], AddedInterest::default());
+    second.cells[0].level = sim::determinism::proving_ground();
+    for cell in &mut second.cells[1..] {
+        cell.from = tick + 500;
+    }
+    rig.install(second);
+    let classic = rig.wait_for("everybody plays in the classic form", |rig| {
+        rig.players.iter().all(|player| {
+            player.client.running()
+                && player.client.home_cell().is_none()
+                && player.count(|event| matches!(event, ClientEvent::Installed { .. })) == 1
+        })
+    });
+    rig.run(1.0);
+    rig.end(
+        probes,
+        "the game's client gets another module",
+        "an install that is abandoned changes nothing, and one that comes ends the cell form",
+        stood && went_on,
+        &format!("stood during the first: {stood}, went on after it: {went_on}; in the classic form after {classic:.2} s"),
+    );
+}

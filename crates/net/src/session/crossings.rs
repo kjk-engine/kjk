@@ -208,6 +208,13 @@ impl ClientCrossings {
         needed.map(|(crossing, _)| crossing.entity)
     }
 
+    /// Whether a crossing of `entity` waits for snapshots, so that the newest
+    /// snapshots may have the entity in no cell.
+    pub fn waits(&self, entity: SimId) -> bool {
+        let mut known = self.known.values();
+        known.any(|(crossing, step)| crossing.entity == entity && *step == Step::Waits)
+    }
+
     /// The crossings of `entity` in their order, and whether each is applied.
     fn of(&self, entity: SimId) -> Vec<(Crossing, bool)> {
         (self.known.values())

@@ -2,7 +2,10 @@
 //! (`rig`), part of `kjk net probes`.
 
 mod changes;
+mod compared;
 mod limits;
+mod player;
+mod players;
 mod rig;
 mod sessions;
 mod times;
@@ -23,7 +26,13 @@ pub fn groups() -> Vec<Group> {
 
 /// Every session.
 pub fn sessions() -> Vec<Session> {
-    [sessions::SESSIONS, changes::SESSIONS, limits::SESSIONS].concat()
+    [
+        sessions::SESSIONS,
+        changes::SESSIONS,
+        limits::SESSIONS,
+        players::SESSIONS,
+    ]
+    .concat()
 }
 
 /// Plays `sessions` at the same time, each on its own thread.
