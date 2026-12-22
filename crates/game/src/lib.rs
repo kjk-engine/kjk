@@ -316,6 +316,7 @@ pub mod sim_host;
 mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
+pub mod distance_file;
 pub mod sky_file;
 pub mod sky_now;
 pub mod solo;

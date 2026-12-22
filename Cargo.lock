@@ -4074,6 +4074,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_distance"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "distance",
+ "game",
+ "game_render",
+ "vfs",
+]
+
+[[package]]
 name = "game_effects"
 version = "0.0.0"
 dependencies = [
@@ -5161,6 +5172,7 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "embed-resource",
+ "game_distance",
  "game_effects",
  "game_fires",
  "game_grass",
@@ -7947,6 +7959,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio"
 version = "0.0.0"
 dependencies = [
+ "game_distance",
  "game_effects",
  "game_fires",
  "game_grass",

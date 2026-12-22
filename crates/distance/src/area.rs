@@ -108,15 +108,35 @@ pub fn load(
     let ir = ModuleIr::build(module, &ResolverSource(&resolver))
         .map_err(|refusal| format!("{module}: {refusal:?}"))?;
     let read = kjk_game::viewer::module_rooms(discovery, game, module, profile)?;
+    let rooms = rooms(&read.rooms, &read.models, &read.area_data, &|name| {
+        picture_of(&kjk_game::viewer::texture(&resolver, name)?).map(Arc::new)
+    })?;
+    Ok(Area {
+        game: game.into(),
+        module: module.to_ascii_lowercase(),
+        entry: Vec3::from_array(ir.entry_position),
+        entry_bearing: crate::bearing(Vec2::from_array(ir.entry_direction)),
+        rooms,
+    })
+}
+
+/// The rooms `views`, drawn by `models`, with the textures that `picture`
+/// gives.
+pub fn rooms(
+    views: &[kjk_game::viewer::RoomView],
+    models: &[kjk_game::viewer::Placed],
+    area_data: &kjk_game::area_data::AreaData,
+    picture: &dyn Fn(&str) -> Option<Arc<Picture>>,
+) -> Result<Vec<Room>, String> {
     let mut pictures: BTreeMap<String, Option<Arc<Picture>>> = BTreeMap::new();
     let mut rooms = Vec::new();
-    for room in &read.rooms {
+    for room in views {
         if let Some(why) = &room.floor_error {
             return Err(why.clone());
         }
         let mut meshes = Vec::new();
-        if let Some(placed) = room.model.map(|index| &read.models[index]) {
-            let replaced = kjk_game::replacement::draw_meshes(&read.area_data, &placed.ir, true);
+        if let Some(placed) = room.model.map(|index| &models[index]) {
+            let replaced = kjk_game::replacement::draw_meshes(area_data, &placed.ir, true);
             let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
             let frame = kjk_game::scene::placement(placed);
             for part in replaced.as_deref().unwrap_or(&placed.ir.meshes) {
@@ -129,10 +149,7 @@ pub fn load(
                     .collect();
                 let picture = part.texture.as_ref().and_then(|name| {
                     (pictures.entry(name.clone()))
-                        .or_insert_with(|| {
-                            let texture = kjk_game::viewer::texture(&resolver, name)?;
-                            picture_of(&texture).map(Arc::new)
-                        })
+                        .or_insert_with(|| picture(name))
                         .clone()
                 });
                 let uv = |i: u32| {
@@ -165,13 +182,7 @@ pub fn load(
             meshes,
         });
     }
-    Ok(Area {
-        game: game.into(),
-        module: module.to_ascii_lowercase(),
-        entry: Vec3::from_array(ir.entry_position),
-        entry_bearing: crate::bearing(Vec2::from_array(ir.entry_direction)),
-        rooms,
-    })
+    Ok(rooms)
 }
 
 fn picture_of(texture: &asset_odyssey::texture::TextureIr) -> Option<Picture> {

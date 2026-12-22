@@ -1,0 +1,26 @@
+[package]
+name = "game_distance"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The land beyond an area, which a player sees and never reaches."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`).
+
+[dependencies]
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+vfs.workspace = true
+distance.workspace = true
+
+[features]
+probes = ["game/probes", "game_render/probes"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

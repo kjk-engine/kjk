@@ -356,6 +356,17 @@ impl Ground {
         })
     }
 
+    /// The cells of `drawn` at the outer end of the drawn ground.
+    pub fn rim_cells(&self) -> Vec<usize> {
+        let outside = self.drawn.outside();
+        (0..self.drawn.values.len())
+            .filter(|i| {
+                !self.drawn.values[*i].is_nan()
+                    && self.drawn.beside(*i).any(|beside| outside[beside])
+            })
+            .collect()
+    }
+
     /// The corners of the box around the playable ground.
     pub fn span(&self) -> (Vec3, Vec3) {
         span(self.walk.iter().flatten().copied())
