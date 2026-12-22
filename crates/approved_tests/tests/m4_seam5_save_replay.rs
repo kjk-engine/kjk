@@ -43,7 +43,8 @@ fn two_cell_universe(seats: u8) -> Universe {
     .expect("universe");
     u.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        // Multiples of 5 units are whole millimetres, so crossings are exact.
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         cfg,
     )

@@ -20,8 +20,9 @@ const A: CellId = CellId(0);
 const B: CellId = CellId(1);
 const C: CellId = CellId(2);
 
-/// How far each cell lies from the one before it, in sim units.
-const APART: [i32; 3] = [200, 0, 64];
+/// How far each cell lies from the one before it, in sim units. Multiples of 5
+/// are whole millimetres, so a crossing rounds nothing.
+const APART: [i32; 3] = [200, 0, 65];
 
 fn frame(id: CellId, place: usize) -> CellFrame {
     CellFrame::at_units(id, APART.map(|units| units * place as i32))

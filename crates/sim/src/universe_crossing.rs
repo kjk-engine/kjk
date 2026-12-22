@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use collision::UNIT;
 use sim_core::LocalOwnerKey;
 use sim_core::universe::RigidXform;
 use sim_world::Fighter;
@@ -33,7 +32,7 @@ impl Crossing {
 
     /// A point in metres.
     pub fn metres(self, at: [f32; 3]) -> [f32; 3] {
-        self.0.apply_metres(at, f64::from(UNIT))
+        self.0.apply_metres(at)
     }
 
     pub fn fighter(self, fighter: &mut Fighter) {

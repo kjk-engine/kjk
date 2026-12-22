@@ -3,7 +3,7 @@
 
 [formats]
 snapshot = "Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`."
-save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash."
+save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A cell's frame keeps its origin in millimetres, what moves the origin, how time passes and how often the origin was moved."
 replay = "multi-cell `Action::InCell`/`ActivateCell`/`DemoteCell` and optional universe stream."
 
 [migrations]

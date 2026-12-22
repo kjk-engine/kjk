@@ -154,7 +154,7 @@ fn a_round_trip_changes_nothing() {
     let spot = |(_, fighter): &(_, Option<sim::combat::Fighter>)| {
         fighter.and_then(|fighter| fighter.mind.troop.spot)
     };
-    assert_eq!(spot(&there), Some([-188.0, -8.0, -24.0]));
+    assert_eq!(spot(&there), Some([-188.0, -8.0, -25.0]));
     assert!(universe.rehome_entity(body, B, A));
     assert_eq!(look(&mut universe, A), before);
 }

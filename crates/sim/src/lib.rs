@@ -120,10 +120,10 @@ pub use sim_core::cold_cx::{
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{
-    CampaignIdAllocator, CellFrame, CellId, CellKind, CrossingEntry, DecodeError, IdLeaseBlock,
-    LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, LocalOwnerKey, MAX_ACTIVE_CELLS_M4,
-    PortalSpec, RigidXform, SimId, SimRng, SnapshotHash, UniverseMode, derive_cell_rng_streams,
-    frame_xform, id_space,
+    CampaignIdAllocator, CellFrame, CellId, CellKind, CrossingEntry, DecodeError, FRAME_STEP_MM,
+    FrameMotion, IdLeaseBlock, LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, LocalOwnerKey,
+    MAX_ACTIVE_CELLS_M4, PortalSpec, RigidXform, SimId, SimRng, SnapshotHash, TimeRule,
+    UniverseMode, derive_cell_rng_streams, frame_xform, id_space,
 };
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,

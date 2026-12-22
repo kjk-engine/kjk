@@ -81,20 +81,19 @@ impl History {
         &mut self,
         id: SimId,
         xform: sim_core::RigidXform,
-        unit_m: f64,
     ) -> Option<RehomedHistory> {
         let mut slots = self.poses.remove(&id)?;
         for slot in slots.iter_mut().flatten() {
             if let Some(body) = &mut slot.body {
-                body.min = xform.apply_metres(body.min, unit_m);
-                body.max = xform.apply_metres(body.max, unit_m);
+                body.min = xform.apply_metres(body.min);
+                body.max = xform.apply_metres(body.max);
             }
             if let Some(fence) = &mut slot.fence {
                 for sweep in fence.blades.iter_mut().flatten() {
-                    sweep.now.muzzle = xform.apply_metres(sweep.now.muzzle, unit_m);
-                    sweep.now.tip = xform.apply_metres(sweep.now.tip, unit_m);
+                    sweep.now.muzzle = xform.apply_metres(sweep.now.muzzle);
+                    sweep.now.tip = xform.apply_metres(sweep.now.tip);
                     if let Some(before) = &mut sweep.before {
-                        before.muzzle = xform.apply_metres(before.muzzle, unit_m);
+                        before.muzzle = xform.apply_metres(before.muzzle);
                     }
                 }
                 if let Some(guard) = &mut fence.guard {

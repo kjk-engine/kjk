@@ -47,7 +47,7 @@ fn two_cell_universe(seats: u8) -> Universe {
     .expect("universe");
     u.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         cfg,
     )
@@ -188,8 +188,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         let snap1 = u.cell_mut(CellId(1)).unwrap().snapshot();
         let npc_snap = snap1.get(npc_id).expect("NPC present in Cell 1 snapshot");
         let origin = npc_snap.player.expect("NPC player state").origin;
-        // Exact M7 rebasing: [112, 8, 40] - [200, 0, 64] = [-88, 8, -24]!
-        assert_eq!(origin, [-88.0, 8.0, -24.0]);
+        // [112, 8, 40] - [200, 0, 65]. Multiples of 5 units are whole millimetres.
+        assert_eq!(origin, [-88.0, 8.0, -25.0]);
         assert_eq!(
             u.cell_instance_tag(CellId(1), npc_id).as_deref(),
             Some("SITH_DUELIST"),

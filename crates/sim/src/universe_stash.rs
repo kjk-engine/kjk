@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sim_core::universe::CellFrame;
-use sim_core::{CellId, DecodeError, SimRng};
+use sim_core::universe::{CellFrame, CellKind, FrameMotion, TimeRule};
+use sim_core::{CellId, DecodeError, SimId, SimRng};
 
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
 use crate::snapshot::Snapshot;
@@ -244,36 +244,38 @@ pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
         None => out.u8(0),
     }
     out.u8(frame.kind as u8);
-    for v in frame.origin_units_256 {
-        out.u64(v as u64);
+    for mm in frame.origin_mm {
+        out.u64(mm as u64);
     }
     for v in frame.rot_reserved {
         out.u32(v as u32);
     }
-    out.u8(frame.motion_reserved);
+    match frame.motion {
+        FrameMotion::Fixed => out.u8(0),
+        FrameMotion::Anchored { cell, entity } => {
+            out.u8(1);
+            out.u32(cell.0);
+            out.u32(entity.0);
+        }
+    }
+    out.u8(frame.time as u8);
     out.u32(frame.rebase_count);
 }
 
 pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, DecodeError> {
+    let wrong = |what, at| DecodeError::Invalid {
+        format: "CellFrame",
+        what,
+        at,
+    };
     let id = CellId(input.u32()?);
-    let has_parent = input.u8()?;
-    let parent = match has_parent {
+    let parent = match input.u8()? {
         0 => None,
         1 => Some(CellId(input.u32()?)),
-        _ => {
-            return Err(DecodeError::Invalid {
-                format: "CellFrame",
-                what: "parent tag",
-                at: input.at(),
-            });
-        }
+        _ => return Err(wrong("parent tag", input.at())),
     };
-    let kind = sim_core::CellKind::from_u8(input.u8()?).ok_or_else(|| DecodeError::Invalid {
-        format: "CellFrame",
-        what: "CellKind",
-        at: input.at(),
-    })?;
-    let origin_units_256 = [
+    let kind = CellKind::from_u8(input.u8()?).ok_or_else(|| wrong("CellKind", input.at()))?;
+    let origin_mm = [
         input.u64()? as i64,
         input.u64()? as i64,
         input.u64()? as i64,
@@ -284,15 +286,24 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         input.u32()? as i32,
         input.u32()? as i32,
     ];
-    let motion_reserved = input.u8()?;
+    let motion = match input.u8()? {
+        0 => FrameMotion::Fixed,
+        1 => FrameMotion::Anchored {
+            cell: CellId(input.u32()?),
+            entity: SimId(input.u32()?),
+        },
+        _ => return Err(wrong("FrameMotion", input.at())),
+    };
+    let time = TimeRule::from_u8(input.u8()?).ok_or_else(|| wrong("TimeRule", input.at()))?;
     let rebase_count = input.u32()?;
     Ok(CellFrame {
         id,
         parent,
         kind,
-        origin_units_256,
+        origin_mm,
         rot_reserved,
-        motion_reserved,
+        motion,
+        time,
         rebase_count,
     })
 }

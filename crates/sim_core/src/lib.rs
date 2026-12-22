@@ -21,8 +21,9 @@ pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use universe::{
-    CampaignIdAllocator, CellFrame, CellKind, CrossingEntry, FRAME_UNIT_SCALE, IdLeaseBlock,
-    LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, MAX_ACTIVE_CELLS_M4, PortalSpec,
-    RigidXform, UniverseMode, derive_cell_rng_streams, frame_xform, world_origin_units_256,
+    CampaignIdAllocator, CellFrame, CellKind, CrossingEntry, FRAME_STEP_MM, FrameMotion,
+    IdLeaseBlock, LEASE_BLOCK_SIZE, LeaseCounterKind, LeaseExhausted, MAX_ACTIVE_CELLS_M4,
+    PortalSpec, RigidXform, TimeRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+    world_origin_mm,
 };
 pub use wire::DecodeError;

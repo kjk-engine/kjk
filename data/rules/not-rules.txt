@@ -1454,6 +1454,7 @@ crates/sim_core/src/id.rs SCRIPT_SENTINEL_BASE  # start of reserved NWScript sen
 crates/sim_core/src/id.rs SPELL_EVENT_BIT  # high bit tagging synthetic spell event handles
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_BASE  # start of reserved SimId band for synthetic probe entities
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_MAX  # end of reserved SimId band for synthetic probe entities
-crates/sim_core/src/universe.rs FRAME_UNIT_SCALE  # fixed-point 1/256 sim-unit scale factor for exact CellFrame origins
+crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs LEASE_BLOCK_SIZE  # number of SimIds granted per deterministic cell lease block
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS_M4  # maximum simultaneously active cells supported in Milestone 4
+crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm

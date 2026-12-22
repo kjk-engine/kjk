@@ -78,14 +78,14 @@ impl ActiveLevels {
             let Some(xform) = frame_xform(&self.frames, observer_cell, cid) else {
                 continue;
             };
-            let local_m = xform.apply_metres(pos_m, f64::from(UNIT));
+            let local_m = xform.apply_metres(pos_m);
             let start = [local_m[0], local_m[1], local_m[2] + 0.5];
             let end = [local_m[0], local_m[1], local_m[2] - 4.0];
             let door_slice = (!doors.is_empty()).then_some(doors.as_slice());
             let tr = level.line(door_slice, start, end);
             if !tr.start_solid && tr.fraction < 1.0 {
                 let inv = xform.inverse();
-                let hit_obs = inv.apply_metres(tr.end, f64::from(UNIT));
+                let hit_obs = inv.apply_metres(tr.end);
                 best = Some(match best {
                     Some(prev) => prev.max(hit_obs[2]),
                     None => hit_obs[2],
@@ -121,7 +121,7 @@ impl ActiveLevels {
             return false;
         };
         let b_to_a = a_to_b.inverse();
-        let to_in_a = b_to_a.apply_metres(to_m, f64::from(UNIT));
+        let to_in_a = b_to_a.apply_metres(to_m);
         let mid_a = [
             0.5 * (from_m[0] + to_in_a[0]),
             0.5 * (from_m[1] + to_in_a[1]),
@@ -132,7 +132,7 @@ impl ActiveLevels {
         if tr_a.start_solid || tr_a.fraction < 1.0 {
             return false;
         }
-        let mid_b = a_to_b.apply_metres(mid_a, f64::from(UNIT));
+        let mid_b = a_to_b.apply_metres(mid_a);
         let db = (!doors_b.is_empty()).then_some(doors_b.as_slice());
         let tr_b = lvl_b.line(db, mid_b, to_m);
         !tr_b.start_solid && tr_b.fraction >= 1.0
@@ -268,7 +268,7 @@ impl PresentedUniverse {
                     let u = xf.apply_units(p.origin);
                     [u[0] * UNIT, u[1] * UNIT, u[2] * UNIT]
                 } else {
-                    xf.apply_metres(ent.position, f64::from(UNIT))
+                    xf.apply_metres(ent.position)
                 };
                 return Some((cid, pos_m));
             }
@@ -298,13 +298,7 @@ impl PresentedUniverse {
         swap.promote_primary_cell(new_level);
 
         if let Some(xf) = frame_xform(&self.frames, new_primary, CellId::ROOT) {
-            // Convert exact 1/256 sim units to integer mm (`1 unit = 25.4 mm`).
-            let mm = [
-                ((xf.delta_units_256[0] as f64 / 256.0) * 25.4).round() as i64,
-                ((xf.delta_units_256[1] as f64 / 256.0) * 25.4).round() as i64,
-                ((xf.delta_units_256[2] as f64 / 256.0) * 25.4).round() as i64,
-            ];
-            origin.enter_frame(Some(new_primary), mm);
+            origin.enter_frame(Some(new_primary), xf.delta_mm);
         }
         true
     }

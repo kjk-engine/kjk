@@ -47,6 +47,8 @@ use crate::kv::DeferredModEvents;
 use crate::script::{CellScriptState, Pending};
 use crate::snapshot::{Kind, Snapshot};
 use crate::universe_crossing::{Baggage, Crossing};
+use crate::universe_stash::encode_cell_frame;
+use crate::wire::Writer;
 use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
@@ -843,16 +845,12 @@ impl Universe {
         Ok(())
     }
 
-    /// Rebases `cell_id`'s frame origin by `delta_units_256` and bumps `rebase_count`.
-    pub fn rebase_frame(&mut self, cell_id: CellId, delta_units_256: [i64; 3]) -> bool {
+    /// Rebases `cell_id`'s frame origin by `delta_mm` and bumps `rebase_count`.
+    pub fn rebase_frame(&mut self, cell_id: CellId, delta_mm: [i64; 3]) -> bool {
         let Some(frame) = self.frames.get_mut(&cell_id) else {
             return false;
         };
-        for (dst, &d) in frame
-            .origin_units_256
-            .iter_mut()
-            .zip(delta_units_256.iter())
-        {
+        for (dst, &d) in frame.origin_mm.iter_mut().zip(&delta_mm) {
             *dst = dst.saturating_add(d);
         }
         frame.rebase_count = frame.rebase_count.wrapping_add(1);
@@ -1863,10 +1861,9 @@ impl Universe {
             let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
             src_world.despawn(ecs_ent);
 
-            let rehomed_history =
-                src_world
-                    .resource_mut::<History>()
-                    .take_and_rebase(sim_id, xform, f64::from(UNIT));
+            let rehomed_history = src_world
+                .resource_mut::<History>()
+                .take_and_rebase(sim_id, xform);
             let (all_peers_comp, authority_comp) = src_world
                 .resource_mut::<ModComponentTables>()
                 .take_non_game_entities(|id| id == sim_id);
@@ -2102,7 +2099,7 @@ impl Universe {
 
     fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Snapshot>) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v2\0");
+        hasher.update(b"kjk-universe-hash-v3\0");
         hasher.update(&self.campaign.clock.tick.to_le_bytes());
         hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
         hasher.update(&self.campaign.scripts.gold.to_le_bytes());
@@ -2115,12 +2112,11 @@ impl Universe {
         hasher.update(&self.id_allocator.next_effect_id().to_le_bytes());
         hasher.update(&self.id_allocator.next_deferred_order().to_le_bytes());
         hasher.update(&(self.frames.len() as u32).to_le_bytes());
-        for (&cid, frame) in &self.frames {
-            hasher.update(&cid.0.to_le_bytes());
-            for axis in frame.origin_units_256 {
-                hasher.update(&axis.to_le_bytes());
-            }
+        let mut frames = Writer::default();
+        for frame in self.frames.values() {
+            encode_cell_frame(frame, &mut frames);
         }
+        hasher.update(&frames.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());
         for (&cid, snap) in snapshots {
             hasher.update(&cid.0.to_le_bytes());
