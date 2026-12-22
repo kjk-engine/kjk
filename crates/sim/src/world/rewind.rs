@@ -172,7 +172,7 @@ impl SimWorld {
 
     /// Takes the last tick back. The campaign was `had` before that tick and is
     /// `now` from here on. The scripts' report still tells of the tick, because
-    /// it is no state.
+    /// it is no state. What happened as the world loaded stays as well.
     pub(crate) fn rewind(
         &mut self,
         point: RewindPoint,
@@ -182,8 +182,10 @@ impl SimWorld {
         let mut history = (self.world.remove_resource::<History>()).expect("a world has a history");
         let mut notices = std::mem::take(&mut self.world.resource_mut::<Notices>().0);
         let report = std::mem::take(&mut self.world.resource_mut::<Scripts>().report);
+        let arrival = std::mem::take(&mut self.world.resource_mut::<Module>().arrival);
         let level = self.level().clone();
         self.restore_with(&point.snapshot, &level, &point.instances);
+        self.world.resource_mut::<Module>().arrival = arrival;
 
         history.undo(point.poses);
         // A tick only adds notices.

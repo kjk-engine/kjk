@@ -2988,7 +2988,11 @@ impl SimWorld {
     /// this world loaded or entered its module (`crate::reconcile`); none
     /// when it did not run.
     pub fn reconciled(&self) -> Option<&crate::reconcile::Report> {
-        self.world.resource::<super::Module>().reconciled.as_ref()
+        self.world
+            .resource::<super::Module>()
+            .arrival
+            .reconciled
+            .as_ref()
     }
 
     /// The module's saved objects reconciled with its data (`report`): its
@@ -3022,7 +3026,10 @@ impl SimWorld {
                 }
             }
         }
-        self.world.resource_mut::<super::Module>().reconciled = Some(report);
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .reconciled = Some(report);
     }
 
     /// The facts of the objects `ids` names, with each one's number and
@@ -3045,11 +3052,14 @@ impl SimWorld {
     /// The saved continuations dropped as this world loaded or entered its
     /// module, one `save-migrate` line each (`reconcile::drop_stale_code`).
     pub fn dropped_code(&self) -> &[String] {
-        &self.world.resource::<super::Module>().dropped_code
+        &self.world.resource::<super::Module>().arrival.dropped_code
     }
 
     pub(crate) fn dropped_code_with(&mut self, lines: Vec<String>) {
-        self.world.resource_mut::<super::Module>().dropped_code = lines;
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .dropped_code = lines;
     }
 
     /// Where the party stood as it entered its module, its arrival being
@@ -3058,12 +3068,13 @@ impl SimWorld {
     pub fn arrival_fallback(&self) -> Option<&str> {
         self.world
             .resource::<super::Module>()
-            .arrival_fallback
+            .arrival
+            .fallback
             .as_deref()
     }
 
     pub(crate) fn arrival_fallback_with(&mut self, line: Option<String>) {
-        self.world.resource_mut::<super::Module>().arrival_fallback = line;
+        self.world.resource_mut::<super::Module>().arrival.fallback = line;
     }
 }
 
