@@ -23,6 +23,8 @@ use super::client::{
     Client, ClientConfig, ClientEvent, ClientStats, ClockView, Memory, REBASE_EVERY_US, RebaseOn,
 };
 use super::clock::Margins;
+use super::crowd::ChurnMod;
+use super::digest::{PacketDigest, PacketLog};
 use super::msg::{
     ClockReport, Commands, CopyAssembly, Fragment, InstallRequest, LevelRequest, MAX_SAVE_PARTS,
     Message, Payload, SAVE_PART, SavePart,
@@ -85,6 +87,12 @@ pub struct Joiner {
 pub struct Setup {
     pub name: String,
     pub clients: Vec<Joiner>,
+    /// The first client is the host's own, in the host's process: its link
+    /// has no conditions and no send rate.
+    pub own_first: bool,
+    /// The host filters its snapshots (`filter_parts_for_seat`), so a client
+    /// rebuilds the view made for its seat and not the host's own snapshot.
+    pub filtered: bool,
     /// Each way, host to every client and back.
     pub conditions: Conditions,
     pub seconds: u64,
@@ -205,6 +213,9 @@ pub struct ClientReport {
     /// frame before while the clocks ran, and the most by which (ms).
     pub view_backs: u64,
     pub view_back_max_ms: f64,
+    /// Every packet the host sent it, and every packet it sent the host.
+    pub down: PacketDigest,
+    pub up: PacketDigest,
 }
 
 /// One run of a client's clocks, from a start (a join, a resume) to the
@@ -269,15 +280,21 @@ pub struct Report {
     pub reloads: u64,
     /// How the cut client came back, if one was cut.
     pub comeback: Option<Comeback>,
+    /// The session is the same each time, so its packet digests can be
+    /// compared. It is not when the clients rewind on threads.
+    pub repeats: bool,
+    /// The host filtered its snapshots (`Setup::filtered`).
+    pub filtered: bool,
 }
 
 impl Report {
     /// Every client's rebuilt snapshots matched the host's (and there were
-    /// some), and no rebuild failed its check.
+    /// some), and no rebuild failed its check. A filtered snapshot differs
+    /// from the host's, so there only the frames' own checks count.
     pub fn exact(&self) -> bool {
-        self.clients
-            .iter()
-            .all(|c| c.checked > 0 && c.wrong == 0 && c.stats.check_failures == 0)
+        self.clients.iter().all(|c| {
+            c.checked > 0 && (c.wrong == 0 || self.filtered) && c.stats.check_failures == 0
+        })
     }
 
     pub fn replayed(&self) -> bool {
@@ -345,6 +362,8 @@ struct Player {
     view_last: Option<f64>,
     view_backs: u64,
     view_back_max_ms: f64,
+    down: PacketLog,
+    up: PacketLog,
 }
 
 /// A client's clocks stop (an install, a new start, the end).
@@ -498,9 +517,14 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
     let mut players: Vec<Player> = setup
         .clients
         .iter()
-        .map(|joiner| {
+        .enumerate()
+        .map(|(index, joiner)| {
             let at = net.endpoint();
-            net.set_link(host_at, at, setup.conditions);
+            if setup.own_first && index == 0 {
+                server.in_process(at);
+            } else {
+                net.set_link(host_at, at, setup.conditions);
+            }
             Player {
                 joiner: *joiner,
                 at,
@@ -528,6 +552,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 view_last: None,
                 view_backs: 0,
                 view_back_max_ms: 0.0,
+                down: PacketLog::default(),
+                up: PacketLog::default(),
             }
         })
         .collect();
@@ -852,6 +878,12 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                     client_config.clone(),
                 )
                 .ok();
+                if let Some(client) = &mut player.client
+                    && setup.own_first
+                    && index == 0
+                {
+                    client.in_process();
+                }
             }
             let Some(client) = &mut player.client else {
                 continue;
@@ -994,11 +1026,18 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
 
         // Sending.
         while let Some((to, bytes)) = server.poll_transmit(now) {
+            if let Some(player) = players
+                .iter_mut()
+                .find(|player| player.at == to || player.old_at == Some(to))
+            {
+                player.down.sent(now, &bytes);
+            }
             net.send(host_at, to, &bytes);
         }
         for player in &mut players {
             if let Some(client) = &mut player.client {
                 while let Some((to, bytes)) = client.poll_transmit(now) {
+                    player.up.sent(now, &bytes);
                     net.send(player.at, to, &bytes);
                 }
             }
@@ -1112,6 +1151,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 threads_lost: client.is_some_and(Client::threads_lost),
                 view_backs: player.view_backs,
                 view_back_max_ms: player.view_back_max_ms,
+                down: player.down.clone().finish(now),
+                up: player.up.clone().finish(now),
             }
         })
         .collect();
@@ -1151,6 +1192,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
         saves,
         reloads,
         comeback: cut.map(|cut| cut.comeback),
+        repeats: setup.rewinds.on == RebaseOn::Caller,
+        filtered: setup.filtered,
     }
 }
 
@@ -3405,6 +3448,8 @@ pub struct Determinism {
     stash_at: Option<u64>,
     idle: bool,
     start_in_ground: bool,
+    /// Every character has a row of the crowd's mod (`with_churn`).
+    churn: bool,
     /// The host saves after this tick (`with_save`).
     save_at: Option<u64>,
     /// The host keeps the world after the first tick and reloads it in
@@ -3424,6 +3469,7 @@ impl Determinism {
             stash_at: None,
             idle: false,
             start_in_ground: false,
+            churn: false,
             save_at: None,
             reload: None,
             kept: None,
@@ -3454,6 +3500,15 @@ impl Determinism {
             stashed: self.stashed.with_mods(Some(Arc::clone(&mods))),
             ground: self.ground.with_mods(Some(mods)),
             ..self
+        }
+    }
+
+    /// Attaches the crowd's mod, which changes 32 bytes of every character
+    /// at every tick.
+    pub fn with_churn(self) -> Determinism {
+        Determinism {
+            churn: true,
+            ..self.with_mods(Arc::new(ChurnMod::default()))
         }
     }
 
@@ -3497,6 +3552,9 @@ impl Scenario for Determinism {
         };
         let mut world = SimWorld::new(self.setup.world, level.clone())
             .unwrap_or_else(|error| panic!("the determinism world: {error}"));
+        if self.churn {
+            ChurnMod::seed(&mut world);
+        }
         let request = if self.start_in_ground {
             let snapshot = world.snapshot();
             let announcement =
@@ -3610,6 +3668,8 @@ fn slow_first_level() -> Setup {
     Setup {
         name: "slow_first_level".into(),
         clients,
+        own_first: false,
+        filtered: false,
         conditions: conditions(1, 0, 0, 1),
         seconds: 14,
         every: 2,
@@ -3625,6 +3685,18 @@ fn slow_first_level() -> Setup {
         rewinds: Rewinds::default(),
         kill_threads_at_us: None,
     }
+}
+
+/// `count` clients that join half a second apart, at 60, 144 and 120 frames
+/// a second in turn.
+pub fn crowd_joiners(count: u64, plan_us: u64) -> Vec<Joiner> {
+    (0..count)
+        .map(|index| Joiner {
+            at_us: index * 500_000,
+            frame_us: [16_667, 6_944, 8_333][index as usize % 3],
+            plan_us,
+        })
+        .collect()
 }
 
 /// Clients at 60, 144 and 120 frames a second; the third joins at

@@ -26,6 +26,10 @@
 
 pub mod client;
 pub mod clock;
+#[cfg(feature = "probes")]
+pub mod crowd;
+#[cfg(feature = "probes")]
+pub mod digest;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;

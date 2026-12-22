@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use net::session::clock::Margins;
+use net::session::digest::PacketDigest;
 use net::session::probes::{
     self, ClientReport, Hitches, Joiner, Report, Rewinds, Scenario, Setup,
 };
@@ -38,6 +39,7 @@ const MUTATIONS: u64 = 1_000_000;
 
 pub fn session(discovery: &vfs::Discovery, only: Option<&str>, soak_minutes: u64) -> ExitCode {
     let mut played = sessions::determinism(soak_minutes);
+    played.extend(sessions::transport());
     let watched = match kotor_sessions(discovery) {
         Ok((kotor, _)) if kotor.is_empty() => {
             outln!("KOTOR not found: the end_m01aa sessions are skipped");
@@ -204,6 +206,17 @@ fn print(report: &Report, seconds: f64, expect: Expect) -> (usize, serde_json::V
     }
     for (index, client) in report.clients.iter().enumerate() {
         print_client(index, client);
+        if report.repeats {
+            for (way, packets) in [("host → client", &client.down), ("client → host", &client.up)] {
+                outln!(
+                    "       {way} {index} packets: {} ({} B), digest {}, with send times {}",
+                    packets.packets,
+                    packets.bytes,
+                    packets.content,
+                    packets.timed
+                );
+            }
+        }
     }
     let clock = || Instant::now().duration_since(*EPOCH).as_secs_f64() * 1e6;
     let (restore, per_tick) = probes::bench(&report.samples, RESTEP, &clock);
@@ -233,6 +246,7 @@ fn print(report: &Report, seconds: f64, expect: Expect) -> (usize, serde_json::V
         "restore_us": restore,
         "restep_us_per_tick": per_tick,
         "clients": report.clients.iter().map(client_facts).collect::<Vec<_>>(),
+        "packets_repeat": report.repeats,
         "failed": failed,
     });
     (failed, fact)
@@ -332,10 +346,22 @@ fn client_facts(c: &ClientReport) -> serde_json::Value {
         "up_bytes_per_s": c.up_bps,
         "down_bytes_per_s": c.down_bps,
         "rtt_ms": c.link.rtt_us as f64 / 1e3,
+        "packets_down": packet_facts(&c.down),
+        "packets_up": packet_facts(&c.up),
         "memory_max": {
             "ring": memory.ring, "own": memory.own, "history": memory.history,
             "held_bytes": memory.held_bytes, "window_bytes": memory.window_bytes,
         },
+    })
+}
+
+fn packet_facts(packets: &PacketDigest) -> serde_json::Value {
+    json!({
+        "packets": packets.packets,
+        "bytes": packets.bytes,
+        "content": packets.content,
+        "timed": packets.timed,
+        "seconds": packets.seconds,
     })
 }
 
@@ -602,6 +628,8 @@ fn kotor_sessions(discovery: &vfs::Discovery) -> Result<(Vec<Session>, Watched),
         margins: Margins::default(),
         rewinds: Rewinds::default(),
         kill_threads_at_us: None,
+        own_first: false,
+        filtered: false,
     };
     let late = Setup {
         name: "end_m01aa_late".into(),
