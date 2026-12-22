@@ -439,7 +439,7 @@ fn sand_gather(a: vec2<f32>, b: vec2<f32>) {
 
 // The whole way of a ray that skims a crest, in at most 96 steps of two stored
 // heights each.
-fn sand_skim(w: vec3<f32>, ray: vec3<f32>, home: vec2<f32>, uv_ray: vec2<f32>, rate: f32, top: f32, raised: f32) -> vec3<f32> {
+fn sand_skim(w: vec3<f32>, ray: vec3<f32>, home: vec2<f32>, uv_ray: vec2<f32>, rate: f32, top: f32, raised: f32, climb: f32) -> vec3<f32> {
     sand_gather(w.xz, w.xz + ray.xz * min(top, 2.0));
     let count = i32(clamp(ceil(top * 40.0), 6.0, 96.0));
     var front = top;
@@ -450,7 +450,7 @@ fn sand_skim(w: vec3<f32>, ray: vec3<f32>, home: vec2<f32>, uv_ray: vec2<f32>, r
             break;
         }
         let t = select(top * (1.0 - f32(i) / f32(count)), 0.5 * (front + behind), found);
-        let raise = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * t, 0.0).w - raised;
+        let raise = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * t, 0.0).w - raised - climb * t;
         if sand_quick(w.xz + ray.xz * t) + raise >= rate * t {
             behind = t;
             if !found {
@@ -484,7 +484,10 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     let toward = view.world_position.xyz - w;
     let len = max(length(toward), 0.001);
     let ray = toward / len;
-    let rate = max(dot(bed, ray) / max(0.2, bed.y), 0.001);
+    // The ray is measured from the raised face, so the maps only have to add
+    // how far the swell bends away from it.
+    let climb = dot(sand_rise_slope(w), ray.xz);
+    let rate = max(dot(bed, ray) / max(0.2, bed.y) - climb, 0.001);
     let top = min(min(SLAB_M / rate, len * 0.999), ground.sand_reach.w);
     let uv_ray = sand_uv(w.xz + ray.xz) - home;
     let raised = textureSampleLevel(sand_forms, ground_surface_sampler, home, 0.0).w;
@@ -500,7 +503,7 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         let b = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * low, 0.0);
         kept = vec2<f32>(sand_kept(w.xz + ray.xz * high, home + uv_ray * high), sand_kept(w.xz + ray.xz * low, home + uv_ray * low));
         keep = vec2<f32>(a.y, b.y);
-        swell = ground.sand_shape.w * vec2<f32>(a.x, b.x) * kept + vec2<f32>(a.w, b.w) - raised;
+        swell = ground.sand_shape.w * vec2<f32>(a.x, b.x) * kept + vec2<f32>(a.w, b.w) - raised - climb * vec2<f32>(high, low);
         let next_high = clamp((swell.x + layer * kept.x) / rate, 0.0, top);
         let next_low = clamp(swell.y / rate, 0.0, next_high);
         if i < 2 {
@@ -512,7 +515,7 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     }
     // Where the ray skims a raised crest the two places do not settle.
     if missed > 0.004 {
-        return sand_skim(w, ray, home, uv_ray, rate, top, raised);
+        return sand_skim(w, ray, home, uv_ray, rate, top, raised, climb);
     }
     sand_gather(w.xz + ray.xz * low, w.xz + ray.xz * high);
     // The shares are of the way from the swell up to the layer's top.
@@ -546,7 +549,7 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         }
     }
     if !found {
-        return sand_skim(w, ray, home, uv_ray, rate, top, raised);
+        return sand_skim(w, ray, home, uv_ray, rate, top, raised, climb);
     }
     let cross = mix(front, behind, over_front / max(over_front - over_behind, 1.0e-7));
     return w + ray * max(mix(low, high, cross), 0.0);

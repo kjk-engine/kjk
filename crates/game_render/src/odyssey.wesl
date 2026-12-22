@@ -3868,7 +3868,7 @@ var<private> sand_hidden: bool;
 // The point on the sand that the depth prepass found at this pixel, for the
 // face's point in `in`. `sand_hidden` is set where the depth there belongs to
 // something nearer: a boot, a rock or another dune.
-fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
+fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f32) -> vec3<f32> {
     sand_eye_floor = in.world_position.y;
     let face = in.world_position.xyz;
     if distance(view.world_position.xz, face.xz) >= ground.sand_reach.w {
@@ -3881,7 +3881,7 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
     let toward = view.world_position - face;
     let far = length(toward);
     let near = far - distance(found, view.world_position);
-    let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y), 0.001);
+    let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y) - dot(risen.yz, toward.xz), 0.001);
     if near < -0.02 || near > most {
         sand_hidden = true;
         return face;
@@ -3889,7 +3889,7 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
     sand_gather(found.xz, found.xz);
     let flip = vec2<f32>(1.0, -1.0);
     let floor_y = face.y - dot(found.xz - face.xz, bed.xz) / max(bed.y, 0.2)
-        + sand_risen(found.xz * flip).x - sand_risen(face.xz * flip).x;
+        + sand_risen(found.xz * flip).x - risen.x;
     let off = abs(found.y - floor_y - sand_lit(found.xz));
 @if(NORMAL_PREPASS && !MULTISAMPLED) {
     let mark = textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).a;
@@ -3921,7 +3921,7 @@ fn sand_seen(in: VertexOutput) -> VertexOutput {
 @if(DEPTH_PREPASS && !MULTISAMPLED) {
     if FIND_ONCE {
         depth = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0i);
-        point = sand_kept_point(in, bed, depth);
+        point = sand_kept_point(in, bed, risen, depth);
         if sand_hidden {
             discard;
         }
