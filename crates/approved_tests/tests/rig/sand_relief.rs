@@ -120,7 +120,8 @@ fn sand() -> Sand {
     let heights = (0..side * side)
         .map(|i| {
             let (x, y) = ((i % side) as f32 / 64.0, (i / side) as f32 / 64.0);
-            let crest = (x * 6.2831853 / 0.27 + 0.6 * (y * 1.3).sin()).sin() * 0.5 + 0.5;
+            let crest =
+                (x * std::f32::consts::TAU / 0.27 + 0.6 * (y * 1.3).sin()).sin() * 0.5 + 0.5;
             let wander = 0.5 + 0.5 * (y * 2.1 + x * 0.7).sin();
             (crest * crest * 18_000.0 + wander * 4_000.0) as u16
         })
@@ -131,6 +132,11 @@ fn sand() -> Sand {
         per_m: 64.0,
         unit_m: 0.000002,
         height: 1.0,
+        swell_m: 0.05,
+        mineral_contrast: 0.0,
+        quartz_flash: 0.0,
+        slip_contrast: 0.0,
+        wind_sort: 0.0,
         edge_m: [3.0, 3.9],
         near_m: [2.0, 6.0],
         lip_round_m: 0.002,
@@ -333,8 +339,10 @@ fn run_shader(
         .expect("the heights' range")
         .to_vec();
     bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
         .collect()
 }
 

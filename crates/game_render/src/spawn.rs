@@ -1550,6 +1550,9 @@ impl<'t> Spawner<'t> {
         if !self.ground.iter().any(|t| t.eq_ignore_ascii_case(texture)) {
             return None;
         }
+        if let Some(dunes) = &area.ground.dunes {
+            return dunes.shaped(part, to_game, area.ground.sand_wind, &area.mask);
+        }
         let m = &area.mask;
         let flow = Vec2::from_array(area.ground.sand_wind).normalize_or_zero();
         let lift = |p: Vec2| {
@@ -1896,7 +1899,13 @@ impl<'t> Spawner<'t> {
             });
             self.lit_part = lit.map(|room| (part_index, room));
             self.keep_part = self.keep_lit && lit.is_some();
-            let merge = (room_merge || prop_merge).then(|| StaticMerge {
+            // The hot air is a child of the dune it lies over, so that dune
+            // stays a mesh of its own.
+            let air = (dunes.as_ref())
+                .and(self.dunes.as_ref())
+                .and_then(|area| area.ground.dunes.as_ref()?.air_m)
+                .map(|air| to_game().inverse().transform_vector3(Vec3::Z * air));
+            let merge = ((room_merge || prop_merge) && air.is_none()).then(|| StaticMerge {
                 part_index,
                 lit,
                 dynamic: &dyn_nodes,
@@ -1912,6 +1921,11 @@ impl<'t> Spawner<'t> {
                 (light, contact),
                 merge,
             ) {
+                if let Some(offset) = air {
+                    commands
+                        .entity(entity)
+                        .insert(kjk_game::heat_haze::DuneAir(offset));
+                }
                 if let Some(room) = lit {
                     self.light_meshes.meshes.push(VertexLitMesh {
                         mesh,

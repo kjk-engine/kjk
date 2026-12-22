@@ -92,11 +92,11 @@ struct GroundParams {
     // lee face darkens, z how much the troughs hide the sky, w how much
     // the windward backs vary. grain: x the grain's contrast, y how much
     // its grains tilt the normal, z the glints' strength, w how much darker
-    // a print's hollow is. colour: the sand's colour, times the grain's.
+    // a print's hollow is. colour: RGB multiplies the grain, w sorts it by height.
     // print: x the metres of a print's floor over the trough, y the share
     // of the ripple's height a boot presses away, z its walls' rise over
     // their run, w the metres its rim rises. spill: x how much sand spills
-    // on the lee.
+    // on the lee, y mineral contrast, z quartz flash strength, w slip contrast.
     sand_field: vec4<f32>,
     sand_reach: vec4<f32>,
     sand_shape: vec4<f32>,
@@ -105,6 +105,14 @@ struct GroundParams {
     sand_colour: vec4<f32>,
     sand_print: vec4<f32>,
     sand_spill: vec4<f32>,
+    // The second wind that turns the dunes: x and y its direction, z and w a
+    // point near the line where the winds meet, then x the metres that line
+    // is moved, y the square of the metres of the change and z 1 where there
+    // is a second wind.
+    dune_turn: array<vec4<f32>, 2>,
+    // Each obstacle's wind shadow: its foot's game X and Y, the wake's half
+    // width and its length, which is 0 for no wake.
+    sand_wakes: array<vec4<f32>, 8>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -391,37 +399,321 @@ fn sand_surface(game: vec2<f32>, width: f32, layer: u32, with_pbr: bool) -> Grou
 }
 
 @if(SAND_RELIEF) {
+// A jittered mineral inclusion in a patch of fine sand. Rotate each
+// population in world space. As a pixel covers many grains, their
+// aggregate contrast falls away into the colour of the underlying bed.
+fn sand_mineral(q: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let cell = vec2<u32>(vec2<i32>(floor(q)));
+    var bits = (cell.x * 1597334677u) ^ (cell.y * 3812015801u);
+    bits = (bits ^ (bits >> 16u)) * 2246822519u;
+    bits = bits ^ (bits >> 13u);
+    let offset = vec2<f32>(f32(bits & 255u), f32((bits >> 8u) & 255u)) / 255.0;
+    let centre = 0.30 + 0.40 * offset;
+    let radius = length(fract(q) - centre);
+    let size = 0.13 + 0.14 * f32((bits >> 16u) & 255u) / 255.0;
+    let edge = clamp(0.35 * footprint, 0.035, 0.15);
+    let coverage = (1.0 - smoothstep(size - edge, size + edge, radius))
+        * smoothstep(0.04, 0.19, footprint) * (1.0 - smoothstep(0.39, 1.15, footprint));
+    let mineral = f32(bits >> 24u) / 255.0;
+    let tint = mix(vec3<f32>(-0.58, -0.65, -0.71), vec3<f32>(0.53, 0.69, 1.05), mineral);
+    return tint * coverage;
+}
+
+// Metre-wide banks under the thin mobile layer. Keep this expression
+// synchronized with SandFloor::swell for the drawn pose.
+fn sand_bank(p: vec2<f32>) -> f32 {
+    let bend = sin(0.91*p.y + 0.31*p.x);
+    let phase = 2.45*p.x + 1.37*bend + 0.72*sin(1.73*p.y - 0.47*p.x);
+    let crest = 0.5 + 0.5*cos(phase + 0.39*sin(phase));
+    let spur = 0.5 + 0.5*cos(3.53*p.x - 1.86*p.y + 1.26*bend);
+    let share = 0.65 + 0.31*sin(0.69*p.y - 0.54*p.x);
+    return share*crest*crest + (1.0-share)*spur*spur;
+}
+
+// Keep the same crest positions beyond the depth trace. Mirror the field
+// outside its bounds, so a distant slope never samples a clamped border.
+// Return the raw height and both components of its spline gradient.
+fn sand_deposit(p: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(sand_ripples)) - 1.0;
+    let q = (p * ground.sand_field.z + 0.5 * (size + 1.0)) / size;
+    let folded = fract(q * 0.5) * 2.0 - 1.0;
+    let tex = (1.0 - abs(folded)) * size;
+    let c = round(tex);
+    let u = tex - c;
+    let wx = vec3<f32>(0.5*(0.5-u.x)*(0.5-u.x),0.75-u.x*u.x,0.5*(0.5+u.x)*(0.5+u.x));
+    let wy = vec3<f32>(0.5*(0.5-u.y)*(0.5-u.y),0.75-u.y*u.y,0.5*(0.5+u.y)*(0.5+u.y));
+    let sx = vec3<f32>(u.x-0.5,-2.0*u.x,u.x+0.5);
+    let sy = vec3<f32>(u.y-0.5,-2.0*u.y,u.y+0.5);
+    var field = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 3; j++) {
+            let at = clamp(vec2<i32>(c)+vec2<i32>(i-1,j-1),vec2<i32>(0),vec2<i32>(size));
+            let h = f32(textureLoad(sand_ripples,at,0).r) * ground.sand_field.w;
+            field += h * vec3<f32>(wx[i]*wy[j],sx[i]*wy[j],wx[i]*sy[j]);
+        }
+    }
+    return vec3<f32>(field.x, -sign(folded)*field.yz*ground.sand_field.z);
+}
+
+// A long stoss and a short slip face meet at a sinuous divide.
+// Offset the two drift scales independently to leave open interdunes.
+fn sand_divide(p: vec2<f32>) -> vec3<f32> {
+    let wind = sand_noise(p * vec2<f32>(0.029,0.041));
+    let head = sand_noise(p * vec2<f32>(0.062,0.088)+vec2<f32>(8.1,1.3));
+    let run = p.x + 14.0*wind + 3.6*head + 0.12*p.y;
+    let main = fract(run/28.0 + 0.31) - 0.5;
+    let small = fract((p.x + 2.8*head - 0.17*p.y + 0.61*sin(p.y*0.62))/6.9) - 0.5;
+    let lee = smoothstep(-0.005,0.005,main)*(1.0-smoothstep(0.055,0.23,main));
+    let rim = exp(-abs(main+0.009)*65.0);
+    let tail = smoothstep(0.34,0.82,head);
+    let drift = smoothstep(-0.018,0.018,small)*(1.0-smoothstep(0.02,0.26,small));
+    let horizon = 0.55 + 0.45*smoothstep(0.06,0.77,wind);
+    return vec3<f32>(lee*horizon, rim*horizon, tail*drift);
+}
+
+// Shared by the two direct sun paths and the forward-scattering term.
+// It follows the filtered surface, so glints never reveal a distant tile.
+var<private> sand_summit: f32;
+var<private> local_wind: vec2<f32>;
+// The untraced terrain is continuous across the rendered ripple field.
+// xyz carries its smooth world normal and w its elevation in metres.
+var<private> sand_land: vec4<f32>;
+
+// The direction in which the dunes' crests follow one another at `game`, as
+// `Dunes::run` in `dunes.rs` turns it: the wind, or the second wind on its
+// own side of the area.
+fn dune_direction(game: vec2<f32>) -> vec2<f32> {
+    let wind = normalize(ground.hex_look.zw);
+    let meet = ground.dune_turn[1];
+    if meet.z == 0.0 {
+        return wind;
+    }
+    let second = ground.dune_turn[0];
+    let delta = dot(game-second.zw,second.xy-wind)+meet.x;
+    let turn = 0.5*(1.0-delta*inverseSqrt(delta*delta+meet.y));
+    return normalize(mix(wind,second.xy,turn));
+}
+
+// A tapering apron in the wind shadow of a fixed obstacle. Return
+// deposited fines and the crosswind derivative of the raised centre.
+fn sand_wake(delta: vec2<f32>, wind: vec2<f32>, size: vec2<f32>) -> vec2<f32> {
+    let run = dot(delta,wind);
+    let lateral = dot(delta,vec2<f32>(-wind.y,wind.x));
+    let t = clamp(run/size.y,0.0,1.0);
+    let radius = size.x*(1.0-0.64*t);
+    let y = lateral/radius+0.18*sin(6.0*t);
+    let head = smoothstep(-0.15,0.11,run/size.y);
+    let mass = head*(1.0-smoothstep(0.13,1.0,t))*exp(-1.6*y*y);
+    return vec2<f32>(mass,-0.43*y*mass);
+}
+
 // The grain of sand under a traced point (`sand_relief.wesl`) at `game`
 // (game X and Y), with the pixel's footprint `dx` by `dy` there, from
 // surface layer `layer`'s two pictures, read with those footprints so a
 // rim seen side on stays sharp. Its colour takes the sand's contrast and
 // colour. `lifted` is 1 where the relief is whole and 0 where it has faded
-// out, where the ripples' old shading takes over.
-fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted: f32) -> GroundTexel {
+// out, where the same field continues as a normal map.
+fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted: f32, crest: f32) -> GroundTexel {
     let tile = ground.tiles[layer];
     let uv = game * tile;
     let ch = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
     let nr = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, dx * tile, dy * tile);
     let mean = textureSampleLevel(ground_surfaces, ground_surface_sampler, vec2<f32>(0.5), layer, 16.0).rgb;
-    let grain = mix(mean, ch.rgb, ground.sand_grain.x) * ground.sand_colour.rgb;
+    var grain = mix(mean, ch.rgb, ground.sand_grain.x) * ground.sand_colour.rgb;
+    if ground.sand_spill.y > 0.0 && lifted > 0.0 {
+        let span = sqrt(max(abs(dx.x * dy.y - dx.y * dy.x), 0.000000001));
+        let turn = mat2x2<f32>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.6, 0.8));
+        let fine = sand_mineral(game * 630.0, span * 630.0);
+        let coarse = sand_mineral(turn * game * 207.0, span * 207.0);
+        let clusters = sand_mineral(turn * turn * game * 61.0, span * 61.0);
+        // Coarse lag collects below the lip. The crest carries a
+        // finer quartz fraction that survives as colour after filtering.
+        let sorting = ground.sand_colour.w;
+        let coarse_share = mix(0.72, 0.94 - 0.79 * crest, sorting);
+        let dust = mix(1.0, 0.54 + 0.48 * crest, sorting);
+        let minerals = dust * fine + coarse_share * coarse
+            + mix(0.35, 0.54 - 0.46 * crest, sorting) * clusters;
+        grain *= max(vec3<f32>(0.09), 1.0 + minerals * (ground.sand_spill.y * lifted));
+    }
+    let wash = vec3<f32>(0.046, 0.108, 0.172) * crest - vec3<f32>(0.016, 0.006, 0.0);
+    grain *= 1.0 + wash * (ground.sand_colour.w * lifted);
     let wind = normalize(ground.hex_look.zw);
     let side = vec2<f32>(-wind.y, wind.x);
     let p = vec2<f32>(dot(game, wind), dot(game, side));
     let width = max(length(dx), length(dy));
-    let h = sand_bands(p, width);
-    let d = clamp(width * 0.42, 0.0017, 0.18);
-    let sx = (sand_bands(p + vec2<f32>(d, 0.0), width) - h) / d;
-    let sy = (sand_bands(p + vec2<f32>(0.0, d), width) - h) / d;
-    let metres = vec3<f32>(1.64, 0.37, 0.053 * (1.0 - lifted));
-    let slope = wind * dot(sx.xyz, metres) + side * dot(sy.xyz, metres);
+    let rel = game - ground.sand_field.xy;
+    let local = vec2<f32>(dot(rel, wind), dot(rel, side));
+    let traced = lifted * (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, max(abs(local.x),abs(local.y))));
+    let deposit = sand_deposit(local);
+    // Opposite sides of the same crest have opposite slopes but
+    // the same transport direction. Average their gradient products.
+    let ahead = sand_deposit(local+vec2<f32>(0.044,0.0)).yz;
+    let behind = sand_deposit(local-vec2<f32>(0.044,0.0)).yz;
+    let gx = vec3<f32>(ahead.x,deposit.y,behind.x);
+    let gy = vec3<f32>(ahead.y,deposit.z,behind.y);
+    let tangent = clamp(dot(gx,gy)/(dot(gx,gx)+0.006),-1.0,1.0);
+    local_wind = normalize(wind+side*tangent);
+    // Filter across the crests. Long footprints parallel to a crest still
+    // resolve its narrow bright rim, even looking down a shallow slope.
+    let contour_span = max(abs(dot(dx,wind)),abs(dot(dy,wind)));
+    let span = mix(contour_span, max(abs(dot(dx,sand_land.xz*vec2<f32>(-1.0,1.0))),
+        abs(dot(dy,sand_land.xz*vec2<f32>(-1.0,1.0))))/max(0.05,length(sand_land.xz)),
+        smoothstep(0.15,0.27,length(sand_land.xz))*traced);
+    // Keep the traced field and the walking surface together. Outside it
+    // use elevation as a continuous phase, even where the hill turns.
+    let uphill = vec2<f32>(-sand_land.x,sand_land.z);
+    let incline = length(uphill);
+    let rise = uphill / max(0.22,sand_land.y);
+    let facing = dot(uphill,dune_direction(game))/max(incline,0.001);
+    let lee = 1.0-smoothstep(-0.65,0.14,facing);
+    let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
+    let floor_share = 1.0-hill;
+    let resolve = (1.0 - smoothstep(0.052,0.165,span))*floor_share;
+    // Pigment follows the actual cut surface at a footprint. Use the
+    // unattenuated deposit before depth starts to fall toward zero, or
+    // a dark trough appears all around the camera at the trace boundary.
+    let ridge = mix((deposit.x - 0.025) * 129.0,(crest - 0.365)*3.1,smoothstep(0.93,1.0,traced));
+    let relief = resolve * clamp(ridge,-1.0,1.0);
+    let slip = resolve * clamp(deposit.y * 3.2,-1.0,1.0) * (1.0 - traced);
+    // Pale, mobile quartz on ridges and a darker ochre lag in the hollows.
+    // A longer drift survives between the small near ripples and the
+    // dune faces. Filter it independently of the fine wave train.
+    let broad = sand_deposit(local * 0.325 + vec2<f32>(11.6,4.7));
+    let bank = clamp((broad.x-0.025)*135.0,-1.0,1.0);
+    // Grains roll down steep slopes. Retain the dune profile while
+    // progressively burying the smaller crosswind trains.
+    let repose = smoothstep(0.13,0.44,incline);
+    let drift = (floor_share-resolve) * (1.0-smoothstep(0.24,0.66,span));
+    // The fines that gather behind the area's obstacles.
+    var wake = vec2<f32>(0.0);
+    for (var i = 0; i < 8; i++) {
+        let foot = ground.sand_wakes[i];
+        if foot.w == 0.0 { break; }
+        wake += sand_wake(game-foot.xy,wind,foot.zw);
+    }
+    let peak = smoothstep(0.08,0.68,relief) * resolve;
+    // Average visible crest area when a pixel covers several ripples.
+    let unresolved = max(0.0,floor_share-resolve-drift);
+    // Break the ribbon of reflected light where mineral coverage thins.
+    let quartz_share = 0.42 + 0.46*sand_noise(p*vec2<f32>(8.0,12.0));
+    sand_summit = peak*mix(quartz_share,0.91,smoothstep(0.06,0.15,width))
+        + drift*(0.19+0.39*smoothstep(-0.2,0.76,bank)) + (0.105+0.32*smoothstep(-0.53,0.75,bank)*(1.0-smoothstep(0.27,0.49,span)))*unresolved;
+    let salts = vec3<f32>(0.20,0.27,0.36) * (relief + 0.51*bank*drift) + vec3<f32>(0.10,0.14,0.16) * slip;
+    let powder = (sand_noise(p * 75.0) - 0.5) * (1.0 - smoothstep(0.009,0.032,width));
+    let grit = (sand_noise(p * 29.0) - 0.5) * (1.0 - smoothstep(0.023,0.072,width));
+    let grains = smoothstep(0.0012,0.006,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
+    grain *= 1.0 + salts * mix(0.077,0.33,grains) + (0.33 * powder + 0.21 * grit) * mix(0.14,1.0,grains);
+
+    // The lee face lies in warm umber shade: deepest right under the lip,
+    // where it is steepest, and gone at its foot. The longer drifts carry
+    // the same shade once the ripples are smaller than a pixel. A boot
+    // that pressed the ripple away took its shade with it.
+    let whole = smoothstep(0.006,0.038,deposit.x/max(ground.sand_shape.x,0.001));
+    let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
+    let kept = 1.0 - pressed;
+    let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
+    let slipped = smoothstep(0.05,0.42,-deposit.y)*sharp*kept
+        + 0.40*smoothstep(0.02,0.30,-broad.y)*drift;
+    let hollow = smoothstep(0.0,0.010,0.0205-deposit.x)*resolve*kept;
+    grain *= (1.0 - vec3<f32>(0.36,0.43,0.51)*slipped)*(1.0 - vec3<f32>(0.09,0.11,0.14)*hollow);
+    // A boot turns up the darker, coarser sand under the pale skin.
+    grain *= 1.0 - vec3<f32>(0.13,0.17,0.22)*pressed;
+    // Over many metres the wind leaves paler, finer sand on open ground
+    // and a deeper ochre where the coarse grains lag behind.
+    let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
+        + 0.38*sand_noise(p*vec2<f32>(0.23,0.17)+vec2<f32>(6.7,2.2));
+    // Seen from standing height the ripples' shade averages out over their
+    // long lit backs, so the open ground glows.
+    // The pixel's short side grows with distance alone, so a low camera does
+    // not bring the glow forward onto the ripples at its feet.
+    let away = min(length(dx),length(dy));
+    let afar = smoothstep(0.0055,0.019,away);
+    grain *= 1.0 + vec3<f32>(0.13,0.15,0.13)*afar;
+    let sorted_field = smoothstep(0.30,0.70,field)-0.5;
+    grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(sorted_field+0.28*afar);
+
+    let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve;
+    let sorted = vec3<f32>(0.023,0.065,0.112)*peak - vec3<f32>(0.063,0.125,0.175)*lag;
+    grain *= 1.0 + ground.sand_colour.w*sorted;
+    // Distant dunes keep elongated tongues of pale drift and narrow
+    // wind-cut changes of grade when the individual ripples are subpixel.
+    let bend = sand_noise(p * vec2<f32>(0.18,0.23));
+    let comb = vec2<f32>(p.x, p.y + bend * 0.83 + 0.18*sin(1.3*p.x + bend));
+    // Wind and avalanches redistribute coarse grains in short fans.
+    // Avoid long parallel streaks on the basin floor.
+    let fan = comb + 0.39*vec2<f32>(bend,sand_noise(comb*0.71));
+    let streaks = (sand_noise(fan * vec2<f32>(1.8,3.8)) - 0.5)
+        * (1.0-smoothstep(0.075,0.33,width));
+    let remote = smoothstep(0.012,0.085,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
+    // Slow tongues of paler drift along the wind.
+    let tongue = sand_noise(p*vec2<f32>(0.075,0.31)+0.4*bend);
+    let reach = smoothstep(0.004,0.023,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
+    // Low swells, seven metres from crest to crest, roll the open ground
+    // toward the dunes. They are the slope of one smooth height, so the suns
+    // light their backs and shade their far sides. They lie down on steep
+    // ground and behind the wrecks.
+    let sweep = sand_noise(p*vec2<f32>(0.044,0.094));
+    let feed = smoothstep(0.18,0.80,0.57*sweep+0.43*tongue);
+    let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
+    let run = p.x + 2.76*sweep + 0.65*sin(0.52*p.y+0.19*p.x);
+    let roll = 0.84*run + 1.45*tongue;
+    let rolled = roll + 0.54*sin(roll);
+    let swell_share = basin*smoothstep(0.004,0.013,away)*(0.56+0.72*feed)*(1.0-smoothstep(0.68,2.1,span));
+    let swell_grade = swell_share*0.31*0.84*cos(rolled)*(1.0+0.54*cos(roll));
+    let bar = 0.115*swell_share*sin(rolled) + 0.43*swell_grade;
+    grain *= 1.0 + vec3<f32>(0.65,1.0,1.26)*bar;
+    let drift_tone = 0.19*wake.x+0.082*reach*(tongue-0.5);
+    grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
+    let strata = sand_deposit((p + 0.45*vec2<f32>(bend,streaks)) * 0.105);
+    let swale = clamp((strata.x - 0.025)*128.0,-1.0,1.0);
+    let wind_cut = floor_share * remote * (1.0-smoothstep(0.35,1.3,span));
+    let fragments = (sand_noise(fan*4.2)-0.5)*(1.0-smoothstep(0.12,0.49,width))
+        + 0.72*(sand_noise(fan*1.65)-0.5)*(1.0-smoothstep(0.32,0.97,width));
+    grain *= 1.0 + vec3<f32>(0.045,0.067,0.09)*swale*wind_cut + 0.040*fragments*remote;
+    // Wide fans of fines left by small avalanches, with a bright shoulder.
+    let flow = sand_noise(p*vec2<f32>(0.062,0.19)+0.41*bend);
+    let fines = smoothstep(0.35,0.82,flow);
+    grain *= 1.0 + repose*vec3<f32>(0.095,0.145,0.18)*(fines-0.16);
+    // Elevation contours curve around the actual mesh. Two irregular
+    // spacings interfere to fork the trains instead of banding an entire
+    // hill at constant heights. Filter along the local ascent direction.
+    let dz = max(abs(dot(rise,dx)),abs(dot(rise,dy)));
+    let mobile = (1.0-0.68*lee*smoothstep(0.07,0.29,incline))
+        * (1.0-smoothstep(0.43,0.50,incline));
+    let packet = sand_noise(game*0.36+vec2<f32>(17.4,2.1));
+    let cover = smoothstep(0.14,0.85,0.42*flow+0.29*bend+0.29*packet);
+    let coverage = hill*mobile*(0.12+0.69*cover)
+        * mix(0.42,1.0,smoothstep(0.08,0.28,incline));
+    // Carry the baked crest shapes along height contours. The second
+    // coordinate varies slowly so individual crests fork along the hill.
+    // Different vertical pitches trade off as the pixel footprint grows.
+    let arc = sand_land.w + 0.34*(flow-0.5) + 0.15*(bend-0.5) + 0.068*(packet-0.5);
+    let lateral = 0.094*p.y + 0.054*p.x + 0.082*bend;
+    let fine = sand_deposit(vec2<f32>(arc*0.85,lateral));
+    let coarse = sand_deposit(vec2<f32>(arc*0.39+3.1,lateral*0.78+7.82));
+    let fine_weight = coverage*(1.0-smoothstep(0.055,0.150,dz));
+    let coarse_weight = coverage*(1.0-smoothstep(0.14,0.36,dz))*(0.51+0.36*bend);
+    let ripple = fine_weight*(fine.x-0.025)+coarse_weight*(coarse.x-0.025);
+    let rib = clamp(ripple*144.0,-1.38,1.38);
+    let tilt = fine_weight*fine.y+coarse_weight*coarse.y;
+    let uphill_grade = 0.38*tilt*uphill/max(incline,0.035);
+    grain *= 1.0 + vec3<f32>(0.19,0.25,0.31)*rib;
+    sand_summit += hill*0.007 + 0.17*max(0.0,rib);
+    let h = sand_bands(p, max(width,0.15));
+    let d = clamp(width * 0.4,0.012,0.15);
+    let sx = (sand_bands(p+vec2<f32>(d,0.0),max(width,0.15)).xy-h.xy)/d;
+    let sy = (sand_bands(p+vec2<f32>(0.0,d),max(width,0.15)).xy-h.xy)/d;
+    // Let the mesh set the large slopes. The secondary wind pattern
+    // provides texture without a second, unrelated set of divides.
+    let dune = vec2<f32>(dot(sx,vec2<f32>(0.76,0.084)),dot(sy,vec2<f32>(0.76,0.084)));
+    let grade = dune * mix(0.24,1.13,hill) + 0.21*wind_cut*strata.yz
+        + 0.55*drift*broad.yz + deposit.yz*(1.0-traced)*resolve*0.69;
+    let slope = wind * (grade.x+swell_grade) + side * (grade.y+wake.y) + uphill_grade;
     let facet = nr.rg * 2.0 - 1.0;
     let n = normalize(vec3<f32>(facet * ground.sand_grain.y - slope, 1.0));
-    // The broad changes of hue and relief stay. The ripples' tint is kept
-    // only on the far bed, where the relief has faded out.
-    let flank = clamp(dot(sx.xyz, vec3<f32>(1.55, 0.23, 0.049 * (1.0 - lifted))), -0.65, 0.68);
-    let tint = vec3<f32>(1.0, 1.0 + 0.21 * flank, 1.17 + 0.24 * flank);
-    let tone = 0.944 + 0.19 * h.x + 0.28 * h.y + mix(0.47, 0.0, lifted) * h.z
-        + mix(0.24, 0.09, lifted) * flank - 0.12 * (1.0 - lifted) * smoothstep(0.06, 0.59, -flank);
+    let tint = vec3<f32>(1.0,0.985,0.96);
+    let tone = 0.96 + (0.19*h.x + 0.115*h.y)*mix(0.48,1.0,hill)
+        + floor_share*0.018*streaks;
     return GroundTexel(vec4<f32>(grain * tint * tone, ch.a), vec4<f32>(n.xy * 0.5 + 0.5, nr.b, 0.94 + 0.32 * (nr.a - 0.9)));
 }
 }

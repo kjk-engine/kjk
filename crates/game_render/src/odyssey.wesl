@@ -45,7 +45,9 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_sparkle, sand_air, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_trace};
+@if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
+@if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, dune_direction};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_swell, sand_trace};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
@@ -3098,11 +3100,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if ground_on && ground.wall.x < 0.5 && dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
                         let sun = probe_list.sun_way.xyz;
                         let glints = ground_sparkle(view_dir, sun, shade_normal);
+@if(!SAND_RELIEF) {
                         let halfway = safe_normalize(view_dir + sun, shade_normal);
                         let sheen = pow(max(dot(halfway, shade_normal), 0.0), 13.0)
                             * smoothstep(0.25, 0.92, dot(shade_normal, sun));
                         rt_spec += (vec3<f32>(1.95, 1.08, 0.34) * glints * smoothstep(0.86, 0.998, rt_vis)
                             + vec3<f32>(0.15, 0.091, 0.034) * sheen) * (rt_sun1_vis * rt_vis);
+} @else {
+                        rt_spec += probe_list.sun_colour.rgb * glints * smoothstep(0.90,0.998,rt_sun1_vis * rt_vis);
+}
                     }
 }
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis);
@@ -3110,7 +3116,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
 @if(SAND_RELIEF) {
                     // The second sun lights the grains' facets too.
-                    rt_spec += probe_list.sun2_colour.rgb * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * rt_sun2_vis * rt_vis);
+                    rt_spec += probe_list.sun2_colour.rgb * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * smoothstep(0.90,0.998,rt_sun2_vis * rt_vis));
 }
                     rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis);
                 }
@@ -3135,8 +3141,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var rt_lit = rt_irrad * rt_dir_mod * rt_vis + gi_lin;
 }
 @if(SAND_RELIEF) {
-            let sand_lit = sand_light(in.world_position.xz, in.world_normal);
-            rt_lit *= sand_lit.x;
+            let sand_lit = sand_light(in.world_position.xz, in.world_normal, view_dir);
+            // The same centimetre-scale undulation that displaces the
+            // ray and boots. Compare its two facing slopes to the bed,
+            // and account for sky obscured by neighbouring shoulders.
+            let xy = in.world_position.xz*vec2<f32>(1.0,-1.0);
+            let d = vec2<f32>(0.245,0.0);
+            let w = sand_swell(xy-d);
+            let e = sand_swell(xy+d);
+            let s = sand_swell(xy-d.yx);
+            let north = sand_swell(xy+d.yx);
+            let z = sand_swell(xy);
+            let bank_n = normalize(sand_base+vec3<f32>(w-e,0.0,north-s)/0.49);
+            let axis = 0.63*probe_list.sun_way.xyz*rt_sun1_vis
+                + 0.37*probe_list.sun2_way.xyz*rt_sun2_vis;
+            let sun_change = dot(axis,bank_n-sand_base);
+            let shelter = clamp((max(w,e)+max(s,north)-2.0*z)/0.245,0.0,0.24);
+            let bank_light = clamp(3.35*sun_change-0.93*shelter,-0.32,0.22);
+            rt_lit *= sand_lit.x*(1.0+vec3<f32>(0.74,1.04,1.32)*bank_light);
             rt_spec *= sand_lit.y;
 }
             if dark_room_light() > 0.001 {
@@ -3146,6 +3168,52 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
             colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl;
 @if(GROUND_LAYERS && !ROCK_WALL) {
+@if(SAND_RELIEF) {
+            // Low, forward-scattered light from airborne fines. Each sun
+            // contributes only where visible from the grain bed.
+            let distance_m = distance(in.world_position.xyz,view.world_position.xyz);
+            let across_sky = normalize(view_dir.xz + vec2<f32>(0.00001));
+            let beam1 = pow(max(0.0,-dot(across_sky,normalize(probe_list.sun_way.xz+vec2<f32>(0.00001)))),20.0);
+            let beam2 = pow(max(0.0,-dot(across_sky,normalize(probe_list.sun2_way.xz+vec2<f32>(0.00001)))),24.0);
+            let h1 = safe_normalize(view_dir+probe_list.sun_way.xyz,sand_land.xyz);
+            let h2 = safe_normalize(view_dir+probe_list.sun2_way.xyz,sand_land.xyz);
+            let n = normalize(mix(sand_land.xyz,in.world_normal,0.72));
+            // Broad reflection from the unresolved distribution of facets.
+            let lobe1 = pow(max(0.0,dot(n,h1)),15.0);
+            let lobe2 = pow(max(0.0,dot(n,h2)),15.0);
+            let beam = beam1*lobe1*rt_sun1_vis + 0.76*beam2*lobe2*rt_sun2_vis;
+            let skim = 1.0-smoothstep(0.16,0.74,view_dir.y);
+            let haze = (1.0-exp(-0.0011*max(distance_m-50.0,0.0))) * 0.16;
+            colour = mix(colour,vec3<f32>(0.94,0.65,0.38),haze);
+            // The broad face follows the actual terrain. Wind-sheltered
+            // slip faces hold a warmer, darker lag than the exposed backs.
+            let flip_z = vec2<f32>(1.0,-1.0);
+            let divide_axis = dune_direction(in.world_position.xz * flip_z) * flip_z;
+            let lee_face = dot(sand_land.xz,divide_axis);
+            let slope_cut = smoothstep(0.028,0.32,lee_face);
+            // Give the wind-facing shoulder and the lee distinct exposure
+            // under the actual two suns. Weight by their local visibility.
+            let light_axis = 0.66*probe_list.sun_way.xyz*rt_sun1_vis
+                + 0.34*probe_list.sun2_way.xyz*rt_sun2_vis;
+            let sun_grade = dot(sand_land.xyz,light_axis) - light_axis.y;
+            let flank = smoothstep(0.06,0.26,length(sand_land.xz));
+            colour *= 1.0 + vec3<f32>(0.83,1.04,1.18)*clamp(sun_grade,-0.41,0.35)*flank;
+            // The duplicated normals at a crest select opposite whole
+            // faces. No added radiance at the boundary itself.
+            let stoss = smoothstep(0.05,0.25,-lee_face);
+            let slip = smoothstep(0.115,0.36,lee_face);
+            colour *= 1.0 + stoss*vec3<f32>(0.14,0.17,0.18)
+                - slip*vec3<f32>(0.51,0.63,0.71);
+            // Retain gradients on the steep side even past the slip threshold.
+            let fold = dot(light_axis,shade_normal - sand_land.xyz);
+            colour *= 1.0 + slip*vec3<f32>(0.49,0.68,0.81)*clamp(fold,-0.21,0.26);
+            // Combine narrow facet flashes and the unresolved field of glints.
+            // Keep the grazing sheen strongest in the basin between dunes.
+            let sunlit = beam*(0.32+1.25*skim)*(0.30+0.93*sand_summit)
+                * (1.0-0.85*slope_cut)*rt_vis*sand_lit.y;
+            colour += vec3<f32>(0.69,0.45,0.20)*sunlit
+                * (1.0-smoothstep(42.0,85.0,distance_m));
+}
             if sand_air > 0.0 {
                 let scatter = vec3<f32>(1.03, 0.56, 0.19) * (0.15 + 0.85 * rt_sun1_vis);
                 colour = mix(colour, scatter, sand_air);
@@ -3781,10 +3849,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 fn sand_seen(in: VertexOutput) -> VertexOutput {
     let bed = sand_bed(in.world_position.xyz);
     sand_base = bed;
+    let terrain = safe_normalize(in.world_normal,bed);
+    let land = select(bed,terrain,terrain.y>0.1);
+    sand_land = vec4<f32>(land,in.world_position.y);
     let point = sand_trace(in.world_position.xyz, bed);
+    quartz_at = point.xz*vec2<f32>(1.0,-1.0);
+    quartz_normal = sand_normal(point.xz,bed);
+    quartz_dx = dpdx(quartz_at);
+    quartz_dy = dpdy(quartz_at);
     var hit = in;
     hit.world_position = vec4<f32>(point, 1.0);
-    hit.world_normal = sand_normal(point.xz, bed);
+    // Integrate the quartz footprint at the unjittered pixel centre.
+    // The geometry and all other lighting retain the TAA sample.
+    let stable = view.unjittered_clip_from_world * vec4<f32>(point.xyz,1.0);
+    let sample_clip = view.clip_from_world * vec4<f32>(point.xyz,1.0);
+    let shift = (sample_clip.xy/sample_clip.w-stable.xy/stable.w)*view.viewport.zw*vec2<f32>(0.5,-0.5);
+    quartz_at += quartz_dx*shift.x + quartz_dy*shift.y;
+    hit.world_normal = quartz_normal;
+    // Keep the crystal tilt and the footprint on the same centre sample.
+    quartz_normal = sand_normal(quartz_at*vec2<f32>(1.0,-1.0),bed);
+    quartz_dx = dpdx(quartz_at);
+    quartz_dy = dpdy(quartz_at);
     hit.position.z = sand_depth(point);
     return hit;
 }

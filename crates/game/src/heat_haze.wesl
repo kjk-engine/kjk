@@ -4,12 +4,14 @@
 // (`ring_distort.wesl`).
 
 import bevy_pbr::render::forward_io::VertexOutput;
-import bevy_pbr::render::mesh_view_bindings::view;
-import kjk::screen_copy::on_frame;
+import bevy_pbr::render::mesh_view_bindings::{view, globals};
+import kjk::screen_copy::{on_frame, frame_at};
 import kjk::ring_distort::behind_rings;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var art: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var art_sampler: sampler;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> dune: u32;
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -23,7 +25,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 } @else {
     let fade = 1.0;
 }
-    if textureSampleBias(art, art_sampler, uv, view.mip_bias).a * fade <= 0.0 {
+    let mask = textureSampleBias(art, art_sampler, uv, view.mip_bias).a;
+    if dune != 0u {
+        let ray = in.world_position.xyz - view.world_position;
+        let dist = length(ray);
+        let hot = smoothstep(25.0,95.0,dist)*(1.0-smoothstep(0.13,0.42,abs(ray.y)/dist));
+        if hot < 0.001 { discard; }
+        // Angular coordinates keep rising cells in the landscape as the eye turns.
+        let dir = ray/dist;
+        let q = dir.xz*69.0;
+        let t = globals.time;
+        let y = dir.y*272.0 - t*3.1;
+        let curl = sin(q.x*1.7+q.y*2.2+t*1.4) + sin(q.y*3.2-q.x*1.3-t*1.7);
+        let eddy = sin(y+curl+q.x)*0.63 + sin(y*1.83+q.y*1.6+1.6*curl)*0.37;
+        let bend = vec2<f32>(0.31*cos(y*0.7+curl),eddy) * hot * 0.00155;
+        return vec4<f32>(frame_at(on_frame(in.position.xy)+bend).rgb,1.0);
+    }
+    if mask * fade <= 0.0 {
         discard;
     }
     return vec4<f32>(behind_rings(on_frame(in.position.xy)).rgb, 1.0);

@@ -33,8 +33,41 @@ const SOLE_REACH_M: f32 = 0.25;
 /// know whether the boot broke a crest from its windward or its lee side.
 const SOLE_WIND_M: f32 = 0.055;
 
+/// The most obstacles whose wind shadows an area's sand may show
+/// (`SandWake`), as in `ground_compose.wesl`.
+pub const MAX_WAKES: usize = 8;
+
+/// An obstacle whose wind shadow gathers sand: a `[[sand_wakes]]` entry of
+/// the ground file. The traced sand draws its wake.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandWake {
+    /// The game X and Y of the obstacle's foot.
+    pub at: [f32; 2],
+    /// The wake's half width at the obstacle and its length down the wind.
+    pub half_m: f32,
+    pub length_m: f32,
+}
+
+impl SandWake {
+    /// The wake as `GroundParams::sand_wakes` holds it.
+    pub fn row(&self) -> Vec4 {
+        Vec4::new(self.at[0], self.at[1], self.half_m, self.length_m)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let sound = self.at.iter().all(|v| v.is_finite())
+            && [self.half_m, self.length_m]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0);
+        sound.then_some(()).ok_or_else(|| {
+            "`[[sand_wakes]]` needs a place, and a `half_m` and a `length_m` over 0".into()
+        })
+    }
+}
+
 /// A ground file's `[sand]` table. Every number of the sand's look is in
-/// it, with no default, so the file holds the whole look.
+/// it. The optional mineral controls default to zero for older files.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SandToml {
@@ -43,6 +76,8 @@ pub(crate) struct SandToml {
     per_m: f32,
     unit_m: f32,
     height: f32,
+    #[serde(default)]
+    swell_m: f32,
     edge_m: [f32; 2],
     near_m: [f32; 2],
     lip_round_m: f32,
@@ -54,6 +89,14 @@ pub(crate) struct SandToml {
     grain_contrast: f32,
     grain_tilt: f32,
     glints: f32,
+    #[serde(default)]
+    mineral_contrast: f32,
+    #[serde(default)]
+    quartz_flash: f32,
+    #[serde(default)]
+    slip_contrast: f32,
+    #[serde(default)]
+    wind_sort: f32,
     colour: [f32; 3],
     print_floor_m: f32,
     print_depth: f32,
@@ -77,6 +120,8 @@ pub struct Sand {
     pub unit_m: f32,
     /// How tall the ripples stand against the field's own height.
     pub height: f32,
+    /// Maximum lift of broad wind deposits in the drawn floor, in metres.
+    pub swell_m: f32,
     /// The metres from the field's centre where the ripples start to fade
     /// and where they are gone.
     pub edge_m: [f32; 2],
@@ -104,6 +149,14 @@ pub struct Sand {
     pub grain_tilt: f32,
     /// The strength of the grains' glints (1 for the picture's own).
     pub glints: f32,
+    /// Contrast of the separate light and dark mineral grains.
+    pub mineral_contrast: f32,
+    /// Strength of the sunlight caught by sparse quartz facets.
+    pub quartz_flash: f32,
+    /// How sharply a lee face loses the direct light and mineral flashes.
+    pub slip_contrast: f32,
+    /// How strongly pale coarse grains collect at the exposed lip.
+    pub wind_sort: f32,
     /// The sand's colour, times the grain's.
     pub colour: [f32; 3],
     /// How high a print's floor stands over the trough, in metres, and the
@@ -251,6 +304,7 @@ impl Sand {
             per_m: table.per_m,
             unit_m: positive("unit_m", table.unit_m)?,
             height: scale("height", table.height)?,
+            swell_m: metres("swell_m", table.swell_m)?,
             edge_m,
             near_m: from_to("near_m", table.near_m)?,
             lip_round_m: metres("lip_round_m", table.lip_round_m)?,
@@ -262,6 +316,10 @@ impl Sand {
             grain_contrast: scale("grain_contrast", table.grain_contrast)?,
             grain_tilt: scale("grain_tilt", table.grain_tilt)?,
             glints: scale("glints", table.glints)?,
+            mineral_contrast: scale("mineral_contrast", table.mineral_contrast)?,
+            quartz_flash: scale("quartz_flash", table.quartz_flash)?,
+            slip_contrast: share("slip_contrast", table.slip_contrast)?,
+            wind_sort: share("wind_sort", table.wind_sort)?,
             colour: table.colour.map(|c| c.clamp(0.0, 4.0)),
             print_floor_m: metres("print_floor_m", table.print_floor_m)?,
             print_depth: share("print_depth", table.print_depth)?,
@@ -288,7 +346,12 @@ impl Sand {
                 self.near_m[0],
                 self.near_m[1],
             ),
-            Vec4::new(self.height, self.lip_round_m, self.small_ripples_m, 0.0),
+            Vec4::new(
+                self.height,
+                self.lip_round_m,
+                self.small_ripples_m,
+                self.swell_m,
+            ),
             Vec4::new(
                 self.lip_light,
                 self.lee_shade,
@@ -301,14 +364,24 @@ impl Sand {
                 self.glints,
                 self.print_shade,
             ),
-            Vec4::new(self.colour[0], self.colour[1], self.colour[2], 0.0),
+            Vec4::new(
+                self.colour[0],
+                self.colour[1],
+                self.colour[2],
+                self.wind_sort,
+            ),
             Vec4::new(
                 self.print_floor_m,
                 self.print_depth,
                 self.print_wall,
                 self.print_rim_m,
             ),
-            Vec4::new(self.print_spill, 0.0, 0.0, 0.0),
+            Vec4::new(
+                self.print_spill,
+                self.mineral_contrast,
+                self.quartz_flash,
+                self.slip_contrast,
+            ),
         ]
     }
 }
@@ -381,6 +454,33 @@ impl SandFloor<'_> {
     /// The ripples' height at `game` with no print in them, in metres
     /// over the floor's face, as `sand_rest` in `sand_relief.wesl`.
     pub fn rest(&self, game: Vec2) -> f32 {
+        self.ripple(game) + self.swell(game)
+    }
+
+    // The print only displaces the loose surface. Keep the underlying
+    // bank intact under both the planted boot and the surrounding rim.
+    fn swell(&self, game: Vec2) -> f32 {
+        let s = self.sand;
+        if s.swell_m == 0.0 {
+            return 0.0;
+        }
+        let rel = game - s.centre;
+        let x = rel.dot(self.wind);
+        let y = rel.dot(self.wind.perp());
+        let edge = x.abs().max(y.abs());
+        let bend = (0.91 * y + 0.31 * x).sin();
+        let phase = 2.45 * x + 1.37 * bend + 0.72 * (1.73 * y - 0.47 * x).sin();
+        let crest = 0.5 + 0.5 * (phase + 0.39 * phase.sin()).cos();
+        let spur = 0.5 + 0.5 * (3.53 * x - 1.86 * y + 1.26 * bend).cos();
+        let share = 0.65 + 0.31 * (0.69 * y - 0.54 * x).sin();
+        let lift = share * crest * crest + (1.0 - share) * spur * spur;
+        s.swell_m
+            * lift
+            * (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
+            * (1.0 - smooth(s.near_m[0], s.near_m[1], game.distance(self.camera)))
+    }
+
+    fn ripple(&self, game: Vec2) -> f32 {
         let s = self.sand;
         let rel = game - s.centre;
         let p = Vec2::new(rel.dot(self.wind), rel.dot(self.wind.perp()));
@@ -467,7 +567,11 @@ impl SandFloor<'_> {
     /// over the floor's face, as `sand_height` in `sand_relief.wesl`: the
     /// records in the four index cells nearest the point.
     pub fn height(&self, game: Vec2) -> f32 {
-        let h = self.rest(game);
+        self.pressed(game) + self.swell(game)
+    }
+
+    fn pressed(&self, game: Vec2) -> f32 {
+        let h = self.ripple(game);
         let Some(prints) = self.prints.filter(|p| !p.rows.is_empty()) else {
             return h;
         };
@@ -493,9 +597,9 @@ impl SandFloor<'_> {
                 let sole = Vec2::new(across.dot(delta), along.dot(delta)) * PRINT_HALF_M;
                 let scale = along.length().recip() / PRINT_HALF_M;
                 let rest = [
-                    self.rest(at - self.wind * SOLE_WIND_M),
-                    self.rest(at),
-                    self.rest(at + self.wind * SOLE_WIND_M),
+                    self.ripple(at - self.wind * SOLE_WIND_M),
+                    self.ripple(at),
+                    self.ripple(at + self.wind * SOLE_WIND_M),
                 ];
                 let change = self.sole(sole, scale, delta, h, rest, age(words[7], self.now));
                 bank = bank.max(change);

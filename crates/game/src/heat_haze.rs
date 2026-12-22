@@ -124,6 +124,7 @@ impl Plugin for HeatHazePlugin {
                 ExtractResourcePlugin::<TransmissionNeed>::default(),
                 MaterialPlugin::<HeatHazeMaterial>::default(),
             ))
+            .add_systems(Update, dune_air)
             .add_systems(Last, update_transmission_need.in_set(TransmissionDecided));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -392,11 +393,14 @@ pub struct HeatHazeMaterial {
     #[texture(0)]
     #[sampler(1)]
     art: Option<Handle<Image>>,
+    /// 1 for the hot air over a dune (`DuneAir`), which needs no art.
+    #[uniform(2)]
+    dune: u32,
 }
 
 impl HeatHazeMaterial {
     pub fn new(art: Option<Handle<Image>>) -> HeatHazeMaterial {
-        HeatHazeMaterial { art }
+        HeatHazeMaterial { art, dune: 0 }
     }
 }
 
@@ -436,5 +440,31 @@ impl Material for HeatHazeMaterial {
             depth.depth_write_enabled = Some(false);
         }
         Ok(())
+    }
+}
+
+/// On a dune's mesh: how far over it the top of its shimmering hot air
+/// lies, in the mesh's own space.
+#[derive(Component, Clone, Copy)]
+pub struct DuneAir(pub Vec3);
+
+/// Draws the hot air over each new dune: the dune's own mesh, lifted, that
+/// bends the picture behind it.
+fn dune_air(
+    mut commands: Commands,
+    dunes: Query<(Entity, &Mesh3d, &DuneAir), Added<DuneAir>>,
+    mut materials: ResMut<Assets<HeatHazeMaterial>>,
+) {
+    if dunes.is_empty() {
+        return;
+    }
+    let air = materials.add(HeatHazeMaterial { art: None, dune: 1 });
+    for (entity, mesh, offset) in &dunes {
+        commands.entity(entity).with_child((
+            mesh.clone(),
+            MeshMaterial3d(air.clone()),
+            Transform::from_translation(offset.0),
+            bevy::light::NotShadowCaster,
+        ));
     }
 }
