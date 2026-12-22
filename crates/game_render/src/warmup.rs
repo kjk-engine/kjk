@@ -1674,10 +1674,16 @@ impl HeldStandIns {
     /// does. A pair with a pipeline that failed to compile or was stuck
     /// does not count, and it is not drawn again for the same camera key.
     /// The pair's stand-ins then go. A pair whose pipeline compiles in 19
-    /// seconds does not hold back one that compiles in 1 second.
-    fn settle(&mut self, commands: &mut Commands, watch: &PipelineWatch, warmed: &mut WarmedSet) {
+    /// seconds does not hold back one that compiles in 1 second. Returns
+    /// how many pairs it counted as compiled.
+    fn settle(
+        &mut self,
+        commands: &mut Commands,
+        watch: &PipelineWatch,
+        warmed: &mut WarmedSet,
+    ) -> usize {
         if self.drawn.is_empty() {
-            return;
+            return 0;
         }
         let done: Vec<(Drawn, Outcome)> = self
             .drawn
@@ -1690,21 +1696,23 @@ impl HeldStandIns {
             })
             .collect();
         if done.is_empty() {
-            return;
+            return 0;
         }
         if warmed.camera_key != self.camera_key {
             warmed.lines.clear();
             warmed.camera_key = self.camera_key;
             warmed.scene_warmed = false;
         }
+        let mut compiled = 0;
         for (drawn, outcome) in done {
             if outcome == Outcome::Compiled {
                 warmed.lines.insert(drawn.pair);
+                compiled += 1;
             } else {
                 warn!(
                     target: "pipelines",
                     pair = %drawn.pair,
-                    "a pair made in play failed to compile; a mesh that waits for it keeps its substitute"
+                    "a pair made in play failed to compile, so a mesh that waits for it keeps its substitute"
                 );
                 self.failed.insert(drawn.pair);
             }
@@ -1713,7 +1721,21 @@ impl HeldStandIns {
                 commands.entity(entity).try_despawn();
             }
         }
+        compiled
     }
+}
+
+/// How often at most `show_when_compiled` saves the pipeline disk cache
+/// while pairs get compiled during play. A save writes the driver's whole
+/// cache on a thread of its own.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+
+/// When `show_when_compiled` last saved the pipeline disk cache, and
+/// whether pairs got compiled since.
+#[derive(Default)]
+struct CacheSave {
+    last: Option<Instant>,
+    due: bool,
 }
 
 /// What a creature made in play does in a frame (`held_step`).
@@ -1885,13 +1907,20 @@ fn draw_substitutes(
 /// (`Substitutes::draw`). The material gets its own look back once its own
 /// pairs are compiled (`Substitutes::put_back`). A creature whose pairs are
 /// all compiled already is shown in the frame it is spawned, as before.
+/// When pairs got compiled, the pipeline disk cache is saved, at most once
+/// every `SAVE_EVERY`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_when_compiled(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut materials: WarmMaterials,
-    (shapes, warmup, watch): (Option<Res<Shapes>>, Option<Res<Warmup>>, Res<PipelineWatch>),
+    (shapes, warmup, watch, disk_cache): (
+        Option<Res<Shapes>>,
+        Option<Res<Warmup>>,
+        Res<PipelineWatch>,
+        Option<Res<kjk_game::pipeline_disk_cache::SharedPipelineCache>>,
+    ),
     features: kjk_game::scene_camera::SceneCameraFeatures,
     (mut warmed, mut drawing, mut substitutes): (
         ResMut<WarmedSet>,
@@ -1911,15 +1940,29 @@ fn show_when_compiled(
     ),
     over: Option<Res<OverCharactersList>>,
     (mut foreseen, mut forecast): (Query<(Entity, &mut Foreseen)>, Option<ResMut<Forecast>>),
+    mut save: Local<CacheSave>,
 ) {
     let Some(shapes) = shapes else {
         return;
     };
-    if drawing.drawn.is_empty() && substitutes.is_empty() && held.is_empty() && foreseen.is_empty()
+    if drawing.drawn.is_empty()
+        && substitutes.is_empty()
+        && held.is_empty()
+        && foreseen.is_empty()
+        && !save.due
     {
         return;
     }
-    drawing.settle(&mut commands, &watch, &mut warmed);
+    save.due |= drawing.settle(&mut commands, &watch, &mut warmed) > 0;
+    if save.due && save.last.is_none_or(|last| last.elapsed() >= SAVE_EVERY) {
+        if let Some(cache) = disk_cache.as_deref() {
+            cache.save_async();
+        }
+        *save = CacheSave {
+            last: Some(Instant::now()),
+            due: false,
+        };
+    }
     let camera_key = features.pipeline_key();
     let warm_camera = warmed.camera_key == Some(camera_key);
     let warm = |pair: &str| warm_camera && warmed.lines.contains(pair);
