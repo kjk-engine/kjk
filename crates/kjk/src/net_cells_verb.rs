@@ -772,7 +772,7 @@ fn crowd(cell: &Snapshot, count: usize) -> Result<Snapshot, String> {
     all.entities.truncate(count);
     for n in 0..count.saturating_sub(all.entities.len()) {
         let mut body = models[n % models.len()].clone();
-        body.id = all.take_id();
+        body.id = (all.take_id()).ok_or("the copies need more ids than there are")?;
         body.position[0] += (n % 70) as f32 * 20.0;
         body.position[1] += (n / 70) as f32 * 20.0;
         all.entities.push(body);
