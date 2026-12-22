@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use combat_rtwp_types::{ActorState, PendingItem, rebase_actor_row, to_dm};
+use combat_rtwp_types::{ActorState, PendingItem, Slot, kind, rebase_actor_row, to_dm};
 use sim::combat::{FriendlyFire, Life, Sheet};
+use sim::hooks::NO_ID;
 use sim::hooks::{ComponentLifetime, ComponentPlaces};
+use sim::motion::MotionState;
 use sim::rng::SimRng;
 use sim::{
     CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, FramePos, Level,
-    RecordedCellLifecycle, RigidXform, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
-    UniverseRecording, WorldConfig, buttons, frame_xform, holds,
+    Rebase, RecordedCellLifecycle, RigidXform, Seat, SimId, Snapshot, StepReason, TickInput,
+    Universe, UniverseRecording, WorldConfig, buttons, frame_xform, holds,
 };
 
 use crate::crossing::{keep_places, kept_places};
@@ -391,6 +393,78 @@ fn rows_of_mods_move_as_declared() {
             }
         }
     }
+}
+
+/// A number that says "none" when it is zero is not mistaken for a place that is
+/// exactly at the origin, and a place that comes to the origin does not read as
+/// none.
+#[test]
+fn a_place_at_the_origin_is_a_place() {
+    let way = RigidXform {
+        delta_mm: AWAY.map(|steps| i64::from(steps) * FRAME_STEP_MM),
+    };
+    let [there, back] = [way, way.inverse()].map(|way| way.delta_units()[2] as f32);
+    for (jumps, start) in [(true, 0.0), (true, back), (true, 77.0), (false, 0.0)] {
+        let mut body = MotionState::standing([0.0; 3], 0.0);
+        if jumps {
+            body.take_off_at(start);
+        }
+        body.rebase(way);
+        if jumps {
+            // A tenth of a unit, and what an f32 rounds that far away.
+            assert!(body.takeoff_z != 0.0 && (body.takeoff_z - there - start).abs() <= 0.11);
+        } else {
+            assert_eq!(body.takeoff_z, 0.0);
+        }
+    }
+
+    let to = to_dm(way.apply_metres([0.0; 3]));
+    let from = to_dm(way.inverse().apply_metres([0.0; 3]));
+    let zero = [0; 3];
+    let near = [0, 0, 1];
+    const OBJECT: u32 = 5;
+    for (kind, target, start, end) in [
+        (kind::MOVE, NO_ID, zero, to),
+        (kind::POWER, NO_ID, zero, to),
+        // These zeros say that there is no point.
+        (kind::MOVE, OBJECT, zero, zero),
+        (kind::POWER, OBJECT, zero, zero),
+        (kind::ATTACK, OBJECT, zero, zero),
+        (kind::MOVE, NO_ID, from, zero),
+        (kind::MOVE, OBJECT, from, near),
+        (kind::POWER, OBJECT, from, near),
+    ] {
+        let mut actor = ActorState::new(0);
+        assert!(actor.push(Slot {
+            kind,
+            target,
+            point_dm: start,
+            ..Slot::default()
+        }));
+        let moved = rebased(&actor, way).queue[0].point_dm;
+        assert_eq!(moved, end, "action {kind} on {target} at {start:?}");
+    }
+    // A grenade goes somewhere. A medpac is used on somebody.
+    for (item_kind, end) in [(4, way.apply_metres([0.0; 3])), (1, [0.0; 3])] {
+        let mut actor = ActorState::new(0);
+        actor.pending_item = Some(PendingItem {
+            due_ms: 60_000,
+            target: 1,
+            item_id: 1,
+            spell_row: 87,
+            item_kind,
+            at_bits: [0; 3],
+        });
+        let item = rebased(&actor, way).pending_item.expect("it still waits");
+        assert_eq!(item.at(), end, "item of kind {item_kind}");
+    }
+}
+
+/// `actor` after the origin of its cell moved.
+fn rebased(actor: &ActorState, way: RigidXform) -> ActorState {
+    let mut row = actor.encode_bytes().as_ref().to_vec();
+    assert!(rebase_actor_row(&mut row, way), "the points still fit");
+    ActorState::decode(&row).expect("it reads back")
 }
 
 /// An origin that cannot move leaves the universe as it was.
