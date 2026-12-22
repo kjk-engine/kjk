@@ -30,6 +30,11 @@ use crate::rng::SimRng;
 use crate::script::dialogue::{Conversation, Told};
 use crate::wire::{DecodeError, Reader, Stored, Versions, Writer, read_fixed, write_fixed};
 
+mod redact;
+
+use redact::Named;
+pub use redact::Redacted;
+
 const MAGIC: &[u8; 4] = b"KJKS";
 /// Bump when the encoding changes: old snapshots then refuse to decode
 /// instead of decoding wrong. 2: avatars carry their movement state (I13).
@@ -2837,18 +2842,25 @@ impl Snapshot {
     }
 
     fn encode_tail_first_party(&self, out: &mut Writer) {
-        self.encode_tail_hot_inner(&self.stash.first_party_digest(), true, out);
+        let named = Named::of(self);
+        self.encode_tail_hot_inner(&named, &self.stash.first_party_digest(), true, out);
         for cold in self.encode_tail_cold_parts() {
             out.bytes(&cold);
         }
     }
 
     fn encode_tail_hot(&self, out: &mut Writer) {
-        self.encode_tail_hot_inner(&self.stash.digest(), false, out);
+        self.encode_tail_hot_inner(&Named::of(self), &self.stash.digest(), false, out);
     }
 
-    fn encode_tail_hot_inner(&self, stash_digest: &[u8; 32], first_party: bool, out: &mut Writer) {
-        match &self.transition {
+    fn encode_tail_hot_inner(
+        &self,
+        named: &Named<'_>,
+        stash_digest: &[u8; 32],
+        first_party: bool,
+        out: &mut Writer,
+    ) {
+        match &named.transition {
             Some(transition) => {
                 out.u8(1);
                 out.u8(transition.seat.0);
@@ -2859,7 +2871,7 @@ impl Snapshot {
             None => out.u8(0),
         }
         out.bytes(stash_digest);
-        self.talk.encode(out);
+        named.talk.encode(out);
         write_fixed(out, self.lost.as_ref(), &0, |ms, out| out.u64(*ms));
         out.u8(u8::from(self.in_combat));
         match self.paused_by {
@@ -2869,7 +2881,7 @@ impl Snapshot {
             }
             None => out.u8(0),
         }
-        match &self.ready {
+        match &named.ready {
             Some(check) => {
                 out.u8(1);
                 check.encode(out);
@@ -2882,21 +2894,21 @@ impl Snapshot {
             out.u8(kept.npc);
             out.u64(kept.at_ms);
         }
-        write_fixed(out, self.leading.as_ref(), &SimId(0), |id, out| {
+        write_fixed(out, named.leading.as_ref(), &SimId(0), |id, out| {
             out.u32(id.0);
         });
         out.u8(u8::from(self.solo));
-        match &self.minigame {
+        match &named.minigame {
             Some(course) => {
                 out.u8(1);
                 course.encode(out);
             }
             None => out.u8(0),
         }
-        crate::pazaak::encode_tables(&self.pazaak, out);
-        crate::visuals::encode(&self.visuals, out);
-        out.u32(u32::try_from(self.departing.len()).expect("fewer than 2^32 departing"));
-        for going in &self.departing {
+        crate::pazaak::encode_tables(&named.pazaak, out);
+        crate::visuals::encode(&named.visuals, out);
+        out.u32(u32::try_from(named.departing.len()).expect("fewer than 2^32 departing"));
+        for going in named.departing.iter() {
             if first_party {
                 encode_entity_first_party(&going.entity, out);
             } else {
@@ -2906,33 +2918,33 @@ impl Snapshot {
             out.u32(going.fade_ms);
         }
         self.screens.encode(out);
-        crate::remote::encode(&self.remotes, out);
-        out.u8(u8::try_from(self.puppets.len()).expect("fewer than 256 puppets"));
-        for puppet in &self.puppets {
+        crate::remote::encode(&named.remotes, out);
+        out.u8(u8::try_from(named.puppets.len()).expect("fewer than 256 puppets"));
+        for puppet in named.puppets.iter() {
             out.u32(puppet.0);
         }
         self.saber_rules.encode(out);
         out.u8(u8::from(self.targeted_blocks));
-        out.u8(u8::try_from(self.waiting.len()).expect("fewer than 256 companions"));
-        for waiting in &self.waiting {
+        out.u8(u8::try_from(named.waiting.len()).expect("fewer than 256 companions"));
+        for waiting in named.waiting.iter() {
             out.u32(waiting.0);
         }
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
         if !first_party {
-            crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
-            crate::world::ground_nav::ForceLeapArc::encode_list(&self.force_leaps, out);
-            out.u8(u8::try_from(self.ai_styles.len()).expect("fewer than 256 party members"));
-            for (who, style) in &self.ai_styles {
+            crate::world::ground_nav::CombatExchange::encode_list(&named.combat_exchanges, out);
+            crate::world::ground_nav::ForceLeapArc::encode_list(&named.force_leaps, out);
+            out.u8(u8::try_from(named.ai_styles.len()).expect("fewer than 256 party members"));
+            for (who, style) in named.ai_styles.iter() {
                 out.u32(who.0);
                 out.u8(*style);
             }
-            crate::world::ground_nav::NavGoalEntry::encode_list(&self.mod_nav_goals, out);
-            crate::world::ground_nav::FacingGoalEntry::encode_list(&self.mod_facing_goals, out);
+            crate::world::ground_nav::NavGoalEntry::encode_list(&named.mod_nav_goals, out);
+            crate::world::ground_nav::FacingGoalEntry::encode_list(&named.mod_facing_goals, out);
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
-            crate::walk::LinkCrossing::encode_list(&self.link_crossings, out);
+            crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
         }
     }
 

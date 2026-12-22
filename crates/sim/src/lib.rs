@@ -133,9 +133,9 @@ pub use sim_world::{
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
-    Progress, ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed,
-    Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin,
-    places, room_key, sound, trap,
+    Progress, ReadyCheck, Redacted, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash,
+    Stashed, Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look,
+    pin, places, room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use universe::{StashedCell, Universe, UniverseStep};
