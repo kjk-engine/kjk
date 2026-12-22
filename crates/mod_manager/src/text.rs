@@ -181,6 +181,42 @@ pub fn place(word: &str, other: Option<String>) -> Result<Place> {
     }
 }
 
+/// The `group` command `verb` with `words`: the name of the group, and
+/// after it the new name or the mods. A word is never a flag, so the name of
+/// a group can start with `--`.
+pub fn group(verb: &str, words: Vec<String>) -> Result<ModCommand> {
+    let mut args = vec!["group".to_string(), verb.to_string()];
+    args.extend(words);
+    group_of(&Line {
+        args,
+        flags: BTreeMap::new(),
+    })
+}
+
+fn group_of(line: &Line) -> Result<ModCommand> {
+    match line.word(1) {
+        "new" => {
+            let [name] = line.fixed(2, [GROUP])?;
+            Ok(ModCommand::GroupNew { name })
+        }
+        "rename" => {
+            let [name, to] = line.fixed(2, [GROUP, "a new name"])?;
+            Ok(ModCommand::GroupRename { name, to })
+        }
+        "remove" => {
+            let [name] = line.fixed(2, [GROUP])?;
+            Ok(ModCommand::GroupRemove { name })
+        }
+        "add" => {
+            let name = (line.args.get(2).cloned())
+                .ok_or_else(|| Error::bad("group add needs a group, then one or more mods"))?;
+            let mods = line.rest(3, "one or more mods")?;
+            Ok(ModCommand::GroupAdd { name, mods })
+        }
+        _ => Err(Error::bad("group needs new, rename, remove or add")),
+    }
+}
+
 const MOVE_NEEDS: &str = "move needs a mod name, then before <mod>, after <mod>, top or bottom";
 
 /// The `keep` command that keeps the mod `name` before or after the mod
@@ -319,31 +355,7 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             };
             (cmd, &[])
         }
-        "group" => {
-            let cmd = match line.word(1) {
-                "new" => {
-                    let [name] = line.fixed(2, [GROUP])?;
-                    ModCommand::GroupNew { name }
-                }
-                "rename" => {
-                    let [name, to] = line.fixed(2, [GROUP, "a new name"])?;
-                    ModCommand::GroupRename { name, to }
-                }
-                "remove" => {
-                    let [name] = line.fixed(2, [GROUP])?;
-                    ModCommand::GroupRemove { name }
-                }
-                "add" => {
-                    let name = line.args.get(2).cloned().ok_or_else(|| {
-                        Error::bad("group add needs a group, then one or more mods")
-                    })?;
-                    let mods = line.rest(3, "one or more mods")?;
-                    ModCommand::GroupAdd { name, mods }
-                }
-                _ => return Err(Error::bad("group needs new, rename, remove or add")),
-            };
-            (cmd, &[])
-        }
+        "group" => (group_of(&line)?, &[]),
         "ungroup" => {
             let mods = line.rest(1, "one or more mods")?;
             (ModCommand::Ungroup { mods }, &[])

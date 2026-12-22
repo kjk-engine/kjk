@@ -2909,6 +2909,14 @@ fn the_player_makes_renames_fills_and_removes_groups() {
             "Fixes[alpha beta] Looks and sounds[]",
         ),
         (
+            "move beta before alpha",
+            "Fixes[beta alpha] Looks and sounds[]",
+        ),
+        (
+            "move beta after alpha",
+            "Fixes[alpha beta] Looks and sounds[]",
+        ),
+        (
             "group add \"Looks and sounds\" beta",
             "Fixes[alpha] Looks and sounds[beta]",
         ),
@@ -2989,6 +2997,31 @@ fn the_player_makes_renames_fills_and_removes_groups() {
         );
     }
     assert_eq!(shown_groups(&kjk), "Rules[alpha]");
+}
+
+/// The words of `kjk mod group` are names and never flags, so the name of a
+/// group can start with two dashes.
+#[test]
+fn a_group_name_can_start_with_dashes() {
+    let kjk = with_alpha("m2-dashes");
+    for (verb, words, groups) in [
+        ("new", vec!["-- Fixes --"], "-- Fixes --[]"),
+        ("add", vec!["-- Fixes --", "alpha"], "-- Fixes --[alpha]"),
+        ("rename", vec!["-- Fixes --", "--from"], "--from[alpha]"),
+        ("remove", vec!["--from"], ""),
+    ] {
+        let words = words.into_iter().map(String::from).collect();
+        let command = text::group(verb, words).expect(verb);
+        kjk.run(vec![command]);
+        assert_eq!(shown_groups(&kjk), groups, "{verb}");
+    }
+    for (verb, words) in [
+        ("new", vec![]),
+        ("add", vec!["Fixes".into()]),
+        ("sort", vec![]),
+    ] {
+        assert!(text::group(verb, words).is_err(), "{verb}");
+    }
 }
 
 #[test]

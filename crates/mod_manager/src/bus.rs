@@ -1814,6 +1814,7 @@ fn move_layer(profile: &mut Profile, name: &str, to: &Place) -> Result<()> {
         .rposition(|layer| layer.kind.is_foundation())
         .map_or(0, |index| index + 1);
     profile.layers.insert(index.max(first_mod), layer);
+    sort_groups(profile);
     Ok(())
 }
 

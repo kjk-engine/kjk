@@ -839,13 +839,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
         } => built(&flags, text::keep(name, &place, other)),
         C::Ignore { code, mods, flags } => one(&flags, ModCommand::Ignore { code, mods }),
         C::Unignore { code, mods, flags } => one(&flags, ModCommand::Unignore { code, mods }),
-        C::Group { verb, words, flags } => {
-            let line: Vec<String> = ["group".to_string(), verb]
-                .into_iter()
-                .chain(words)
-                .collect();
-            built(&flags, text::parse_words(&line))
-        }
+        C::Group { verb, words, flags } => built(&flags, text::group(&verb, words)),
         C::Ungroup { mods, flags } => one(&flags, ModCommand::Ungroup { mods }),
         C::Foundation { part, state, flags } => {
             let command = text::part(&part).and_then(|part| {
