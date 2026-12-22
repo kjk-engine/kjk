@@ -418,6 +418,9 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         games: Box::new(|| serde_json::Value::Null),
         scene: runtime::Scene::Loaded(Box::new(scene)),
         plugins: Some(Box::new(move |app| {
+            // A new bake is put in place of the shown one without spawning the
+            // scene again (`game_render::bake_swap`).
+            app.insert_resource(game_render::spawn::KeepBakeLitMeshes);
             ui::install(app, state, headless);
             if watch_enabled {
                 app.insert_resource(watch::AssetWatcher::start(watch_dirs, true));

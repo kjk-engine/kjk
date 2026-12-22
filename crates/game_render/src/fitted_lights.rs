@@ -20,6 +20,10 @@
 //!   hidden lamps keep only `FILL_BESIDE` of that: the owner expects the
 //!   glowing fittings to be what lights the room (17 November 2026).
 //!
+//! - **An area's light file.** The file `lights/<area>.toml` of a mod in
+//!   the profile (`area_data`) states its rooms' levels for the bake
+//!   (`remaster_levels`). Without the file nothing changes.
+//!
 //! The survey of `kjk light-kinds` finds the lamps with the same code, so
 //! the pictures the owner approved and the game agree.
 
@@ -525,6 +529,26 @@ pub fn placed_for_area(
         }));
     }
     out
+}
+
+/// The rooms' levels that the area's light file states for the bake
+/// (`[[level]]`: a room and its level), as a levels file of
+/// `data/lights/levels/` holds them. `detail-bake` aims set `b` at them
+/// before any level its `--levels` file gives.
+pub fn remaster_levels(area_data: &kjk_game::area_data::AreaData) -> Vec<(String, f32)> {
+    let Some(text) = area_data.light_file() else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        return Vec::new();
+    };
+    let levels = (doc.get("level")).and_then(toml_edit::Item::as_array_of_tables);
+    (levels.into_iter().flat_map(|tables| tables.iter()))
+        .filter_map(|table| {
+            let room = table.get("room").and_then(toml_edit::Item::as_str)?;
+            Some((room.to_ascii_lowercase(), number(table.get("level"))?))
+        })
+        .collect()
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or

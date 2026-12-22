@@ -1785,8 +1785,7 @@ pub fn made_probes() -> Vec<(&'static str, Result<String, String>)> {
 const PLAN_READ: f32 = 0.05;
 const PLAN_COLLISION: f32 = 0.45;
 const PLAN_NAV: f32 = 0.65;
-const PLAN_MARK: f32 = 0.82;
-const PLAN_CLEARANCE: f32 = 0.88;
+const PLAN_MARK: f32 = 0.88;
 /// How far it has got once the area is built and kept.
 const PLAN_BUILT: f32 = 0.92;
 
@@ -1817,21 +1816,17 @@ fn build_area(
     }
     progress(PLAN_COLLISION);
     let walkable = area_additions::edit_nav_faces(built.nav_faces(), additions);
-    let mut nav = collision::nav::NavMesh::build_with_walk_radius(
+    let mut nav = collision::nav::NavMesh::build_unmeasured(
         &walkable,
         sim::walk::CLEARANCE * collision::UNIT,
         rules::walking::walkmesh::RADIUS_M,
+        collision::nav::SEAM_RISE,
     );
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_NAV);
-    nav.mark(&built.level);
-    if rules::task_budget::is_tainted_or_cancelled() {
-        return Err(PlanError::Cancelled);
-    }
-    progress(PLAN_MARK);
-    nav.compute_clearance(&|idx| {
+    nav.mark_measured(&built.level, collision::nav::SEAM_RISE, &|idx| {
         area.instances
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
@@ -1839,7 +1834,7 @@ fn build_area(
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
-    progress(PLAN_CLEARANCE);
+    progress(PLAN_MARK);
     nav.add_obstacles(&built.unwalkable_faces(&surfaces));
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);

@@ -396,6 +396,7 @@ pub fn compose(
     let mut ambient_effects = Vec::new();
     let mut lighting_mode = crate::light_mode::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
+    let mut area_data = Arc::default();
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -433,6 +434,7 @@ pub fn compose(
         lamps = module.lamps;
         lighting_mode = module.lighting_mode;
         level_data = module.level_data;
+        area_data = module.area_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -514,6 +516,7 @@ pub fn compose(
         baked,
         lighting_mode,
         level_data,
+        area_data,
         dark_unlit,
         stored_lightmaps,
         water_sdf,
