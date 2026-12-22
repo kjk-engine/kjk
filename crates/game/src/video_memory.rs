@@ -29,7 +29,14 @@
 //!
 //! `KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full card. wgpu then
 //! refuses any allocation that would take the game past that percent of the
-//! card's budget, as the driver of a full card does (`refuse_over`).
+//! card's budget, as the driver of a full card does (`refuse_over`). wgpu
+//! also refuses the upload buffers of `Queue::write_buffer` and
+//! `Queue::write_texture` past that percent, which a real driver places in
+//! system memory instead, and wgpu loses the device when an upload buffer is
+//! refused. On an NVIDIA T4, a game run with this setting ended with a lost
+//! device at the first area whose textures filled the card. So the setting
+//! suits the probes, which each check a few allocations, and not whole game
+//! runs.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
