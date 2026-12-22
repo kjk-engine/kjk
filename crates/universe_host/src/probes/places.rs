@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use collision::UNIT;
+use net::session::msg::Message;
 use net::session::probes::conditions;
 use sim::action::{Action, ArenaOrder, CheatOrder};
 use sim::cheats::Rule;
@@ -69,9 +70,9 @@ pub fn places(levels: &[Level], plan: &Plan) -> PlacesTime {
     if let Some(threads) = plan.threads {
         rig.change(|universe| universe.set_threads(threads));
     }
-    rig.guests[0]
-        .client
-        .act(Action::Cheat(CheatOrder::Policy(Rule::All)));
+    // It is for all cells, so it does not go to the cell of the player.
+    let everybody_may = Action::Cheat(CheatOrder::Policy(Rule::All));
+    rig.guests[0].client.send(&Message::Action(everybody_may));
     rig.run(0.5);
     for guest in &mut rig.guests {
         guest.client.act(Action::Arena(ArenaOrder::God));
