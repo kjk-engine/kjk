@@ -93,6 +93,14 @@ Make the main blade of a normal lightsaber 1 metre long. The game treats a hilt 
 
 These hilts are made for kjk. The original games need more data for a blade than kjk writes.
 
+## Model numbers
+
+An item finds its model and its icon by a number. The item's kind decides the first part of the name, and `ModelVariation` is the number. For example, a lightsaber with `ModelVariation = 143` uses the model `w_lghtsbr_143` and the icon `iw_lghtsbr_143`.
+
+Two mods with the same number replace each other's models. Use a number from 101 to 255, because the games' own models have lower numbers and the games store the number in one byte.
+
+`kjk mod check` finds a number that is taken. It looks at the game's own files, at every mod in the active profile, also the ones that are off, and at the other mods in My mods. The warning names the file and the line with the number, the other mod, and a number that is free.
+
 ## Models from a modelling program
 
 Export the model as glTF Binary (`.glb`). kjk takes each mesh, its material's name and its texture coordinates. The material's name is the name of the texture. A mesh with several materials becomes several meshes, because a mesh in KOTOR has one texture.

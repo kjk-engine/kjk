@@ -2515,6 +2515,7 @@ assets = true
             gold: None,
             xp: None,
             items: &[],
+            equip: &[],
             talk: None,
             at: None,
             party: &[],

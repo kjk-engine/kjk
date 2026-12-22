@@ -347,7 +347,10 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         } => {
             let effective = if json { OutputFormat::Json } else { format };
             let path = crate::cli_manager::check_target(&path);
-            let (code, text) = exec_check(&path, effective, strict);
+            let paths = crate::cli_manager::kjk_paths().ok();
+            let discovery = kjk_game::discover();
+            let (code, text) =
+                exec_check_among(&path, effective, strict, &discovery, paths.as_ref());
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Build { dir, format, json } => {
@@ -604,6 +607,18 @@ pub fn exec_check_with_discovery(
     strict: bool,
     discovery: &vfs::Discovery,
 ) -> (ExitCode, String) {
+    exec_check_among(path, format, strict, discovery, None)
+}
+
+/// Like [`exec_check_with_discovery`], and it also looks for mods in the mod
+/// manager's folders `paths` that get in the way of the mod.
+pub fn exec_check_among(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+    paths: Option<&mod_manager::Paths>,
+) -> (ExitCode, String) {
     if !path.exists() {
         return check_error(
             path,
@@ -627,7 +642,7 @@ pub fn exec_check_with_discovery(
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict, discovery)
+        check_single_mod(path, mod_dir, format, strict, discovery, paths)
     } else {
         check_profile(path, format, strict, discovery)
     }
@@ -639,6 +654,7 @@ fn check_single_mod(
     format: OutputFormat,
     strict: bool,
     discovery: &vfs::Discovery,
+    paths: Option<&mod_manager::Paths>,
 ) -> (ExitCode, String) {
     let manifest_path = mod_dir.join("mod.toml");
     let manifest = match ModManifest::from_file(&manifest_path) {
@@ -778,6 +794,19 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    // A mod that needs other mods works only with them, so what its own files
+    // do in the game says little.
+    if manifest.requires_mods.is_empty() {
+        let checked = crate::mod_checks::Checked {
+            manifest: &manifest,
+            dir: mod_dir,
+            index: indices[0].as_ref(),
+            patches: &all_patches,
+        };
+        let taken =
+            || crate::model_numbers::Taken::read(discovery, paths, manifest.game, &manifest.id);
+        crate::mod_checks::content_checked(&checked, discovery, &taken, &mut warnings);
+    }
 
     if manifest.capabilities.rules && rule_files.is_empty() {
         warnings.push("`capabilities.rules = true` but no `rules/*.toml` files found".to_string());

@@ -87,6 +87,8 @@ pub struct Options<'a> {
     pub xp: Option<i32>,
     /// Items the party carries from the start (`--item`).
     pub items: &'a [(String, u16)],
+    /// Items the player wears from the start, by template (`--equip`).
+    pub equip: &'a [String],
     /// The object the player talks to at the start (`--talk`, `--dialog`).
     pub talk: Option<crate::by_hand::Talk>,
     /// Where the player stands at the start (`--at`).
@@ -1094,7 +1096,8 @@ pub fn load_for(
                     world.wear_new_items(sim::Seat(0), &guns)?;
                 }
             }
-            if world.level().arena_rules().is_some() && !blaster {
+            let armed = crate::by_hand::wear(&mut world, options.equip)?;
+            if world.level().arena_rules().is_some() && !blaster && !armed {
                 world.wear_new_items(sim::Seat(0), &crate::arena::sabers(&options.sheet))?;
             }
             // A companion talked to (`--party`) is there once it joins; any

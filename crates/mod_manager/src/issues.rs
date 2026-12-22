@@ -973,7 +973,7 @@ impl DigestCache {
 
 /// The name of the profile layer that a resolver layer belongs to. Mod
 /// layers are named `mod/<layer>/…`.
-fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
+pub fn mod_layer_of(layer: &vfs::resolver::Layer) -> Option<&str> {
     layer.name.strip_prefix("mod/")?.split('/').next()
 }
 

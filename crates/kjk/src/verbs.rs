@@ -522,6 +522,7 @@ pub(crate) fn run(
                     powers: _,
                     force_points: _,
                     items,
+                    equip: _,
                     talk,
                     dialog,
                     party,

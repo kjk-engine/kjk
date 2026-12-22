@@ -467,7 +467,7 @@ pub enum ProfileManage {
 }
 
 /// The kjk folder.
-fn kjk_paths() -> mod_manager::Result<Paths> {
+pub(crate) fn kjk_paths() -> mod_manager::Result<Paths> {
     kjk_game::profile::manager_paths().ok_or_else(|| {
         Error::new(
             ErrorCode::Io,
@@ -1385,15 +1385,7 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
         ));
     }
     let failed = |error: String| Error::new(ErrorCode::Io, error);
-    let loaded = kjk_game::profile::LoadedProfile::from_profile_here(
-        profile.clone(),
-        Some(&paths.profiles()),
-        kjk_game::jedi_academy_here(&discovery),
-    )
-    .map_err(failed)?;
-    let install =
-        kjk_game::installs::open_with_profile(&discovery, loaded.profile.game, &loaded, None)
-            .map_err(failed)?;
+    let install = crate::model_numbers::open(&discovery, paths, profile).map_err(failed)?;
     let mut found = issues::patch_failures(install.patch_failures().iter().map(|failure| {
         (
             failure.layer.as_str(),

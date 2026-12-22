@@ -205,6 +205,11 @@ pub(crate) struct ByHand {
     /// (e.g. g_i_progspike01=5); repeatable
     #[arg(long = "item", value_parser = by_hand::parse_item)]
     pub(crate) items: Vec<(String, u16)>,
+    /// An item that the player wears from the start, by template (e.g.
+    /// g_w_lghtsbr02); repeatable. A second one-handed weapon goes into the
+    /// left hand
+    #[arg(long = "equip")]
+    pub(crate) equip: Vec<String>,
     /// The player talks to the object with this tag at the start, as
     /// using it would: stood 1.5 m from it first when farther than talking
     /// range, then its dialogue hook (a terminal's conversation)
@@ -440,6 +445,7 @@ pub(crate) fn run(
         powers,
         force_points,
         items,
+        equip,
         talk,
         dialog,
         party,
@@ -545,6 +551,7 @@ pub(crate) fn run(
         gold,
         xp,
         items: &items,
+        equip: &equip,
         talk: by_hand::talk(talk, dialog),
         at,
         party: &party,

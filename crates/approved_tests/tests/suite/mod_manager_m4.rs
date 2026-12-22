@@ -1073,6 +1073,7 @@ pub(crate) mod game {
             gold: None,
             xp: None,
             items: &[],
+            equip: &[],
             talk: None,
             at: None,
             party: &[],

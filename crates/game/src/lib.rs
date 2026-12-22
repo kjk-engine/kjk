@@ -399,6 +399,7 @@ fn net_play_options<'a>(
         gold: None,
         xp: None,
         items: &[],
+        equip: &[],
         talk: None,
         at: None,
         party: &[],

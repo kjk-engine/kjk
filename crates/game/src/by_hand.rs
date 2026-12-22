@@ -126,6 +126,39 @@ pub fn give_items(world: &mut sim::SimWorld, items: &[(String, u16)]) -> Result<
     Ok(())
 }
 
+/// The player wears a new item of each of `templates` (`--equip`). Each item
+/// goes into the first free slot that its kind belongs in, so a second
+/// one-handed weapon goes into the left hand. Returns whether the right hand
+/// has one of them.
+pub fn wear(world: &mut sim::SimWorld, templates: &[String]) -> Result<bool, String> {
+    use sim::inventory::slots;
+    if templates.is_empty() {
+        return Ok(false);
+    }
+    let library = world
+        .level()
+        .scripts()
+        .cloned()
+        .ok_or("the stage has no scripts")?;
+    let mut worn: Vec<(&str, u8)> = Vec::new();
+    for template in templates {
+        let facts = world
+            .script_state()
+            .item_facts(library.items(), template)
+            .ok_or(format!("{template}: no such item template"))?;
+        let free = |slot: &u8| {
+            facts.slots & 1 << *slot != 0 && worn.iter().all(|(_, taken)| taken != slot)
+        };
+        let slot = (slots::RIGHT_WEAPON..=slots::BELT)
+            .chain(slots::HEAD..slots::RIGHT_WEAPON)
+            .find(free)
+            .ok_or(format!("{template}: a character has no free slot for it"))?;
+        worn.push((template, slot));
+    }
+    world.wear_new_items(sim::Seat(0), &worn)?;
+    Ok(worn.iter().any(|(_, slot)| *slot == slots::RIGHT_WEAPON))
+}
+
 /// The player talks to the first object tagged `tag`, as using it does
 /// (`world::scripts::talk_to`): farther than talking range, the player first
 /// stands where a use's walk would bring it (`TALK_STAND` short of the
