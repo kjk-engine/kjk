@@ -961,6 +961,12 @@ pub struct BladeLights(pub Vec<GpuLight>);
 #[derive(Resource, Default, PartialEq)]
 pub struct ForceLights(pub Vec<GpuLight>);
 
+/// The lights that an area's fires throw as of this frame, in Bevy's space:
+/// candidates beside the scene's (`spawn::pick_lights`), written by
+/// `game_fires`.
+#[derive(Resource, Default, PartialEq)]
+pub struct FireLights(pub Vec<GpuLight>);
+
 /// The images an area's textures were uploaded as, by texture name. Every
 /// creature, placeable, weapon, change of clothes, visual effect and
 /// blaster bolt spawned in the area takes an image that is still loaded

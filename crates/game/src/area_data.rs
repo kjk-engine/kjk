@@ -220,6 +220,11 @@ impl AreaData {
         &self.area
     }
 
+    /// The profile's mods, folders and packed ones, in load order.
+    pub fn mods(&self) -> &[ModSource] {
+        &self.mods
+    }
+
     /// The folders of the profile's mods, in load order.
     pub fn mod_dirs(&self) -> impl Iterator<Item = &std::path::Path> {
         self.mods.iter().filter_map(|source| match source {

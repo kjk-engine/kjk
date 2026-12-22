@@ -4385,13 +4385,14 @@ fn lean_camera(add: On<Add<Camera>>, mut commands: Commands) {
 }
 
 /// The lights that come and go beside the scene's own, as `pick_lights`
-/// takes them: carried, bodies', shots', blades' and the powers'.
+/// takes them: carried, bodies', shots', blades', the powers' and the fires'.
 type MovingLights<'w> = (
     Res<'w, CarriedLights>,
     Res<'w, BodyLights>,
     Res<'w, kjk_game::blaster_view::ShotLights>,
     Res<'w, BladeLights>,
     Option<Res<'w, kjk_game::scene::ForceLights>>,
+    Option<Res<'w, kjk_game::scene::FireLights>>,
 );
 
 /// Chooses the lights as reone does: up to `MAX_LIGHTS` lights nearest
@@ -4402,7 +4403,7 @@ fn pick_lights(
     cameras: Query<Ref<Transform>, With<FlyCamera>>,
     (scene, culling): (Option<Res<SceneContent>>, Res<Culling>),
     lights: Option<ResMut<SceneLights>>,
-    (carried, bodies, shots, blades, powers): MovingLights,
+    (carried, bodies, shots, blades, powers, fires): MovingLights,
     (mut buffers, mut area): (
         ResMut<Assets<ShaderBuffer>>,
         ResMut<kjk_game::lights::AreaLights>,
@@ -4425,11 +4426,14 @@ fn pick_lights(
     let Ok(camera) = cameras.single() else { return };
     let powers_changed = powers.as_ref().is_some_and(|powers| powers.is_changed());
     let powers = powers.as_deref().map_or(&[][..], |powers| &powers.0[..]);
+    let fires_changed = fires.as_ref().is_some_and(|fires| fires.is_changed());
+    let fires = fires.as_deref().map_or(&[][..], |fires| &fires.0[..]);
     let moved = carried.is_changed()
         || bodies.is_changed()
         || shots.is_changed()
         || blades.is_changed()
-        || powers_changed;
+        || powers_changed
+        || fires_changed;
     if !camera.is_changed() && !moved && lights.active.is_some() {
         return;
     }
@@ -4441,6 +4445,7 @@ fn pick_lights(
         .chain(&shots.0)
         .chain(&blades.0)
         .chain(powers)
+        .chain(fires)
         .copied()
         .collect();
     let mut near: Vec<(usize, f32)> = all
