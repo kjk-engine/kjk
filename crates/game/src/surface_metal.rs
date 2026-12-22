@@ -374,8 +374,10 @@ impl LoadedMetal {
             pbrs.push(None);
         }
         let mut found = found.into_iter();
-        let means = (metal.close.each_ref())
-            .map(|close| close.as_ref().and_then(|_| found.next()).unwrap_or_default());
+        let means = (metal.close.each_ref()).map(|close| {
+            let read = close.as_ref().and_then(|_| found.next());
+            read.unwrap_or(([0.0; 3], 0.0))
+        });
         let mips = size.max(1).ilog2() + 1;
         let layers = colours.len() as u32;
         let (colour, pbr) = std::thread::scope(|scope| {
@@ -496,7 +498,7 @@ fn update_metals(
             Ok(metals) => {
                 let held = loaded.builds.shared::<AreaMetals>();
                 let fresh = AreaMetals::load(metals, held.as_deref());
-                let before = held.as_ref().map(|held| held.textures()).unwrap_or_default();
+                let before = held.as_ref().map_or_else(Vec::new, |held| held.textures());
                 respawn = before != fresh.textures();
                 loaded.builds.insert(Arc::new(fresh));
             }
