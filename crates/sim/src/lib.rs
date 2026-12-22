@@ -90,6 +90,7 @@ pub mod trace;
 pub mod transition;
 pub mod traps;
 pub mod universe;
+mod universe_band;
 mod universe_crossing;
 pub mod universe_io;
 pub mod universe_stash;

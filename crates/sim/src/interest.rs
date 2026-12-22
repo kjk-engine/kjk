@@ -14,7 +14,9 @@ use sim_core::{CellId, SimId};
 use crate::input::Seat;
 
 use crate::snapshot::Snapshot;
-use crate::universe::{Universe, seam_engagement};
+use crate::universe::Universe;
+pub use crate::universe_band::goes_through;
+use crate::universe_band::{Band, fighter_of};
 
 /// The most cells that one player is sent.
 pub const MAX_SEEN_CELLS: usize = 4;
@@ -42,8 +44,8 @@ pub enum Why {
 pub struct CellInterest {
     pub cell: CellId,
     pub why: Why,
-    /// The place in the cell from which the player sees it. What is nearer to
-    /// it is sent first.
+    /// The place in the cell from which the player sees it: the craft, or else
+    /// the character. What is nearer to it is sent first.
     pub eye: FramePos,
     /// The entities there whose changes are always sent, at most `MAX_ALWAYS`.
     /// The player's own body and craft are the first of them.
@@ -69,7 +71,8 @@ pub struct SeatInterest {
 /// TSL, so their players are sent the same as without it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddedInterest {
-    /// The craft that a player flies from another cell.
+    /// The craft that each player flies. The universe finds it only in a cell
+    /// that runs. The host also names its cell in `windows` until it does.
     pub crafts: BTreeMap<Seat, SimId>,
     /// The cells that a player sees through windows, the most important first.
     pub windows: BTreeMap<Seat, Vec<CellId>>,
@@ -108,26 +111,39 @@ impl<'a> Doors<'a> {
     /// The numbers of the portals through which the character of `seat` can go
     /// now. A closed portal is not one of them, and neither is one to a cell
     /// that the player's client has not loaded, when portals wait for clients.
-    /// Neither is one next to which the character fights, because the host then
-    /// decides on which side the fight is.
+    /// Neither is one at which an enemy keeps the character in its cell. The
+    /// client moves its character ahead of the host, and asks `goes_through`
+    /// where it goes.
     pub fn gates(&self, seat: Seat, snapshots: &Snapshots) -> Vec<u32> {
         let Some(cell) = self.universe.seat_cell(seat) else {
             return Vec::new();
         };
-        let body = snapshots.get(&cell).and_then(|cell| cell.body(seat));
-        let now_ms = self.universe.campaign().clock.time_ms;
-        let fights = body.filter(|body| {
-            (body.fighter.as_ref()).is_some_and(|fighter| seam_engagement(fighter, now_ms))
-        });
-        let at = fights.map(|body| body.position.map(units));
         let mut gates: Vec<u32> = self
             .out_of(cell)
             .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
-            .filter(|(portal, _)| !at.is_some_and(|at| portal.in_seam_band(cell, at)))
+            .filter(|(portal, _)| !self.is_kept(seat, cell, portal, snapshots))
             .map(|(portal, _)| portal.spec.id)
             .collect();
         gates.sort_unstable();
         gates
+    }
+
+    /// Whether an enemy at `portal` keeps the character of `seat` in `cell`.
+    fn is_kept(&self, seat: Seat, cell: CellId, portal: &Portal, snapshots: &Snapshots) -> bool {
+        let (Some(there), Some(world)) = (snapshots.get(&cell), self.universe.cell(cell)) else {
+            return false;
+        };
+        let Some((at, own)) = there.body(seat).and_then(fighter_of) else {
+            return false;
+        };
+        if cell != portal.spec.band_owner() || !portal.in_seam_band(cell, at) {
+            return false;
+        }
+        let fighters = there.entities.iter().filter_map(fighter_of);
+        let level = world.sim().level().clone();
+        let now_ms = self.universe.campaign().clock.time_ms;
+        Band::of(portal, self.universe.frames(), level, fighters, now_ms)
+            .is_some_and(|band| band.enemy_keeps(own, at))
     }
 
     /// What `seat` is sent after a tick with these `snapshots`.
@@ -150,7 +166,9 @@ impl<'a> Doors<'a> {
         set.add(home, Why::Body, from);
         let craft = added.crafts.get(&seat).copied();
         if let Some((cell, at)) = craft.and_then(place) {
-            set.add(cell, Why::Craft, eye(frames, cell, Some(at)));
+            let from = eye(frames, cell, Some(at));
+            set.add(cell, Why::Craft, from);
+            set.see_from(from);
         }
         for cell in added.windows.get(&seat).into_iter().flatten() {
             set.add(
@@ -224,6 +242,14 @@ impl Set {
                 always: Vec::new(),
                 waited_for: false,
             });
+        }
+    }
+
+    /// The player sees the cell of `eye` from there. A pilot whose character is
+    /// in the same cell as the craft sees it from the craft.
+    fn see_from(&mut self, eye: FramePos) {
+        for has in self.0.iter_mut().filter(|has| has.cell == eye.cell) {
+            has.eye = eye;
         }
     }
 

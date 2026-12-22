@@ -53,6 +53,7 @@ use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
 use crate::snapshot::{Kind, ModPause, Snapshot};
+use crate::universe_band::{Band, Candidate};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
@@ -1743,32 +1744,20 @@ impl Universe {
             if !spec.open {
                 continue;
             }
-            let owner = spec.band_owner();
-            let other = if owner == spec.cell_a {
-                spec.cell_b
-            } else {
-                spec.cell_a
-            };
-            if !self.cells.contains_key(&owner) || !self.cells.contains_key(&other) {
-                continue;
-            }
-            let Some(other_to_owner) = frame_xform(&self.frames, other, owner) else {
+            let Some(cell) = self.cells.get_mut(&spec.band_owner()) else {
                 continue;
             };
-            let mut owner_band: Vec<(SimId, [f32; 3], u8)> = Vec::new();
-            {
-                let world = self.cells.get_mut(&owner).unwrap().peek();
-                let mut q = world.query::<(&Id, &Player, &Fighting)>();
-                for (id, p, f) in q.iter(world) {
-                    if f.0.alive() && portal.in_seam_band(owner, p.0.origin) {
-                        owner_band.push((id.0, p.0.origin, f.0.faction.unwrap_or(0)));
-                        if seam_engagement(&f.0, now_ms) {
-                            pinned.insert(id.0);
-                        }
-                    }
-                }
+            let level = cell.sim().level().clone();
+            let world = cell.peek();
+            let mut q = world.query::<(&Player, &Fighting)>();
+            let fighters = q.iter(world).map(|(p, f)| (p.0.origin, &f.0));
+            let Some(band) = Band::of(portal, &self.frames, level, fighters, now_ms) else {
+                continue;
+            };
+            let (owner, other) = (band.owner, band.other);
+            if !self.cells.contains_key(&other) {
+                continue;
             }
-            let owner_level = self.cells[&owner].sim().level().clone();
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             let mut staying: BTreeSet<SimId> = BTreeSet::new();
@@ -1794,40 +1783,10 @@ impl Universe {
                     {
                         staying.insert(id.0);
                     }
-                    if !f.0.alive()
-                        || !portal.in_seam_band(other, p.0.origin)
-                        || active_leaps.contains(&id.0.0)
-                        || active_links.contains(&id.0.0)
-                    {
+                    if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
                     }
-                    let fac = f.0.faction.unwrap_or(0);
-                    let pos_in_owner = other_to_owner.apply_units(p.0.origin);
-                    // H2 (Opus review): verify destination walkmesh/floor exists before pulling!
-                    let m = [
-                        pos_in_owner[0] * UNIT,
-                        pos_in_owner[1] * UNIT,
-                        pos_in_owner[2] * UNIT,
-                    ];
-                    let tr =
-                        owner_level.line(None, [m[0], m[1], m[2] + 1.5], [m[0], m[1], m[2] - 4.0]);
-                    if tr.start_solid || tr.fraction >= 1.0 {
-                        continue;
-                    }
-                    // H2 (Opus review): use true hostility (Hostile faction = 1 vs PC/ally = 0)
-                    // instead of raw `ofac != fac` so neutral/friendly NPCs are never falsely pulled!
-                    let near_hostile_in_owner = owner_band.iter().any(|&(_, op, ofac)| {
-                        let hostile = (fac == 1 && ofac == 0) || (fac == 0 && ofac == 1);
-                        if !hostile {
-                            return false;
-                        }
-                        let dx = pos_in_owner[0] - op[0];
-                        let dy = pos_in_owner[1] - op[1];
-                        let dz = pos_in_owner[2] - op[2];
-                        dx * dx + dy * dy + dz * dz
-                            <= spec.band_half_depth_units * spec.band_half_depth_units
-                    });
-                    if seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
+                    if band.takes(&f.0, p.0.origin) {
                         candidates.push(id.0);
                         // H2: keep saber-lock and grapple pairs together!
                         lock_pairs.extend(locked_with(&f.0).map(|partner| (id.0, partner)));
@@ -2086,7 +2045,7 @@ impl Universe {
         if self.portals.is_empty() || self.cells.len() < 2 {
             return Vec::new();
         }
-        let mut crossings: Vec<CrossingEntry> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
         let waiting = Waiting::of(&self.waits, &mut self.cells);
 
@@ -2108,9 +2067,6 @@ impl Universe {
 
             let mut q = world.query::<(&Id, Option<&Player>, Option<&Fighting>, Option<&Bolt>)>();
             for (id, player, fighting, bolt) in q.iter(world) {
-                if band_pinned.contains(&id.0) {
-                    continue;
-                }
                 let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2122,28 +2078,31 @@ impl Universe {
                     continue;
                 };
                 for portal in &self.portals {
-                    if let Some(dst_cell) = portal.crossing_target(src_cell, pos_units)
+                    let reached = portal.crossing_target(src_cell, pos_units);
+                    let is_past = reached.is_none();
+                    let passed = || portal.passed(&self.frames, src_cell, pos_units);
+                    if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
                     {
-                        if src_cell == portal.spec.band_owner()
-                            && fighting.is_some_and(|f| seam_engagement(&f.0, now_ms))
-                        {
-                            break;
-                        }
-                        let stays = |id, leader| {
+                        let waits = |id, leader| {
                             let waiting = waiting.as_ref();
                             waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
                         };
                         let leader = fighting.and_then(|f| f.0.mind.leader);
                         let mut partners = fighting.into_iter().flat_map(|f| locked_with(&f.0));
-                        if stays(id.0, leader) || partners.any(|partner| stays(partner, None)) {
-                            break;
-                        }
-                        crossings.push(CrossingEntry {
-                            target_cell: dst_cell,
-                            source_cell: src_cell,
-                            sim_id: id.0,
-                            portal_id: portal.spec.id,
+                        candidates.push(Candidate {
+                            entry: CrossingEntry {
+                                target_cell: dst_cell,
+                                source_cell: src_cell,
+                                sim_id: id.0,
+                                portal_id: portal.spec.id,
+                            },
+                            at: pos_units,
+                            is_past,
+                            stays: band_pinned.contains(&id.0)
+                                || waits(id.0, leader)
+                                || partners.any(|partner| waits(partner, None)),
+                            flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),
                         });
                         break;
                     }
@@ -2151,10 +2110,9 @@ impl Universe {
             }
         }
 
-        crossings.sort();
-
         let cur_tick = self.campaign.clock.tick;
         self.crossing_cooldown.retain(|_, until| cur_tick < *until);
+        let crossings = self.who_goes(candidates);
         let mut applied = Vec::with_capacity(crossings.len());
         for entry in crossings {
             // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!

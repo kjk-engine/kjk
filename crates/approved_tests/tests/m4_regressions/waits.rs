@@ -2,19 +2,26 @@
 //! co-op host of Milestone 5 wants it.
 
 use sim::action::Action;
+use sim::combat::Fighter;
 use sim::combat::grab::Grapple;
 use sim::{
-    CellFrame, CellId, Command, Seat, SimId, StepReason, TickInput, TransitionRule, Universe,
-    UniverseHead, UniverseRecording,
+    CellFrame, CellId, Command, Level, PortalSpec, Seat, SimId, StepReason, TickInput,
+    TransitionRule, Universe, UniverseHead, UniverseRecording, WorldConfig,
 };
 
 use crate::{
-    A, B, arenas, avatar, commoner, edit, load, origin, portal, save, step, universe, universe_with,
+    A, B, arenas, avatar, commoner, edit, load, move_over, origin, portal, save, shot, step,
+    universe, universe_with,
 };
 
 /// Inside the doorway in A, and next to the one in B.
 const IN_DOORWAY: [f32; 3] = [120.0, 0.0, 40.0];
 const NEXT_TO_DOORWAY: [f32; 3] = [-85.0, 0.0, 40.0];
+/// In A, next to the doorway.
+const NEXT_IN_A: [f32; 3] = [90.0, 0.0, 40.0];
+/// In A, so far from the doorway that nobody there fights with whoever goes
+/// through it.
+const FAR: [f32; 3] = [-200.0, 0.0, 40.0];
 
 /// Two cells with a doorway, whose portals wait for the clients when `waits`.
 pub fn doorway(waits: bool, seats: u8) -> Universe {
@@ -35,13 +42,24 @@ fn stand(universe: &mut Universe, cell: CellId, id: SimId, at: [f32; 3]) {
     edit(universe, cell, |snapshot| *origin(snapshot, id) = at);
 }
 
-/// Lets `id` follow the first player as a companion.
-fn follow(universe: &mut Universe, cell: CellId, id: SimId) {
+/// Changes how `id` fights.
+fn change_fighter(
+    universe: &mut Universe,
+    cell: CellId,
+    id: SimId,
+    change: impl FnOnce(&mut Fighter),
+) {
     edit(universe, cell, |snapshot| {
         let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == id);
         let fighter = body.and_then(|body| body.fighter.as_mut());
-        fighter.expect("it can fight").mind.leader = Some(Seat(0));
+        change(fighter.expect("it can fight"));
     });
+}
+
+/// Lets `id` follow the first player as a companion.
+fn follow(universe: &mut Universe, cell: CellId, id: SimId) {
+    let leader = Some(Seat(0));
+    change_fighter(universe, cell, id, |fighter| fighter.mind.leader = leader);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,7 +90,11 @@ fn a_character_waits_until_its_client_has_the_cell() {
         if who == Who::Companion {
             follow(&mut universe, A, creature);
         }
-        let id = if who == Who::Player { player } else { creature };
+        let (id, other) = match who {
+            Who::Player => (player, creature),
+            Who::Creature | Who::Companion => (creature, player),
+        };
+        stand(&mut universe, A, other, FAR);
         universe.step(1, &ready(B, is_ready), 8, StepReason::Authority);
         assert_eq!(universe.entity_cell(id), Some(A));
         stand(&mut universe, A, id, IN_DOORWAY);
@@ -98,6 +120,7 @@ fn whoever_waits_goes_on_later() {
     follow(&mut universe, A, companion);
     for tick in 1..50 {
         stand(&mut universe, A, player, IN_DOORWAY);
+        stand(&mut universe, A, companion, FAR);
         step(&mut universe, tick);
         assert_eq!(universe.seat_cell(Seat(0)), Some(A), "tick {tick}");
     }
@@ -108,6 +131,65 @@ fn whoever_waits_goes_on_later() {
     assert_eq!(universe.entity_cell(companion), Some(B));
 }
 
+/// A character that waits in a doorway loses as much health to shots as one that
+/// stands in a closed doorway.
+#[test]
+fn a_character_that_waits_can_be_hurt() {
+    let lost = |open: bool| {
+        let mut universe = universe(&arenas(&[A, B]), 1);
+        universe.add_portal(PortalSpec { open, ..portal() });
+        universe.set_portals_wait(true);
+        let player = avatar(&mut universe, Seat(0));
+        let enemy = commoner(&mut universe, A);
+        stand(&mut universe, A, player, IN_DOORWAY);
+        // A shot stops only on an enemy or on the target of whoever shot.
+        let target = Some(player);
+        change_fighter(&mut universe, A, enemy, |fighter| fighter.target = target);
+        for nearer in 0..8 {
+            let base = [IN_DOORWAY[0] - 60.0 + 4.0 * nearer as f32, 0.0, 40.0];
+            let shot = shot(enemy, base, [400.0, 0.0, 0.0]);
+            assert!(universe.spawn_bolt_in_cell(A, shot).is_some());
+        }
+        let health = |universe: &mut Universe| {
+            assert_eq!(universe.seat_cell(Seat(0)), Some(A));
+            let snapshot = crate::snapshot(universe, A);
+            let fighter = snapshot.get(player).and_then(|body| body.fighter.as_ref());
+            fighter.expect("it can fight").hp
+        };
+        let before = health(&mut universe);
+        for tick in 1..=50 {
+            step(&mut universe, tick);
+        }
+        before - health(&mut universe)
+    };
+    assert!(lost(true) > 0);
+    assert_eq!(lost(true), lost(false));
+}
+
+/// A universe with one cell has no portals. Whether it waits for clients, and
+/// what the clients have, changes nothing in it.
+#[test]
+fn one_cell_never_waits() {
+    let run = |waits: bool, input: &TickInput| {
+        approved_tests::init_stage_plugins();
+        let one = Universe::new_single_cell(WorldConfig::one_seat(), Level::arena());
+        let mut universe = one.expect("the cell");
+        universe.set_portals_wait(waits);
+        let step = universe.step(1, input, 8, StepReason::Authority);
+        (step.universe_hash, crate::snapshot(&mut universe, A))
+    };
+    let expected = run(false, &TickInput::default());
+    for waits in [false, true] {
+        for is_ready in [false, true] {
+            assert_eq!(
+                run(waits, &ready(A, is_ready)),
+                expected,
+                "{waits} {is_ready}"
+            );
+        }
+    }
+}
+
 /// A fight at a doorway is moved into one of the two cells. A character whose
 /// client does not have that cell stays, and so does whoever is locked together
 /// with it.
@@ -116,20 +198,21 @@ fn a_fight_at_a_doorway_waits_too() {
     for is_ready in [false, true] {
         let mut universe = doorway(true, 1);
         let player = avatar(&mut universe, Seat(0));
-        assert!(universe.rehome_entity(player, A, B));
+        move_over(&mut universe, player, A, B);
         let other = commoner(&mut universe, B);
+        let enemy = commoner(&mut universe, A);
+        stand(&mut universe, A, enemy, NEXT_IN_A);
         universe.step(1, &ready(A, is_ready), 8, StepReason::Authority);
-        edit(&mut universe, B, |snapshot| {
-            for (id, partner) in [(player, other), (other, player)] {
-                *origin(snapshot, id) = NEXT_TO_DOORWAY;
-                let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == id);
-                let fighter = body.and_then(|body| body.fighter.as_mut());
-                fighter.expect("it can fight").grapple = Some(Grapple {
-                    partner,
-                    ..Grapple::BLANK
-                });
-            }
-        });
+        for (id, partner) in [(player, other), (other, player)] {
+            stand(&mut universe, B, id, NEXT_TO_DOORWAY);
+            let grapple = Grapple {
+                partner,
+                ..Grapple::BLANK
+            };
+            change_fighter(&mut universe, B, id, |fighter| {
+                fighter.grapple = Some(grapple);
+            });
+        }
         let crossings = step(&mut universe, 2).crossings;
         let expected = Some(if is_ready { A } else { B });
         let cells = [player, other].map(|id| universe.entity_cell(id));

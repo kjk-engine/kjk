@@ -1442,6 +1442,7 @@ crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation clas
 crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
 crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
 crates/sim/src/action.rs CELL_READY  # wire discriminant tag for Action::CellReady
+crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings

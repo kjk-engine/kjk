@@ -622,6 +622,75 @@ impl Portal {
         self.reached(src_cell, pos_units, 0.0)
     }
 
+    /// The point of the portal's box in `cell` that is nearest to `at`, in sim
+    /// units.
+    pub fn nearest(&self, cell: CellId, at: [f32; 3]) -> Option<[f32; 3]> {
+        let side = self.side(cell)?;
+        let at = side.moved.inverse().apply_units(at);
+        let inside = |axis: usize| {
+            let below = crate::math::fmax(at[axis], side.min[axis]);
+            crate::math::fmin(below, side.max[axis])
+        };
+        Some(side.moved.apply_units(std::array::from_fn(inside)))
+    }
+
+    /// The axis on which someone who comes from `cell` goes through the portal,
+    /// and whether the numbers on it grow on the way. The way goes from the box
+    /// in the other cell to the one in `cell`, on the axis on which the two
+    /// overlap least. None when they are at the same place on it.
+    pub fn way_through(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+    ) -> Option<(usize, bool)> {
+        let ends = |side: PortalSide| [side.min, side.max].map(|end| side.moved.apply_units(end));
+        let side = self.side(cell)?;
+        let way = frame_xform(frames, side.other, cell)?;
+        let entry = ends(self.side(side.other)?).map(|end| way.apply_units(end));
+        let exit = ends(side);
+        // How far the boxes are apart on each axis, and how far the exit's
+        // middle is ahead of the entry's.
+        let gap = |axis: usize| {
+            crate::math::fmax(
+                exit[0][axis] - entry[1][axis],
+                entry[0][axis] - exit[1][axis],
+            )
+        };
+        let axis = (1..3).fold(0, |best, axis| match gap(axis) > gap(best) {
+            true => axis,
+            false => best,
+        });
+        let ahead = 0.5 * (exit[0][axis] + exit[1][axis] - entry[0][axis] - entry[1][axis]);
+        (ahead.abs() >= 1.0).then_some((axis, ahead > 0.0))
+    }
+
+    /// The cell on the other side, for a place in `cell` behind the portal's box
+    /// there. A character can come there when a fight or its player's client
+    /// kept it in `cell` while it walked through the box.
+    ///
+    /// Behind is the direction of `way_through`, and at most twice as deep as
+    /// the seam band, so whoever leaves the band in the wrong cell still goes
+    /// over. The caller looks whether a wall is between.
+    pub fn passed(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+        at: [f32; 3],
+    ) -> Option<CellId> {
+        let side = self.side(cell).filter(|_| self.spec.open)?;
+        let (axis, grows) = self.way_through(frames, cell)?;
+        let at = side.moved.inverse().apply_units(at);
+        let depth = match grows {
+            true => at[axis] - side.max[axis],
+            false => side.min[axis] - at[axis],
+        };
+        let mut beside = (0..3).filter(|other| *other != axis);
+        let is_behind = depth > 0.0
+            && depth <= 2.0 * self.spec.band_half_depth_units
+            && beside.all(|other| (side.min[other]..=side.max[other]).contains(&at[other]));
+        is_behind.then_some(side.other)
+    }
+
     /// Returns `true` when `pos_units` in `cell` lies within the expanded melee seam band
     /// (`band_half_depth_units` around the crossing box).
     pub fn in_seam_band(&self, cell: CellId, pos_units: [f32; 3]) -> bool {

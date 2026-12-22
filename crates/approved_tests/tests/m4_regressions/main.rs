@@ -13,6 +13,7 @@ mod loading;
 mod origins;
 mod places;
 mod scripts;
+mod seams;
 mod stops;
 mod threads;
 mod trades;
@@ -58,11 +59,20 @@ fn universe_with(
     seats: u8,
     frame: impl Fn(CellId, usize) -> CellFrame,
 ) -> Universe {
-    approved_tests::init_stage_plugins();
     let config = WorldConfig {
         seats,
         ..WorldConfig::one_seat()
     };
+    universe_of(cells, config, frame)
+}
+
+/// `universe_with` for another start than that of one player.
+fn universe_of(
+    cells: &[(CellId, Level)],
+    config: WorldConfig,
+    frame: impl Fn(CellId, usize) -> CellFrame,
+) -> Universe {
+    approved_tests::init_stage_plugins();
     let (first, level) = cells[0].clone();
     let most = cells.len().max(3) as u8;
     let mut universe =

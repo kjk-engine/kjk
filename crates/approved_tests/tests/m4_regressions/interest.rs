@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collision::UNIT;
-use sim::combat::grab::Grapple;
 use sim::interest::{AddedInterest, Doors, MAX_ALWAYS, MAX_SEEN_CELLS, SeatInterest, Why};
 use sim::{CellId, PortalSpec, Seat, SimId, Snapshot, StepReason, Universe, frame_xform};
 
@@ -110,14 +109,36 @@ fn a_host_adds_a_craft_and_windows() {
         let found = interest(&mut universe, &added);
         assert_eq!(cells(&found), expected);
         assert!(found.cells.len() <= MAX_SEEN_CELLS);
-        if let Some(space) = found.cells.iter().find(|cell| cell.why == Why::Craft) {
-            // A pilot sees the cell of the craft from the craft.
-            let hull = *crate::snapshot(&mut universe, C)
-                .get(craft)
-                .expect("it is there");
-            assert!(close(space.eye.at, hull.position));
-            assert_eq!(space.always, [craft]);
-        }
+    }
+}
+
+/// A pilot sees the cell of the craft from the craft, also when the character is
+/// in the same cell. The craft is always sent.
+#[test]
+fn a_pilot_sees_from_the_craft() {
+    for cell in [A, C] {
+        let mut universe = universe(&arenas(&[A, B, C]), 1);
+        let player = avatar(&mut universe, Seat(0));
+        let craft = commoner(&mut universe, cell);
+        let added = AddedInterest {
+            crafts: [(Seat(0), craft)].into(),
+            ..AddedInterest::default()
+        };
+        let found = interest(&mut universe, &added);
+        let seen = found.cells.iter().find(|one| one.cell == cell);
+        let seen = seen.expect("the player is sent the cell of the craft");
+        let snapshot = crate::snapshot(&mut universe, cell);
+        assert!(close(
+            seen.eye.at,
+            snapshot.get(craft).expect("it is there").position
+        ));
+        let own = (cell == A).then_some(player);
+        assert!(
+            seen.always
+                .iter()
+                .copied()
+                .eq(own.into_iter().chain([craft]))
+        );
     }
 }
 
@@ -154,7 +175,7 @@ fn a_host_names_entities() {
 /// says so.
 #[test]
 fn a_gate_is_open_only_when_the_character_can_go() {
-    for (waits, is_ready, open, fights, gates) in [
+    for (waits, is_ready, open, enemy, gates) in [
         (false, false, true, false, vec![1]),
         (true, true, true, false, vec![1]),
         (true, false, true, false, vec![]),
@@ -167,16 +188,11 @@ fn a_gate_is_open_only_when_the_character_can_go() {
             universe.add_portal(PortalSpec { open, ..portal() });
         }
         universe.step(1, &ready(B, is_ready), 8, StepReason::Authority);
-        let player = avatar(&mut universe, Seat(0));
-        if fights {
-            edit(&mut universe, A, |snapshot| {
-                let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == player);
-                let fighter = body.and_then(|body| body.fighter.as_mut());
-                fighter.expect("it can fight").grapple = Some(Grapple::BLANK);
-            });
+        if enemy {
+            commoner(&mut universe, A);
         }
         let snapshots = snapshots(&mut universe);
         let found = Doors::of(&universe).gates(Seat(0), &snapshots);
-        assert_eq!(found, gates, "{waits} {is_ready} {open} {fights}");
+        assert_eq!(found, gates, "{waits} {is_ready} {open} {enemy}");
     }
 }
