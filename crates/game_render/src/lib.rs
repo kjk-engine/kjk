@@ -49,6 +49,7 @@ pub mod ray_structures;
 mod remote_view;
 pub mod render_hub;
 mod room_flat_light;
+mod room_lods;
 pub mod rt_direct;
 pub mod rt_gi;
 pub mod runtime;
