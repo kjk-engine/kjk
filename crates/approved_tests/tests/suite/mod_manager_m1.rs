@@ -1561,7 +1561,7 @@ pub(crate) mod game_profiles {
             // A module that only a mod adds belongs to the one modded game.
             let added = run.game_of_module(&discovery, "801dro");
             assert_eq!(added, (active.len() == 1).then(|| active[0]), "{active:?}");
-            assert_eq!(run.join_profiles().len(), active.len());
+            assert_eq!(run.profiles().len(), active.len());
         }
     }
 

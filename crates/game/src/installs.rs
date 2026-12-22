@@ -281,7 +281,8 @@ static PLAYED: Mutex<Vec<Arc<crate::profile::LoadedProfile>>> = Mutex::new(Vec::
 /// Tells the readers that no session hands a profile to which profiles the
 /// games play now ([`open_played`]). A run starts with the profile of
 /// `--profile`, or with the active profile of each game. A session then
-/// plays its own profile alone.
+/// plays its own profile alone. Back on the main menu, the games play the
+/// profiles of the start again (`session_flow::play_menu_profiles`).
 pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
     *PLAYED
         .lock()

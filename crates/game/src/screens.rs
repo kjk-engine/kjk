@@ -89,70 +89,82 @@ pub fn screen_assets() -> Result<GuiAssets, String> {
         .unwrap_or_else(|_| Err("the game's screens thread panicked".into()))
 }
 
-/// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on
-/// its shared install): the menu's New Game of it, a session of it. What
-/// character creation chose from is read again; an install that does not
-/// open leaves them as they are. The profile that `campaign` plays now goes
-/// with it (`installs::played`). Without one, this keeps cached textures and
-/// fonts through `GuiAssets::set_campaign`.
+/// Finds the installs of this machine ([`crate::discover`]). The tests find
+/// installs of their own.
+pub type Discover<'a> = &'a dyn Fn() -> vfs::Discovery;
+
+/// The screens moved to `campaign`'s data: the menu's New Game of it, a
+/// session of it. What character creation chose from is read again. The
+/// profile that `campaign` plays now goes with it (`installs::played`). When
+/// that profile does not open, the screens read the game without a profile,
+/// as they do at the start of the program (`campaign_screens`). An install
+/// that does not open leaves the screens as they are.
 pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
-    let Some(assets) = ui.assets.as_mut() else {
-        return;
-    };
-    let profile = crate::installs::played(campaign);
-    if profile.is_some() || assets.has_active_profile() {
-        set_campaign_with_profile(ui, campaign, profile.as_deref());
-        return;
-    }
-    if assets.game == campaign {
-        ui.vm.session.campaign = Some(campaign);
-        return;
-    }
-    let discovery = crate::discover();
-    match crate::installs::open(&discovery, campaign)
-        .and_then(|install| Ok((install.index.clone(), install.base()?.clone())))
-    {
-        Ok((index, base)) => {
-            info!(target: "ui", campaign = campaign.key(), "the screens read its data");
-            assets.set_campaign(campaign, index, base);
-            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
-            ui.vm.chargen = None;
-            ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat =
-                crate::combat_modes::combat_options_here(None, &ui.combat_modes, &discovery);
-        }
-        Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
-    }
+    set_campaign_of(ui, &crate::discover, campaign);
 }
 
-/// Like [`set_campaign`], also wiring an active [`crate::profile::LoadedProfile`]
-/// into both the campaign install and KOTOR 2's skin install, and reloading
-/// runtime `UiTokens` and cached layouts even when the campaign game did not
-/// change (Phase 3.2).
+/// [`set_campaign`] with the installs that `discover` finds.
+pub fn set_campaign_of(ui: &mut crate::ui_view::Ui, discover: Discover<'_>, campaign: vfs::Game) {
+    let profile = crate::installs::played(campaign);
+    let mut moved = move_screens(ui, discover, campaign, profile.as_deref());
+    if let (Err(why), Some(_)) = (&moved, &profile) {
+        warn!(target: "ui", campaign = campaign.key(), %why, "the screens leave the profile out");
+        moved = move_screens(ui, discover, campaign, None);
+    }
+    log_stay(campaign, moved);
+}
+
+/// Like [`set_campaign`], with `profile` instead of the profile that
+/// `campaign` plays now. Without a profile the screens read the game alone.
+/// They stay as they are when `profile` does not open.
 pub fn set_campaign_with_profile(
     ui: &mut crate::ui_view::Ui,
     campaign: vfs::Game,
     profile: Option<&crate::profile::LoadedProfile>,
 ) {
+    let moved = move_screens(ui, &crate::discover, campaign, profile);
+    log_stay(campaign, moved);
+}
+
+/// Writes in the log why the screens did not move to `campaign`.
+fn log_stay(campaign: vfs::Game, moved: Result<(), String>) {
+    if let Err(why) = moved {
+        warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay");
+    }
+}
+
+/// Moves the screens to `campaign`'s data with `profile`, and KOTOR 2's skin
+/// with it. When a file of either does not open, the screens stay as they
+/// are. Without a profile before and after the move, the screens keep their
+/// cached textures and fonts (`GuiAssets::set_campaign`).
+fn move_screens(
+    ui: &mut crate::ui_view::Ui,
+    discover: Discover<'_>,
+    campaign: vfs::Game,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<(), String> {
     let Some(assets) = ui.assets.as_mut() else {
-        return;
+        return Ok(());
     };
-    if profile.is_none() && !assets.has_active_profile() {
-        set_campaign(ui, campaign);
-        return;
+    let without_profile = profile.is_none() && !assets.has_active_profile();
+    if without_profile && assets.game == campaign {
+        ui.vm.session.campaign = Some(campaign);
+        return Ok(());
     }
-    let discovery = crate::discover();
-    match mount_profile(assets, &discovery, campaign, profile) {
-        Ok(()) => {
-            info!(target: "ui", campaign = campaign.key(), "the screens read its data");
-            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
-            ui.vm.chargen = None;
-            ui.vm.session.campaign = Some(campaign);
-            ui.vm.combat =
-                crate::combat_modes::combat_options_here(profile, &ui.combat_modes, &discovery);
-        }
-        Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
+    let discovery = discover();
+    if without_profile {
+        let install = crate::installs::open(&discovery, campaign)?;
+        let base = install.base()?.clone();
+        assets.set_campaign(campaign, install.index.clone(), base);
+    } else {
+        mount_profile(assets, &discovery, campaign, profile)?;
     }
+    info!(target: "ui", campaign = campaign.key(), "the screens read its data");
+    ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
+    ui.vm.chargen = None;
+    ui.vm.session.campaign = Some(campaign);
+    ui.vm.combat = crate::combat_modes::combat_options_here(profile, &ui.combat_modes, &discovery);
+    Ok(())
 }
 
 /// Moves `assets` to `campaign`'s data with `profile`, and KOTOR 2's skin

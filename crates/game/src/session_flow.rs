@@ -138,9 +138,10 @@ impl RunContext {
             .or_else(|| self.game_of_module(discovery, module))
     }
 
-    /// The profiles that a join may play: the `--profile` flag's, or else
-    /// each game's active profile. The host's game decides which one plays.
-    pub fn join_profiles(&self) -> Vec<std::sync::Arc<crate::profile::LoadedProfile>> {
+    /// The profiles that the run started with: the `--profile` flag's, or
+    /// else each game's active profile. The main menu plays them. A join may
+    /// play each of them, and the host's game decides which one plays.
+    pub fn profiles(&self) -> Vec<std::sync::Arc<crate::profile::LoadedProfile>> {
         match &self.profile {
             Some((_, loaded)) => vec![std::sync::Arc::clone(loaded)],
             None => (self.active.iter())
@@ -714,7 +715,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             trace: None,
                             remember: player,
                             status: &status,
-                            profiles: context.join_profiles(),
+                            profiles: context.profiles(),
                             bake: context.bake.clone(),
                             combat_modes: context.combat_modes.clone(),
                         },
@@ -1102,46 +1103,14 @@ fn finish(world: &mut World) {
         }
         // The guest left the co-op lobby: the main menu, without a message.
         Err(why) if why.ends_with(crate::lobby_guest::LEFT) => {
-            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
-                mark.0 = false;
-            }
-            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
-            {
-                view_rt.unmount();
-            }
-            if let Some(mut notices) =
-                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
-            {
-                notices.clear();
-            }
             info!(target: "session", "left the co-op lobby");
-            let mut ui = world.resource_mut::<Ui>();
-            let ui = &mut *ui;
-            ui.vm.bus.clear_all_mods();
-            ui.vm.lobby = None;
-            ui.stack.clear();
-            ui.stack.open("main_menu", &ui.vm);
+            reopen_main_menu(world);
         }
         Err(why) => {
-            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
-                mark.0 = false;
-            }
-            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
-            {
-                view_rt.unmount();
-            }
-            if let Some(mut notices) =
-                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
-            {
-                notices.clear();
-            }
             warn!(target: "session", %why, "the session did not start");
+            reopen_main_menu(world);
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;
-            ui.vm.bus.clear_all_mods();
-            ui.vm.lobby = None;
-            ui.stack.clear();
-            ui.stack.open("main_menu", &ui.vm);
             let asking = match offered {
                 // The last rung (spec 4b): the save's story, offered.
                 Some((id, prompt, why)) => {
@@ -1158,6 +1127,45 @@ fn finish(world: &mut World) {
             };
             world.resource_mut::<Flow>().asking = asking;
         }
+    }
+}
+
+/// Opens the main menu again after a session that did not start. Mods of that
+/// session may already run, so this stops them.
+fn reopen_main_menu(world: &mut World) {
+    if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
+        mark.0 = false;
+    }
+    if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>() {
+        view_rt.unmount();
+    }
+    if let Some(mut notices) = world.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+        notices.clear();
+    }
+    play_menu_profiles(world, &crate::discover);
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        let ui = &mut *ui;
+        ui.vm.bus.clear_all_mods();
+        ui.vm.lobby = None;
+        ui.stack.clear();
+        ui.stack.open("main_menu", &ui.vm);
+    }
+}
+
+/// Lets the main menu play the profiles that the run started with
+/// (`RunContext::profiles`). A session plays its own profile alone
+/// (`installs::play_profiles`), so every way back to the main menu calls
+/// this. The menu's screens then read the files of the game that they show
+/// with that game's profile. `discover` finds the installs.
+pub fn play_menu_profiles(world: &mut World, discover: crate::screens::Discover<'_>) {
+    let Some(context) = world.get_resource::<RunContext>() else {
+        return;
+    };
+    crate::installs::play_profiles(context.profiles());
+    if let Some(mut ui) = world.get_resource_mut::<Ui>()
+        && let Some(game) = ui.assets.as_ref().map(|assets| assets.game)
+    {
+        crate::screens::set_campaign_of(&mut ui, discover, game);
     }
 }
 
@@ -1438,6 +1446,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     if let Some(mut scenes) = world.get_resource_mut::<crate::gui_scene::GuiScenes>() {
         scenes.reset_menu_hold();
     }
+    play_menu_profiles(world, &crate::discover);
     crate::ui_view::return_to_menu(world, notice);
     if let Some(mut hold) = world.get_resource_mut::<console::Hold>() {
         hold.0 = false;
@@ -1573,14 +1582,8 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
             std::fs::write(dir.join(name), body).map_err(|e| format!("write {name}: {e}"))?;
         }
 
-        let mut world = World::new();
+        let mut world = probe_world();
         world.insert_resource(console::RunFolder(dir.clone()));
-        world.insert_resource(Flow::default());
-        world.insert_resource(SessionGen(0));
-        world.insert_resource(console::Hold(true));
-        world.insert_resource(console::States::default());
-        world.insert_resource(crate::scene::Headless(true));
-        crate::scene::set_primary_scene_world(&mut world, Box::default());
 
         world.spawn(crate::scene::SceneEntity);
         world.spawn((
@@ -1671,7 +1674,14 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         result,
     ));
 
-    // 3. Installs and teardowns run in `SessionTransition`, after `PostUpdate`
+    // 3. Both ways back to the main menu play the profiles that the run
+    //    started with. A session played its own profile alone, or none.
+    checks.push((
+        "every way back to the main menu plays the run's profiles",
+        menu_profiles_probe(),
+    ));
+
+    // 4. Installs and teardowns run in `SessionTransition`, after `PostUpdate`
     //    and before `Last`. A `Last` system's queued camera commands then
     //    never meet a camera despawned before their `ApplyDeferred` (the
     //    return-to-menu crash on the Steam Deck).
@@ -1703,4 +1713,56 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
     ));
 
     checks
+}
+
+/// A world with a session that [`uninstall`] can take down.
+#[cfg(feature = "probes")]
+fn probe_world() -> World {
+    let mut world = World::new();
+    world.insert_resource(Flow::default());
+    world.insert_resource(SessionGen(0));
+    world.insert_resource(console::Hold(true));
+    world.insert_resource(console::States::default());
+    world.insert_resource(crate::scene::Headless(true));
+    crate::scene::set_primary_scene_world(&mut world, Box::default());
+    world
+}
+
+/// The profiles that each game plays after a session without a profile, once
+/// the main menu is back.
+#[cfg(feature = "probes")]
+fn menu_profiles_probe() -> Result<String, String> {
+    use crate::profile::LoadedProfile;
+    let games = [vfs::Game::Kotor1, vfs::Game::Kotor2];
+    let active = games
+        .into_iter()
+        .map(|game| {
+            let profile = vfs::profile::Profile::stock("Menu", game);
+            let ja = vfs::profile::JediAcademy::On;
+            let loaded = LoadedProfile::from_profile_here(profile, None, ja)?;
+            Ok((game.key().into(), std::sync::Arc::new(loaded)))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut world = probe_world();
+    world.insert_resource(RunContext {
+        active,
+        ..RunContext::default()
+    });
+    for (way, ended) in [
+        ("a session that ended", true),
+        ("a session that did not start", false),
+    ] {
+        crate::installs::play_profiles(Vec::new());
+        if ended {
+            uninstall(&mut world, None);
+        } else {
+            reopen_main_menu(&mut world);
+        }
+        let played = games.map(|game| crate::installs::played(game).is_some());
+        crate::installs::play_profiles(Vec::new());
+        if played != [true, true] {
+            return Err(format!("after {way}, KOTOR and KOTOR II play {played:?}"));
+        }
+    }
+    Ok("both games play their profiles again".into())
 }

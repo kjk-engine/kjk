@@ -947,17 +947,23 @@ fn a_missing_library_stays_until_the_player_goes_on_without_it() {
 
 #[cfg(feature = "rig")]
 pub(crate) mod game {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+    use bevy_ecs::world::World;
     use fmt_odyssey::twoda::TwoDa;
     use kjk_game::installs;
     use kjk_game::lobby_host::host_has_jedi_academy;
     use kjk_game::play::{self, Options};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::profile_mode::{ProfileMode, finish_saves};
-    use kjk_game::session_flow::RunContext;
+    use kjk_game::screens;
+    use kjk_game::session_flow::{RunContext, play_menu_profiles};
     use kjk_game::settings::Settings;
+    use kjk_game::ui_view::Ui;
     use sim::combat::saber::SaberRules;
+    use ui::assets::GuiAssets;
+    use ui::screen::Stack;
+    use ui::vm::ViewModel;
 
     use super::super::mod_manager_m1::game_profiles::discovery;
     use super::*;
@@ -968,13 +974,21 @@ pub(crate) mod game {
         mods: &[(&str, &str)],
         jedi_academy: Option<bool>,
     ) -> Profile {
-        let mut profile = Profile::stock("Test", Game::Kotor2);
+        profile_of(Game::Kotor2, root, mods, jedi_academy)
+    }
+
+    /// A profile of `game` with the mod folders `mods` in `root`.
+    fn profile_of(
+        game: Game,
+        root: &Path,
+        mods: &[(&str, &str)],
+        jedi_academy: Option<bool>,
+    ) -> Profile {
+        let mut profile = Profile::stock("Test", game);
         profile.foundation.jedi_academy = jedi_academy;
         for (id, rest) in mods {
-            write_files(
-                &root.join(id),
-                &[("mod.toml", mod_toml(id, rest).as_bytes())],
-            );
+            let toml = mod_toml(&format!("{}:{id}", game.key()), rest);
+            write_files(&root.join(id), &[("mod.toml", toml.as_bytes())]);
             profile.layers.push(vfs::profile::ProfileLayer {
                 name: (*id).into(),
                 kind: LayerKind::ModFolder,
@@ -1156,11 +1170,116 @@ pub(crate) mod game {
         }
     }
 
+    /// The right to change the profiles that the games play now. The whole
+    /// program has one list of them (`installs::play_profiles`), so one test
+    /// at a time changes it. The list is empty again when the test ends.
+    struct Played {
+        _turn: MutexGuard<'static, ()>,
+    }
+
+    impl Played {
+        fn take() -> Played {
+            static TURN: Mutex<()> = Mutex::new(());
+            Played {
+                _turn: TURN.lock().unwrap_or_else(PoisonError::into_inner),
+            }
+        }
+    }
+
+    impl Drop for Played {
+        fn drop(&mut self) {
+            installs::play_profiles(Vec::new());
+        }
+    }
+
+    /// The main menu of `game`, without a profile.
+    fn menu(discovery: &vfs::Discovery, game: Game) -> Ui {
+        let install = installs::open(discovery, game).expect("opens the game");
+        let base = install.base().expect("the game's files").clone();
+        let assets = GuiAssets::with(game, install.index.clone(), base);
+        let assets = screens::skinned(assets, discovery).expect("the screens");
+        let stack = Stack::new(ui::screens::open);
+        Ui::new(stack, Some(assets), ViewModel::default(), true)
+    }
+
+    /// The game that the screens of `ui` show, and whether they have a
+    /// profile's files.
+    fn shown(ui: &Ui) -> (Game, bool) {
+        let assets = ui.assets.as_ref().expect("the screens");
+        assert_eq!(ui.vm.session.campaign, Some(assets.game));
+        (assets.game, assets.has_active_profile())
+    }
+
+    /// A profile of `game` with one mod, whose files are below `root`.
+    fn with_one_mod(root: &Path, game: Game) -> Arc<LoadedProfile> {
+        let root = root.join(format!("{}-mods", game.key()));
+        let profile = profile_of(game, &root, &[("look", "")], None);
+        let loaded = LoadedProfile::from_profile_here(profile, Some(&root), JediAcademy::On);
+        Arc::new(loaded.expect("loads the profile"))
+    }
+
+    /// Second review, finding 3: a session plays its own profile alone, or no
+    /// profile. Back on the main menu, both games play the profiles that the
+    /// run started with, and the screens read their files.
+    #[test]
+    fn the_main_menu_plays_the_profiles_of_the_start_again() {
+        approved_tests::init_stage_plugins();
+        let _played = Played::take();
+        let temp = Temp::new("menu-again");
+        let find = || discovery(&temp);
+        let games = [Game::Kotor1, Game::Kotor2];
+        let profiles = games.map(|game| with_one_mod(&temp.0, game));
+        for session in [Vec::new(), vec![Arc::clone(&profiles[1])]] {
+            let mut world = World::new();
+            world.insert_resource(menu(&find(), Game::Kotor2));
+            world.insert_resource(RunContext {
+                active: (profiles.iter())
+                    .map(|loaded| (PathBuf::from("a file"), Arc::clone(loaded)))
+                    .collect(),
+                ..RunContext::default()
+            });
+            installs::play_profiles(session);
+            play_menu_profiles(&mut world, &find);
+            let mut ui = world.resource_mut::<Ui>();
+            assert_eq!(shown(&ui), (Game::Kotor2, true));
+            for (game, loaded) in games.iter().zip(&profiles) {
+                let played = installs::played(*game).expect("a profile");
+                assert!(Arc::ptr_eq(&played, loaded));
+                screens::set_campaign_of(&mut ui, &find, *game);
+                assert_eq!(shown(&ui), (*game, true));
+            }
+        }
+    }
+
+    /// Second review, finding 5: a profile that does not open never keeps the
+    /// main menu from the other game. The menu then shows the game without
+    /// the profile.
+    #[test]
+    fn a_broken_profile_never_blocks_the_change_of_game() {
+        approved_tests::init_stage_plugins();
+        let _played = Played::take();
+        let temp = Temp::new("menu-broken");
+        let find = || discovery(&temp);
+        let games = [Game::Kotor1, Game::Kotor2];
+        for broken in games {
+            let profiles = games.map(|game| with_one_mod(&temp.0, game));
+            let files = temp.0.join(format!("{}-mods", broken.key()));
+            std::fs::remove_dir_all(files).expect("deletes the mod");
+            installs::play_profiles(profiles.to_vec());
+            let mut ui = menu(&find(), Game::Kotor1);
+            for game in [Game::Kotor2, Game::Kotor1, Game::Kotor2] {
+                screens::set_campaign_of(&mut ui, &find, game);
+                assert_eq!(shown(&ui), (game, game != broken), "{broken:?}");
+            }
+        }
+    }
+
     /// The main menu, the music and the movies open the files of the profile
     /// that the game plays now.
     #[test]
     fn the_readers_outside_a_session_open_the_profile_that_plays() {
         approved_tests::init_stage_plugins();
+        let _played = Played::take();
         let temp = Temp::new("played");
         let discovery = discovery(&temp);
         write_files(&temp.0.join("tsl"), &[("Override/ours.2da", b"ours")]);
@@ -1184,7 +1303,6 @@ pub(crate) mod game {
                 assert_eq!(found, reads, "{}", game.key());
             }
         }
-        installs::play_profiles(Vec::new());
     }
 
     /// A `spells.2da` with the power `shared`, whose impact script is
