@@ -1538,6 +1538,21 @@ impl<'t> Spawner<'t> {
             .map(|(_, rank, _)| *rank)
     }
 
+    /// The sand's mesh `part` with the low swells raised out of it
+    /// (`kjk_game::sand_rise`), or none for any other mesh.
+    fn swell_mesh(
+        &self,
+        part: &asset_odyssey::model::MeshIr,
+        to_game: Mat4,
+    ) -> Option<asset_odyssey::model::MeshIr> {
+        let rise = self.dunes.as_ref()?.ground.sand_rise.as_ref()?;
+        let texture = part.texture.as_ref()?;
+        (self.ground.iter())
+            .any(|t| t.eq_ignore_ascii_case(texture))
+            .then(|| rise.shaped(part, to_game))
+            .flatten()
+    }
+
     // Split only the drawn mesh. A margin wider than a split edge
     // protects the walkmesh and the transition to the unchanged floor.
     fn dune_mesh(
@@ -1882,6 +1897,10 @@ impl<'t> Spawner<'t> {
                 .then(|| self.dune_mesh(part, to_game()))
                 .flatten();
             let part = dunes.as_ref().unwrap_or(part);
+            let swells = (is_room && light.is_none() && !flat_lit && contact.is_none() && floor.is_none())
+                .then(|| self.swell_mesh(part, to_game()))
+                .flatten();
+            let part = swells.as_ref().unwrap_or(part);
             // A fall's sheet, and the water round a fall's foot, bend and
             // heave under Enhanced lighting (`fall_body.wesl`), which wants
             // vertices closer together than the original's.
@@ -2071,7 +2090,13 @@ impl<'t> Spawner<'t> {
                 .map_or(Transform::IDENTITY, |local| {
                     Transform::from_matrix(to_mat4(local))
                 }),
-            None => Transform::from_matrix(placement(placed)),
+            None => {
+                // What stands on the sand stands on the raised swells.
+                let rise = (self.dunes.as_ref())
+                    .filter(|_| !is_room)
+                    .map_or(0.0, |area| area.rise(Vec2::new(placed.offset[0], placed.offset[1])));
+                Transform::from_matrix(Mat4::from_translation(Vec3::Z * rise) * placement(placed))
+            }
         };
         self.model(
             commands,

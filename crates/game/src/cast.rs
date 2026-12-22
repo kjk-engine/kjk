@@ -966,6 +966,18 @@ fn model_height(body: usize, scene: &LoadedScene) -> Option<f32> {
         .reduce(f32::max)
 }
 
+/// How far `placed`'s meshes at rest go behind and ahead of its root
+/// (metres). KOTOR's models face along +Y.
+fn model_reach(placed: &crate::viewer::Placed) -> [f32; 2] {
+    let along = (placed.ir.meshes.iter()).flat_map(|mesh| {
+        let world = crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+        (mesh.positions.iter()).map(move |at| world.transform_point3(Vec3::from_array(*at)).y)
+    });
+    along.fold([0.0; 2], |[behind, ahead], y| {
+        [f32::max(behind, -y), f32::max(ahead, y)]
+    })
+}
+
 /// The highest point of `placed`'s meshes at rest, moved by `hung`.
 fn mesh_top(placed: &crate::viewer::Placed, hung: Mat4) -> Option<f32> {
     placed
@@ -3183,6 +3195,10 @@ struct Body {
     /// `bullethook`.
     bullets: [Option<Entity>; 2],
     height: Option<f32>,
+    /// How far a droid's or a beast's model goes behind and ahead of its
+    /// middle (metres), for the sand it lies on (`AreaGround::lay`). None of
+    /// it for a humanoid, which stands on its feet.
+    reach: [f32; 2],
     /// Where the dialog camera aims at it when it has no `camerahook`, over
     /// its soles (metres; `talk_height`).
     talk_height: Option<f32>,
@@ -4922,6 +4938,7 @@ impl Cast {
             facing: None,
             bullets: [None; 2],
             height: None,
+            reach: [0.0; 2],
             talk_height: None,
             head_node: None,
             head_rise: None,
@@ -5028,6 +5045,9 @@ impl Cast {
         });
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
+        if matches!(body.look, Look::Clips(_)) {
+            body.reach = model_reach(&scene.models[body.model]);
+        }
         body.talk_height = talk_height(body.model, scene);
         let head = spot(Location::Head)
             .nodes
@@ -5974,6 +5994,7 @@ impl Cast {
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
             sand: sand.as_ref(),
+            ground: self.sand.as_deref(),
             holdings: &self.holdings,
             odyssey_native,
         };
@@ -6193,6 +6214,7 @@ impl Cast {
                 arms += drawing.elapsed();
             }
         }
+        self.ragdolls.ground.clone_from(&self.sand);
         self.ragdolls
             .update((&dying, &self.bolt_hits), (level, history), ms);
         for (id, sever) in self.ragdolls.severed.drain(..) {
@@ -6484,6 +6506,9 @@ struct Stage<'a> {
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
     sand: Option<&'a crate::sand_relief::SandFloor<'a>>,
+    /// The area's ground, whose swells lift what stands on them
+    /// (`sand_rise`).
+    ground: Option<&'a crate::ground::AreaGround>,
     holdings: &'a Holdings,
     odyssey_native: bool,
 }
@@ -6553,7 +6578,23 @@ impl Placing<'_> {
             ground_lean::on_slope(floor, soles)
         };
         // A body on rippled sand stands in the sand as it is drawn.
-        let stands = stands + Vec3::Z * stage.sand.map_or(0.0, |s| s.height(stands.truncate()));
+        // A creature on four legs is long, and lies along the swells.
+        let faces = (member.figure.yaw().unwrap_or(at.view[1])).to_radians();
+        let (rise, climbs) = stage.ground.map_or((0.0, 0.0), |g| {
+            g.lay(
+                stands.truncate(),
+                Vec2::from_angle(faces),
+                member.body.reach,
+            )
+        });
+        let lift = rise + stage.sand.map_or(0.0, |s| s.height(stands.truncate()));
+        let stands = stands + Vec3::Z * lift;
+        // One that leans with the floor is put on it again, so its floor is
+        // the drawn one.
+        let floor = floor.map(|floor| Floor {
+            z: floor.z + lift,
+            ..floor
+        });
         // A body whose feet are planted (`foot_plant`) is lowered before
         // it is posed, by as much as its planting last wanted.
         // Not in a staged cutscene, whose stunt clips put the bodies on
@@ -6576,6 +6617,7 @@ impl Placing<'_> {
                 states: stage.states,
                 drawn: stage.drawn_floor,
                 sand: stage.sand,
+                area: stage.ground,
                 ground: stands.z,
                 near,
                 drop,
@@ -6606,6 +6648,12 @@ impl Placing<'_> {
             ),
             transforms,
         );
+        if climbs != 0.0 {
+            let up = Vec3::Z - Vec2::from_angle(faces).extend(0.0) * climbs;
+            edit(transforms, self.member.body.root, |t| {
+                t.rotation = Quat::from_rotation_arc(Vec3::Z, up.normalize()) * t.rotation;
+            });
+        }
     }
 }
 
@@ -9357,6 +9405,7 @@ struct Grounding<'a> {
     states: Option<&'a [u8]>,
     drawn: &'a crate::drawn_floor::DrawnFloor,
     sand: Option<&'a crate::sand_relief::SandFloor<'a>>,
+    area: Option<&'a crate::ground::AreaGround>,
     ground: f32,
     near: f32,
     drop: f32,
@@ -9422,7 +9471,8 @@ fn plant<T: Transforms>(
         // On rippled sand a foot stands in the ripples and the prints as
         // they are drawn (`sand_relief`).
         found.map(|mut f| {
-            f.z += grounding.sand.map_or(0.0, |s| s.height(from.truncate()));
+            f.z += grounding.sand.map_or(0.0, |s| s.height(from.truncate()))
+                + grounding.area.map_or(0.0, |g| g.rise(from.truncate()));
             f
         })
     };

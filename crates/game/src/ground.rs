@@ -261,6 +261,7 @@ struct FileToml {
     dunes: Option<crate::dunes::Dunes>,
     #[serde(default)]
     sand_wakes: Vec<crate::sand_relief::SandWake>,
+    sand_rise: Option<crate::sand_rise::SandRiseToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -477,6 +478,9 @@ pub struct Ground {
     /// The obstacles whose wind shadows the sand shows, from the file's
     /// `[[sand_wakes]]` (at most `sand_relief::MAX_WAKES`).
     pub sand_wakes: Vec<crate::sand_relief::SandWake>,
+    /// The real height of the sand's swells (`sand_rise`), from the file's
+    /// `[sand_rise]` table, or none.
+    pub sand_rise: Option<crate::sand_rise::SandRise>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -730,6 +734,12 @@ impl Ground {
         for wake in &parsed.sand_wakes {
             wake.check()?;
         }
+        let sand_rise = parsed
+            .sand_rise
+            .map(|table| {
+                crate::sand_rise::SandRise::read(table, sand.as_ref(), parsed.sand_wind)
+            })
+            .transpose()?;
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -766,6 +776,7 @@ impl Ground {
             sand,
             dunes: parsed.dunes,
             sand_wakes: parsed.sand_wakes,
+            sand_rise,
             shape: parsed.shape,
             prints,
         })
@@ -1678,6 +1689,9 @@ impl AreaGround {
         for (row, wake) in params.sand_wakes.iter_mut().zip(&self.ground.sand_wakes) {
             *row = wake.row();
         }
+        if let Some(rise) = &self.ground.sand_rise {
+            params.sand_rise = rise.rows();
+        }
         params
     }
 }
@@ -1794,6 +1808,10 @@ pub struct GroundParams {
     /// (`sand_relief::SandWake::row`): x and y its game X and Y, z the
     /// wake's half width, w its length, 0 for no wake.
     pub sand_wakes: [Vec4; crate::sand_relief::MAX_WAKES],
+    /// The real height of the sand's swells (`sand_rise::SandRise::rows`):
+    /// x the highest crest in metres, y and z where they fade out; then two
+    /// rows for each flat place. All 0 without a `[sand_rise]` table.
+    pub sand_rise: [Vec4; 1 + 2 * crate::sand_rise::MAX_CLEAR],
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

@@ -291,6 +291,7 @@ pub mod run_files;
 mod saber_flight;
 pub mod save_shot;
 pub mod sand_relief;
+pub mod sand_rise;
 pub mod save_view;
 pub mod scene;
 pub mod scene_camera;

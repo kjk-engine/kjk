@@ -50,8 +50,10 @@ fn quartz_cluster(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
     let screen = vec2<f32>(dot(r,vec2<f32>(ay.y,-ay.x)),dot(r,vec2<f32>(-ax.y,ax.x)))/max(area,1e-6);
     // Gaussian footprint with pixel box variance added on each axis.
     // Suppress unresolved cells before their neighbours can clip the kernel.
-    let variance = 0.90 + 1.0/12.0;
-    let point = (0.69/variance)*exp(-0.5*dot(screen,screen)/variance)
+    // Most crystals are tiny and faint, and a few flash.
+    let rank = f32((seed>>9u)&255u)/255.0;
+    let variance = mix(0.08, 0.26, rank*rank*rank) + 1.0/12.0;
+    let point = mix(0.03, 1.0, pow(rank, 3.5))*(0.24/variance)*exp(-0.5*dot(screen,screen)/variance)
         * (1.0-smoothstep(0.21,0.29,length(r)))
         * (1.0-smoothstep(0.18,0.55,max(length(ax),length(ay))));
     let angle = f32((seed>>16u)&255u)*0.024543693;
