@@ -8,7 +8,8 @@
 # <bake> is KJK_DETAIL_BAKE and may be empty. A path that does not start at a
 # drive or at / is read from the area's folder, for example bake/c5/103per/b.
 # Extra variables such as KJK_FITTED_DUMP may be set by the caller.
-[ $# -eq 5 ] || { sed -n '2,10p' "$0"; exit 2; }
+# KJK_PROFILE, where it is set, names the profile whose mods the game loads.
+[ $# -eq 5 ] || { sed -n '2,11p' "$0"; exit 2; }
 . "$(dirname "$0")/bake-env.sh" "$1"
 export KJK_FITTED_LIGHTS="$3"
 case "$4" in
@@ -17,4 +18,4 @@ case "$4" in
   *) export KJK_DETAIL_BAKE="$HERE/$4" ;;
 esac
 cd "$HERE/run" || exit 1
-"$KJK" play --stage "$2" --walk --headless --size 960x540 --cmds "$5"
+"$KJK" ${KJK_PROFILE:+"--profile=$KJK_PROFILE"} play --stage "$2" --walk --headless --size 960x540 --cmds "$5"

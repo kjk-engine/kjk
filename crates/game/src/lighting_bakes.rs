@@ -78,26 +78,12 @@ pub const SETTING_VALUE: &str = "baked";
 const CHECKS: &str = "lighting-check-v4";
 
 /// The files of a bake's set that the game loads, and so the files a
-/// download holds: the lightmaps (PNG / KLM / `.dir.png`), `fill.txt`, `floor.txt`,
-/// `unlit.txt`, `stored.txt`, `placeables.txt`, `props.txt`, `probes-hybrid.bin` and
-/// `fingerprint.txt`. Legacy `probes.txt` / `probes-sun.txt` remain read only
-/// by trial switches, and `detail-bake.txt` is the bake's log.
+/// download holds. A mod's `bakes/<module>/` holds the same files, so one
+/// list names them (`level_data::is_bake_file`). Legacy `probes.txt` /
+/// `probes-sun.txt` remain read only by trial switches, and
+/// `detail-bake.txt` is the bake's log.
 pub fn shipped(file: &str) -> bool {
-    let file = file.to_ascii_lowercase();
-    file.ends_with(".png")
-        || file.ends_with(".klm")
-        || matches!(
-            file.as_str(),
-            "fill.txt"
-                | "floor.txt"
-                | "unlit.txt"
-                | "placeables.txt"
-                | crate::project_props::BAKED_PROPS
-                | crate::light_probes::HYBRID_FILE
-                | crate::light_probes::HYBRID_BIN_FILE
-                | crate::stored_fill::STORED_FILE
-                | bake_fingerprint::FILE
-        )
+    ::level_data::is_bake_file(file)
 }
 
 /// The zip of a download, as its manifest names it.

@@ -271,11 +271,16 @@ pub struct ActiveScenes {
 impl ActiveScenes {
     /// Allocates a monotonic, never-reused [`RenderCell`]. Uses the shared
     /// [`StreamSlotAllocator`] when available so render cells and M2 VRAM
-    /// ledger slots share one unified monotonic ID space.
+    /// ledger slots share one unified monotonic ID space. A cell taken
+    /// before the allocator existed, as the viewer's first scene is
+    /// (`runtime`), is never handed out again: the allocator skips it.
     pub fn allocate_cell(&mut self, alloc: Option<&mut StreamSlotAllocator>) -> RenderCell {
         let slot = match alloc {
             Some(alloc) => {
-                let s = alloc.allocate();
+                let mut s = alloc.allocate();
+                while s.0 <= self.next_fallback_slot {
+                    s = alloc.allocate();
+                }
                 self.next_fallback_slot = self.next_fallback_slot.max(s.0);
                 s
             }
@@ -801,16 +806,14 @@ pub fn set_primary_scene_world_with_meta(
     key: Option<CellKey>,
     sim_cell: Option<sim::CellId>,
 ) -> RenderCell {
-    let slot = world
-        .get_resource_mut::<StreamSlotAllocator>()
-        .map(|mut alloc| alloc.allocate());
     let mut scenes = world
         .remove_resource::<ActiveScenes>()
         .unwrap_or_else(ActiveScenes::default);
-    let cell = match slot {
-        Some(s) => RenderCell(s),
-        None => scenes.allocate_cell(None),
-    };
+    let cell = scenes.allocate_cell(
+        world
+            .get_resource_mut::<StreamSlotAllocator>()
+            .as_deref_mut(),
+    );
     scenes.replace_primary(cell, key, sim_cell, scene, [0, 0, 0]);
     let new_rev = scenes.primary_rev();
     let deferred = world.contains_resource::<DeferredPrimaryRev>();

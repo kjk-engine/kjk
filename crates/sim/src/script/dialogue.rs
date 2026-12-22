@@ -1338,23 +1338,56 @@ pub const STORY_ROUTINES: &[&str] = &[
     "ModifyWillSavingThrowBase",
 ];
 
+/// Item and credit routines exempt from host approval on computer screens, so
+/// a guest's companion can spend computer spikes or repair parts and take
+/// strongbox loot directly while globals, quests, alignment, faction changes,
+/// party changes and area travel still ask the host.
+const COMPUTER_EXEMPT_ROUTINES: &[&str] = &[
+    "ActionGiveItem",
+    "ActionTakeItem",
+    "CreateItemOnFloor",
+    "CreateItemOnObject",
+    "GiveGoldToCreature",
+    "GiveItem",
+    "SetItemStackSize",
+    "TakeGoldFromCreature",
+];
+
+/// The routines that move the story on a computer screen: [`STORY_ROUTINES`]
+/// minus [`COMPUTER_EXEMPT_ROUTINES`], derived once so additions to
+/// [`STORY_ROUTINES`] are never missed.
+static COMPUTER_STORY_ROUTINES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        STORY_ROUTINES
+            .iter()
+            .copied()
+            .filter(|name| !COMPUTER_EXEMPT_ROUTINES.contains(name))
+            .collect()
+    });
+
 /// The routines of a minigame anyone may sit down to: a script that may
 /// call one is not the story's, whatever else it calls (K1's pazaak
 /// launchers set their wager's global, `k_ptar_pazup`).
 const OWN_GAME: &[&str] = &["PlayPazaak"];
 
-/// Whether `script` may move the story: it may call one of
-/// `STORY_ROUTINES`, and none of `OWN_GAME`.
-fn moves(library: &super::Library, script: &str) -> bool {
-    library.may_call(script, STORY_ROUTINES) && !library.may_call(script, OWN_GAME)
+/// Whether `script` may move the story in `dlg`: it may call one of the
+/// story routines for `dlg` (`COMPUTER_STORY_ROUTINES` for a computer
+/// screen, `STORY_ROUTINES` otherwise), and none of `OWN_GAME`.
+fn moves(library: &super::Library, dlg: &Dlg, script: &str) -> bool {
+    let routines: &[&str] = if is_computer(dlg) {
+        &COMPUTER_STORY_ROUTINES
+    } else {
+        STORY_ROUTINES
+    };
+    library.may_call(script, routines) && !library.may_call(script, OWN_GAME)
 }
 
-/// Whether `node` moves the story as it plays: a script of its own that
-/// may (`moves`), its quest, or its plot's XP.
-fn node_moves(library: &super::Library, node: &Node) -> bool {
+/// Whether `node` moves the story as it plays in `dlg`: a script of its own
+/// that may (`moves`), its quest, or its plot's XP.
+fn node_moves(library: &super::Library, dlg: &Dlg, node: &Node) -> bool {
     [&node.script, &node.script2]
         .iter()
-        .any(|call| moves(library, &call.script))
+        .any(|call| moves(library, dlg, &call.script))
         || !node.quest.is_empty()
         || node.plot_index >= 0 && node.plot_xp > 0.0
 }
@@ -1380,7 +1413,7 @@ pub fn story_with_rules(
 ) -> bool {
     // A node that moves it, or the last before an end script that does.
     let acts = |node: &&Node| {
-        node_moves(library, node) || node.links.is_empty() && moves(library, &dlg.on_end)
+        node_moves(library, dlg, node) || node.links.is_empty() && moves(library, dlg, &dlg.on_end)
     };
     let Some(node) = dlg.replies.get(reply as usize) else {
         return false;
@@ -1424,13 +1457,13 @@ pub fn story_with_rules(
 pub fn story_line(library: &super::Library, dlg: &Dlg, entry: u32) -> bool {
     dlg.entries
         .get(entry as usize)
-        .is_some_and(|node| node_moves(library, node))
+        .is_some_and(|node| node_moves(library, dlg, node))
 }
 
 /// Its `EndConverAbort` may call one of `STORY_ROUTINES` (R6): leaving
 /// would move the story itself.
 pub fn story_abort(library: &super::Library, dlg: &Dlg) -> bool {
-    moves(library, &dlg.on_abort)
+    moves(library, dlg, &dlg.on_abort)
 }
 
 /// Whether a conversation with the character `id` is the party's. It is when

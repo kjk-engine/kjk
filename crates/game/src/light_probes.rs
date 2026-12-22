@@ -1730,9 +1730,26 @@ struct Entry {
     room_now: Vec4,
     valid: bool,
     hybrid: bool,
+    /// Whether the model is a creature's body. The light of a room's lamps
+    /// levels off on it (`character_lamp_limit` in
+    /// `odyssey_fitted_lights.wesl`). A door or a placeable is a part of its
+    /// room, so it keeps all of that light, as the walls beside it do.
+    character: bool,
     worked: bool,
     seen: bool,
     why: Option<Fallback>,
+}
+
+/// What a model is, as the shader reads it from its entry: above 0.5 when its
+/// probes are hybrid (`probe_is_hybrid`), and 2 or -1 when it is a character
+/// (`probe_is_character`).
+fn model_kind(hybrid: bool, character: bool) -> f32 {
+    match (hybrid, character) {
+        (true, true) => 2.0,
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        (false, false) => 0.0,
+    }
 }
 
 /// Midpoint height above a model's origin for 3D probe sampling, clamped to `[0.4, 1.8]` m.
@@ -1809,6 +1826,12 @@ impl ProbeState {
 
 pub struct LightProbesPlugin;
 
+/// Changed when the scene's probes were put in place of others without
+/// spawning the scene again (a new bake in kjk Studio). The objects then take
+/// their light from the new probes, as after a new scene.
+#[derive(Resource, Default)]
+pub struct ProbesSwapped(pub u64);
+
 impl Plugin for LightProbesPlugin {
     fn build(&self, app: &mut App) {
         let _ = app
@@ -1818,6 +1841,7 @@ impl Plugin for LightProbesPlugin {
                 &AREA_PROBES,
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
+        app.init_resource::<ProbesSwapped>();
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1919,13 +1943,14 @@ fn light_objects(
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
+    swapped: Res<ProbesSwapped>,
 ) {
     let Some(loaded) = primary.get() else { return };
     let primary_cell = primary.cell();
     let rev = primary.rev();
     // A new scene's models take their numbers afresh: the old list goes.
     let mut changed = false;
-    if *last_rev != rev {
+    if *last_rev != rev || swapped.is_changed() {
         *last_rev = rev;
         changed = state.shown;
         *state = ProbeState::new(&loaded.models, &loaded.rooms);
@@ -1993,6 +2018,7 @@ fn light_objects(
                 continue;
             }
             entry.worked = true;
+            entry.character = model_placed.envmap.is_some();
             entry.at = game_origin;
             let height = state
                 .sample_heights
@@ -2159,8 +2185,9 @@ fn light_objects(
         {
             if entry.valid {
                 // Slot metadata in `.w`:
-                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: hybrid flag.
-                let hybrid_flag = if entry.hybrid { 1.0 } else { 0.0 };
+                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
+                // (`model_kind`).
+                let kind = model_kind(entry.hybrid, entry.character);
                 slot.light = std::array::from_fn(|axis| {
                     entry.now[axis].extend(match axis {
                         0 => 1.0,
@@ -2168,7 +2195,7 @@ fn light_objects(
                         2 => entry.direct_scale_now,
                         3 => entry.sun2_now,
                         4 => entry.room as f32,
-                        5 => hybrid_flag,
+                        5 => kind,
                         _ => 0.0,
                     })
                 });

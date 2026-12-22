@@ -548,6 +548,7 @@ pub(crate) fn build_character_scene(
             baked: false,
             lighting_mode,
             level_data: Arc::clone(install.level_data()),
+            area_data: Default::default(),
             dark_unlit: false,
             stored_lightmaps: BTreeMap::new(),
             water_sdf: None,

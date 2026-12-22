@@ -190,9 +190,12 @@ pub struct SplitHeadMesh;
 #[derive(Component)]
 pub(crate) struct HideSplitHead;
 
-/// On a mesh that `unseen_layers` put on `UNSEEN`.
+/// On a mesh that `unseen_layers` put on `UNSEEN`: the layers it was on
+/// before, `None` for a mesh with none of its own. The copies the target's
+/// glow makes of a head (`target_glow`) are on the glow's layer. Without it
+/// they would be drawn as part of the scene, black over the head.
 #[derive(Component)]
-pub(crate) struct UnseenMesh;
+pub(crate) struct UnseenMesh(Option<RenderLayers>);
 
 /// The bit of a mesh's `MeshTag` that marks a mesh of the own body looked
 /// through (`near_cut_tags`). The shaders cut away what of such a mesh
@@ -219,6 +222,14 @@ pub struct NearCutRoot(pub Vec<Entity>);
 #[derive(Component)]
 pub struct NearCutMesh;
 
+/// Whether a mesh is hidden from the eye already and belongs to a split head,
+/// and the layers it is on.
+type HideableMesh = (
+    Has<UnseenMesh>,
+    Has<SplitHeadMesh>,
+    Option<&'static RenderLayers>,
+);
+
 /// Puts the meshes under each `Unseen` part (and `SplitHeadMesh` meshes under
 /// each `HideSplitHead` node) on `UNSEEN`, a mesh spawned there later too, and
 /// takes back the ones no longer hidden.
@@ -227,8 +238,8 @@ pub(crate) fn unseen_layers(
     parts: Query<Entity, With<Unseen>>,
     split_parents: Query<Entity, With<HideSplitHead>>,
     children: Query<&Children>,
-    meshes: Query<(Has<UnseenMesh>, Has<SplitHeadMesh>), With<Mesh3d>>,
-    marked: Query<Entity, With<UnseenMesh>>,
+    meshes: Query<HideableMesh, With<Mesh3d>>,
+    marked: Query<(Entity, &UnseenMesh)>,
     mut under: Local<HashSet<Entity>>,
 ) {
     if parts.is_empty() && split_parents.is_empty() && marked.is_empty() {
@@ -237,20 +248,20 @@ pub(crate) fn unseen_layers(
     under.clear();
     for part in &parts {
         for entity in std::iter::once(part).chain(children.iter_descendants(part)) {
-            let Ok((already, _)) = meshes.get(entity) else {
+            let Ok((already, _, layers)) = meshes.get(entity) else {
                 continue;
             };
             under.insert(entity);
             if !already {
                 commands
                     .entity(entity)
-                    .try_insert((UnseenMesh, RenderLayers::layer(UNSEEN)));
+                    .try_insert((UnseenMesh(layers.cloned()), RenderLayers::layer(UNSEEN)));
             }
         }
     }
     for parent in &split_parents {
         for entity in children.iter_descendants(parent) {
-            let Ok((already, is_split_head)) = meshes.get(entity) else {
+            let Ok((already, is_split_head, layers)) = meshes.get(entity) else {
                 continue;
             };
             if !is_split_head {
@@ -260,17 +271,61 @@ pub(crate) fn unseen_layers(
             if !already {
                 commands
                     .entity(entity)
-                    .try_insert((UnseenMesh, RenderLayers::layer(UNSEEN)));
+                    .try_insert((UnseenMesh(layers.cloned()), RenderLayers::layer(UNSEEN)));
             }
         }
     }
-    for entity in &marked {
-        if !under.contains(&entity) {
-            commands
-                .entity(entity)
-                .try_remove::<(UnseenMesh, RenderLayers)>();
+    for (entity, unseen) in &marked {
+        if under.contains(&entity) {
+            continue;
+        }
+        let mut entity = commands.entity(entity);
+        match &unseen.0 {
+            Some(layers) => {
+                entity.try_insert(layers.clone()).try_remove::<UnseenMesh>();
+            }
+            None => {
+                entity.try_remove::<(UnseenMesh, RenderLayers)>();
+            }
         }
     }
+}
+
+/// The probe of the parts kept from the eye (`kjk sim probes`, group "first
+/// person layers"): a head's mesh and the glow's copy of it, hidden from the
+/// eye and shown again.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let glow = RenderLayers::layer(crate::gui_scene::MASK_LAYER);
+    let mut world = World::new();
+    let part = world.spawn(Unseen).id();
+    let head = world.spawn((Mesh3d::default(), ChildOf(part))).id();
+    let copy = world
+        .spawn((Mesh3d::default(), glow.clone(), ChildOf(head)))
+        .id();
+    let layers = |world: &World| [head, copy].map(|mesh| world.get::<RenderLayers>(mesh).cloned());
+    let run = |world: &mut World| {
+        bevy::ecs::system::RunSystemOnce::run_system_once(world, unseen_layers)
+            .map_err(|error| error.to_string())
+    };
+    let looked_through = || -> Result<String, String> {
+        let unseen = Some(RenderLayers::layer(UNSEEN));
+        // Twice, as a second frame must not take `UNSEEN` for the old layers.
+        run(&mut world)?;
+        run(&mut world)?;
+        let hidden = layers(&world);
+        world.entity_mut(part).remove::<Unseen>();
+        run(&mut world)?;
+        let shown = layers(&world);
+        sim::probe::check(
+            hidden == [unseen.clone(), unseen] && shown == [None, Some(glow)],
+            format!("hidden: {hidden:?}, shown again: {shown:?}"),
+        )
+    };
+    vec![(
+        "a head seen again is on the layers it was on before",
+        looked_through(),
+    )]
 }
 
 /// How much smaller the own muzzle flashes play before the eyes than JA
@@ -364,8 +419,9 @@ pub(crate) struct Planning {
     pub stepped: f32,
     /// The seconds since the last frame.
     pub dt: f32,
-    /// The body rolls, flips or cartwheels (`sim::motion::tumbles`): the
-    /// eye rides its head all the way.
+    /// The body rolls, flips or cartwheels (`sim::motion::tumbles`), spins
+    /// low with a spin attack, or kneels at a mine
+    /// (`play_view::rides_head`): the eye rides its head all the way.
     pub tumbling: bool,
     /// How far the own gun is raised to the eye (0 to 1,
     /// `cast::Figure::sighted`). The eye follows the less of the head's

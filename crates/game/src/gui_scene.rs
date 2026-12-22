@@ -98,6 +98,11 @@ const MENU_LAYER_K2: usize = 15;
 /// The layers past the last one a view may take. Bevy builds a single layer
 /// only below 64.
 const END_LAYER: usize = 64;
+/// The layer of the target glow's mask copies (`game_effects::target_glow`).
+/// It lies among the views' layers, and no view takes it: the glow's camera
+/// would draw the view's model into the mask, and the view's camera the
+/// copies.
+pub const MASK_LAYER: usize = 23;
 /// The character sheet's stage.
 const STAGE: &str = "charrec_light";
 /// The sheet's camera, as K1's executable has it: level at the stage's hook
@@ -331,7 +336,7 @@ struct MenuScene {
 /// upgrade benches), and when each view kept its layer for good, the 49th
 /// asked Bevy for layer 64 and the game crashed (issue 530).
 fn free_layer(taken: &BTreeSet<usize>) -> Option<usize> {
-    (FIRST_LAYER..END_LAYER).find(|layer| !taken.contains(layer))
+    (FIRST_LAYER..END_LAYER).find(|&layer| layer != MASK_LAYER && !taken.contains(&layer))
 }
 
 /// The views, by their texture id.
@@ -2127,5 +2132,15 @@ pub fn probes() -> sim::probe::Checks {
             "a place shows the new view once its picture is whole",
             placed,
         ),
+        ("no view takes the target glow's layer", {
+            let mut taken = BTreeSet::new();
+            while let Some(layer) = free_layer(&taken) {
+                taken.insert(layer);
+            }
+            sim::probe::check(
+                !taken.contains(&MASK_LAYER) && taken.len() == END_LAYER - FIRST_LAYER - 1,
+                format!("{} layers for the views: {taken:?}", taken.len()),
+            )
+        }),
     ]
 }

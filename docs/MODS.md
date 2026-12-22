@@ -570,9 +570,11 @@ files in its mod folder or packed `.kjkmod` archive:
   overrides how glowing textures on rooms and placeables emit light, merged by
   texture and fixture.
 - **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
-  lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
-  `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
-  `.kjkmod` archives without unpacking to disk.
+  lightmaps (`.klm`, `.png`, `.dir.png`) and the files that belong to them
+  (`fill.txt`, `floor.txt`, `unlit.txt`, `stored.txt`, `placeables.txt`,
+  `props.txt`, `probes-hybrid.txt`, `probes-hybrid.bin`, `fingerprint.txt`).
+  Packed bakes are read directly from `.kjkmod` archives without unpacking to
+  disk.
 - **Co-op lobby sync and copied-room checks:** A packed Studio `.kjkmod`
   archive that changes the simulation and sets `redistributable = true` can be
   sent to joining players in the co-op lobby up to the 64 MiB per-archive sync

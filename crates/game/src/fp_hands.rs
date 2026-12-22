@@ -65,9 +65,9 @@ pub fn sights_on() -> bool {
 /// Whether a single pistol is held in both hands in the first-person view
 /// (the Combat option "Pistol grip"), at the hip, in the low ready and at
 /// the sights alike. The options set it as they are applied (`settings`),
-/// and the saber style key switches it (`grip_view`). It is on until the
-/// options say otherwise.
-static BOTH_HANDS: AtomicBool = AtomicBool::new(true);
+/// and the saber style key switches it (`grip_view`). It is off, one hand,
+/// until the options say otherwise.
+static BOTH_HANDS: AtomicBool = AtomicBool::new(false);
 
 /// Says whether a single pistol is held in both hands.
 pub fn set_pistol_grip(both: bool) {
@@ -261,7 +261,7 @@ impl GunPose {
     }
 
     /// This pose `share` of the way to `other`.
-    fn toward(self, other: GunPose, share: f32) -> GunPose {
+    pub(crate) fn toward(self, other: GunPose, share: f32) -> GunPose {
         let mix = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share);
         GunPose {
             anchor: mix(self.anchor, other.anchor),
@@ -275,6 +275,15 @@ impl GunPose {
             anchor: std::array::from_fn(|i| self.anchor[i] + by[i]),
             aim: std::array::from_fn(|i| self.aim[i] + by[i]),
         }
+    }
+
+    /// This pose with its anchor scaled by `reach`, keeping its barrel
+    /// direction unchanged. For a pistol (`length == 0`) the anchor is the
+    /// muzzle; for a stocked gun it is the stock seat, so scaling the anchor
+    /// fits the gun to the holder's arm length without shrinking or stretching
+    /// the gun's rigid barrel length.
+    pub(crate) fn scaled(self, reach: f32) -> GunPose {
+        self.moved(self.anchor.map(|part| part * (reach - 1.0)))
     }
 }
 
@@ -495,77 +504,138 @@ const BOTH_HANDS_POSES: Poses = Poses {
     braced: GunPose::new([0.52, 0.03, 0.08], [3.515, -0.022, -0.077]),
 };
 
-/// A rifle's poses on a body seen from outside (`Hold::outside`). They
+/// A rifle's poses on a body seen from outside (`Outside::Rifle`). They
 /// are measured from the middle between the shoulders, level with the
-/// floor: metres ahead, to the right, and down.
+/// floor: metres ahead, to the right, and down. The first three numbers
+/// place the rifle's seat, where the stock meets the shoulder, and the
+/// other three the point its barrel runs to.
 ///
-/// At ease the rifle is carried low and ready, all of it before the body.
-/// Its seat stands 0.14 m ahead of the shoulders, 0.17 m right and 0.10 m
-/// under them, before the right shoulder. The barrel points 45° to the
-/// left and 30° down, so the muzzle is before the left hip. The right hand
-/// then grips it about 0.28 m ahead of the shoulders. At a run the rifle is
-/// carried the same way, turned 52° to the left and 20° down. A ready
-/// rifle at a run points 25° to the left and 15° down. The ready pose
-/// itself is JA's own, so the one here only says where the others are
-/// mixed from.
+/// - At the low ready the rifle is carried across the body, all of it
+///   before the body. Its seat stands 0.14 m ahead of the shoulders, 0.17 m
+///   right and 0.10 m under them, before the right shoulder. The barrel
+///   points 45° to the left and 30° down, so the muzzle is before the left
+///   hip. At a run the rifle is carried the same way, turned 52° to the
+///   left and 20° down.
+/// - Ready, the stock stays near the right shoulder and the barrel points
+///   level and ahead. Its seat stands 0.13 m ahead, 0.15 m right and 0.03 m
+///   under the shoulders. The rifle fires from this stance when [Aim] is
+///   not held, so a shot does not move it. At a run the ready rifle points 25° to the left and 15° down.
+/// - Aiming, the stock goes into the shoulder and the rifle comes up to the
+///   eye (`asset_ja::rig::Aim::butt`). This stance lets go of the rifle as
+///   far as it is raised, so the pose here only says where the raise
+///   starts from.
 ///
 /// The first-person poses stand high and near the eye, so that the gun shows
 /// on the screen.
 const OUTSIDE_RIFLE: Poses = Poses {
-    ready: GunPose::new([0.12, 0.17, 0.03], [2.12, 0.17, 0.03]),
+    ready: GunPose::new([0.13, 0.15, 0.03], [3.00, 0.11, 0.03]),
     ready_run: GunPose::new([0.13, 0.17, 0.07], [1.44, -0.44, 0.46]),
     relaxed: GunPose::new([0.14, 0.17, 0.10], [1.06, -0.75, 0.85]),
     relaxed_run: GunPose::new([0.13, 0.18, 0.10], [1.00, -0.93, 0.61]),
     braced: GunPose::new([0.12, 0.17, 0.03], [2.12, 0.17, 0.03]),
 };
 
-/// A heavy repeater's poses on a body seen from outside. It is carried as
-/// a rifle is, 0.12 m lower, since it is fired from the hip. At ease it
-/// points 40° to the left and 28° down, and at a run 48° to the left and
-/// 18° down.
+/// The poses of KOTOR's Heavy Repeating Blaster on a body seen from outside
+/// (`Outside::Heavy`), measured as a rifle's are. It is heavy, so it is
+/// carried and fired under the right forearm and never put to the shoulder.
+///
+/// - At the low ready it is carried across the body as a rifle is, 0.12 m
+///   lower. It points 40° to the left and 28° down, and at a run 48° to
+///   the left and 18° down.
+/// - Ready, it is held level under the right forearm and points ahead. Its
+///   rear end stands 0.06 m behind the shoulders, 0.20 m right and 0.20 m
+///   under them, which is the height of the lower ribs. The right hand
+///   holds the grip beside the ribs, and the left arm reaches across to
+///   the fore-end.
+/// - Aiming, the holder pulls it up under the right arm. Its rear end
+///   stands 0.03 m behind the shoulders, 0.19 m right and 0.13 m under
+///   them, and it still points level.
 const OUTSIDE_HEAVY: Poses = Poses {
-    ready: GunPose::new([0.10, 0.19, 0.16], [2.04, 0.19, 0.20]),
+    ready: GunPose::new([-0.06, 0.20, 0.20], [2.00, 0.14, 0.20]),
     ready_run: GunPose::new([0.12, 0.19, 0.18], [1.50, -0.31, 0.49]),
     relaxed: GunPose::new([0.12, 0.20, 0.22], [1.13, -0.65, 0.92]),
     relaxed_run: GunPose::new([0.12, 0.21, 0.22], [1.07, -0.85, 0.68]),
-    braced: GunPose::new([0.10, 0.19, 0.16], [2.04, 0.19, 0.20]),
+    braced: GunPose::new([-0.03, 0.19, 0.13], [3.00, 0.12, 0.13]),
 };
 
-/// A pistol's poses on a body seen from outside, for the right hand. At
-/// ease the upper arm hangs and the forearm points ahead and down: the
-/// muzzle stands 0.42 m ahead, 0.22 m right and 0.53 m under the
-/// shoulders, and the pistol points 30° down. At a run the arm is bent
-/// further and the pistol points 10° down.
+/// The poses of a repeating blaster lighter than the heavy one on a body
+/// seen from outside (`Outside::Repeater`), measured as a rifle's are. The
+/// light and medium repeaters are held between a rifle and the heavy
+/// repeater.
+///
+/// - At the low ready it is carried across the body, between where a rifle
+///   and the heavy repeater are carried.
+/// - Ready, its stock rests against the chest under the right shoulder,
+///   and it points level and ahead. Its rear end stands 0.03 m ahead of
+///   the shoulders, 0.18 m right and 0.11 m under them. A rifle's stock
+///   stands 0.03 m under the shoulders, and the heavy repeater's rear end
+///   0.20 m.
+/// - Aiming, it goes to the shoulder as a rifle does (`Outside::shouldered`).
+const OUTSIDE_REPEATER: Poses = Poses {
+    ready: GunPose::new([0.03, 0.18, 0.11], [3.00, 0.12, 0.11]),
+    ready_run: GunPose::new([0.12, 0.18, 0.13], [1.47, -0.37, 0.48]),
+    relaxed: GunPose::new([0.13, 0.19, 0.16], [1.10, -0.70, 0.89]),
+    relaxed_run: GunPose::new([0.12, 0.20, 0.16], [1.03, -0.89, 0.65]),
+    braced: GunPose::new([0.12, 0.17, 0.03], [2.12, 0.17, 0.03]),
+};
+
+/// A single pistol held in one hand on a body seen from outside
+/// (`Outside::Pistol`), for the right hand. The numbers are the muzzle and
+/// the point the barrel runs to, in metres from the middle between the
+/// shoulders: ahead, to the right, and down. A pistol is held so while the
+/// Combat option "Pistol grip" says One hand.
+///
+/// - At the low ready the arm hangs loosely at the side. The muzzle stands
+///   0.40 m ahead, 0.24 m right and 0.68 m under the shoulders, beside the
+///   thigh, and the pistol points 45° down. At a run the pistol points 30°
+///   down.
+/// - Ready, the elbow is bent and the forearm points ahead. The muzzle
+///   stands 0.56 m ahead, 0.18 m right and 0.22 m under the shoulders, and
+///   the pistol points level.
+/// - Aiming, the arm is pushed out before the shoulder. The muzzle stands
+///   0.86 m ahead and 0.14 m right, level with the shoulders.
 const OUTSIDE_PISTOL: Poses = Poses {
-    ready: GunPose::new([0.50, 0.16, 0.12], [3.00, 0.10, 0.12]),
-    ready_run: GunPose::new([0.46, 0.20, 0.25], [2.00, 0.18, 0.40]),
-    relaxed: GunPose::new([0.42, 0.22, 0.53], [1.72, 0.22, 1.28]),
-    relaxed_run: GunPose::new([0.42, 0.22, 0.37], [1.90, 0.22, 0.63]),
-    braced: GunPose::new([0.50, 0.16, 0.12], [3.00, 0.10, 0.12]),
+    ready: GunPose::new([0.56, 0.18, 0.22], [3.00, 0.14, 0.22]),
+    ready_run: GunPose::new([0.52, 0.22, 0.30], [2.60, 0.22, 0.60]),
+    relaxed: GunPose::new([0.40, 0.24, 0.68], [1.46, 0.24, 1.74]),
+    relaxed_run: GunPose::new([0.42, 0.25, 0.58], [1.60, 0.25, 1.26]),
+    braced: GunPose::new([0.86, 0.14, 0.00], [3.00, 0.10, 0.00]),
 };
 
-/// A pair of pistols' poses on a body seen from outside, for the right
-/// hand's gun. The left gun takes them mirrored (`cast::gun_aim`).
+/// A pair of pistols' poses on a body seen from outside (`Outside::Pair`).
+/// The numbers are a gun's muzzle and the point
+/// its barrel runs to, in metres from the middle between the shoulders:
+/// ahead, out to the gun's own side, and down. The two guns take the same
+/// poses, the left gun's mirrored (`cast::gun_aim`), so they always stand at
+/// the same height.
 ///
-/// - Ready, each gun is held out before its own shoulder. Its muzzle stands
-///   0.50 m ahead of the middle between the shoulders, 0.20 m to its side
-///   and 0.12 m below them. It points straight ahead, so the two guns stay
-///   0.40 m apart and never cross. The frame follows the look up and down,
-///   to 55° down and 65° up (`carried_outside_looking`), so the arms rise
-///   and fall with the aim.
-/// - At a run the guns are held a little lower and point 10° down.
-/// - At ease they hang as a single pistol does.
+/// - At the low ready both arms hang loosely at the sides with the elbows a
+///   little bent. Each muzzle stands 0.40 m ahead, 0.24 m out and 0.68 m
+///   under the shoulders, beside the thigh, and each gun points 45° down.
+///   At a run each gun points 30° down.
+/// - Ready, both elbows are bent and both forearms point ahead. Each muzzle
+///   stands 0.60 m ahead, 0.21 m out and 0.22 m under the shoulders, and
+///   both guns point level. At a run they are held 0.06 m lower and point
+///   6° down.
+/// - Aiming, with [Aim] held, both arms are pushed straight out before the
+///   shoulders. Each muzzle stands 0.84 m ahead, 0.19 m out and 0.03 m under
+///   the shoulders. The guns are 0.38 m apart, as wide as the shoulders,
+///   and point level.
+/// - A shot fired without [Aim] held leaves from the ready stance. Each
+///   gun's muzzle flips up as its shot leaves (`recoil::PAIR_PUSH`). The
+///   arms stay where they are, so the guns do not go up and down with
+///   every shot.
 ///
-/// The guns point straight ahead rather than at the point under the
-/// crosshair. That point stands right of the body, so two guns aimed at it
-/// would stand close together at the right, and the arms would cross over on
-/// a look up or down.
+/// Each elbow points down and a little out from the body
+/// (`OUTSIDE_PAIR_ELBOWS`). The frame follows the look up and down, to 55°
+/// down and 65° up (`carried_outside_looking`), so the arms rise and fall
+/// with the aim.
 const OUTSIDE_PAIR: Poses = Poses {
-    ready: GunPose::new([0.50, 0.20, 0.12], [3.00, 0.20, 0.12]),
-    ready_run: GunPose::new([0.46, 0.21, 0.25], [2.00, 0.21, 0.52]),
-    relaxed: GunPose::new([0.42, 0.22, 0.53], [1.72, 0.22, 1.28]),
-    relaxed_run: GunPose::new([0.42, 0.22, 0.37], [1.90, 0.22, 0.63]),
-    braced: GunPose::new([0.50, 0.20, 0.12], [3.00, 0.20, 0.12]),
+    ready: GunPose::new([0.60, 0.21, 0.22], [3.00, 0.21, 0.22]),
+    ready_run: GunPose::new([0.58, 0.22, 0.28], [2.60, 0.22, 0.50]),
+    relaxed: GunPose::new([0.40, 0.24, 0.68], [1.46, 0.24, 1.74]),
+    relaxed_run: GunPose::new([0.42, 0.25, 0.58], [1.60, 0.25, 1.26]),
+    braced: GunPose::new([0.84, 0.19, 0.03], [3.00, 0.19, 0.03]),
 };
 
 impl Hold {
@@ -688,23 +758,160 @@ impl Grip {
     }
 }
 
-impl Hold {
-    /// The poses of a gun carried by a body seen from outside, measured
-    /// from the middle between its shoulders (`cast::gun_aim`).
-    pub(crate) fn outside(self) -> Poses {
-        match self {
-            Hold::Rifle => OUTSIDE_RIFLE,
-            Hold::Heavy => OUTSIDE_HEAVY,
-            Hold::Pistol | Hold::BothHands => OUTSIDE_PISTOL,
+/// A single pistol held in both hands on a body seen from outside, as a
+/// trained shooter holds one. The numbers are the muzzle and the point
+/// the barrel runs to, in metres from the middle between the shoulders:
+/// ahead, to the right, and down.
+///
+/// - At the low ready the pistol is held before the belt, in the middle of
+///   the body, and points 50° down.
+/// - Ready, it is held out before the upper chest and points level. Its
+///   muzzle stands 0.74 m ahead of the shoulders and 0.06 m under them.
+///   The pistol fires from this stance when [Aim] is not held, so a shot
+///   does not push it out and pull it back.
+/// - Aiming, both arms push it out before the chin.
+const OUTSIDE_PISTOL_BOTH: Poses = Poses {
+    ready: GunPose::new([0.74, 0.03, 0.06], [3.00, 0.03, 0.06]),
+    ready_run: GunPose::new([0.48, 0.04, 0.26], [1.90, 0.04, 0.64]),
+    relaxed: GunPose::new([0.42, 0.04, 0.62], [1.38, 0.04, 1.77]),
+    relaxed_run: GunPose::new([0.42, 0.05, 0.52], [1.57, 0.05, 1.48]),
+    braced: GunPose::new([0.84, 0.02, -0.10], [3.00, 0.02, -0.10]),
+};
+
+/// How a gun is held by a body seen from outside (`cast::gun_aim`): which
+/// poses it takes, which way its elbow points, and how its holder stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Outside {
+    /// One gun of a pair of pistols, the left gun if true.
+    Pair(bool),
+    /// A single pistol, held in both hands as far as the share says (0 for
+    /// one hand, 1 for both).
+    Pistol(f32),
+    /// A rifle, a carbine or a bowcaster, held in both hands.
+    Rifle,
+    /// A repeating blaster lighter than the heavy one. Its stock is tucked
+    /// under the arm, and it goes to the shoulder to aim.
+    Repeater,
+    /// KOTOR's Heavy Repeating Blaster, carried under the forearm.
+    Heavy,
+}
+
+impl Outside {
+    /// The stance of a gun held as `hold`: one of a `pair`, the `left` one,
+    /// or a single pistol `both` of the way into both hands. `heavy` says
+    /// that a repeating blaster is KOTOR's Heavy Repeating Blaster
+    /// (`weapons::Wielded::heavy_repeater`).
+    pub(crate) fn of(hold: Hold, (pair, left): (bool, bool), both: f32, heavy: bool) -> Outside {
+        match hold {
+            Hold::Pistol | Hold::BothHands if pair => Outside::Pair(left),
+            Hold::Pistol | Hold::BothHands => Outside::Pistol(both.clamp(0.0, 1.0)),
+            Hold::Rifle => Outside::Rifle,
+            Hold::Heavy if heavy => Outside::Heavy,
+            Hold::Heavy => Outside::Repeater,
         }
     }
 
-    /// The poses of each gun of a pair of pistols carried by a body seen
-    /// from outside (`OUTSIDE_PAIR`).
-    pub(crate) fn outside_pair() -> Poses {
-        OUTSIDE_PAIR
+    /// The poses of the gun, measured from the middle between the
+    /// shoulders (`carried_outside_looking`).
+    pub(crate) fn poses(self) -> Poses {
+        match self {
+            Outside::Pair(_) => OUTSIDE_PAIR,
+            Outside::Pistol(both) => {
+                let one = OUTSIDE_PISTOL;
+                let two = OUTSIDE_PISTOL_BOTH;
+                Poses {
+                    ready: one.ready.toward(two.ready, both),
+                    ready_run: one.ready_run.toward(two.ready_run, both),
+                    relaxed: one.relaxed.toward(two.relaxed, both),
+                    relaxed_run: one.relaxed_run.toward(two.relaxed_run, both),
+                    braced: one.braced.toward(two.braced, both),
+                }
+            }
+            Outside::Rifle => OUTSIDE_RIFLE,
+            Outside::Repeater => OUTSIDE_REPEATER,
+            Outside::Heavy => OUTSIDE_HEAVY,
+        }
+    }
+
+    /// Whether the gun is put to the shoulder as it is raised to aim
+    /// (`asset_ja::rig::Aim::butt`). A rifle is, and so is a repeating
+    /// blaster lighter than the heavy one. The heavy one stays under the
+    /// arm.
+    pub(crate) fn shouldered(self) -> bool {
+        matches!(self, Outside::Rifle | Outside::Repeater)
+    }
+
+    /// Which way the gun arm's elbow points at the low ready, ready and
+    /// aiming: degrees out from straight down, and how far back as a share
+    /// of that way's length (`asset_ja::rig::Aim::elbow_back`). None for a
+    /// rifle, whose elbows the stock at the shoulder and the carry place.
+    fn elbows(self) -> Option<[[f32; 2]; 3]> {
+        match self {
+            Outside::Pair(_) => Some(OUTSIDE_PAIR_ELBOWS),
+            Outside::Pistol(both) => {
+                let one = OUTSIDE_PISTOL_ELBOWS;
+                let two = OUTSIDE_PISTOL_BOTH_ELBOWS;
+                Some(std::array::from_fn(|row| {
+                    std::array::from_fn(|col| {
+                        one[row][col] + (two[row][col] - one[row][col]) * both
+                    })
+                }))
+            }
+            Outside::Rifle => None,
+            Outside::Repeater => Some(OUTSIDE_REPEATER_ELBOWS),
+            Outside::Heavy => Some(OUTSIDE_HEAVY_ELBOWS),
+        }
+    }
+
+    /// The gun arm's elbow now, as `carry` has the gun: the angle out from
+    /// straight down (radians) and how far back.
+    pub(crate) fn elbow(self, carry: &Carry) -> Option<(f32, f32)> {
+        let [relaxed, ready, braced] = self.elbows()?;
+        let part = |i: usize| carry.mix_outside([relaxed[i], ready[i], braced[i]]);
+        Some((part(0).to_radians(), part(1)))
+    }
+
+    /// How the holder stands now, as `carry` has the gun: how far the
+    /// trunk leans forward (radians) and how far the hips sink (metres).
+    pub(crate) fn posture(self, carry: &Carry) -> (f32, f32) {
+        let [relaxed, ready, braced] = match self {
+            Outside::Pair(_) => OUTSIDE_PAIR_POSTURE,
+            Outside::Pistol(_) => OUTSIDE_PISTOL_POSTURE,
+            Outside::Rifle => OUTSIDE_RIFLE_POSTURE,
+            Outside::Repeater => OUTSIDE_REPEATER_POSTURE,
+            Outside::Heavy => OUTSIDE_HEAVY_POSTURE,
+        };
+        let part = |i: usize| carry.mix_outside([relaxed[i], ready[i], braced[i]]);
+        (part(0).to_radians(), part(1))
     }
 }
+
+/// Which way each elbow of a pair of pistols points at the low ready,
+/// ready and aiming (`Outside::elbows`). At the low ready the arms hang,
+/// and the elbows point back. Aiming, the arms are out and the elbows
+/// point down and a little out.
+const OUTSIDE_PAIR_ELBOWS: [[f32; 2]; 3] = [[12.0, 1.0], [20.0, 0.3], [25.0, 0.0]];
+/// The same for a single pistol in one hand, and in both hands.
+const OUTSIDE_PISTOL_ELBOWS: [[f32; 2]; 3] = [[12.0, 1.0], [20.0, 0.3], [20.0, 0.0]];
+const OUTSIDE_PISTOL_BOTH_ELBOWS: [[f32; 2]; 3] = [[35.0, 0.6], [40.0, 0.3], [30.0, 0.0]];
+/// The same for the heavy repeating blaster carried under the forearm, and
+/// for a lighter repeating blaster with its stock under the arm.
+const OUTSIDE_HEAVY_ELBOWS: [[f32; 2]; 3] = [[37.0, 1.1], [37.0, 1.1], [37.0, 1.1]];
+const OUTSIDE_REPEATER_ELBOWS: [[f32; 2]; 3] = [[37.0, 1.1], [37.0, 1.1], [37.0, 1.1]];
+
+/// How a man stands with each kind of gun at the low ready, ready and
+/// aiming (`Outside::posture`): how far his trunk leans forward (degrees)
+/// and how far his hips sink as his knees bend (metres). At the low ready
+/// he stands upright. With two pistols ready he leans 5° forward and his
+/// hips sink 3 cm. Aiming them, he leans 10° and sinks 5 cm. A single
+/// pistol and a rifle take a degree or two more. A man with a repeating
+/// blaster stands lower in every stance, since the gun is heavy: his hips
+/// sink 7 cm while he aims.
+const OUTSIDE_PAIR_POSTURE: [[f32; 2]; 3] = [[0.0, 0.0], [5.0, 0.03], [10.0, 0.05]];
+const OUTSIDE_PISTOL_POSTURE: [[f32; 2]; 3] = [[0.0, 0.0], [6.0, 0.03], [11.0, 0.05]];
+const OUTSIDE_RIFLE_POSTURE: [[f32; 2]; 3] = [[0.0, 0.0], [7.0, 0.03], [12.0, 0.05]];
+const OUTSIDE_REPEATER_POSTURE: [[f32; 2]; 3] = [[1.0, 0.01], [7.0, 0.04], [12.0, 0.05]];
+const OUTSIDE_HEAVY_POSTURE: [[f32; 2]; 3] = [[2.0, 0.02], [7.0, 0.05], [10.0, 0.07]];
 
 /// How fast a character goes at a full run, for the sway and the run pose
 /// (metres a second). KOTOR's player runs 5.4 m/s.
@@ -922,6 +1129,13 @@ impl Carry {
             .toward(poses.braced, smoothstep(0.0, 1.0, self.brace))
     }
 
+    /// A number of a stance at the low ready, ready and aiming, mixed as
+    /// `pose_outside` mixes the stance's poses.
+    pub(crate) fn mix_outside(&self, [relaxed, ready, braced]: [f32; 3]) -> f32 {
+        let held = relaxed + (ready - relaxed) * smoothstep(0.0, 1.0, self.ready);
+        held + (braced - held) * smoothstep(0.0, 1.0, self.brace)
+    }
+
     /// How far the steps move the gun now (metres: ahead, right, down, as
     /// `GunPose` has them). The whole gun moves by it and does not turn.
     ///
@@ -951,13 +1165,6 @@ impl Carry {
     /// view's own line (`held_following`).
     pub(crate) fn follows_view(&self) -> f32 {
         smoothstep(0.0, 1.0, self.ready)
-    }
-
-    /// How much of the carry shows on a body seen from outside (0 to 1). A
-    /// gun that is ready and not at a run keeps the body's own ready pose
-    /// there (0). A gun at ease, or at a run, is carried as `pose` says (1).
-    pub(crate) fn carried(&self) -> f32 {
-        1.0 - smoothstep(0.0, 1.0, self.ready) * (1.0 - self.run)
     }
 
     /// How far the raise to the eye has gone (0 to 1), as the view follows
@@ -1088,6 +1295,7 @@ pub(crate) fn gun_up(barrel: Vec3, up: Vec3, roll_deg: f32) -> Vec3 {
 /// frame is level and turned `yaw` degrees to the left, the way the body
 /// looks. It does not follow the look up or down: a body carries its gun
 /// before its chest wherever its head looks.
+#[cfg(feature = "probes")]
 pub(crate) fn carried_outside(pose: GunPose, shape: (f32, f32), yaw: f32) -> (Vec3, Vec3) {
     carried_outside_looking(pose, shape, [0.0, yaw])
 }
@@ -1095,8 +1303,8 @@ pub(crate) fn carried_outside(pose: GunPose, shape: (f32, f32), yaw: f32) -> (Ve
 /// Where a gun carried by a body seen from outside stands, as
 /// `carried_outside` gives it, in a frame turned to the look's `pitch` as
 /// well as its `yaw` (degrees, as the view's angles), its pitch limited as
-/// a gun at ease's is (`CARRY_PITCH`). A pair of pistols is held so
-/// (`OUTSIDE_PAIR`).
+/// a gun at ease's is (`CARRY_PITCH`). Every gun seen from outside is held
+/// so (`Outside`).
 pub(crate) fn carried_outside_looking(
     pose: GunPose,
     shape: (f32, f32),
@@ -1113,6 +1321,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "a body seen from outside carries its gun before its chest",
             checks::carried_before_chest(),
+        ),
+        (
+            "scaling reach keeps a stocked gun's length and clears the chest",
+            checks::reach_keeps_barrel_length(),
         ),
         (
             "a steep look leaves a gun at ease behind",
@@ -1488,6 +1700,53 @@ mod checks {
                 "the grip is at least {least:.2} m ahead of the shoulders; a rifle's muzzle at \
                  ease stands {level:.2}, and {turned:.2} on a body turned a quarter left"
             ),
+        )
+    }
+
+    /// Scaling an outside pose for a shorter arm (`GunPose::scaled`) scales
+    /// the anchor (the stock seat for a stocked gun, or the muzzle for a
+    /// pistol) without changing the barrel's direction or shrinking its rigid
+    /// length, so a rifle or heavy repeater's stock stays ahead of a female
+    /// body's chest instead of sinking into it.
+    pub(crate) fn reach_keeps_barrel_length() -> Result<String, String> {
+        let reach = 0.87;
+        for (poses, length, ahead_of_shoulders) in [
+            (OUTSIDE_RIFLE, 0.75, true),
+            (OUTSIDE_REPEATER, 0.80, true),
+            (OUTSIDE_HEAVY, 0.90, false),
+        ] {
+            for pose in [poses.ready, poses.relaxed, poses.braced] {
+                let (m0, a0) = carried_outside(pose, (length, 1.0), 0.0);
+                let (m1, a1) = carried_outside(pose.scaled(reach), (length, 1.0), 0.0);
+                let b0 = (a0 - m0).normalize_or_zero();
+                let b1 = (a1 - m1).normalize_or_zero();
+                let seat0 = m0 - b0 * length;
+                let seat1 = m1 - b1 * length;
+                if b0.dot(b1) < 0.9999 {
+                    return Err(format!("barrel direction turned: {b0:.3} vs {b1:.3}"));
+                }
+                if (seat1 - seat0 * reach).length() > 1e-4 {
+                    return Err(format!(
+                        "seat did not scale with reach: {seat1:.3} vs {:.3}",
+                        seat0 * reach
+                    ));
+                }
+                if ((m1 - seat1).length() - length).abs() > 1e-4 {
+                    return Err(format!(
+                        "barrel length changed: {:.3} vs {length:.3}",
+                        (m1 - seat1).length()
+                    ));
+                }
+                if ahead_of_shoulders && seat1.x < 0.0 {
+                    return Err(format!("scaled stock seat behind shoulders: {seat1:.3}"));
+                }
+            }
+        }
+        let (pm0, _) = carried_outside(OUTSIDE_PISTOL.ready, (0.0, 1.0), 0.0);
+        let (pm1, _) = carried_outside(OUTSIDE_PISTOL.ready.scaled(reach), (0.0, 1.0), 0.0);
+        check(
+            (pm1 - pm0 * reach).length() <= 1e-4,
+            format!("pistol muzzle {pm1:.3} vs {:.3}", pm0 * reach),
         )
     }
 

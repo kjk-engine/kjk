@@ -189,9 +189,13 @@ impl GpuStreamingClass {
     }
 
     /// Detects the GPU streaming class from Bevy's `RenderAdapterInfo` and
-    /// environment overrides.
+    /// environment overrides. The card's memory comes from the video memory
+    /// authority (`video_memory::dedicated_vram_bytes`): the size of its
+    /// largest Vulkan heap, capped by `KJK_VIDEO_MEMORY_MIB`, so that a
+    /// capped run classifies its card as a card of that size would be.
     pub fn detect(
         adapter: Option<&bevy::render::renderer::RenderAdapterInfo>,
+        device: Option<&bevy::render::renderer::RenderDevice>,
         blocks_on_gpu: bool,
         max_texture_side: u32,
     ) -> Self {
@@ -204,11 +208,10 @@ impl GpuStreamingClass {
                     wgpu::DeviceType::Cpu => GpuDeviceClass::Cpu,
                     wgpu::DeviceType::Other => GpuDeviceClass::Unknown,
                 };
-                let vram = if class == GpuDeviceClass::Discrete {
-                    crate::shadows::detected_dedicated_vram_bytes_for(info.vendor, info.device)
-                } else {
-                    None
-                };
+                let vram = crate::video_memory::dedicated_vram_bytes(
+                    device.map(|device| device.wgpu_device()),
+                    info,
+                );
                 (class, vram)
             }
             None => (GpuDeviceClass::Unknown, None),
@@ -261,7 +264,10 @@ impl GpuStreamingClass {
         budget.vram_pool_dormant_bytes
     }
 
-    /// Effective soft resident VRAM budget for `CellVramLedger` watermark checks.
+    /// Effective soft resident VRAM budget for `CellVramLedger` watermark
+    /// checks. The cell streamer reads it only while the video memory
+    /// authority has no budget (`video_memory::active`). With a budget, the
+    /// authority's own room decides.
     pub fn effective_soft_vram_budget(&self, budget: &HardwareBudget) -> usize {
         if let Some(forced) = self.soft_budget_override_bytes {
             return forced;

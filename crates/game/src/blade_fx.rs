@@ -534,27 +534,55 @@ type Out<'a> = (&'a mut Vec<Cue>, &'a mut Vec<Burst>);
 /// A snapshot, its instances, and KOTOR's weapon sounds.
 type Met<'a> = (&'a Snapshot, &'a Instances, Option<&'a WeaponSounds>);
 
-/// The sounds of one block at `point` and `ms`. `parry` is the striker's
-/// KOTOR parry when its weapon is not a lightsaber (`Some(None)` when its
-/// row names none), and None for a lightsaber. A lightsaber's block sounds
-/// one of `saberblock1–9`, and another weapon's its parry. A perfect block
-/// plays its louder ring in place of `saberblock1–9`, and together with the
-/// parry of another weapon.
+/// Whether a block involves a lightsaber (either fighter holds one, or KOTOR
+/// weapon-sound data did not load so we fall back to lightsaber sounds).
+fn has_saber_in_block(
+    defender_saber: Option<bool>,
+    attacker_saber: Option<bool>,
+    has_kotor_sounds: bool,
+) -> bool {
+    defender_saber.is_some() || attacker_saber.is_some() || !has_kotor_sounds
+}
+
+/// Gain of KOTOR's weapon clash layered onto a non-saber perfect block.
+const CLASH_PERFECT_GAIN: f32 = 1.8;
+
+/// The sounds of one block at `point` and `ms`. `has_saber` is true when
+/// either fighter holds a lightsaber (or when KOTOR weapon-sound data did not
+/// load). `parry` is the striker's KOTOR parry when its weapon is not a
+/// lightsaber (`Some(None)` when its row names none), and `None` for a
+/// lightsaber. `clash` is the striker's KOTOR `clash` sound for a non-saber
+/// perfect block. A lightsaber block sounds `saberblock1–9` (or `saberbounce`
+/// at `PERFECT_GAIN` on a perfect block, paired with `parry` when the striker
+/// uses a non-saber weapon). A non-saber block plays only KOTOR's `parry`,
+/// layering `clash` at `CLASH_PERFECT_GAIN` on a perfect block with no
+/// lightsaber sound.
 fn block_cues(
     perfect: bool,
+    has_saber: bool,
     parry: Option<Option<String>>,
+    clash: Option<String>,
     rng: &mut Rng,
     (point, ms): (Vec3, f32),
 ) -> Vec<Cue> {
-    let block = match (perfect, parry) {
-        (_, Some(parry)) => parry,
-        (false, None) => Some(one_of(BLOCK_SOUNDS, rng)),
-        (true, None) => None,
+    let block = match (perfect, has_saber, parry) {
+        (_, _, Some(parry)) => parry,
+        (false, true, None) => Some(one_of(BLOCK_SOUNDS, rng)),
+        (true, true, None) | (_, false, None) => None,
     };
-    let ring = perfect.then(|| Cue {
-        gain: PERFECT_GAIN,
-        ..Cue::at(one_of(PERFECT_SOUNDS, rng), point, ms)
-    });
+    let ring = if !perfect {
+        None
+    } else if has_saber {
+        Some(Cue {
+            gain: PERFECT_GAIN,
+            ..Cue::at(one_of(PERFECT_SOUNDS, rng), point, ms)
+        })
+    } else {
+        clash.map(|name| Cue {
+            gain: CLASH_PERFECT_GAIN,
+            ..Cue::at(name, point, ms)
+        })
+    };
     (block.map(|name| Cue::at(name, point, ms)).into_iter())
         .chain(ring)
         .collect()
@@ -689,9 +717,35 @@ fn changes(
             None => meeting(entity, cast::entity(snapshot, by), snapshot, level),
         };
         let perfect = (perfect.iter()).any(|&(id, _)| id == entity.id || id == by);
-        let parry = (cast::entity(snapshot, by).and_then(row))
-            .map(|(kotor, row)| kotor.parry(row, &mut rng));
-        cues.extend(block_cues(perfect, parry, &mut rng, (point, ms)));
+        let other = cast::entity(snapshot, by);
+        let other_saber = other.and_then(|other| held_saber(other, objects));
+        let has_saber = has_saber_in_block(saber, other_saber, kotor.is_some());
+        let striker = other.and_then(row);
+        // Where no lightsaber takes part, a sound the striker's weapon does
+        // not name is the blocker's own (a beast's or a bare-handed blow has
+        // no row, and some rows leave the parry or the clash empty), so the
+        // block is not silent.
+        let own = (!has_saber).then(|| row(entity)).flatten();
+        let parry = (striker.or(own)).map(|(kotor, row)| {
+            (kotor.parry(row, &mut rng))
+                .or_else(|| own.and_then(|(kotor, row)| kotor.parry(row, &mut rng)))
+        });
+        let clash = (perfect && !has_saber)
+            .then(|| {
+                [striker, own]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(kotor, row)| kotor.clash(row, &mut rng))
+            })
+            .flatten();
+        cues.extend(block_cues(
+            perfect,
+            has_saber,
+            parry,
+            clash,
+            &mut rng,
+            (point, ms),
+        ));
         let look = if perfect { PERFECT_FLARE } else { BLOCK_FLARE };
         // The flare starts 50 ms back (the client's flash time).
         blades.flash = Some((point, ms - 50.0, look));
@@ -1113,67 +1167,127 @@ fn block_feedback() -> Result<String, String> {
     }
 }
 
-/// The sounds of a block (`block_cues`) by the striker's weapon. A
+/// The sounds of a block (`block_cues`) by the fighters' weapons. A
 /// lightsaber's ordinary block sounds `saberblock`, and its perfect block
-/// `saberbounce` at 4.2 times its gain. Another weapon's ordinary block
-/// sounds its KOTOR parry, and its perfect block that parry together with
-/// `saberbounce`. A weapon whose row names no parry sounds only the ring
-/// when perfect, and nothing otherwise.
+/// `saberbounce` at 4.2 times its gain (paired with KOTOR's parry when a
+/// lightsaber blocks a vibroblade). A non-saber melee block plays only KOTOR's
+/// parry when ordinary, and layers KOTOR's `clash` at `CLASH_PERFECT_GAIN`
+/// when perfect, with zero lightsaber sounds.
 #[cfg(feature = "probes")]
 fn block_sounds() -> Result<String, String> {
     let parry = "sound/weapons/cm_parry";
+    let clash = "k1/cb_cl_vbl";
     let block = format!("sound/weapons/{}", BLOCK_SOUNDS.0);
     let ring = format!("sound/weapons/{}", PERFECT_SOUNDS.0);
-    /// A row's name, whether the block is perfect, the striker's parry, and
-    /// the sounds expected.
+    /// A row's name, whether the block is perfect, whether a lightsaber is
+    /// involved, the striker's parry, optional KOTOR clash, and expected sounds.
     type Row = (
         &'static str,
         bool,
+        bool,
         Option<Option<String>>,
+        Option<String>,
         Vec<(String, f32)>,
     );
-    let rows: [Row; 6] = [
-        ("a lightsaber, ordinary", false, None, vec![(block, 1.0)]),
+    let rows: [Row; 9] = [
+        (
+            "a lightsaber, ordinary",
+            false,
+            true,
+            None,
+            None,
+            vec![(block, 1.0)],
+        ),
         (
             "a lightsaber, perfect",
             true,
+            true,
+            None,
             None,
             vec![(ring.clone(), PERFECT_GAIN)],
         ),
         (
-            "another weapon, ordinary",
+            "saber blocking another weapon, ordinary",
             false,
+            true,
             Some(Some(parry.into())),
+            None,
             vec![(parry.into(), 1.0)],
         ),
         (
-            "another weapon, perfect",
+            "saber blocking another weapon, perfect",
+            true,
             true,
             Some(Some(parry.into())),
+            None,
             vec![(parry.into(), 1.0), (ring.clone(), PERFECT_GAIN)],
+        ),
+        (
+            "vibroblade vs vibroblade, ordinary",
+            false,
+            false,
+            Some(Some(parry.into())),
+            None,
+            vec![(parry.into(), 1.0)],
+        ),
+        (
+            "vibroblade vs vibroblade, perfect",
+            true,
+            false,
+            Some(Some(parry.into())),
+            Some(format!("{clash}1")),
+            vec![(parry.into(), 1.0), (clash.into(), CLASH_PERFECT_GAIN)],
+        ),
+        (
+            "vibroblade vs vibroblade with no clash, perfect",
+            true,
+            false,
+            Some(Some(parry.into())),
+            None,
+            vec![(parry.into(), 1.0)],
         ),
         (
             "a weapon with no parry, ordinary",
             false,
+            false,
             Some(None),
+            None,
             vec![],
         ),
         (
-            "a weapon with no parry, perfect",
+            "saber with no parry row, perfect",
+            true,
             true,
             Some(None),
+            None,
             vec![(ring, PERFECT_GAIN)],
         ),
     ];
+    let saber_checks_ok = has_saber_in_block(Some(false), None, true)
+        && has_saber_in_block(None, Some(true), true)
+        && has_saber_in_block(Some(false), Some(false), true)
+        && !has_saber_in_block(None, None, true)
+        && has_saber_in_block(None, None, false);
+    if !saber_checks_ok {
+        return Err("has_saber_in_block classification mismatch".into());
+    }
+    let row_count = rows.len();
     let wrong: Vec<String> = (rows.into_iter())
-        .filter_map(|(name, perfect, parry, want)| {
-            let cues = block_cues(perfect, parry, &mut Rng(1), (Vec3::ZERO, 0.0));
+        .filter_map(|(name, perfect, has_saber, parry, clash, want)| {
+            let cues = block_cues(
+                perfect,
+                has_saber,
+                parry,
+                clash,
+                &mut Rng(1),
+                (Vec3::ZERO, 0.0),
+            );
             let got: Vec<(String, f32)> = cues.iter().map(heard).collect();
             (got != want).then(|| format!("{name}: {got:?}, expected {want:?}"))
         })
         .collect();
     match wrong.is_empty() {
-        true => Ok("6 rows right".into()),
+        true => Ok(format!("{row_count} rows right")),
         false => Err(wrong.join("; ")),
     }
 }

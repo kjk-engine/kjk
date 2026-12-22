@@ -1086,6 +1086,14 @@ pub struct Retargeter<'a> {
     hips: Option<[usize; 2]>,
     /// A woman's body moves as K1's women do (`Woman`).
     woman: Option<Woman>,
+    /// A man's body stands square when the caller asks (`Man`,
+    /// `Eased::stand_square`).
+    man: Option<Man>,
+    /// The nodes a man's trunk turns as one when it stands upright
+    /// (`Retargeter::squared`): `torso_g` and each node under it that takes
+    /// its turn from JA (`Kotor::mapped_at`). The other nodes under it
+    /// follow their parents.
+    trunk: Vec<usize>,
     /// Each of JA's foot bones with its KOTOR foot node (`FEET`).
     feet: Vec<(usize, usize)>,
     /// KOTOR's head hook node (`HEAD_HOOK`).
@@ -1134,6 +1142,67 @@ impl Woman {
         })
     }
 }
+
+/// The nodes a man's square stance moves (`Retargeter::squared`).
+///
+/// JA's plain standing pose and its idle (`BOTH_STAND1`,
+/// `BOTH_STAND1IDLE1`) put the weight on one leg. On Carth's body the hips'
+/// middle stands 7.5 cm to the right of the feet's middle, and the right
+/// hip stands 2.5 cm higher than the left. During the idle the hips go as
+/// far as 10 cm to the side. That is how K1's women stand, and the player
+/// saw a man in the low ready stand like a woman. So while the caller asks
+/// for it, a man's body levels its hips, moves them over the middle of its
+/// feet and stands its trunk upright from side to side. The feet stay
+/// where JA's pose puts them. View only, as the rest.
+#[derive(Debug, Clone, Copy)]
+struct Man {
+    pelvis: usize,
+    /// Left, right: thigh, shin, foot.
+    legs: [[usize; 3]; 2],
+    /// The trunk: the node it turns about (`torso_g`) and the node at its
+    /// top (`headhook`, or `torsoupr_g` on a body without one).
+    trunk: [usize; 2],
+}
+
+impl Man {
+    /// K1's male skeleton (its collars start on the spine, `off_spine`).
+    fn of(k: &Kotor) -> Option<Man> {
+        let collar = k.node("lcollar_g")?;
+        if off_spine(k.rest[collar].position) {
+            return None;
+        }
+        let leg = |s: &str| {
+            let [thigh, shin, foot] =
+                ["thigh_g", "shin_g", "foot_g"].map(|part| k.node(&format!("{s}{part}")));
+            Some([thigh?, shin?, foot?])
+        };
+        let top = k.node(HEAD_HOOK).or_else(|| k.node("torsoupr_g"))?;
+        Some(Man {
+            pelvis: k.node("pelvis_g")?,
+            legs: [leg("l")?, leg("r")?],
+            trunk: [k.node("torso_g")?, top],
+        })
+    }
+}
+
+/// `Retargeter::squared`'s pose: the travel that moves the hips over the
+/// feet, the pelvis's turn (global), and each leg's foot's place and turn
+/// before the move.
+struct Squared {
+    travel: Vec3,
+    pelvis: (usize, Quat),
+    feet: [([usize; 3], Frame); 2],
+    /// The way across the hips (level) and the share of the square stance
+    /// shown, for the trunk's turn after the hips have moved.
+    side: Vec3,
+    share: f32,
+    /// How far the trunk leans forward now (radians, `Posture::lean`).
+    lean: f32,
+}
+
+/// How long (seconds) a man's body takes to stand square, and to go back
+/// to JA's pose (`Retargeter::squared`).
+const SQUARE_S: f32 = 0.4;
 
 /// `Retargeter::cocked`'s pose: the travel moving the hips' middle back
 /// where it was, the pelvis's turn (global), and each leg's ankle's place.
@@ -1203,7 +1272,24 @@ impl<'a> Retargeter<'a> {
             .zip(k.node("rthigh_g"))
             .map(<[usize; 2]>::from);
         let woman = Woman::of(&k);
+        let man = Man::of(&k);
         let count = kotor.nodes.len();
+        let trunk = man.map_or_else(Vec::new, |man| {
+            let [torso, _] = man.trunk;
+            let under_torso = |node: usize| {
+                let mut at = Some(node);
+                while let Some(here) = at {
+                    if here == torso {
+                        return true;
+                    }
+                    at = kotor.nodes[here].parent;
+                }
+                false
+            };
+            (0..count)
+                .filter(|&node| node == torso || (k.mapped_at[node].is_some() && under_torso(node)))
+                .collect()
+        });
         let feet = FEET
             .iter()
             .filter_map(|&(ja_foot, kotor_foot)| Some((ja.bone(ja_foot)?, k.node(kotor_foot)?)))
@@ -1224,6 +1310,8 @@ impl<'a> Retargeter<'a> {
         }
         Retargeter {
             woman,
+            man,
+            trunk,
             feet,
             head_hook,
             under_root,
@@ -1355,6 +1443,80 @@ impl<'a> Retargeter<'a> {
         })
     }
 
+    /// A man's stance squared (`Man`), by the share `square` has eased to
+    /// at `ms`: the hips levelled about their middle and moved across over
+    /// the middle of the feet. The travel, the pelvis's turn (global), and
+    /// each foot as it stood before. None for a body that is not a man's,
+    /// or while the stance is not asked for and has eased out.
+    fn squared(
+        &self,
+        globals: &[Frame],
+        travel: Vec3,
+        (square, ms): (&mut Square, f32),
+    ) -> Option<Squared> {
+        let man = self.man.filter(|_| !audit_off("square"))?;
+        let (share, lean, sink) = square.follow(ms);
+        if share <= 0.0 {
+            return None;
+        }
+        let [left, right] = man.legs;
+        let hip = |leg: [usize; 3]| globals[leg[0]].position;
+        let ankle = |leg: [usize; 3]| globals[leg[2]].position;
+        let middle = (hip(left) + hip(right)) / 2.0;
+        let across = hip(right) - hip(left);
+        let side = across.with_z(0.0).try_normalize()?;
+        // Above 0: the right hip stands higher. A turn about this axis by
+        // a positive angle raises the right hip.
+        let roll = (across.z / across.length().max(f32::EPSILON))
+            .clamp(-1.0, 1.0)
+            .asin();
+        let level = Quat::from_axis_angle(side.cross(Vec3::Z), -roll * share);
+        let feet = (ankle(left) + ankle(right)) / 2.0;
+        let shift = side * (feet - middle).dot(side) * share;
+        let pelvis = globals[man.pelvis].position;
+        // The hips sink as the knees bend, and go back as they sink
+        // (`Posture::sink`, `SIT_BACK`).
+        let ahead = Vec3::Z.cross(side);
+        let sat = Vec3::Z * sink + ahead * (sink * SIT_BACK);
+        let moved = travel + middle + level * (pelvis - middle) - pelvis + shift - sat;
+        Some(Squared {
+            travel: moved,
+            pelvis: (
+                man.pelvis,
+                (level * globals[man.pelvis].rotation).normalize(),
+            ),
+            feet: [left, right].map(|leg| (leg, globals[leg[2]])),
+            side,
+            share,
+            lean,
+        })
+    }
+
+    /// The turn (global, about `torso_g`) that stands a man's trunk
+    /// upright from side to side by `share`, and then leans it `forward`
+    /// (radians) about the line across the hips. The first turn takes the
+    /// line from `torso_g` to the top of the trunk about the way ahead
+    /// until it has no lean across `side`.
+    fn trunk_upright(
+        &self,
+        globals: &[Frame],
+        side: Vec3,
+        (share, forward): (f32, f32),
+    ) -> Option<Quat> {
+        let [torso, top] = self.man?.trunk;
+        let line = globals[top].position - globals[torso].position;
+        let lean = line.dot(side);
+        let rest = (line - side * lean).length();
+        if rest < 1e-3 {
+            return None;
+        }
+        // A positive angle about this axis tips the top toward the left.
+        let upright = Quat::from_axis_angle(side.cross(Vec3::Z), lean.atan2(rest) * share);
+        // A negative angle about the way to the right tips the top forward.
+        let leant = Quat::from_axis_angle(side, -forward);
+        Some(leant * upright)
+    }
+
     /// A woman's elbows turned in toward the spine (`ELBOW_IN`) about each
     /// arm's shoulder-wrist line, so the wrist and the hand stay: the arms'
     /// turns (globals).
@@ -1464,7 +1626,11 @@ impl<'a> Retargeter<'a> {
     /// on the body whose nodes stand at `globals` (position, rotation, in
     /// the model's space), its fingers already closed round the gun. None
     /// without a support hand.
-    pub fn regrip(&self, globals: &[(Vec3, Quat)], aim: &Aim) -> Vec<(usize, Quat)> {
+    ///
+    /// The hand takes the gun at the place the last pose found
+    /// (`eased`, `SupportPlace`), so it does not slide along the gun as
+    /// those turns move it.
+    pub fn regrip(&self, globals: &[(Vec3, Quat)], aim: &Aim, eased: &Eased) -> Vec<(usize, Quat)> {
         let keeps = 1.0 - aim.support_free.clamp(0.0, 1.0);
         if keeps <= 0.0 {
             return Vec::new();
@@ -1481,7 +1647,7 @@ impl<'a> Retargeter<'a> {
         if frames.len() < self.kotor.nodes.len() {
             return Vec::new();
         }
-        let support = carried_support(&frames, arms, left.0, (aim, support));
+        let support = carried_support((aim, support), eased.support.back);
         let mut turns = support_turns(&frames, arms, left, (aim, support), false);
         if keeps < 1.0 {
             for (node, turn) in &mut turns {
@@ -1571,6 +1737,54 @@ impl<'a> Retargeter<'a> {
                 .collect();
             for turn in bent {
                 posing.turn(turn);
+            }
+            update(&mut posing);
+        }
+        // A man's hips stand level over the middle of his feet and his
+        // trunk upright, while the caller asks (`Man`). Each leg then bends
+        // so its foot stays where it stood, turned as it was.
+        if let Some(Squared {
+            travel: moved,
+            pelvis,
+            feet,
+            side,
+            share,
+            lean,
+        }) = self.squared(&posing.globals, posing.travel, (&mut eased.square, ms))
+        {
+            posing.move_root(moved, under);
+            posing.turn(pelvis);
+            update(&mut posing);
+            // The trunk turns as one, about `torso_g`: each node that takes
+            // its turn from JA turns as far, and the others follow.
+            if let Some(turn) = self.trunk_upright(&posing.globals, side, (share, lean)) {
+                for &node in &self.trunk {
+                    let turned = (turn * posing.globals[node].rotation).normalize();
+                    posing.turn((node, turned));
+                }
+                update(&mut posing);
+            }
+            let globals = &posing.globals;
+            // A knee bends forward: the way ahead is square to the hips'
+            // line.
+            let ahead = Vec3::Z.cross(side);
+            let bent: Vec<(usize, Quat)> = (feet.iter())
+                .filter_map(|&([thigh, shin, foot], stood)| {
+                    bend_toward(
+                        globals,
+                        [thigh, shin],
+                        (globals[foot].position, stood.position),
+                        (ahead, None),
+                    )
+                })
+                .flatten()
+                .collect();
+            for turn in bent {
+                posing.turn(turn);
+            }
+            update(&mut posing);
+            for ([_, _, foot], stood) in feet {
+                posing.turn((foot, stood.rotation));
             }
             update(&mut posing);
         }
@@ -1810,7 +2024,10 @@ impl<'a> Retargeter<'a> {
                     hold: Some(chest + ease.hold),
                     weight: share,
                     butt: None,
-                    elbow: None,
+                    // Keep the gun arm's elbow preference (`Aim::elbow`) for
+                    // every outside stance that sets one (single pistols,
+                    // pairs, repeaters, heavy repeaters).
+                    elbow: aim.elbow,
                     forward: 0.0,
                     kick,
                     kick_pivot,
@@ -1875,7 +2092,12 @@ impl<'a> Retargeter<'a> {
             if let (true, Side::Right, Some(support), Some(left)) =
                 (lone && keeps > 0.0, aim.side, aim.support, arms.left)
             {
-                let support = carried_support(&posing.globals, arms, left.0, (aim, support));
+                let wanted = carried_back(&posing.globals, arms, left.0, (aim, support));
+                let kicked = [aim.kick.0, aim.kick.1, aim.shoulder, aim.chest]
+                    .iter()
+                    .any(|part| part.abs() > 1e-4);
+                let back = eased.support.follow(wanted, kicked, ms);
+                let support = carried_support((aim, support), back);
                 for (node, turn) in support_turns(&posing.globals, arms, left, (aim, support), true)
                 {
                     let turn = if keeps >= 1.0 {
@@ -2509,6 +2731,11 @@ pub struct Aim {
     /// the forearm comes to the grip as a hand holding a pistol would
     /// (`game::fp_hands::pistol_elbow_deg`).
     pub elbow: Option<(f32, f32)>,
+    /// How far the way `elbow` gives leans back, against the aim's level
+    /// way, as a share of that way's length. An arm that hangs at the side
+    /// with a pistol has its elbow behind it, and the way down alone says
+    /// nothing there, because it runs along the arm.
+    pub elbow_back: f32,
     /// The view of a gun held up before its holder's own eyes, or None for
     /// a body seen from outside (`ViewFrame`). With a view, both elbows and
     /// the kick take their ways from the view's right and up, so they hold
@@ -2967,7 +3194,7 @@ fn aim_turns(
         })
         .or_else(|| {
             let (angle, share) = aim.elbow?;
-            let hip = out * angle.sin() + down * angle.cos();
+            let hip = out * angle.sin() + down * angle.cos() - level * aim.elbow_back;
             Some((hip, share.clamp(0.0, 1.0).max(steep) * aim.weight))
         })
         .or_else(|| {
@@ -3022,13 +3249,12 @@ const CARRY_ELBOW_BACK: f32 = 1.1;
 /// reach the place it holds the gun at (`carried_support`).
 const CARRIED_SUPPORT_NEAREST: f32 = 0.12;
 
-/// Where the support hand holds a gun (its own space): `support`, the place
-/// `Aim::support` names, or for a gun carried by a body seen from outside
-/// (`Aim::ease`) the nearest place to it, back along the barrel toward the
-/// grip, that the support arm reaches. It comes no nearer the grip than
-/// `CARRIED_SUPPORT_NEAREST`. The place moves back as far as the gun is
-/// carried (`Ease::share`), so it does not jump as the gun goes down to the
-/// carry.
+/// How far back along its barrel (metres, toward the grip) the support
+/// hand of a gun carried by a body seen from outside (`Aim::ease`) would
+/// have to hold it so that its arm reaches: the least way back from the
+/// place `Aim::support` names, and no nearer the grip than
+/// `CARRIED_SUPPORT_NEAREST`. None for a gun that is not carried so, which
+/// is held at the place named.
 ///
 /// A carried gun is not drawn in toward the chest to meet the support hand,
 /// as a gun looked through the own eyes is (`reach_shift`). Drawn in, a
@@ -3036,27 +3262,26 @@ const CARRIED_SUPPORT_NEAREST: f32 = 0.12;
 /// its trigger hand would stand against the belly with the forearm through
 /// the body. The carried gun keeps its place, and the support hand comes
 /// back along it instead.
-fn carried_support(
+///
+/// The middle of the palm comes no further from the shoulder than the arm
+/// is long (upper arm and forearm). The wrist then stands about 3 cm
+/// nearer, and the elbow stays bent by about 35°. Before, the palm reached
+/// 4.5 cm further (`PALM_REACH_M`), and the arm stood dead straight under a
+/// ready rifle.
+fn carried_back(
     globals: &[Frame],
     arms: &AimArms,
     left: [usize; 3],
     (aim, support): (&Aim, Vec3),
-) -> Vec3 {
-    let Some(ease) = aim
-        .ease
-        .filter(|ease| ease.share > 0.0 && aim.view.is_none())
-    else {
-        return support;
-    };
-    let Some(barrel) = aim.barrel.try_normalize() else {
-        return support;
-    };
+) -> Option<f32> {
+    aim.ease
+        .filter(|ease| ease.share > 0.0 && aim.view.is_none())?;
+    let barrel = aim.barrel.try_normalize()?;
     let most = (support.dot(barrel) - CARRIED_SUPPORT_NEAREST).max(0.0);
     if most <= 0.0 {
-        return support;
+        return Some(0.0);
     }
     let (shoulder, reach) = arm_reach(globals, left);
-    let reach = (reach + PALM_REACH_M) * REACH_KEEP;
     let gun = globals[arms.weapon];
     // Closed-form ray-sphere intersection along `p(t) = gun.point(support) - dir * t`
     // for `t` in `[0, most]`: exact O(1) and finds interior reachable intervals too.
@@ -3065,7 +3290,7 @@ fn carried_support(
     let d = p0 - shoulder;
     let c = d.length_squared() - reach * reach;
     if c <= 0.0 {
-        return support;
+        return Some(0.0);
     }
     let b = d.dot(dir);
     let disc = b * b - c;
@@ -3081,7 +3306,72 @@ fn carried_support(
     } else {
         b.clamp(0.0, most)
     };
-    support - barrel * (back * ease.share.min(1.0))
+    Some(back)
+}
+
+/// Where the support hand holds a gun (its own space): the place
+/// `Aim::support` names, moved `back` metres along the barrel toward the
+/// grip, as far as the gun is carried (`Ease::share`). So the place does
+/// not jump as the gun goes down to the carry.
+fn carried_support((aim, support): (&Aim, Vec3), back: f32) -> Vec3 {
+    let share = aim.ease.map_or(0.0, |ease| ease.share.clamp(0.0, 1.0));
+    match aim.barrel.try_normalize() {
+        Some(barrel) if aim.view.is_none() => support - barrel * (back * share),
+        _ => support,
+    }
+}
+
+/// How long (seconds, the time constants) the support hand's place on a
+/// carried gun takes to move toward the grip, and away from it
+/// (`SupportPlace`). It moves toward the grip quickly, since the arm does
+/// not reach the gun otherwise. It moves away from the grip only while no
+/// shot's kick moves the gun, and gently.
+const SUPPORT_PLACE_S: (f32, f32) = (0.05, 0.3);
+
+/// The support hand's place on a carried gun over time (`carried_back`):
+/// how far back along the barrel it holds the gun (metres), as of when
+/// (ms).
+///
+/// The hand keeps this place through a shot and moves with the gun. If the
+/// place were found anew every frame for the gun as the shot's kick had
+/// moved it, an arm at the end of its reach would hold the same place in
+/// the air while the gun slid back and forth through the hand. On a rifle
+/// fired without [Aim] held, the gun and the trigger hand would kick while
+/// the support hand stood still.
+#[derive(Debug, Clone, Copy, Default)]
+struct SupportPlace {
+    back: f32,
+    ms: Option<f32>,
+}
+
+impl SupportPlace {
+    /// Followed toward `wanted` at `ms`: how far back the hand holds the
+    /// gun now. None for `wanted` forgets the place. While a shot's kick
+    /// moves the gun (`kicked`), the place does not move away from the
+    /// grip, so the hand stays where it is on the gun. The first pose, and
+    /// one after a gap or back in time, takes `wanted` whole.
+    fn follow(&mut self, wanted: Option<f32>, kicked: bool, ms: f32) -> f32 {
+        let Some(wanted) = wanted else {
+            *self = SupportPlace::default();
+            return 0.0;
+        };
+        let seconds = self.ms.map(|was| (ms - was) / 1000.0);
+        self.ms = Some(ms);
+        match seconds {
+            Some(seconds) if (0.0..=HIP_GAP_S).contains(&seconds) => {
+                let over = if wanted > self.back {
+                    Some(SUPPORT_PLACE_S.0)
+                } else {
+                    (!kicked).then_some(SUPPORT_PLACE_S.1)
+                };
+                if let Some(over) = over {
+                    self.back += (wanted - self.back) * (1.0 - (-seconds / over).exp());
+                }
+            }
+            _ => self.back = wanted,
+        }
+        self.back
+    }
 }
 
 /// How near its full reach an arm may be asked to stretch before the gun it
@@ -3378,13 +3668,17 @@ fn support_turns(
         .or_else(|| Some(square(tips - knuckles)).filter(|face| face.length() > CURL))
         .unwrap_or_else(|| square(up));
     let (way, facing) = aim.support_way.hand(barrel, up);
-    let (Some(now), Some(wanted)) = (basis(along, face), basis(way, facing)) else {
+    let Some(now) = basis(along, face) else {
         return Vec::new();
     };
-    let turn = Quat::IDENTITY.slerp(wanted * now.inverse(), aim.weight);
     let palm = along * PALM.0 + face.normalize_or_zero() * PALM.1;
-    let target = gun.point(support) - turn * palm;
-    let moved = wrist.lerp(target, aim.weight);
+    // The hand's turn and its wrist's place for a hand that runs along
+    // `way` with its palm facing `facing`.
+    let held = |way: Vec3| {
+        let wanted = basis(way, facing)?;
+        let turn = Quat::IDENTITY.slerp(wanted * now.inverse(), aim.weight);
+        Some((turn, gun.point(support) - turn * palm))
+    };
     // Before the own eyes the elbow hangs toward the arms' down, and a
     // steep look swings it there (`ViewFrame`).
     let (hang, pole) = match aim.view {
@@ -3392,8 +3686,65 @@ fn support_turns(
             let steep = view.elbow_way(Side::Left);
             (view.down(), Some((steep, view.steep() * aim.weight)))
         }
-        None => (Vec3::NEG_Z, None),
+        // Seen from outside, a pistol held in both hands swings the support
+        // arm's elbow the way the gun arm's is swung (`Aim::elbow`),
+        // mirrored to the left: down, out to the left side and a little
+        // back. Without such a way, the support arm would keep the side its
+        // elbow had in the body's own pose. A body that stood with its left
+        // arm hanging behind its hip would then reach the pistol with the
+        // elbow behind its back and the forearm through its trunk. A rifle's fore-end is held under the gun, and the carry
+        // places that arm's elbow already.
+        None => {
+            let pole = (aim.support_way == SupportWay::Beside)
+                .then_some(aim.elbow)
+                .flatten()
+                .map(|(angle, share)| {
+                    let level = (barrel * Vec3::new(1.0, 1.0, 0.0)).normalize_or(Vec3::Y);
+                    let out = -level.cross(Vec3::Z);
+                    let way =
+                        out * angle.sin() + Vec3::NEG_Z * angle.cos() - level * aim.elbow_back;
+                    (way, share.clamp(0.0, 1.0) * aim.weight)
+                });
+            (Vec3::NEG_Z, pole)
+        }
     };
+    // Seen from outside, a pistol's support hand does not bend at the wrist
+    // by more than `SUPPORT_WRIST_MOST_DEG`. The hand's way is given
+    // against the gun, and the forearm comes from wherever the elbow
+    // stands. Where the two would meet at a sharper angle, the hand turns
+    // toward the forearm's line until they do not. Its fingers then run
+    // across the front of the other hand's fingers, as a shooter's do.
+    //
+    // Before the own eyes the hand runs forward along the gun and 37° down.
+    // On a body seen from outside the forearm comes up to the grip from the
+    // elbow below and to the left. The same hand way would bend that wrist
+    // by 62° to 69°, which looks like a broken wrist.
+    let way = match (aim.view, aim.support_way, held(way)) {
+        (None, SupportWay::Beside, Some((_, at))) => {
+            let shoulder = globals[upper].position;
+            let lengths = (
+                globals[fore].position.distance(shoulder),
+                wrist.distance(globals[fore].position),
+            );
+            let toward = pole.map_or(hang, |(way, _)| way);
+            let elbow = elbow_place(shoulder, at, lengths, toward);
+            let forearm = (at - elbow).normalize_or(way);
+            let given = way.normalize_or(forearm);
+            let bend = given.angle_between(forearm);
+            let most = SUPPORT_WRIST_MOST_DEG.to_radians();
+            if bend > most {
+                let share = (1.0 - most / bend) * aim.weight.clamp(0.0, 1.0);
+                given.lerp(forearm, share).normalize_or(given)
+            } else {
+                given
+            }
+        }
+        _ => way,
+    };
+    let Some((turn, target)) = held(way) else {
+        return Vec::new();
+    };
+    let moved = wrist.lerp(target, aim.weight);
     let mut turns = bend_toward(globals, [upper, fore], (wrist, moved), (hang, pole))
         .map_or_else(Vec::new, Vec::from);
     turns.push((hand, (turn * globals[hand].rotation).normalize()));
@@ -3417,6 +3768,26 @@ fn support_turns(
     turns
 }
 
+/// The most a pistol's support hand bends at the wrist on a body seen from
+/// outside (degrees between the forearm's line and the hand's,
+/// `support_turns`). A shooter's support wrist is canted about this far.
+const SUPPORT_WRIST_MOST_DEG: f32 = 35.0;
+
+/// Where the elbow of an arm stands whose shoulder is at `shoulder` and
+/// whose wrist is at `wrist`: on the side of the line between them that
+/// `toward` points to. `lengths` are the upper arm's and the forearm's
+/// (metres). An arm too short to reach is taken as straight.
+fn elbow_place(shoulder: Vec3, wrist: Vec3, (upper, fore): (f32, f32), toward: Vec3) -> Vec3 {
+    let reach = wrist - shoulder;
+    let Some(along) = reach.try_normalize() else {
+        return shoulder;
+    };
+    let far = reach.length().min((upper + fore) * 0.9999).max(1e-4);
+    let ahead = ((upper * upper - fore * fore + far * far) / (2.0 * far)).clamp(-upper, upper);
+    let out = (upper * upper - ahead * ahead).max(0.0).sqrt();
+    let side = (toward - along * toward.dot(along)).normalize_or_zero();
+    shoulder + along * ahead + side * out
+}
 /// How far (degrees) the support hand's fingers bend round a gun: at the
 /// knuckles, and at the last joint on top of that.
 const FINGER_CURL: [f32; 2] = [45.0, 55.0];
@@ -3645,7 +4016,8 @@ fn hold_turns(
 }
 
 /// What a body's poses ease over time (`Retargeter::pose`): its left hand
-/// on a lone hilt and a woman's hips.
+/// on a lone hilt, a woman's hips, a man's square stance and its support
+/// hand's place on a carried gun.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Eased {
     off_hand: OffHand,
@@ -3653,6 +4025,104 @@ pub struct Eased {
     /// Each gripping hand's blade before the eyes through a change of gait
     /// (`GaitHand`), by the grip's place.
     gait: [GaitHand; 2],
+    square: Square,
+    /// Where the support hand holds a carried gun (`SupportPlace`).
+    support: SupportPlace,
+}
+
+/// How a man stands over his feet while he stands square
+/// (`Eased::stand`). A man who holds a gun ready leans into it a little
+/// and bends his knees, as a trained shooter stands. JA's standing pose is
+/// upright with the legs nearly straight.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Posture {
+    /// How far the trunk leans forward (radians), about the line across
+    /// the hips.
+    pub lean: f32,
+    /// How far the hips sink as the knees bend (metres). The feet stay
+    /// where they stand. The hips also go back as they sink (`SIT_BACK`).
+    pub sink: f32,
+}
+
+impl Posture {
+    /// Upright with the legs nearly straight, as JA's standing pose is.
+    pub const UPRIGHT: Posture = Posture {
+        lean: 0.0,
+        sink: 0.0,
+    };
+}
+
+/// How far a man's hips go back for each metre they sink (`Posture::sink`).
+/// A person who bends the knees with the feet in place sits back a little
+/// and leans the chest forward to keep the balance. Without this the knees
+/// went forward under hips that stayed in place, and the man looked as if
+/// he leant back.
+const SIT_BACK: f32 = 1.2;
+
+impl Eased {
+    /// Asks a man's body to stand square from the next pose on, or to go
+    /// back to JA's pose (`Retargeter::squared`). The change eases in over
+    /// `SQUARE_S`. A woman's body ignores it.
+    pub fn stand_square(&mut self, wanted: bool) {
+        self.stand(wanted.then_some(Posture::UPRIGHT));
+    }
+
+    /// Asks a man's body to stand square in `posture` from the next pose
+    /// on, or with none to go back to JA's pose. The square stance eases in
+    /// and out over `SQUARE_S`, and the posture follows over `POSTURE_S`.
+    pub fn stand(&mut self, posture: Option<Posture>) {
+        self.square.wanted = posture.is_some();
+        self.square.posture = posture.unwrap_or(Posture::UPRIGHT);
+    }
+}
+
+/// How long (seconds, the time constant) a man's lean and his knees take
+/// to follow a new posture (`Posture`).
+const POSTURE_S: f32 = 0.12;
+
+/// A man's square stance over time (`Retargeter::squared`): how much of it
+/// shows (0 to 1), whether the caller wants it, the posture asked for, the
+/// lean and the sink shown now, and as of when (ms).
+#[derive(Debug, Clone, Copy, Default)]
+struct Square {
+    share: f32,
+    wanted: bool,
+    posture: Posture,
+    shown: Posture,
+    ms: Option<f32>,
+}
+
+impl Square {
+    /// The share shown at `ms`, and the lean (radians) and the sink
+    /// (metres) shown with it. The share goes the whole way in `SQUARE_S`,
+    /// evenly, and is smoothed at both ends. The lean and the sink follow
+    /// the posture asked for, and both are scaled by the share. The first
+    /// pose, and one after a gap or back in time, takes what is wanted
+    /// whole.
+    fn follow(&mut self, ms: f32) -> (f32, f32, f32) {
+        let wanted = if self.wanted { 1.0 } else { 0.0 };
+        let seconds = self.ms.map(|was| (ms - was) / 1000.0);
+        self.ms = Some(ms);
+        match seconds {
+            Some(seconds) if (0.0..=HIP_GAP_S).contains(&seconds) => {
+                let step = seconds / SQUARE_S;
+                self.share = if wanted > self.share {
+                    (self.share + step).min(wanted)
+                } else {
+                    (self.share - step).max(wanted)
+                };
+                let follows = 1.0 - (-seconds / POSTURE_S).exp();
+                self.shown.lean += (self.posture.lean - self.shown.lean) * follows;
+                self.shown.sink += (self.posture.sink - self.shown.sink) * follows;
+            }
+            _ => {
+                self.share = wanted;
+                self.shown = self.posture;
+            }
+        }
+        let share = smooth(0.0, 1.0, self.share);
+        (share, self.shown.lean * share, self.shown.sink * share)
+    }
 }
 
 /// A woman's hips' cock over time (`Retargeter::cocked`): the cock (radians)

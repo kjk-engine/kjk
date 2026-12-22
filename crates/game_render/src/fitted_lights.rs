@@ -20,6 +20,10 @@
 //!   hidden lamps keep only `FILL_BESIDE` of that: the owner expects the
 //!   glowing fittings to be what lights the room (17 November 2026).
 //!
+//! - **An area's light file.** The file `lights/<area>.toml` of a mod in
+//!   the profile (`area_data`) states its rooms' levels for the bake
+//!   (`remaster_levels`). Without the file nothing changes.
+//!
 //! The survey of `kjk light-kinds` finds the lamps with the same code, so
 //! the pictures the owner approved and the game agree.
 
@@ -525,6 +529,26 @@ pub fn placed_for_area(
         }));
     }
     out
+}
+
+/// The rooms' levels that the area's light file states for the bake
+/// (`[[level]]`: a room and its level), as a levels file of
+/// `data/lights/levels/` holds them. `detail-bake` aims set `b` at them
+/// before any level its `--levels` file gives.
+pub fn remaster_levels(area_data: &kjk_game::area_data::AreaData) -> Vec<(String, f32)> {
+    let Some(text) = area_data.light_file() else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        return Vec::new();
+    };
+    let levels = (doc.get("level")).and_then(toml_edit::Item::as_array_of_tables);
+    (levels.into_iter().flat_map(|tables| tables.iter()))
+        .filter_map(|table| {
+            let room = table.get("room").and_then(toml_edit::Item::as_str)?;
+            Some((room.to_ascii_lowercase(), number(table.get("level"))?))
+        })
+        .collect()
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or
@@ -3131,4 +3155,65 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         );
         return bytes(&words);
     }
+}
+
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::probe::check;
+
+    // The lamps' light on a character (`character_lamp_limit` in
+    // `odyssey_fitted_lights.wesl`). All of it is kept up to full light. Above
+    // that, more light never makes the character darker and never passes the
+    // most. The numbers and the formula are read from the shaders themselves.
+    let folder = ui::catalogue::root().join("crates/game_render/src");
+    let source = |file: &str| std::fs::read_to_string(folder.join(file));
+    let (bindings, shader) = match (
+        source("odyssey_bindings.wesl"),
+        source("odyssey_fitted_lights.wesl"),
+    ) {
+        (Ok(bindings), Ok(shader)) => (bindings, shader),
+        (bindings, shader) => {
+            let why = format!("{:?} {:?}", bindings.err(), shader.err());
+            return vec![("the shaders of the lamps' light can be read", Err(why))];
+        }
+    };
+    let number = |name: &str| -> f32 {
+        (bindings.lines())
+            .find_map(|line| line.strip_prefix(&format!("const {name}: f32 = ")))
+            .and_then(|value| value.trim_end().trim_end_matches(';').parse().ok())
+            .unwrap_or(f32::NAN)
+    };
+    let (full, most) = (number("CHAR_LAMPS_FULL"), number("CHAR_LAMPS_MOST"));
+    let formula =
+        "return (CHAR_LAMPS_FULL + room * (1.0 - exp((CHAR_LAMPS_FULL - level) / room))) / level;";
+    let same_formula = shader.contains(formula);
+    let shown = |level: f32| {
+        if level <= full {
+            level
+        } else {
+            full + (most - full) * (1.0 - ((full - level) / (most - full)).exp())
+        }
+    };
+    let levels: Vec<f32> = (0..=400).map(|step| step as f32 * 0.05).collect();
+    let character_ok = same_formula
+        && full >= 1.0
+        && most > full
+        && most <= 2.0
+        && levels
+            .windows(2)
+            .all(|pair| shown(pair[0]) <= shown(pair[1]))
+        && levels.iter().all(|&level| shown(level) <= most)
+        && (shown(full + 0.01) - (full + 0.01)).abs() < 1e-3;
+
+    vec![(
+        "lamps light a character fully up to full light and level off above it",
+        check(
+            character_ok,
+            format!(
+                "full {full}, most {most}, 0.9 gives {:.3}, 5 gives {:.3}, formula in the shader: {same_formula}",
+                shown(0.9),
+                shown(5.0)
+            ),
+        ),
+    )]
 }

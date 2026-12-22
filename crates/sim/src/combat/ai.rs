@@ -434,7 +434,7 @@ pub fn power_cast_with_rules(
             && fighter.saber.thrown.is_none()
             && fighter.weapon_wait_ms < 1
             && fighter.force.gripped_by.is_none();
-        let affords = fighter.fp >= known.cost && cost(row).is_some_and(|cost| fighter.fp >= cost);
+        let affords = cost(known.row).is_some_and(|cost| fighter.fp >= cost);
         return (ready && affords).then_some(Cast::Press(row));
     }
     let affords = cost(row).is_some_and(|cost| fighter.fp >= cost);

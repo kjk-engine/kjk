@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use asset_odyssey::model::multiply;
+use asset_odyssey::model::{MeshIr, multiply};
 use asset_odyssey::module::{AreaIr, ModuleIr};
 use asset_odyssey::texture::{Blending, Encoding, TextureFacts, TextureIr};
 use bevy::math::{IVec3, Vec2, Vec3};
@@ -37,7 +37,7 @@ use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
 
 mod gpu;
-pub(crate) use gpu::{GpuOptions, Sun};
+pub(crate) use gpu::{GpuOptions, LevelKind, LevelsOf, Sun};
 
 /// How many new texels lie along one stored texel's side.
 const SCALE: usize = 4;
@@ -160,33 +160,525 @@ fn bake_module(
     let built =
         ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let mut reader = Reader::new(&resolver, module);
+    bake_areas(
+        (install, &resolver, &built, &mut reader),
+        lights,
+        options,
+        out,
+        None,
+    )
+}
+
+/// Runs `kjk detail-bake --bake-settings`: prints `module`'s bake settings
+/// as kjk Studio reads them (`studio_core::levels::module_entry`), one
+/// setting a line (`BakeEntry::script_lines`). They come from the `[bake]`
+/// table of the area's light file in the profile's mods, or else from the
+/// module's entry in `bake_toml`. `tools/light-kinds/bake.sh` reads them.
+/// Without a profile no install is opened, as there is no mod to read.
+pub fn print_bake_settings(
+    discovery: &Discovery,
+    module: &str,
+    (game, profile): (Option<&str>, Option<&LoadedProfile>),
+    bake_toml: &Path,
+) -> ExitCode {
+    let module = module.to_ascii_lowercase();
+    let light_file = match profile {
+        None => None,
+        Some(profile) => match install_with(discovery, &module, game, Some(profile)) {
+            Ok((_, install)) => {
+                let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &module);
+                if let Some(why) = area_data.light_problem() {
+                    eprintln!("detail-bake: the bake settings of {module} were not read, because the {why}");
+                    return ExitCode::FAILURE;
+                }
+                area_data.light_file().map(str::to_string)
+            }
+            Err(error) => {
+                eprintln!("detail-bake: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let bake_toml_text = match std::fs::read_to_string(bake_toml) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("detail-bake: {}: {error}", bake_toml.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let entry = studio_core::levels::module_entry(light_file.as_deref(), &bake_toml_text, &module);
+    match entry.script_lines() {
+        Ok(lines) => {
+            let source = match light_file
+                .as_deref()
+                .and_then(studio_core::levels::light_file_entry)
+            {
+                Some(_) => "the light file",
+                None => "bake.toml",
+            };
+            outln!("source\t{source}\n{}", lines.trim_end());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("detail-bake: the bake settings of {module}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A map by places in the area, which the bake only looks up: its hasher is
+/// much faster than the standard one's, and the lookups are the same.
+type FastMap<K, V> = bevy::platform::collections::HashMap<K, V>;
+
+/// Runs `kjk detail-bake --serve`: a bake that stays open for its module,
+/// so that each bake after the first reuses what did not change
+/// (`gpu::Kept`). It reads one request a line on its input and answers each
+/// with one line (`studio_core::bake_serve`). The options are those of the
+/// command line. It writes that it is ready first, and ends at the end of
+/// its input or at a request to quit.
+///
+/// Each request bakes what a bake of its own would bake. Before a request
+/// the bake reads the print of what it was opened from (`OpenedFrom`): the
+/// profile's file, `profile_path`, and every file of the profile's mods.
+/// When the print changed, such as after kjk Studio saved a moved panel, it
+/// opens the install, the module and its mods again (`open_settled`), and
+/// keeps nothing. It keeps nothing after a request that failed either, so a
+/// lost graphics card is opened again for the next request.
+pub fn serve(
+    discovery: &Discovery,
+    module: &str,
+    (game, profile_path): (Option<&str>, Option<&Path>),
+    options: &GpuOptions,
+) -> ExitCode {
+    use std::io::{BufRead as _, Write as _};
+    use studio_core::bake_serve::{Answer, Request, RequestLevels};
+    let module = module.to_ascii_lowercase();
+    let answer = |answer: Answer| {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(answer.line().as_bytes());
+        let _ = out.flush();
+    };
+    let mut lines = std::io::stdin().lock().lines();
+    let mut print = OpenedFrom::default();
+    let mut mods = None;
+    // A request read before the bake found that it must open again.
+    let mut pending: Option<Request> = None;
+    let mut ready = false;
+    'open: loop {
+        let opened = open_settled((&mut print, &mut mods), profile_path, || {
+            let opened = open_module(discovery, &module, (game, profile_path))?;
+            let mods = opened.0.level_data().mods.clone();
+            Ok((opened, mods))
+        });
+        let ((install, resolver, built), seen) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                answer(Answer::Failed(error));
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut reader = Reader::new(&resolver, &module);
+        let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
+        if !ready {
+            answer(Answer::Ready);
+            ready = true;
+        }
+        loop {
+            let request = match pending.take() {
+                Some(request) => request,
+                None => {
+                    let Some(Ok(line)) = lines.next() else {
+                        return ExitCode::SUCCESS;
+                    };
+                    match Request::parse(&line) {
+                        Ok(Request::Quit) => return ExitCode::SUCCESS,
+                        Ok(request) => {
+                            let now = print.of(profile_path, &install.level_data().mods);
+                            if let Some(changed) = first_changed(&seen, &now) {
+                                outln!(
+                                    "detail-bake: {} changed, so the module is opened again",
+                                    changed.display()
+                                );
+                                pending = Some(request);
+                                continue 'open;
+                            }
+                            request
+                        }
+                        Err(error) => {
+                            answer(Answer::Failed(error));
+                            continue;
+                        }
+                    }
+                }
+            };
+            let (lights, out, levels) = match request {
+                Request::Quit => return ExitCode::SUCCESS,
+                Request::Bake {
+                    lights,
+                    out,
+                    levels,
+                } => (lights, out, levels),
+            };
+            let started = std::time::Instant::now();
+            let mut asked = options.clone();
+            match levels {
+                RequestLevels::FromOptions => {}
+                RequestLevels::File(file) => asked.levels = Some(file),
+                RequestLevels::WorkOutInto(file) => match asked.levels_of.as_mut() {
+                    Some(levels_of) => levels_of.out = Some(file),
+                    None => {
+                        answer(Answer::Failed(
+                            "the request asks for worked-out levels, and the bake was started without --levels-of".into(),
+                        ));
+                        continue;
+                    }
+                },
+            }
+            if asked.levels.is_some() && asked.levels_of.is_some() {
+                answer(Answer::Failed(
+                    "the request gives a levels file, and the bake was started with --levels-of"
+                        .into(),
+                ));
+                continue;
+            }
+            let result = bake_areas(
+                (&install, &resolver, &built, &mut reader),
+                &lights,
+                &asked,
+                &out,
+                Some(&mut kept),
+            );
+            match result {
+                Ok(()) => answer(Answer::Baked(started.elapsed().as_secs_f64())),
+                Err(error) => {
+                    answer(Answer::Failed(error));
+                    // A failed bake may leave its graphics card lost or its
+                    // kept parts half made, so the next request starts
+                    // afresh, as a bake of its own does.
+                    kept = built.areas.iter().map(|_| gpu::Kept::default()).collect();
+                }
+            }
+        }
+    }
+}
+
+/// The digest of each file that a bake was opened from, by its path.
+type Print = BTreeMap<PathBuf, blake3::Hash>;
+
+/// How many times in a row `open_settled` opens a module whose files change
+/// while it opens, before it gives up.
+const OPENINGS_MOST: usize = 5;
+
+/// Opens a module with `open`, which also returns the profile's mods, and
+/// prints the files it was opened from (`OpenedFrom`). A file that is saved
+/// while the module opens may have been read before the save or after it.
+/// The files are therefore printed before and after the opening, and the
+/// module is opened again until both prints are the same. `mods` are the
+/// profile's mods at the last opening, or `None` before the first.
+fn open_settled<T>(
+    (print, mods): (&mut OpenedFrom, &mut Option<Vec<record::ModSource>>),
+    profile_path: Option<&Path>,
+    mut open: impl FnMut() -> Result<(T, Vec<record::ModSource>), String>,
+) -> Result<(T, Print), String> {
+    let mut known = match mods.take() {
+        Some(mods) => mods,
+        None => profile_mods(profile_path)?,
+    };
+    let mut changed = PathBuf::new();
+    for _ in 0..OPENINGS_MOST {
+        let before = print.of(profile_path, &known);
+        let opened = open().map(|(opened, mods)| {
+            known = mods;
+            opened
+        });
+        let after = print.of(profile_path, &known);
+        match first_changed(&before, &after) {
+            Some(file) => changed = file.to_path_buf(),
+            None => {
+                *mods = Some(known);
+                return opened.map(|opened| (opened, after));
+            }
+        }
+    }
+    Err(format!(
+        "{} and the other files of the profile's mods changed each time the module was opened, {OPENINGS_MOST} times in a row",
+        changed.display()
+    ))
+}
+
+/// The profile at `path`, or `None` without a path.
+fn read_profile(path: Option<&Path>) -> Result<Option<LoadedProfile>, String> {
+    path.map(|path| {
+        LoadedProfile::from_file(path)
+            .map_err(|error| format!("the profile {}: {error}", path.display()))
+    })
+    .transpose()
+}
+
+/// The mods of the profile at `path`, in load order, as the install opened
+/// with it lists them (`LevelData::mods`).
+fn profile_mods(path: Option<&Path>) -> Result<Vec<record::ModSource>, String> {
+    let Some(loaded) = read_profile(path)? else {
+        return Ok(Vec::new());
+    };
+    (loaded.solved_mods.iter())
+        .map(|solved| loaded.sources.get(&solved.root))
+        .collect()
+}
+
+/// The install of `module`, its resolver and the module, as a bake of its
+/// own opens them, with the profile read from `profile_path`.
+fn open_module(
+    discovery: &Discovery,
+    module: &str,
+    (game, profile_path): (Option<&str>, Option<&Path>),
+) -> Result<(Arc<Install>, Resolver, ModuleIr), String> {
+    let profile = read_profile(profile_path)?;
+    let (_game, install) = install_with(discovery, module, game, profile.as_ref())?;
+    let resolver = install.resolver(Some(module))?;
+    let built = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|error| format!("{error:?}"))?;
+    Ok((install, resolver, built))
+}
+
+/// The print of what a bake that stays open was opened from, besides the
+/// game's own files: the profile's file and each file of the profile's
+/// mods, by their bytes. kjk Studio writes every file of its project when it
+/// saves, so a file's time alone would change at each bake. A file is read
+/// again when its revision (`FileStamp`) changed, or when it was last read
+/// within `SETTLED` of a change. An area file is printed without its placed
+/// lights, which come with each request's dump of the lights. Files and
+/// folders whose names start with a dot, such as kjk Studio's own
+/// `.kjk-studio`, are left out. So are the kept bakes in a mod's `bakes/`,
+/// which a bake never reads.
+#[derive(Default)]
+struct OpenedFrom {
+    known: HashMap<PathBuf, KnownFile>,
+}
+
+/// A file as `OpenedFrom` last read it.
+#[derive(Clone, Copy)]
+struct KnownFile {
+    stamp: FileStamp,
+    /// Whether the file had not changed for `SETTLED` when it was read.
+    settled: bool,
+    digest: Option<blake3::Hash>,
+}
+
+/// How long a file must have been left alone before its digest is used again
+/// for the same `FileStamp`. Some file systems store times in steps of two
+/// seconds, so two saves in one step can have the same stamp.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What tells that a file changed without reading it: its size, its time of
+/// change, and on Unix its inode and the time its entry last changed. A tool
+/// that writes a file and then sets its time of change back still changes
+/// the entry's time.
+#[derive(Clone, Copy, PartialEq)]
+struct FileStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    entry: (u64, i64, i64),
+}
+
+impl FileStamp {
+    fn of(meta: Option<&std::fs::Metadata>) -> FileStamp {
+        #[cfg(unix)]
+        let entry = meta.map_or((0, 0, 0), |meta| {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.ino(), meta.ctime(), meta.ctime_nsec())
+        });
+        #[cfg(not(unix))]
+        let entry = (0, 0, 0);
+        FileStamp {
+            size: meta.map_or(0, std::fs::Metadata::len),
+            modified: meta.and_then(|meta| meta.modified().ok()),
+            entry,
+        }
+    }
+
+    /// Whether the file had not changed for `SETTLED` at `now`.
+    fn settled(&self, now: std::time::SystemTime) -> bool {
+        let (_, seconds, nanoseconds) = self.entry;
+        let entry = std::time::UNIX_EPOCH
+            + std::time::Duration::new(seconds.max(0) as u64, nanoseconds.max(0) as u32);
+        (self.modified)
+            .and_then(|modified| now.duration_since(modified.max(entry)).ok())
+            .is_some_and(|age| age >= SETTLED)
+    }
+}
+
+impl OpenedFrom {
+    /// The digest of each file of the profile at `profile` and of the mods
+    /// `mods` now, by its path. An area file that holds nothing the bake
+    /// reads counts as no file. A mod's `mod.toml` is compared without its
+    /// capabilities (`studio_core::bake_print::manifest_print`).
+    fn of(&mut self, profile: Option<&Path>, mods: &[record::ModSource]) -> Print {
+        let mut files: Vec<PathBuf> = profile.map(Path::to_path_buf).into_iter().collect();
+        let mut manifests: Vec<PathBuf> = Vec::new();
+        let mut area_folders: Vec<PathBuf> = Vec::new();
+        for source in mods {
+            match source {
+                record::ModSource::Dir(root) => {
+                    files_under(root, 0, &mut files);
+                    manifests.push(root.join("mod.toml"));
+                    area_folders.push(root.join("areas"));
+                }
+                record::ModSource::Archive(archive) => {
+                    files.extend(archive.source_path().map(Path::to_path_buf));
+                }
+            }
+        }
+        let mut known = HashMap::new();
+        let mut digests = BTreeMap::new();
+        let is_area_file = |file: &Path| {
+            file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                && file.parent().is_some_and(|folder| area_folders.iter().any(|areas| areas == folder))
+        };
+        for file in files {
+            let now = std::time::SystemTime::now();
+            let stamp = FileStamp::of(std::fs::metadata(&file).ok().as_ref());
+            let known_file = (self.known.get(&file)).filter(|known| known.settled && known.stamp == stamp);
+            let digest = match known_file {
+                Some(known) => known.digest,
+                None => match std::fs::read(&file) {
+                    Ok(bytes) if manifests.contains(&file) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match studio_core::bake_print::manifest_print(&text) {
+                            Some(print) => Some(blake3::hash(print.as_bytes())),
+                            None => Some(blake3::hash(&bytes)),
+                        }
+                    }
+                    Ok(bytes) if is_area_file(&file) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match studio_core::bake_print::area_file_print(&text) {
+                            Some(print) if print.is_empty() => None,
+                            Some(print) => Some(blake3::hash(print.as_bytes())),
+                            None => Some(blake3::hash(&bytes)),
+                        }
+                    }
+                    Ok(bytes) => Some(blake3::hash(&bytes)),
+                    Err(_) => Some(blake3::hash(b"a file that does not read")),
+                },
+            };
+            if let Some(digest) = digest {
+                digests.insert(file.clone(), digest);
+            }
+            let settled = stamp.settled(now);
+            known.insert(file, KnownFile { stamp, settled, digest });
+        }
+        self.known = known;
+        digests
+    }
+}
+
+/// The first file whose digest differs between `before` and `now`, or that
+/// only one of them has (`OpenedFrom::of`).
+fn first_changed<'a>(before: &'a Print, now: &'a Print) -> Option<&'a Path> {
+    let gone = before.iter().find(|(file, digest)| now.get(*file) != Some(*digest));
+    let new = now.keys().find(|file| !before.contains_key(*file));
+    gone.map(|(file, _)| file.as_path()).or(new.map(PathBuf::as_path))
+}
+
+/// Every file under the folder `folder` of a mod, into `files`, but for those
+/// whose names start with a dot and those in the `bakes` folder of the mod's
+/// root, where `depth` is 0. It goes at most 16 folders deep.
+fn files_under(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let kept_bakes = depth == 0 && name.eq_ignore_ascii_case("bakes");
+        if kept_bakes || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < 16 {
+                files_under(&path, depth + 1, files);
+            }
+        } else {
+            files.push(path);
+        }
+    }
+}
+
+/// Bakes each area of the module `built` from the lights in `lights` into
+/// `out`, reusing what `kept` holds for each area. Without `kept`, as in a
+/// bake of its own, each area keeps nothing, and what it made is let go
+/// before the next area is baked.
+fn bake_areas(
+    (install, resolver, built, reader): (&Install, &Resolver, &ModuleIr, &mut Reader),
+    lights: &Path,
+    options: &GpuOptions,
+    out: &Path,
+    mut kept: Option<&mut [gpu::Kept]>,
+) -> Result<(), String> {
     // A light that reaches farther than `FAR_LIGHT` is no lamp of a room.
     let (far, fitted): (Vec<Fitted>, Vec<Fitted>) =
         read_fitted(lights)?.into_iter().partition(|light| light.radius > FAR_LIGHT);
-    let _ = SWITCHED.set(read_switched(lights)?);
-    for area in &built.areas {
+    set_switched(read_switched(lights)?);
+    // Each area adds its rooms' levels to the levels file (`gpu::bake_lights`).
+    if let Some(path) = options
+        .levels_of
+        .as_ref()
+        .and_then(|levels_of| levels_of.out.as_ref())
+        && path.exists()
+    {
+        std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &built.name);
+    for (number, area) in built.areas.iter().enumerate() {
         let folder = out.join(&area.resref);
-        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let mut own = gpu::Kept::default();
+        let kept = match kept.as_deref_mut().and_then(|kept| kept.get_mut(number)) {
+            Some(kept) => kept,
+            None => &mut own,
+        };
         let report = gpu::bake_lights(
-            (&mut reader, &resolver, install.level_data()),
-            area,
+            (reader, resolver, install.level_data()),
+            (&built.name, area),
             (&fitted, &far),
             options,
             &folder,
+            kept,
         )?;
+        drop(own);
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
         // Each set the bake wrote gets the fingerprint of the files it was
         // made from, so that the game shows it only over those files. Each
-        // set's exact lines name the lightmaps of its own PNGs.
-        let current = kjk_game::bake_fingerprint::current(&resolver, area);
-        for set in [folder.clone(), folder.join("a"), folder.join("b")] {
+        // set's exact lines name the lightmaps of its own PNGs. A bake of
+        // set `b` alone leaves an older set `a` in the same folder as it
+        // was, with its own fingerprint (`--stamp` stamps it again).
+        let current = kjk_game::bake_fingerprint::current_drawn(resolver, area, &area_data);
+        let written = match options.b_only {
+            true => vec![folder.join("b")],
+            false => vec![folder.clone(), folder.join("a"), folder.join("b")],
+        };
+        for set in written {
             if holds_lightmaps(&set) {
                 stamp_set(&set, &current)?;
             }
         }
         outln!("wrote into {}", folder.display());
+    }
+    // A module none of whose rooms has a level to work out fails, as the
+    // measuring run of `tools/light-kinds/rebake.sh` does.
+    if let Some(levels_of) = &options.levels_of
+        && let Some(path) = &levels_of.out
+    {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !text.lines().any(|line| !line.starts_with('#') && !line.trim().is_empty()) {
+            return Err(format!(
+                "no room of {} has a {} level, so the bake has no level to aim at",
+                built.name, levels_of.of
+            ));
+        }
     }
     Ok(())
 }
@@ -288,9 +780,12 @@ fn print_or_stamp(
 ) -> Result<(), String> {
     let (_game, install) = install_with(discovery, module, game, profile)?;
     let resolver = install.resolver(Some(module))?;
-    let built = ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
-    let prints: Vec<kjk_game::bake_fingerprint::Current> =
-        (built.areas.iter()).map(|area| kjk_game::bake_fingerprint::current(&resolver, area)).collect();
+    let built = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|error| format!("{error:?}"))?;
+    let area_data = kjk_game::area_data::AreaData::load(install.level_data(), module);
+    let prints: Vec<kjk_game::bake_fingerprint::Current> = (built.areas.iter())
+        .map(|area| kjk_game::bake_fingerprint::current_drawn(&resolver, area, &area_data))
+        .collect();
     for kjk_game::bake_fingerprint::Current { print, .. } in &prints {
         outln!(
             "area {} format {} rooms {} placeables {}",
@@ -326,6 +821,7 @@ fn print_or_stamp(
 
 /// A lightmap as stored: its colours and its alpha from 0 to 1, rows in
 /// stored order.
+#[derive(Clone)]
 struct Stored {
     name: String,
     width: usize,
@@ -339,9 +835,16 @@ struct Stored {
     /// whose level it takes, and its line of `props.txt`
     /// (`project_props::baked_line`). `None` for a room's.
     prop: Option<PropMap>,
+    /// The room a new lightmap of a room's replacement belongs to
+    /// (`new_lightmaps`), whose level it takes. Its name, such as
+    /// `m18aa_01a_tr`, need not start with the room's. `None` for a
+    /// lightmap of the game files, whose room its name gives
+    /// (`room_of_name`).
+    room: Option<String>,
 }
 
 /// What the bake knows of a prop's lightmap (`Stored::prop`).
+#[derive(Clone)]
 struct PropMap {
     /// The room the prop stands in, as `room_of_name` names it.
     room: String,
@@ -413,6 +916,7 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         clamp: texture.facts.clamp,
         scale: SCALE,
         prop: None,
+        room: None,
     })
 }
 
@@ -468,28 +972,126 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
     Some((colour, coverage))
 }
 
-/// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
-/// mip (`0.0..=1.0`). Matches `game_render::material`: textures with an envmap or
-/// bumpmap repurpose their alpha channel as a reflectivity mask rather than
-/// transparency, so they stay solid (`1.0`). Non-alpha formats are also solid,
-/// whereas additive, decal, and translucent water (`wateralpha < 1.0`) surfaces
-/// are non-occluding (`0.0`).
+/// The stored texels a new lightmap of a room's replacement stands on
+/// (`kjk_game::replacement::new_lightmaps`), by name: the light its mesh
+/// showed before, everywhere. That is the mean of the lightmap of the mesh
+/// it takes the place of, when that mesh had one, such as a tree's trunk,
+/// else the mesh's own glow. Its size gives one stored texel to about
+/// `NEW_TEXEL_M` of its surfaces, as its meshes spread over it, or to
+/// `TRUNK_TEXEL_M` when it holds a generated trunk
+/// (`kjk_game::replacement::generated_trunks`).
+fn new_lightmaps(
+    resolver: &Resolver,
+    objects: &[room_lights::Object],
+    drawn: &[Option<std::sync::Arc<Vec<MeshIr>>>],
+    trunks: &[Option<std::sync::Arc<Vec<Option<kjk_game::replacement::Trunk>>>>],
+) -> HashMap<String, Stored> {
+    let mut out = HashMap::new();
+    for ((object, drawn), trunks) in objects.iter().zip(drawn).zip(trunks) {
+        let Some(drawn) = drawn else {
+            continue;
+        };
+        // The room, as the first lightmap it is drawn with names it, as
+        // `texels` names it for the room's placeables.
+        let room = (drawn.iter())
+            .filter(|mesh| mesh.skin.is_none() && mesh.uv2.len() == mesh.positions.len())
+            .find_map(|mesh| mesh.lightmap.as_deref())
+            .map_or_else(
+                || object.model.ir.name.to_ascii_lowercase(),
+                |name| room_of_name(&name.to_ascii_lowercase()),
+            );
+        for new in kjk_game::replacement::new_lightmaps(&object.model.ir, drawn) {
+            let (mut world, mut uv) = (0.0f32, 0.0f32);
+            let mut holds_trunk = false;
+            for (index, mesh) in (drawn.iter().enumerate())
+                .filter(|(_, mesh)| mesh.lightmap.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&new.name)))
+            {
+                holds_trunk |= trunks.as_deref().is_some_and(|trunks| trunks.get(index).is_some_and(Option::is_some));
+                for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                    let p = |i: u32| mesh.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                    let t = |i: u32| mesh.uv2.get(i as usize).map(|t| Vec2::from_array(*t));
+                    let (Some(pa), Some(pb), Some(pc), Some(ta), Some(tb), Some(tc)) = (p(a), p(b), p(c), t(a), t(b), t(c)) else {
+                        continue;
+                    };
+                    world += (pb - pa).cross(pc - pa).length();
+                    uv += ((tb - ta).perp_dot(tc - ta)).abs();
+                }
+            }
+            let metres = if uv > 0.0 { (world / uv).sqrt() } else { 0.0 };
+            let texel = if holds_trunk {
+                TRUNK_TEXEL_M
+            } else {
+                NEW_TEXEL_M
+            };
+            let side = ((metres / texel).ceil() as usize)
+                .next_power_of_two()
+                .clamp(NEW_SIDE_LEAST, NEW_SIDE_MOST);
+            let stood_for = (new.stands_for.as_deref())
+                .and_then(|name| TextureIr::from_texture(&resolver.texture(name)?, None));
+            let [r, g, b] = new.fallback(stood_for.as_ref());
+            out.entry(new.name.clone()).or_insert(Stored {
+                name: new.name,
+                width: side,
+                height: side,
+                texels: vec![[r, g, b, 1.0]; side * side],
+                clamp: true,
+                scale: SCALE,
+                prop: None,
+                room: Some(room.clone()),
+            });
+        }
+    }
+    out
+}
+const NEW_TEXEL_M: f32 = 1.0;
+/// A stored texel of a lightmap that holds a generated trunk: 16 cm, so
+/// that the bake's texels, `SCALE` to a side of it, are 4 cm and keep the
+/// dark between the buttresses sharp.
+const TRUNK_TEXEL_M: f32 = 0.16;
+
+const NEW_SIDE_LEAST: usize = 32;
+const NEW_SIDE_MOST: usize = 512;
+
+/// Whether light passes a texture with `facts` everywhere, whatever its alpha
+/// is. That is a texture the game adds to what lies behind it, and translucent
+/// water (`wateralpha < 1.0`).
+fn passes_light(facts: &TextureFacts) -> bool {
+    facts.blending == Blending::Additive || facts.water_alpha.is_some_and(|a| a < 1.0)
+}
+
+/// Whether the alpha of a texture with `facts` says how much it covers. As in
+/// `game_render::material`, a texture with an envmap or a bumpmap uses its
+/// alpha as a reflectivity mask instead, so it is solid, and so is a texture
+/// with no alpha.
+fn alpha_covers(facts: &TextureFacts) -> bool {
+    facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none()
+}
+
+/// How opaque a texture with `facts` is for lightmap occlusion, given the raw
+/// mean alpha of its mip (`0.0..=1.0`). It is 0 for a texture that light
+/// passes (`passes_light`) and for a decal, the mean alpha where the alpha
+/// says how much the texture covers (`alpha_covers`), and 1 otherwise.
 fn effective_coverage(facts: &TextureFacts, mean_alpha: f32) -> f32 {
-    if facts.blending == Blending::Additive
-        || facts.decal
-        || facts.water_alpha.is_some_and(|a| a < 1.0)
-    {
+    if passes_light(facts) || facts.decal {
         0.0
-    } else if facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none() {
+    } else if alpha_covers(facts) {
         mean_alpha
     } else {
         1.0
     }
 }
 
-/// The mean colour of a texture in linear light, from a small level, and
-/// its effective occlusion coverage (`effective_coverage`).
-fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
+/// Whether a pixel of alpha `alpha` stops light on a mesh with no lightmap
+/// whose texture has `facts`. A decal is judged by its own alpha here. The
+/// light panels of The Sith Lords are such meshes. Their textures are decals
+/// with no alpha, the game draws them solid, and they stop light everywhere.
+fn stops_light(facts: &TextureFacts, alpha: u8) -> bool {
+    !passes_light(facts) && (!alpha_covers(facts) || alpha >= 128)
+}
+
+/// A texture's facts and the pixels of its largest level with at most
+/// `side` pixels to a side: its width, its height and its RGBA bytes.
+fn texture_level(resolver: &Resolver, name: &str, side: usize) -> Option<(TextureIr, usize, usize, Vec<u8>)> {
     let texture = TextureIr::from_texture(&resolver.texture(name)?, None)?;
     let size = |level: usize| {
         (
@@ -498,7 +1100,7 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
         )
     };
     let level = (0..texture.mips.len())
-        .find(|&level| size(level).0.max(size(level).1) <= 16)
+        .find(|&level| size(level).0.max(size(level).1) <= side)
         .or(texture.mips.len().checked_sub(1))?;
     let (width, height) = size(level);
     let data = &texture.mips[level];
@@ -508,6 +1110,13 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
+    Some((texture, width, height, rgba))
+}
+
+/// The mean colour of a texture in linear light, from a small level, and
+/// its effective occlusion coverage (`effective_coverage`).
+fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
+    let (texture, width, height, rgba) = texture_level(resolver, name, 16)?;
     let mut sum = Vec3::ZERO;
     let mut alpha = 0.0f32;
     let mut count = 0.0f32;
@@ -527,12 +1136,78 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
     Some((sum / count, coverage))
 }
 
+/// The cells along each side of a triangle's mask of solid places
+/// (`Facts::solid`), `MASK_SIDE` squared in all. 121 cells fit the
+/// mask's 128 bits.
+const MASK_SIDE: usize = 11;
+/// The most pixels to a side of the texture level a mask is made from.
+const MASK_TEXTURE: usize = 128;
+
+/// The pixels where a texture is solid (`stops_light`), which `solid_mask`
+/// reads.
+struct Solid {
+    width: usize,
+    height: usize,
+    kept: Vec<bool>,
+}
+
+impl Solid {
+    /// The solid pixels of texture `name`. `None` when every pixel is solid,
+    /// so that its triangles need no mask, and when the texture does not
+    /// read.
+    fn read(resolver: &Resolver, name: &str) -> Option<Solid> {
+        let (texture, width, height, rgba) = texture_level(resolver, name, MASK_TEXTURE)?;
+        let kept: Vec<bool> = (rgba.as_chunks::<4>().0.iter().take(width * height))
+            .map(|[.., a]| stops_light(&texture.facts, *a))
+            .collect();
+        (kept.contains(&false)).then_some(Solid { width, height, kept })
+    }
+
+    fn at(&self, uv: Vec2) -> bool {
+        let x = ((uv.x * self.width as f32).floor() as i64).rem_euclid(self.width as i64);
+        let y = ((uv.y * self.height as f32).floor() as i64).rem_euclid(self.height as i64);
+        self.kept[y as usize * self.width + x as usize]
+    }
+}
+
+/// The cells of a triangle where its texture is solid, one bit for each
+/// cell of a grid of `MASK_SIDE` by `MASK_SIDE` over the weights of its
+/// second and third corners (`solid_at` in `gpu.wgsl`). `uv` is the
+/// texture's place at each corner. A cell takes the share of 16 places in
+/// it that are solid. It is set where that share is over a fixed threshold
+/// of its own, spread between 0 and 1, so a region of cells keeps its
+/// share of solid places.
+fn solid_mask(solid: &Solid, uv: [Vec2; 3]) -> [u32; 4] {
+    let mut mask = [0u32; 4];
+    for i in 0..MASK_SIDE {
+        for j in 0..MASK_SIDE {
+            let (mut inside, mut kept) = (0u32, 0u32);
+            for k in 0..16 {
+                let u = (i as f32 + (k % 4) as f32 / 4.0 + 0.125) / MASK_SIDE as f32;
+                let v = (j as f32 + (k / 4) as f32 / 4.0 + 0.125) / MASK_SIDE as f32;
+                if u + v > 1.0 {
+                    continue;
+                }
+                inside += 1;
+                kept += u32::from(solid.at(uv[0] * (1.0 - u - v) + uv[1] * u + uv[2] * v));
+            }
+            let cell = i * MASK_SIDE + j;
+            let threshold = ((cell as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / 16_777_216.0;
+            if inside > 0 && kept as f32 / inside as f32 > threshold {
+                mask[cell / 32] |= 1 << (cell % 32);
+            }
+        }
+    }
+    mask
+}
+
 /// A mesh with a lightmap whose effective coverage is under this is a layer
 /// the game draws over another by its alpha: wet sand, foam or a shore's
 /// water. It casts no shadow and walls no texel in. As a solid sheet the sand
 /// layers of unk_m41ac walled in the shore's bottom, and the bake left hard
 /// black shapes there (22 November 2026). A mesh with no lightmap, such as
-/// leaves, still casts its shadow. Surfaces whose alpha is an envmap/bumpmap
+/// leaves, still casts its shadow, where its texture is solid
+/// (`Facts::solid`). Surfaces whose alpha is an envmap/bumpmap
 /// reflectivity mask have `effective_coverage == 1.0` so solid panels never
 /// leave holes in baked shadows.
 const LAYER_ALPHA: f32 = 0.9;
@@ -554,6 +1229,14 @@ struct Facts {
     /// The prop it belongs to, by its number among `Texels::props`.
     /// `None` for a room's or a placeable's.
     prop: Option<u32>,
+    /// Whether it is a placeable's that blocks rays (`occluders`).
+    placeable: bool,
+    /// The cells where its texture is solid (`solid_mask`), for a room
+    /// mesh with no lightmap whose texture has see-through pixels and an
+    /// effective coverage under `LAYER_ALPHA`, such as a shrub's leaves. A
+    /// ray toward a light, the sun or the sky passes it elsewhere. `None`
+    /// for a triangle that is solid all over.
+    solid: Option<[u32; 4]>,
 }
 
 /// A placeable with a mesh the bake may light
@@ -796,15 +1479,20 @@ fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
 /// reads every room. A bake without one leaves them out as before: there
 /// such a room is a backdrop outside a window.
 ///
+/// The rooms of `sky_rooms` are left out, walkable or not: they are the
+/// area's sky.
+///
 /// The placeables of `occluders` block rays as well. Their triangles have no
 /// lightmap, so a bounce ray that meets one takes the light at the
 /// triangle's middle, as it does from a room's mesh with no lightmap.
+#[allow(clippy::too_many_arguments)]
 fn texels(
     reader: &mut Reader,
     resolver: &Resolver,
     level_data: &LevelData,
     area: &AreaIr,
     every_room: bool,
+    sky_rooms: &[String],
     occluders: &[&Still],
     binding_most: usize,
 ) -> Result<Texels, String> {
@@ -815,6 +1503,7 @@ fn texels(
 
     let mut unwalked: Vec<String> = Vec::new();
     let mut albedos: HashMap<String, (Vec3, f32)> = HashMap::new();
+    let mut solids: HashMap<String, Option<Solid>> = HashMap::new();
     let mut maps: Vec<Stored> = Vec::new();
     let mut map_of: BTreeMap<String, Option<usize>> = BTreeMap::new();
     let mut claims: Vec<Vec<Option<Claim>>> = Vec::new();
@@ -828,9 +1517,29 @@ fn texels(
     // The room each room of the layout is, by its first lightmap's name
     // (`room_of_name`).
     let mut room_names: Vec<Option<String>> = vec![None; walkable.len()];
+    // A room is baked as the game draws it: with its replacement from the
+    // profile's mods, when it has one (`kjk_game::replacement`).
+    let area_data = kjk_game::area_data::AreaData::load(level_data, reader.module());
+    let drawn: Vec<Option<std::sync::Arc<Vec<MeshIr>>>> = (objects.iter())
+        .map(|object| match object.owner {
+            Owner::Room(_) => kjk_game::replacement::draw_meshes(&area_data, &object.model.ir, true),
+            _ => None,
+        })
+        .collect();
+    let meshes_of = |number: usize| -> &[MeshIr] {
+        drawn[number].as_deref().map_or(&objects[number].model.ir.meshes[..], |meshes| &meshes[..])
+    };
+    let trunks: Vec<_> = (objects.iter())
+        .map(|object| match object.owner {
+            Owner::Room(_) => kjk_game::replacement::generated_trunks(&area_data, &object.model.ir),
+            _ => None,
+        })
+        .collect();
+    let new_maps = new_lightmaps(resolver, objects, &drawn, &trunks);
     let walkable_boxes: Vec<(Vec3, Vec3)> = objects
         .iter()
-        .filter_map(|object| {
+        .enumerate()
+        .filter_map(|(number, object)| {
             let Owner::Room(room) = object.owner else {
                 return None;
             };
@@ -841,7 +1550,7 @@ fn texels(
             let mut low = Vec3::splat(f32::MAX);
             let mut high = Vec3::splat(f32::MIN);
             let mut any = false;
-            for mesh in ir.meshes.iter().filter(|mesh| mesh.skin.is_none()) {
+            for mesh in meshes_of(number).iter().filter(|mesh| mesh.skin.is_none()) {
                 let node = multiply(&object.frame, &ir.nodes[mesh.node].world);
                 for p in &mesh.positions {
                     let wp = Vec3::from_array(room_lights::apply(&node, *p));
@@ -856,18 +1565,17 @@ fn texels(
     let boxes_overlap = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
         a.0.cmple(b.1).all() && a.1.cmpge(b.0).all()
     };
-    for object in objects {
+    for (number, object) in objects.iter().enumerate() {
         let Owner::Room(room) = object.owner else {
             continue;
         };
-        let lightmapped = || object.model.ir.meshes.iter().any(|mesh| mesh.lightmap.is_some());
+        let lightmapped = || meshes_of(number).iter().any(|mesh| mesh.lightmap.is_some());
         let overlaps_walkable = || {
             let ir = &object.model.ir;
             let mut low = Vec3::splat(f32::MAX);
             let mut high = Vec3::splat(f32::MIN);
             let mut any = false;
-            for mesh in ir
-                .meshes
+            for mesh in meshes_of(number)
                 .iter()
                 .filter(|mesh| mesh.skin.is_none() && mesh.lightmap.is_some())
             {
@@ -883,16 +1591,17 @@ fn texels(
                 .iter()
                 .any(|&wbox| boxes_overlap((low, high), wbox))
         };
-        if !walkable[room] && !((every_room || overlaps_walkable()) && lightmapped()) {
+        let is_sky = sky_rooms.iter().any(|name| name.eq_ignore_ascii_case(&object.model.ir.name));
+        if is_sky || (!walkable[room] && !((every_room || overlaps_walkable()) && lightmapped())) {
             unwalked.extend(
-                (object.model.ir.meshes.iter())
+                (meshes_of(number).iter())
                     .filter_map(|mesh| mesh.lightmap.as_deref())
                     .map(str::to_ascii_lowercase),
             );
             continue;
         }
         let ir = &object.model.ir;
-        for (index, mesh) in ir.meshes.iter().enumerate() {
+        for (index, mesh) in meshes_of(number).iter().enumerate() {
             if mesh.skin.is_some() {
                 continue;
             }
@@ -921,8 +1630,8 @@ fn texels(
                 });
             // A lamp that the game switches on glows too, on its tubes
             // alone (`SWITCHED_TUBES`).
-            let switched = (SWITCHED.get())
-                .and_then(|switched| switched.get(&(ir.name.to_ascii_lowercase(), index)))
+            let switched = (SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref())
+                .and_then(|switched| switched.get(&(ir.name.to_ascii_lowercase(), index)).copied())
                 .map_or(0.0, |share| share * SWITCHED_TUBES);
             let glow = (Vec3::from_array(mesh.self_illum).max(Vec3::ZERO))
                 .max(Vec3::splat(switched))
@@ -939,7 +1648,10 @@ fn texels(
                         room_names[room] = Some(room_of_name(&name.to_ascii_lowercase()));
                     }
                     *map_of.entry(name.to_ascii_lowercase()).or_insert_with(|| {
-                        let stored = read_stored(resolver, name)?;
+                        let stored = match new_maps.get(&name.to_ascii_lowercase()) {
+                            Some(new) => new.clone(),
+                            None => read_stored(resolver, name)?,
+                        };
                         claims.push(Vec::new());
                         densities.push((0.0, 0.0));
                         maps.push(stored);
@@ -958,6 +1670,14 @@ fn texels(
                 && mesh.alpha >= 0.99
                 && !layer
                 && (mesh.texture.is_some() || mesh.lightmap.is_some());
+            let solid = (mesh.texture.as_deref())
+                .filter(|_| opaque && mesh.lightmap.is_none() && coverage < LAYER_ALPHA)
+                .filter(|_| mesh.uv1.len() == mesh.positions.len())
+                .and_then(|name| {
+                    (solids.entry(name.to_ascii_lowercase()))
+                        .or_insert_with(|| Solid::read(resolver, name))
+                        .as_ref()
+                });
             for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
                 let corner = |i: u32| world.get(i as usize).copied();
                 let (Some(pa), Some(pb), Some(pc)) = (corner(a), corner(b), corner(c)) else {
@@ -986,6 +1706,8 @@ fn texels(
                         glow: colour * glow,
                         mesh: mesh_number,
                         prop: None,
+                        placeable: false,
+                        solid: solid.map(|solid| solid_mask(solid, [a, b, c].map(|i| Vec2::from_array(mesh.uv1[i as usize])))),
                     });
                 }
                 let Some(map) = map else {
@@ -1055,6 +1777,8 @@ fn texels(
                     glow: colour * glow,
                     mesh: mesh_number,
                     prop: None,
+                    placeable: true,
+                    solid: None,
                 });
             }
         }
@@ -1095,7 +1819,14 @@ fn texels(
             normals,
         );
     }
-    let grass = grass_texels(resolver, area, objects, walkable, &mut maps, &mut map_of, &mut claims);
+    let grass = grass_texels(
+        resolver,
+        area,
+        (objects, walkable, sky_rooms),
+        &mut maps,
+        &mut map_of,
+        &mut claims,
+    );
     if maps.is_empty() {
         return Err(format!("{}: no lightmap on a room", area.resref));
     }
@@ -1220,6 +1951,7 @@ fn prop_texels(
                 room,
                 line: project_props::baked_line(prop, &name),
             }),
+            room: None,
         });
         claims.push(Vec::new());
         densities.push((0.0, 0.0));
@@ -1270,6 +2002,8 @@ fn prop_texels(
                         glow: Vec3::ZERO,
                         mesh: mesh_number,
                         prop: Some(number),
+                        placeable: false,
+                        solid: None,
                     });
                 }
                 let stored = &maps[map];
@@ -1397,8 +2131,7 @@ const GRASS_LIFT: f32 = 0.1;
 fn grass_texels(
     resolver: &Resolver,
     area: &AreaIr,
-    objects: &[room_lights::Object],
-    walkable: &[bool],
+    (objects, walkable, sky_rooms): (&[room_lights::Object], &[bool], &[String]),
     maps: &mut Vec<Stored>,
     map_of: &mut BTreeMap<String, Option<usize>>,
     claims: &mut Vec<Vec<Option<Claim>>>,
@@ -1416,7 +2149,10 @@ fn grass_texels(
         let Owner::Room(room) = object.owner else {
             continue;
         };
-        if !walkable[room] {
+        // A sky room is not baked (`texels`), and neither is the grass on it.
+        let is_sky =
+            (sky_rooms.iter()).any(|name| name.eq_ignore_ascii_case(&object.model.ir.name));
+        if !walkable[room] || is_sky {
             continue;
         }
         let Ok(Some(model)) = crate::viewer::parsed(resolver, &area.rooms[room].model) else {
@@ -1565,7 +2301,23 @@ struct Fitted {
 /// them to glow (`fitted_lights::switched_on`), from the `switched` lines of
 /// the file that `--lights` names: how much each shines, by its model's
 /// name in lower case and the number of its mesh.
-static SWITCHED: std::sync::OnceLock<HashMap<(String, usize), f32>> = std::sync::OnceLock::new();
+/// A bake that stays open sets them again for each bake.
+static SWITCHED: std::sync::Mutex<Option<HashMap<(String, usize), f32>>> = std::sync::Mutex::new(None);
+
+fn set_switched(switched: HashMap<(String, usize), f32>) {
+    *SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(switched);
+}
+
+/// The switched lamps as they are set now, in a fixed order, so that two
+/// bakes can tell whether they are the same.
+fn switched_now() -> Vec<((String, usize), u32)> {
+    let mut switched: Vec<((String, usize), u32)> = (SWITCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter())
+        .flatten()
+        .map(|(key, share)| (key.clone(), share.to_bits()))
+        .collect();
+    switched.sort();
+    switched
+}
 /// How much of a switched lamp's mesh glows: its tubes do, and its housing
 /// does not. The game shows the glow on the mesh's bright texels alone.
 const SWITCHED_TUBES: f32 = 0.5;
@@ -1665,12 +2417,12 @@ fn room_lights_falloff(distance: f32, radius: f32) -> f32 {
 /// The lights near each cell of `LIGHT_CELL` metres.
 struct LightGrid<'l> {
     lights: &'l [Fitted],
-    cells: HashMap<IVec3, Vec<u32>>,
+    cells: FastMap<IVec3, Vec<u32>>,
 }
 
 impl<'l> LightGrid<'l> {
     fn new(lights: &'l [Fitted]) -> LightGrid<'l> {
-        let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
+        let mut cells: FastMap<IVec3, Vec<u32>> = FastMap::default();
         for (index, light) in lights.iter().enumerate() {
             let reach = Vec3::splat(light.radius + light.half);
             let low = ((light.at - reach) / LIGHT_CELL).floor().as_ivec3();
@@ -1703,39 +2455,94 @@ fn stored_level(light: Vec3) -> Vec3 {
 /// A value for each new texel of each lightmap, where it has one.
 type Field = Vec<Vec<Option<Vec3>>>;
 
-/// Gives each texel without a value the mean of its neighbours that have
-/// one, a ring at a time, `FILL_RINGS` times at most.
-fn fill(field: &mut [Option<Vec3>], w: usize, h: usize) {
-    for _ in 0..FILL_RINGS {
-        let before = field.to_vec();
-        let mut any = false;
-        for y in 0..h {
-            for x in 0..w {
-                if before[y * w + x].is_some() {
-                    continue;
-                }
-                let (mut sum, mut count) = (Vec3::ZERO, 0.0f32);
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
-                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                            continue;
-                        }
-                        if let Some(value) = before[ny as usize * w + nx as usize] {
-                            sum += value;
-                            count += 1.0;
-                        }
+/// Runs `work` for each of `count` items on all cores, an item to a thread
+/// at a time, and gives the first error.
+fn each_parallel(count: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(1, count.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let item = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if item >= count {
+                        return;
+                    }
+                    if let Err(error) = work(item) {
+                        failed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert(error);
                     }
                 }
-                if count > 0.0 {
-                    field[y * w + x] = Some(sum / count);
-                    any = true;
-                }
-            }
+            });
         }
-        if !any {
+    });
+    match failed.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Gives each texel without a value the mean of its neighbours that have
+/// one, a ring at a time, `FILL_RINGS` times at most. Each round reads the
+/// field as the last round left it, so its rows are filled on all cores at
+/// once, with the same result as one row after the other.
+fn fill(field: &mut [Option<Vec3>], w: usize, h: usize) {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).max(1);
+    let rows = h.div_ceil(threads).max(1);
+    let mut next = field.to_vec();
+    let mut before: &mut [Option<Vec3>] = field;
+    let mut after: &mut [Option<Vec3>] = &mut next;
+    let mut rounds = 0;
+    for _ in 0..FILL_RINGS {
+        let any = std::sync::atomic::AtomicBool::new(false);
+        let read: &[Option<Vec3>] = before;
+        std::thread::scope(|scope| {
+            for (block, out) in after.chunks_mut(rows * w).enumerate() {
+                let any = &any;
+                scope.spawn(move || {
+                    let first = block * rows;
+                    for (row, out) in out.chunks_mut(w).enumerate() {
+                        let y = first + row;
+                        for (x, slot) in out.iter_mut().enumerate() {
+                            *slot = read[y * w + x];
+                            if slot.is_some() {
+                                continue;
+                            }
+                            let (mut sum, mut count) = (Vec3::ZERO, 0.0f32);
+                            for dy in -1i64..=1 {
+                                for dx in -1i64..=1 {
+                                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                                        continue;
+                                    }
+                                    if let Some(value) = read[ny as usize * w + nx as usize] {
+                                        sum += value;
+                                        count += 1.0;
+                                    }
+                                }
+                            }
+                            if count > 0.0 {
+                                *slot = Some(sum / count);
+                                any.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if !any.into_inner() {
             break;
         }
+        std::mem::swap(&mut before, &mut after);
+        rounds += 1;
+    }
+    if rounds % 2 == 1 {
+        // The last round's field is the copy: bring it back.
+        let (filled, field): (&[Option<Vec3>], &mut [Option<Vec3>]) = (before, after);
+        field.copy_from_slice(filled);
     }
 }
 
@@ -1775,19 +2582,32 @@ fn write_sets(
     unwalked: &[String],
     folder: &Path,
     sets: &[(&str, &[Vec3], bool)],
-    (sunlit, dir_maps): (Option<&[f32]>, Option<(&[Vec3], &[f32])>),
-    stored_backdrop: bool,
+    (sunlit, dir_maps): (Option<&Field>, Option<(&[Vec3], &[f32])>),
+    (stored_backdrop, fast): (bool, bool),
 ) -> Result<(), String> {
-    let sunlit = sunlit.map(|sunlit| {
-        let values: Vec<Vec3> = sunlit.iter().map(|share| Vec3::splat(*share)).collect();
-        field_of(maps, points, counts, &values)
-    });
+    // A bake read once in the editor is written with the fastest
+    // compression. The files hold the same texels.
+    let (klm_level, png_level) = if fast {
+        (asset_odyssey::lightmap::KLM_DEFLATE_FAST, image::codecs::png::CompressionType::Fast)
+    } else {
+        (asset_odyssey::lightmap::KLM_DEFLATE, image::codecs::png::CompressionType::Best)
+    };
+    let laps = std::env::var_os("KJK_BAKE_LAPS").is_some();
+    // The counted texels of each lightmap, for its direction map.
+    let mut by_map: Vec<Vec<usize>> = vec![Vec::new(); maps.len()];
+    if dir_maps.is_some() {
+        for (index, point) in points.iter().enumerate().filter(|(index, _)| counts[*index]) {
+            by_map[point.map].push(index);
+        }
+    }
     for &(name, shown, keep_stored) in sets {
+        let started = std::time::Instant::now();
         let out = folder.join(name);
         std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         if !keep_stored {
             let raw_field = raw_field_of(maps, points, counts, shown);
-            for (number, (map, raw_values)) in maps.iter().zip(&raw_field).enumerate() {
+            each_parallel(maps.len(), |number| {
+                let (map, raw_values) = (&maps[number], &raw_field[number]);
                 let (w, h) = (map.width * map.scale, map.height * map.scale);
                 let mut pixels = Vec::with_capacity(w * h);
                 let mut valid = Vec::with_capacity(w * h);
@@ -1809,7 +2629,7 @@ fn write_sets(
                         }
                     }
                 }
-                let encoded = asset_odyssey::lightmap::encode_klm(w as u32, h as u32, &pixels, Some(&valid))
+                let encoded = asset_odyssey::lightmap::encode_klm_at(w as u32, h as u32, &pixels, Some(&valid), klm_level)
                     .map_err(|error| format!("{}: {error}", map.name))?;
                 let path = out.join(format!("{}.klm", map.name));
                 std::fs::write(&path, encoded)
@@ -1818,8 +2638,9 @@ fn write_sets(
                 if let Some((dir_vecs, dir_strengths)) = dir_maps {
                     let mut dir_px = vec![[0.0f32; 4]; w * h];
                     let mut dir_valid = vec![false; w * h];
-                    for (index, point) in points.iter().enumerate() {
-                        if counts[index] && point.map == number {
+                    for &index in &by_map[number] {
+                        let point = &points[index];
+                        {
                             let d = dir_vecs[index];
                             dir_px[point.texel] = [d.x, d.y, d.z, dir_strengths[index]];
                             dir_valid[point.texel] = true;
@@ -1867,7 +2688,7 @@ fn write_sets(
                         .map_err(|error| format!("{}: {error}", dir_path.display()))?;
                     let encoder = image::codecs::png::PngEncoder::new_with_quality(
                         std::io::BufWriter::new(file),
-                        image::codecs::png::CompressionType::Best,
+                        png_level,
                         image::codecs::png::FilterType::Adaptive,
                     );
                     image::ImageEncoder::write_image(
@@ -1879,10 +2700,12 @@ fn write_sets(
                     )
                     .map_err(|error| format!("{}: {error}", dir_path.display()))?;
                 }
-            }
+                Ok(())
+            })?;
         } else {
             let field = field_of(maps, points, counts, shown);
-            for (map, values) in maps.iter().zip(&field) {
+            each_parallel(maps.len(), |number| {
+                let (map, values) = (&maps[number], &field[number]);
                 let (w, h) = (map.width * map.scale, map.height * map.scale);
                 let mut picture = image::RgbaImage::new(w as u32, h as u32);
                 for y in 0..h {
@@ -1898,7 +2721,8 @@ fn write_sets(
                 picture
                     .save(&path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
-            }
+                Ok(())
+            })?;
         }
         if !keep_stored {
             let stored_file = out.join(kjk_game::stored_fill::STORED_FILE);
@@ -1915,6 +2739,9 @@ fn write_sets(
                 }
                 std::fs::write(&stored_file, kjk_game::stored_fill::stored_text(named))
                     .map_err(|error| format!("{}: {error}", stored_file.display()))?;
+            }
+            if laps {
+                eprintln!("  set {name}: {:.3} seconds", started.elapsed().as_secs_f64());
             }
             continue;
         }
@@ -1936,8 +2763,111 @@ fn write_sets(
                 .save(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
         }
+        if laps {
+            eprintln!("  set {name}: {:.3} seconds", started.elapsed().as_secs_f64());
+        }
     }
     Ok(())
+}
+
+/// Whether each case, given as its name, what it got and what it must get,
+/// got what it must.
+#[cfg(feature = "probes")]
+fn all_as_wanted<T: PartialEq + std::fmt::Debug>(cases: &[(&str, T, T)]) -> Result<String, String> {
+    sim::probe::check(
+        cases.iter().all(|(_, got, want)| got == want),
+        (cases.iter())
+            .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// A mod's folder made for a probe, removed when dropped.
+#[cfg(feature = "probes")]
+struct ProbeMod(PathBuf);
+
+#[cfg(feature = "probes")]
+impl ProbeMod {
+    /// The folder of the probe `name`, with one file `override/a.txt`.
+    fn new(name: &str) -> Result<ProbeMod, String> {
+        let folder = std::env::temp_dir().join(format!("kjk-open-bake-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let made = ProbeMod(folder);
+        made.save("override/a.txt", "one")?;
+        Ok(made)
+    }
+
+    fn save(&self, file: &str, text: &str) -> Result<(), String> {
+        let path = self.0.join(file);
+        (path.parent().map_or(Ok(()), std::fs::create_dir_all))
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    fn mods(&self) -> Vec<record::ModSource> {
+        vec![record::ModSource::Dir(self.0.clone())]
+    }
+}
+
+#[cfg(feature = "probes")]
+impl Drop for ProbeMod {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The print of a mod's files (`OpenedFrom`) changes when a file that a bake
+/// reads changes, also when its size stays the same right after it was
+/// read. It stays the same when a file is saved again with the same bytes,
+/// and for the kept bakes and kjk Studio's own files.
+#[cfg(feature = "probes")]
+fn an_open_bake_sees_each_file_it_reads_change() -> Result<String, String> {
+    let folder = ProbeMod::new("print")?;
+    let mods = folder.mods();
+    let mut print = OpenedFrom::default();
+    let mut before = print.of(None, &mods);
+    let mut cases = Vec::new();
+    for (name, file, text, must_change) in [
+        ("the same bytes again", "override/a.txt", "one", false),
+        ("other bytes of the same size", "override/a.txt", "two", true),
+        ("a new file", "override/b.txt", "new", true),
+        ("a kept bake", "Bakes/danm13/lm0.klm", "new", false),
+        ("a folder named bakes deeper in the mod", "override/bakes/a.txt", "new", true),
+        ("a file of kjk Studio's own", ".kjk-studio/project.toml", "new", false),
+    ] {
+        folder.save(file, text)?;
+        let now = print.of(None, &mods);
+        cases.push((name, first_changed(&before, &now).is_some(), must_change));
+        before = now;
+    }
+    all_as_wanted(&cases)
+}
+
+/// A module whose files change while it opens is opened again
+/// (`open_settled`), until they stay the same or it was opened
+/// `OPENINGS_MOST` times. Each case is whether it opened, and how often.
+#[cfg(feature = "probes")]
+fn a_module_is_opened_again_until_its_files_are_settled() -> Result<String, String> {
+    let folder = ProbeMod::new("settled")?;
+    // Opens the module while a file is saved in each of its first `saves`
+    // openings.
+    let opened = |saves: usize| {
+        let mut openings = 0;
+        let result = open_settled((&mut OpenedFrom::default(), &mut Some(folder.mods())), None, || {
+            openings += 1;
+            if openings <= saves {
+                folder.save("override/a.txt", &format!("save {openings} of {saves}"))?;
+            }
+            Ok(((), folder.mods()))
+        });
+        (result.is_ok(), openings)
+    };
+    all_as_wanted(&[
+        ("no file saved", opened(0), (true, 1)),
+        ("a file saved during the first opening", opened(1), (true, 2)),
+        ("a file saved during every opening", opened(usize::MAX), (false, OPENINGS_MOST)),
+    ])
 }
 
 #[cfg(feature = "probes")]
@@ -1986,6 +2916,10 @@ pub fn probes() -> sim::probe::Checks {
         blending: Blending::Additive,
         ..Default::default()
     };
+    let light_panel = TextureFacts {
+        decal: true,
+        ..Default::default()
+    };
 
     let c1 = effective_coverage(&envmap, 0.25);
     let c2 = effective_coverage(&bumpmap, 0.30);
@@ -1995,6 +2929,19 @@ pub fn probes() -> sim::probe::Checks {
     let c6 = effective_coverage(&ocean, 0.4);
     let c7 = effective_coverage(&decal, 0.95);
     let c8 = effective_coverage(&additive, 0.95);
+
+    // Each case's name, whether the pixel stops light, and whether it must.
+    let stopped = [
+        ("a light panel, a decal with no alpha", stops_light(&light_panel, 0), true),
+        ("a solid pixel of a decal with alpha", stops_light(&decal, 255), true),
+        ("a clear pixel of a decal with alpha", stops_light(&decal, 0), false),
+        ("a solid pixel of a layer", stops_light(&layer, 255), true),
+        ("a clear pixel of a layer", stops_light(&layer, 0), false),
+        ("a dull pixel of an envmapped wall", stops_light(&envmap, 0), true),
+        ("an added glow", stops_light(&additive, 255), false),
+        ("translucent water", stops_light(&water, 255), false),
+        ("an opaque ocean", stops_light(&ocean, 0), true),
+    ];
 
     // The scales `fit_field` leaves to square lightmaps given as (side,
     // scale), with `middles` triangles, on a card that binds at most `most`
@@ -2010,6 +2957,7 @@ pub fn probes() -> sim::probe::Checks {
                 clamp: false,
                 scale,
                 prop: None,
+                room: None,
             })
             .collect();
         fit_field("probe", &mut maps, middles, most);
@@ -2097,13 +3045,19 @@ pub fn probes() -> sim::probe::Checks {
         ),
         (
             "fit_field_counts_every_place_against_the_cards_limit",
-            check(
-                fitted.iter().all(|(_, got, want)| got == want),
-                (fitted.iter())
-                    .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ),
+            all_as_wanted(&fitted),
+        ),
+        (
+            "light_stops_at_the_pixels_the_game_draws_solid",
+            all_as_wanted(&stopped),
+        ),
+        (
+            "an_open_bake_sees_each_file_it_reads_change",
+            an_open_bake_sees_each_file_it_reads_change(),
+        ),
+        (
+            "a_module_is_opened_again_until_its_files_are_settled",
+            a_module_is_opened_again_until_its_files_are_settled(),
         ),
         (
             "texture_mean_only_weights_diffuse_by_opacity_alpha",
