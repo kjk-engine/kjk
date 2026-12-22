@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use mod_manager::bus::DEFAULT_ACTOR;
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Health, Issue};
+use mod_manager::projects::Project;
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
@@ -30,6 +31,8 @@ use mod_manager::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::mod_making::{self, NewWish, Who};
 
 /// The flags that every manager command takes.
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -532,27 +535,39 @@ fn actor_named(named: Option<String>) -> String {
     untrusted::clean(&named.unwrap_or_else(|| DEFAULT_ACTOR.to_string()))
 }
 
-/// The path `path` of a command. When an AI runs the command, the path
-/// must lie in the Downloads folder, kjk's mods folder or My mods (plan
-/// section 9.5), and the answer is the path that the check resolved. A
-/// person's command, with `--actor You`, may name any path, and it keeps
-/// the path as it is.
-pub(crate) fn contain(actor: Option<String>, path: &Path) -> mod_manager::Result<PathBuf> {
-    if caller_of(&actor_named(actor)) != Caller::Ai {
-        return Ok(path.to_path_buf());
+/// Who runs a command with the flag `--actor` set to `actor`.
+fn who(actor: Option<String>) -> Who {
+    let actor = actor_named(actor);
+    Who {
+        caller: caller_of(&actor),
+        actor,
+        session: None,
     }
-    Service::new(kjk_paths()?).check_ai_path(path)
 }
 
-/// The folder that `kjk mod new` makes. A bare mod ID, with no folder in
-/// it, names a project in My mods (`<kjk>/studio/projects/<id>`), where kjk
-/// Studio keeps its projects. Any other argument is a folder path, read
-/// from the current folder.
-pub(crate) fn new_folder(dir: &Path) -> mod_manager::Result<PathBuf> {
-    if mod_manager::bus::bare_name(dir) {
-        return Ok(kjk_paths()?.projects.join(dir));
-    }
-    Ok(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+/// `kjk mod new`.
+pub(crate) fn new_mod(
+    mut wish: NewWish,
+    actor: Option<String>,
+    json: bool,
+    profile: Option<&Path>,
+) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    let answer = target(&flags, profile).and_then(|target| {
+        wish.profile = target.profile;
+        mod_making::new_mod(&service()?, &wish, &who(actor))
+    });
+    finish(&flags, answer, |answer| {
+        let added = answer.added.as_ref().map(reply_text);
+        [Some(answer.made.said()), added, answer.note.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// Whether an AI coding tool runs this command
@@ -1339,10 +1354,13 @@ pub(crate) fn check_target(path: &Path) -> PathBuf {
     let Some(paths) = kjk_game::profile::manager_paths() else {
         return path.to_path_buf();
     };
-    let project = paths.projects.join(path);
-    let profile = paths.profile(&path.to_string_lossy());
-    if project.is_dir() {
-        project
+    let name = path.to_string_lossy();
+    let folder = paths.projects.join(path);
+    let profile = paths.profile(&name);
+    if folder.is_dir() {
+        folder
+    } else if let Ok(Some(project)) = Project::find(&paths, &name) {
+        project.folder
     } else if profile.is_file() {
         profile
     } else {

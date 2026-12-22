@@ -30,8 +30,8 @@ use vfs::{DirIndex, Game};
 /// The store's folder of converted models and pictures. Its number is
 /// [`mod_source::VERSION`], so `Store::gc` removes the files of older
 /// versions.
-const STORE_KIND: &str = "mod-assets-v1";
-const _: () = assert!(mod_source::VERSION == 1, "STORE_KIND names the version");
+const STORE_KIND: &str = "mod-assets-v2";
+const _: () = assert!(mod_source::VERSION == 2, "STORE_KIND names the version");
 
 /// The most models and pictures that one mod may have.
 pub const MAX_SOURCES: usize = 4_096;

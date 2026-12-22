@@ -47,6 +47,10 @@ fn blade(name: &str, start: [f32; 3], direction: [f32; 3], length: f32) -> Strin
 /// A blade: where it starts, where it points and how long it is, in metres.
 type Blade = ([f32; 3], [f32; 3], f32);
 
+/// A hilt's name in a message, its blades, and the main blade that each side
+/// blade is lit with.
+type Hilt<'a> = (&'a str, &'a [(Blade, Option<usize>)]);
+
 /// The game lights every blade that a hilt's sidecar names. Each blade starts
 /// where the sidecar says, points where it says and has the length that it
 /// says. The two side blades of a crossguard are lit with its main blade.
@@ -56,8 +60,7 @@ fn the_game_finds_every_blade_of_a_hilt() {
     let left: Blade = ([0.0, 0.055, 0.1], [0.0, 1.0, 0.0], 0.18);
     let right: Blade = ([0.0, -0.055, 0.1], [0.0, -1.0, 0.0], 0.18);
     let lower: Blade = ([0.0, 0.0, -0.11], [0.0, 0.0, -1.0], 1.0);
-    // Each hilt's blades, and the main blade that a side blade is lit with.
-    let hilts: [(&str, &[(Blade, Option<usize>)]); 3] = [
+    let hilts: [Hilt; 3] = [
         ("a lightsaber", &[(main, None)]),
         (
             "a crossguard",
@@ -76,6 +79,10 @@ fn the_game_finds_every_blade_of_a_hilt() {
                 .expect("converts the hilt")
                 .expect("a whole model");
             let model = Model::parse(&packed.mdl, &packed.mdx).expect("reads the model");
+            // The game lights the hilt in the same way as its own models.
+            for mesh in model.nodes().iter().filter_map(|node| node.mesh.as_ref()) {
+                assert_eq!((mesh.ambient, mesh.diffuse), ([1.0; 3], [1.0; 3]));
+            }
             let (_, blades) =
                 kotor_blades(ModelIr::from_model(&model)).expect("a hilt with blades");
             assert_eq!(blades.len(), want.len(), "{what} in {game:?}");
@@ -234,7 +241,11 @@ fn a_new_model_gets_a_number_that_nobody_has() {
 
 /// The warnings of `kjk mod check` about the mod at `path`, and whether the
 /// check passes with `--strict`.
-fn warnings(path: &Path, discovery: &Discovery, paths: Option<&Paths>) -> (Vec<String>, bool) {
+pub(crate) fn warnings(
+    path: &Path,
+    discovery: &Discovery,
+    paths: Option<&Paths>,
+) -> (Vec<String>, bool) {
     let check = |strict| exec_check_among(path, OutputFormat::Json, strict, discovery, paths);
     let (code, text) = check(false);
     let json: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));

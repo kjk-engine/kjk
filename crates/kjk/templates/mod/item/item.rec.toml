@@ -1,0 +1,37 @@
+# The item that the player gets. The part of the record's name after the last
+# slash, "{{BASE}}", is the item's template. Scripts, containers and the
+# command `giveitem {{BASE}}` use this name.
+[[records]]
+record = "{{GAME}}:override/uti/{{BASE}}"
+
+[records.fields]
+TemplateResRef = "{{BASE}}"
+Tag = "{{BASE}}"
+LocalizedName = { text = {{NAME_TOML}} }
+DescIdentified = { text = "A sword that was made with kjk. Write its story here." }
+Description = { text = "" }
+
+# The kind of item is a row of baseitems.2da. Row 2 is a long sword. Its models
+# are named w_lngswrd_<number>, and its icons are named iw_lngswrd_<number>.
+BaseItem = 2
+ModelVariation = {{NUMBER}}
+
+# The price in credits is Cost. AddCost is the part of it that comes from the
+# item's bonuses.
+Cost = 500
+AddCost = 400
+StackSize = 1
+Charges = 0
+Plot = 0
+Stolen = 0
+Identified = 1
+
+# What the item does. Each entry is a row of itempropdef.2da.
+#   PropertyName 5, CostTable 2: a bonus to attack and damage. CostValue is the
+#     size of the bonus.
+#   PropertyName 11, CostTable 4: extra damage. Subtype is the kind of damage
+#     (2 is slashing, 7 is electrical, 8 is fire, 12 is energy). CostValue 1 to
+#     5 is that much damage, and 7 is one six-sided die.
+PropertiesList = { add = [
+    { PropertyName = 5, Subtype = 0, CostTable = 2, CostValue = 1, Param1 = 255, Param1Value = 0, ChanceAppear = 100 },
+] }

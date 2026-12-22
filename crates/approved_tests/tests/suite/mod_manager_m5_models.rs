@@ -924,10 +924,10 @@ fn every_computer_converts_to_the_same_bytes() {
         let picture = png(side, side, alpha);
         hash.update(&mod_source::picture("bench", &picture, Some("decal 1")).expect("converts"));
     }
-    assert_eq!(mod_source::VERSION, 1);
+    assert_eq!(mod_source::VERSION, 2);
     assert_eq!(
         hash.finalize().to_hex().as_str(),
-        "f839deca43d99be95bc490a0ab135cd7e012597ffadb0bad7eb5c18baaa3a6a6"
+        "48029b6af034076afd883f15a47d4745eb70a30fcb22aad4afa6b82aaeb30bb9"
     );
 }
 

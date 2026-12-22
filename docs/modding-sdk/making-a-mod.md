@@ -1,0 +1,45 @@
+# Making a Mod
+
+This page describes the commands that take a new mod from the first file to a package for other players. `skills/kjk-mods/SKILL.md` describes the same work for an AI, with a lightsaber as the example.
+
+## A new mod
+
+```sh
+kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
+```
+
+`kjk mod new` makes a small mod that works at once. Every template also writes a `README.md`, which says what each file does and what to change first.
+
+| Template | The new mod | Games |
+| --- | --- | --- |
+| `item` | A sword with a model, an icon and bonuses. A player finds it in a footlocker or a shop. | KOTOR, KOTOR II |
+| `saber` | A lightsaber with a hilt of its own. Comments show how to make it a crossguard or a double-bladed lightsaber. A player finds it in the same places. | KOTOR, KOTOR II |
+| `armor` | A robe with pictures of its own. A player finds it in the same places. | KOTOR, KOTOR II |
+| `look` | New paint for one of the game's characters. | KOTOR, KOTOR II |
+| `texture` | A picture that replaces one of the game's pictures. | KOTOR, KOTOR II |
+| `rules` | Two numbers of the rules, the running speed and the time in which the Force comes back. | KOTOR, KOTOR II, Jedi Academy |
+| `records` | A Force power with a name, a description and an effect. | KOTOR, KOTOR II |
+| `conversation` | A character who talks to the player, with two scripts. | KOTOR, KOTOR II |
+| `quest` | A quest in the journal with a character, a conversation and four scripts. | KOTOR, KOTOR II |
+| `area` | A change to one area of the game. | KOTOR, KOTOR II |
+| `code` | A WebAssembly module in Rust. | KOTOR, KOTOR II |
+| `music` | A piece of music that replaces one of the game's. | KOTOR, KOTOR II |
+| `ui` | Other colours for the menus. | KOTOR, KOTOR II |
+
+The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
+
+### Where the mod goes
+
+A bare name, such as `kylo-saber`, makes the mod in My mods. That is the folder `<kjk>/studio/projects/`. A name with a folder in it, such as `./kylo-saber`, makes the mod in that folder.
+
+kjk adds a new mod in My mods to the active profile of its game, at the end of the load order, and turns it on. This is one change in the history. `kjk mod undo` takes the mod out of the profile again and leaves its folder alone. Pass `--no-add` to leave the profile alone.
+
+The profile uses the folder in My mods itself. kjk makes no copy of it, so the game sees each change to a file the next time it starts.
+
+### What `mod.toml` says
+
+`authors` names the player or the AI that made the mod. `redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
+
+### Names
+
+The game's names of files have at most 16 characters. The names in a new mod start with a short form of the mod's ID, so that two mods do not use the same name by accident. A new item with a model gets a model number that neither the game nor another mod in the profile or in My mods uses. [Models and Pictures](models-and-pictures.md) describes these numbers.

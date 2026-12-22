@@ -20,6 +20,8 @@ mod mod_manager_m4_coop;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_content;
 mod mod_manager_m5_models;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_templates;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;

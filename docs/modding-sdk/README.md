@@ -16,6 +16,7 @@ kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mo
 ## Guides and Specifications
 
 - [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api = "0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
+- [Making a Mod](making-a-mod.md) — the templates of `kjk mod new`, and the way from a new mod to a package.
 - [Models and Pictures](models-and-pictures.md) — `.glb` models, `.kjkmdl.toml` files, models from shapes, lightsaber blades and `.png` pictures in a mod folder.
 - [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), `kjk mod build`, and co-op/replay verification.
 - [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
@@ -46,8 +47,9 @@ A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_f
 ## Quickstart
 
 ```sh
-# 1. Scaffold a starter mod (tier1-rules, tier1-records, tier1-hybrid, or studio).
-#    A bare ID makes the mod in My mods (<kjk>/studio/projects/my-adventure).
+# 1. Make a new mod from a template. "Making a Mod" lists every template.
+#    A bare ID makes the mod in My mods (<kjk>/studio/projects/my-adventure)
+#    and turns it on in the active profile.
 kjk mod new my-adventure --template studio --game k1
 
 # 2. Open and edit the mod folder visually in kjk Studio

@@ -20,6 +20,7 @@ use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
 use crate::mcp::call_hint;
 use crate::pending::{self, Plan, Reason, Touches};
+use crate::projects::Project;
 use crate::store::{self, Change, Revision, State};
 use crate::{Error, ErrorCode, Paths, Result, folders, fsio, live, scan, untrusted};
 
@@ -67,7 +68,9 @@ pub enum Part {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ModCommand {
     /// Adds the archive or folder `path` to the library and to the profile.
-    /// `path` may also name a library entry (`<id>` or `<id>@<version>`).
+    /// `path` may also name a library entry (`<id>` or `<id>@<version>`), or
+    /// a mod in My mods. The profile uses a mod in My mods where it is, and
+    /// the library gets no copy of it.
     /// When the profile already has a mod with the same ID, the mod is
     /// updated in place and keeps its position and options.
     Add {
@@ -496,12 +499,13 @@ impl Service {
         let mut new_entries: Vec<(Prepared, Entry)> = Vec::new();
         for adding in adding {
             match adding {
-                Adding::Library(entry) => added.push((entry, true)),
+                Adding::Project(project) => added.push(Added::Project(project)),
+                Adding::Library(entry) => added.push(Added::Library(entry, true)),
                 Adding::Files(prepared) => {
                     let queued: Vec<Entry> =
                         new_entries.iter().map(|(_, entry)| entry.clone()).collect();
                     let (entry, had) = library::place(&self.paths, &prepared, &queued)?;
-                    added.push((entry.clone(), had));
+                    added.push(Added::Library(entry.clone(), had));
                     if !had {
                         new_entries.push((prepared, entry));
                     }
@@ -1044,7 +1048,9 @@ impl Service {
     /// inspected and copied into a staging folder, or the library entry
     /// that `path` names (`<id>` or `<id>@<version>`). For a person, a path
     /// that exists is a file. For an AI, only a plain name names a library
-    /// entry ([`bare_name`]).
+    /// entry ([`bare_name`]). A mod in My mods stays where it is, whether
+    /// `path` is its folder or its name. The library comes first when both
+    /// have a mod of that name.
     fn library_entry(
         &self,
         path: &Path,
@@ -1054,10 +1060,19 @@ impl Service {
         let file = if ai { !bare_name(path) } else { path.exists() };
         if file {
             let path = self.file(path, ai)?;
+            if let Some(project) = Project::at(&self.paths, &path)? {
+                return Ok(Adding::Project(project));
+            }
             let found = import::inspect(&self.paths, &path, Limits::default(), progress)?;
             return library::prepare(&self.paths, found, Limits::default()).map(Adding::Files);
         }
-        library::find(&self.paths, &path.to_string_lossy()).map(Adding::Library)
+        let name = path.to_string_lossy();
+        library::find(&self.paths, &name)
+            .map(Adding::Library)
+            .or_else(|error| match Project::find(&self.paths, &name)? {
+                Some(project) => Ok(Adding::Project(project)),
+                None => Err(error),
+            })
     }
 
     /// The slug of the profile that `target` names.
@@ -1191,6 +1206,8 @@ pub fn describe(cmd: &ModCommand) -> String {
 
 /// What one `add` brings into the library.
 enum Adding {
+    /// A mod in My mods, which the library does not get.
+    Project(Project),
     /// An entry that the library already has.
     Library(Entry),
     /// A mod whose files wait in a staging folder.
@@ -1202,10 +1219,19 @@ impl Adding {
     /// that a changed archive or library entry refuses the approval.
     fn stamp(&self) -> String {
         match self {
+            Adding::Project(project) => project.entry().digest,
             Adding::Library(entry) => entry.digest.clone(),
             Adding::Files(prepared) => prepared.digest.clone(),
         }
     }
+}
+
+/// A mod that an `add` puts into the profile.
+enum Added {
+    /// A mod in My mods.
+    Project(Project),
+    /// A library entry, and whether the library already had it.
+    Library(Entry, bool),
 }
 
 /// The slugs of the active profiles in `settings`.
@@ -1570,7 +1596,7 @@ impl<'a> Work<'a> {
     fn dispatch(
         &mut self,
         cmd: &ModCommand,
-        added: &mut impl Iterator<Item = (Entry, bool)>,
+        added: &mut impl Iterator<Item = Added>,
         imports: &mut impl Iterator<Item = ProfileExport>,
         state: &State,
     ) -> Result<Value> {
@@ -1578,11 +1604,23 @@ impl<'a> Work<'a> {
         match cmd {
             ModCommand::Add {
                 option, off, at, ..
-            } => {
-                let (entry, already_had) = added.next().expect("each add has a library entry");
-                self.add(&entry, option.as_deref(), *off, *at)
-                    .map(|changed| json!({ "changed": changed || !already_had, "mod": entry.id, "library": entry.key(), "already_in_library": already_had }))
-            }
+            } => match added.next().expect("each add has a mod") {
+                Added::Project(project) => {
+                    let changed = self.add(
+                        &project.entry(),
+                        &project.folder,
+                        option.as_deref(),
+                        *off,
+                        *at,
+                    )?;
+                    Ok(json!({ "changed": changed, "mod": project.manifest.id, "my_mods": true }))
+                }
+                Added::Library(entry, already_had) => {
+                    let content = entry.content(self.paths);
+                    self.add(&entry, &content, option.as_deref(), *off, *at)
+                        .map(|changed| json!({ "changed": changed || !already_had, "mod": entry.id, "library": entry.key(), "already_in_library": already_had }))
+                }
+            },
             ModCommand::Enable { name } => changed(self.edit(|p| set_enabled(p, name, true))?),
             ModCommand::Disable { name } => changed(self.edit(|p| set_enabled(p, name, false))?),
             ModCommand::Move { name, to } => changed(self.edit(|p| move_layer(p, name, to))?),
@@ -1896,11 +1934,18 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Adds the library entry to the target profile, or updates the mod with
-    /// the same ID in place.
-    fn add(&mut self, entry: &Entry, option: Option<&str>, off: bool, at: At) -> Result<bool> {
+    /// Adds `entry`, whose files are at `content`, to the target profile, or
+    /// updates the mod with the same ID in place.
+    fn add(
+        &mut self,
+        entry: &Entry,
+        content: &Path,
+        option: Option<&str>,
+        off: bool,
+        at: At,
+    ) -> Result<bool> {
         let kind = LayerKind::parse(&entry.layer_kind).map_err(Error::bad)?;
-        let path = self.paths.relative_to_profiles(&entry.content(self.paths));
+        let path = self.paths.relative_to_profiles(content);
         if let Some(option) = option
             && !entry.options.iter().any(|known| known.name == option)
         {

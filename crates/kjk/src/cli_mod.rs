@@ -11,7 +11,7 @@ use kjk_game::profile::LoadedProfile;
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, collect_rec_files,
     mod_power_shapes, mod_saber_styles, parse_record_file, power_files, scan_static_conflicts,
-    style_files, styles_allowed, validate_mod_id, validate_patch_offline,
+    style_files, styles_allowed, validate_patch_offline,
 };
 use rules::RuleBook;
 use serde_json::json;
@@ -21,102 +21,9 @@ use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum ModTemplate {
-    #[value(name = "tier1-rules")]
-    Tier1Rules,
-    #[value(name = "tier1-records")]
-    Tier1Records,
-    #[value(name = "tier1-hybrid")]
-    Tier1Hybrid,
-    #[value(name = "studio")]
-    Studio,
-}
+use crate::mod_templates::{self, NewMod};
 
-impl ModTemplate {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ModTemplate::Tier1Rules => "tier1-rules",
-            ModTemplate::Tier1Records => "tier1-records",
-            ModTemplate::Tier1Hybrid => "tier1-hybrid",
-            ModTemplate::Studio => "studio",
-        }
-    }
-
-    fn files(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            ModTemplate::Tier1Rules => &[
-                (
-                    "mod.toml",
-                    include_str!("../templates/mod/tier1-rules/mod.toml"),
-                ),
-                (
-                    "rules/balance.toml",
-                    include_str!("../templates/mod/tier1-rules/rules/balance.toml"),
-                ),
-                (
-                    "README.md",
-                    include_str!("../templates/mod/tier1-rules/README.md"),
-                ),
-            ],
-            ModTemplate::Tier1Records => &[
-                (
-                    "mod.toml",
-                    include_str!("../templates/mod/tier1-records/mod.toml"),
-                ),
-                (
-                    "records/spells.rec.toml",
-                    include_str!("../templates/mod/tier1-records/records/spells.rec.toml"),
-                ),
-                (
-                    "text/strings.toml",
-                    include_str!("../templates/mod/tier1-records/text/strings.toml"),
-                ),
-                (
-                    "README.md",
-                    include_str!("../templates/mod/tier1-records/README.md"),
-                ),
-            ],
-            ModTemplate::Tier1Hybrid => &[
-                (
-                    "mod.toml",
-                    include_str!("../templates/mod/tier1-hybrid/mod.toml"),
-                ),
-                (
-                    "rules/balance.toml",
-                    include_str!("../templates/mod/tier1-hybrid/rules/balance.toml"),
-                ),
-                (
-                    "records/spells.rec.toml",
-                    include_str!("../templates/mod/tier1-hybrid/records/spells.rec.toml"),
-                ),
-                (
-                    "text/strings.toml",
-                    include_str!("../templates/mod/tier1-hybrid/text/strings.toml"),
-                ),
-                (
-                    "README.md",
-                    include_str!("../templates/mod/tier1-hybrid/README.md"),
-                ),
-            ],
-            ModTemplate::Studio => &[
-                ("mod.toml", include_str!("../templates/mod/studio/mod.toml")),
-                (
-                    "areas/example.toml",
-                    include_str!("../templates/mod/studio/areas/example.toml"),
-                ),
-                (
-                    "lighting/kinds.toml",
-                    include_str!("../templates/mod/studio/lighting/kinds.toml"),
-                ),
-                (
-                    "README.md",
-                    include_str!("../templates/mod/studio/README.md"),
-                ),
-            ],
-        }
-    }
-}
+pub use crate::mod_templates::ModTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
@@ -126,24 +33,32 @@ pub enum OutputFormat {
 
 #[derive(clap::Subcommand)]
 pub enum ModCommand {
-    /// Scaffold a clean Tier-1 starter mod (`engine_api = "0.1"`).
+    /// Makes a small mod that works at once, from a template. A mod in My mods
+    /// is also added to the end of the active profile and turned on.
     New {
         /// The new mod's ID, such as my-mod, which makes the mod in My mods
         /// (<kjk>/studio/projects/<id>). A path with a folder in it, such as
         /// ./my-mod, makes the mod there. The folder must not contain files.
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
+        /// What the mod is about.
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
         #[arg(long, default_value = "k1")]
         game: String,
-        /// Optional mod id (`[a-z0-9._-]`); defaults to sanitized folder name.
+        /// The mod's ID, with small letters, digits and the signs . _ -. The
+        /// default is the name of the folder.
         #[arg(long)]
         id: Option<String>,
-        /// Optional display name; defaults to mod id.
+        /// The name that players see. The default is the mod's ID.
         #[arg(long)]
         name: Option<String>,
+        /// Leave the profile as it is.
+        #[arg(long)]
+        no_add: bool,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
         /// Who makes the mod. The default is the KJK_ACTOR variable, or
         /// "Command line". Unless it is "You", the folder must be in the
         /// Downloads folder, in kjk's mods folder or in My mods.
@@ -322,22 +237,20 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             game,
             id,
             name,
+            no_add,
+            json,
             actor,
         } => {
-            let folder = crate::cli_manager::new_folder(&dir)
-                .and_then(|full| crate::cli_manager::contain(actor, &full));
-            match folder {
-                Ok(folder) => {
-                    let (code, text) =
-                        exec_new(&folder, template, &game, id.as_deref(), name.as_deref());
-                    (code, false, text)
-                }
-                Err(error) => (
-                    ExitCode::from(2),
-                    false,
-                    format!("{}: {}", error.code.as_str(), error.message),
-                ),
-            }
+            let wish = crate::mod_making::NewWish {
+                dir,
+                template,
+                game,
+                id,
+                name,
+                add: !no_add,
+                profile: None,
+            };
+            return crate::cli_manager::new_mod(wish, actor, json, profile);
         }
         ModCommand::Check {
             path,
@@ -467,130 +380,28 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     code
 }
 
-/// Scaffolds a Tier-1 starter mod into `dir` cleanly without touching any game install.
+/// Makes a mod from a template in `dir`, without a look at the games. The
+/// numbers of a new item's model can then be the same as those of another mod.
 pub fn exec_new(
     dir: &Path,
     template: ModTemplate,
-    game_raw: &str,
-    id_override: Option<&str>,
-    name_override: Option<&str>,
+    game: &str,
+    id: Option<&str>,
+    name: Option<&str>,
 ) -> (ExitCode, String) {
-    let Some(game) = Game::from_key(game_raw.trim()) else {
-        return (
-            ExitCode::from(2),
-            format!("invalid --game {game_raw:?}: expected `k1`, `tsl`, or `ja`"),
-        );
+    let new = NewMod {
+        dir,
+        template,
+        game,
+        id,
+        name,
+        author: "You",
+        in_my_mods: false,
     };
-    if game == Game::JediAcademy
-        && matches!(
-            template,
-            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid | ModTemplate::Studio
-        )
-    {
-        return (
-            ExitCode::from(2),
-            format!(
-                "template `{}` is not supported for Jedi Academy (`ja`); only `tier1-rules` supports `--game ja`",
-                template.as_str()
-            ),
-        );
+    match mod_templates::make(&new, &|_, _| Default::default()) {
+        Ok(made) => (ExitCode::SUCCESS, made.said()),
+        Err(why) => (ExitCode::from(2), why),
     }
-
-    let derived_id = match id_override {
-        Some(raw) => raw.to_string(),
-        None => {
-            let base = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("kjk_sample_mod");
-            sanitize_mod_id(base)
-        }
-    };
-    let id = match validate_mod_id(&derived_id) {
-        Ok(valid) => valid,
-        Err(err) => return (ExitCode::from(2), format!("invalid --id: {err}")),
-    };
-    let display_name = name_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(id.as_str())
-        .to_string();
-
-    if dir.exists() {
-        if !dir.is_dir() {
-            return (
-                ExitCode::from(2),
-                format!(
-                    "target path {} exists and is not a directory",
-                    dir.display()
-                ),
-            );
-        }
-        match fs::read_dir(dir) {
-            Ok(mut entries) => {
-                if entries.next().is_some() {
-                    return (
-                        ExitCode::from(2),
-                        format!("target directory {} already contains files", dir.display()),
-                    );
-                }
-            }
-            Err(err) => {
-                return (
-                    ExitCode::from(2),
-                    format!("reading target directory {}: {err}", dir.display()),
-                );
-            }
-        }
-    }
-
-    let toml_id = toml_escape_basic(&id);
-    let toml_name = toml_escape_basic(&display_name);
-    let toml_game = toml_escape_basic(game.key());
-
-    let mut written = Vec::new();
-    for &(rel, raw_content) in template.files() {
-        let rendered = if rel.ends_with(".toml") {
-            raw_content
-                .replace("{{ID}}", &toml_id)
-                .replace("{{NAME}}", &toml_name)
-                .replace("{{GAME}}", &toml_game)
-        } else {
-            raw_content
-                .replace("{{ID}}", &id)
-                .replace("{{NAME}}", &display_name)
-                .replace("{{GAME}}", game.key())
-        };
-        let dst = dir.join(rel);
-        if let Some(parent) = dst.parent()
-            && let Err(err) = fs::create_dir_all(parent)
-        {
-            return (
-                ExitCode::from(2),
-                format!("creating {}: {err}", parent.display()),
-            );
-        }
-        if let Err(err) = fs::write(&dst, rendered) {
-            return (
-                ExitCode::from(2),
-                format!("writing {}: {err}", dst.display()),
-            );
-        }
-        written.push(rel);
-    }
-
-    (
-        ExitCode::SUCCESS,
-        format!(
-            "created {} ({}, game {}, id {}) with {} file(s) at {}",
-            template.as_str(),
-            display_name,
-            game.key(),
-            id,
-            written.len(),
-            dir.display()
-        ),
-    )
 }
 
 /// Validates a Tier-1 mod directory/`mod.toml` or staging profile `.toml`.
@@ -2509,43 +2320,6 @@ fn has_tsl_patch_payload(dir: &Path) -> Result<bool, String> {
         }
     }
     Ok(false)
-}
-
-fn toml_escape_basic(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\x7f' => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn sanitize_mod_id(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let low = ch.to_ascii_lowercase();
-        if low.is_ascii_lowercase() || low.is_ascii_digit() || matches!(low, '.' | '_' | '-') {
-            out.push(low);
-        } else {
-            out.push('_');
-        }
-    }
-    let trimmed = out.trim_matches(|c| c == '.' || c == '-').to_string();
-    if trimmed.is_empty() {
-        "kjk_mod".to_string()
-    } else {
-        trimmed
-    }
 }
 
 /// Benchmarks unmodded sim step/rewind latency and (when `path` is given) the

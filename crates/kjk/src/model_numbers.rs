@@ -92,7 +92,8 @@ impl Taken {
         taken
     }
 
-    fn note(&mut self, name: &str, owner: Owner) {
+    /// Remembers that `owner` has a file called `name`.
+    pub fn note(&mut self, name: &str, owner: Owner) {
         let owners = self.0.entry(name.to_ascii_lowercase()).or_default();
         owners.insert(owner);
     }

@@ -1,0 +1,91 @@
+# The lightsaber's hilt and its blades. All numbers are in metres. X points to
+# the right, Y points forward and Z points up. The hand holds the hilt at
+# [0.0, 0.0, 0.0], and the main blade points up.
+#
+# To use a hilt from a modelling program, put w_lghtsbr_{{NUMBER3}}.glb into this
+# folder and delete every [[shapes]] table. Keep the [[blades]] tables.
+
+# The main blade starts inside the top of the hilt. Every blade of one hilt has
+# the same texture, and the texture decides the colour: w_lsabrered01,
+# w_lsabreblue01, w_lsabregren01, w_lsabreyelo01, w_lsabrepurp01,
+# w_lsabregold01 or w_lsabreturq01.
+[[blades]]
+name = "main"
+start = [0.0, 0.0, 0.11]
+length = 1.0
+texture = "w_lsabrered01"
+
+# The two short side blades of a crossguard. Remove the # signs here and at the
+# shape "crossguard" below to turn this hilt into a crossguard lightsaber.
+#
+# [[blades]]
+# name = "left"
+# start = [0.0, 0.055, 0.1]
+# direction = [0.0, 1.0, 0.0]
+# length = 0.18
+# texture = "w_lsabrered01"
+#
+# [[blades]]
+# name = "right"
+# start = [0.0, -0.055, 0.1]
+# direction = [0.0, -1.0, 0.0]
+# length = 0.18
+# texture = "w_lsabrered01"
+
+# [[shapes]]
+# name = "crossguard"
+# kind = "cylinder"
+# from = [0.0, -0.06, 0.1]
+# to = [0.0, 0.06, 0.1]
+# radius = 0.013
+# texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "emitter"
+kind = "cylinder"
+from = [0.0, 0.0, 0.075]
+to = [0.0, 0.0, 0.12]
+radius = 0.021
+end_radius = 0.018
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "neck"
+kind = "cylinder"
+from = [0.0, 0.0, 0.05]
+to = [0.0, 0.0, 0.075]
+radius = 0.014
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "body"
+kind = "cylinder"
+from = [0.0, 0.0, -0.13]
+to = [0.0, 0.0, 0.05]
+radius = 0.018
+repeat = [1.0, 3.0]
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "ring"
+kind = "cylinder"
+from = [0.0, 0.0, 0.035]
+to = [0.0, 0.0, 0.05]
+radius = 0.02
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "button"
+kind = "box"
+center = [0.0, 0.019, 0.02]
+size = [0.01, 0.008, 0.018]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "pommel"
+kind = "cylinder"
+from = [0.0, 0.0, -0.155]
+to = [0.0, 0.0, -0.13]
+radius = 0.016
+end_radius = 0.02
+texture = "{{BASE}}_metal"

@@ -38,6 +38,7 @@ pub mod live;
 pub mod mcp;
 pub mod paths;
 pub mod pending;
+pub mod projects;
 pub mod query;
 pub mod readme;
 pub mod scan;

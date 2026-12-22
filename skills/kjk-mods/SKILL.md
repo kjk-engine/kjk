@@ -108,7 +108,7 @@ Any other path fails with `PATH_DENIED`, whether the file exists or not. A link 
 
 In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`, names an entry of the library. Any other argument is a path.
 
-`kjk mod new <id>` with a bare mod ID, such as `kjk mod new my-mod --template studio --game k1`, makes the new mod in My mods (`<kjk>/studio/projects/my-mod`). An argument with a folder in it, such as `./my-mod`, makes the mod in that folder.
+`kjk mod new <id>` with a bare mod ID, such as `kjk mod new my-mod --template studio --game k1`, makes the new mod in My mods (`<kjk>/studio/projects/my-mod`) and turns it on in the active profile. An argument with a folder in it, such as `./my-mod`, makes the mod in that folder.
 
 ## A good change
 

@@ -44,6 +44,9 @@ mod levels;
 mod lighting_verbs;
 mod loose_args;
 mod mod_checks;
+pub mod mod_making;
+mod mod_template_art;
+pub mod mod_templates;
 pub mod model_numbers;
 #[cfg(feature = "probes")]
 pub mod probes;

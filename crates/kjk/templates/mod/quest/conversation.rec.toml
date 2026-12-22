@@ -1,0 +1,65 @@
+# The conversation of the quest. EntryList has what the character says, and
+# ReplyList has what the player can say. Both are counted from 0. RepliesList
+# names the replies that the player can choose after a line, and EntriesList
+# names the line that follows a reply. A reply without EntriesList ends the
+# conversation.
+#
+# StartingList names the possible first lines. The game takes the first one
+# whose script in Active answers yes. An empty Active always answers yes.
+[[records]]
+record = "{{GAME}}:override/dlg/{{BASE}}"
+
+[records.fields]
+DelayEntry = 0
+DelayReply = 0
+NumWords = 0
+EndConverAbort = ""
+EndConversation = ""
+Skippable = 1
+
+StartingList = { add = [
+    { __struct_id = 0, Index = 5, Active = "{{BASE}}_done" },
+    { __struct_id = 1, Index = 3, Active = "{{BASE}}_wait" },
+    { __struct_id = 2, Index = 0, Active = "" },
+] }
+
+# Quest and QuestEntry write a line into the player's journal. Quest is the tag
+# of the quest in records/quests.rec.toml, and QuestEntry is the ID of the
+# entry.
+EntryList = { add = [
+    # 0, before the quest
+    { __struct_id = 0, Speaker = "", Listener = "", Text = { text = "My friend is hurt, and I cannot leave. Do you have a medpac?" }, RepliesList = [
+        { __struct_id = 0, Index = 0, Active = "", IsChild = 0 },
+        { __struct_id = 1, Index = 1, Active = "", IsChild = 0 },
+    ] },
+    # 1, after reply 0. The quest starts.
+    { __struct_id = 1, Speaker = "", Listener = "", Text = { text = "Thank you. I will wait here." }, Quest = "{{BASE}}", QuestEntry = 10 },
+    # 2, after reply 1
+    { __struct_id = 2, Speaker = "", Listener = "", Text = { text = "Then I will ask somebody else." } },
+    # 3, while the quest runs
+    { __struct_id = 3, Speaker = "", Listener = "", Text = { text = "Did you find a medpac?" }, RepliesList = [
+        { __struct_id = 0, Index = 2, Active = "{{BASE}}_has", IsChild = 0 },
+        { __struct_id = 1, Index = 3, Active = "", IsChild = 0 },
+    ] },
+    # 4, after reply 2. The script takes the medpac and pays, and the quest ends.
+    { __struct_id = 4, Speaker = "", Listener = "", Text = { text = "You saved a life today. Take this, it is all that I have." }, Script = "{{BASE}}_pay", Quest = "{{BASE}}", QuestEntry = 90 },
+    # 5, after the quest
+    { __struct_id = 5, Speaker = "", Listener = "", Text = { text = "My friend can walk again. I will not forget what you did." } },
+] }
+
+ReplyList = { add = [
+    # 0
+    { __struct_id = 0, Listener = "", Text = { text = "I will bring you one." }, EntriesList = [
+        { __struct_id = 0, Index = 1, Active = "", IsChild = 0 },
+    ] },
+    # 1
+    { __struct_id = 1, Listener = "", Text = { text = "I have no time for this." }, EntriesList = [
+        { __struct_id = 0, Index = 2, Active = "", IsChild = 0 },
+    ] },
+    # 2, shown only when the player has a medpac
+    { __struct_id = 2, Listener = "", Text = { text = "Here it is." }, EntriesList = [
+        { __struct_id = 0, Index = 4, Active = "", IsChild = 0 },
+    ] },
+    # 3
+    { __struct_id = 3, Listener = "", Text = { text = "Not yet." } },
+] }

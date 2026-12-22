@@ -151,6 +151,11 @@ impl MeshKind {
     }
 }
 
+/// How much of the light a mesh takes when its sidecar does not say: all of
+/// it. Almost every mesh of the original games has this value for both
+/// `ambient` and `diffuse`.
+pub const FULL_LIGHT: [f32; 3] = [1.0; 3];
+
 #[derive(Debug, Clone)]
 pub struct MeshMeta {
     pub node: String,
@@ -886,8 +891,8 @@ fn parse_mesh_table(tbl: &Table) -> Result<MeshMeta, String> {
     let rotate_texture = opt_bool(tbl, "rotate_texture").unwrap_or(false);
     let transparency_hint = opt_i64(tbl, "transparency_hint").unwrap_or(0) as u32;
     let tangentspace = opt_bool(tbl, "tangentspace").unwrap_or(false);
-    let diffuse = opt_f32_arr(tbl, "diffuse")?.unwrap_or([0.8, 0.8, 0.8]);
-    let ambient = opt_f32_arr(tbl, "ambient")?.unwrap_or([0.2, 0.2, 0.2]);
+    let diffuse = opt_f32_arr(tbl, "diffuse")?.unwrap_or(FULL_LIGHT);
+    let ambient = opt_f32_arr(tbl, "ambient")?.unwrap_or(FULL_LIGHT);
     let shininess = opt_f32(tbl, "shininess").unwrap_or(0.0);
     let alpha = opt_f32(tbl, "alpha").unwrap_or(1.0);
     let self_illum = opt_f32_arr(tbl, "self_illum")?.unwrap_or([0.0, 0.0, 0.0]);

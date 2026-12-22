@@ -1,0 +1,28 @@
+# {{NAME}}
+
+This mod runs code of its own in {{GAME_NAME}}. Its code makes lightsabers deal 10% more damage. kjk made the mod from the template `code`.
+
+## The files
+
+| File | What it does |
+| --- | --- |
+| `wasm/src/lib.rs` | The code, in Rust. |
+| `wasm/Cargo.toml`, `wasm/.cargo/config.toml` | How Rust builds the code. |
+| `mod.wasm` | The built code, which the game runs. |
+| `mod.toml` | Which functions of the code kjk calls (`[wasm.hooks]`). |
+
+`mod.wasm` came with the template, and it does the same as the code in `wasm`. The mod works at once, also on a computer without Rust.
+
+## Change the code
+
+1. Install Rust from https://rustup.rs, and run `rustup target add wasm32-unknown-unknown`.
+2. Change `wasm/src/lib.rs`. The number `LIGHTSABER_PERCENT` is a good start.
+3. Run `kjk mod build {{HERE}}`. It builds the code, checks it and replaces `mod.wasm`.
+
+`docs/modding-sdk/tier3-spec.md` in kjk's source lists every function that kjk can call, and what the code is allowed to do. The folder `samples/mods` has larger examples.
+
+When a number in `rules` or a record can do the job, use the template `rules` or `records` instead. Such mods need no Rust, and they get along better with other mods.
+
+## See the result
+
+`kjk mod check {{HERE}}` runs the code in kjk's sandbox. `kjk mod try {{HERE}}` starts a fight with the mod.

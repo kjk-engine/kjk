@@ -1,0 +1,35 @@
+# Changes to one area of the game. The name of this file and `module` are the
+# name of the area's module. {{MODULE}} is this place: {{PLACE}}.
+schema_version = 1
+module = "{{MODULE}}"
+
+# A model that stands in the area. It is only for show, so nobody can open it.
+# `model` is the name of one of the game's models. The position is in metres,
+# and yaw turns the model, in degrees.
+[[prop]]
+name = "{{ID}}.crate-1"
+source = "kotor"
+model = "plc_footlker"
+position = [{{X}}, {{Y}}, {{Z}}]
+yaw = 30.0
+scale = 1.0
+solid = false
+
+# A box that nobody can walk through. A role of "walkable" makes a box whose
+# top is floor.
+#
+# [[box]]
+# name = "{{ID}}.box-1"
+# centre = [{{X}}, {{Y}}, {{Z}}]
+# size = [1.0, 1.0, 1.0]
+# yaw = 0.0
+# role = "solid"
+
+# A light. An area with a light of a mod uses kjk's own lighting and not the
+# game's painted light, so the whole area can look different.
+#
+# [[light]]
+# name = "{{ID}}.light-1"
+# at = [{{X}}, {{Y}}, {{LIGHT_Z}}]
+# colour = [1.0, 0.85, 0.6]
+# radius = 8.0

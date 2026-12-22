@@ -25,7 +25,7 @@ use crate::sidecar::{MeshKind, MeshMeta, Sidecar, SidecarError};
 
 /// The version of the conversion. It must go up when a change makes the
 /// same source convert to other bytes, so that kept results are made again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The largest `.glb` and the largest `.png` that kjk reads, in bytes.
 pub const MAX_SOURCE_BYTES: u64 = 64 << 20;

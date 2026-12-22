@@ -1,0 +1,14 @@
+[mod]
+id = "{{ID}}"
+name = "{{NAME}}"
+version = "0.1.0"
+game = "{{GAME}}"
+engine_api = "{{ENGINE_API}}"
+authors = ["{{AUTHOR}}"]
+description = "{{DESCRIPTION}}"
+# Set this to true only when everything in the mod is your own work, or when
+# its makers allow you to share it.
+redistributable = false
+
+[capabilities]
+{{CAPABILITIES}}

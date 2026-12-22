@@ -1,0 +1,12 @@
+# Each number of kjk's rules has a name, such as movement.ground.base_speed. A
+# mod changes a number by naming it here. docs/RULEBOOK.md in kjk's source
+# lists every number, what it does and which values it can have.
+
+[movement.ground]
+# How fast characters run. 250.0 is the normal speed.
+base_speed = 300.0
+
+[force.pool]
+# How long an empty pool of Force points takes to refill out of combat, in
+# milliseconds. 15000 is the normal value.
+refill_ms = 10000

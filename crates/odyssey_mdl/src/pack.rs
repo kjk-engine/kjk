@@ -29,7 +29,7 @@ use crate::mesh_ops::{
     compute_tangent_basis, compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache,
     partition_skin_mesh,
 };
-use crate::sidecar::{BladeMeta, LightMeta, MeshKind, MeshMeta, Sidecar};
+use crate::sidecar::{BladeMeta, FULL_LIGHT, LightMeta, MeshKind, MeshMeta, Sidecar};
 use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
 use crate::{read_mdl_mdx, write_mdl_mdx_atomic};
 
@@ -1373,8 +1373,8 @@ fn build_mdl_mesh(
             String::new(),
             String::new(),
         ],
-        diffuse: meta.map_or([0.8, 0.8, 0.8], |m| m.diffuse),
-        ambient: meta.map_or([0.2, 0.2, 0.2], |m| m.ambient),
+        diffuse: meta.map_or(FULL_LIGHT, |m| m.diffuse),
+        ambient: meta.map_or(FULL_LIGHT, |m| m.ambient),
         transparency_hint: meta.map_or(0, |m| m.transparency_hint),
         render: meta.is_none_or(|m| m.render),
         shadow: meta.is_none_or(|m| m.shadow),
