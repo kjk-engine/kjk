@@ -2,15 +2,20 @@
 //! each player needs and for the encoding, by the number of creatures and of
 //! players (`kjk net host-time`).
 
+use net::session::ClientConfig;
+use net::session::client::RebaseOn;
 use net::session::probes::conditions;
 
+use super::player::Player;
 use super::rig::{Rig, Setup};
-use super::sessions::B;
+use super::sessions::{B, DOOR};
 
 /// The players of the two sessions that are compared.
 pub const PLAYERS: [u8; 2] = [1, 8];
 /// How long each session is measured, in seconds.
 const SECONDS: f64 = 8.0;
+/// How often everybody goes to the other side while a client is measured.
+const ROUNDS: u32 = 16;
 
 /// The median and the slowest 1% of some times, in microseconds.
 pub type Times = [f64; 2];
@@ -50,6 +55,56 @@ pub fn host_time(creatures: u32, players: u8) -> HostTime {
         step: times(rig.took.iter().map(|took| took.step_us as f64)),
         interest: times(rig.took.iter().map(|took| took.view_us as f64)),
         encode: times(encoded),
+    }
+}
+
+/// How long the game's client works for its frames, in microseconds.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientTime {
+    /// So many walk in each cell.
+    pub creatures: u32,
+    pub cells: usize,
+    pub frames: usize,
+    pub took: Times,
+    pub longest: f64,
+}
+
+/// Plays a session with six players and one or two cells. Everybody walks to
+/// and fro, with two cells through the doorway. One of the players has the
+/// game's client. It rewinds and rebuilds on other threads, as it does in the
+/// game, and their work does not count.
+pub fn client_time(creatures: u32, cells: usize) -> ClientTime {
+    let setup = Setup::row(6, conditions(40, 5, 0, 0), &vec![(creatures, 0); cells]);
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather(5);
+    rig.gather_players(
+        1,
+        &ClientConfig {
+            audit: false,
+            keep: true,
+            rebase_on: RebaseOn::Thread,
+            ..Player::config()
+        },
+    );
+    if cells > 1 {
+        rig.wait_live(5, B);
+    }
+    rig.run(1.0);
+    rig.players[0].frames_us.clear();
+    for turn in 0..ROUNDS {
+        let side = if turn % 2 == 0 { 40.0 } else { -40.0 };
+        for seat in 0..6 {
+            *rig.goal_of(seat) = Some(DOOR + side);
+        }
+        rig.run(1.0);
+    }
+    let frames = &rig.players[0].frames_us;
+    ClientTime {
+        creatures,
+        cells,
+        frames: frames.len(),
+        took: times(frames.iter().copied()),
+        longest: frames.iter().copied().fold(0.0, f64::max),
     }
 }
 

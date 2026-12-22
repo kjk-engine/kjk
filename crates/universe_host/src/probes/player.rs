@@ -5,11 +5,11 @@
 //! the host's worlds (`Compared`).
 
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use collision::UNIT;
 use net::handshake::Refusal;
 use net::netem::{Conditions, Shaper};
+use net::probes::worked_us;
 use net::session::client::cells::{CellView, Stage};
 use net::session::client::{REBASE_EVERY_US, RebaseOn};
 use net::session::probes::credentials;
@@ -18,6 +18,7 @@ use net::{NetTime, Peer};
 use sim::{CellId, Command, Level};
 
 use super::compared::{Compared, World};
+use super::drawn::Drawn;
 use super::rig::{FRAME_US, begins, steer};
 
 /// The host, for every client.
@@ -91,6 +92,7 @@ pub struct Player {
     /// What the player does besides walking.
     pub held: Command,
     pub seen: Compared,
+    pub drawn: Drawn,
     pub levels: BTreeMap<CellId, Level>,
     /// How long the player's disk needs for the level of a cell.
     pub load_us: u64,
@@ -102,8 +104,11 @@ pub struct Player {
     pub events: Vec<(NetTime, ClientEvent)>,
     pub ended: Option<Refusal>,
     frame_at: NetTime,
-    /// The longest time that one call of the client took, in microseconds.
-    pub longest_us: f64,
+    /// How long the client's calls worked since its last frame, in microseconds
+    /// (`worked_us`).
+    busy_us: f64,
+    /// The same for each frame.
+    pub frames_us: Vec<f64>,
 }
 
 impl Player {
@@ -121,6 +126,7 @@ impl Player {
             goal: None,
             held: Command::default(),
             seen: Compared::new(1),
+            drawn: Drawn::default(),
             levels,
             load_us: 0,
             lacks: None,
@@ -129,7 +135,8 @@ impl Player {
             events: Vec::new(),
             ended: None,
             frame_at: now,
-            longest_us: 0.0,
+            busy_us: 0.0,
+            frames_us: Vec::new(),
         }
     }
 
@@ -153,7 +160,14 @@ impl Player {
         if now >= self.frame_at {
             self.frame_at = now.plus(FRAME_US);
             let command = steer(self.client.seat(), self.goal, self.place(), self.held);
-            self.timed(|client| client.frame(now, command).is_some());
+            let begun = worked_us();
+            let frame = self.client.frame(now, command);
+            self.busy_us += worked_us() - begun;
+            if let Some(frame) = frame {
+                self.drawn.look(&frame, past);
+            }
+            self.timed(|client| drop(client.take_snapshots()));
+            self.frames_us.push(std::mem::take(&mut self.busy_us));
         }
         self.compare(past);
         while let Some((_, bytes)) = self.timed(|client| client.poll_transmit(now)) {
@@ -161,11 +175,11 @@ impl Player {
         }
     }
 
-    /// Calls the client, and keeps the longest time that a call took.
+    /// Calls the client, and adds the time that it took to that of the frame.
     fn timed<R>(&mut self, call: impl FnOnce(&mut Client) -> R) -> R {
-        let begun = Instant::now();
+        let begun = worked_us();
         let result = call(&mut self.client);
-        self.longest_us = (self.longest_us).max(begun.elapsed().as_secs_f64() * 1e6);
+        self.busy_us += worked_us() - begun;
         result
     }
 
@@ -248,7 +262,9 @@ impl Player {
         let counts = counts.map(|(what, times)| (what.to_string(), times));
         let seen = self.seen.faults.iter();
         let seen = seen.map(|(what, times)| (what.clone(), u64::from(*times)));
-        let mut found: Vec<String> = (counts.into_iter().chain(seen))
+        let drawn = self.drawn.faults.iter();
+        let drawn = drawn.map(|(what, times)| ((*what).to_string(), u64::from(*times)));
+        let mut found: Vec<String> = (counts.into_iter().chain(seen).chain(drawn))
             .filter(|(_, times)| *times > 0)
             .map(|(what, times)| format!("{what} ({times} times)"))
             .collect();

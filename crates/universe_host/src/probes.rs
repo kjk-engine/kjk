@@ -3,6 +3,7 @@
 
 mod changes;
 mod compared;
+mod drawn;
 mod limits;
 mod player;
 mod players;
@@ -14,7 +15,7 @@ use std::thread;
 
 use net::probes::{Group, Probes};
 
-pub use times::{HostTime, PLAYERS, host_time};
+pub use times::{ClientTime, HostTime, PLAYERS, client_time, host_time};
 
 /// One session: its name, and what plays and checks it.
 pub type Session = (&'static str, fn(&mut Probes));

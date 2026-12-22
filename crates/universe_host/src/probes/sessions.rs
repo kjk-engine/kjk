@@ -21,7 +21,7 @@ pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
 pub const C: CellId = CellId(2);
 /// The middle of the doorway in the first cell, in sim units along x.
-const DOOR: f32 = 122.0;
+pub const DOOR: f32 = 122.0;
 
 /// Every session with its name.
 pub const SESSIONS: &[Session] = &[

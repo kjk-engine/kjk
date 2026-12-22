@@ -35,7 +35,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sim::action::Action;
-use sim::{Announcement, CellFrame, CellId, Level, Portal, Seat, Snapshot, TickInput};
+use sim::{Announcement, CellFrame, CellId, Level, Portal, Seat, Snapshot, TickInput, TickRate};
 
 use super::super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
@@ -44,13 +44,15 @@ use super::super::cells_msg::{
 use super::super::crossings::ClientCrossings;
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
+use super::pictures::{CellPicture, Known, Pictures};
 use super::{
-    Client, ClientEvent, ClientStats, Failure, Memory, REBUILDS, RebaseOn, Session, State,
-    confirmed_mask, keep_commands, lost_for_good, seat_commands_at, tick_at,
+    Client, ClientEvent, ClientStats, Failure, Kept, Memory, REBUILDS, RebaseOn, Session, State,
+    confirmed_mask, keep_commands, lost_for_good, seat_commands_at, tick_at, time_us,
 };
 use crate::NetTime;
 use crate::codec::{
-    Begun, CELL_RING, CellRebuilt, Check, ClientRing, CodecError, FrameHeader, rebuild_state,
+    Begun, CELL_RING, CellRebuilt, Check, ClientRing, CodecError, FrameHeader, Rebuilt,
+    rebuild_state,
 };
 use crate::handshake::Refusal;
 use crate::wire::frame;
@@ -75,6 +77,9 @@ const REPEAT_US: u64 = 250_000;
 
 /// Keyframes are rebuilt here, and the changes on `REBUILDS`.
 static KEYFRAMES: Worker = Worker::new("net keyframe");
+
+/// The snapshots before and after a time (`Session::draw`).
+type Around = (Option<Arc<Snapshot>>, Option<Arc<Snapshot>>, u64);
 
 /// How far a cell of the player's set is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -426,6 +431,27 @@ pub(super) struct CellSet {
     sampled: Option<u64>,
     /// Something came since `Session::follow_cells`.
     changed: bool,
+    pub(super) pictures: Pictures,
+    /// The picture that the caller got last (`Kept::rebuilt`).
+    given: Option<Given>,
+    /// The probes let the pieces of this cell get lost
+    /// (`Client::lose_cell`).
+    #[cfg(feature = "probes")]
+    lost: Option<CellId>,
+}
+
+/// A picture of the cell with the player's body that the caller has.
+struct Given {
+    cell: CellId,
+    ends: [Arc<Snapshot>; 2],
+    frame: CellFrame,
+}
+
+/// The snapshots of the cells in the set.
+fn rings(records: &[Record]) -> Vec<(CellId, &ClientRing<CellRebuilt>)> {
+    (records.iter())
+        .filter_map(|record| Some((record.cell, &record.stay.as_ref()?.ring)))
+        .collect()
 }
 
 impl CellSet {
@@ -527,12 +553,44 @@ impl CellSet {
     /// Applies the crossings that the snapshots allow. `drawn` is the oldest
     /// tick that is still drawn.
     fn advance(&mut self, drawn: u64) {
-        let rings: Vec<_> = (self.records.iter())
-            .filter_map(|record| Some((record.cell, &record.stay.as_ref()?.ring)))
-            .collect();
         let before = self.crossings.confirmed();
-        self.crossings.advance(&rings, drawn);
+        self.crossings.advance(&rings(&self.records), drawn);
         self.news += u64::from(self.crossings.confirmed() != before);
+    }
+
+    /// Moves the pictures on to the time `us` (`Pictures::draw`). `kept` gets
+    /// those of the cell with the player's body.
+    fn draw(&mut self, rate: TickRate, us: i64, kept: Option<&mut Kept>) {
+        let Some(home) = self.home() else {
+            return;
+        };
+        let known = Known {
+            rate,
+            rings: rings(&self.records),
+            crossings: &self.crossings,
+        };
+        self.pictures.draw(&known, self.news, us, home);
+        let (Some(kept), Some((frame, ends))) = (kept, self.pictures.of(home)) else {
+            return;
+        };
+        let given = self.given.replace(Given {
+            cell: home,
+            ends: ends.map(Arc::clone),
+            frame: *frame,
+        });
+        let mut had: Vec<&Arc<Snapshot>> = Vec::new();
+        if let Some(given) = &given {
+            let (last, next) = (given.ends[1].tick, ends[0].tick);
+            kept.move_all(known.way_between((given.cell, &given.frame), (home, frame), us));
+            kept.rebuilt.extend(known.between(home, frame, last, next));
+            had.extend(&given.ends);
+        }
+        for end in ends {
+            if !had.iter().any(|had| Arc::ptr_eq(had, end)) {
+                kept.rebuilt.push(end.clone());
+                had.push(end);
+            }
+        }
     }
 
     /// The messages that tell the host which cells are loaded.
@@ -637,25 +695,38 @@ impl Session {
         self.play.is_none() && !waits && self.cells().is_none_or(is_ready)
     }
 
-    /// The host's snapshots before and after `tick`, in the cell with the
-    /// player's body.
-    pub(super) fn around(&self, tick: u64) -> (Option<Arc<Snapshot>>, Option<Arc<Snapshot>>) {
-        match self.cells() {
-            Some(set) => {
-                let stay = set.home().and_then(|cell| set.stay(cell));
-                let around = stay.map(|stay| stay.ring.around(tick));
-                let (before, after) = around.unwrap_or_default();
-                let snapshot = |made: Option<&CellRebuilt>| made.map(|made| made.snapshot.clone());
-                (snapshot(before), snapshot(after))
-            }
-            None => {
-                let (before, after) = self.bases.ring.around(tick);
-                (
-                    before.map(|made| made.snapshot.clone()),
-                    after.map(|made| made.snapshot.clone()),
-                )
-            }
+    /// What is drawn at the time `us` of the cell with the player's body: the
+    /// host's snapshots before and after it, and a number that goes up when
+    /// the picture between the same two ticks changes.
+    pub(super) fn draw(&mut self, us: i64) -> Around {
+        let tick = tick_at(self.rate, us);
+        let Some(set) = self.cells.as_deref_mut().filter(|set| set.active) else {
+            let (before, after) = self.bases.ring.around(tick);
+            let snapshot = |made: Option<&Rebuilt>| made.map(|made| made.snapshot.clone());
+            return (snapshot(before), snapshot(after), 0);
+        };
+        set.draw(self.rate, us, self.kept.as_mut());
+        let version = set.pictures.version;
+        let pair = set.home().and_then(|home| set.pictures.of(home));
+        let Some((_, [before, after])) = pair else {
+            return (None, None, version);
+        };
+        let before = Some(before.clone()).filter(|before| before.tick <= tick);
+        let after = Some(after.clone()).filter(|after| after.tick > tick);
+        (before, after, version)
+    }
+
+    /// Draws the newest tick of the cells, for a client in lockstep with its
+    /// host.
+    pub(super) fn draw_newest(&mut self) {
+        if let Some(tick) = self.cells().map(|set| set.newest) {
+            self.draw(time_us(self.rate, tick));
         }
+    }
+
+    /// The cells besides the one with the player's body, as they are drawn.
+    pub(super) fn other_pictures(&self) -> &[CellPicture] {
+        self.cells().map_or(&[], |set| &set.pictures.others)
     }
 
     /// Rises with everything that the client can confirm to the host. In the
@@ -884,6 +955,10 @@ impl Session {
         set.changed = true;
         set.crossings.receive(&universe.crossings);
         for piece in &pieces {
+            #[cfg(feature = "probes")]
+            if set.lost == Some(piece.cell) {
+                continue;
+            }
             let Some(stay) = set.stay_mut(piece.cell, piece.epoch) else {
                 stats.other_epoch += 1;
                 continue;
@@ -953,24 +1028,15 @@ impl Session {
         let held = set
             .hold
             .take_if(|tick| home.as_ref().is_some_and(|home| home.tick == *tick));
-        let (loaded, adopting) = (set.loaded(needs_scene), set.adopting());
-        for loaded in loaded {
+        for loaded in set.loaded(needs_scene) {
             self.send(&Message::CellLoaded(loaded));
         }
-        let Some(home) = home else {
-            return;
-        };
-        if moved {
-            self.fresh = true;
-            // The classic form kept those that are adopted.
-            if let Some(kept) = self.kept.as_mut().filter(|_| !adopting) {
-                kept.rebuilt.push(home.clone());
+        self.fresh |= moved;
+        if let (Some(home), Some(tick)) = (home, held) {
+            self.draw(time_us(self.rate, tick));
+            if let Some(play) = &mut self.play {
+                play.hold((*home).clone());
             }
-        }
-        if held.is_some()
-            && let Some(play) = &mut self.play
-        {
-            play.hold((*home).clone());
         }
     }
 
@@ -1043,6 +1109,17 @@ impl Client {
     #[cfg(feature = "probes")]
     pub fn cell_snapshot(&self, cell: CellId, tick: u64) -> Option<&CellRebuilt> {
         self.session()?.cells()?.stay(cell)?.ring.get(tick)
+    }
+
+    /// From now on every piece of `cell` in a datagram gets lost, although the
+    /// rest of the datagram arrives.
+    #[cfg(feature = "probes")]
+    pub fn lose_cell(&mut self, cell: Option<CellId>) {
+        if let State::Connected(session) = &mut self.state
+            && let Some(set) = &mut session.cells
+        {
+            set.lost = cell;
+        }
     }
 
     /// Takes a message about the cells.

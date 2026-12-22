@@ -6,12 +6,13 @@ use net::session::client::cells::Stage;
 use net::session::{ClientConfig, ClientEvent};
 use sim::action::Action;
 use sim::interest::AddedInterest;
-use sim::{CellId, Seat};
+use sim::{CellId, Kind, Seat, SimRng};
 
 use super::Session;
+use super::drawn::Seen;
 use super::player::Player;
 use super::rig::Rig;
-use super::sessions::{A, B, C, two_and_one};
+use super::sessions::{A, B, C, DOOR, two_and_one};
 
 /// Every session of this file with its name.
 pub const SESSIONS: &[Session] = &[
@@ -19,6 +20,7 @@ pub const SESSIONS: &[Session] = &[
     ("the game's client joins in the cell form", joins),
     ("the game's client over a break and a cut", breaks),
     ("the game's client gets another module", installs),
+    ("1,000 crossings with lost cells", crossings),
 ];
 
 /// Waits until the client of each player has these cells, and no others, and
@@ -26,7 +28,9 @@ pub const SESSIONS: &[Session] = &[
 fn wait_ready(rig: &mut Rig, seat: u8, cells: &[CellId]) -> f64 {
     let what = format!("player {seat} has the cells {cells:?}");
     rig.wait_for(&what, |rig| {
-        let player = &rig.players[usize::from(seat)];
+        let mut players = rig.players.iter();
+        let is_it = |player: &&Player| player.client.seat() == Some(Seat(seat));
+        let player = players.find(is_it).expect("it plays");
         let mut has: Vec<CellId> = player.client.cells().iter().map(|one| one.cell).collect();
         has.sort();
         has == cells
@@ -199,4 +203,87 @@ fn installs(probes: &mut Probes) {
         stood && went_on,
         &format!("stood during the first: {stood}, went on after it: {went_on}; in the classic form after {classic:.2} s"),
     );
+}
+
+/// Each player looks from now on at everything in the first two cells besides
+/// its own character.
+fn watch_others(rig: &mut Rig) {
+    let worlds = [A, B].map(|cell| rig.world(cell).cloned());
+    for player in &mut rig.players {
+        let own = Kind::Avatar(player.client.seat().expect("it plays"));
+        let entities = worlds.iter().flatten().flat_map(|world| &world.entities);
+        let others = entities.filter(|entity| entity.kind != own);
+        player.drawn.watched = others.map(|entity| entity.id).collect();
+    }
+}
+
+/// Everybody walks through the doorway again and again, and often the pieces of
+/// one cell do not reach a player.
+fn crossings(probes: &mut Probes) {
+    let mut rig = Rig::new(two_and_one(6, [4, 4, 0], AddedInterest::default()), |_| {});
+    rig.gather(4);
+    rig.gather_players(2, &Player::config());
+    for seat in 4..6 {
+        wait_ready(&mut rig, seat, &[A, B]);
+    }
+    // In the classic form with more than 4 seats a creature can be shown at an
+    // old place.
+    rig.run(1.0);
+    watch_others(&mut rig);
+    // First every piece arrives that the link lets through.
+    cross(&mut rig, 300, |_| {});
+    let good = seen(&mut rig);
+    let mut random = SimRng::new(6, 0);
+    let mut left = [0; 2];
+    cross(&mut rig, 1300, |players| {
+        for (player, left) in players.iter_mut().zip(&mut left) {
+            if *left == 0 && random.below(8) == 0 {
+                *left = 1 + random.below(6);
+                let cell = [A, B][random.below(2) as usize];
+                player.client.lose_cell(Some(cell));
+            } else if *left > 0 {
+                *left -= 1;
+                if *left == 0 {
+                    player.client.lose_cell(None);
+                }
+            }
+        }
+    });
+    let lost = seen(&mut rig);
+    let crossings = rig.crossings;
+    // The link itself loses up to 120 ms in a row.
+    let smooth = good.iter().all(|seen| seen.jump_m < 0.15);
+    rig.end(
+        probes,
+        "1,000 crossings with lost cells",
+        "every frame has each character and creature exactly once, and nothing jumps while no cell is lost for long",
+        crossings >= 1300 && smooth,
+        &format!("{crossings} crossings; without lost cells: {good:.3?}; with one cell lost for 0.1 to 0.6 s again and again: {lost:.3?}"),
+    );
+}
+
+/// Everybody walks through the doorway and back until there were `crossings`.
+/// `each` is called ten times in a second.
+fn cross(rig: &mut Rig, crossings: u32, mut each: impl FnMut(&mut [Player])) {
+    let until = rig.host.tick() + 40_000;
+    while rig.crossings < crossings && rig.host.tick() < until {
+        for seat in 0..rig.server.seats() {
+            let side = if rig.home(seat) == Some(A) {
+                40.0
+            } else {
+                -40.0
+            };
+            *rig.goal_of(seat) = Some(DOOR + side);
+        }
+        each(&mut rig.players);
+        rig.run(0.1);
+    }
+}
+
+/// What the players saw since the last call.
+fn seen(rig: &mut Rig) -> Vec<Seen> {
+    let players = rig.players.iter_mut();
+    players
+        .map(|player| std::mem::take(&mut player.drawn.seen))
+        .collect()
 }

@@ -157,6 +157,10 @@ pub(super) struct SeatCells {
     /// The player's client uses the cell form. Until then it is sent the
     /// classic one.
     pub switched: bool,
+    /// The last tick that the client can have in the classic form. The cell that
+    /// it adopts is not sent again for this tick, because nobody would know
+    /// which of the two snapshots the client confirms.
+    classic_until: u64,
     /// The cell of the character comes first. There are at most `MAX_CELLS`.
     set: Vec<SeatCell>,
     body: Option<SimId>,
@@ -984,6 +988,9 @@ impl Server {
             return;
         };
         if !cells.switched {
+            let waits = conn.bases.due || conn.bases.encoding.is_some();
+            let tick = self.cells.as_deref().map_or(0, |host| host.tick);
+            cells.classic_until = tick.saturating_sub(u64::from(waits));
             cells.switched = true;
             cells.due = true;
             conn.paced_fragments.clear();
@@ -1238,6 +1245,9 @@ impl SeatCells {
             let Some(now) = host.now.get(&id).filter(|_| host.runs(id)) else {
                 continue;
             };
+            if moment.running && stay.adopted.is_some() && host.tick <= self.classic_until {
+                continue;
+            }
             let goal = match (moment.running, stay.hold_owed) {
                 (true, _) => Goal::Send,
                 (false, true) => Goal::Hold,

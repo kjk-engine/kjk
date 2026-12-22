@@ -134,7 +134,7 @@ pub use sim_core::{
     IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
     ModuleTransition, OutOfLimits, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng,
     SnapshotHash, TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams,
-    frame_xform, id_space, within,
+    frame_xform, id_space, within, world_origin_mm,
 };
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,

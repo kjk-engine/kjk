@@ -54,13 +54,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sim::{
-    CellId, Command, EntityState, Level, Parts, Presented, Seat, SimId, SimWorld, Snapshot,
-    SnapshotHash, TickInput, TickRate,
+    CellId, Command, EntityState, Level, Parts, Presented, Rebase, RigidXform, Seat, SimId,
+    SimWorld, Snapshot, SnapshotHash, TickInput, TickRate,
 };
 
 pub mod cells;
+mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
+pub use self::pictures::CellPicture;
 use super::cells_msg::CellPlace;
 use super::clock::{Clocks, Margins, tick_at, time_us};
 use super::msg::{
@@ -194,10 +196,39 @@ impl Default for ClientConfig {
 /// the ones `Frame::predicted` presents, shared: a rewind re-steps a tick
 /// for each tick of the lead, and copying each to hand it on cost as much
 /// as making it (issue 229).
+///
+/// With several active cells, `rebuilt` has the pictures of the cell with the
+/// player's body when they are drawn. One of a tick that an earlier call
+/// returned replaces that one.
 #[derive(Debug, Clone, Default)]
 pub struct Kept {
     pub rebuilt: Vec<Arc<Snapshot>>,
     pub predicted: Vec<Arc<Snapshot>>,
+    /// What an earlier call returned in `rebuilt` has to be moved so to fit,
+    /// because the body is in another cell or its cell's origin moved.
+    pub moved: RigidXform,
+    /// What an earlier call returned in `rebuilt` does not fit and has to be
+    /// dropped.
+    pub drop_earlier: bool,
+}
+
+impl Kept {
+    /// Moves the host's snapshots, or drops them when the way is not known.
+    fn move_all(&mut self, way: Option<RigidXform>) {
+        match way {
+            None => {
+                self.drop_earlier = true;
+                self.rebuilt.clear();
+            }
+            Some(way) if way != RigidXform::IDENTITY => {
+                self.moved = self.moved.then(way);
+                for snapshot in &mut self.rebuilt {
+                    Arc::make_mut(snapshot).rebase(way);
+                }
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 /// What happened, for the caller.
@@ -467,6 +498,11 @@ pub struct Frame<'a> {
     pub predicted: &'a Presented,
     /// The two authority snapshots around remote time.
     pub remote: &'a Presented,
+    /// The cell that `remote` is in, in a session with several active cells.
+    pub cell: Option<CellId>,
+    /// The other cells at remote time, in a session with several active cells.
+    /// `remote` and these together have each entity once.
+    pub cells: &'a [CellPicture],
     /// Added to this seat's avatar and the camera as drawn (units).
     pub correction: [f32; 3],
     /// Ticks this frame made commands for (stepped beside it).
@@ -559,7 +595,9 @@ struct Play {
     others: TickInput,
     predicted: Presented,
     remote: Presented,
-    remote_pair: (u64, u64),
+    /// The ticks of `remote`, and the version of its picture
+    /// (`Session::draw`).
+    remote_pair: (u64, u64, u64),
     starving: bool,
     correction: [f32; 3],
 }
@@ -587,7 +625,7 @@ impl Play {
             others: TickInput::default(),
             predicted: Presented::new(snapshot.clone()),
             remote: Presented::new(snapshot.clone()),
-            remote_pair: (snapshot.tick, snapshot.tick),
+            remote_pair: (snapshot.tick, snapshot.tick, 0),
             starving: false,
             correction: [0.0; 3],
         }
@@ -621,7 +659,7 @@ impl Play {
         self.own.retain(|(at, ..)| *at <= tick);
         self.history.retain(|(at, ..)| *at <= tick);
         self.made = self.made.min(tick);
-        self.remote_pair = (tick, tick);
+        self.remote_pair = (tick, tick, 0);
         self.remote = Presented::new(held.clone());
         self.predicted = Presented::new(held);
     }
@@ -2133,13 +2171,7 @@ impl Client {
             send_beside(session, now);
             present(session, now, elapsed);
         }
-        let play = session.play.as_ref()?;
-        Some(Frame {
-            predicted: &play.predicted,
-            remote: &play.remote,
-            correction: play.correction,
-            stepped,
-        })
+        session.shown(stepped)
     }
 
     /// One frame in lockstep with a host in this process (solo over
@@ -2172,13 +2204,8 @@ impl Client {
         session.fresh = false;
         // In lockstep the host's world is shown as it is: no view lag.
         let stepped = queue_lockstep(session, tick, command);
-        let play = session.play.as_ref()?;
-        Some(Frame {
-            predicted: &play.predicted,
-            remote: &play.remote,
-            correction: play.correction,
-            stepped,
-        })
+        session.draw_newest();
+        session.shown(stepped)
     }
 
     /// The oldest predicted tick the caller still reads whole: a rewind
@@ -2577,6 +2604,19 @@ fn flush_control(link: &mut Link, queue: &mut VecDeque<Vec<u8>>) {
 }
 
 impl Session {
+    /// What a frame shows that made commands for `stepped` ticks.
+    fn shown(&self, stepped: u64) -> Option<Frame<'_>> {
+        let play = self.play.as_ref()?;
+        Some(Frame {
+            predicted: &play.predicted,
+            remote: &play.remote,
+            cell: self.cells().and_then(CellSet::home),
+            cells: self.other_pictures(),
+            correction: play.correction,
+            stepped,
+        })
+    }
+
     /// Sends `message` to the host reliably, and in order with the others,
     /// although the window may be full now.
     fn send(&mut self, message: &Message<'_>) {
@@ -3641,7 +3681,7 @@ fn confirm_idle(session: &mut Session, now: NetTime) {
 fn present(session: &mut Session, now: NetTime, elapsed: i64) {
     let rate = session.rate;
     let remote = session.clocks.remote_at(now);
-    let (before, after) = session.around(tick_at(rate, remote));
+    let (before, after, version) = session.draw(remote);
     let Some(play) = session.play.as_mut() else {
         return;
     };
@@ -3664,8 +3704,8 @@ fn present(session: &mut Session, now: NetTime, elapsed: i64) {
         (Some(a), Some(b)) => {
             play.starving = false;
             let (from, to) = (time_us(rate, a.tick), time_us(rate, b.tick));
-            if play.remote_pair != (a.tick, b.tick) {
-                play.remote_pair = (a.tick, b.tick);
+            if play.remote_pair != (a.tick, b.tick, version) {
+                play.remote_pair = (a.tick, b.tick, version);
                 let mut shown = Presented::shared(a);
                 shown.push_shared(b);
                 play.remote = shown;
@@ -3680,15 +3720,15 @@ fn present(session: &mut Session, now: NetTime, elapsed: i64) {
                 session.stats.starvations += 1;
                 session.clocks.starve(now);
             }
-            if play.remote_pair != (newest.tick, newest.tick) {
-                play.remote_pair = (newest.tick, newest.tick);
+            if play.remote_pair != (newest.tick, newest.tick, version) {
+                play.remote_pair = (newest.tick, newest.tick, version);
                 play.remote = Presented::shared(newest);
             }
             play.remote.set_alpha(1.0);
         }
         (None, Some(oldest)) => {
-            if play.remote_pair != (oldest.tick, oldest.tick) {
-                play.remote_pair = (oldest.tick, oldest.tick);
+            if play.remote_pair != (oldest.tick, oldest.tick, version) {
+                play.remote_pair = (oldest.tick, oldest.tick, version);
                 play.remote = Presented::shared(oldest);
             }
             play.remote.set_alpha(1.0);

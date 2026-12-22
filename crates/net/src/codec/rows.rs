@@ -34,7 +34,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use sim::{CellFrame, EntityPart, EntityState, Parts, Redacted, SimId, Snapshot};
+use sim::{CellFrame, EntityPart, EntityState, FramePos, Parts, Redacted, SimId, Snapshot};
 
 use super::cell::put_part;
 use super::frame::proved;
@@ -348,6 +348,8 @@ pub fn encode_state<'a>(
 #[derive(Debug, Clone)]
 struct Seen {
     since: u64,
+    /// `CellFrame::moved_steps` of the cell at that tick.
+    moved_steps: [i32; 3],
     snapshot: Arc<Snapshot>,
     at: usize,
 }
@@ -395,6 +397,30 @@ impl CellRebuilt {
         Some((seen.map_or(self.state.tick, |seen| seen.since), entity))
     }
 
+    /// The place of the state that `newest` returns. The origin of the cell can
+    /// have moved since that state.
+    pub fn newest_place(&self, entity: SimId) -> Option<FramePos> {
+        let seen = self.seen_at(self.place(entity)?);
+        Some(FramePos {
+            cell: self.frame.id,
+            moved_steps: seen.map_or(self.frame.moved_steps, |seen| seen.moved_steps),
+            at: self.newest(entity)?.1.position,
+        })
+    }
+
+    /// The newest state of `entity` that the client has seen up to this
+    /// snapshot.
+    fn seen_of(&self, entity: SimId) -> Option<Seen> {
+        let at = self.place(entity)?;
+        let seen = self.seen_at(at).cloned();
+        Some(seen.unwrap_or_else(|| Seen {
+            since: self.state.tick,
+            moved_steps: self.frame.moved_steps,
+            snapshot: self.snapshot.clone(),
+            at,
+        }))
+    }
+
     fn place(&self, entity: SimId) -> Option<usize> {
         (self.snapshot.entities)
             .binary_search_by_key(&entity, |entity| entity.id)
@@ -417,15 +443,10 @@ impl CellRebuilt {
                 continue;
             }
             let id = self.snapshot.entities[row.at as usize].id;
-            let Some(at) = earlier.place(id) else {
+            let Some(there) = earlier.seen_of(id) else {
                 more = true;
                 continue;
             };
-            let there = earlier.seen_at(at).cloned().unwrap_or_else(|| Seen {
-                since: earlier.state.tick,
-                snapshot: earlier.snapshot.clone(),
-                at,
-            });
             if there.since > seen.since {
                 *seen = there;
             }
@@ -491,18 +512,17 @@ pub fn rebuild_state(
             at: 0,
         });
     }
-    let snapshot = Arc::new(snapshot);
     let seen = (state.waiting.iter())
-        .map(|row| Seen {
-            since: row.since,
-            snapshot: snapshot.clone(),
-            at: row.at as usize,
+        .map(|row| {
+            let entity = state.parts.entities[row.at as usize].id;
+            let seen = base.and_then(|base| base.seen_of(entity));
+            seen.expect("a row that waits is the base's own")
         })
         .collect();
     Ok(CellRebuilt {
         state,
         frame,
-        snapshot,
+        snapshot: Arc::new(snapshot),
         seen,
     })
 }

@@ -68,6 +68,29 @@ pub struct Measure {
     pub unit: &'static str,
 }
 
+/// The time that this thread has worked so far, in microseconds. The time in
+/// which it waited for another thread or for a free core does not count, except
+/// on Windows.
+pub fn worked_us() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the call to fill.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        assert_eq!(read, 0, "every thread has this clock");
+        now.tv_sec as f64 * 1e6 + now.tv_nsec as f64 / 1e3
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGUN: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        BEGUN.elapsed().as_secs_f64() * 1e6
+    }
+}
+
 /// Checks and measures in the order they ran.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Probes {
