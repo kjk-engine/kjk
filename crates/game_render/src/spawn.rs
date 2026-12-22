@@ -93,7 +93,7 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
-        app.add_plugins(crate::sky_box::SkyBoxPlugin);
+        app.add_plugins((crate::sky_box::SkyBoxPlugin, crate::room_lods::RoomLodsPlugin));
         app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
@@ -119,6 +119,7 @@ impl Plugin for ScenePlugin {
                 crate::own_fx::OwnFxPlugin,
                 kjk_game::dangly::DanglyPlugin,
                 kjk_game::wind::WindPlugin,
+                kjk_game::cloth_wind::ClothWindPlugin,
                 crate::weather::WeatherPlugin,
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
@@ -1047,6 +1048,22 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
     mesh
 }
 
+/// `mesh`, whose vertices are all white, in 24 bytes a vertex and not 56.
+/// Its colours go, and its normals and texture coordinates are kept in 16
+/// bits each. The positions stay whole, because the ray structures read them.
+pub(crate) fn packed(mut mesh: Mesh) -> Mesh {
+    use bevy::mesh::{MeshAttributeCompressionFlags as Packs, MeshCompressionArgs};
+    mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+    let args = MeshCompressionArgs {
+        compress_attributes: Packs::COMPRESS_NORMAL | Packs::COMPRESS_UV0 | Packs::COMPRESS_UV1,
+        ..MeshCompressionArgs::none()
+    };
+    mesh.compressed_mesh(&args).unwrap_or_else(|(mesh, why)| {
+        warn!("a room mesh stays unpacked: {why:?}");
+        mesh
+    })
+}
+
 /// A rock wall's tangents, whose W carries how far each corner is from the
 /// floor (`wall_shape::tangents`).
 type WallTangents = Vec<[f32; 4]>;
@@ -1135,6 +1152,12 @@ pub(crate) struct Spawner<'t> {
     pub keep_lit: bool,
     /// Whether the part being spawned keeps its data so.
     keep_part: bool,
+    /// How the wind moves the part being spawned, and how strongly
+    /// (`cloth_wind`).
+    wind_part: Option<(kjk_game::cloth_wind::ClothWind, f32)>,
+    /// Whether the part being spawned has lighter versions (`room_lods`).
+    /// Each version is then kept packed (`packed`).
+    pack_part: bool,
     /// The part being spawned when its light comes from the bake: its index
     /// among the model's meshes, and whether it is a room's light per
     /// corner.
@@ -1422,6 +1445,8 @@ impl<'t> Spawner<'t> {
             light_meshes: BakedLightMeshes::default(),
             keep_lit: false,
             keep_part: false,
+            wind_part: None,
+            pack_part: false,
             lit_part: None,
             merge_prop: false,
             room_referenced: false,
@@ -1536,6 +1561,21 @@ impl<'t> Spawner<'t> {
             .filter(|(name, _, _)| name.eq_ignore_ascii_case(texture))
             .min_by(|a, b| (a.2 - rate).abs().total_cmp(&(b.2 - rate).abs()))
             .map(|(_, rank, _)| *rank)
+    }
+
+    /// The sand's mesh `part` with the low swells raised out of it
+    /// (`kjk_game::sand_rise`), or none for any other mesh.
+    fn swell_mesh(
+        &self,
+        part: &asset_odyssey::model::MeshIr,
+        to_game: Mat4,
+    ) -> Option<asset_odyssey::model::MeshIr> {
+        let rise = self.dunes.as_ref()?.ground.sand_rise.as_ref()?;
+        let texture = part.texture.as_ref()?;
+        (self.ground.iter())
+            .any(|t| t.eq_ignore_ascii_case(texture))
+            .then(|| rise.shaped(part, to_game))
+            .flatten()
     }
 
     // Split only the drawn mesh. A margin wider than a split edge
@@ -1768,6 +1808,15 @@ impl<'t> Spawner<'t> {
                 || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
             .then_some(drawn)
         });
+        // The lighter versions of its meshes, for a camera far away
+        // (`room_lods`).
+        let lighter = (self.area_data.as_deref())
+            .filter(|_| {
+                is_room && replaced.is_some() && kjk_game::render_options::room_lods_enabled()
+            })
+            .and_then(|area_data| {
+                kjk_game::replacement::lighter_meshes(area_data, &placed.ir, true, self.area.baked)
+            });
         let draw: &[asset_odyssey::model::MeshIr] = replaced
             .as_deref()
             .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
@@ -1776,6 +1825,12 @@ impl<'t> Spawner<'t> {
         let trunks = (self.area_data.as_deref())
             .filter(|_| is_room && self.area.baked && replaced.is_some())
             .and_then(|area_data| kjk_game::replacement::generated_trunks(area_data, &placed.ir));
+        // How the wind moves its cloth (`cloth_wind`).
+        let winds = (self.area_data.as_deref())
+            .filter(|_| is_room && replaced.is_some() && kjk_game::cloth_wind::enabled())
+            .and_then(|area_data| {
+                kjk_game::replacement::cloth_winds(area_data, &placed.ir, true, self.area.baked)
+            });
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
             crate::room_flat_light::light(&placed.ir, draw, trunks.as_deref().map(Vec::as_slice), self.irs)
         } else {
@@ -1882,6 +1937,10 @@ impl<'t> Spawner<'t> {
                 .then(|| self.dune_mesh(part, to_game()))
                 .flatten();
             let part = dunes.as_ref().unwrap_or(part);
+            let swells = (is_room && light.is_none() && !flat_lit && contact.is_none() && floor.is_none())
+                .then(|| self.swell_mesh(part, to_game()))
+                .flatten();
+            let part = swells.as_ref().unwrap_or(part);
             // A fall's sheet, and the water round a fall's foot, bend and
             // heave under Enhanced lighting (`fall_body.wesl`), which wants
             // vertices closer together than the original's.
@@ -1905,7 +1964,19 @@ impl<'t> Spawner<'t> {
                 .and(self.dunes.as_ref())
                 .and_then(|area| area.ground.dunes.as_ref()?.air_m)
                 .map(|air| to_game().inverse().transform_vector3(Vec3::Z * air));
-            let merge = ((room_merge || prop_merge) && air.is_none()).then(|| StaticMerge {
+            let blown = (self.metals.as_deref())
+                .map_or(0.0, |metals| metals.wind_of(part.texture.as_deref()));
+            self.wind_part = (winds.as_ref())
+                .filter(|_| blown > 0.0)
+                .and_then(|winds| winds.get(part_index)?.clone())
+                .map(|wind| (wind, blown));
+            // A mesh with lighter versions stays a mesh of its own, so that
+            // each can be shown alone.
+            let levels = (lighter.as_deref())
+                .and_then(|lighter| lighter.get(part_index))
+                .map_or(&[][..], Vec::as_slice);
+            let whole = air.is_none() && self.wind_part.is_none() && levels.is_empty();
+            let merge = ((room_merge || prop_merge) && whole).then(|| StaticMerge {
                 part_index,
                 lit,
                 dynamic: &dyn_nodes,
@@ -1913,14 +1984,37 @@ impl<'t> Spawner<'t> {
                 room: room_merge,
                 buckets: &mut pending_merges,
             });
-            for (entity, mesh, material, skinned) in self.mesh(
+            self.pack_part = !levels.is_empty() && !self.keep_part;
+            let spawned = self.mesh(
                 commands,
                 stores,
                 (placed, part, is_room),
                 (model_root, &nodes, &rest_xforms),
                 (light, contact),
                 merge,
-            ) {
+            );
+            if let [(full, ..)] = spawned[..]
+                && !levels.is_empty()
+            {
+                let mut drawn = vec![(full, 0.0)];
+                for level in levels {
+                    self.wind_part = (level.wind.clone())
+                        .filter(|_| blown > 0.0 && winds.is_some())
+                        .map(|wind| (wind, blown));
+                    let made = self.mesh(
+                        commands,
+                        stores,
+                        (placed, &level.mesh, is_room),
+                        (model_root, &nodes, &rest_xforms),
+                        (None, None),
+                        None,
+                    );
+                    drawn.extend(made.iter().map(|(entity, ..)| (*entity, level.error_m)));
+                }
+                crate::room_lods::group(commands, &drawn, &part.positions);
+            }
+            self.pack_part = false;
+            for (entity, mesh, material, skinned) in spawned {
                 if let Some(offset) = air {
                     commands
                         .entity(entity)
@@ -2071,7 +2165,13 @@ impl<'t> Spawner<'t> {
                 .map_or(Transform::IDENTITY, |local| {
                     Transform::from_matrix(to_mat4(local))
                 }),
-            None => Transform::from_matrix(placement(placed)),
+            None => {
+                // What stands on the sand stands on the raised swells.
+                let rise = (self.dunes.as_ref())
+                    .filter(|_| !is_room)
+                    .map_or(0.0, |area| area.rise(Vec2::new(placed.offset[0], placed.offset[1])));
+                Transform::from_matrix(Mat4::from_translation(Vec3::Z * rise) * placement(placed))
+            }
         };
         self.model(
             commands,
@@ -3016,6 +3116,17 @@ impl<'t> Spawner<'t> {
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
             tally.vertex_lit += 1;
         }
+        if self.pack_part && light.is_none() && contact.is_none() && skinned.is_none() {
+            base_mesh = packed(base_mesh);
+        }
+        let mut blown = None;
+        if let Some((wind, strength)) = self.wind_part.take()
+            && skinned.is_none()
+            && part.dangly.is_none()
+            && wind.insert(&mut base_mesh, strength)
+        {
+            blown = wind.bounds(&part.positions, strength);
+        }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
             base_mesh.insert_attribute(
@@ -3059,7 +3170,8 @@ impl<'t> Spawner<'t> {
             None => vec![(base_mesh, false)],
         };
         let mut out = Vec::with_capacity(sub_meshes.len());
-        let cacheable_base = part.dangly.is_none() && light.is_none();
+        let cacheable_base =
+            part.dangly.is_none() && light.is_none() && blown.is_none() && !self.pack_part;
         for (mut mesh, is_split_head) in sub_meshes {
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
@@ -3152,6 +3264,13 @@ impl<'t> Spawner<'t> {
                 commands
                     .entity(child)
                     .insert(kjk_game::light_probes::Unowned);
+            }
+            if let Some(bounds) = blown {
+                commands.entity(child).insert((
+                    kjk_game::cloth_wind::InWind,
+                    bounds,
+                    bevy::camera::visibility::NoAutoAabb,
+                ));
             }
             if let Some(dangly) = &part.dangly {
                 if let Some(slotted) = slotted {

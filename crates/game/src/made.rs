@@ -727,6 +727,14 @@ impl Made {
         );
         let (mut roots, mut nodes) = (Vec::new(), Vec::new());
         for (n, placed) in scene.models[first..].iter().enumerate() {
+            // It lies on the sand as it is drawn (`sand_rise`).
+            let [x, y, z] = placed.offset;
+            let rise = (scene.ground.as_ref()).map_or(0.0, |g| g.rise(Vec2::new(x, y)));
+            let raised = (rise > 0.0).then(|| viewer::Placed {
+                offset: [x, y, z + rise],
+                ..placed.clone()
+            });
+            let placed = raised.as_ref().unwrap_or(placed);
             let (model, its) = spawner.placed(
                 commands,
                 (placed, first + n, !scene.lit),

@@ -390,7 +390,7 @@ pub(crate) fn update(
     let mut rows = BTreeSet::new();
     for step in steps {
         let pool = water.map_or(0., |w| w.at(step.sole.at));
-        let contact = step.sole.at.extend(step.sole_z);
+        let contact = (step.sole.at).extend(step.sole_z + g.rise(step.sole.at));
         if let Some((p, sandy)) = press(g, step, pool, time.elapsed_secs_wrapped()) {
             let wind = Vec2::from_array(g.ground.sand_wind);
             if sandy && wind.length_squared() > 0.0001 {
