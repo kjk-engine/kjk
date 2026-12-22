@@ -59,6 +59,21 @@ pub static SPECS: &[Spec] = &[
         "film 80s pad 30fps",
     ),
     verb(
+        "roll",
+        &[
+            Arg::new("NAME", ArgKind::Word),
+            Arg::new("FPS", ArgKind::Word),
+        ],
+        "Film every frame to NAME.rgb while the script goes on, the game's time moving exactly 1/FPS of a second a frame (FPS like 60fps, from 16 to 120), until \"cut\".",
+        "roll hud 60fps",
+    ),
+    verb(
+        "cut",
+        &[],
+        "End the roll: the game's time runs with the clock again, and the command finishes once every frame is written.",
+        "cut",
+    ),
+    verb(
         "path",
         &[Arg::new("FILE", ArgKind::Word)],
         "Move the camera along the keys of FILE on the film clock, which starts at 0, or let it go with \"path off\".",

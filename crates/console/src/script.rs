@@ -29,6 +29,21 @@ pub enum Command {
         frames: u32,
         fps: u32,
     },
+    /// A film on its own clock that rolls while the script goes on (`roll
+    /// NAME 60fps`): from the next frame on, the game's time moves exactly
+    /// 1/`fps` of a second for each frame it renders, and every frame is
+    /// recorded to `<name>.rgb`, as `FilmFrames` records them. The commands
+    /// after it run meanwhile, so a script can press buttons on film and
+    /// count its time in frames (`wait 30f` is half a second at 60fps).
+    /// It finishes at once.
+    Roll {
+        name: String,
+        fps: u32,
+    },
+    /// Ends a `roll`: the game's time runs with the clock again, and the
+    /// command finishes once every frame rolled is written, with
+    /// `<name>.txt` as a film's.
+    Cut,
     /// Moves the camera along a path on the film clock (`path FILE`), or
     /// lets it go (`path off`).
     Path(Option<crate::path::CameraPath>),
@@ -165,6 +180,8 @@ impl fmt::Display for Command {
             Command::FilmFrames { name, frames, fps } => {
                 write!(f, "film {frames} frames at {fps} fps {name}")
             }
+            Command::Roll { name, fps } => write!(f, "roll {name} {fps}fps"),
+            Command::Cut => f.write_str("cut"),
             Command::Path(Some(path)) => {
                 write!(
                     f,
@@ -448,6 +465,20 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 Command::Film(name, duration)
             }
             ("film", _) => return Err(error("film takes a duration like 3s, then a name")),
+            ("roll", [name, fps]) => {
+                let usage = "a film that rolls while the script goes on is roll NAME FPSfps, with FPS from 16 to 120, like roll hud 60fps";
+                let name = file_stem(name)
+                    .ok_or_else(|| error("names use letters, digits, '-' and '_'"))?;
+                let fps = fps
+                    .strip_suffix("fps")
+                    .and_then(|fps| fps.parse::<u32>().ok())
+                    .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
+                    .ok_or_else(|| error(usage))?;
+                Command::Roll { name, fps }
+            }
+            ("roll", _) => return Err(error("roll takes a name, then a rate like 60fps")),
+            ("cut", []) => Command::Cut,
+            ("cut", _) => return Err(error("cut takes no arguments")),
             ("path", ["off"]) => Command::Path(None),
             ("path", [file]) => {
                 let text = std::fs::read_to_string(file)
