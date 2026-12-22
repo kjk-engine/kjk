@@ -97,13 +97,13 @@ fn reads_a_built_material() {
     let hull = &m.built[0];
     assert_eq!(hull.textures, ["crawl_hull"]);
     assert_eq!(hull.bounce, Some([0.1, 0.2, 0.3]));
-    let [paint, steel, rust, dust] = &hull.close;
+    let [paint, steel, rust, dust, stain] = &hull.close;
     assert_eq!(
         paint.as_ref().unwrap().picture,
         Path::new("/mod/surface/paint.png")
     );
     assert!(paint.as_ref().unwrap().vary);
-    assert!(steel.is_none() && dust.is_none());
+    assert!(steel.is_none() && dust.is_none() && stain.is_none());
     assert_eq!(rust.as_ref().unwrap().own_colour, 0.25);
     // The older name reads the same, and a file may hold both.
     let old = HULL.replace("built", "metal");
@@ -123,7 +123,7 @@ fn a_layer_has_the_metal_of_its_kind() {
         format!("[built.{kind}]\npicture = \"p.png\"\npbr = \"n.png\"\ntile_m = 1.0\n{more}")
     };
     let read = |more: &str| {
-        let layers: String = ["paint", "steel", "rust", "dust"]
+        let layers: String = ["paint", "steel", "rust", "dust", "stain"]
             .map(|kind| layer(kind, more))
             .concat();
         let text = format!("[[built]]\nname = \"wall\"\ntextures = [\"wall\"]\n{layers}");
@@ -133,8 +133,8 @@ fn a_layer_has_the_metal_of_its_kind() {
             .each_ref()
             .map(|close| close.as_ref().unwrap().metal)
     };
-    assert_eq!(read(""), [0.0, 1.0, 0.0, 0.0]);
-    assert_eq!(read("metal = 0.25\n"), [0.25; 4]);
+    assert_eq!(read(""), [0.0, 1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(read("metal = 0.25\n"), [0.25; 5]);
 }
 
 #[test]
@@ -155,6 +155,10 @@ fn refuses_a_wrong_material() {
     assert!(
         refused(&HULL.replace("bounce", "bounse")),
         "a word the file does not know"
+    );
+    assert!(
+        refused(&HULL.replace("tile_m = 2.0", "tile_m = 2.0\nedge = 0.5")),
+        "an edge on the paint, which lies under the rest"
     );
 }
 
@@ -210,12 +214,23 @@ fn draws_the_materials_of_every_mod() {
     assert_eq!(arrays, [(8, 4), (8, 4)]);
     let params = built.params(0, true);
     assert_eq!(params.bounce.truncate().to_array(), [0.1, 0.2, 0.3]);
-    let [paint, steel, rust, _] = params.close;
+    // Each layer ends with the material's own edge, whether it is there or not.
+    assert_eq!(params.close.map(|close| close.mean.w), [0.8; 5]);
+    let [paint, steel, rust, ..] = params.close;
     assert_eq!((paint.look.x, paint.place.x, paint.place.y), (0.5, 1, 0));
     assert!((paint.mean.x - 1.0).abs() < 1e-3 && paint.mean.y == 0.0);
     assert!((paint.more.z - 0.2).abs() < 1e-3);
     assert_eq!(steel.place.x, 0);
     assert_eq!((rust.look.x, rust.place.x, rust.place.y), (2.0, 2, 1));
+    // A layer's own edge takes the place of the material's.
+    let own = HULL.replace("own_colour = 0.25", "edge = 0.25");
+    mods.put("c/surface/area.materials.toml", own.as_bytes());
+    for name in ["paint", "paint_pbr", "rust", "rust_pbr"] {
+        mods.picture(&format!("c/surface/{name}.png"), 4, [9, 9, 9, 255]);
+    }
+    let own = AreaBuilt::load(mods.area_data(&["c"]).built().unwrap(), None);
+    let edges = own.params(0, true).close.map(|close| close.mean.w);
+    assert_eq!(edges, [0.8, 0.8, 0.25, 0.8, 0.8]);
     // The same files again keep their pictures.
     let again = AreaBuilt::load(mods.area_data(&["a", "b"]).built().unwrap(), Some(&built));
     assert!(std::sync::Arc::ptr_eq(&again.arrays[0], &built.arrays[0]));

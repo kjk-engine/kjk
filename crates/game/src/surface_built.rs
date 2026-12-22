@@ -9,26 +9,33 @@
 //! with its companion maps. They are drawn by the ordinary path of a texture
 //! with maps, so the texture and each of its maps may have a size of their
 //! own and may be stored compressed (a TPC with DXT1 or DXT5). The entry
-//! adds up to four layers, each a close-up picture that repeats every
+//! adds up to five layers, each a close-up picture that repeats every
 //! `tile_m` metres along the world's axes:
 //!
 //! - `paint`: the ordinary surface, such as plaster, scratched paint or a
 //!   weave.
+//! - `stain`: dirt, soot or damp that has soaked into the paint. It shows
+//!   where the wear map says so.
 //! - `steel`: what shows where the surface is worn, such as bare steel or
 //!   the stone under plaster. It shows where the texture's `_rm` map is
 //!   metal (green), and where the wear map says that an edge is worn.
-//! - `rust`: rust or stains. It shows where the alpha of the texture's `_n`
-//!   map is under 1, and where the wear map says so. An `_n` map without
-//!   alpha has no rust.
-//! - `dust`: dust and sand, which lie over the other three where the wear
-//!   map says so.
+//! - `rust`: rust, or whatever else runs down over the surface. It shows
+//!   where the alpha of the texture's `_n` map is under 1, and where the wear
+//!   map says so. An `_n` map without alpha has no rust.
+//! - `dust`: dust and sand. It shows where the wear map says so.
+//!
+//! They lie on each other in that order, with the paint at the bottom and
+//! the dust on top. A worn edge or a crack cuts through the dirt, because the
+//! dirt is part of the skin that broke off. Rust runs down over bare steel
+//! and stone too, and dust settles on everything. Where a crack must also cut
+//! through the rust or the dust, the wear map has less of them there.
 //!
 //! The wear map belongs to one building and not to a material. It lies on
 //! the second texture coordinates, as the building's light picture does, and
 //! has that picture's name with `_w` after it: `m17aa_19_lm2_w` for
 //! `m17aa_19_lm2`. It is a TPC or a TGA in a mod's override folder. Its red
-//! is rust or stains, its green is dust, its blue is free and its alpha is
-//! worn edges. A mesh whose light picture has none is drawn without that
+//! is rust, its green is dust, its blue is stains and its alpha is worn
+//! edges. A mesh whose light picture has none is drawn without that
 //! wear. A layer that the material does not have shows no wear either.
 //!
 //! The file, in `surface/<area>.materials.toml` or `surface/materials.toml`:
@@ -39,7 +46,8 @@
 //! # The textures whose room faces it takes over.
 //! textures = ["crawl_hull"]
 //! # How much the close-up's height breaks up the edge of a chip, of a rust
-//! # patch or of dust, from 0 (as soft as its map) to 1 (default 0.8).
+//! # patch, of a stain or of dust, from 0 (as soft as its map) to 1 (default
+//! # 0.8). A layer may have an `edge` of its own.
 //! edge = 0.8
 //! # The distances in metres where the close-up starts to fade and where it
 //! # is gone (default [18, 45]). Past it a layer is its picture's mean colour.
@@ -82,12 +90,14 @@
 //! # How metallic it is, from 0 to 1 (default 1 for `steel`, 0 for the rest).
 //! metal = 0.0
 //!
+//! # `stain`, `steel`, `rust` and `dust` have the same keys as `paint`, and
+//! # one more.
+//! [built.stain]
+//! # Optional: this layer's own `edge`, in place of the material's.
+//! edge = 0.1
 //! [built.steel]
-//! # The same keys as `paint`.
 //! [built.rust]
-//! # The same keys as `paint`.
 //! [built.dust]
-//! # The same keys as `paint`.
 //! ```
 //!
 //! A mod whose surface file holds `[[built]]` entries alone leaves the rock
@@ -110,13 +120,18 @@ use serde::Deserialize;
 
 use crate::surface_walls::PictureStamp;
 
-/// How many layers a material has: the paint, the steel, the rust and the
-/// dust (`LAYERS` in `odyssey_built.wesl`).
-pub const LAYERS: usize = 4;
+/// How many layers a material has: the paint, the steel, the rust, the dust
+/// and the stain (`LAYERS` in `odyssey_built.wesl`).
+pub const LAYERS: usize = 5;
 
 /// Their names in a surface file, and how metallic each is by default.
-const LAYER_NAMES: [(&str, f32); LAYERS] =
-    [("paint", 0.0), ("steel", 1.0), ("rust", 0.0), ("dust", 0.0)];
+const LAYER_NAMES: [(&str, f32); LAYERS] = [
+    ("paint", 0.0),
+    ("steel", 1.0),
+    ("rust", 0.0),
+    ("dust", 0.0),
+    ("stain", 0.0),
+];
 
 /// The most pictures one texture array holds. Every graphics card kjk runs
 /// on takes this many, and an area with more gets another array.
@@ -161,6 +176,8 @@ pub(crate) struct BuiltToml {
     rust: Option<CloseToml>,
     #[serde(default)]
     dust: Option<CloseToml>,
+    #[serde(default)]
+    stain: Option<CloseToml>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +205,8 @@ struct CloseToml {
     vary: bool,
     #[serde(default)]
     metal: Option<f32>,
+    #[serde(default)]
+    edge: Option<f32>,
 }
 
 fn default_edge() -> f32 {
@@ -223,6 +242,8 @@ pub struct CloseUp {
     pub vary: bool,
     /// How metallic it is, from 0 to 1.
     pub metal: f32,
+    /// Its own `edge`. None takes the material's.
+    pub edge: Option<f32>,
 }
 
 /// A `[[built]]` entry.
@@ -239,7 +260,7 @@ pub struct Built {
     /// How strongly the wind moves its cloth (`cloth_wind`). 0 without a
     /// `[built.wind]` table.
     pub wind: f32,
-    /// The paint's, the steel's, the rust's and the dust's close-ups.
+    /// The layers' close-ups, in the order of `LAYER_NAMES`.
     pub close: [Option<CloseUp>; LAYERS],
 }
 
@@ -266,13 +287,18 @@ impl BuiltToml {
                 "built `{name}`: the wind's `strength` is from 0 to 4"
             ));
         }
-        let tables = [self.paint, self.steel, self.rust, self.dust];
+        let tables = [self.paint, self.steel, self.rust, self.dust, self.stain];
         let mut close = [const { None }; LAYERS];
         for ((close, table), (kind, metal)) in close.iter_mut().zip(tables).zip(LAYER_NAMES) {
             let Some(c) = table else { continue };
             if !(0.02..=50.0).contains(&c.tile_m) {
                 return Err(format!(
                     "built `{name}`: {kind}'s `tile_m` is from 0.02 to 50"
+                ));
+            }
+            if kind == "paint" && c.edge.is_some() {
+                return Err(format!(
+                    "built `{name}`: the paint lies under the other layers and has no `edge` of its own"
                 ));
             }
             *close = Some(CloseUp {
@@ -285,6 +311,7 @@ impl BuiltToml {
                 roughness: c.roughness.clamp(0.0, 4.0),
                 vary: c.vary,
                 metal: c.metal.unwrap_or(metal).clamp(0.0, 1.0),
+                edge: c.edge.map(|edge| edge.clamp(0.0, 1.0)),
             });
         }
         Ok(Built {
@@ -330,7 +357,8 @@ pub struct CloseParams {
     /// x: `roughness`. y: 1 with `vary`. z: the picture's mean roughness.
     /// w: `metal`.
     pub more: Vec4,
-    /// xyz: the picture's mean colour, linear. w: unused.
+    /// xyz: the picture's mean colour, linear. w: the layer's `edge`, which
+    /// is set without the layer too.
     pub mean: Vec4,
     /// x: its colour's place in the material's array of colours plus 1, 0
     /// without the layer. y: its pbr picture's place in the other array.
@@ -340,7 +368,7 @@ pub struct CloseParams {
 /// A material's numbers as the shader reads them (`odyssey_built.wesl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct BuiltParams {
-    /// x: `edge`. y, z: `fade_m`. w: `reflect`.
+    /// x: unused. y, z: `fade_m`. w: `reflect`.
     pub info: Vec4,
     /// xyz: the bounced light, linear. w: `sharpness`.
     pub bounce: Vec4,
@@ -663,10 +691,14 @@ impl AreaBuilt {
         } = &self.materials[at];
         let bounce = (built.bounce).unwrap_or(if sand { SAND_BOUNCE } else { [0.0; 3] });
         let mut params = BuiltParams {
-            info: Vec4::new(built.edge, built.fade_m[0], built.fade_m[1], built.reflect),
+            info: Vec4::new(0.0, built.fade_m[0], built.fade_m[1], built.reflect),
             bounce: Vec3::from_array(bounce).extend(built.sharpness),
             ..default()
         };
+        for (out, close) in params.close.iter_mut().zip(&built.close) {
+            let own = close.as_ref().and_then(|close| close.edge);
+            out.mean.w = own.unwrap_or(built.edge);
+        }
         let Some([colours, pbrs]) = *arrays else {
             return params;
         };
@@ -689,7 +721,7 @@ impl AreaBuilt {
                     rough,
                     close.metal,
                 ),
-                mean: Vec3::from_array(mean).extend(0.0),
+                mean: Vec3::from_array(mean).extend(out.mean.w),
                 place: UVec4::new(colour as u32 + 1, pbr as u32, 0, 0),
             };
         }

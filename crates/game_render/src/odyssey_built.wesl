@@ -1,8 +1,9 @@
 // Built surfaces (`kjk_game::surface_built`): repeating close-up layers over a
-// mesh's own texture, which are the ordinary surface (paint), what shows
-// where it is worn (steel), rust or stains, and dust. The large picture and
-// its maps are the material's own texture, `_n` and `_rm`. The wear map is
-// the building's own, on the light picture's texture coordinates.
+// mesh's own texture. From the bottom to the top they are the ordinary
+// surface (paint), stains, what shows where it is worn (steel), rust, and
+// dust. The large picture and its maps are the material's own texture, `_n`
+// and `_rm`. The wear map is the building's own, on the light picture's
+// texture coordinates.
 
 import bevy_pbr::render::mesh_view_bindings::{view};
 import kjk::tone::{decode_22, encode_22};
@@ -13,7 +14,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 import kjk::odyssey_material_maps::{PbrProps};
 
 @if(BUILT_SURFACE) {
-const LAYERS: u32 = 4u;
+const LAYERS: u32 = 5u;
 
 struct BuiltClose {
     // x: repeats to a metre, y: colour, z: own colour, w: relief.
@@ -21,6 +22,7 @@ struct BuiltClose {
     // x: roughness, y: 1 to shift the repeats, z: mean roughness, w: how
     // metallic it is.
     more: vec4<f32>,
+    // xyz: mean colour, w: edge.
     mean: vec4<f32>,
     // x: its place among the colours plus 1, 0 for none, y: its place among
     // the pbr pictures.
@@ -28,7 +30,7 @@ struct BuiltClose {
 }
 
 struct BuiltParams {
-    // x: edge, y and z: the fade's distances, w: reflect.
+    // x: unused, y and z: the fade's distances, w: reflect.
     info: vec4<f32>,
     // xyz: the bounced light, w: the projections' sharpness.
     bounce: vec4<f32>,
@@ -38,14 +40,15 @@ struct BuiltParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> built: BuiltParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(91) var built_colours: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(92) var built_pbrs: texture_2d_array<f32>;
-// Red: rust or stains, green: dust, alpha: worn edges. One texel of 0 for a
-// mesh without one.
+// Red: rust, green: dust, blue: stains, alpha: worn edges. One texel of 0
+// for a mesh without one.
 @group(constants::MATERIAL_BIND_GROUP) @binding(93) var built_wear: texture_2d<f32>;
 
 const BUILT_PAINT: u32 = 0u;
 const BUILT_STEEL: u32 = 1u;
 const BUILT_RUST: u32 = 2u;
 const BUILT_DUST: u32 = 3u;
+const BUILT_STAIN: u32 = 4u;
 
 struct BuiltLayer {
     colour: vec3<f32>,
@@ -154,11 +157,11 @@ fn built_layer(kind: u32, world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, weig
     );
 }
 
-// A soft mask of the large picture, broken up close by into crisp shapes
-// along the close-up's height.
-fn built_edge(mask: f32, height: f32, near: f32) -> f32 {
+// A soft mask of the layer `kind`, broken up close by into crisp shapes along
+// the paint's height.
+fn built_edge(kind: u32, mask: f32, height: f32, near: f32) -> f32 {
     let crisp = smoothstep(0.42, 0.58, mask + (0.5 - height) * 0.7);
-    return mix(mask, crisp, built.info.x * near);
+    return mix(mask, crisp, built.close[kind].mean.w * near);
 }
 
 // The surface's colour at `world`, gamma encoded as `large`, the large
@@ -180,8 +183,9 @@ fn built_surface(world: vec3<f32>, uv: vec2<f32>, uv_light: vec2<f32>, face: vec
     let has_steel = built.close[BUILT_STEEL].place.x != 0u;
     let has_rust = built.close[BUILT_RUST].place.x != 0u;
     let has_dust = built.close[BUILT_DUST].place.x != 0u;
+    let has_stain = built.close[BUILT_STAIN].place.x != 0u;
     let wear = textureSampleBias(built_wear, base_sampler, uv_light, view.mip_bias)
-        * vec4<f32>(select(0.0, 1.0, has_rust), select(0.0, 1.0, has_dust), 0.0, select(0.0, 1.0, has_steel));
+        * vec4<f32>(select(0.0, 1.0, has_rust), select(0.0, 1.0, has_dust), select(0.0, 1.0, has_stain), select(0.0, 1.0, has_steel));
     let near = 1.0 - smoothstep(built.info.y, built.info.z, length(view.world_position - world));
     var weights = pow(abs(face), vec3<f32>(built.bounce.w));
     weights = weights / max(dot(weights, vec3<f32>(1.0)), 1e-6);
@@ -189,29 +193,39 @@ fn built_surface(world: vec3<f32>, uv: vec2<f32>, uv_light: vec2<f32>, face: vec
     weights = weights / max(dot(weights, vec3<f32>(1.0)), 1e-6);
 
     let paint = built_layer(BUILT_PAINT, world, wdx, wdy, weights, near);
-    let steel_share = built_edge(max(rm.g, wear.a), paint.height, near);
-    let rust_share = built_edge(max(rust_mask, wear.r), paint.height, near);
-    // Dust lies over the other three.
+    let steel_share = built_edge(BUILT_STEEL, max(rm.g, wear.a), paint.height, near);
+    let rust_share = built_edge(BUILT_RUST, max(rust_mask, wear.r), paint.height, near);
     var dust_share = 0.0;
     if wear.g > 0.0 {
-        dust_share = built_edge(wear.g, paint.height, near);
+        dust_share = built_edge(BUILT_DUST, wear.g, paint.height, near);
     }
+    var stain_share = 0.0;
+    if wear.b > 0.0 {
+        stain_share = built_edge(BUILT_STAIN, wear.b, paint.height, near);
+    }
+    // Dust lies over rust, rust over steel, and steel cuts through the stain.
     let under = 1.0 - dust_share;
-    var shares = vec4<f32>(
-        (1.0 - steel_share) * (1.0 - rust_share) * under,
+    let skin = (1.0 - steel_share) * (1.0 - rust_share) * under;
+    var shares = array<f32, LAYERS>(
+        skin * (1.0 - stain_share),
         steel_share * (1.0 - rust_share) * under,
         rust_share * under,
         dust_share,
+        skin * stain_share,
     );
-    built_metalness = shares.x * built.close[BUILT_PAINT].more.w + shares.w * built.close[BUILT_DUST].more.w
-        + shares.y * select(1.0, built.close[BUILT_STEEL].more.w, has_steel)
-        + shares.z * built.close[BUILT_RUST].more.w;
+    built_metalness = shares[BUILT_PAINT] * built.close[BUILT_PAINT].more.w
+        + shares[BUILT_DUST] * built.close[BUILT_DUST].more.w
+        + shares[BUILT_STEEL] * select(1.0, built.close[BUILT_STEEL].more.w, has_steel)
+        + shares[BUILT_RUST] * built.close[BUILT_RUST].more.w
+        + shares[BUILT_STAIN] * built.close[BUILT_STAIN].more.w;
     // Without a close-up of its own, steel or rust takes the paint's.
     if !has_steel {
-        shares = vec4<f32>(shares.x + shares.y, 0.0, shares.zw);
+        shares[BUILT_PAINT] += shares[BUILT_STEEL];
+        shares[BUILT_STEEL] = 0.0;
     }
     if !has_rust {
-        shares = vec4<f32>(shares.x + shares.z, shares.y, 0.0, shares.w);
+        shares[BUILT_PAINT] += shares[BUILT_RUST];
+        shares[BUILT_RUST] = 0.0;
     }
 
     let large_lin = decode_22(large);
