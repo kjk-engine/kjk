@@ -47,8 +47,9 @@ pub struct ClientCell {
     parts: Assembly<u64>,
     /// The players' commands of the ticks that were rebuilt.
     commands: BTreeMap<u64, TickInput>,
-    /// When the client was told of the cell.
+    /// When the client was told of the cell, and when its first snapshot came.
     since: NetTime,
+    first_at: Option<NetTime>,
     /// The snapshots that were rebuilt.
     pub rebuilt: u32,
     /// The keyframes among them.
@@ -60,6 +61,15 @@ pub struct ClientCell {
     /// The tick of the state in which each entity was drawn last.
     drawn: BTreeMap<SimId, u64>,
     told_loaded: bool,
+}
+
+impl ClientCell {
+    /// The newest snapshot. A client that needs `rebuild_us` to rebuild its
+    /// first one has none before that.
+    fn newest(&self, now: NetTime, rebuild_us: u64) -> Option<&CellRebuilt> {
+        let rebuilds = (self.first_at).is_some_and(|at| now.since(at) < rebuild_us);
+        self.ring.newest().filter(|_| !rebuilds)
+    }
 }
 
 /// A snapshot that was rebuilt.
@@ -104,6 +114,7 @@ impl ClientCells {
             parts: Assembly::default(),
             commands: BTreeMap::new(),
             since: now,
+            first_at: None,
             rebuilt: 0,
             keyframes: 0,
             rebuilt_at: None,
@@ -186,6 +197,7 @@ impl ClientCells {
                 while cell.commands.len() > COMMANDS {
                     cell.commands.pop_first();
                 }
+                cell.first_at.get_or_insert(now);
                 let before = cell.rebuilt_at.replace(now);
                 let wait = before.map_or(0, |before| now.since(before));
                 cell.longest_wait_us = cell.longest_wait_us.max(wait);
@@ -244,11 +256,11 @@ impl ClientCells {
         }
     }
 
-    /// What the client tells the host about each cell.
-    pub fn confirms(&self) -> Vec<CellConfirm> {
+    /// What the client tells the host about each cell (`ClientCell::newest`).
+    fn confirms(&self, now: NetTime, rebuild_us: u64) -> Vec<CellConfirm> {
         (self.cells.iter())
             .map(|(id, cell)| {
-                let tick = cell.ring.newest().map(|made| made.state.tick);
+                let tick = cell.newest(now, rebuild_us).map(|made| made.state.tick);
                 CellConfirm {
                     cell: *id,
                     epoch: cell.ring.epoch(),
@@ -362,6 +374,9 @@ pub struct CellClient {
     pub seat: Option<Seat>,
     pub loads: Loads,
     pub rings: Rings,
+    /// How long the client needs to rebuild its first snapshot of a cell. Until
+    /// then it tells the host that it has none.
+    pub rebuild_us: u64,
     /// The client sends no frames with commands, as if its game stood still.
     pub silent: bool,
     /// The host's word on the whole session in the newest datagram.
@@ -395,6 +410,7 @@ impl CellClient {
             seat: None,
             loads: Loads::After(0),
             rings: Rings::GAME,
+            rebuild_us: 0,
             silent: false,
             universe: UniversePart::default(),
             prepared: Vec::new(),
@@ -737,7 +753,7 @@ impl CellClient {
         if self.switched {
             let commands = CellCommands {
                 crossings: self.cells.crossings.confirmed(),
-                confirms: self.cells.confirms(),
+                confirms: self.cells.confirms(now, self.rebuild_us),
                 cell: self.home().unwrap_or(CellId::ROOT),
                 run,
             };
@@ -765,16 +781,16 @@ impl CellClient {
             if cell.told_loaded || now.since(cell.since) < after {
                 continue;
             }
-            let Some(newest) = cell.ring.newest() else {
+            let Some(newest) = cell.newest(now, self.rebuild_us) else {
                 continue;
             };
+            let (tick, mut check) = (newest.state.tick, newest.state.check);
             cell.told_loaded = matches!(self.loads, Loads::After(_));
-            let mut check = newest.state.check;
             check.0[0] ^= u8::from(self.loads == Loads::WrongCheck);
             loaded.push(CellLoaded {
                 cell: *id,
                 epoch: cell.ring.epoch() + u16::from(self.loads == Loads::WrongEpoch),
-                tick: newest.state.tick,
+                tick,
                 check,
             });
         }

@@ -456,9 +456,14 @@ impl Universe {
         &self.portals
     }
 
-    /// Adds a portal whose boxes are given in the frames as they are now.
+    /// Adds a portal whose boxes are given in the frames as they are now. A
+    /// portal whose two boxes are at the same place is refused, because it has
+    /// no direction. A cell that the universe does not know yet has no place, so
+    /// a portal to it is not looked at in this way.
     pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
-        self.portals.push(Portal::new(portal).checked()?);
+        let portal = Portal::new(portal).checked()?;
+        portal.check_direction(&self.frames)?;
+        self.portals.push(portal);
         Ok(())
     }
 
@@ -498,7 +503,9 @@ impl Universe {
     }
 
     /// Goes on as the universe that `head` was saved from. The primary cell is
-    /// back already, and the other cells follow (`insert_restored_cell`).
+    /// back already, and the other cells follow (`insert_restored_cell`). Its
+    /// portals do not wait for clients, because only a host that has clients can
+    /// say what they loaded. It turns that on again (`set_portals_wait`).
     pub(crate) fn resume(&mut self, head: &UniverseHead, scripts: CampaignScriptState) {
         self.mode = head.mode;
         self.id_allocator = head.id_allocator.clone();
@@ -507,7 +514,6 @@ impl Universe {
         self.transitions = head.transitions.clone();
         self.frames = head.frames.clone();
         self.portals = head.portals.clone();
-        self.waits.on = head.waits.on;
         self.stashed_cells = head.stashed.clone();
         self.campaign.clock.tick = head.tick;
         self.campaign.clock.time_ms = head.time_ms;
@@ -629,6 +635,16 @@ impl Universe {
     /// those players.
     pub fn take_module_transition(&mut self) -> Option<ModuleTransition> {
         (!self.transitions.is_empty()).then(|| self.transitions.remove(0))
+    }
+
+    /// Drops what a script of `cell` asked for with `StartNewModule`, because
+    /// the host does not move those players. They play on, and the script has to
+    /// ask again. Returns whether there was a request of `cell` alone. A
+    /// recording has it as `RecordedCellLifecycle::RefuseModule`.
+    pub fn refuse_module_transition(&mut self, cell: CellId) -> bool {
+        let waiting = self.transitions.len();
+        self.transitions.retain(|asked| asked.cell != Some(cell));
+        self.transitions.len() < waiting
     }
 
     /// Checks line-of-sight across an open portal seam using BOTH cells' static
@@ -950,20 +966,28 @@ impl Universe {
         Ok(())
     }
 
+    /// The active cells with the character of a seat. The seat can be one whose
+    /// player lost the connection. The own character of a player who plays a
+    /// companion waits in its cell and counts too. None of these cells can be
+    /// stored.
+    pub fn cells_with_characters(&mut self) -> BTreeSet<CellId> {
+        let mut found: BTreeSet<CellId> = self.index.seats.values().copied().collect();
+        found.extend(self.cells.iter_mut().filter_map(|(id, cell)| {
+            let world = cell.peek();
+            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
+            waiting.iter(world).next().map(|()| *id)
+        }));
+        found
+    }
+
     /// Demotes an active cell into `stashed_cells`, preserving its exact `Streams`
-    /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell that
-    /// currently holds a connected seat avatar.
+    /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell with
+    /// the character of a seat (`cells_with_characters`).
     pub fn demote_cell(&mut self, cell_id: CellId) -> Result<(), String> {
         if self.cells.len() <= 1 {
             return Err("cannot demote the last active cell".into());
         }
-        // The own character of a player who plays a companion waits in its cell.
-        let waits = self.cells.get_mut(&cell_id).is_some_and(|cell| {
-            let world = cell.peek();
-            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
-            waiting.iter(world).next().is_some()
-        });
-        if waits || self.index.seats.values().any(|&c| c == cell_id) {
+        if self.cells_with_characters().contains(&cell_id) {
             return Err(format!(
                 "cannot demote cell {:?}: occupied by a live seat",
                 cell_id
@@ -1787,30 +1811,36 @@ impl Universe {
         let waits = self.waits.clone();
         let mut to_migrate: Vec<CrossingEntry> = Vec::new();
         let mut pinned: BTreeSet<SimId> = BTreeSet::new();
+        // Who waits is looked up when somebody is near a doorway, and again
+        // after somebody went to another cell.
+        let mut waiting: Option<Option<Waiting>> = None;
 
         for portal in &portals {
             let spec = &portal.spec;
-            if !spec.open {
-                continue;
-            }
-            let Some(cell) = self.cells.get_mut(&spec.band_owner()) else {
+            let owner = spec.band_owner();
+            let Some(other) = portal.other_side(owner).filter(|_| spec.open) else {
                 continue;
             };
-            let level = cell.sim().level().clone();
-            let world = cell.peek();
-            let mut q = world.query::<(&Player, &Fighting)>();
-            let fighters = q.iter(world).map(|(p, f)| (p.0.origin, &f.0));
-            let Some(band) = Band::of(portal, &self.frames, level, fighters, now_ms) else {
-                continue;
-            };
-            let (owner, other) = (band.owner, band.other);
-            if !self.cells.contains_key(&other) {
+            // Most of the time nobody is near the doorway, and nothing more has
+            // to be looked at.
+            let is_near = self.cells.get_mut(&other).is_some_and(|cell| {
+                let world = cell.peek();
+                let mut q = world.query::<(&Player, &Fighting)>();
+                (q.iter(world)).any(|(p, f)| f.0.alive() && portal.in_seam_band(other, p.0.origin))
+            });
+            if !is_near {
                 continue;
             }
+            let Some(cell) = self.cells.get_mut(&owner) else {
+                continue;
+            };
+            let Some(band) = Band::in_cell(portal, &self.frames, cell, now_ms) else {
+                continue;
+            };
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             let mut staying: BTreeSet<SimId> = BTreeSet::new();
-            let waiting = Waiting::of(&waits, &mut self.cells);
+            let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
                 let active_leaps: BTreeSet<u32> = world
@@ -1827,7 +1857,7 @@ impl Universe {
                     .collect();
                 let mut q = world.query::<(&Id, &Player, &Fighting)>();
                 for (id, p, f) in q.iter(world) {
-                    if let Some(waiting) = &waiting
+                    if let Some(waiting) = waiting_now
                         && waiting.stays(id.0, f.0.mind.leader, other, owner)
                     {
                         staying.insert(id.0);
@@ -1855,6 +1885,7 @@ impl Universe {
                     continue;
                 }
                 if self.rehome_entity(sim_id, other, owner) {
+                    waiting = None;
                     pinned.insert(sim_id);
                     to_migrate.push(CrossingEntry {
                         target_cell: owner,

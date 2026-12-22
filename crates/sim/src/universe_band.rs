@@ -3,7 +3,8 @@
 //! Fighters reach each other only in the same cell. Whoever is near an enemy at
 //! a portal, or attacks near anybody there, is therefore taken into one of the
 //! portal's two cells, its owner (`PortalSpec::band_owner`), if the owner has a
-//! floor at that place.
+//! floor at that place. An enemy counts only when neither a wall nor a closed
+//! door of the owner's level is between the two.
 //!
 //! The same rule keeps a character in the owner cell, although it stands in the
 //! doorway. Otherwise it would go through and be taken back again and again. The
@@ -24,9 +25,11 @@ use collision::UNIT;
 use sim_core::math::{dot, sub};
 use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
-use sim_world::{Fighter, Fighting, Id, Player};
+use sim_world::{Fighter, Fighting, Id, Object, Player};
 
 use crate::Level;
+use crate::cell_world::CellWorld;
+use crate::motion::EYE_HEIGHT;
 use crate::snapshot::EntityState;
 use crate::universe::{Universe, seam_engagement};
 
@@ -42,8 +45,9 @@ pub(crate) struct Band<'a> {
     pub other: CellId,
     /// The way from the other cell to the owner.
     way: RigidXform,
-    /// The level of the owner.
+    /// The level of the owner, and how its doors stand (`Level::states`).
     level: Level,
+    doors: Option<Vec<u8>>,
     /// The place and the faction of each living fighter of the owner near the
     /// portal.
     fighters: Vec<([f32; 3], u8)>,
@@ -51,12 +55,13 @@ pub(crate) struct Band<'a> {
 }
 
 impl<'a> Band<'a> {
-    /// `fighters` are the fighters in the owner cell, with their places in sim
-    /// units. There is no answer for a closed portal or an unknown cell.
+    /// `level` is the level of the owner cell with the states of its doors, and
+    /// `fighters` are the fighters there, with their places in sim units. There
+    /// is no answer for a closed portal or an unknown cell.
     pub fn of<'b>(
         portal: &'a Portal,
         frames: &BTreeMap<CellId, CellFrame>,
-        level: Level,
+        (level, doors): (Level, Option<Vec<u8>>),
         fighters: impl Iterator<Item = ([f32; 3], &'b Fighter)>,
         now_ms: u64,
     ) -> Option<Self> {
@@ -74,9 +79,26 @@ impl<'a> Band<'a> {
             other,
             way,
             level,
+            doors,
             fighters: near,
             now_ms,
         })
+    }
+
+    /// The fight at `portal`, whose owner is `cell`.
+    pub fn in_cell(
+        portal: &'a Portal,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: &mut CellWorld,
+        now_ms: u64,
+    ) -> Option<Self> {
+        let level = cell.sim().level().clone();
+        let world = cell.peek();
+        let mut objects = world.query::<&Object>();
+        let doors = level.states(objects.iter(world).map(|one| (one.index, &one.state)));
+        let mut bodies = world.query::<(&Player, &Fighting)>();
+        let fighters = (bodies.iter(world)).map(|(body, fighter)| (body.0.origin, &fighter.0));
+        Self::of(portal, frames, (level, doors), fighters, now_ms)
     }
 
     /// Whether the owner cell takes `fighter`, who is at `at` in the other cell.
@@ -111,12 +133,17 @@ impl<'a> Band<'a> {
     }
 
     /// Whether one of the owner's fighters that `counts`, by its faction, is
-    /// closer to `at` than `times` half of the band's depth.
+    /// closer to `at` than `times` half of the band's depth, and in sight from
+    /// there. The line of sight is asked for last, because it takes longest.
     fn is_near(&self, at: [f32; 3], times: f32, counts: impl Fn(u8) -> bool) -> bool {
         let near = times * self.portal.spec.band_half_depth_units;
+        let sees = |place| {
+            let eye = |[x, y, z]: [f32; 3]| [x, y, z + EYE_HEIGHT];
+            (self.level).sees(self.doors.as_deref(), eye(at), eye(place))
+        };
         self.fighters.iter().any(|&(place, faction)| {
             let apart = sub(at, place);
-            counts(faction) && dot(apart, apart) <= near * near
+            counts(faction) && dot(apart, apart) <= near * near && sees(place)
         })
     }
 }
@@ -157,6 +184,18 @@ pub fn goes_through(
     if own.fighter.as_ref().is_some_and(attacks) {
         return None;
     }
+    leads_on(portal, frames, level, cell, at)
+}
+
+/// The cell on the other side of `portal`, when `at` in `cell` is in the doorway,
+/// or behind it with nothing in between. `level` is the level of `cell`.
+pub(crate) fn leads_on(
+    portal: &Portal,
+    frames: &BTreeMap<CellId, CellFrame>,
+    level: &Level,
+    cell: CellId,
+    at: [f32; 3],
+) -> Option<CellId> {
     let sees = |door| level.sees(None, door, at);
     let passed = || portal.passed(frames, cell, at);
     (portal.crossing_target(cell, at))
@@ -240,10 +279,9 @@ impl Universe {
             let can_be_kept = |one: &Candidate| {
                 one.entry.source_cell == owner && !one.stays && one.flies.is_none()
             };
-            let kept = match candidates.iter().any(can_be_kept) {
-                true => self.kept_at(&portal),
-                false => BTreeSet::new(),
-            };
+            let asked = candidates.iter().filter(|one| can_be_kept(one));
+            let asked: BTreeSet<SimId> = asked.map(|one| one.entry.sim_id).collect();
+            let kept = self.kept_at(&portal, &asked);
             let (stay, go): (Vec<Candidate>, Vec<Candidate>) = (candidates.into_iter())
                 .partition(|one| one.stays || kept.contains(&one.entry.sim_id));
             let goes_now = |one: &Candidate| !stay.iter().any(|other| one.flies_to(other));
@@ -253,27 +291,26 @@ impl Universe {
         goes
     }
 
-    /// The fighters in the owner cell that a fight at `portal` keeps there.
-    fn kept_at(&mut self, portal: &Portal) -> BTreeSet<SimId> {
-        let owner = portal.spec.band_owner();
-        let Some(cell) = self.cell_mut(owner) else {
+    /// Whom of `asked`, who are in the owner cell, a fight at `portal` keeps
+    /// there.
+    fn kept_at(&mut self, portal: &Portal, asked: &BTreeSet<SimId>) -> BTreeSet<SimId> {
+        if asked.is_empty() {
+            return BTreeSet::new();
+        }
+        let now_ms = self.campaign().clock.time_ms;
+        let frames = self.frames().clone();
+        let Some(cell) = self.cell_mut(portal.spec.band_owner()) else {
             return BTreeSet::new();
         };
-        let level = cell.sim().level().clone();
+        let Some(band) = Band::in_cell(portal, &frames, cell, now_ms) else {
+            return BTreeSet::new();
+        };
         let world = cell.peek();
         let mut all = world.query::<(&Id, &Player, &Fighting)>();
-        let near: Vec<(SimId, [f32; 3], Fighter)> = (all.iter(world))
-            .map(|(id, body, fighter)| (id.0, body.0.origin, fighter.0))
-            .filter(|(_, at, _)| portal.in_seam_band(owner, *at))
-            .collect();
-        let fighters = near.iter().map(|(_, at, fighter)| (*at, fighter));
-        let now_ms = self.campaign().clock.time_ms;
-        let Some(band) = Band::of(portal, self.frames(), level, fighters, now_ms) else {
-            return BTreeSet::new();
-        };
-        (near.iter())
-            .filter(|(_, at, fighter)| band.keeps(fighter, *at))
-            .map(|(id, ..)| *id)
+        (all.iter(world))
+            .filter(|(id, ..)| asked.contains(&id.0))
+            .filter(|(_, body, fighter)| band.keeps(&fighter.0, body.0.origin))
+            .map(|(id, ..)| id.0)
             .collect()
     }
 

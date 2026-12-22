@@ -64,12 +64,14 @@ pub enum TooLarge {
     Creatures(usize),
 }
 
-/// Whether players can be in the cell of `snapshot`, which has `portals`. The
-/// host asks before it makes the cell active.
-pub fn fits(portals: &[Portal], snapshot: &Snapshot) -> Result<(), TooLarge> {
-    let creatures = (snapshot.entities.iter())
-        .filter(|entity| entity.sheet.is_some())
-        .count();
+/// Whether players can be in a cell with `portals`. The host asks when the
+/// portals change, and with the cell's first snapshot when it begins to run.
+/// The dead count too. A sheet does not tell a creature from a thing, because
+/// a snapshot has only the sheets that are not in the module's data.
+pub fn fits(portals: &[Portal], begins: Option<&Snapshot>) -> Result<(), TooLarge> {
+    let entities = begins.map_or(&[][..], |snapshot| &snapshot.entities);
+    let fighters = entities.iter().filter(|entity| entity.fighter.is_some());
+    let creatures = fighters.count();
     if portals.len() > MAX_GATES {
         return Err(TooLarge::Portals(portals.len()));
     }

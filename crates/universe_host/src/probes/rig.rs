@@ -20,6 +20,7 @@ use net::session::cells_rows::MAX_STATE_AGE;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
+use net::wire::frame;
 use net::{NetTime, Peer};
 use sim::interest::AddedInterest;
 use sim::{
@@ -77,6 +78,8 @@ pub struct Setup {
     pub added: AddedInterest,
     /// The tick after which the origin of a cell moves, and by how many steps.
     pub moves: Vec<(u64, CellId, [i32; 3])>,
+    /// How many cells run at most.
+    pub room: usize,
 }
 
 impl Setup {
@@ -102,6 +105,7 @@ impl Setup {
             cells,
             added: AddedInterest::default(),
             moves: Vec::new(),
+            room: usize::MAX,
         }
     }
 
@@ -148,6 +152,8 @@ impl Setup {
             cells: cells.collect(),
             unused: BTreeMap::new(),
             moves: self.moves.clone(),
+            room: self.room,
+            no_room: BTreeSet::new(),
         })
     }
 
@@ -205,6 +211,9 @@ struct RigCells {
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
     moves: Vec<(u64, CellId, [i32; 3])>,
+    room: usize,
+    /// The cells for which a character waits and that have no room.
+    no_room: BTreeSet<CellId>,
 }
 
 impl Cells for RigCells {
@@ -223,7 +232,21 @@ impl Cells for RigCells {
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
         let mut changes = Vec::new();
-        for cell in used.keys().filter(|cell| !active.contains(cell)) {
+        // The cells for which a character waits come first. Without room, a
+        // cell that is only near is stored for them.
+        let (first, others): (Vec<CellId>, Vec<CellId>) = (used.keys())
+            .filter(|cell| !active.contains(cell))
+            .partition(|cell| used[cell].waited_for);
+        let free = self.room.saturating_sub(active.len());
+        self.no_room.clear();
+        if free == 0 && !first.is_empty() {
+            let near = |cell: &&CellId| used.get(cell).is_some_and(|used| used.is_only_near());
+            match active.iter().find(near) {
+                Some(cell) => changes.push(CellChange::Store(*cell)),
+                None => self.no_room.extend(&first),
+            }
+        }
+        for cell in first.iter().chain(&others).take(free) {
             let ready = self.cells.get(cell).filter(|cell| cell.from <= tick);
             changes.extend(ready.map(|planned| {
                 CellChange::Activate(Box::new(NewCell {
@@ -250,6 +273,10 @@ impl Cells for RigCells {
 
     fn failed(&mut self, cell: CellId, _: &str) {
         self.cells.remove(&cell);
+    }
+
+    fn has_no_room(&self, cell: CellId) -> bool {
+        self.no_room.contains(&cell)
     }
 }
 
@@ -736,6 +763,17 @@ impl Rig {
             }
         }
         None
+    }
+
+    /// The player of `guest` leaves the game, so its seat is free at once.
+    pub fn leave(&mut self, guest: usize) {
+        let client = &mut self.guests[guest].client;
+        let seat = client.seat.expect("it plays");
+        client.send_frame(frame::DISCONNECT, &[]);
+        self.wait_for("the player who leaves is gone", |rig| {
+            rig.connection(seat.0).is_none()
+        });
+        self.guests[guest].cut = true;
     }
 
     /// Lets `players` players join, and waits until each of them plays.

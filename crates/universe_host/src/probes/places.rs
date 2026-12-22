@@ -144,6 +144,7 @@ fn apart(levels: &[Level]) -> Rig {
             ..AddedInterest::default()
         },
         moves: Vec::new(),
+        room: usize::MAX,
     };
     let mut rig = Rig::new(setup, |_| {});
     rig.compares = false;

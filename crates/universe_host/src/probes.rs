@@ -7,6 +7,7 @@ mod places;
 mod rig;
 mod sessions;
 mod times;
+mod waits;
 
 use std::{iter, sync::Mutex, thread};
 
@@ -28,7 +29,13 @@ pub fn groups() -> Vec<Group> {
 
 /// Every session but the one with a crowd.
 pub fn sessions() -> Vec<Session> {
-    [sessions::SESSIONS, changes::SESSIONS, limits::SESSIONS].concat()
+    [
+        sessions::SESSIONS,
+        changes::SESSIONS,
+        limits::SESSIONS,
+        waits::SESSIONS,
+    ]
+    .concat()
 }
 
 /// How many sessions play at the same time. Each keeps the last worlds of its

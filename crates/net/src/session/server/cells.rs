@@ -69,6 +69,9 @@ use crate::{NetTime, Peer};
 pub const LEAVE_US: u64 = 5_000_000;
 /// A cell in which nothing changes goes in one of so many sends.
 const IDLE_SENDS: u64 = 8;
+/// New gates go in so many sends, also when nothing changes in any cell. A
+/// datagram can be lost.
+const GATE_SENDS: u8 = 4;
 
 /// What the host tells its players of a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +166,8 @@ pub(super) struct SeatCells {
     hidden: Arc<BTreeSet<SimId>>,
     crossings: CrossingList,
     gates: Vec<u32>,
+    /// How many of the next sends have to go because the gates changed.
+    gate_sends: u8,
     half: HalfRate,
     /// A send waits to go.
     due: bool,
@@ -269,6 +274,23 @@ impl Stay {
     /// When a keyframe may start: `KEYFRAME_EVERY_US` after the last one.
     fn keyframe_from(&self) -> NetTime {
         (self.keyframe_at).map_or(NetTime(0), |at| at.plus(KEYFRAME_EVERY_US))
+    }
+
+    /// Takes the client's word that it has no snapshot of the cell. Returns
+    /// whether the player is owed a keyframe since then.
+    ///
+    /// A client needs some time to rebuild a keyframe after the last part has
+    /// come, and may say this in between. The host believes it only when the
+    /// next keyframe could start.
+    fn has_nothing(&mut self, now: NetTime) -> bool {
+        let has = self.confirmed.0.map(|(_, tick)| tick);
+        let rebuilds = now < self.keyframe_from()
+            && (self.pinned.as_ref()).is_some_and(|pin| has < Some(pin.state.tick));
+        if self.keyframe_owed || self.large.brings_keyframe() || rebuilds {
+            return false;
+        }
+        self.owe_keyframe();
+        true
     }
 
     /// Takes the client's word that it has the snapshot of `tick`.
@@ -474,7 +496,10 @@ impl HostCells {
                 continue;
             };
             let doors = self.doors.get(cell).map_or(&[][..], Vec::as_slice);
-            match fits(doors, &now.snapshot) {
+            // A new portal does not send the players away from a cell that has
+            // got more creatures since it began to run.
+            let begins = check.contains(cell) || self.refused.contains(cell);
+            match fits(doors, begins.then_some(&*now.snapshot)) {
                 Ok(()) => {
                     self.refused.remove(cell);
                 }
@@ -782,7 +807,10 @@ impl Server {
                 }
                 return;
             };
-            cells.gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            let gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            if cells.gates != gates {
+                (cells.gates, cells.gate_sends) = (gates, GATE_SENDS);
+            }
             cells.cross(&crossings);
             world.settle(slot, &mut cells, follows);
             slot.conn.cells = Some(cells);
@@ -864,10 +892,10 @@ impl Server {
             for cell in &mut cells.set {
                 let runs = host.runs(cell.interest.cell);
                 if let Some(stay) = cell.stay.as_mut().filter(|stay| stay.loaded && runs) {
-                    if !stay.large.base_ready() {
-                        stay.large = Large::default();
-                        stay.owe_keyframe();
-                    }
+                    // A large snapshot that is on its way is not given up. What
+                    // has changed since then goes after it. Each action that a
+                    // break lets through is a hold after one more tick, and a
+                    // slow link would never get to the end.
                     stay.hold_owed = !stay.has_all_of(tick);
                 }
             }
@@ -890,8 +918,16 @@ impl Server {
         }
     }
 
-    /// A player is gone, so no cell is ready for its character any more.
+    /// A player is gone, so no cell is ready for its character any more. While
+    /// the world stands still, what the player asked for last still waits. It is
+    /// dropped, because the next player in the seat did not ask for it.
     pub(super) fn leave_cells(&mut self, conn: &Connection) {
+        if self.cells.is_some() && self.phase != Phase::Running {
+            // A break ends for everybody, also when the one who ended it is gone.
+            self.actions.retain(|(seat, action)| {
+                *seat != conn.seat || matches!(action, Action::CellReady { .. } | Action::Resume)
+            });
+        }
         let left = conn.cells.iter().flat_map(|cells| cells.left());
         self.actions.extend(left.map(|action| (conn.seat, action)));
     }
@@ -996,10 +1032,7 @@ impl Server {
                 continue;
             };
             let Some(tick) = *tick else {
-                if !stay.keyframe_owed && !stay.large.brings_keyframe() {
-                    stay.owe_keyframe();
-                    cells.due = true;
-                }
+                cells.due |= stay.has_nothing(now);
                 continue;
             };
             let began = stay.pinned.as_ref().map_or(0, |pin| pin.state.tick);
@@ -1138,6 +1171,9 @@ impl Server {
         let Some(conn) = slot.and_then(Option::as_mut).map(|slot| &mut slot.conn) else {
             return false;
         };
+        if conn.hides(&message) {
+            return false;
+        }
         // A sound is worth nothing later, so it does not wait for the link.
         let waits = !matches!(message, Message::Sound(_) | Message::Explosion(_));
         let bytes = match conn.switched_cells() {
@@ -1273,6 +1309,8 @@ impl SeatCells {
             return None;
         }
         self.sends += 1;
+        let new_gates = self.gate_sends > 0;
+        self.gate_sends = self.gate_sends.saturating_sub(1);
         let crossed = self.crossings.listed(host.tick);
         Some(Target {
             seat: conn.seat,
@@ -1288,7 +1326,7 @@ impl SeatCells {
                 gates: self.gates.clone(),
                 crossings: self.crossings.run(host.tick),
             },
-            with_idle: self.sends.is_multiple_of(IDLE_SENDS),
+            with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
             cells,
         })
     }
@@ -1510,6 +1548,13 @@ impl Connection {
     /// Whether the player's client uses the cell form.
     pub(super) fn is_switched(&self) -> bool {
         self.cells.as_ref().is_some_and(|cells| cells.switched)
+    }
+
+    /// For how many ticks nothing has happened for this player. `classic` is
+    /// the number for the cell of the classic form. It says nothing of the
+    /// cells of a player in the cell form (`Target::with_idle` is for them).
+    pub(super) fn idle_ticks(&self, classic: u32) -> u32 {
+        if self.is_switched() { 0 } else { classic }
     }
 
     /// The bytes of a message to this player from a caller who names no cell.

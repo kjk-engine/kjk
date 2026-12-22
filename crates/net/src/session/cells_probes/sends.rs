@@ -378,11 +378,13 @@ fn limits_of_a_cell(probes: &mut Probes) {
     let portals: Vec<Portal> = (0..=MAX_GATES).map(|_| portal(&mut rng)).collect();
     let snapshot_of = |creatures: usize| {
         let mut snapshot = Running::new(1, 4).world.snapshot();
-        let sheet = snapshot
+        let fighter = snapshot
             .entities
             .iter()
-            .find(|entity| entity.sheet.is_some());
-        let creature = *sheet.expect("a creature with a sheet");
+            .find(|entity| entity.fighter.is_some());
+        // The sheet of most creatures is in the module's data only.
+        let mut creature = *fighter.expect("a creature that can fight");
+        creature.sheet = None;
         snapshot.entities = (0..creatures as u32)
             .map(|at| {
                 let mut creature = creature;
@@ -394,18 +396,23 @@ fn limits_of_a_cell(probes: &mut Probes) {
     };
     let (full, over) = (snapshot_of(MAX_CREATURES), snapshot_of(MAX_CREATURES + 1));
     let found = [
-        fits(&portals[..MAX_GATES], &full),
-        fits(&portals, &full),
-        fits(&portals[..MAX_GATES], &over),
+        fits(&portals[..MAX_GATES], Some(&full)),
+        fits(&portals, Some(&full)),
+        fits(&portals[..MAX_GATES], Some(&over)),
+        fits(&portals[..MAX_GATES], None),
+        fits(&portals, None),
     ];
+    let portals = Err(TooLarge::Portals(MAX_GATES + 1));
     probes.check(
         "cells: what one cell can have",
-        "a cell with 8 portals and 200 creatures is taken, one with 9 portals or with 201 creatures is refused",
+        "a cell with 8 portals and 200 creatures is taken, one with 9 portals or with 201 creatures is refused, and a cell that runs already only for its portals",
         found
             == [
                 Ok(()),
-                Err(TooLarge::Portals(MAX_GATES + 1)),
+                portals,
                 Err(TooLarge::Creatures(MAX_CREATURES + 1)),
+                Ok(()),
+                portals,
             ],
         format!("{found:?}"),
     );
