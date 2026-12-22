@@ -36,9 +36,10 @@ use sim_world::kv::KvNamespace;
 use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::ActiveSimModes;
 use sim_world::party::PartyState;
-use sim_world::{CampaignIntent, Rules, SharedSections, UniversePartyView};
+use sim_world::{CampaignIntent, CampaignOverlay, Rules, SharedSections, UniversePartyView};
 
 use crate::campaign::CampaignState;
+use crate::cell_world::CellWorld;
 use crate::components::ModComponentTables;
 use crate::inventory::{Item, Items, PARTY};
 use crate::kv::{DeferredModEvents, ModKvStore};
@@ -725,28 +726,28 @@ impl Fold {
     }
 }
 
-/// Joins the stacks that the party got in the cell in `world` with equal ones
+/// Joins the stacks that the party got in `cell` with equal ones
 /// that it got in the cells merged before, as one cell does when the party gets
 /// something twice.
-pub(crate) fn join_stacks(
-    base: &CampaignState,
-    world: &World,
-    level: &Level,
-    out: &mut CampaignState,
-) {
-    let state = &world.resource::<Scripts>().state;
-    let (base, cell) = (&base.scripts.items, &state.items);
-    let Some(library) = level.scripts().filter(|_| base.stamp() != cell.stamp()) else {
+pub(crate) fn join_stacks(base: &CampaignState, cell: &CellWorld, out: &mut CampaignState) {
+    let state = cell.sim().script_state();
+    let (base, items) = (&base.scripts.items, &state.items);
+    let Some(library) = cell
+        .sim()
+        .level()
+        .scripts()
+        .filter(|_| base.stamp() != items.stamp())
+    else {
         return;
     };
-    let carried = |items: &Items, id: u32| {
-        (items.get(&id)).is_some_and(|item| item.holder == PARTY && item.slot.is_none())
+    let carried = |all: &Items, id: u32| {
+        (all.get(&id)).is_some_and(|item| item.holder == PARTY && item.slot.is_none())
     };
-    for (id, item) in cell.held_by(PARTY) {
-        if carried(cell, id) && !carried(base, id) {
+    for (id, item) in items.held_by(PARTY) {
+        if carried(items, id) && !carried(base, id) {
             let facts = state.item_facts(library.items(), &item.template);
             let most = facts.map_or(1, |facts| facts.stacking);
-            let others = |other| !carried(cell, other);
+            let others = |other| !carried(items, other);
             (out.scripts.items).add_to(id, PARTY, most, others);
         }
     }
@@ -817,8 +818,10 @@ fn intended_global(base: &CampaignScriptState, intent: &CampaignIntent) -> Optio
     (!same).then(|| name.to_ascii_lowercase())
 }
 
-/// What one cell changed in a tick and only one cell can change in it.
-pub(crate) struct Claims {
+/// What one cell changed in a tick.
+pub(crate) struct Changes {
+    /// What it asked for.
+    pub intents: Vec<CampaignIntent>,
     /// Each item with whether the cell only added to its stack.
     items: Vec<(u32, bool)>,
     /// By lowercase name. Two globals of different types with the same name
@@ -826,10 +829,11 @@ pub(crate) struct Claims {
     globals: BTreeSet<String>,
 }
 
-impl Claims {
-    /// What the cell in `world` changed since it got `base`. `intents` are the
-    /// cell's.
-    pub fn of(base: &CampaignState, world: &World, intents: &[CampaignIntent]) -> Claims {
+impl Changes {
+    /// What the cell in `world` changed since it got `base`. This takes its
+    /// intents.
+    pub fn of(base: &CampaignState, world: &mut World) -> Changes {
+        let intents = std::mem::take(&mut *world.resource_mut::<CampaignOverlay>()).intents;
         let (base, cell) = (&base.scripts, &world.resource::<Scripts>().state);
         let mut globals: BTreeSet<_> = (intents.iter())
             .filter_map(|intent| intended_global(base, intent))
@@ -838,9 +842,10 @@ impl Claims {
         globals.extend(changed_globals(&base.booleans, &cell.booleans));
         globals.extend(changed_globals(&base.strings, &cell.strings));
         globals.extend(changed_globals(&base.places, &cell.places));
-        Claims {
+        Changes {
             items: changed_items(&base.items, &cell.items).collect(),
             globals,
+            intents,
         }
     }
 }
@@ -855,25 +860,24 @@ pub(crate) struct Taken {
 
 impl Taken {
     /// Adds what one more cell changed.
-    pub fn note(&mut self, claims: Claims) {
-        for (id, added) in claims.items {
-            *self.items.entry(id).or_insert(true) &= added;
+    pub fn note(&mut self, changes: &Changes) {
+        for (id, added) in &changes.items {
+            *self.items.entry(*id).or_insert(true) &= added;
         }
-        self.globals.extend(claims.globals);
+        self.globals.extend(changes.globals.iter().cloned());
     }
 
-    /// Whether the cell in `world`, which changed `claims`, took what the cells
-    /// before it already took. All of them got the campaign `base`, and those
-    /// before left it as `now`. `intents` are the cell's.
+    /// Whether `cell`, which did `changes`, took what the cells before it
+    /// already took. All of them got the campaign `base`, and those before left
+    /// it as `now`.
     pub fn again(
         &self,
-        claims: &Claims,
+        changes: &Changes,
         base: &CampaignState,
-        world: &World,
-        intents: &[CampaignIntent],
+        cell: &CellWorld,
         now: &CampaignState,
     ) -> bool {
-        let cell = &world.resource::<Scripts>().state;
+        let cell = cell.sim().script_state();
         let (base, now) = (&base.scripts, &now.scripts);
         let mut amounts = [
             (base.gold, cell.gold, now.gold),
@@ -884,7 +888,7 @@ impl Taken {
             let [was, is, left] = [was, is, left].map(i64::from);
             (left < was, left + is - was)
         });
-        for intent in intents {
+        for intent in &changes.intents {
             let deltas = match intent {
                 CampaignIntent::GoldDelta(gold) => [*gold, 0, 0],
                 CampaignIntent::ResourceDelta {
@@ -903,8 +907,8 @@ impl Taken {
             others.is_some_and(|only_added| !(*added && *only_added))
         };
         amounts.into_iter().any(overdrawn)
-            || claims.items.iter().any(taken_twice)
-            || !claims.globals.is_disjoint(&self.globals)
+            || changes.items.iter().any(taken_twice)
+            || !changes.globals.is_disjoint(&self.globals)
     }
 }
 

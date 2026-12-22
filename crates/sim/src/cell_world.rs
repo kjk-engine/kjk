@@ -236,6 +236,17 @@ impl CellWorld {
     /// before that tick, but with the campaign `now`. Its campaign at `point`
     /// was `had`.
     pub fn rewind(&mut self, point: RewindPoint, had: &CampaignState, now: &CampaignState) {
-        self.sim_mut().rewind(point, &had.scripts, now);
+        self.put_back(point, had);
+        self.go_on_with(now);
+    }
+
+    /// The first half of [`Self::rewind`], which takes nearly all of its time.
+    pub(crate) fn put_back(&mut self, point: RewindPoint, had: &CampaignState) {
+        self.sim_mut().put_back(point, &had.scripts);
+    }
+
+    /// The second half of [`Self::rewind`].
+    pub(crate) fn go_on_with(&mut self, now: &CampaignState) {
+        self.sim_mut().go_on_with(now);
     }
 }

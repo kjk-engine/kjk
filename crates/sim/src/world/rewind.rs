@@ -170,15 +170,11 @@ impl SimWorld {
         }
     }
 
-    /// Takes the last tick back. The campaign was `had` before that tick and is
-    /// `now` from here on. The scripts' report still tells of the tick, because
-    /// it is no state. What happened as the world loaded stays as well.
-    pub(crate) fn rewind(
-        &mut self,
-        point: RewindPoint,
-        had: &CampaignScriptState,
-        now: &CampaignState,
-    ) {
+    /// Takes the last tick back. The campaign was `had` before that tick, and
+    /// this world needs the one it goes on with next ([`Self::go_on_with`]). The
+    /// scripts' report still tells of the tick, because it is no state. What
+    /// happened as the world loaded stays as well.
+    pub(crate) fn put_back(&mut self, point: RewindPoint, had: &CampaignScriptState) {
         let mut history = (self.world.remove_resource::<History>()).expect("a world has a history");
         let mut notices = std::mem::take(&mut self.world.resource_mut::<Notices>().0);
         let report = std::mem::take(&mut self.world.resource_mut::<Scripts>().report);
@@ -194,13 +190,18 @@ impl SimWorld {
         let (_, cell) = std::mem::take(&mut scripts.state).split_campaign_cell();
         scripts.state = State::join_campaign_cell(had.clone(), cell);
         scripts.report = report;
-        let clock = point.exact.clock;
         point.exact.put_into(&mut self.world);
         point.beside.put_into(&mut self.world);
         self.world.insert_resource(history);
         self.world.insert_resource(Notices(notices));
         self.world.insert_resource(scripts);
-        campaign_merge::publish(now, &mut self.world);
+    }
+
+    /// Puts the campaign into this world, which has done a tick less than the
+    /// campaign has.
+    pub(crate) fn go_on_with(&mut self, campaign: &CampaignState) {
+        let clock = *self.world.resource::<Clock>();
+        campaign_merge::publish(campaign, &mut self.world);
         self.world.insert_resource(clock);
     }
 
@@ -227,7 +228,8 @@ impl SimWorld {
         let mut point = self.rewind_point(next, Arc::new(snapshot));
         point.scripts.state.rebase(way);
         point.beside.rebase(way);
-        self.rewind(point, &campaign.scripts, campaign);
+        self.put_back(point, &campaign.scripts);
+        self.go_on_with(campaign);
         for (_, notice) in &mut self.world.resource_mut::<Notices>().0 {
             notice.rebase(way);
         }

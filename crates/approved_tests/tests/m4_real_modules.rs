@@ -372,16 +372,16 @@ fn every_cell_takes_the_same_thing() {
                     assert_eq!(universe.campaign().scripts.gold, 0, "tick {tick}");
                 }
                 times.sort_by(f64::total_cmp);
-                let [least, middle, most] =
-                    [0, times.len() / 2, times.len() * 99 / 100].map(|at| times[at]);
-                (universe.redone_ticks(), [least, middle, most])
+                // Other programs on the machine make single ticks slow.
+                let times = [0, times.len() / 10, times.len() / 2].map(|at| times[at]);
+                (universe.redone_ticks(), times)
             };
             for (credits, redone) in [(cells, 0), (1, u64::from(cells - 1) * TICKS)] {
-                let (count, [least, middle, most]) = measure(credits);
+                let (count, [least, tenth, middle]) = measure(credits);
                 assert_eq!(count, redone, "{credits} credits for {cells} cells");
                 println!(
                     "{game:?}, {cells} cells{}, {} cells go back: least {least:.0} us, \
-                     middle {middle:.0} us, 99 of 100 ticks below {most:.0} us",
+                     1 of 10 ticks below {tenth:.0} us, middle {middle:.0} us",
                     if classic { " in Classic mode" } else { "" },
                     count / TICKS,
                 );

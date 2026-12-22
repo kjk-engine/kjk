@@ -38,7 +38,7 @@ use sim_world::{
 use crate::action::{Action, ActionRoute};
 use crate::anchor;
 use crate::campaign::CampaignState;
-use crate::campaign_merge;
+use crate::campaign_merge::{self, Changes, Taken};
 use crate::cell_index::{self, CellIndex};
 use crate::cell_pool::CellPool;
 use crate::cell_world::CellWorld;
@@ -220,12 +220,6 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
             }
         })
         .collect()
-}
-
-/// Takes the intents that `cell` queued.
-fn take_intents(cell: &mut CellWorld) -> Vec<CampaignIntent> {
-    let mut overlay = cell.peek().resource_mut::<CampaignOverlay>();
-    std::mem::take(&mut *overlay).intents
 }
 
 /// Steps one cell. A script that an event queued names no cell, so it gets the
@@ -1525,34 +1519,42 @@ impl Universe {
             return;
         };
         let mut changed = false;
-        let mut taken = campaign_merge::Taken::default();
+        let mut taken = Taken::default();
         let mut for_cells: Vec<(CellId, CampaignIntent)> = Vec::new();
-        for (&cid, cell) in &mut self.cells {
-            let mut intents = take_intents(cell);
-            let mut claims = campaign_merge::Claims::of(&applied, cell.peek(), &intents);
-            let mut redone = None;
-            if let Some((plan, before)) = &mut tick
-                && taken.again(&claims, &applied, cell.peek(), &intents, &self.campaign)
-                && let Some(point) = before.remove(&cid).flatten()
+        let mut waiting: BTreeMap<CellId, Changes> = (self.cells.iter_mut())
+            .map(|(&cid, cell)| (cid, Changes::of(&applied, cell.peek())))
+            .collect();
+        for cid in self.active_cell_ids() {
+            if let Some((_, before)) = &mut tick
+                && let Some(changes) = waiting.get(&cid)
+                && taken.again(changes, &applied, &self.cells[&cid], &self.campaign)
             {
-                let mut now = self.campaign.clone();
-                plan.settle(&mut now);
-                cell.rewind(point, &applied, &now);
-                plan.step(cell);
-                intents = take_intents(cell);
-                claims = campaign_merge::Claims::of(&now, cell.peek(), &intents);
-                redone = Some(now);
-                self.redone_ticks += 1;
+                self.put_back(&mut waiting, before, &taken, &applied);
             }
+            let cell = self.cells.get_mut(&cid).expect("an active cell");
+            let mut redone = None;
+            let changes = match (waiting.remove(&cid), &tick) {
+                (Some(changes), _) => changes,
+                (None, Some((plan, _))) => {
+                    let mut now = self.campaign.clone();
+                    plan.settle(&mut now);
+                    cell.go_on_with(&now);
+                    plan.step(cell);
+                    self.redone_ticks += 1;
+                    let changes = Changes::of(&now, cell.peek());
+                    redone = Some(now);
+                    changes
+                }
+                (None, None) => unreachable!("only a tick puts a cell back"),
+            };
             let base = redone.as_ref().unwrap_or(&applied);
             let mut fold = campaign_merge::Fold::default();
-            let named = campaign_merge::NamedGlobals::of(&intents);
+            let named = campaign_merge::NamedGlobals::of(&changes.intents);
             fold.cell(base, cell.peek(), &named, &mut self.campaign);
-            let sim = cell.sim();
-            campaign_merge::join_stacks(base, &sim.world, sim.level(), &mut self.campaign);
-            taken.note(claims);
-            changed |= fold.changed || !intents.is_empty();
-            for intent in intents {
+            campaign_merge::join_stacks(base, cell, &mut self.campaign);
+            taken.note(&changes);
+            changed |= fold.changed || !changes.intents.is_empty();
+            for intent in changes.intents {
                 let level = cell.sim().level();
                 let left = campaign_merge::carry_out(intent, level, &mut self.campaign);
                 for_cells.extend(left.map(|intent| (cid, intent)));
@@ -1568,6 +1570,38 @@ impl Universe {
             self.carry_out_in_cells(from, intent);
         }
         self.end_what_leavers_do();
+    }
+
+    /// Puts back every cell of `waiting` that took what `taken` has, side by
+    /// side, because that takes longer than a tick. Such a cell leaves `waiting`
+    /// and does the tick again when its turn comes. A cell before it may have
+    /// returned what it needs by then. It does the tick again all the same, so
+    /// the result does not depend on the threads.
+    fn put_back(
+        &mut self,
+        waiting: &mut BTreeMap<CellId, Changes>,
+        before: &mut RewindPoints,
+        taken: &Taken,
+        applied: &Arc<CampaignState>,
+    ) {
+        let mut points = BTreeMap::new();
+        for (cid, changes) in waiting.iter() {
+            if taken.again(changes, applied, &self.cells[cid], &self.campaign)
+                && let Some(point) = before.remove(cid).flatten()
+            {
+                points.insert(*cid, point);
+            }
+        }
+        waiting.retain(|cid, _| !points.contains_key(cid));
+        let (points, had) = (Mutex::new(points), Arc::clone(applied));
+        self.pool.each(&mut self.cells, move |cell| {
+            let point = points
+                .lock()
+                .map(|mut points| points.remove(&cell.cell_id()));
+            if let Ok(Some(point)) = point {
+                cell.put_back(point, &had);
+            }
+        });
     }
 
     /// Ends the conversations, the trades and the pazaak matches of those who
