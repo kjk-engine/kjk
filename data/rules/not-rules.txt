@@ -1404,6 +1404,7 @@ crates/combat_rtwp_types/src/rows.rs FORCE_JUMP_TRIED  # bit flag in ActorState:
 crates/combat_rtwp_types/src/rows.rs FREE  # bit flag in Slot::flags marking a free inventory item
 crates/combat_rtwp_types/src/rows.rs FREE_ITEM_USED  # bit flag in ActorState::flags marking a spent free item this round
 crates/combat_rtwp_types/src/rows.rs FROM_SCRIPT  # bit flag in ActorState::flags marking a script-driven round
+crates/combat_rtwp_types/src/rows.rs GRENADE  # Sim ABI v7 consumable kind tag, as in crates/mod_abi/src/sim_v7.rs
 crates/combat_rtwp_types/src/rows.rs HAS_CONVERSATIONS  # bit flag in PartyMemory wire encoding marking a stored conversation count
 crates/combat_rtwp_types/src/rows.rs HUD_BYTES  # byte length of an rtwp_hud_sync component row
 crates/combat_rtwp_types/src/rows.rs INEFFECTIVE  # bit flag in Blow::flags marking a zero-damage landed blow
