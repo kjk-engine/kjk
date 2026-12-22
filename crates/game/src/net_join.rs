@@ -365,24 +365,36 @@ fn failure_text(host: Peer, failed: Attempt, client_mods: &[String]) -> String {
     }
 }
 
-/// One way to join a host: the rules and client-only mods of one game's
-/// profile, or of no profile.
+/// One way to join a host: the rules, client-only mods and game data of one
+/// game's profile, or of no profile.
 #[derive(Clone)]
 pub struct JoinWay {
     /// The game of the profile. It is `None` for the way without a profile.
     pub game: Option<vfs::Game>,
     pub rules: Arc<rules::RuleBook>,
     pub client_mods: Vec<String>,
+    /// The fingerprint of each game on this machine, with the mods of this
+    /// way.
+    pub data: Vec<net::handshake::GameFingerprint>,
+    /// The profile that this way plays.
+    pub profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 impl JoinWay {
     /// The way without a profile: the default rules and no client-only mods.
-    pub fn plain() -> JoinWay {
+    pub fn plain(data: Vec<net::handshake::GameFingerprint>) -> JoinWay {
         JoinWay {
             game: None,
             rules: Arc::new(rules::RuleBook::defaults()),
             client_mods: Vec::new(),
+            data,
+            profile: None,
         }
+    }
+
+    /// The digest of this way's data of the game with the key `game`.
+    fn digest(&self, game: &str) -> Option<[u8; 32]> {
+        (self.data.iter().find(|data| data.game == game)).map(|data| data.digest)
     }
 
     /// Whether a host sees the two ways as the same. That is when they have
@@ -394,9 +406,10 @@ impl JoinWay {
 }
 
 /// The way to try after the host refused the way at `tried` with `refusal`.
-/// It is the next way that has the host's rules, or the next way without
-/// client-only mods, as the refusal asks. It is `None` when no later way
-/// can answer the refusal.
+/// It is the next way that has the host's rules, the next way without
+/// client-only mods, or the next way that has other data of the game that
+/// differs, as the refusal asks. It is `None` when no later way can answer
+/// the refusal.
 pub fn next_way(
     ways: &[JoinWay],
     tried: usize,
@@ -409,18 +422,23 @@ pub fn next_way(
         .find(|(_, way)| match refusal {
             Refusal::RulesEdition { host, .. } => way.rules.handshake_edition() == *host,
             Refusal::ClientMods { .. } => way.client_mods.is_empty(),
+            Refusal::GameData { game, .. } => way.digest(game) != ways[tried].digest(game),
             _ => false,
         })
         .map(|(index, _)| index)
 }
 
-/// The way that plays `game`, the game that the host announced. It is the
-/// way of that game's profile, or else the way without a profile. Without
-/// an announced game, it is `accepted`, the way that the host took.
+/// The way that plays `game`, the game that the host announced. It is
+/// `accepted`, the way that the host took, when that way plays `game` or
+/// when the host announced no game. Otherwise it is the first way of that
+/// game's profile, or else the way without a profile.
 pub fn way_for(ways: &[JoinWay], game: Option<vfs::Game>, accepted: usize) -> usize {
     let Some(game) = game else {
         return accepted;
     };
+    if ways.get(accepted).is_some_and(|way| way.game == Some(game)) {
+        return accepted;
+    }
     ways.iter()
         .position(|way| way.game == Some(game))
         .or_else(|| ways.iter().position(|way| way.game.is_none()))

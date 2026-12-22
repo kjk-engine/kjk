@@ -246,10 +246,5 @@ pub trait Checks {
 
 /// The issues and the health of the profile `slug` as it is on disk.
 pub fn check(paths: &Paths, slug: &str, profile: &Profile) -> (Vec<Issue>, Health) {
-    merged(
-        paths,
-        slug,
-        profile,
-        issues::offline(profile, &paths.profiles()),
-    )
+    merged(paths, slug, profile, issues::offline(profile, paths))
 }

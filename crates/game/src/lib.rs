@@ -347,6 +347,7 @@ pub mod workbench_view;
 use std::path::Path;
 
 use vfs::Game;
+use vfs::profile::JediAcademy;
 
 /// The memory is kept only where both kinds of things have the same size and
 /// alignment. Otherwise the new list starts with no memory.
@@ -541,8 +542,12 @@ pub fn host_session(
         xp,
         globals,
     } = spec.party;
-    let active_rules = spec
-        .profile
+    // The credentials below name the mods of the profile that the session
+    // plays, where the mods that need Jedi Academy pause without it.
+    let off = spec.force_stand_in
+        || (spec.profile.as_deref()).is_some_and(|loaded| loaded.turns_off_jedi_academy());
+    let profile = profile::for_session(spec.profile.as_ref(), jedi_academy_here(discovery), off)?;
+    let active_rules = profile
         .as_ref()
         .map(|loaded| std::sync::Arc::clone(&loaded.rules))
         .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
@@ -557,7 +562,7 @@ pub fn host_session(
         xp,
         globals,
         made: spec.made.map(persona::Made::Desc),
-        profile: spec.profile.clone(),
+        profile: profile.clone(),
         bake: spec.bake.clone(),
         combat_modes: spec.combat_modes.clone(),
         force_stand_in: spec.force_stand_in,
@@ -583,7 +588,7 @@ pub fn host_session(
         .allow_client_mods
         .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
     let (data, client_only_mods) =
-        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+        world_data_and_client_mods(discovery, &games, profile.as_deref(), spec.status)?;
     let advertised_client_mods = if allow_client_mods {
         client_only_mods.as_slice()
     } else {
@@ -899,23 +904,49 @@ pub fn join_session(
     // The host's game is not known before it answers. The guest offers the
     // rules and client-only mods of each profile in turn, and then those of
     // no profile, until the host takes one.
-    let ways: Vec<net_join::JoinWay> = spec
-        .profiles
-        .iter()
-        .map(|loaded| net_join::JoinWay {
-            game: Some(loaded.profile.game),
-            rules: std::sync::Arc::clone(&loaded.rules),
-            client_mods: client_mods
-                .get(&loaded.profile.game)
-                .cloned()
-                .unwrap_or_else(|| loaded.client_only_mods()),
-        })
-        .chain(std::iter::once(net_join::JoinWay::plain()))
-        .collect();
+    let way = |loaded: &std::sync::Arc<profile::LoadedProfile>,
+               client_mods: &ClientModsByGame,
+               data: Vec<net::handshake::GameFingerprint>| net_join::JoinWay {
+        game: Some(loaded.profile.game),
+        rules: std::sync::Arc::clone(&loaded.rules),
+        client_mods: client_mods
+            .get(&loaded.profile.game)
+            .cloned()
+            .unwrap_or_else(|| loaded.client_only_mods()),
+        data,
+        profile: Some(std::sync::Arc::clone(loaded)),
+    };
+    let here = jedi_academy_here(discovery);
+    let mut ways = Vec::new();
+    for loaded in &spec.profiles {
+        ways.push(way(loaded, &client_mods, data.clone()));
+        // A mod that needs Jedi Academy plays only in a session with Jedi
+        // Academy, and the host decides that. The guest offers such a
+        // profile with those mods and without them.
+        if loaded.needs_jedi_academy && here.is_on() {
+            let other = if loaded.jedi_academy.is_on() {
+                here.turned_off()
+            } else {
+                here
+            };
+            let other = loaded.with_jedi_academy(other)?;
+            let game = other.profile.game;
+            let (changed, client_mods) =
+                world_data_by_game(discovery, &[game], &[&other], spec.status)?;
+            let mut data = data.clone();
+            for new in changed {
+                if let Some(old) = data.iter_mut().find(|old| old.game == new.game) {
+                    *old = new;
+                }
+            }
+            ways.push(way(&other, &client_mods, data));
+        }
+    }
+    ways.push(net_join::JoinWay::plain(data));
     let credentials = |way: &net_join::JoinWay| {
         solo::credentials_with_rules_and_client_mods(
             spec.name,
-            data.clone(),
+            way.data.clone(),
             &way.rules,
             &way.client_mods,
         )
@@ -960,19 +991,19 @@ pub fn join_session(
     // The session plays the profile of the host's game. The host took the
     // rules and mods of one profile, so that profile must agree with them.
     let way = net_join::way_for(&ways, announced, accepted);
+    let profile = ways[way].profile.clone();
+    // The guest's copy of the session has the mods that need Jedi Academy
+    // exactly when the host's session has Jedi Academy.
+    let fits = profile.as_deref().is_none_or(|loaded| {
+        !loaded.needs_jedi_academy || loaded.jedi_academy.is_on() == joining.ja_assets
+    });
     if let Some(game) = announced.map(game_title)
-        && !ways[way].same(&ways[accepted])
+        && !(fits && ways[way].same(&ways[accepted]))
     {
         return Err(format!(
             "join: the host plays {game} with other mods than your active {game} profile. Make that profile's mods match the host's mods, or switch to a profile without mods, and join again."
         ));
     }
-    let profile = ways[way].game.and_then(|game| {
-        spec.profiles
-            .iter()
-            .find(|loaded| loaded.profile.game == game)
-            .cloned()
-    });
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
     // The net thread keeps the connection answered while the stage loads;
@@ -1093,6 +1124,16 @@ pub fn no_ja_enabled() -> bool {
             || v.eq_ignore_ascii_case("yes")
             || v.eq_ignore_ascii_case("on")
     })
+}
+
+/// The state of Jedi Academy on this computer, whose games are `discovery`.
+/// `--no-ja` turns it off, so that a mod that needs it says so. A profile can
+/// turn it off too ([`vfs::profile::Profile::jedi_academy`]).
+pub fn jedi_academy_here(discovery: &vfs::Discovery) -> JediAcademy {
+    if no_ja_enabled() {
+        return JediAcademy::Off;
+    }
+    JediAcademy::installed(discovery.get(Game::JediAcademy).is_some())
 }
 
 /// The installs, with `default` for a variable that nothing else sets.

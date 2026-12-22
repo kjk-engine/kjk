@@ -204,7 +204,9 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Switch a part of the game on or off: ja, override or workshop.
+    /// Switch a part of the game on or off: ja, override or workshop. While
+    /// Jedi Academy is off, the mods that need it wait and the game plays in
+    /// Classic combat.
     Foundation {
         #[arg(value_parser = ["ja", "override", "workshop"])]
         part: String,
@@ -435,7 +437,7 @@ pub enum ProfileManage {
 
 /// The kjk folder.
 fn kjk_paths() -> mod_manager::Result<Paths> {
-    Paths::from_env().ok_or_else(|| {
+    kjk_game::profile::manager_paths().ok_or_else(|| {
         Error::new(
             ErrorCode::Io,
             "kjk cannot find its folder. Set KJK_HOME, or run kjk once.",
@@ -460,7 +462,7 @@ fn target(flags: &Flags, profile: Option<&Path>) -> mod_manager::Result<Target> 
     let profile = match profile {
         None => None,
         Some(path) => {
-            let in_profiles = Paths::from_env()
+            let in_profiles = kjk_game::profile::manager_paths()
                 .is_some_and(|paths| path.parent() == Some(paths.profiles().as_path()));
             let stem = path
                 .file_stem()
@@ -649,6 +651,14 @@ fn reply_text(reply: &Reply) -> String {
             .iter()
             .map(|issue| format!("Solved: {}", issue_line(issue))),
     );
+    for (what, mods) in [
+        ("This pauses", &reply.pauses),
+        ("This brings back", &reply.resumes),
+    ] {
+        if !mods.is_empty() {
+            lines.push(format!("{what} {}.", mods.join(", ")));
+        }
+    }
     if reply.applies_on_next_start {
         lines.push("kjk is running. The change applies when kjk starts next.".to_string());
     }
@@ -1219,7 +1229,7 @@ pub(crate) fn check_target(path: &Path) -> PathBuf {
     if path.exists() || path.components().count() != 1 {
         return path.to_path_buf();
     }
-    let Some(paths) = Paths::from_env() else {
+    let Some(paths) = kjk_game::profile::manager_paths() else {
         return path.to_path_buf();
     };
     let project = paths.projects.join(path);
@@ -1267,9 +1277,12 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
         ));
     }
     let failed = |error: String| Error::new(ErrorCode::Io, error);
-    let loaded =
-        kjk_game::profile::LoadedProfile::from_profile(profile.clone(), Some(&paths.profiles()))
-            .map_err(failed)?;
+    let loaded = kjk_game::profile::LoadedProfile::from_profile_here(
+        profile.clone(),
+        Some(&paths.profiles()),
+        kjk_game::jedi_academy_here(&discovery),
+    )
+    .map_err(failed)?;
     let install =
         kjk_game::installs::open_with_profile(&discovery, loaded.profile.game, &loaded, None)
             .map_err(failed)?;

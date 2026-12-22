@@ -1,8 +1,8 @@
 //! Plans that wait for the player's approval (plan section 9.5).
 //!
 //! In "Ask first" mode every change that an AI sends waits as a plan in
-//! `<kjk>/mods/pending/<id>.json`. In "Allow" mode a change that turns off
-//! or removes a mod that saves need waits too (section 8.5). A plan belongs
+//! `<kjk>/mods/pending/<id>.json`. In "Allow" mode a change that turns off,
+//! removes or pauses a mod that saves need waits too (section 8.5). A plan belongs
 //! to one profile and to the revision at which the AI made it. When a later
 //! revision changes what the plan changes, the plan is `stale` and can no
 //! longer be approved. A plan that nobody approves within 24 hours is
@@ -62,7 +62,7 @@ impl Status {
 pub enum Reason {
     /// The player chose "Ask first".
     AskFirst,
-    /// The change turns off or removes a mod that saves need.
+    /// The change turns off, removes or pauses a mod that saves need.
     SavesNeedMod,
 }
 
@@ -94,11 +94,12 @@ impl Touches {
     }
 }
 
-/// The saves that need a mod that a change turns off or removes (plan
-/// section 8.5).
+/// The saves that need a mod that a change turns off, removes or pauses
+/// (plan section 8.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavesNeed {
-    /// The mods that the change turns off or removes and that saves need.
+    /// The mods that the change turns off, removes or pauses and that saves
+    /// need.
     pub mods: Vec<String>,
     /// How many saves need one of them.
     pub count: usize,

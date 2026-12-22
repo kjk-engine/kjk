@@ -91,10 +91,59 @@ pub struct ProfileLayer {
     pub hidden_files: Vec<String>,
 }
 
-/// Per-profile choices about the game's foundations, stored as optional
-/// top-level keys. They change what the game loads, so
-/// [`Profile::digest`] includes them. Plan milestone M4 wires them into the
-/// game. Until then kjk only reads and writes them.
+/// Whether a profile's sessions use the player's Jedi Academy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum JediAcademy {
+    /// Jedi Academy is installed and on.
+    #[default]
+    On,
+    /// The player turned Jedi Academy off, in the profile or for this run.
+    Off,
+    /// kjk cannot find Jedi Academy.
+    Missing,
+}
+
+impl JediAcademy {
+    /// `Missing` when kjk did not find Jedi Academy, and `On` otherwise.
+    pub fn installed(found: bool) -> JediAcademy {
+        if found {
+            JediAcademy::On
+        } else {
+            JediAcademy::Missing
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        self == JediAcademy::On
+    }
+
+    /// The state after something turned Jedi Academy off. A Jedi Academy
+    /// that kjk cannot find stays `Missing`, because turning it on again
+    /// would not help.
+    pub fn turned_off(self) -> JediAcademy {
+        match self {
+            JediAcademy::On => JediAcademy::Off,
+            other => other,
+        }
+    }
+
+    /// The text that tells the player why the mod `name`, which needs Jedi
+    /// Academy, does not load. A mod does load while Jedi Academy is `On`.
+    pub fn pause_reason(self, name: &str) -> String {
+        match self {
+            JediAcademy::Missing => {
+                format!("{name} needs Jedi Academy, and kjk cannot find it.")
+            }
+            JediAcademy::On | JediAcademy::Off => {
+                format!("{name} is paused while Jedi Academy is off.")
+            }
+        }
+    }
+}
+
+/// Per-profile choices about the player's own files and the combat mode,
+/// stored as optional top-level keys. Older kjk builds ignore the keys that
+/// they do not know.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Foundation {
     /// Whether the profile uses Jedi Academy's assets (`jedi_academy`).
@@ -102,15 +151,50 @@ pub struct Foundation {
     /// The combat mode of the profile, as `game.combat_mode` stores it in
     /// `settings.json` (`combat_mode`).
     pub combat_mode: Option<String>,
-    /// The Steam Workshop items that load, by item ID, lowest first
-    /// (`workshop_items`).
+    /// The order of the Steam Workshop items, by item ID, lowest first
+    /// (`workshop_items`). An item that is not in the list loads after the
+    /// listed ones ([`Profile::workshop_order`]).
     pub workshop_items: Option<Vec<String>>,
+    /// The Steam Workshop items that are off, by item ID (`workshop_off`).
+    pub workshop_off: Option<Vec<String>>,
+}
+
+/// A Steam Workshop item in the order of a profile, and whether the profile
+/// has it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkshopSwitch {
+    pub id: u64,
+    pub on: bool,
 }
 
 impl Foundation {
     /// Whether no foundation key is set.
     pub fn is_empty(&self) -> bool {
         *self == Foundation::default()
+    }
+
+    /// Only the keys that choose the files that the game loads. Jedi Academy
+    /// is not one of them, because kjk turns off the mods that wait for it
+    /// in the profile that it loads. The combat mode loads no other file.
+    fn files(&self) -> Foundation {
+        let ids = |list: &Option<Vec<String>>| list.clone().filter(|ids| !ids.is_empty());
+        Foundation {
+            workshop_items: ids(&self.workshop_items),
+            workshop_off: ids(&self.workshop_off),
+            ..Foundation::default()
+        }
+    }
+
+    /// The combat mode of the profile, when it has one.
+    pub fn chosen_mode(&self) -> Option<&str> {
+        let mode = self.combat_mode.as_deref().map(str::trim)?;
+        (!mode.is_empty()).then_some(mode)
+    }
+
+    /// Whether the profile has its own order of the Workshop items, or turns
+    /// one of them off.
+    pub fn arranges_workshop(&self) -> bool {
+        !self.files().is_empty()
     }
 }
 
@@ -224,7 +308,7 @@ pub struct Profile {
     /// Optional path to a runtime `RuleBook` TOML overlay.
     pub rules_override: Option<PathBuf>,
     /// The optional foundation keys (`jedi_academy`, `combat_mode`,
-    /// `workshop_items`).
+    /// `workshop_items`, `workshop_off`).
     pub foundation: Foundation,
     /// The mod manager's `[manager]` table.
     pub manager: Manager,
@@ -303,6 +387,7 @@ impl Profile {
             },
             combat_mode: optional_str(doc.as_table(), "combat_mode", "profile")?,
             workshop_items: optional_strings(doc.as_table(), "workshop_items", "profile")?,
+            workshop_off: optional_strings(doc.as_table(), "workshop_off", "profile")?,
         };
         let manager = match doc.get("manager") {
             None => Manager::default(),
@@ -352,8 +437,13 @@ impl Profile {
         if let Some(mode) = &foundation.combat_mode {
             push_toml_key(&mut out, "combat_mode", mode);
         }
-        if let Some(items) = &foundation.workshop_items {
-            push_toml_list(&mut out, "workshop_items", items);
+        for (key, items) in [
+            ("workshop_items", &foundation.workshop_items),
+            ("workshop_off", &foundation.workshop_off),
+        ] {
+            if let Some(items) = items {
+                push_toml_list(&mut out, key, items);
+            }
         }
         for layer in &self.layers {
             out.push_str("\n[[layers]]\n");
@@ -384,12 +474,14 @@ impl Profile {
     }
 
     /// Deterministic BLAKE3 digest of the parts of this profile that change
-    /// what the game loads. It covers `schema_version`, `game`,
-    /// `rules_override`, the foundation keys, whether the game's `override/`
-    /// folder and the Workshop items load, and each enabled layer with its
-    /// `hidden_files`. It leaves out the profile's name, the disabled mod
-    /// layers and the `[manager]` table. A note, a group, a pin or a rename
-    /// therefore keeps every cache that this digest keys.
+    /// the files that the game loads. It covers `schema_version`, `game`,
+    /// `rules_override`, the order of the Workshop items and which of them
+    /// are off, whether the game's `override/` folder and the Workshop items
+    /// load, and each enabled layer with its `hidden_files`. It leaves out
+    /// the profile's name, the combat mode, the Jedi Academy key, the
+    /// disabled mod layers and the `[manager]` table. A note, a group, a pin,
+    /// a rename or another combat mode therefore keeps every cache that this
+    /// digest keys.
     pub fn digest(&self) -> [u8; 32] {
         let hidden = |layer: &ProfileLayer| {
             let mut files: Vec<String> = layer
@@ -412,6 +504,7 @@ impl Profile {
                     ..layer.clone()
                 })
                 .collect(),
+            foundation: self.foundation.files(),
             manager: Manager::default(),
             ..self.clone()
         };
@@ -425,16 +518,35 @@ impl Profile {
         *hasher.finalize().as_bytes()
     }
 
+    /// Whether the sessions of this profile use Jedi Academy, on a computer
+    /// where its state is `here`. `jedi_academy = false` turns it off.
+    /// `true` or no key means that kjk uses it when it is installed.
+    pub fn jedi_academy(&self, here: JediAcademy) -> JediAcademy {
+        if self.foundation.jedi_academy == Some(false) {
+            here.turned_off()
+        } else {
+            here
+        }
+    }
+
     /// Whether the game loads exactly what it loads without a profile: the
     /// game's `override/` folder and the Workshop items are on, and the
     /// profile has no mod layer that is on, no rule overlay, no foundation
     /// key and no hidden file. The `Default` profile that the game makes is
     /// one.
     pub fn is_stock_equivalent(&self) -> bool {
+        self.foundation.is_empty() && self.loads_stock_files()
+    }
+
+    /// Whether the game loads the same files as without a profile. The
+    /// profile can still turn Jedi Academy off or choose a combat mode.
+    /// Neither one changes the files of the game that the simulation, a save
+    /// or a co-op host compares.
+    pub fn loads_stock_files(&self) -> bool {
         self.uses_override()
             && self.uses_workshop()
             && self.rules_override.is_none()
-            && self.foundation.is_empty()
+            && !self.foundation.arranges_workshop()
             && self.layers.iter().all(|layer| {
                 !layer.enabled
                     || (matches!(
@@ -489,6 +601,37 @@ impl Profile {
     /// Defaults to `true` unless an explicit `workshop` layer is disabled.
     pub fn uses_workshop(&self) -> bool {
         self.uses_layer(LayerKind::Workshop)
+    }
+
+    /// The Workshop items `installed` in the order of this profile, lowest
+    /// first, and whether each is on. The items that `workshop_items` lists
+    /// come first, in the order of that list. Every other item follows, in
+    /// the order of `installed`, which is Steam's. An ID in the profile that
+    /// is not installed is left out.
+    pub fn workshop_order(&self, installed: &[u64]) -> Vec<WorkshopSwitch> {
+        let ids = |list: &Option<Vec<String>>| -> Vec<u64> {
+            (list.iter().flatten())
+                .filter_map(|id| id.trim().parse().ok())
+                .collect()
+        };
+        let off = ids(&self.foundation.workshop_off);
+        let mut order: Vec<u64> = Vec::with_capacity(installed.len());
+        let listed = ids(&self.foundation.workshop_items);
+        for id in (listed.into_iter())
+            .filter(|id| installed.contains(id))
+            .chain(installed.iter().copied())
+        {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        order
+            .into_iter()
+            .map(|id| WorkshopSwitch {
+                id,
+                on: !off.contains(&id),
+            })
+            .collect()
     }
 }
 
@@ -1176,10 +1319,10 @@ impl ProfileMount {
         })
     }
 
-    /// Whether the mount loads exactly what an unprofiled install loads
-    /// ([`Profile::is_stock_equivalent`]).
+    /// Whether the mount loads the same files as an unprofiled install
+    /// ([`Profile::loads_stock_files`]).
     pub fn is_stock_equivalent(&self) -> bool {
-        self.profile.is_stock_equivalent()
+        self.profile.loads_stock_files()
     }
 
     /// Attaches a materialized virtual overlay directory to the `TslPatch` layer
@@ -1337,16 +1480,20 @@ impl ProfileMount {
     ///   only when their effective additive flag differs from `stock` (or
     ///   conservatively when `stock` is `None`).
     ///
-    /// Returns `Ok((None, impact))` when the profile uses stock
-    /// `override`/`workshop` toggles and contributes zero sim-affecting overlay
-    /// resources and zero additive-TXI diffs against stock.
+    /// The profile's switches for the `override/` folder and the Workshop
+    /// items are no part of the digest. The files that they leave out are not
+    /// in the install's index ([`DirIndex::of_install_for`]), so the digest
+    /// of the install's own files covers the switches. Two players who both
+    /// skip their `override/` folder therefore have the same digests.
+    ///
+    /// Returns `Ok((None, impact))` when the profile contributes zero
+    /// sim-affecting overlay resources and zero additive-TXI diffs against
+    /// stock.
     pub fn sim_content_digest_with_stock(
         &self,
         built: &BTreeMap<PathBuf, Arc<DirIndex>>,
         stock: Option<&crate::resolver::StockTxiLookup>,
     ) -> io::Result<(Option<[u8; 32]>, OverlayTxiImpact)> {
-        let uses_override = self.profile.uses_override();
-        let uses_workshop = self.profile.uses_workshop();
         // Folders and packed mods in load order, each file by `sim_entry`.
         let mut collected = CollectedSimOverlays::default();
         for (_, layer) in self.mod_layers() {
@@ -1383,9 +1530,7 @@ impl ProfileMount {
             diffs,
         };
 
-        if uses_override
-            && uses_workshop
-            && collected.resolved_override.is_empty()
+        if collected.resolved_override.is_empty()
             && collected.resolved_rim_modules.is_empty()
             && collected.stacked_modules.is_empty()
             && impact.diffs.is_empty()
@@ -1395,7 +1540,10 @@ impl ProfileMount {
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-profile-sim-world-v3\0");
-        hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
+        // These two bytes were the switches for the `override/` folder and
+        // the Workshop items. They stay at 1, so that the digest of a profile
+        // with both on is the same as before.
+        hasher.update(&[1, 1]);
         hasher.update(b"override\0");
         for ((resref, restype), file) in &collected.resolved_override {
             hasher.update(&(resref.len() as u64).to_le_bytes());

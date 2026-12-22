@@ -1073,6 +1073,14 @@ fn check_profile(
         Ok(loaded) => loaded,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    // The game starts without a paused mod, so a profile with one fails the
+    // check.
+    if !loaded.paused.is_empty() {
+        let reasons: Vec<&str> = (loaded.paused.iter())
+            .map(|pause| pause.message.as_str())
+            .collect();
+        return check_error(path, "profile", format, &reasons.join(" "));
+    }
 
     for layer in &loaded.profile.layers {
         if !layer.enabled {

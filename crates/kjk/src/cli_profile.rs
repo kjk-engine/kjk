@@ -46,8 +46,12 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
         return Ok(None);
     };
     let path = &slug_path(path);
-    match LoadedProfile::from_file(path) {
-        Ok(loaded) => Ok(Some(Arc::new(loaded))),
+    let here = kjk_game::jedi_academy_here(&kjk_game::discover());
+    match LoadedProfile::from_file_here(path, here) {
+        Ok(loaded) => {
+            loaded.say_paused(&path.display());
+            Ok(Some(Arc::new(loaded)))
+        }
         Err(error) => {
             eprintln!("--profile: {error}");
             Err(ExitCode::from(2))
@@ -60,7 +64,7 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
 pub(crate) fn slug_path(path: &Path) -> PathBuf {
     match (
         mod_manager::slug::named_by(path),
-        mod_manager::Paths::from_env(),
+        kjk_game::profile::manager_paths(),
     ) {
         (Some(slug), Some(paths)) => paths.profile(&slug),
         _ => path.to_path_buf(),

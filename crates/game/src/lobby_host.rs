@@ -433,7 +433,7 @@ pub fn open_with_profile(
             plan
         });
     let mut lobby = lobby_of(&chosen);
-    let host_has_ja = discovery.get(Install::JediAcademy).is_some();
+    let host_has_ja = host_has_jedi_academy(discovery, profile);
     if let Some(slot) = lobby.slots[0].as_mut() {
         slot.has_ja = host_has_ja;
     }
@@ -453,6 +453,16 @@ pub fn open_with_profile(
         notice: None,
         sync_plan,
     })
+}
+
+/// Whether a host with `profile` hosts with Jedi Academy. A host whose profile
+/// turns it off hosts as one who does not have it.
+pub fn host_has_jedi_academy(
+    discovery: &vfs::Discovery,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> bool {
+    discovery.get(Install::JediAcademy).is_some()
+        && !profile.is_some_and(crate::profile::LoadedProfile::turns_off_jedi_academy)
 }
 
 /// The lobby on `chosen` as it opens: the host in its slot, the saber

@@ -8,6 +8,7 @@
 //! workspace dependency graph acyclic.
 
 mod db;
+pub mod engine;
 mod id;
 mod level;
 mod manifest;
@@ -24,6 +25,7 @@ pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, mod_record_files,
     mod_record_files_in, scan_static_conflicts,
 };
+pub use engine::EngineInterfaces;
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
 };

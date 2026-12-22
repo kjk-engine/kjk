@@ -937,10 +937,10 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
-        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+        vm.combat = crate::combat_modes::combat_options_here(
             run_profile.as_deref(),
             &combat_modes,
-            crate::combat_modes::ja_missing(),
+            &crate::discover(),
         );
         vm.session.campaign = campaign;
         if let Some(start) = self.start

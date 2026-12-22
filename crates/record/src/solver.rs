@@ -10,7 +10,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use vfs::Game;
+use vfs::profile::JediAcademy;
 
+use crate::engine::{EngineInterfaces, is_engine_interface, needs_jedi_academy};
 use crate::manifest::ModManifest;
 
 /// Unsolved mod input to [`solve_order`].
@@ -94,9 +96,29 @@ pub enum SolveError {
         provider: String,
         overrider: String,
     },
+    /// The mod provides or replaces an interface that only the engine
+    /// provides.
+    EngineInterface {
+        mod_id: String,
+        interface: String,
+    },
+    /// The mod needs Jedi Academy, or it requires a mod that does, and
+    /// Jedi Academy is off or missing.
+    NeedsJediAcademy {
+        mod_id: String,
+        jedi_academy: JediAcademy,
+    },
     Conflict {
         mod_a: String,
         mod_b: String,
+    },
+    /// Two mods replace the same stage of the simulation or provide the same
+    /// part of the client, and at least one of them cannot be switched off
+    /// in the game. `later` loads after `earlier`.
+    SameStage {
+        stage: &'static str,
+        earlier: String,
+        later: String,
     },
     Cycle(Vec<String>),
 }
@@ -137,9 +159,25 @@ impl fmt::Display for SolveError {
                 f,
                 "mod {overrider:?} tries to override interface {interface:?}, but provider {provider:?} did not declare `overridable = true`"
             ),
+            SolveError::EngineInterface { mod_id, interface } => write!(
+                f,
+                "mod {mod_id:?} provides or overrides interface {interface:?}, which only kjk itself provides"
+            ),
+            SolveError::NeedsJediAcademy {
+                mod_id,
+                jedi_academy,
+            } => f.write_str(&jedi_academy.pause_reason(mod_id)),
             SolveError::Conflict { mod_a, mod_b } => {
                 write!(f, "mod {mod_a:?} conflicts with active mod {mod_b:?}")
             }
+            SolveError::SameStage {
+                stage,
+                earlier,
+                later,
+            } => write!(
+                f,
+                "mods {earlier:?} and {later:?} both replace {stage:?}, and only one active mod may"
+            ),
             SolveError::Cycle(cycle) => {
                 write!(
                     f,
@@ -160,12 +198,13 @@ impl SolveError {
         match self {
             SolveError::WrongGame { .. } => "M101",
             SolveError::MissingDependency { .. } => "M102",
-            SolveError::MissingInterface { .. } => "M103",
+            SolveError::MissingInterface { .. } | SolveError::NeedsJediAcademy { .. } => "M103",
             SolveError::Conflict { .. } | SolveError::DuplicateMod(_) => "M104",
             SolveError::Cycle(_) => "M105",
-            SolveError::DuplicateProvider { .. } | SolveError::NonOverridableInterface { .. } => {
-                "M106"
-            }
+            SolveError::DuplicateProvider { .. }
+            | SolveError::NonOverridableInterface { .. }
+            | SolveError::EngineInterface { .. } => "M106",
+            SolveError::SameStage { .. } => "M108",
         }
     }
 
@@ -177,8 +216,13 @@ impl SolveError {
         match self {
             SolveError::WrongGame { mod_id, .. }
             | SolveError::MissingDependency { mod_id, .. }
-            | SolveError::MissingInterface { mod_id, .. } => last(mod_id),
+            | SolveError::MissingInterface { mod_id, .. }
+            | SolveError::EngineInterface { mod_id, .. }
+            | SolveError::NeedsJediAcademy { mod_id, .. } => last(mod_id),
             SolveError::DuplicateMod(id) => last(id),
+            // A mod that loads later is never one that the earlier mod
+            // requires.
+            SolveError::SameStage { later, .. } => last(later),
             SolveError::Conflict { mod_a, mod_b }
             | SolveError::DuplicateProvider { mod_a, mod_b, .. }
             | SolveError::NonOverridableInterface {
@@ -207,19 +251,37 @@ pub struct SolvePause {
 /// with an earlier mod is paused. Load-order rules that form a cycle are
 /// left out, and every mod of the cycle stays. A cycle that comes from
 /// requirements, which cannot be left out, pauses the last mod of the cycle
-/// in `entries`. The answer lists each pause in the order the solve found
-/// them.
+/// in `entries`. Of two mods that replace the same stage, the one that loads
+/// later is paused.
+///
+/// While Jedi Academy is off or missing, each mod that needs it is paused
+/// first, and so is each mod that requires one of those. A mod that waits for
+/// Jedi Academy therefore never pauses another mod that conflicts with it.
+/// The answer lists each pause in the order the solve found them.
 pub fn solve_order_pausing(
     entries: &[ModEntry],
     expected_game: Option<Game>,
+    engine: &EngineInterfaces,
 ) -> (SolvedOrder, Vec<SolvePause>) {
     let mut kept: Vec<Option<ModEntry>> = entries.iter().cloned().map(Some).collect();
     let mut pauses = Vec::new();
+    for index in waiting_for_jedi_academy(entries, expected_game, engine) {
+        kept[index] = None;
+        pauses.push(SolvePause {
+            entry: Some(index),
+            error: SolveError::NeedsJediAcademy {
+                mod_id: entries[index].manifest.id.clone(),
+                jedi_academy: engine.jedi_academy(),
+            },
+        });
+    }
     loop {
         let (positions, active): (Vec<usize>, Vec<ModEntry>) = (kept.iter().enumerate())
             .filter_map(|(index, entry)| Some((index, entry.clone()?)))
             .unzip();
-        let error = match solve_order(&active, expected_game) {
+        let solved = solve_order(&active, expected_game, engine)
+            .and_then(|solved| same_stage(&solved.mods).map_or(Ok(solved), Err));
+        let error = match solved {
             Ok(solved) => return (solved, pauses),
             Err(error) => error,
         };
@@ -280,12 +342,93 @@ pub fn solve_order_pausing(
     }
 }
 
-/// Solves deterministic mod load order across `entries`.
+/// The positions in `entries` of the mods that cannot load because Jedi
+/// Academy is off or missing: first each mod that needs it, then each mod
+/// that requires one of those. A mod for another game than `expected_game`
+/// is left out, because turning Jedi Academy on would not help it.
+fn waiting_for_jedi_academy(
+    entries: &[ModEntry],
+    expected_game: Option<Game>,
+    engine: &EngineInterfaces,
+) -> Vec<usize> {
+    let mut waiting = Vec::new();
+    if engine.jedi_academy().is_on() {
+        return waiting;
+    }
+    let fits = |entry: &ModEntry| expected_game.is_none_or(|game| entry.manifest.game == game);
+    loop {
+        let provides = |index: usize, interface: &str| {
+            let provided = &entries[index].manifest.provides;
+            provided.iter().any(|known| known.interface == interface)
+        };
+        // Whether only a mod that waits already answers a requirement.
+        let only_waiting = |answers: &dyn Fn(usize) -> bool| {
+            waiting.iter().any(|&index| answers(index))
+                && !(0..entries.len()).any(|index| !waiting.contains(&index) && answers(index))
+        };
+        let next: Vec<usize> = (entries.iter().enumerate())
+            .filter(|(index, entry)| !waiting.contains(index) && fits(entry))
+            .filter(|(_, entry)| {
+                let manifest = &entry.manifest;
+                (manifest.requires_interfaces.iter()).any(|interface| {
+                    needs_jedi_academy(interface)
+                        || only_waiting(&|index| provides(index, interface))
+                }) || (manifest.requires_mods.iter().chain(&manifest.after))
+                    .any(|id| only_waiting(&|index| entries[index].manifest.id == *id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if next.is_empty() {
+            return waiting;
+        }
+        waiting.extend(next);
+    }
+}
+
+/// The first two mods of `solved`, in load order, that replace the same
+/// stage of the simulation or provide the same part of the client. Two mods
+/// that both have `[sim].switchable = true` may, because the game turns one
+/// off when it turns the other on.
+fn same_stage(solved: &[SolvedMod]) -> Option<SolveError> {
+    let parts = |manifest: &ModManifest| -> Vec<&'static str> {
+        let stages = (manifest.sim.iter())
+            .flat_map(|sim| &sim.replaces)
+            .map(|stage| stage.as_str());
+        stages
+            .chain(manifest.client_provides.iter().map(|part| part.as_str()))
+            .collect()
+    };
+    let modes: Vec<(&ModManifest, bool, Vec<&'static str>)> = (solved.iter())
+        .filter_map(|solved| {
+            let manifest = &solved.manifest;
+            let sim = manifest.sim.as_ref()?;
+            Some((manifest, sim.switchable, parts(manifest)))
+        })
+        .collect();
+    modes
+        .iter()
+        .enumerate()
+        .find_map(|(at, (later, switchable, has))| {
+            modes[..at].iter().find_map(|(earlier, other, had)| {
+                let stage = had.iter().find(|stage| has.contains(stage))?;
+                (!(*switchable && *other)).then(|| SolveError::SameStage {
+                    stage,
+                    earlier: earlier.id.clone(),
+                    later: later.id.clone(),
+                })
+            })
+        })
+}
+
+/// Solves deterministic mod load order across `entries`. `engine` lists the
+/// interfaces that the engine itself provides. They answer a mod's
+/// requirement, and they never change the order.
 ///
 /// Edge direction `u -> v` means `u` loads before `v` (so `v` overrides `u` on conflict).
 pub fn solve_order(
     entries: &[ModEntry],
     expected_game: Option<Game>,
+    engine: &EngineInterfaces,
 ) -> Result<SolvedOrder, SolveError> {
     if entries.is_empty() {
         return Ok(SolvedOrder::default());
@@ -326,6 +469,16 @@ pub fn solve_order(
     });
     for &idx in &provider_order {
         let m = &entries[idx].manifest;
+        let named = m.provides.iter().map(|prov| &prov.interface);
+        if let Some(interface) = named
+            .chain(&m.overrides)
+            .find(|name| is_engine_interface(name))
+        {
+            return Err(SolveError::EngineInterface {
+                mod_id: m.id.clone(),
+                interface: interface.clone(),
+            });
+        }
         for prov in &m.provides {
             let is_override = m.overrides.iter().any(|ov| ov == &prov.interface);
             if is_override {
@@ -373,6 +526,15 @@ pub fn solve_order(
     for (idx, entry) in entries.iter().enumerate() {
         let m = &entry.manifest;
         for req_iface in &m.requires_interfaces {
+            if engine.provides(req_iface) {
+                continue;
+            }
+            if needs_jedi_academy(req_iface) {
+                return Err(SolveError::NeedsJediAcademy {
+                    mod_id: m.id.clone(),
+                    jedi_academy: engine.jedi_academy(),
+                });
+            }
             let Some(&prov_idx) = resolved_provider_idx.get(req_iface.as_str()) else {
                 return Err(SolveError::MissingInterface {
                     mod_id: m.id.clone(),

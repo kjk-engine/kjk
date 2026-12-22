@@ -725,6 +725,8 @@ pub fn load_for(
     // without Jedi Academy (`JaAssets::StandIn`). An explicit session policy
     // (`options.force_stand_in`) or a JA-free replay keeps both simulation and
     // presentation strictly JA-free even when Jedi Academy is installed.
+    // The player's own session follows `jedi_academy = false` of its profile
+    // the same way. A guest follows its host, and a replay its recording.
     let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
     let replay_stand_in = options.replay.as_ref().is_some_and(|recording| {
         recording.ja_free
@@ -733,20 +735,32 @@ pub fn load_for(
                 .first()
                 .is_some_and(|a| a.digests.anims == sim::motion::AnimTable::stand_in().digest())
     });
-    let force_stand_in = options.force_stand_in || replay_stand_in;
-    if let Some(loaded) = options.profile.as_deref() {
-        crate::installs::check_ja_assets_requirement(
-            &loaded.solved_mods,
-            ja_installed && !force_stand_in,
-        )?;
+    let follows_profile = options.replay.is_none() && players.is_none();
+    let profile_off = follows_profile
+        && (options.profile.as_deref()).is_some_and(|loaded| loaded.turns_off_jedi_academy());
+    let force_stand_in = options.force_stand_in || replay_stand_in || profile_off;
+    // A recording made with Jedi Academy plays with the same mods or not at
+    // all, so a mod that needs Jedi Academy refuses it instead of pausing.
+    if options.replay.is_some()
+        && !force_stand_in
+        && let Some(loaded) = &options.profile
+    {
+        let recorded = loaded.with_jedi_academy(vfs::profile::JediAcademy::On)?;
+        crate::installs::check_ja_assets_requirement(&recorded.solved_mods, ja_installed)?;
     }
+    // The mods that need Jedi Academy pause in a session without it.
+    let profile = &crate::profile::for_session(
+        options.profile.as_ref(),
+        crate::jedi_academy_here(discovery),
+        force_stand_in,
+    )?;
     let proving_ground_stand_in = !ja_installed
         && options.replay.is_none()
         && options.save.is_none()
         && options.story.is_none()
         && options.stage == "course";
     let odyssey_profile =
-        !crate::installs::ja_required_with_modes(options.profile.as_deref(), &options.combat_modes);
+        !crate::installs::ja_required_with_modes(profile.as_deref(), &options.combat_modes);
     let ja_assets = session::odyssey_anim::JaAssets::plan_for(
         ja_installed,
         odyssey_profile || proving_ground_stand_in,
@@ -765,6 +779,11 @@ pub fn load_for(
             bevy::log::info!(
                 target: "installs",
                 "Jedi Academy is not installed: proving ground runs on stand-ins"
+            );
+        } else if ja_installed && profile_off {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is off in the profile: Classic KOTOR runs on stand-ins"
             );
         } else if ja_installed && force_stand_in {
             bevy::log::info!(
@@ -868,13 +887,12 @@ pub fn load_for(
             .or(story_seats)
             .unwrap_or(1)
     });
-    let active_rules = options
-        .profile
+    let active_rules = profile
         .as_ref()
         .map(|loaded| Arc::clone(&loaded.rules))
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
-        let profile = options.profile.as_deref();
+        let profile = profile.as_deref();
         let bake = options.bake.as_deref();
         let combat_modes = &options.combat_modes;
         let stage_anims = Arc::new(anims.clone());
@@ -939,8 +957,7 @@ pub fn load_for(
     // The module stage's installer has the base layers open already.
     let base = timed("kotor resolver", || match &stage.installer {
         Some(installer) => installer.base_resolver().cloned(),
-        None => match options
-            .profile
+        None => match profile
             .as_deref()
             .filter(|loaded| loaded.profile.game == Game::Kotor1)
         {
@@ -1098,7 +1115,7 @@ pub fn load_for(
             (world, first)
         }
     };
-    if options.profile.is_some() {
+    if profile.is_some() {
         world.set_rules(Arc::clone(&active_rules));
     }
     let bodies_started = std::time::Instant::now();
@@ -1238,7 +1255,7 @@ pub fn load_for(
         .installer
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
-        .or_else(|| options.profile.clone());
+        .or_else(|| profile.clone());
     let odyssey_driver = stand_in
         || crate::installs::presentation_odyssey_driver_with_modes(
             resolved_profile.as_deref(),

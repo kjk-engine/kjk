@@ -768,6 +768,7 @@ pub const LOBBY_OTHER_GAME: &str =
 pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
 pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
     "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_LOCKED_JA_OFF: &str = "Classic KOTOR without Jedi Academy. Jedi Academy is off in this profile. Turn it on to host real-time combat.";
 pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
 /// Shown on the host's Start button when real-time combat is selected and one
 /// or more joined guests do not have Jedi Academy installed.

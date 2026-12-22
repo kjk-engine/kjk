@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::prelude::Resource;
 use rules::RuleBook;
 use vfs::DirIndex;
-use vfs::profile::{LayerKind, Profile};
+use vfs::profile::{JediAcademy, LayerKind, Profile};
 use vfs::resolver::StockTxiLookup;
 
 /// The active session's frozen runtime [`RuleBook`] as a Bevy resource.
@@ -22,6 +22,14 @@ pub struct ActiveRules(pub Arc<RuleBook>);
 #[derive(Clone, Debug)]
 pub struct LoadedProfile {
     pub profile: Profile,
+    /// The profile as its file has it, before kjk paused a layer. A session
+    /// with another state of Jedi Academy solves it again
+    /// ([`Self::with_jedi_academy`]).
+    pub asked: Arc<Profile>,
+    /// The state of Jedi Academy that kjk solved the mods for.
+    pub jedi_academy: JediAcademy,
+    /// Whether a mod of [`Self::asked`] that is on needs Jedi Academy.
+    pub needs_jedi_academy: bool,
     pub base_dir: PathBuf,
     pub solved_mods: Vec<record::SolvedMod>,
     /// Compact `(sim_mod_index, solved_mods_pos)` list for sim-affecting mods.
@@ -129,21 +137,89 @@ impl LoadedProfile {
     }
 
     /// Reads, validates, and resolves a profile TOML file from disk without
-    /// modifying any install directory.
+    /// modifying any install directory. It solves the mods as if Jedi Academy
+    /// is on, for a caller that checks the mods' files or that itself needs
+    /// Jedi Academy, such as kjk Studio. A caller that plays the profile uses
+    /// [`Self::from_file_here`].
     pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::from_file_here(path, JediAcademy::On)
+    }
+
+    /// Like [`Self::from_file`], on a computer where Jedi Academy's state is
+    /// `here` ([`crate::jedi_academy_here`]). While Jedi Academy is off or
+    /// missing, each mod that needs it pauses.
+    pub fn from_file_here(path: &Path, here: JediAcademy) -> Result<Self, String> {
         let profile = Profile::from_file(path)?;
         let base_dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        Self::from_profile(profile, base_dir)
+        Self::from_profile_here(profile, base_dir, here)
     }
 
     /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
     /// using `base_dir` (defaulting to `.`) for relative layer and override paths.
     /// Verifies every `LayerKind::KjkMod` archive against the bundled `data/trust_ring.toml`
     /// and local TOFU pins (`KJK_HOME/trusted_keys.toml`).
+    /// It solves the mods as if Jedi Academy is on, as [`Self::from_file`]
+    /// does.
     pub fn from_profile(profile: Profile, base_dir: Option<&Path>) -> Result<Self, String> {
         let trust_ring = record::trust::TrustRing::bundled();
         let tofu = default_tofu_store()?;
         Self::from_profile_with_trust(profile, base_dir, &trust_ring, &tofu)
+    }
+
+    /// Like [`Self::from_profile`], on a computer where Jedi Academy's state
+    /// is `here`. The profile's own `jedi_academy = false` turns it off too.
+    pub fn from_profile_here(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        here: JediAcademy,
+    ) -> Result<Self, String> {
+        let state = profile.jedi_academy(here);
+        Self::solved_for(profile, base_dir, state)
+    }
+
+    /// Prints each problem that paused a layer. `profile` names the profile
+    /// at the start of each line.
+    pub fn say_paused(&self, profile: &dyn std::fmt::Display) {
+        for pause in &self.paused {
+            eprintln!(
+                "{profile}: {} ({}). The game starts without it.",
+                pause.message.trim_end_matches('.'),
+                pause.code
+            );
+        }
+    }
+
+    /// Whether the profile itself turns Jedi Academy off
+    /// (`jedi_academy = false`).
+    pub fn turns_off_jedi_academy(&self) -> bool {
+        self.asked.jedi_academy(JediAcademy::On) == JediAcademy::Off
+    }
+
+    fn solved_for(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        state: JediAcademy,
+    ) -> Result<Self, String> {
+        let trust_ring = record::trust::TrustRing::bundled();
+        let tofu = default_tofu_store()?;
+        Self::solved_for_with_trust(profile, base_dir, &trust_ring, &tofu, state)
+    }
+
+    /// This profile for a session where Jedi Academy's state is `state`. The
+    /// lobby can start a session without Jedi Academy although the profile
+    /// uses it, and a guest follows its host. Only a profile with a mod that
+    /// needs Jedi Academy is solved again.
+    pub fn with_jedi_academy(self: &Arc<Self>, state: JediAcademy) -> Result<Arc<Self>, String> {
+        if state == self.jedi_academy {
+            return Ok(Arc::clone(self));
+        }
+        if !self.needs_jedi_academy {
+            return Ok(Arc::new(Self {
+                jedi_academy: state,
+                ..(**self).clone()
+            }));
+        }
+        Self::solved_for((*self.asked).clone(), Some(&self.base_dir), state).map(Arc::new)
     }
 
     /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
@@ -156,6 +232,17 @@ impl LoadedProfile {
         trust_ring: &record::trust::TrustRing,
         tofu: &record::trust::TofuStore,
     ) -> Result<Self, String> {
+        let state = JediAcademy::On;
+        Self::solved_for_with_trust(profile, base_dir, trust_ring, tofu, state)
+    }
+
+    fn solved_for_with_trust(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        trust_ring: &record::trust::TrustRing,
+        tofu: &record::trust::TofuStore,
+        jedi_academy: JediAcademy,
+    ) -> Result<Self, String> {
         let base_dir = base_dir
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(Path::to_path_buf)
@@ -164,6 +251,7 @@ impl LoadedProfile {
         let mut mod_entries = Vec::new();
         let mut plain_folders = Vec::new();
         let mut sources = record::ModSources::default();
+        let asked = Arc::new(profile.clone());
         let mut profile = profile;
         let mut paused = Vec::new();
         // A layer whose folder or packed mod is missing pauses (`M109`).
@@ -268,7 +356,12 @@ impl LoadedProfile {
 
         // A problem in the solve pauses the mod with the problem, and the
         // game starts without it (plan section 8.2).
-        let (solved, pauses) = record::solve_order_pausing(&mod_entries, Some(profile.game));
+        let needs_jedi_academy = (mod_entries.iter()).any(|e| e.manifest.needs_jedi_academy());
+        let (solved, pauses) = record::solve_order_pausing(
+            &mod_entries,
+            Some(profile.game),
+            &record::EngineInterfaces::new(profile.game, jedi_academy),
+        );
         for pause in pauses {
             let layer = (pause.entry)
                 .and_then(|entry| mod_entries[entry].profile_index)
@@ -277,10 +370,16 @@ impl LoadedProfile {
                     layer.enabled = false;
                     layer.name.clone()
                 });
+            let message = match (&pause.error, &layer) {
+                (record::SolveError::NeedsJediAcademy { jedi_academy, .. }, Some(layer)) => {
+                    jedi_academy.pause_reason(layer)
+                }
+                (error, _) => error.to_string(),
+            };
             paused.push(PausedLayer {
                 code: pause.error.code(),
                 layer,
-                message: pause.error.to_string(),
+                message,
             });
         }
         let solved_mods = solved.mods;
@@ -370,6 +469,9 @@ impl LoadedProfile {
         let saved_layers = saved_layers(&profile, &base_dir, &solved_mods);
         Ok(Self {
             profile,
+            asked,
+            jedi_academy,
+            needs_jedi_academy,
             base_dir,
             solved_mods,
             sim_mod_indices,
@@ -392,6 +494,34 @@ impl LoadedProfile {
     }
 }
 
+/// `profile` for a session on a computer where Jedi Academy's state is
+/// `here`. The session runs without Jedi Academy when `off` is true, and the
+/// mods that need it pause.
+pub fn for_session(
+    profile: Option<&Arc<LoadedProfile>>,
+    here: JediAcademy,
+    off: bool,
+) -> Result<Option<Arc<LoadedProfile>>, String> {
+    let state = if off { here.turned_off() } else { here };
+    profile
+        .map(|loaded| loaded.with_jedi_academy(state))
+        .transpose()
+}
+
+/// The mod manager's paths, with this program's own way to find the games
+/// ([`crate::discover`]). It is `None` when kjk finds no kjk folder.
+pub fn manager_paths() -> Option<mod_manager::Paths> {
+    let mut paths = mod_manager::Paths::from_env()?;
+    paths.games = mod_manager::Games::Ask(|| {
+        let discovery = crate::discover();
+        mod_manager::Computer {
+            jedi_academy: crate::jedi_academy_here(&discovery),
+            installs: discovery.installs,
+        }
+    });
+    Some(paths)
+}
+
 /// The games whose profiles the mod manager keeps.
 const MANAGED: [vfs::Game; 2] = [vfs::Game::Kotor1, vfs::Game::Kotor2];
 
@@ -402,7 +532,8 @@ const MANAGED: [vfs::Game; 2] = [vfs::Game::Kotor1, vfs::Game::Kotor2];
 /// game has an active profile. A profile that loads only the game is left
 /// out, so a player who never touches mods plays exactly as before.
 pub fn active_profiles() -> Vec<(PathBuf, Arc<LoadedProfile>)> {
-    let Some(paths) = mod_manager::Paths::from_env() else {
+    let here = std::cell::LazyCell::new(|| crate::jedi_academy_here(&crate::discover()));
+    let Some(paths) = manager_paths() else {
         return Vec::new();
     };
     if let Err(error) = mod_manager::store::ensure_defaults(&paths, &MANAGED) {
@@ -420,19 +551,13 @@ pub fn active_profiles() -> Vec<(PathBuf, Arc<LoadedProfile>)> {
                     if profile.game != game || profile.is_stock_equivalent() {
                         return Ok(None);
                     }
-                    LoadedProfile::from_profile(profile, path.parent()).map(Some)
+                    LoadedProfile::from_profile_here(profile, path.parent(), *here).map(Some)
                 })
                 .unwrap_or_else(|error| {
                     eprintln!("kjk starts without the profile {slug}: {error}");
                     None
                 })?;
-            for pause in &loaded.paused {
-                eprintln!(
-                    "{slug}: {} ({}). The game starts without it.",
-                    pause.message.trim_end_matches('.'),
-                    pause.code
-                );
-            }
+            loaded.say_paused(&slug);
             Some((path, Arc::new(loaded)))
         })
         .collect()
@@ -443,7 +568,7 @@ pub fn active_profiles() -> Vec<(PathBuf, Arc<LoadedProfile>)> {
 /// records that file. Any other run records the slug of each game's active
 /// profile.
 pub fn run_mods(explicit: Option<&std::path::Path>) -> serde_json::Value {
-    let Some(paths) = mod_manager::Paths::from_env() else {
+    let Some(paths) = manager_paths() else {
         return serde_json::Value::Null;
     };
     let rev = mod_manager::store::State::read(&paths)
@@ -501,7 +626,7 @@ impl Drop for HeldRunning {
 /// (`mod_manager::live::Running`). It also remembers each game's active
 /// profile, which [`note_playing`] reports.
 pub fn hold_running() -> Option<HeldRunning> {
-    let paths = mod_manager::Paths::from_env()?;
+    let paths = manager_paths()?;
     let running = mod_manager::live::Running::hold(&paths).ok()?;
     let settings =
         mod_manager::store::read_settings(&paths).unwrap_or_else(|_| serde_json::Map::new());
@@ -516,6 +641,14 @@ pub fn hold_running() -> Option<HeldRunning> {
     Some(HeldRunning {
         running: Some(running),
     })
+}
+
+/// The slug of the profile file `file`, when it is one of the mod manager's.
+pub(crate) fn managed_slug(paths: &mod_manager::Paths, file: &Path) -> Option<String> {
+    file.parent()
+        .filter(|dir| *dir == paths.profiles())
+        .and_then(|_| file.file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned())
 }
 
 /// Tells the mod manager that a game session of `game` started. `file` is
@@ -533,15 +666,11 @@ pub fn note_playing(game: vfs::Game, file: Option<&Path>, name: Option<String>) 
     let Some(started) = started_with().clone() else {
         return;
     };
-    let Some(paths) = mod_manager::Paths::from_env() else {
+    let Some(paths) = manager_paths() else {
         return;
     };
     let slug = match file {
-        Some(file) => file
-            .parent()
-            .filter(|dir| *dir == paths.profiles())
-            .and_then(|_| file.file_stem())
-            .map(|stem| stem.to_string_lossy().into_owned()),
+        Some(file) => managed_slug(&paths, file),
         None => started.get(game.key()).cloned(),
     };
     let name = name.or_else(|| {

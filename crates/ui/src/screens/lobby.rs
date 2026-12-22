@@ -364,9 +364,10 @@ impl Lobby {
             "BTN_SABER" | "BTN_COLLISION" | "BTN_REPLIES" | "BTN_CHEATS" if !lobby.host => {
                 strings::LOBBY_SETTINGS_GUEST.to_string()
             }
-            "BTN_SABER" if !lobby.ja_assets && !lobby.host_has_ja => {
-                strings::LOBBY_COMBAT_LOCKED_NO_JA.to_string()
-            }
+            "BTN_SABER" if !lobby.ja_assets && !lobby.host_has_ja => match vm.combat.ja_off {
+                true => strings::LOBBY_COMBAT_LOCKED_JA_OFF.to_string(),
+                false => strings::LOBBY_COMBAT_LOCKED_NO_JA.to_string(),
+            },
             "BTN_SABER" if !lobby.ja_assets => strings::LOBBY_COMBAT_CLASSIC_HELP.to_string(),
             "BTN_SABER" => super::key_mapping::with_bindings(strings::SABER_RULES_HELP, vm),
             "BTN_DONE" if lobby.host && lobby.ja_assets && !lobby.missing_ja.is_empty() => {

@@ -310,7 +310,7 @@ fn status(discovery: &Discovery, game: Game) -> (String, Color) {
             }
         };
         let workshop = install
-            .workshop_note()
+            .workshop_note(None)
             .map_or_else(String::new, |note| format!("\n{note}"));
         return (
             format!("{}  ({how}){workshop}", install.root.display()),

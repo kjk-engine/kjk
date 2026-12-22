@@ -286,6 +286,13 @@ pub struct Reply {
     pub health: Option<Health>,
     pub issues_added: Vec<Issue>,
     pub issues_solved: Vec<Issue>,
+    /// The mods that are on and that kjk pauses because of the change, such
+    /// as the mods that wait while Jedi Academy is off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pauses: Vec<String>,
+    /// The mods that kjk paused before the change and that load after it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resumes: Vec<String>,
     /// One answer per command, such as the slug of a new profile.
     pub results: Vec<Value>,
     /// The AI session that the change belongs to.
@@ -488,10 +495,10 @@ impl Service {
             .collect();
         let mut work = Work::new(&self.paths, &request.target)?;
         let target_before = work.target().ok();
-        let issues_before = target_before
+        let before = target_before
             .as_deref()
-            .map(|slug| work.issues(slug, &staged).0)
-            .unwrap_or_else(Vec::new);
+            .map(|slug| work.look(slug, &staged))
+            .unwrap_or_else(Look::default);
         let active_before = active_slugs(&work.settings);
         let mut results = Vec::new();
         let mut added = added.into_iter();
@@ -511,17 +518,22 @@ impl Service {
                 "the active profile changed after the AI made the plan",
             ));
         }
-        let (issues_after, health) = match target.as_deref() {
+        let (after, health) = match target.as_deref() {
             Some(slug) => {
-                let (found, health) = work.issues(slug, &staged);
-                (found, Some(health))
+                let after = work.look(slug, &staged);
+                let health = after.health.clone();
+                (after, Some(health))
             }
-            None => (Vec::new(), None),
+            None => (Look::default(), None),
         };
-        let (issues_added, issues_solved) = if target == target_before {
-            diff_issues(&issues_before, &issues_after)
+        let ((issues_added, issues_solved), pauses, resumes) = if target == target_before {
+            (
+                diff_issues(&before.issues, &after.issues),
+                after.paused_only_in(&after, &before),
+                after.paused_only_in(&before, &after),
+            )
         } else {
-            (issues_after.clone(), Vec::new())
+            ((after.issues.clone(), Vec::new()), Vec::new(), Vec::new())
         };
         // The running game plays the profiles that were active when it
         // started. A change to one of them, or a change of the active
@@ -544,6 +556,8 @@ impl Service {
             profile: target,
             issues_added,
             issues_solved,
+            pauses,
+            resumes,
             results,
             session: session.clone(),
             pending: None,
@@ -585,9 +599,9 @@ impl Service {
             return Ok(reply);
         }
         // An AI's change waits for the player in "Ask first" mode, and in
-        // "Allow" mode when it turns off a mod that saves need.
+        // "Allow" mode when it turns off or pauses a mod that saves need.
         if ai && approving.is_none() {
-            let saves = self.saves_needing(&profiles, &active_before);
+            let saves = self.saves_needing(&profiles, &active_before, &staged);
             let reason = match (access.mode, &saves) {
                 (Mode::Ask, _) => Some(Reason::AskFirst),
                 (_, Some(_)) => Some(Reason::SavesNeedMod),
@@ -627,6 +641,8 @@ impl Service {
                         "health": reply.health,
                         "issues_added": reply.issues_added,
                         "issues_solved": reply.issues_solved,
+                        "pauses": reply.pauses,
+                        "resumes": reply.resumes,
                     }),
                     saves,
                     decided: None,
@@ -729,19 +745,22 @@ impl Service {
         crate::text::parse_batch(text.lines())
     }
 
-    /// The saves that need a mod that the change turns off or removes in an
-    /// active profile (plan section 8.5).
+    /// The saves that need a mod that the change turns off, removes or
+    /// pauses in an active profile (plan section 8.5). `staged` is as in
+    /// [`Work::look`].
     fn saves_needing(
         &self,
         profiles: &BTreeMap<String, Change>,
         active_before: &BTreeSet<String>,
+        staged: &[(PathBuf, PathBuf)],
     ) -> Option<pending::SavesNeed> {
         let parse = |text: &Option<String>| {
             text.as_deref()
                 .and_then(|text| Profile::from_toml(text).ok())
         };
-        let on = |profile: &Profile, name: &str| {
-            (profile.layers.iter()).any(|layer| layer.name == name && layer.enabled)
+        let paused = |profile: &Profile| {
+            let found = issues::offline(&with_staged(profile, staged), &self.paths);
+            Look::of(profile, found, Health::default()).paused
         };
         let mut gone = Vec::new();
         for (_, change) in profiles
@@ -751,11 +770,24 @@ impl Service {
             let Some(before) = parse(&change.before) else {
                 continue;
             };
-            let after = parse(&change.after);
+            // The mods that are on after the change, and those that the
+            // change pauses.
+            let (on, pauses) = match parse(&change.after) {
+                Some(after) => (
+                    (after.layers.iter().filter(|layer| layer.enabled))
+                        .map(|layer| layer.name.clone())
+                        .collect(),
+                    paused(&after)
+                        .difference(&paused(&before))
+                        .cloned()
+                        .collect(),
+                ),
+                None => (BTreeSet::new(), BTreeSet::new()),
+            };
             for layer in
                 (before.layers.iter()).filter(|layer| layer.enabled && !layer.kind.is_foundation())
             {
-                if !after.as_ref().is_some_and(|after| on(after, &layer.name)) {
+                if !on.contains(&layer.name) || pauses.contains(&layer.name) {
                     gone.push((before.game, layer.name.clone()));
                 }
             }
@@ -1148,6 +1180,56 @@ fn profile_name(name: &str) -> Result<String> {
     short_name(name, "profile")
 }
 
+/// `profile` with the layers of the new library entries pointed at the
+/// staging folders where their files wait. `staged` pairs the layer path of
+/// each new entry with its staging place.
+fn with_staged(profile: &Profile, staged: &[(PathBuf, PathBuf)]) -> Profile {
+    let mut profile = profile.clone();
+    for layer in &mut profile.layers {
+        let waiting = (layer.path.as_ref())
+            .and_then(|path| staged.iter().find(|(content, _)| content == path));
+        if let Some((_, staging)) = waiting {
+            layer.path = Some(staging.clone());
+        }
+    }
+    profile
+}
+
+/// What kjk finds in one profile without the game.
+#[derive(Default)]
+struct Look {
+    issues: Vec<Issue>,
+    health: Health,
+    /// The mods that are on, in load order.
+    on: Vec<String>,
+    /// The mods that kjk pauses.
+    paused: BTreeSet<String>,
+}
+
+impl Look {
+    fn of(profile: &Profile, issues: Vec<Issue>, health: Health) -> Look {
+        Look {
+            on: (profile.layers.iter().filter(|layer| layer.enabled))
+                .map(|layer| layer.name.clone())
+                .collect(),
+            paused: (issues.iter())
+                .filter_map(|issue| issue.paused.clone())
+                .collect(),
+            issues,
+            health,
+        }
+    }
+
+    /// The mods of this look that are paused in `there` and not in `other`,
+    /// in load order.
+    fn paused_only_in(&self, there: &Look, other: &Look) -> Vec<String> {
+        (self.on.iter())
+            .filter(|name| there.paused.contains(*name) && !other.paused.contains(*name))
+            .cloned()
+            .collect()
+    }
+}
+
 /// The issues of `after` that `before` did not have, and the issues of
 /// `before` that `after` no longer has.
 fn diff_issues(before: &[Issue], after: &[Issue]) -> (Vec<Issue>, Vec<Issue>) {
@@ -1304,22 +1386,17 @@ impl<'a> Work<'a> {
         Ok(true)
     }
 
-    /// The issues of the profile `slug` without the game. `staged` pairs
-    /// the layer path of each new library entry with the staging place
-    /// where its files wait, and the check reads the files there.
-    fn issues(&mut self, slug: &str, staged: &[(PathBuf, PathBuf)]) -> (Vec<Issue>, Health) {
-        let Ok(mut profile) = self.profile(slug) else {
-            return (Vec::new(), Health::default());
+    /// What kjk finds in the profile `slug` without the game. The check
+    /// reads the files of a new library entry in its staging folder
+    /// ([`with_staged`]).
+    fn look(&mut self, slug: &str, staged: &[(PathBuf, PathBuf)]) -> Look {
+        let Ok(profile) = self.profile(slug) else {
+            return Look::default();
         };
-        for layer in &mut profile.layers {
-            let waiting = (layer.path.as_ref())
-                .and_then(|path| staged.iter().find(|(content, _)| content == path));
-            if let Some((_, staging)) = waiting {
-                layer.path = Some(staging.clone());
-            }
-        }
-        let offline = issues::offline(&profile, &self.paths.profiles());
-        scan::merged(self.paths, slug, &profile, offline)
+        let profile = with_staged(&profile, staged);
+        let offline = issues::offline(&profile, self.paths);
+        let (issues, health) = scan::merged(self.paths, slug, &profile, offline);
+        Look::of(&profile, issues, health)
     }
 
     /// The changed profiles and settings keys, compared with the disk.

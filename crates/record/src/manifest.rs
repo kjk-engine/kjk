@@ -1585,14 +1585,14 @@ impl ModManifest {
             overrides.push(crate::id::validate_interface_id(&iface)?);
         }
 
-        let (requires_mods, requires_interfaces, conflicts) = match doc.get("requires") {
+        let (requires_mods, mut requires_interfaces, conflicts) = match doc.get("requires") {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
                     .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
-                    if !matches!(key, "mods" | "interfaces" | "conflicts") {
+                    if !matches!(key, "mods" | "interfaces" | "games" | "conflicts") {
                         return Err(format!("unknown key `{key}` in `[requires]`"));
                     }
                 }
@@ -1600,6 +1600,14 @@ impl ModManifest {
                 let mut req_ifaces = Vec::with_capacity(raw_ifaces.len());
                 for iface in raw_ifaces {
                     req_ifaces.push(crate::id::validate_interface_id(&iface)?);
+                }
+                for key in optional_str_array(tbl, "games", "[requires]", true)? {
+                    let game = Game::from_key(&key).ok_or_else(|| {
+                        format!(
+                            "mod.toml `[requires].games` names {key:?}, which is not \"k1\", \"tsl\" or \"ja\""
+                        )
+                    })?;
+                    require_interface(&mut req_ifaces, crate::engine::game_interface(game));
                 }
                 (
                     validate_id_list(optional_str_array(tbl, "mods", "[requires]", true)?)?,
@@ -1690,6 +1698,9 @@ impl ModManifest {
                 caps
             }
         };
+        if capabilities.ja_assets {
+            require_interface(&mut requires_interfaces, crate::engine::GAME_JA);
+        }
         let api = EngineApi::parse(&engine_api).ok_or_else(|| {
             format!("`[mod].engine_api` {engine_api:?} is not a version such as \"0.4\"")
         })?;
@@ -2982,6 +2993,21 @@ fn setting_text<'t>(text: &'t str, section: &str, field: &str) -> Result<&'t str
         ));
     }
     Ok(text)
+}
+
+impl ModManifest {
+    /// Whether the mod itself needs Jedi Academy: it requires an interface
+    /// that the engine provides only while Jedi Academy is on.
+    pub fn needs_jedi_academy(&self) -> bool {
+        (self.requires_interfaces.iter()).any(|name| crate::engine::needs_jedi_academy(name))
+    }
+}
+
+/// Adds `interface` to `required` when it is not there yet.
+fn require_interface(required: &mut Vec<String>, interface: &str) {
+    if !required.iter().any(|known| known == interface) {
+        required.push(interface.to_string());
+    }
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

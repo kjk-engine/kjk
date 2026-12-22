@@ -26,6 +26,7 @@
 pub mod access;
 pub mod bus;
 pub mod checker;
+pub mod computer;
 pub mod explain;
 pub mod export;
 pub mod folders;
@@ -48,6 +49,7 @@ pub mod untrusted;
 
 pub use access::Caller;
 pub use bus::{At, ModCommand, Part, Place, Reply, Request, Service, Target};
+pub use computer::{Computer, Games};
 pub use issues::{Issue, Severity};
 pub use paths::Paths;
 

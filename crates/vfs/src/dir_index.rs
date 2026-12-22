@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::Install;
+use crate::profile::Profile;
+use crate::{Install, WorkshopItem};
 
 /// Every file under a root, keyed by its lowercased `/`-separated relative
 /// path. Linux and macOS installs mix `Override/` and `override/`; lookups
@@ -80,8 +81,27 @@ impl DirIndex {
     /// (`Install::workshop_items`), in their load order; Jedi Academy's
     /// mod folder when one is named and found (`Install::ja_mod_folder`).
     pub fn of_install(install: &Install) -> io::Result<DirIndex> {
+        DirIndex::with_items(install, install.workshop_items().items)
+    }
+
+    /// Like [`DirIndex::of_install`], with only the files of the player that
+    /// `profile` loads. Without the profile's Override layer, no file of the
+    /// `override/` folder is in the index. Only the Workshop items that the
+    /// profile has on are in it, in the profile's order
+    /// ([`Install::workshop_items_for`]).
+    pub fn of_install_for(install: &Install, profile: &Profile) -> io::Result<DirIndex> {
+        let mut index = DirIndex::with_items(install, install.workshop_items_for(profile).items)?;
+        if !profile.uses_override() {
+            let kept = |key: &str| !key.starts_with("override/");
+            index.files.retain(|key, _| kept(key));
+            index.collisions.retain(|collision| kept(&collision.key));
+        }
+        Ok(index)
+    }
+
+    fn with_items(install: &Install, items: Vec<WorkshopItem>) -> io::Result<DirIndex> {
         let mut index = DirIndex::build(&install.data_root)?;
-        for item in install.workshop_items().items {
+        for item in items {
             let files = DirIndex::build(&item.folder)?;
             index.workshop.push(WorkshopFolder { id: item.id, files });
         }

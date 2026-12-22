@@ -1818,6 +1818,9 @@ pub struct CombatOptionsView {
     /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
     /// combat modes are greyed, and the first mod mode is the default.
     pub ja_missing: bool,
+    /// Jedi Academy is installed, and the player turned it off for the
+    /// active profile or for this run. `ja_missing` is true then too.
+    pub ja_off: bool,
     /// Real-time combat (`combat-action`) is not compiled into this build, so
     /// Jedi Academy and Advanced are omitted from the combat mode choices.
     pub action_combat_missing: bool,

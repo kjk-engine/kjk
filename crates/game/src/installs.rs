@@ -355,7 +355,12 @@ fn opened(
         return Ok(install.clone());
     }
     let started = Instant::now();
-    let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
+    let own_files = profile.as_ref().map(|(_, mount, ..)| mount.profile.clone());
+    let index = match &own_files {
+        Some(profile) => DirIndex::of_install_for(found, profile),
+        None => DirIndex::of_install(found),
+    };
+    let index = Arc::new(index.map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
     let (
         profile_mount,
@@ -576,7 +581,7 @@ fn opened(
             None,
         ),
     };
-    let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
+    let mut notes: Vec<String> = [found.workshop_note(own_files.as_ref()), found.ja_mod_note()]
         .into_iter()
         .flatten()
         .collect();

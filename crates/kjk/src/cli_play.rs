@@ -256,11 +256,7 @@ fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool 
     };
     classic_chosen(
         kjk_game::settings::Settings::load().values_shown(),
-        kjk_game::combat_modes::combat_options_view_with_modes(
-            profile,
-            &modes,
-            kjk_game::combat_modes::ja_missing(),
-        ),
+        kjk_game::combat_modes::combat_options_here(profile, &modes, &crate::discover()),
         &mode,
     )
 }

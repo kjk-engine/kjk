@@ -1373,8 +1373,9 @@ pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
 /// Invokes every profile-aware command handler with `discovery` and `profile`
 /// directly, returning each handler's `Result` so tests can verify that
 /// `LoadedProfile` actually reaches `open_with_profile` / `LevelData` in every
-/// path (`play`, `module`, `collision audit`, `detail-bake`, `try-script`,
-/// `try-conversation`, and `sim`).
+/// path (`module`, `collision audit`, `detail-bake`, `try-script`,
+/// `try-conversation`, and `sim`). `play` is not one of them, because it
+/// pauses a mod that needs Jedi Academy instead of failing.
 #[cfg(feature = "probes")]
 pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
@@ -1382,44 +1383,6 @@ pub fn verify_profile_handlers(
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
     game_render::runtime::install(&[]);
-    let play_res = play::bodies("", "").and_then(|bodies| {
-        let options = play::Options {
-            aim: None,
-            stage: "001ebo",
-            arrive: None,
-            bodies,
-            moves: None,
-            camera: None,
-            quirks: false,
-            trace: None,
-            hostile: &[],
-            allies: &[],
-            seats: 1,
-            sheet: sim::combat::Sheet::dev_soldier(),
-            guests: sim::Guests::Avatars,
-            sim_blades: false,
-            replay: None,
-            seat: 0,
-            globals: &[],
-            scripts: &[],
-            followers: &[],
-            gold: None,
-            xp: None,
-            items: &[],
-            talk: None,
-            at: None,
-            party: &[],
-            save: None,
-            inexact: None,
-            story: None,
-            made: None,
-            profile: Some(std::sync::Arc::clone(profile)),
-            bake: None,
-            combat_modes: builtin_combat_modes(),
-            force_stand_in: false,
-        };
-        play::load(discovery, &options).map(|_| ())
-    });
     let module_res =
         viewer::load_module_with(discovery, "tsl", "001ebo", Some(profile.as_ref()), None)
             .map(|_| ());
@@ -1456,7 +1419,6 @@ pub fn verify_profile_handlers(
         .get(discovery, "tsl")
         .map(|_| ());
     vec![
-        ("play::load", play_res),
         ("viewer::load_module_with", module_res),
         ("collision_verbs::load_with_profile", collision_res),
         ("detail_bake::install_with", detail_bake_res),
@@ -2388,7 +2350,7 @@ fn games() -> ExitCode {
         outln!("    store: {:?}", install.store);
         outln!("    data root: {}", install.data_root.display());
         outln!("    markers: {}", install.markers.join(" "));
-        if let Some(note) = install.workshop_note() {
+        if let Some(note) = install.workshop_note(None) {
             outln!("    workshop: {note}");
         }
         if let Some(note) = install.ja_mod_note() {

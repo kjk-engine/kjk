@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 
 use vfs::Game;
 
+use crate::Games;
+
 /// The start of the `settings.json` keys that name a game's active profile,
 /// such as `mods.profile.tsl`.
 pub const ACTIVE_KEY_PREFIX: &str = "mods.profile.";
 
 /// The kjk folder and the mod service's files in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Paths {
     pub root: PathBuf,
     /// The `settings.json` file. `KJK_SETTINGS` names another one, as it
@@ -27,6 +29,8 @@ pub struct Paths {
     /// the home folder, or when the folder is one that an AI may not use
     /// ([`downloads_inside`]).
     pub user_downloads: Option<PathBuf>,
+    /// How the service finds the games on this computer.
+    pub games: Games,
 }
 
 impl Paths {
@@ -62,6 +66,7 @@ impl Paths {
             projects: root.join("studio").join("projects"),
             saves: root.join("saves"),
             user_downloads: downloads_folder(),
+            games: Games::default(),
             root,
         }
     }

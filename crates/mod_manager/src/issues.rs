@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use vfs::Game;
-use vfs::profile::{InstallPurity, LayerKind, Profile, ProfileLayer, ProfileMount};
+use vfs::profile::{InstallPurity, JediAcademy, LayerKind, Profile, ProfileLayer, ProfileMount};
 
+use crate::Paths;
 use crate::text::quote;
 
 /// Whether an issue pauses a mod.
@@ -386,15 +387,24 @@ fn resolve(base_dir: &Path, raw: &Path) -> PathBuf {
     }
 }
 
-/// The issues that kjk finds from the profile and the mods' files alone,
-/// without opening a game install: missing layers (`M109`), the solver's
-/// problems (`M101` to `M106`), record conflicts (`M201`) and client-only
-/// mods (`M206`). It leaves out the warnings that the player ignored.
-/// `base_dir` is the profiles folder.
-pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
-    let mut issues = Vec::new();
-    let mut entries = Vec::new();
-    let mut sources = record::ModSources::default();
+/// The mods of a profile that are on and that have a manifest.
+#[derive(Default)]
+struct ReadMods {
+    /// The missing and unreadable mods (`M109`).
+    issues: Vec<Issue>,
+    /// Each mod's layer name and its entry for the solver, in load order.
+    entries: Vec<(String, record::ModEntry)>,
+    sources: record::ModSources,
+}
+
+/// Reads the manifests of the mods of `profile` that are on. `base_dir` is
+/// the profiles folder.
+fn read_mods(profile: &Profile, base_dir: &Path) -> ReadMods {
+    let ReadMods {
+        mut issues,
+        mut entries,
+        mut sources,
+    } = ReadMods::default();
     for (index, layer) in profile.layers.iter().enumerate() {
         let Some(raw) = layer.path.as_ref().filter(|_| layer.enabled) else {
             continue;
@@ -457,6 +467,43 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
             }
         }
     }
+    ReadMods {
+        issues,
+        entries,
+        sources,
+    }
+}
+
+/// The layer names of the mods that wait while Jedi Academy is off: the mods
+/// of `profile` that are on and need it, and the mods that require one of
+/// those. A mod that another problem pauses is not in the list.
+pub fn wait_for_jedi_academy(profile: &Profile, base_dir: &Path) -> Vec<String> {
+    let (layers, entries): (Vec<String>, Vec<record::ModEntry>) =
+        read_mods(profile, base_dir).entries.into_iter().unzip();
+    if !entries.iter().any(|e| e.manifest.needs_jedi_academy()) {
+        return Vec::new();
+    }
+    let paused = |jedi_academy| -> BTreeSet<usize> {
+        let interfaces = record::EngineInterfaces::new(profile.game, jedi_academy);
+        let (_, pauses) = record::solve_order_pausing(&entries, Some(profile.game), &interfaces);
+        pauses.into_iter().filter_map(|pause| pause.entry).collect()
+    };
+    (paused(JediAcademy::Off).difference(&paused(JediAcademy::On)))
+        .map(|entry| layers[*entry].clone())
+        .collect()
+}
+
+/// The issues that kjk finds from the profile and the mods' files alone,
+/// without opening a game install: missing layers (`M109`), the solver's
+/// problems (`M101` to `M106`, and `M108`), record conflicts (`M201`) and
+/// client-only mods (`M206`). It leaves out the warnings that the player
+/// ignored. kjk looks for Jedi Academy only when a mod needs it.
+pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
+    let ReadMods {
+        mut issues,
+        entries,
+        sources,
+    } = read_mods(profile, &paths.profiles());
     let layer_of_id: BTreeMap<String, String> = entries
         .iter()
         .map(|(layer, entry)| (entry.manifest.id.clone(), layer.clone()))
@@ -469,7 +516,17 @@ pub fn offline(profile: &Profile, base_dir: &Path) -> Vec<Issue> {
     };
     let mod_entries: Vec<record::ModEntry> =
         entries.iter().map(|(_, entry)| entry.clone()).collect();
-    let (solved, pauses) = record::solve_order_pausing(&mod_entries, Some(profile.game));
+    let needs_jedi_academy = (mod_entries.iter()).any(|e| e.manifest.needs_jedi_academy());
+    let jedi_academy = if needs_jedi_academy {
+        profile.jedi_academy(paths.games.now().jedi_academy)
+    } else {
+        JediAcademy::On
+    };
+    let (solved, pauses) = record::solve_order_pausing(
+        &mod_entries,
+        Some(profile.game),
+        &record::EngineInterfaces::new(profile.game, jedi_academy),
+    );
     for pause in pauses {
         issues.push(solve_issue(&pause, &mod_entries, &named, profile));
     }
@@ -550,10 +607,16 @@ fn solve_issue(
         E::WrongGame { mod_id, .. }
         | E::MissingDependency { mod_id, .. }
         | E::MissingInterface { mod_id, .. }
+        | E::EngineInterface { mod_id, .. }
+        | E::NeedsJediAcademy { mod_id, .. }
         | E::DuplicateMod(mod_id) => vec![named(mod_id)],
-        E::Conflict { mod_a, mod_b } | E::DuplicateProvider { mod_a, mod_b, .. } => {
-            vec![named(mod_a), named(mod_b)]
-        }
+        E::Conflict { mod_a, mod_b }
+        | E::DuplicateProvider { mod_a, mod_b, .. }
+        | E::SameStage {
+            earlier: mod_a,
+            later: mod_b,
+            ..
+        } => vec![named(mod_a), named(mod_b)],
         E::NonOverridableInterface {
             provider,
             overrider,
@@ -581,6 +644,18 @@ fn solve_issue(
             &[format!("enable {}", quote(&layer.name))],
         );
     }
+    // The command helps only when kjk finds Jedi Academy and the profile is
+    // what turned it off.
+    if matches!(
+        error,
+        E::NeedsJediAcademy {
+            jedi_academy: JediAcademy::Off,
+            ..
+        }
+    ) && profile.jedi_academy(JediAcademy::On) == JediAcademy::Off
+    {
+        issue = issue.fix("Turn on Jedi Academy", &["foundation ja on".to_string()]);
+    }
     if let Some(layer) = &paused {
         issue = issue.fix(
             format!("Turn off {layer}"),
@@ -594,6 +669,7 @@ fn solve_issue(
 /// that says which mod kjk pauses.
 fn solve_advice(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> String {
     use record::SolveError as E;
+    use record::engine::is_engine_interface;
     match error {
         E::DuplicateMod(_) => "Remove one of the two copies from the profile.".to_string(),
         E::WrongGame { mod_id, found, .. } => format!(
@@ -604,10 +680,26 @@ fn solve_advice(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> S
         E::MissingDependency { requires, .. } => {
             format!("Add {requires} to the profile, or turn it on.")
         }
+        E::MissingInterface { mod_id, interface } if is_engine_interface(interface) => {
+            format!("Turn off {}, or use it in another profile.", named(mod_id))
+        }
         E::MissingInterface { interface, .. } => {
             format!("Add a mod that provides {interface}, or turn one on.")
         }
-        E::DuplicateProvider { .. } | E::Conflict { .. } => {
+        E::EngineInterface { mod_id, .. } => {
+            format!("Ask the author of {} for a new version.", named(mod_id))
+        }
+        E::NeedsJediAcademy {
+            mod_id,
+            jedi_academy: JediAcademy::Missing,
+        } => format!(
+            "Install Jedi Academy, or choose its folder in kjk's setup, to use {}.",
+            named(mod_id)
+        ),
+        E::NeedsJediAcademy { mod_id, .. } => {
+            format!("Turn on Jedi Academy to use {}.", named(mod_id))
+        }
+        E::DuplicateProvider { .. } | E::Conflict { .. } | E::SameStage { .. } => {
             "Turn off one of the two mods.".to_string()
         }
         E::NonOverridableInterface { overrider, .. } => {
@@ -622,6 +714,7 @@ fn solve_advice(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> S
 /// What the solver found, in plain sentences with the mods' layer names.
 fn solve_reason(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> String {
     use record::SolveError as E;
+    use record::engine::is_engine_interface;
     match error {
         E::DuplicateMod(id) => format!("Two mods in the profile have the ID {id}."),
         E::WrongGame {
@@ -638,9 +731,30 @@ fn solve_reason(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> S
             "{} needs the mod {requires}, which is missing or turned off.",
             named(mod_id)
         ),
+        E::MissingInterface { mod_id, interface } if is_engine_interface(interface) => format!(
+            "{} needs {interface}, and kjk does not provide it in this profile.",
+            named(mod_id)
+        ),
         E::MissingInterface { mod_id, interface } => format!(
             "{} needs a mod that provides {interface}, and no mod in the profile provides it.",
             named(mod_id)
+        ),
+        E::EngineInterface { mod_id, interface } => format!(
+            "{} tries to provide {interface}, which only kjk itself provides.",
+            named(mod_id)
+        ),
+        E::NeedsJediAcademy {
+            mod_id,
+            jedi_academy,
+        } => jedi_academy.pause_reason(&named(mod_id)),
+        E::SameStage {
+            stage,
+            earlier,
+            later,
+        } => format!(
+            "{} and {} both replace {stage}, and only one active mod can do that.",
+            named(earlier),
+            named(later)
         ),
         E::DuplicateProvider {
             interface,
