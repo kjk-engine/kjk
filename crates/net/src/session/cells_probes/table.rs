@@ -1,8 +1,9 @@
 //! A host and a client with several active cells over two links that lose,
 //! delay and limit their packets. They use the parts of the cell form
 //! together: the states and views of a cell, the choice of the rows, the
-//! datagrams, the fragments, the parts of a keyframe and the confirmations.
-//! The server and the client of a session do not do so yet.
+//! datagrams, the fragments, the parts of a keyframe, the confirmations and
+//! the place from which an entity is drawn. The server and the client of a
+//! session do not do so yet.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -10,8 +11,9 @@ use sim::{CellId, SimId, SimRng, TickInput};
 
 use super::super::probes::{conditions, explored};
 use super::sends::Running;
+use super::viewer::{Past, bytes_of};
 use crate::codec::{
-    CLIENT_RING, CellRebuilt, CellState, ClientRing, Confirmed, RowCache, ServerRing, encode_state,
+    CELL_RING, CellRebuilt, CellState, ClientRing, Confirmed, RowCache, ServerRing,
 };
 use crate::link::Link;
 use crate::netem::{Conditions, Shaper};
@@ -19,8 +21,9 @@ use crate::probes::Probes;
 use crate::session::cells_msg::{
     CellActivate, CellChange, CellCommands, CellConfirm, CellLoaded, Cells, UniversePart, datagrams,
 };
-use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows};
-use crate::session::msg::{CommandRun, Message, Payload, put_cell_seats};
+use crate::session::cells_rows::{CellRows, MAX_STATE_AGE, Skips, Wish, choose_rows};
+use crate::session::crossings::{ClientCrossings, drawn};
+use crate::session::msg::{CommandRun, Message, Payload};
 use crate::session::parts::{Assembly, Fragments, HalfRate, Kind, Large, Sender};
 use crate::wire::frame;
 use crate::{NetTime, Peer};
@@ -35,6 +38,8 @@ const EVERY: u64 = 4;
 /// The host answers a client that has no snapshot with another keyframe after
 /// this time.
 const AGAIN_US: u64 = 2_000_000;
+/// Ticks from the newest snapshot to the one that is drawn.
+const BEHIND: u64 = 16;
 const OWN: CellId = CellId(1);
 
 pub(super) fn probes(probes: &mut Probes) {
@@ -49,14 +54,30 @@ pub(super) fn probes(probes: &mut Probes) {
 struct HostCell {
     running: Running,
     epoch: u16,
+    /// The cell's world in the sends of the last seconds.
+    past: Past,
     /// What the client was sent, by tick.
     views: ServerRing<CellState>,
     confirmed: Confirmed,
     skips: Skips,
     large: Large,
+    /// When the last keyframe went, and the tick of its snapshot.
     keyframe_at: Option<NetTime>,
+    keyframe_tick: u64,
     keyframes: u32,
     loaded: bool,
+}
+
+impl HostCell {
+    /// Keeps the world of `tick`, to compare the client's snapshots with it. A
+    /// keyframe can need longer than the seconds that are kept.
+    fn keep_world(&mut self, tick: u64) {
+        let mut world = self.running.world.snapshot();
+        world.tick = tick;
+        self.past.add(self.running.state.clone(), world);
+        let old = tick.saturating_sub(2 * MAX_STATE_AGE);
+        self.past.forget(old, self.keyframe_tick);
+    }
 }
 
 /// One cell of the player's set on the client.
@@ -69,6 +90,8 @@ struct ClientCell {
     rebuilt_at: Option<NetTime>,
     longest_wait_us: u64,
     rebuilt: u32,
+    /// The tick of the state in which each entity was drawn last.
+    drawn: BTreeMap<SimId, u64>,
 }
 
 struct Table {
@@ -86,6 +109,8 @@ struct Table {
     client: BTreeMap<CellId, ClientCell>,
     run: CommandRun,
     notice_at: Option<NetTime>,
+    /// The oldest state that was drawn, in ticks.
+    oldest_drawn: u64,
     errors: BTreeMap<&'static str, u32>,
     /// The longest queue of datagrams that waited for each other.
     queued: usize,
@@ -98,9 +123,13 @@ struct Table {
 fn wish(id: SimId, body: Option<SimId>) -> Wish {
     match id {
         id if Some(id) == body => Wish::Always,
-        SimId(id) if id % 10 == 7 => Wish::Hidden,
+        id if hidden(id) => Wish::Hidden,
         SimId(id) => Wish::Near((id * 7_919 % 1_000) as f32),
     }
+}
+
+fn hidden(id: SimId) -> bool {
+    id.0 % 10 == 7
 }
 
 impl Table {
@@ -123,6 +152,7 @@ impl Table {
             client: BTreeMap::new(),
             run: CommandRun::default(),
             notice_at: None,
+            oldest_drawn: 0,
             errors: BTreeMap::new(),
             queued: 0,
             bytes: [0; 2],
@@ -151,11 +181,13 @@ impl Table {
         self.cells.push(HostCell {
             running,
             epoch,
-            views: ServerRing::new(epoch),
+            past: Past::default(),
+            views: ServerRing::with_capacity(epoch, CELL_RING),
             confirmed: Confirmed::default(),
             skips: Skips::new(),
             large: Large::default(),
             keyframe_at: None,
+            keyframe_tick: 0,
             keyframes: 0,
             loaded: false,
         });
@@ -183,6 +215,7 @@ impl Table {
                     self.send();
                 }
                 self.command();
+                self.draw();
             }
             if self.now >= self.paced_at
                 && let Some(payload) = self.paced.pop_front()
@@ -222,6 +255,9 @@ impl Table {
     /// the changes of the others.
     fn send(&mut self) {
         let (now, tick) = (self.now, self.tick);
+        for cell in &mut self.cells {
+            cell.keep_world(tick);
+        }
         let mut ready: Vec<&mut HostCell> = (self.cells.iter_mut())
             .filter(|cell| cell.large.base_ready())
             .collect();
@@ -239,17 +275,11 @@ impl Table {
             .collect();
         let chosen = choose_rows(&mut rows);
         let views: Vec<CellState> = (rows.iter().zip(&chosen))
-            .map(|(cell, picks)| cell.now.view(cell.base, picks))
+            .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
             .collect();
         let mut cache = RowCache::default();
         let encoded: Vec<(bool, Vec<u8>)> = (rows.iter().zip(&views))
-            .map(|(cell, view)| {
-                let mut bytes = Vec::new();
-                encode_state(view, cell.base, &mut cache, &mut bytes);
-                let nobody = TickInput::default();
-                put_cell_seats(&mut bytes, &nobody, &nobody, None);
-                (cell.base.is_none(), bytes)
-            })
+            .map(|(cell, view)| (cell.base.is_none(), bytes_of(view, cell.base, &mut cache)))
             .collect();
         drop(cache);
         drop(rows);
@@ -290,6 +320,7 @@ impl Table {
             if keyframe {
                 cell.confirmed = Confirmed(Some((cell.epoch, tick)));
                 cell.keyframe_at = Some(now);
+                cell.keyframe_tick = tick;
                 cell.keyframes += 1;
             }
         }
@@ -383,12 +414,13 @@ impl Table {
         match Message::decode(message) {
             Ok(Message::CellActivate(told)) => {
                 let cell = ClientCell {
-                    ring: ClientRing::new(told.epoch, CLIENT_RING),
+                    ring: ClientRing::new(told.epoch, CELL_RING),
                     fragments: Fragments::default(),
                     parts: Assembly::default(),
                     rebuilt_at: None,
                     longest_wait_us: 0,
                     rebuilt: 0,
+                    drawn: BTreeMap::new(),
                 };
                 self.client.insert(told.cell, cell);
             }
@@ -409,18 +441,25 @@ impl Table {
         let Some(cell) = self.client.get_mut(&id) else {
             return;
         };
-        let payload = Payload::read_cell(epoch, tick, bytes)
-            .and_then(|payload| payload.read_seats(&TickInput::default()).map(|_| payload));
-        let Ok(payload) = payload else {
+        let read = Payload::read_cell(epoch, tick, bytes).and_then(|payload| {
+            let (_, waiting) = payload.read_behind(&TickInput::default())?;
+            Ok((payload, waiting))
+        });
+        let Ok((payload, waiting)) = read else {
             self.error("snapshot not read");
             return;
         };
         let first = cell.ring.is_empty();
-        let made = (cell.ring.receive_cell(id.0, payload.header, payload.packed))
-            .map(|made| made.state.check)
+        let host = self.cells.iter().find(|cell| cell.running.id == id);
+        let made = (cell.ring)
+            .receive_cell(id.0, payload.header, payload.packed, &waiting)
+            .map(|made| {
+                let faults = host.map(|host| host.past.faults(made, hidden));
+                (made.state.check, faults.unwrap_or(vec!["an unknown cell"]))
+            })
             .map_err(|error| error.kind());
         match made {
-            Ok(check) => {
+            Ok((check, faults)) => {
                 let before = cell.rebuilt_at.replace(self.now);
                 let wait = before.map_or(0, |before| self.now.since(before));
                 cell.longest_wait_us = cell.longest_wait_us.max(wait);
@@ -434,8 +473,41 @@ impl Table {
                     };
                     self.tell(1, &Message::CellLoaded(loaded));
                 }
+                for what in faults {
+                    self.error(what);
+                }
             }
             Err(what) => self.error(what),
+        }
+    }
+
+    /// Draws every entity of every cell a little behind the newest snapshot.
+    fn draw(&mut self) {
+        let newest = |cell: &ClientCell| Some(cell.ring.newest()?.state.tick);
+        let Some(tick) = self.client.values().filter_map(newest).max() else {
+            return;
+        };
+        let tick = tick.saturating_sub(BEHIND);
+        let crossings = ClientCrossings::default();
+        let mut back = false;
+        for (id, cell) in &mut self.client {
+            let ring = [(*id, &cell.ring)];
+            let ids = (cell.ring.around(tick).0.iter())
+                .flat_map(|made| made.snapshot.entities.iter().map(|entity| entity.id))
+                .collect::<Vec<_>>();
+            for entity in ids {
+                let state = |made: &CellRebuilt, id| made.newest(id).map(|(since, _)| since);
+                let from = drawn(entity, tick, &crossings, &ring, state);
+                let shown = from.and_then(|from| state(cell.ring.get(from.tick)?, entity));
+                let Some(shown) = shown else {
+                    continue;
+                };
+                self.oldest_drawn = self.oldest_drawn.max(tick - shown);
+                back |= (cell.drawn.insert(entity, shown)).is_some_and(|before| before > shown);
+            }
+        }
+        if back {
+            self.error("an entity went back to an older state");
         }
     }
 
@@ -498,6 +570,7 @@ impl Table {
             let host: Vec<_> = host.collect();
             different += host.len().abs_diff(client.len());
             different += host.iter().zip(client).filter(|(a, b)| **a != *b).count();
+            different += newest.map_or(0, |made| made.state.waiting().len());
         }
         different
     }
@@ -557,6 +630,7 @@ fn lossy_link(probes: &mut Probes) {
     let second = table.client.get_mut(&CellId(2)).expect("the second cell");
     let epoch = second.ring.epoch();
     second.ring.begin_epoch(epoch, None);
+    second.drawn.clear();
     table.run(10_000_000);
     let moving = table.different_rows();
     table.frozen = true;
@@ -570,15 +644,17 @@ fn lossy_link(probes: &mut Probes) {
         .collect();
     probes.check(
         "cells: three cells over a lossy link",
-        "with 5% loss in bursts every snapshot that is rebuilt has the right check, a cell whose snapshots the client lost gets one more keyframe, and once the worlds stand still the client has every row of every cell",
+        "with 5% loss in bursts every snapshot that is rebuilt has the right check and the host's own values, no entity is drawn in an older state than before or in one that is 2 s old, a cell whose snapshots the client lost gets one more keyframe, and once the worlds stand still the client has every row of every cell",
         wrong.is_empty()
             && loaded
             && keyframes == [1, 2, 1]
             && moving > 0
             && still == 0
+            && table.oldest_drawn < MAX_STATE_AGE
             && rebuilt.iter().all(|rebuilt| *rebuilt > 400),
         format!(
-            "{rebuilt:?} snapshots rebuilt, {keyframes:?} keyframes, {moving} different rows while the worlds ran, {still} after they stood still, at most {} datagrams waited, the campaign's part is {:.2}% of the bytes, errors: {:?}",
+            "{rebuilt:?} snapshots rebuilt, {keyframes:?} keyframes, {moving} different rows while the worlds ran, {still} after they stood still, the oldest state drawn is {} ms old, at most {} datagrams waited, the campaign's part is {:.2}% of the bytes, errors: {:?}",
+            table.oldest_drawn * 8,
             table.queued,
             100.0 * table.bytes[1] as f64 / table.bytes[0] as f64,
             table.errors

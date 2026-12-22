@@ -9,7 +9,7 @@ use sim::Parts;
 
 use super::{
     CellRebuilt, CellState, Check, CodecError, Form, FrameHeader, Rebuilt, SERVER_RING, Stepped,
-    encode_frame, rebuild_state,
+    encode_frame, rebuild_state, rows::remember,
 };
 
 /// A snapshot in a host's ring.
@@ -81,14 +81,15 @@ impl Held for CellRebuilt {
     }
 }
 
-/// The host's last `SERVER_RING` stepped snapshots of the current epoch,
-/// oldest first, shared by every client's frames. In a session with several
-/// active cells each cell has a ring of `CellState`. Its epoch does not
-/// change there, because an epoch names one stay of a cell with one client.
+/// The host's last stepped snapshots of the current epoch, oldest first,
+/// shared by every client's frames. A classic session keeps `SERVER_RING`. In
+/// a session with several active cells there is a ring of `CELL_RING` views
+/// for each stay of a cell with a client. Its epoch does not change.
 #[derive(Debug, Clone)]
 pub struct ServerRing<S = Stepped> {
     epoch: u16,
     held: VecDeque<S>,
+    capacity: usize,
 }
 
 /// One client's newest confirmed snapshot (epoch, tick), which is its
@@ -98,9 +99,14 @@ pub struct Confirmed(pub Option<(u16, u64)>);
 
 impl<S: Sent> ServerRing<S> {
     pub fn new(epoch: u16) -> Self {
+        ServerRing::with_capacity(epoch, SERVER_RING)
+    }
+
+    pub fn with_capacity(epoch: u16, capacity: usize) -> Self {
         ServerRing {
             epoch,
-            held: VecDeque::with_capacity(SERVER_RING),
+            held: VecDeque::with_capacity(capacity),
+            capacity,
         }
     }
 
@@ -114,8 +120,8 @@ impl<S: Sent> ServerRing<S> {
         self.held.clear();
     }
 
-    /// Keeps a newly stepped snapshot, forgetting the oldest beyond
-    /// `SERVER_RING` (and any not older than it: time went back, as after
+    /// Keeps a newly stepped snapshot, forgetting the oldest beyond the
+    /// ring's capacity (and any not older than it: time went back, as after
     /// a restore). The newest before it goes too if it was never read
     /// (`Sent::was_read`): no frame was made of it, so no client holds it as
     /// a baseline.
@@ -127,7 +133,7 @@ impl<S: Sent> ServerRing<S> {
         {
             self.held.pop_back();
         }
-        if self.held.len() == SERVER_RING {
+        if self.held.len() == self.capacity {
             self.held.pop_front();
         }
         self.held.push_back(stepped);
@@ -256,6 +262,18 @@ impl<R: Held> ClientRing<R> {
         let after = self.held.partition_point(|held| held.tick() <= tick);
         let before = after.checked_sub(1).and_then(|at| self.held.get(at));
         (before, self.held.get(after))
+    }
+
+    /// The snapshots before `tick`, newest first.
+    pub fn before(&self, tick: u64) -> impl Iterator<Item = &R> {
+        let to = self.held.partition_point(|held| held.tick() < tick);
+        self.held.range(..to).rev()
+    }
+
+    /// The snapshots after `tick`, oldest first.
+    pub fn after(&self, tick: u64) -> impl Iterator<Item = &R> {
+        let from = self.held.partition_point(|held| held.tick() <= tick);
+        self.held.range(from..)
     }
 
     pub fn get(&self, tick: u64) -> Option<&R> {
@@ -387,15 +405,27 @@ impl ClientRing {
 
 impl ClientRing<CellRebuilt> {
     /// Rebuilds a received snapshot of `cell` and keeps it (`take`).
+    /// `waiting` are the places of the rows that wait in it. For each of them
+    /// this and the later snapshots learn the newest state that the client has
+    /// seen (`CellRebuilt::newest`).
     pub fn receive_cell(
         &mut self,
         cell: u32,
         header: FrameHeader,
         delta: &[u8],
+        waiting: &[u32],
     ) -> Result<&CellRebuilt, CodecError> {
+        let known = self.holds(&header);
         self.take(header, delta, |header, delta, base| {
-            rebuild_state(cell, header, delta, base.as_ref())
-        })
+            rebuild_state(cell, header, delta, base.as_ref(), waiting)
+        })?;
+        let at = (self.held)
+            .binary_search_by_key(&header.tick, CellRebuilt::tick)
+            .map_err(|_| CodecError::Stale { tick: header.tick })?;
+        if !known {
+            remember(&mut self.held, at);
+        }
+        Ok(&self.held[at])
     }
 }
 

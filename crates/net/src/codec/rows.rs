@@ -20,18 +20,26 @@
 //! each receiver (`CellState::view`). `encode_state` writes the difference
 //! between two of them. `RowCache` lets the receivers of one send share the
 //! rows that changed. `rebuild_state` is the client's side.
+//!
+//! A row of a view can wait (`Pick::Kept`): the view then has the row's older
+//! state from the base. Both sides know the tick of the state that each row
+//! shows. A row that waits has the tick that it has in the base, and every
+//! other row has the snapshot's own tick. So only the places of the rows that
+//! wait are sent (`CellState::waiting`, `session::msg`). A client that gets a
+//! row in an older state than it had before keeps the newer one
+//! (`CellRebuilt::newest`).
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use sim::{CellFrame, EntityPart, Parts, Snapshot};
+use sim::{CellFrame, EntityPart, EntityState, Parts, Redacted, SimId, Snapshot};
 
 use super::cell::put_part;
 use super::frame::proved;
 use super::{
-    Check, CodecError, FrameHeader, Reader, decode, decode_blob, encode_blob, encode_row,
+    Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode_blob, encode_row,
     encode_with, put_varint, unpack,
 };
 
@@ -49,6 +57,15 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// A row that waits: the client is shown an older state of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    /// The row's place in the state.
+    pub at: u32,
+    /// The tick of the state that the row shows.
+    pub since: u64,
+}
+
 /// A snapshot of a cell and the cell's frame at that tick, with the hashes
 /// that its check is made of. A copy shares everything.
 #[derive(Debug, Clone)]
@@ -62,6 +79,8 @@ pub struct CellState {
     rows: Arc<[PartHash]>,
     /// The hashes of `Parts::shared`.
     shared: [PartHash; 9],
+    /// The rows that wait, by rising place. Only a view has some.
+    waiting: Arc<[Waiting]>,
 }
 
 /// Where a receiver's view takes a row from, by its place there.
@@ -85,12 +104,12 @@ impl CellState {
         CellState::of(snapshot.tick, parts, frame, before)
     }
 
-    pub(super) fn of(
-        tick: u64,
-        parts: Parts,
-        frame: Arc<[u8]>,
-        before: Option<&CellState>,
-    ) -> CellState {
+    /// The state that `parts` are of. The host needs it when a player goes
+    /// from the classic form to the cell form (`CellActivate::adopt`). The
+    /// player's last classic snapshot was filtered, so it exists only as
+    /// `Parts`. No row waits in it, because the classic form does not say
+    /// which rows do.
+    pub fn of(tick: u64, parts: Parts, frame: Arc<[u8]>, before: Option<&CellState>) -> CellState {
         let known: &[EntityPart] = before.map_or(&[], |before| &before.parts.entities);
         let ids = parts.entities.iter().map(|row| row.id);
         let mut record = Vec::new();
@@ -143,7 +162,19 @@ impl CellState {
             frame,
             rows,
             shared,
+            waiting: Arc::default(),
         }
+    }
+
+    /// The places of the rows that wait.
+    pub fn waiting(&self) -> impl ExactSizeIterator<Item = u32> {
+        self.waiting.iter().map(|row| row.at)
+    }
+
+    /// The tick of the state that the row at `at` shows.
+    pub fn since(&self, at: usize) -> u64 {
+        let found = (self.waiting).binary_search_by_key(&at, |row| row.at as usize);
+        found.map_or(self.tick, |found| self.waiting[found].since)
     }
 
     /// Whether the row at `at` has the bytes of the row at `other_at` of
@@ -154,8 +185,18 @@ impl CellState {
 
     /// This state as one receiver is sent it, with only the rows of `picks`,
     /// in the order of their ids. `base` is the state that the receiver has.
-    pub fn view(&self, base: Option<&CellState>, picks: &[Pick]) -> CellState {
-        let whole = picks.len() == self.rows.len()
+    /// `redacted` is the tail for a receiver who may not know of some
+    /// entities (`sim::Snapshot::redacted`). Without it the tail and the
+    /// shared parts go as they are, and they can name an entity that `picks`
+    /// leaves out.
+    pub fn view(
+        &self,
+        base: Option<&CellState>,
+        picks: &[Pick],
+        redacted: Option<&Redacted>,
+    ) -> CellState {
+        let whole = redacted.is_none()
+            && picks.len() == self.rows.len()
             && (picks.iter().enumerate()).all(|(at, pick)| *pick == Pick::Now(at));
         if whole {
             return self.clone();
@@ -167,27 +208,52 @@ impl CellState {
             })
             .map(|(state, at)| (state.parts.entities[at].clone(), state.rows[at]))
             .unzip();
+        let waiting: Vec<Waiting> = (picks.iter().zip(0..))
+            .filter_map(|(pick, at)| match *pick {
+                Pick::Now(_) => None,
+                Pick::Kept(had) => base.map(|base| Waiting {
+                    at,
+                    since: base.since(had),
+                }),
+            })
+            .collect();
+        // A row names the sections of its mod components by their numbers, so
+        // an old row is wrong under another list of sections.
+        debug_assert!(
+            waiting.is_empty()
+                || base.is_some_and(|base| {
+                    let lists = [&base.parts, &self.parts].map(|parts| &parts.mod_components);
+                    sim::components::same_section_layout(lists[0], lists[1])
+                }),
+            "a row waits although the list of component sections changed"
+        );
         let mut mod_components = self.parts.mod_components.clone();
         if sim::components::has_mod_sections(&mod_components) {
             mod_components = sim::components::recompute_parts_headers(&mod_components, &entities);
         }
         let parts = Parts {
             head: self.parts.head.clone(),
-            tail: self.parts.tail.clone(),
-            tail_cold: self.parts.tail_cold.clone(),
+            tail: redacted.map_or(&self.parts.tail, |told| &told.tail).clone(),
+            tail_cold: match redacted {
+                Some(redacted) => redacted.tail_cold(&self.parts),
+                None => self.parts.tail_cold.clone(),
+            },
             mod_kv: self.parts.mod_kv.clone(),
             stash: self.parts.stash.clone(),
             entities,
             mod_components,
             ..Parts::default()
         };
-        CellState::with_rows(
-            self.tick,
-            parts,
-            rows.into(),
-            self.frame.clone(),
-            Some(self),
-        )
+        CellState {
+            waiting: waiting.into(),
+            ..CellState::with_rows(
+                self.tick,
+                parts,
+                rows.into(),
+                self.frame.clone(),
+                Some(self),
+            )
+        }
     }
 }
 
@@ -258,21 +324,121 @@ pub fn encode_state<'a>(
     put_part(back, now.check, &exact, out)
 }
 
+/// The newest state of an entity that a client has seen: a row of one of its
+/// snapshots, and the tick of the state that the row shows.
+#[derive(Debug, Clone)]
+struct Seen {
+    since: u64,
+    snapshot: Arc<Snapshot>,
+    at: usize,
+}
+
 /// A cell's snapshot that a client rebuilt and checked.
 #[derive(Debug, Clone)]
 pub struct CellRebuilt {
     pub state: CellState,
     pub frame: CellFrame,
+    /// The snapshot as the host sent it, which is the base for later ones. A
+    /// row that waits is older there than what the client may have drawn, so
+    /// entities are drawn from `newest`.
     pub snapshot: Arc<Snapshot>,
+    /// For each row of `state.waiting` the newest state that the client has
+    /// seen up to this snapshot.
+    seen: Vec<Seen>,
+}
+
+impl CellRebuilt {
+    /// The snapshot that a client rebuilt last in the classic form, as the
+    /// first one of its cell in the cell form (`CellActivate::adopt`). `frame`
+    /// is the cell's frame in the activation.
+    pub fn adopted(last: &Rebuilt, frame: CellFrame) -> CellRebuilt {
+        let bytes = sim::cell_frame_bytes(&frame).into();
+        let state = CellState::of(last.tick, (*last.parts).clone(), bytes, None);
+        CellRebuilt {
+            state,
+            frame,
+            snapshot: last.snapshot.clone(),
+            seen: Vec::new(),
+        }
+    }
+
+    /// The newest state of `entity` that the client has seen up to this
+    /// snapshot, and its tick. None when the snapshot does not have it.
+    pub fn newest(&self, entity: SimId) -> Option<(u64, &EntityState)> {
+        let at = self.place(entity)?;
+        let seen = self.seen_at(at);
+        let entity = match seen {
+            Some(seen) => &seen.snapshot.entities[seen.at],
+            None => &self.snapshot.entities[at],
+        };
+        Some((seen.map_or(self.state.tick, |seen| seen.since), entity))
+    }
+
+    fn place(&self, entity: SimId) -> Option<usize> {
+        (self.snapshot.entities)
+            .binary_search_by_key(&entity, |entity| entity.id)
+            .ok()
+    }
+
+    /// What was seen of the row at `at`, if it waits.
+    fn seen_at(&self, at: usize) -> Option<&Seen> {
+        let found = (self.state.waiting).binary_search_by_key(&at, |row| row.at as usize);
+        found.ok().map(|found| &self.seen[found])
+    }
+
+    /// Puts what `earlier` has newer of the rows that wait here into `seen`.
+    /// Returns whether a snapshot before `earlier` can still have something
+    /// newer, because `earlier` does not have one of the entities.
+    fn learn(&self, seen: &mut [Seen], earlier: &CellRebuilt) -> bool {
+        let mut more = false;
+        for (row, seen) in self.state.waiting.iter().zip(seen) {
+            if seen.since >= earlier.state.tick {
+                continue;
+            }
+            let id = self.snapshot.entities[row.at as usize].id;
+            let Some(at) = earlier.place(id) else {
+                more = true;
+                continue;
+            };
+            let there = earlier.seen_at(at).cloned().unwrap_or_else(|| Seen {
+                since: earlier.state.tick,
+                snapshot: earlier.snapshot.clone(),
+                at,
+            });
+            if there.since > seen.since {
+                *seen = there;
+            }
+        }
+        more
+    }
+}
+
+/// Tells the snapshots of `held` from place `from` on what the ones before
+/// them have newer of the rows that wait. `held` are a cell's snapshots by
+/// rising tick, and the one at `from` is new. It can have come after later
+/// ones. What a snapshot was told stays with it when the ones before it are
+/// forgotten.
+pub(super) fn remember(held: &mut VecDeque<CellRebuilt>, from: usize) {
+    for at in from..held.len() {
+        let mut seen = std::mem::take(&mut held[at].seen);
+        for earlier in held.range(..at).rev() {
+            if !held[at].learn(&mut seen, earlier) {
+                break;
+            }
+        }
+        held[at].seen = seen;
+    }
 }
 
 /// Rebuilds the snapshot of `cell` that `header` names from its packed
-/// difference to `base`, and checks it.
+/// difference to `base`, and checks it. `waiting` are the places of the rows
+/// that wait. Such a row must be the base's own.
 pub fn rebuild_state(
     cell: u32,
     header: &FrameHeader,
     packed: &[u8],
     base: Option<&CellRebuilt>,
+    waiting: &[u32],
 ) -> Result<CellRebuilt, CodecError> {
     let base = header.base(base)?;
     let exact = unpack(packed)?;
@@ -286,12 +452,13 @@ pub fn rebuild_state(
         "cell frame",
     )?;
     let parts = decode(base.map(|base| &*base.state.parts), &exact[input.at..])?;
-    let state = CellState::of(
+    let mut state = CellState::of(
         header.tick,
         parts,
         bytes.into(),
         base.map(|base| &base.state),
     );
+    state.waiting = kept_rows(&state, base.map(|base| &base.state), waiting)?;
     let snapshot = proved(header, &state.parts, state.check, |parts| match base {
         Some(base) => Snapshot::join_onto(parts, (&base.state.parts, &base.snapshot)),
         None => Snapshot::join(parts),
@@ -303,9 +470,50 @@ pub fn rebuild_state(
             at: 0,
         });
     }
+    let snapshot = Arc::new(snapshot);
+    let seen = (state.waiting.iter())
+        .map(|row| Seen {
+            since: row.since,
+            snapshot: snapshot.clone(),
+            at: row.at as usize,
+        })
+        .collect();
     Ok(CellRebuilt {
         state,
         frame,
-        snapshot: Arc::new(snapshot),
+        snapshot,
+        seen,
     })
+}
+
+/// The rows of `now` at the places `waiting`, which rise, with the ticks that
+/// they have in `base`.
+fn kept_rows(
+    now: &CellState,
+    base: Option<&CellState>,
+    waiting: &[u32],
+) -> Result<Arc<[Waiting]>, CodecError> {
+    if waiting.is_empty() {
+        return Ok(Arc::default());
+    }
+    let wrong = |at: u32| CodecError::Invalid {
+        what: "waiting row",
+        at: at as usize,
+    };
+    let base = base.ok_or(wrong(waiting[0]))?;
+    let rows = &now.parts.entities;
+    let last = waiting.last().copied().unwrap_or(0);
+    if last as usize >= rows.len() || !waiting.is_sorted_by(|a, b| a < b) {
+        return Err(wrong(last));
+    }
+    let ids = waiting.iter().map(|at| rows[*at as usize].id);
+    (waiting.iter().zip(sim::places(&base.parts.entities, ids)))
+        .map(|(&at, had)| match had {
+            Some(had) if now.same_row(at as usize, base, had) => Ok(Waiting {
+                at,
+                since: base.since(had),
+            }),
+            _ => Err(wrong(at)),
+        })
+        .collect()
 }

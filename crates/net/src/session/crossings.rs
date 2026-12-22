@@ -17,6 +17,9 @@
 //! - An entity without a listed crossing can be in the snapshots of two cells
 //!   when the list is too long for a datagram. It is then drawn from the newer
 //!   snapshot, and with equal ticks in the cell that did not have it before.
+//! - A snapshot can have an entity in an older state than the client has seen
+//!   (`codec::CellState::waiting`). The entity is always drawn from the newest
+//!   state seen (`codec::CellRebuilt::newest`), so it never goes back.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -64,18 +67,23 @@ impl CrossingList {
         }
     }
 
-    /// The listed crossings, the oldest first. The rows of their entities are
-    /// always sent (`cells_rows::Wish::Always`).
-    pub fn listed(&self) -> impl Iterator<Item = &Crossing> {
-        self.listed.iter()
+    /// The listed crossings up to `tick`, the oldest first. The rows of their
+    /// entities are always sent (`cells_rows::Wish::Always`).
+    ///
+    /// The host can have stepped on since the snapshot that it sends, so the
+    /// list can have later crossings. The client must not know them yet. The
+    /// snapshots of the datagram show the entity where it was before them.
+    pub fn listed(&self, tick: u64) -> impl Iterator<Item = &Crossing> {
+        (self.listed.iter()).take_while(move |crossing| crossing.tick <= tick)
     }
 
-    /// The oldest crossings, as many as a datagram of `tick` can have.
+    /// The oldest crossings up to `tick`, as many as a datagram of `tick` can
+    /// have.
     pub fn run(&self, tick: u64) -> CrossingRun {
         let first = self.before + 1;
         let mut bytes = Vec::new();
         let head = varint_len(first);
-        let entries: Vec<Crossing> = (self.listed.iter().take(MAX_CROSSINGS))
+        let entries: Vec<Crossing> = (self.listed(tick).take(MAX_CROSSINGS))
             .take_while(|crossing| {
                 crossing.put(tick, &mut bytes);
                 head + bytes.len() <= CROSSING_BYTES
@@ -213,23 +221,26 @@ impl ClientCrossings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Drawn {
     pub cell: CellId,
-    /// The snapshot that has the entity's place.
+    /// The snapshot that has the entity's place. `codec::CellRebuilt::newest`
+    /// returns the place and the tick at which the entity was there.
     pub tick: u64,
-    /// A later snapshot of the same cell with the entity, to blend with.
-    /// Without one the entity stays at its place.
+    /// The next snapshot of the same cell that shows a newer state of the
+    /// entity, to blend with. Without one the entity stays at its place.
     pub next: Option<u64>,
 }
 
 /// Where `entity` is drawn from at `tick`, or `None` when it is in no cell of
-/// the player's set. `has` says whether a snapshot has the entity.
+/// the player's set. `state` returns the tick of the state that a snapshot
+/// shows of the entity, or `None` when the snapshot does not have it. For the
+/// snapshots of a cell this is the tick of `codec::CellRebuilt::newest`.
 pub fn drawn<R: Held>(
     entity: SimId,
     tick: u64,
     crossings: &ClientCrossings,
     cells: &Cells<'_, R>,
-    has: impl Fn(&R, SimId) -> bool,
+    state: impl Fn(&R, SimId) -> Option<u64>,
 ) -> Option<Drawn> {
-    let has = |held: &R| has(held, entity);
+    let state = |held: &R| state(held, entity);
     let crossings = crossings.of(entity);
     // The entity is between two of its crossings: after the last one that is
     // applied and not later than `tick`, and before the next.
@@ -240,7 +251,7 @@ pub fn drawn<R: Held>(
         let until = crossings.get(passed).map(|(next, _)| next.tick);
         let last = passed.checked_sub(1).map(|at| crossings[at].0);
         let ticks = last.map_or(0, |last| last.tick)..until.unwrap_or(u64::MAX);
-        let found = claim(ticks.clone(), tick, cells, has);
+        let found = claim(ticks.clone(), tick, cells, state);
         // The entity came to a cell that left the set, or it is gone from it.
         // Otherwise it went on before a snapshot of the cell arrived, and it
         // stays where it was before.
@@ -267,21 +278,24 @@ fn claim<R: Held>(
     ticks: Range<u64>,
     tick: u64,
     cells: &Cells<'_, R>,
-    has: impl Fn(&R) -> bool,
+    state: impl Fn(&R) -> Option<u64>,
 ) -> Option<Drawn> {
     let at = tick.min(ticks.end.saturating_sub(1));
     let mut best: Option<((bool, u64, bool, CellId), Drawn)> = None;
     for (cell, ring) in cells {
-        let (before, after) = ring.around(at);
-        let before = before.filter(|held| ticks.contains(&held.tick()));
-        let after = after.filter(|held| ticks.contains(&held.tick()) && has(held));
-        let (from, next) = match before {
-            Some(before) if has(before) => (before.tick(), after.map(Held::tick)),
-            Some(_) => continue,
-            None => match after {
-                Some(after) => (after.tick(), None),
-                None => continue,
-            },
+        let before = (ring.around(at).0).filter(|held| ticks.contains(&held.tick()));
+        let mut later = (ring.after(at))
+            .take_while(|held| ticks.contains(&held.tick()))
+            .map_while(|held| Some((held.tick(), state(held)?)));
+        let shown = match before {
+            Some(before) => state(before).map(|shown| {
+                let newer = later.find(|(_, newer)| *newer > shown);
+                (before.tick(), newer.map(|(tick, _)| tick))
+            }),
+            None => later.next().map(|(after, _)| (after, None)),
+        };
+        let Some((from, next)) = shown else {
+            continue;
         };
         let came = (from.checked_sub(1)).and_then(|earlier| ring.around(earlier).0);
         let order = match before {
@@ -291,7 +305,7 @@ fn claim<R: Held>(
         let key = (
             before.is_some(),
             order,
-            came.is_none_or(|came| !has(came)),
+            came.is_none_or(|came| state(came).is_none()),
             *cell,
         );
         if best.is_none_or(|(other, _)| key > other) {

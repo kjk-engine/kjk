@@ -20,9 +20,14 @@
 //!              tick varint, part varint, parts varint, bytes
 //! joined     = cell form (back varint, check 8, varint(len) exact),
 //!              seats varint, (seat u8, command)*,
+//!              waiting varint, (rows between it and the one before varint)*,
 //!              varint(len) what the player only sees   (always empty yet)
 //!              varint(len) what only the player knows  (always empty yet)
 //! ```
+//!
+//! The waiting rows are those that the client is shown in an older state
+//! (`codec::CellState::waiting`). A keyframe has none, and neither has a
+//! classic session.
 //!
 //! A client that is sent a large snapshot gets no difference until it has
 //! that snapshot (`Large::base_ready`), so at most one large snapshot is on

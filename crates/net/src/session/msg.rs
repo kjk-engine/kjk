@@ -77,7 +77,7 @@ use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
 
 use super::cells_msg::{CellAction, CellActivate, CellDeactivate, CellLoaded, CellPrepare};
 use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
-use crate::codec::{Check, Form, FrameHeader};
+use crate::codec::{Check, Form, FrameHeader, MAX_ENTITIES};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
 
 /// The most commands one commands frame carries (256 ms at 125 Hz).
@@ -1183,6 +1183,13 @@ impl<'a> Payload<'a> {
     /// The seat commands, coded against `base` (the baseline's; empty for
     /// a keyframe).
     pub fn read_seats(&self, base: &TickInput) -> Result<TickInput, WireError> {
+        self.read_behind(base).map(|(commands, _)| commands)
+    }
+
+    /// The seat commands, and the places of the rows that wait
+    /// (`codec::CellState::waiting`). A classic payload does not say which
+    /// rows wait.
+    pub fn read_behind(&self, base: &TickInput) -> Result<(TickInput, Vec<u32>), WireError> {
         let mut input = Reader::new(self.seats);
         let count = input.count("seats", usize::from(MAX_SEATS))?;
         let mut commands = TickInput::default();
@@ -1196,7 +1203,9 @@ impl<'a> Payload<'a> {
             let before = base.get(Seat(seat)).copied().unwrap_or(Command::default());
             commands.insert(Seat(seat), read_command(&mut input, &before)?);
         }
+        let mut waiting = Vec::new();
         if self.form == Form::Cell {
+            waiting = read_waiting(&mut input)?;
             // What the player only sees, and what only the player knows. A
             // later host may send some, which this build does not read.
             for what in ["view only", "private"] {
@@ -1205,8 +1214,49 @@ impl<'a> Payload<'a> {
             }
         }
         input.finish()?;
-        Ok(commands)
+        Ok((commands, waiting))
     }
+}
+
+/// Reads the places that `put_cell_seats` wrote. They rise by themselves,
+/// and each needs at least one byte.
+fn read_waiting(input: &mut Reader<'_>) -> Result<Vec<u32>, WireError> {
+    let wrong = WireError::Invalid {
+        what: "waiting rows",
+    };
+    let count = input.count("waiting rows", MAX_ENTITIES)?;
+    if count > input.remaining() {
+        return Err(wrong);
+    }
+    let mut next = 0u32;
+    (0..count)
+        .map(|_| {
+            let at = (next.checked_add(input.varint32("waiting row")?))
+                .filter(|at| (*at as usize) < MAX_ENTITIES)
+                .ok_or(wrong.clone())?;
+            next = at + 1;
+            Ok(at)
+        })
+        .collect()
+}
+
+/// The payload of `Message::Hold` in a session with several active cells: only
+/// the tick after which the host holds its world. The last state of every cell
+/// of the client goes before it, as a keyframe in message 29.
+pub fn cells_hold(tick: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint(&mut out, tick);
+    out
+}
+
+/// Reads what `cells_hold` wrote. Only a client in the cell form calls this. It
+/// refuses the payload of a classic hold, and `Payload::read`, which a classic
+/// client calls, refuses this one.
+pub fn read_cells_hold(payload: &[u8]) -> Result<u64, WireError> {
+    let mut input = Reader::new(payload);
+    let tick = input.varint("tick")?;
+    input.finish()?;
+    Ok(tick)
 }
 
 /// Appends a payload's frame and seat commands (all but the send stamp,
@@ -1229,16 +1279,25 @@ pub fn put_payload_body_for(
     put_seats(out, commands, base, only_seat);
 }
 
-/// Appends what follows the cell form of a snapshot sent in parts
-/// (`parts`): the seat commands, and the two sections that are always empty
-/// yet.
+/// Appends what follows the cell form of a snapshot (`parts`): the seat
+/// commands, the places of the rows that wait (`codec::CellState::waiting`),
+/// and the two sections that are always empty yet. A place is written as its
+/// distance from the row after the last one, so it needs one byte unless more
+/// than 127 rows are between them.
 pub fn put_cell_seats(
     out: &mut Vec<u8>,
     commands: &TickInput,
     base: &TickInput,
     only_seat: Option<Seat>,
+    waiting: impl ExactSizeIterator<Item = u32>,
 ) {
     put_seats(out, commands, base, only_seat);
+    put_varint(out, waiting.len() as u64);
+    let mut next = 0;
+    for at in waiting {
+        put_varint(out, u64::from(at - next));
+        next = at + 1;
+    }
     out.extend_from_slice(&[0, 0]);
 }
 

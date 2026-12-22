@@ -1347,7 +1347,7 @@ pub fn decoder_mutations(count: u64, seed: u64) -> Mutations {
             Decoder::Cell => Payload::read_cell(0, 1, &bytes)
                 .and_then(|payload| {
                     let _ = payload.form.rebuild(&payload.header, payload.packed, None);
-                    payload.read_seats(&base)
+                    payload.read_behind(&base)
                 })
                 .is_ok(),
             Decoder::Fragment => Fragment::decode(&bytes).is_ok(),
@@ -1517,10 +1517,17 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             announcement: announcement.clone(),
         }));
     }
-    let cells = [None, Some((a.tick, a.parts()))].map(|base| {
+    let none: &[u32] = &[];
+    let cells = [
+        (None, none),
+        (Some((a.tick, a.parts())), none),
+        (Some((a.tick, a.parts())), &[0, 1, 5, 300]),
+    ]
+    .map(|(base, waiting)| {
         let mut bytes = Vec::new();
         crate::codec::encode_cell(b.tick, b.parts(), base, &mut bytes);
-        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None);
+        let waiting = waiting.iter().copied();
+        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None, waiting);
         bytes
     });
     let large = vec![7; PART + 10];

@@ -11,6 +11,7 @@ use sim::{
     TickRate,
 };
 
+use super::viewer::{Found, Lane, Past, send};
 use super::{cells, epoch, portal, universe};
 use crate::codec::{CellState, Pick, pack};
 use crate::link::Link;
@@ -20,7 +21,7 @@ use crate::session::cells_msg::{
     datagrams,
 };
 use crate::session::cells_rows::{
-    CellRows, MAX_CREATURES, Skips, TooLarge, Wish, choose_rows, fits,
+    CellRows, MAX_CREATURES, MAX_STATE_AGE, Skips, TooLarge, Wish, choose_rows, fits,
 };
 use crate::session::crossings::CrossingList;
 use crate::session::msg::MAX_FRAGMENTS;
@@ -35,8 +36,8 @@ pub(super) fn probes(probes: &mut Probes) {
     hostile_pieces(probes);
     epochs(probes);
     limits_of_a_cell(probes);
-    rows_of_many_sends(probes, 40, 31);
-    rows_of_many_sends(probes, 4, 100);
+    rows_of_many_sends(probes, 40, 125);
+    rows_of_many_sends(probes, 4, MAX_STATE_AGE);
     new_rows(probes);
 }
 
@@ -344,98 +345,94 @@ fn wish(id: SimId, listed: u32) -> Wish {
 }
 
 /// The rows of three cells with 100 creatures each over 600 sends. The
-/// client confirms each send after two others, and every tenth is lost. One
-/// of `listed` rows has a listed crossing. No change may wait for more than
-/// `patience` sends.
-fn rows_of_many_sends(probes: &mut Probes, listed: u32, patience: u64) {
-    const SENDS: u64 = 600;
+/// client confirms each send after two others, and every tenth confirmation
+/// is lost. One of `listed` rows has a listed crossing. No state that a player
+/// is shown may be older than `oldest` ticks.
+fn rows_of_many_sends(probes: &mut Probes, listed: u32, oldest: u64) {
+    const SENDS: usize = 600;
     const LIMITS: [usize; 3] = [900, 300, 300];
     let mut rng = SimRng::new(66, 1);
     let mut cells: Vec<Running> = (1..=3).map(|id| Running::new(id, 100)).collect();
-    let mut bases: Vec<Option<CellState>> = vec![None; 3];
-    let mut skips: Vec<Skips> = vec![Skips::new(); 3];
-    let mut sent: Vec<Vec<CellState>> = Vec::new();
+    let mut pasts: [Past; 3] = Default::default();
+    let mut lanes = [1, 2, 3].map(Lane::new);
+    let mut sent: Vec<u64> = Vec::new();
+    let mut base: Option<u64> = None;
     let mut wrong: BTreeMap<&str, u32> = BTreeMap::new();
-    // The sends since the client's row was last equal to the host's.
-    let mut old: BTreeMap<(usize, SimId), u64> = BTreeMap::new();
-    let (mut always, mut waited, mut longest_wait, mut most) = (0, 0, 0, [0; 3]);
-    for send in 1..=SENDS {
-        for cell in &mut cells {
+    let (mut always, mut most) = (0, [0; 3]);
+    for _ in 0..SENDS {
+        for (cell, past) in cells.iter_mut().zip(&mut pasts) {
             for tick in cell.state.tick + 1..=cell.state.tick + 4 {
                 cell.step(tick, &TickInput::default());
             }
+            past.add(cell.state.clone(), cell.world.snapshot());
         }
-        let mut rows: Vec<CellRows> = (cells.iter().zip(&bases).zip(&mut skips))
-            .map(|((cell, base), skips)| CellRows {
-                now: &cell.state,
-                base: base.as_ref(),
-                wishes: (cell.state.parts.entities.iter())
-                    .map(|row| wish(row.id, listed))
-                    .collect(),
-                skips,
-            })
-            .collect();
-        let chosen = choose_rows(&mut rows);
-        let mut views = Vec::new();
-        for (at, picks) in chosen.iter().enumerate() {
-            let (now, base) = (&cells[at].state, bases[at].as_ref());
-            let view = now.view(base, picks);
+        let now: Vec<_> = cells.iter().map(|cell| (&cell.state, base)).collect();
+        let made = send(&mut lanes, &now, |_, id| wish(id, listed));
+        for (at, (bytes, picks)) in made.iter().enumerate() {
+            let now = &cells[at].state;
+            let base = base.and_then(|tick| lanes[at].views.get(&tick));
             let mut fault = |what, is: bool| *wrong.entry(what).or_default() += u32::from(is);
-            let had: BTreeMap<SimId, &sim::EntityPart> = (base.iter())
-                .flat_map(|base| &base.parts.entities)
-                .map(|row| (row.id, row))
-                .collect();
-            let here: BTreeMap<SimId, usize> = (view.parts.entities.iter().enumerate())
-                .map(|(at, row)| (row.id, at))
-                .collect();
-            let (mut bytes, mut near) = (0, 0);
-            for (place, row) in now.parts.entities.iter().enumerate() {
-                let new = here
-                    .get(&row.id)
-                    .is_some_and(|&at| view.same_row(at, now, place));
-                let changed = had.get(&row.id).filter(|had| ***had != *row);
-                let estimate = changed.map_or(0, |had| est_entity_delta(had, row));
+            let known = base.map_or(&[][..], |base| &base.parts.entities);
+            let ids = now.parts.entities.iter().map(|row| row.id);
+            let (mut bytes_sent, mut near, mut old) = (0, 0, false);
+            for (place, had) in sim::places(known, ids).enumerate() {
+                let row = &now.parts.entities[place];
+                let new = picks.contains(&Pick::Now(place));
+                let changed = had.filter(|had| known[*had] != *row);
+                let estimate = changed.map_or(0, |had| est_entity_delta(&known[had], row));
+                bytes_sent += if new { estimate } else { 0 };
                 match wish(row.id, listed) {
-                    Wish::Hidden => fault("a hidden row was sent", here.contains_key(&row.id)),
                     Wish::Always => {
                         always += 1;
                         fault("a row that must go waited", !new);
-                        bytes += estimate;
                     }
-                    Wish::Near(_) if new => {
-                        near += usize::from(changed.is_some());
-                        bytes += estimate;
-                        old.insert((at, row.id), send);
-                    }
-                    Wish::Near(_) => {
-                        waited += 1;
-                        let since = old.get(&(at, row.id)).copied().unwrap_or(0);
-                        longest_wait = longest_wait.max(send - since);
-                    }
+                    Wish::Near(_) if new => near += usize::from(changed.is_some()),
+                    _ => {}
                 }
+                // Such a row goes even when there is no room.
+                old |= (base.zip(changed))
+                    .is_some_and(|(base, had)| now.tick - base.since(had) >= MAX_STATE_AGE);
             }
-            if base.is_some() && near > 1 {
-                fault("more than the limit", bytes > LIMITS[at]);
-                most[at] = most[at].max(bytes);
+            if base.is_some() && near > 1 && !old {
+                fault("more than the limit", bytes_sent > LIMITS[at]);
+                most[at] = most[at].max(bytes_sent);
             }
-            views.push(view);
+            lanes[at].receive(now.tick, bytes, &pasts[at], |id| {
+                wish(id, listed) == Wish::Hidden
+            });
         }
-        sent.push(views);
+        sent.push(cells[0].state.tick);
         // The client confirms what was sent two sends ago.
         if let Some(confirmed) = sent.len().checked_sub(3)
             && rng.below(10) > 0
         {
-            bases = sent[confirmed].iter().cloned().map(Some).collect();
+            base = Some(sent[confirmed]);
+        }
+    }
+    let creatures = cells[0].state.parts.entities.len();
+    let mut found = Found::default();
+    for lane in lanes {
+        found.waited += lane.found.waited;
+        found.oldest_shown = found.oldest_shown.max(lane.found.oldest_shown);
+        found.oldest_row = found.oldest_row.max(lane.found.oldest_row);
+        for (what, count) in lane.found.faults {
+            *wrong.entry(what).or_default() += count;
         }
     }
     wrong.retain(|_, count| *count > 0);
-    let creatures = cells[0].state.parts.entities.len();
     probes.check(
         &format!("cells: rows when one of {listed} has a listed crossing"),
-        "in 600 sends of 3 cells with 100 creatures each, rows of listed crossings always go, hidden rows never, the others stay within 900 and 300 bytes, and every change goes in the end",
-        wrong.is_empty() && always > 0 && waited > 0 && longest_wait <= patience,
+        "in 600 sends of 3 cells with 100 creatures each, rows of listed crossings always go, hidden rows never, the others stay within 900 and 300 bytes, every state is the host's, no entity goes back to an older state, and no state in a snapshot is 2 s old",
+        wrong.is_empty()
+            && always > 0
+            && found.waited > 0
+            && found.oldest_shown <= oldest
+            && found.oldest_row < MAX_STATE_AGE,
         format!(
-            "{creatures} rows in a cell, {always} rows that must go, {waited} that waited, the longest for {longest_wait} sends, at most {most:?} bytes, wrong: {wrong:?}"
+            "{creatures} rows in a cell, {always} rows that must go, {} that waited, the oldest state shown is {} ms old and the oldest in a snapshot {} ms, at most {most:?} bytes, wrong: {wrong:?}",
+            found.waited,
+            found.oldest_shown * 8,
+            found.oldest_row * 8,
         ),
     );
 }
@@ -445,7 +442,7 @@ fn new_rows(probes: &mut Probes) {
     let mut cells: Vec<Running> = (1..=3).map(|id| Running::new(id, 60)).collect();
     let bases: Vec<CellState> = cells
         .iter()
-        .map(|cell| cell.state.view(None, &[]))
+        .map(|cell| cell.state.view(None, &[], None))
         .collect();
     for cell in &mut cells {
         cell.step(cell.state.tick + 1, &TickInput::default());

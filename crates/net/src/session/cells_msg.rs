@@ -404,8 +404,10 @@ pub struct Crossing {
 }
 
 impl Crossing {
-    /// Appends the crossing for a datagram of `tick`.
+    /// Appends the crossing for a datagram of `tick`, which is not before it
+    /// (`crossings::CrossingList::run`).
     pub(super) fn put(&self, tick: u64, out: &mut Vec<u8>) {
+        debug_assert!(self.tick <= tick, "{} is after {tick}", self.tick);
         put_varint(out, tick.saturating_sub(self.tick));
         for id in [self.source.0, self.target.0, self.entity.0] {
             put_varint(out, u64::from(id));

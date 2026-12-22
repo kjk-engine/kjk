@@ -358,18 +358,39 @@ not use it yet. A session with one module has the same bytes as before.
 - Rows (`cells_rows`): in each send the cell of the body has 900 bytes for
   changed rows, and every other cell has 300. All other cells together have
   2,000 bytes for entities that the player does not know yet, the nearest first.
-  A row that waited for 4 sends goes before nearer ones.
+  A changed row that does not fit waits. A row that waited for 4 sends, or whose
+  state in the client's confirmed snapshot is 1 second old, goes before nearer
+  ones. A row whose state there is 2 seconds old always goes. When the list of
+  mod component sections differs from the confirmed snapshot's list, every row
+  goes, because a row names its sections by their places in that list.
+- Rows that wait: the snapshot has such a row as it is in the client's confirmed
+  snapshot. This can be an older state than the client drew last, because the
+  confirmed snapshot is several sends old. The host therefore lists the rows
+  that wait behind the seats' commands (`Payload::read_behind`). A listed row
+  takes 1 byte, or 2 when 128 or more rows are between it and the one before. The
+  client keeps the newest state that it has seen of each entity and draws that
+  one (`CellRebuilt::newest`), so nothing that is drawn goes back. This was
+  measured with 100 walking creatures in another cell than the player's, and a
+  confirmed snapshot that is 1 to 8 sends old. The oldest state that is drawn is
+  0.45 s old when nothing is lost, and 1.35 s old when 10% of the sends are lost.
 - States (`codec::CellState`): the check of a cell's snapshot is made of one hash
   for each row, and it covers the cell's frame. A row that did not change is the
   same memory in the next state. The host does not hash it again, and the client
   does not decode it again. `codec::RowCache` encodes a changed row once for all
   players who have the same earlier row. A cell can have at most 200 creatures
-  and 8 portals (`cells_rows::fits`).
+  and 8 portals (`cells_rows::fits`). Each side remembers the last 64 snapshots
+  of a cell (`codec::CELL_RING`).
+- Hidden entities: a view leaves out the row of an entity that the player may not
+  know of, and every place in the rest of the snapshot that names it
+  (`Snapshot::redacted`). The rows of other entities and the values that a mod
+  stores can still name it.
 - Crossings (`crossings`): the datagrams of two cells can be lost one without the
   other. The host lists each entity that went from one cell to another until the
   client confirms it. The client draws the entity in the first cell until it has
-  a snapshot from after the crossing of both cells. A datagram lists at most 256
-  bytes of crossings, and the host remembers at most 1,024 for each player.
+  a snapshot from after the crossing of both cells. A row that waits counts as
+  the older state that it shows. A datagram lists at most 256 bytes of crossings,
+  and none from after its own tick. The host remembers at most 1,024 for each
+  player.
 - The keyframe of a cell in which the body is not (`Large::send_beside`): each
   part waits for twice the time that the part before it needs at the link's rate.
   It also waits until less than a quarter of a round trip of data is on its way.

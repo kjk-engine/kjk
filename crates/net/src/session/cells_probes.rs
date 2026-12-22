@@ -5,6 +5,8 @@
 mod crossings;
 mod sends;
 mod table;
+pub(crate) mod viewer;
+mod waits;
 
 use std::panic::AssertUnwindSafe;
 use std::thread;
@@ -44,6 +46,7 @@ pub(crate) fn probes() -> Probes {
     longest_commands(&mut probes);
     crossings::probes(&mut probes);
     sends::probes(&mut probes);
+    waits::probes(&mut probes);
     table::probes(&mut probes);
     probes
 }

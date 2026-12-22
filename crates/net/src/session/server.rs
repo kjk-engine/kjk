@@ -499,7 +499,9 @@ impl EncodeJob {
         let mut out = Vec::new();
         let unpacked = encode_cell(self.newest.tick, now, base, &mut out);
         let base = self.base_commands();
-        put_cell_seats(&mut out, &self.applied_now, &base, self.only_seat);
+        // A classic client is not told which rows wait.
+        let waiting = std::iter::empty();
+        put_cell_seats(&mut out, &self.applied_now, &base, self.only_seat, waiting);
         if out.len() > MAX_PARTS * PART || unpacked > MAX_DELTA {
             return Encoded::TooLarge(out.len().max(unpacked));
         }

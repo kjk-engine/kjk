@@ -7,11 +7,32 @@
 //! all other cells together        2,000 bytes of new rows, nearest first
 //! ```
 //!
-//! A row that does not fit waits. The client keeps the row that it has, and
-//! does not know a new entity yet. The rows that must go (`Wish::Always`) go
-//! first and are never left out. A row that waited in `MAX_ENTITY_SKIPS` sends
-//! goes before nearer ones, the longest waiting first, and one of them goes
-//! even when there is no room. So every row goes in the end.
+//! A row that does not fit waits. The view then has the row as it is in the
+//! base, which is the client's confirmed snapshot. The client is told which
+//! rows wait and keeps the newest state that it has seen of each
+//! (`codec::CellRebuilt::newest`). It does not know a new entity yet.
+//!
+//! A new row goes in every send until the client confirms a snapshot that has
+//! it. With a base that is 8 sends old it goes 8 times, so the client gets the
+//! rows behind it that much later.
+//!
+//! The rows that must go (`Wish::Always`) go first and are never left out. The
+//! others go by their distance, until one of them has waited too long. It has
+//! when it waited in `MAX_ENTITY_SKIPS` sends, or when its state in the base is
+//! `OLD_STATE` ticks old. Such rows go before nearer ones, and one of them goes
+//! even when there is no room.
+//!
+//! The sends since a row went are not enough to choose the row that has waited
+//! longest. When the base is always 8 sends old, a send is built on the send 8
+//! before it, so there are 8 chains of views that do not know of each other. A
+//! row that goes in every eighth send is always in the same chain, and the
+//! other 7 chains have an old state of it. If the client loses that chain, it
+//! is shown the old state. The order therefore counts both times: the sends
+//! since the row went, each as long as the base is old, and the age of the
+//! row's state in the base.
+//!
+//! A row whose state in the base is `MAX_STATE_AGE` old always goes, also when
+//! there is no room. So no view has an older state of a row than that.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +47,10 @@ const OTHER_BYTES: usize = 300;
 /// The most bytes of new rows for all cells in which the body is not. One new
 /// row goes even when it is longer.
 const NEW_BYTES: usize = 2_000;
+/// The oldest state of a row, in ticks, that a view may have: 2 seconds.
+pub const MAX_STATE_AGE: u64 = 250;
+/// The age in ticks from which a row goes before nearer ones: 1 second.
+const OLD_STATE: u64 = MAX_STATE_AGE / 2;
 /// The most creatures of one cell. More need too much time in each step from
 /// the host's world to the client's.
 pub const MAX_CREATURES: usize = 200;
@@ -115,15 +140,35 @@ pub fn choose_rows(cells: &mut [CellRows<'_>]) -> Vec<Vec<Pick>> {
         .collect()
 }
 
+/// A row that the client has and that changed since then.
+struct Change {
+    /// Its place in the new state, and in the base.
+    at: usize,
+    had: usize,
+    /// About the bytes that it needs.
+    bytes: usize,
+    /// How long it has waited, or 0 while its distance decides.
+    overdue: u64,
+    distance: f32,
+}
+
 /// Chooses among the rows of one cell that the client has, and asks `new`
 /// about each that it does not have, by its distance and its place.
+///
+/// A row names the sections of its mod components by their numbers in the
+/// cell's list of sections. An old row under a new list would show the values
+/// of another mod, or none. So nothing waits when the list has changed.
 fn changed_rows(
     cell: &mut CellRows<'_>,
     limit: usize,
     mut new: impl FnMut(f32, usize) -> bool,
 ) -> Vec<Option<Pick>> {
     let rows = &cell.now.parts.entities;
-    let Some(base) = cell.base else {
+    let same_sections = |base: &&CellState| {
+        let lists = [&base.parts, &cell.now.parts].map(|parts| &parts.mod_components);
+        sim::components::same_section_layout(lists[0], lists[1])
+    };
+    let Some(base) = cell.base.filter(same_sections) else {
         cell.skips.clear();
         let seen = cell.wishes.iter().enumerate();
         return seen
@@ -131,9 +176,9 @@ fn changed_rows(
             .collect();
     };
     let before = &base.parts.entities;
+    let back = cell.now.tick.saturating_sub(base.tick);
     let mut used = 0;
-    // Rows that may wait: how long they waited, the distance, and the places.
-    let mut waiting: Vec<(u8, f32, usize, usize, usize)> = Vec::new();
+    let mut waiting: Vec<Change> = Vec::new();
     let mut skips = Skips::new();
     let places = sim::places(before, rows.iter().map(|row| row.id));
     let mut picks: Vec<Option<Pick>> = (places.enumerate())
@@ -145,13 +190,20 @@ fn changed_rows(
                 (Wish::Near(distance), None) => new(distance, at),
                 (Wish::Near(distance), Some(had)) if changed.is_some() => {
                     let skipped = cell.skips.get(&rows[at].id.0).copied().unwrap_or(0);
-                    let overdue = if skipped >= MAX_ENTITY_SKIPS {
-                        skipped
-                    } else {
-                        0
-                    };
-                    waiting.push((overdue, distance, at, had, bytes));
-                    return Some(Pick::Kept(had));
+                    let age = cell.now.tick.saturating_sub(base.since(had));
+                    if age < MAX_STATE_AGE {
+                        let late = skipped >= MAX_ENTITY_SKIPS || age >= OLD_STATE;
+                        waiting.push(Change {
+                            at,
+                            had,
+                            bytes,
+                            overdue: u64::from(late) * (u64::from(skipped) * back + age),
+                            distance,
+                        });
+                        return None;
+                    }
+                    used += bytes;
+                    true
                 }
                 _ => {
                     used += bytes;
@@ -161,18 +213,24 @@ fn changed_rows(
             sent.then_some(Pick::Now(at))
         })
         .collect();
-    waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    waiting.sort_by(|a, b| {
+        (b.overdue.cmp(&a.overdue))
+            .then(a.distance.total_cmp(&b.distance))
+            .then(a.at.cmp(&b.at))
+    });
     let mut first = true;
-    for (overdue, _, at, _, bytes) in waiting {
-        if used + bytes <= limit || (first && (used < limit || overdue > 0)) {
-            used += bytes;
+    for row in waiting {
+        let fits = used + row.bytes <= limit;
+        picks[row.at] = if fits || (first && (used < limit || row.overdue > 0)) {
+            used += row.bytes;
             first = false;
-            picks[at] = Some(Pick::Now(at));
+            Some(Pick::Now(row.at))
         } else {
-            let id = rows[at].id.0;
+            let id = rows[row.at].id.0;
             let skipped = cell.skips.get(&id).copied().unwrap_or(0);
             skips.insert(id, skipped.saturating_add(1));
-        }
+            Some(Pick::Kept(row.had))
+        };
     }
     *cell.skips = skips;
     picks

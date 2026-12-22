@@ -1,0 +1,240 @@
+//! One cell on its way from the host to one client, for the probes: the rows
+//! that the host chooses, the bytes, and the snapshots that the client
+//! rebuilds. What the client is shown is compared with the host's own world
+//! (`Past`) and not with the view that the host made, so a view that is wrong
+//! itself is found too.
+
+use std::collections::BTreeMap;
+
+use sim::components::ComponentSection;
+use sim::{SimId, Snapshot, TickInput};
+
+use crate::codec::{CELL_RING, CellRebuilt, CellState, ClientRing, Pick, RowCache, encode_state};
+use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows};
+use crate::session::msg::{Payload, put_cell_seats};
+use crate::wire::WireError;
+
+/// The epoch of every cell here.
+pub const EPOCH: u16 = 1;
+
+/// The host's world of one cell in the ticks that it sent.
+#[derive(Default)]
+pub struct Past(BTreeMap<u64, (CellState, Snapshot)>);
+
+impl Past {
+    pub fn add(&mut self, state: CellState, snapshot: Snapshot) {
+        self.0.insert(state.tick, (state, snapshot));
+    }
+
+    /// Forgets what is older than `tick`, but not the world of `keep`.
+    pub fn forget(&mut self, tick: u64, keep: u64) {
+        self.0.retain(|at, _| *at >= tick || *at == keep);
+    }
+
+    /// The states, by rising tick.
+    pub fn states(&self) -> impl Iterator<Item = &CellState> {
+        self.0.values().map(|(state, _)| state)
+    }
+
+    /// What is wrong in a snapshot that a client rebuilt. `hidden` are the
+    /// entities that the client may not know of.
+    pub fn faults(&self, made: &CellRebuilt, hidden: impl Fn(SimId) -> bool) -> Vec<&'static str> {
+        let mut faults = Vec::new();
+        let mut fault = |what, is: bool| {
+            if is && !faults.contains(&what) {
+                faults.push(what);
+            }
+        };
+        let now = self.0.get(&made.state.tick).map(|(_, world)| world);
+        let sections = now.map_or(&[][..], |world| &world.mod_components);
+        fault("a tick that the host did not send", now.is_none());
+        fault(
+            "a list of components that the host does not have",
+            (made.snapshot.mod_components.iter())
+                .any(|section| !sections.iter().any(|here| same_name(here, section))),
+        );
+        for (at, row) in made.state.parts.entities.iter().enumerate() {
+            fault("a hidden entity", hidden(row.id));
+            let then = self.0.get(&made.state.since(at));
+            let host = then.and_then(|(state, world)| {
+                let rows = &state.parts.entities;
+                let at = rows.binary_search_by_key(&row.id, |row| row.id).ok()?;
+                Some((&rows[at], world))
+            });
+            let Some((host, world)) = host else {
+                fault("an entity that the host did not have", true);
+                continue;
+            };
+            fault(
+                "another state than the host's",
+                host.hot != row.hot || host.cold != row.cold,
+            );
+            for section in sections {
+                let shown = value(&made.snapshot, section, row.id);
+                fault(
+                    "another component than the host's",
+                    shown != value(world, section, row.id),
+                );
+            }
+            let drawn = made.newest(row.id);
+            let truth = drawn.and_then(|(tick, _)| {
+                let world = &self.0.get(&tick)?.1;
+                world.entities.iter().find(|entity| entity.id == row.id)
+            });
+            fault(
+                "drawn in another state than the host's",
+                drawn.is_none() || truth != drawn.map(|(_, entity)| entity),
+            );
+        }
+        faults
+    }
+}
+
+fn same_name(a: &ComponentSection, b: &ComponentSection) -> bool {
+    (&a.mod_id, &a.component_id) == (&b.mod_id, &b.component_id)
+}
+
+/// The value of an entity in the section of `snapshot` with the name of
+/// `section`.
+fn value<'a>(snapshot: &'a Snapshot, section: &ComponentSection, id: SimId) -> Option<&'a [u8]> {
+    let mut sections = snapshot.mod_components.iter();
+    let rows = &sections.find(|here| same_name(here, section))?.rows;
+    let at = rows.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+    Some(&rows[at].1)
+}
+
+/// A view and what follows it, as a client reads it.
+pub fn bytes_of<'a>(
+    view: &'a CellState,
+    base: Option<&'a CellState>,
+    cache: &mut RowCache<'a>,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    encode_state(view, base, cache, &mut bytes);
+    let nobody = TickInput::default();
+    put_cell_seats(&mut bytes, &nobody, &nobody, None, view.waiting());
+    bytes
+}
+
+/// Reads what `bytes_of` wrote: the snapshot and the rows that wait.
+pub fn read(tick: u64, bytes: &[u8]) -> Result<(Payload<'_>, Vec<u32>), WireError> {
+    let payload = Payload::read_cell(EPOCH, tick, bytes)?;
+    let (_, waiting) = payload.read_behind(&TickInput::default())?;
+    Ok((payload, waiting))
+}
+
+/// What a client saw of one cell.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// What was wrong, and in how many snapshots.
+    pub faults: BTreeMap<&'static str, u32>,
+    /// Rows that waited, in all snapshots together.
+    pub waited: usize,
+    /// The oldest state that a player was shown, and the oldest one that a
+    /// snapshot had, in ticks.
+    pub oldest_shown: u64,
+    pub oldest_row: u64,
+}
+
+/// What the host keeps of one cell for one client, and that client.
+pub struct Lane {
+    cell: u32,
+    skips: Skips,
+    /// What was sent, by tick.
+    pub views: BTreeMap<u64, CellState>,
+    pub client: ClientRing<CellRebuilt>,
+    /// The tick of the state in which each entity was shown last.
+    shown: BTreeMap<SimId, u64>,
+    pub found: Found,
+}
+
+impl Lane {
+    pub fn new(cell: u32) -> Lane {
+        Lane {
+            cell,
+            skips: Skips::new(),
+            views: BTreeMap::new(),
+            client: ClientRing::new(EPOCH, CELL_RING),
+            shown: BTreeMap::new(),
+            found: Found::default(),
+        }
+    }
+
+    fn fault(&mut self, what: &'static str) {
+        *self.found.faults.entry(what).or_default() += 1;
+    }
+
+    /// The client gets what was sent of `tick`. `past` is the cell's world on
+    /// the host.
+    pub fn receive(
+        &mut self,
+        tick: u64,
+        bytes: &[u8],
+        past: &Past,
+        hidden: impl Fn(SimId) -> bool,
+    ) -> Option<&CellRebuilt> {
+        let Ok((payload, waiting)) = read(tick, bytes) else {
+            self.fault("not read");
+            return None;
+        };
+        let made = (self.client).receive_cell(self.cell, payload.header, payload.packed, &waiting);
+        let made = match made {
+            Ok(made) => made.clone(),
+            Err(error) => {
+                self.fault(error.kind());
+                return None;
+            }
+        };
+        self.found.waited += waiting.len();
+        let mut back = false;
+        for (at, row) in made.state.parts.entities.iter().enumerate() {
+            let old = tick - made.state.since(at);
+            self.found.oldest_row = self.found.oldest_row.max(old);
+            if let Some((state, _)) = made.newest(row.id) {
+                self.found.oldest_shown = self.found.oldest_shown.max(tick - state);
+                back |= (self.shown.insert(row.id, state)).is_some_and(|before| before > state);
+            }
+        }
+        if back {
+            self.fault("an entity went back to an older state");
+        }
+        for what in past.faults(&made, hidden) {
+            self.fault(what);
+        }
+        self.client.get(tick)
+    }
+}
+
+/// One send. `cells` are the player's cells, the one of the body first. Each
+/// has its newest state and the tick of the view that the client confirmed.
+/// Returns the bytes for each client and the rows that were chosen.
+pub fn send(
+    lanes: &mut [Lane],
+    cells: &[(&CellState, Option<u64>)],
+    wish: impl Fn(usize, SimId) -> Wish,
+) -> Vec<(Vec<u8>, Vec<Pick>)> {
+    let mut rows: Vec<CellRows> = (lanes.iter_mut().zip(cells).enumerate())
+        .map(|(cell, (lane, (now, base)))| CellRows {
+            now,
+            base: base.and_then(|tick| lane.views.get(&tick)),
+            wishes: (now.parts.entities.iter())
+                .map(|row| wish(cell, row.id))
+                .collect(),
+            skips: &mut lane.skips,
+        })
+        .collect();
+    let chosen = choose_rows(&mut rows);
+    let views: Vec<CellState> = (rows.iter().zip(&chosen))
+        .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
+        .collect();
+    let mut cache = RowCache::default();
+    let bytes: Vec<Vec<u8>> = (rows.iter().zip(&views))
+        .map(|(cell, view)| bytes_of(view, cell.base, &mut cache))
+        .collect();
+    drop(cache);
+    drop(rows);
+    for (lane, view) in lanes.iter_mut().zip(views) {
+        lane.views.insert(view.tick, view);
+    }
+    bytes.into_iter().zip(chosen).collect()
+}

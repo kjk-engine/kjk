@@ -909,7 +909,7 @@ fn cell_steps(now: &Snapshot, old: &codec::CellRebuilt) -> Steps {
                         false => codec::Pick::Now(at),
                     })
                     .collect();
-                state.view(Some(base), &picks)
+                state.view(Some(base), &picks, None)
             })
             .collect();
         let mut cache = codec::RowCache::default();
@@ -918,16 +918,18 @@ fn cell_steps(now: &Snapshot, old: &codec::CellRebuilt) -> Steps {
             codec::encode_state(view, Some(base), &mut cache, &mut out);
             out
         };
-        views.iter().map(send).collect::<Vec<_>>()
+        let sent = views.iter().map(send).collect::<Vec<_>>();
+        (views, sent)
     };
     let (one, _) = timed(|| encode(1));
-    let (eight, mut sent) = timed(|| encode(8));
+    let (eight, (views, mut sent)) = timed(|| encode(8));
     let mut sent = sent.swap_remove(0);
     let none = TickInput::default();
-    msg::put_cell_seats(&mut sent, &none, &none, None);
+    msg::put_cell_seats(&mut sent, &none, &none, None, views[0].waiting());
     let (join, rebuilt) = timed(|| {
         let read = msg::Payload::read_cell(1, now.tick, &sent).map_err(|error| error.to_string())?;
-        codec::rebuild_state(old.frame.id.0, &read.header, read.packed, Some(old))
+        let (_, waiting) = (read.read_behind(&none)).map_err(|error| error.to_string())?;
+        codec::rebuild_state(old.frame.id.0, &read.header, read.packed, Some(old), &waiting)
             .map_err(|error| error.to_string())
     });
     Ok(([split, one, eight, join], rebuilt?.snapshot))
@@ -960,15 +962,7 @@ pub fn snapshot_time(
                 .map_err(|error| error.to_string())?;
             let classic = codec::Stepped::new(&crowd);
             let frame = CellFrame::at_mm(CellId(0), [0; 3]);
-            let several = codec::CellRebuilt {
-                state: codec::CellState::stepped(
-                    &crowd,
-                    sim::cell_frame_bytes(&frame).into(),
-                    None,
-                ),
-                frame,
-                snapshot: Arc::new(crowd.clone()),
-            };
+            let several = codec::CellRebuilt::adopted(&codec::Rebuilt::of(crowd.clone()), frame);
             let forms: [(&str, &dyn Fn(&Snapshot) -> Steps); 2] = [
                 ("one", &|now| classic_steps(now, &classic)),
                 ("several", &|now| cell_steps(now, &several)),

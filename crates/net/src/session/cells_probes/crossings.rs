@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use sim::{CellId, SimId, SimRng};
 
 use super::{number, universe, yes};
-use crate::codec::{CLIENT_RING, Check, ClientRing, Held};
+use crate::codec::{CELL_RING, Check, ClientRing, Held};
 use crate::probes::Probes;
 use crate::session::cells_msg::{
     CellChange, Cells, Crossing, CrossingRun, UniversePart, datagrams,
@@ -16,15 +16,18 @@ use crate::session::crossings::{ClientCrossings, CrossingList, Drawn, drawn};
 
 pub(super) fn probes(probes: &mut Probes) {
     long_runs(probes);
+    later_crossing(probes);
     cases(probes);
     hostile_lists(probes);
 }
 
-/// The entities in one cell at one tick.
+/// The entities in one cell at one tick, each with the tick of the state that
+/// its row shows. This is an older one when the row waits.
 #[derive(Debug, Clone, PartialEq)]
 struct Shot {
+    cell: CellId,
     tick: u64,
-    ids: Vec<SimId>,
+    rows: Vec<(SimId, u64)>,
 }
 
 impl Held for Shot {
@@ -42,8 +45,27 @@ impl Held for Shot {
 }
 
 impl Shot {
-    fn has(&self, id: SimId) -> bool {
-        self.ids.contains(&id)
+    fn row(&self, id: SimId) -> Option<u64> {
+        let row = self.rows.iter().find(|(row, _)| *row == id);
+        row.map(|(_, since)| *since)
+    }
+
+    /// The tick of the newest state of `id` that the client has seen up to
+    /// this shot, as `codec::CellRebuilt::newest` has it. `cells` are the
+    /// client's.
+    fn newest(&self, id: SimId, cells: &[(CellId, &ClientRing<Shot>)]) -> Option<u64> {
+        let mut newest = self.row(id)?;
+        let ring = cells.iter().find(|(cell, _)| *cell == self.cell);
+        let earlier = ring
+            .into_iter()
+            .flat_map(|(_, ring)| ring.before(self.tick));
+        for shot in earlier {
+            if newest >= shot.tick {
+                break;
+            }
+            newest = newest.max(shot.row(id).unwrap_or(0));
+        }
+        Some(newest)
     }
 }
 
@@ -73,6 +95,8 @@ struct Run {
     /// Whether every crossing fits in every datagram, so that each entity
     /// must be drawn in every frame.
     fits: bool,
+    /// The third cell leaves the player's set and comes back, again and again.
+    set_changes: bool,
 }
 
 #[derive(Debug, Default)]
@@ -96,15 +120,23 @@ struct Found {
     /// Crossings that the client confirmed before it had a snapshot of both
     /// cells from after them, although it was told of them.
     early: u64,
+    /// Crossings that the client was told although the player saw only one of
+    /// the two cells.
+    strange: u64,
     /// The most crossings that the host listed, and that one datagram had.
     listed: usize,
     told: usize,
+    /// Datagrams that could not have every listed crossing, rows that waited,
+    /// and changes of the player's set.
+    later: u64,
+    waited: u64,
+    sets: u64,
     /// At the end every crossing is confirmed and every entity is drawn in
     /// its true cell.
     settled: bool,
 }
 
-const RUNS: [Run; 4] = [
+const RUNS: [Run; 5] = [
     Run {
         name: "crossings: one of the two cells is lost for up to 500 ms",
         demand: "over at least 1,000 crossings each of 24 characters is drawn once in every frame, from a snapshot that has it, never at an earlier place than before, and in its true cell when nothing was lost",
@@ -114,6 +146,7 @@ const RUNS: [Run; 4] = [
         deaf: 0..0,
         jitter: 3,
         fits: true,
+        set_changes: false,
     },
     Run {
         name: "crossings: datagrams that come after later ones",
@@ -124,6 +157,7 @@ const RUNS: [Run; 4] = [
         deaf: 0..0,
         jitter: 12,
         fits: true,
+        set_changes: false,
     },
     Run {
         name: "crossings: more than a datagram can list",
@@ -134,6 +168,7 @@ const RUNS: [Run; 4] = [
         deaf: 0..0,
         jitter: 3,
         fits: false,
+        set_changes: false,
     },
     Run {
         name: "crossings: more than the host remembers",
@@ -144,6 +179,18 @@ const RUNS: [Run; 4] = [
         deaf: 1_000..3_000,
         jitter: 3,
         fits: false,
+        set_changes: false,
+    },
+    Run {
+        name: "crossings: a cell that leaves the player's set and comes back",
+        demand: "a character of the other two cells is drawn once in every frame, no character at an earlier place than before, each in its true cell when nothing was lost or changed for two seconds, and none in a cell that is not in the set",
+        entities: 24,
+        rarely: 30,
+        ticks: 40_000,
+        deaf: 0..0,
+        jitter: 3,
+        fits: true,
+        set_changes: true,
     },
 ];
 
@@ -153,10 +200,14 @@ fn long_runs(probes: &mut Probes) {
         let right = found.crossings >= 1_000
             && found.lost > 100
             && found.compared > 1_000
+            && found.waited > 1_000
+            && found.later > 100
+            && (found.sets > 20) == run.set_changes
             && found.absent == 0
             && found.settled
             && found.elsewhere == 0
             && found.early == 0
+            && found.strange == 0
             && (!run.fits || found.missing == 0)
             && (!run.fits
                 || found.furthest
@@ -169,17 +220,32 @@ fn long_runs(probes: &mut Probes) {
     }
 }
 
+/// Whether the third cell is in the player's set. The first two always are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Third {
+    Out,
+    /// Its keyframe is on its way, or the client's answer is.
+    Loads,
+    In,
+}
+
 /// The host's side of a run.
 struct Host {
     /// The cells of each entity with the tick from which it is there.
     stays: Vec<Vec<(u64, CellId)>>,
     list: CrossingList,
-    /// Every crossing, from number 1 on.
+    /// Every crossing that was listed, from number 1 on.
     all: Vec<Crossing>,
     /// Every datagram with this cell is lost up to this tick.
     lost: (CellId, u64),
-    /// Cells that a crossing changed since the last send.
-    due: Vec<CellId>,
+    /// Cells that a crossing changed, and when, since the last send of them.
+    due: Vec<(u64, CellId)>,
+    third: Third,
+    epochs: [u16; 3],
+    /// What was sent of each cell by tick, and the newest of them that the
+    /// client confirmed.
+    sent: [BTreeMap<u64, Shot>; 3],
+    confirmed: [Option<u64>; 3],
 }
 
 impl Host {
@@ -212,9 +278,12 @@ impl Host {
             entity,
             portal: yes(rng).then(|| rng.below(9)),
         };
-        self.list.add(crossing, |_| true);
-        self.all.push(crossing);
-        self.due.extend([source, target]);
+        let seen = |cell| cell != CELLS[2] || self.third == Third::In;
+        self.list.add(crossing, seen);
+        if seen(source) && seen(target) {
+            self.all.push(crossing);
+        }
+        self.due.extend([(tick, source), (tick, target)]);
         // Datagrams are lost in the first half of every 16 seconds.
         if self.lost.1 < tick && tick % 2_000 < 1_000 {
             let cell = if yes(rng) { source } else { target };
@@ -222,28 +291,71 @@ impl Host {
         }
     }
 
-    /// The datagrams of one send, without those that are lost.
-    fn send(&mut self, tick: u64, found: &mut Found) -> Vec<Vec<u8>> {
+    /// The third cell leaves the player's set or comes back. Returns its
+    /// keyframe when it comes back.
+    fn change_set(&mut self, tick: u64) -> Option<Shot> {
+        if self.third != Third::Out {
+            self.third = Third::Out;
+            return None;
+        }
+        self.third = Third::Loads;
+        self.epochs[2] += 1;
+        self.confirmed[2] = Some(tick);
+        let shot = self.shot(None, 2, tick);
+        self.sent[2] = [(tick, shot.clone())].into();
+        Some(shot)
+    }
+
+    /// The rows of a cell at `tick`. With `rng` one of three rows waits that
+    /// may wait: the client has it, and it has no listed crossing.
+    fn shot(&self, mut rng: Option<&mut SimRng>, at: usize, tick: u64) -> Shot {
+        let base = self.confirmed[at].and_then(|confirmed| self.sent[at].get(&confirmed));
+        let ids = (0..self.stays.len() as u32).map(SimId);
+        let here = ids.filter(|id| self.stay(*id, tick).0 == CELLS[at]);
+        let rows = here.map(|id| {
+            let had = base.and_then(|base| base.row(id));
+            let waits = |since: &u64| {
+                tick - since < 200
+                    && rng.as_mut().is_some_and(|rng| rng.below(3) == 0)
+                    && !self.list.listed(tick).any(|crossing| crossing.entity == id)
+            };
+            (id, had.filter(waits).unwrap_or(tick))
+        });
+        Shot {
+            cell: CELLS[at],
+            tick,
+            rows: rows.collect(),
+        }
+    }
+
+    /// The datagrams of the send of `tick`, without those that are lost. The
+    /// list can have crossings of later ticks, because the world went on.
+    fn send(&mut self, rng: &mut SimRng, tick: u64, found: &mut Found) -> Vec<Vec<u8>> {
         // The third cell is idle and goes in every eighth send.
-        let due = |cell: CellId| {
-            cell != CELLS[2] || tick.is_multiple_of(8 * EVERY) || self.due.contains(&cell)
+        let changed = |cell| (self.due.iter()).any(|(at, due)| *at <= tick && *due == cell);
+        let goes = |cell: &CellId| match *cell == CELLS[2] {
+            true => self.third == Third::In && (tick.is_multiple_of(8 * EVERY) || changed(*cell)),
+            false => true,
         };
-        let states: Vec<(CellId, Vec<u8>)> = (CELLS.into_iter().filter(|cell| due(*cell)))
-            .map(|cell| {
-                let ids = (0..self.stays.len() as u32).map(SimId);
-                let here = ids.filter(|id| self.stay(*id, tick).0 == cell);
-                let mut bytes: Vec<u8> = here.map(|id| id.0 as u8).collect();
+        let shots: Vec<(usize, Shot)> = (CELLS.iter().enumerate())
+            .filter(|(_, cell)| goes(cell))
+            .map(|(at, _)| (at, self.shot(Some(rng), at, tick)))
+            .collect();
+        let states: Vec<Vec<u8>> = (shots.iter())
+            .map(|(_, shot)| {
+                let rows = shot.rows.iter();
+                let mut bytes = vec![shot.rows.len() as u8];
+                bytes.extend(rows.flat_map(|(id, since)| [id.0 as u8, (tick - since) as u8]));
                 // Two of these fit in a datagram, and three do not.
-                bytes.splice(0..0, [bytes.len() as u8]);
-                bytes.resize(400, 0);
-                (cell, bytes)
+                bytes.resize(bytes.len().max(400), 0);
+                bytes
             })
             .collect();
-        self.due.clear();
-        let changes: Vec<CellChange> = (states.iter())
-            .map(|(cell, bytes)| CellChange {
-                cell: *cell,
-                epoch: 1,
+        self.due.retain(|(at, _)| *at > tick);
+        let changes: Vec<CellChange> = (shots.iter().zip(&states))
+            .map(|((at, shot), bytes)| CellChange {
+                cell: shot.cell,
+                epoch: self.epochs[*at],
                 bytes,
             })
             .collect();
@@ -252,8 +364,10 @@ impl Host {
             crossings: self.list.run(tick),
             ..UniversePart::default()
         };
-        found.listed = found.listed.max(self.list.listed().count());
+        found.listed = found.listed.max(self.list.listed(u64::MAX).count());
         found.told = found.told.max(universe.crossings.entries.len());
+        let told = universe.crossings.entries.len() as u64;
+        found.later += (self.list.listed(u64::MAX).count() as u64).min(told + 1) - told;
         let mut payloads = datagrams(&universe, CELLS[0], &changes).payloads;
         let before = payloads.len();
         payloads.retain(|payload| {
@@ -262,8 +376,20 @@ impl Host {
             tick > self.lost.1 || !has(self.lost.0)
         });
         found.lost += (before - payloads.len()) as u64;
+        for (at, shot) in shots {
+            found.waited += shot.rows.iter().filter(|row| row.1 < tick).count() as u64;
+            self.sent[at].insert(tick, shot);
+            self.sent[at].retain(|at, _| at + 1_000 > tick);
+        }
         payloads
     }
+}
+
+/// What is on its way to the client.
+enum Down {
+    Datagram(Vec<u8>),
+    /// The third cell left the set, or came back with this keyframe.
+    Set(Option<(u16, Shot)>),
 }
 
 fn play(run: &Run, seed: u64) -> Found {
@@ -276,107 +402,227 @@ fn play(run: &Run, seed: u64) -> Found {
         list: CrossingList::default(),
         all: Vec::new(),
         lost: (CELLS[0], 0),
-        due: CELLS.to_vec(),
+        due: CELLS.map(|cell| (0, cell)).to_vec(),
+        third: Third::In,
+        epochs: [1; 3],
+        sent: Default::default(),
+        confirmed: [None; 3],
     };
-    let mut rings = CELLS.map(|_| ClientRing::<Shot>::new(1, CLIENT_RING));
+    let mut rings = CELLS.map(|_| Some(ClientRing::<Shot>::new(1, CELL_RING)));
     let mut crossings = ClientCrossings::default();
-    // What is on its way: the tick at which it arrives, and what it is.
-    let mut down: BTreeMap<(u64, u64), Vec<u8>> = BTreeMap::new();
-    let mut up: BTreeMap<u64, u64> = BTreeMap::new();
-    let (mut newest, mut clean_from) = (0, 0);
+    // What is on its way, by the tick at which it arrives and a number. The
+    // client answers with its confirmations and with the epoch of the third
+    // cell once it has it.
+    let mut down: BTreeMap<(u64, u64), Down> = BTreeMap::new();
+    let mut up: BTreeMap<u64, (u64, [Option<u64>; 3])> = BTreeMap::new();
+    let mut loaded: BTreeMap<u64, u16> = BTreeMap::new();
+    let (mut newest, mut clean_from, mut number) = (0, 0, 0);
     let mut places = vec![0; run.entities as usize];
-    for tick in 0..run.ticks + 2 * HALF_SECOND as u64 * 2 {
+    // The world goes on for up to 2 ticks before a send leaves.
+    let mut leaves = 0;
+    let end = run.ticks + 4 * u64::from(HALF_SECOND);
+    for tick in 0..end {
         // The first second has no crossing, so that the client has every cell.
-        if tick > 125 && tick < run.ticks && rng.below(run.rarely) == 0 {
+        let runs = tick > 125 && tick < run.ticks;
+        if runs && rng.below(run.rarely) == 0 {
             host.cross(&mut rng, tick);
             found.crossings += 1;
         }
+        let changes = run.set_changes
+            && match host.third {
+                Third::In => runs && rng.below(1_500) == 0,
+                Third::Out => !runs || rng.below(300) == 0,
+                Third::Loads => false,
+            };
+        if changes {
+            let shot = host.change_set(tick);
+            let shot = shot.map(|shot| (host.epochs[2], shot));
+            let late = 1 + u64::from(rng.below(30));
+            number += 1;
+            down.insert((tick + WAY + late, number), Down::Set(shot));
+            found.sets += 1;
+            clean_from = tick + 250;
+        }
         if tick.is_multiple_of(EVERY) {
+            leaves = tick + u64::from(rng.below(3));
+        }
+        if tick == leaves {
             let lost = found.lost;
-            for payload in host.send(tick, &mut found) {
-                let number = down.len() as u64;
-                down.insert(
-                    (
-                        tick + WAY + u64::from(rng.below(run.jitter)),
-                        number + tick * 8,
-                    ),
-                    payload,
-                );
+            for payload in host.send(&mut rng, tick / EVERY * EVERY, &mut found) {
+                number += 1;
+                let arrives = tick + WAY + u64::from(rng.below(run.jitter));
+                down.insert((arrives, number), Down::Datagram(payload));
             }
             if found.lost > lost {
-                clean_from = tick + 250;
+                clean_from = clean_from.max(tick + 250);
             }
         }
         while let Some(entry) = down.first_entry().filter(|entry| entry.key().0 <= tick) {
-            let payload = entry.remove();
-            let cells = Cells::read(&payload).expect("the host's own datagram");
-            newest = newest.max(cells.universe.tick);
-            crossings.receive(&cells.universe.crossings);
-            for piece in &cells.pieces {
-                let count = usize::from(piece.bytes[0]);
-                let ids = piece.bytes[1..=count].iter();
-                let shot = Shot {
-                    tick: cells.universe.tick,
-                    ids: ids.map(|id| SimId(u32::from(*id))).collect(),
-                };
-                let at = CELLS.iter().position(|cell| *cell == piece.cell);
-                let _ = rings[at.expect("one of the cells")].keep(shot);
+            match entry.remove() {
+                Down::Set(None) => rings[2] = None,
+                Down::Set(Some((epoch, shot))) => {
+                    let mut ring = ClientRing::new(epoch, CELL_RING);
+                    let _ = ring.keep(shot);
+                    rings[2] = Some(ring);
+                    loaded.insert(tick + WAY, epoch);
+                }
+                Down::Datagram(payload) => {
+                    let cells = Cells::read(&payload).expect("the host's own datagram");
+                    let at = cells.universe.tick;
+                    newest = newest.max(at);
+                    let run = &cells.universe.crossings;
+                    crossings.receive(run);
+                    let known = host.all.iter().skip(run.first.saturating_sub(1) as usize);
+                    let same = run.entries.iter().zip(known).filter(|(a, b)| a == b);
+                    found.strange += (run.entries.len() - same.count()) as u64;
+                    for piece in &cells.pieces {
+                        let ring = CELLS.iter().position(|cell| *cell == piece.cell);
+                        let ring = &mut rings[ring.expect("one of the cells")];
+                        let Some(ring) = ring.as_mut().filter(|ring| ring.epoch() == piece.epoch)
+                        else {
+                            continue;
+                        };
+                        let count = usize::from(piece.bytes[0]);
+                        let rows = piece.bytes[1..].chunks(2).take(count);
+                        let _ = ring.keep(Shot {
+                            cell: piece.cell,
+                            tick: at,
+                            rows: rows
+                                .map(|row| (SimId(u32::from(row[0])), at - u64::from(row[1])))
+                                .collect(),
+                        });
+                    }
+                }
             }
         }
-        let cells: Vec<_> = CELLS.into_iter().zip(&rings).collect();
+        let cells: Vec<_> = (CELLS.into_iter().zip(&rings))
+            .filter_map(|(cell, ring)| Some((cell, ring.as_ref()?)))
+            .collect();
         let drawn_tick = newest.saturating_sub(BEHIND);
         let confirmed = crossings.confirmed() as usize;
         crossings.advance(&cells, drawn_tick);
-        for crossing in &host.all[confirmed..crossings.confirmed() as usize] {
+        let applied = host.all.iter().take(crossings.confirmed() as usize);
+        for crossing in applied.skip(confirmed) {
             let reached = (cells.iter())
                 .filter(|(cell, _)| [crossing.source, crossing.target].contains(cell))
                 .all(|(_, ring)| ring.newest().is_some_and(|shot| shot.tick >= crossing.tick));
             found.early += u64::from(!reached);
         }
         if !run.deaf.contains(&tick) && rng.below(20) > 0 {
-            up.insert(tick + WAY, crossings.confirmed());
+            let ticks = (rings.each_ref()).map(|ring| Some(ring.as_ref()?.newest()?.tick));
+            up.insert(tick + WAY, (crossings.confirmed(), ticks));
         }
-        if let Some(number) = up.remove(&tick) {
+        if let Some((number, ticks)) = up.remove(&tick) {
             host.list.confirm(number);
+            for (at, tick) in ticks.into_iter().enumerate() {
+                if tick.is_some_and(|tick| host.sent[at].contains_key(&tick)) {
+                    host.confirmed[at] = host.confirmed[at].max(tick);
+                }
+            }
+        }
+        if loaded.remove(&tick) == Some(host.epochs[2]) && host.third == Third::Loads {
+            host.third = Third::In;
         }
         if tick < 100 {
             continue;
         }
         found.frames += 1;
+        let calm = tick > clean_from;
         let mut right = 0;
         for id in (0..run.entities).map(SimId) {
-            let Some(at) = drawn(id, drawn_tick, &crossings, &cells, Shot::has) else {
-                found.missing += 1;
+            let (cell, stay) = host.stay(id, drawn_tick);
+            let in_set = cell != CELLS[2] || host.third == Third::In;
+            let state = |shot: &Shot, id| shot.newest(id, &cells);
+            let at = drawn(id, drawn_tick, &crossings, &cells, state);
+            let Some(at) = at else {
+                // An entity may not be drawn when it is in the third cell
+                // while the player's set changes, or just was.
+                let stays = &host.stays[id.0 as usize];
+                let old = stays.partition_point(|(from, _)| from + 300 < tick);
+                let was_there =
+                    (stays[old.saturating_sub(1)..].iter()).any(|(_, cell)| *cell == CELLS[2]);
+                found.missing += u64::from(in_set && (calm || !run.set_changes || !was_there));
+                right += u32::from(!in_set);
                 continue;
             };
             let ring = cells.iter().find(|(cell, _)| *cell == at.cell);
-            let has = |tick| {
-                ring.and_then(|(_, ring)| ring.get(tick))
-                    .is_some_and(|shot| shot.has(id))
+            let shown = |tick| {
+                let shot = ring.and_then(|(_, ring)| ring.get(tick))?;
+                shot.newest(id, &cells)
             };
-            found.absent += u64::from(!has(at.tick) || at.next.is_some_and(|next| !has(next)));
+            let now = shown(at.tick);
+            let next = at.next.map(shown);
+            found.absent += u64::from(now.is_none() || next.is_some_and(|next| next <= now));
             // Every entity goes one step in each tick, so its place is the
-            // tick, and between two snapshots it is the drawn tick.
-            let place = if at.next.is_some() {
-                drawn_tick
-            } else {
-                at.tick
+            // tick of its state, and between two states it is the drawn tick.
+            let place = match at.next {
+                Some(_) => drawn_tick,
+                None => now.unwrap_or(0),
             };
             let before = std::mem::replace(&mut places[id.0 as usize], place);
             found.back += u64::from(place < before);
             found.furthest = found.furthest.max(before.saturating_sub(place));
-            let (cell, stay) = host.stay(id, drawn_tick);
             // A stay between two sends is in no snapshot.
             let sent = stay.start.next_multiple_of(EVERY) < stay.end;
-            right += u32::from(cell == at.cell);
-            if sent && tick > clean_from {
+            right += u32::from(in_set && cell == at.cell);
+            if sent && calm {
                 found.compared += 1;
-                found.elsewhere += u64::from(cell != at.cell);
+                found.elsewhere += u64::from(!in_set || cell != at.cell);
             }
         }
-        found.settled = right == run.entities && host.list.listed().count() == 0;
+        found.settled = right == run.entities && host.list.listed(u64::MAX).count() == 0;
     }
     found
+}
+
+/// A crossing after the snapshot of a datagram. The host's world went on
+/// while the datagram was made.
+fn later_crossing(probes: &mut Probes) {
+    let mut list = CrossingList::default();
+    for (tick, entity) in [(98, 1), (102, 2)] {
+        let crossing = Crossing {
+            tick,
+            source: CELLS[0],
+            target: CELLS[1],
+            entity: SimId(entity),
+            portal: None,
+        };
+        list.add(crossing, |_| true);
+    }
+    // What a client reads in the datagram of `tick`, and what it confirms
+    // when it has both cells up to that tick.
+    let mut crossings = ClientCrossings::default();
+    let mut rings = [CELLS[0], CELLS[1]].map(|cell| (cell, ClientRing::<Shot>::new(1, 8)));
+    let mut told = |tick| {
+        let universe = UniversePart {
+            tick,
+            crossings: list.run(tick),
+            ..UniversePart::default()
+        };
+        let mut bytes = Vec::new();
+        universe.put(&mut bytes);
+        let run = Cells::read(&bytes).expect("the host's own datagram");
+        let run = run.universe.crossings;
+        crossings.receive(&run);
+        for (cell, ring) in &mut rings {
+            let _ = ring.keep(Shot {
+                cell: *cell,
+                tick,
+                rows: Vec::new(),
+            });
+        }
+        let cells = rings.each_ref().map(|(cell, ring)| (*cell, ring));
+        crossings.advance(&cells, 0);
+        let ticks: Vec<u64> = run.entries.iter().map(|crossing| crossing.tick).collect();
+        (ticks, list.listed(tick).count(), crossings.confirmed())
+    };
+    let found = [told(100), told(104)];
+    probes.check(
+        "crossings: one that is newer than the datagram",
+        "the datagram of tick 100 does not have the crossing of tick 102, and the client does not confirm it; the datagram of tick 104 has it with its own tick",
+        found == [(vec![98], 1, 1), (vec![98, 102], 2, 2)],
+        format!("ticks, listed crossings, confirmed: {found:?}"),
+    );
 }
 
 /// Lists with any numbers, ticks and cells, as a hostile host can send them,
@@ -413,14 +659,17 @@ fn hostile_lists(probes: &mut Probes) {
             next = end.min(u64::MAX - 100);
         }
         let tick = u64::from(at);
-        let ids = vec![SimId(rng.below(9))];
-        let _ = ring.keep(Shot { tick, ids });
+        let _ = ring.keep(Shot {
+            cell: CellId(4),
+            tick,
+            rows: vec![(SimId(rng.below(9)), tick)],
+        });
         let cells = [(CellId(rng.below(3)), &ring), (CellId(4), &ring)];
         crossings.advance(&cells, tick.saturating_sub(4));
         most = most.max(crossings.entities().count());
         back += u32::from(crossings.confirmed() < confirmed);
         let first = crossings.entities().next();
-        let _ = first.and_then(|id| drawn(id, tick, &crossings, &cells, Shot::has));
+        let _ = first.and_then(|id| drawn(id, tick, &crossings, &cells, Shot::row));
         list.add(
             Crossing {
                 tick,
@@ -431,7 +680,7 @@ fn hostile_lists(probes: &mut Probes) {
             },
             |_| true,
         );
-        listed = listed.max(list.listed().count());
+        listed = listed.max(list.listed(tick).count());
         if rng.below(5_000) == 0 {
             list.confirm(number(&mut rng));
         }
@@ -447,9 +696,10 @@ fn hostile_lists(probes: &mut Probes) {
 /// One rule of the drawing. The entity is `SimId(5)`.
 struct Case {
     name: &'static str,
-    /// The snapshots that the client has: cell, tick, and whether the entity
-    /// is in it. A cell without a snapshot here is not in the player's set.
-    shots: &'static [(u32, u64, bool)],
+    /// The snapshots that the client has: cell, tick, and the tick of the
+    /// newest state that it shows of the entity, or 0 when it does not have
+    /// it. A cell without a snapshot here is not in the player's set.
+    shots: &'static [(u32, u64, u64)],
     /// Tick, source and target.
     crossings: &'static [(u64, u32, u32)],
     at: u64,
@@ -460,7 +710,7 @@ struct Case {
 const CASES: &[Case] = &[
     Case {
         name: "both cells arrived, before the crossing",
-        shots: &[(1, 10, true), (1, 14, false), (2, 10, false), (2, 14, true)],
+        shots: &[(1, 10, 10), (1, 14, 0), (2, 10, 0), (2, 14, 14)],
         crossings: &[(12, 1, 2)],
         at: 11,
         expected: Some((1, 10, None)),
@@ -468,11 +718,11 @@ const CASES: &[Case] = &[
     Case {
         name: "both cells arrived, after the crossing",
         shots: &[
-            (1, 10, true),
-            (1, 14, false),
-            (2, 10, false),
-            (2, 14, true),
-            (2, 18, true),
+            (1, 10, 10),
+            (1, 14, 0),
+            (2, 10, 0),
+            (2, 14, 14),
+            (2, 18, 18),
         ],
         crossings: &[(12, 1, 2)],
         at: 15,
@@ -480,57 +730,66 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "the first cell is lost",
-        shots: &[(1, 10, true), (2, 10, false), (2, 14, true), (2, 18, true)],
+        shots: &[(1, 10, 10), (2, 10, 0), (2, 14, 14), (2, 18, 18)],
         crossings: &[(12, 1, 2)],
         at: 16,
         expected: Some((1, 10, None)),
     },
     Case {
         name: "the second cell is lost",
-        shots: &[
-            (1, 10, true),
-            (1, 14, false),
-            (1, 18, false),
-            (2, 10, false),
-        ],
+        shots: &[(1, 10, 10), (1, 14, 0), (1, 18, 0), (2, 10, 0)],
         crossings: &[(12, 1, 2)],
         at: 16,
         expected: Some((1, 10, None)),
     },
     Case {
         name: "the entity went back before the second cell arrived",
-        shots: &[(1, 10, true), (1, 18, true), (2, 10, false), (2, 18, false)],
+        shots: &[(1, 10, 10), (1, 18, 18), (2, 10, 0), (2, 18, 0)],
         crossings: &[(12, 1, 2), (15, 2, 1)],
         at: 13,
         expected: Some((1, 10, None)),
     },
     Case {
         name: "the second cell left the player's set",
-        shots: &[(1, 10, true), (1, 14, false)],
+        shots: &[(1, 10, 10), (1, 14, 0)],
         crossings: &[(12, 1, 2)],
         at: 15,
         expected: None,
     },
     Case {
         name: "the entity is gone from the second cell",
-        shots: &[(1, 10, true), (1, 18, false), (2, 14, true), (2, 18, false)],
+        shots: &[(1, 10, 10), (1, 18, 0), (2, 14, 14), (2, 18, 0)],
         crossings: &[(12, 1, 2)],
         at: 19,
         expected: None,
     },
     Case {
         name: "a crossing that no datagram listed",
-        shots: &[(1, 10, true), (2, 10, false), (2, 14, true)],
+        shots: &[(1, 10, 10), (2, 10, 0), (2, 14, 14)],
         crossings: &[],
         at: 15,
         expected: Some((2, 14, None)),
     },
     Case {
         name: "in two cells at the same tick without a listed crossing",
-        shots: &[(1, 10, true), (1, 14, true), (2, 10, false), (2, 14, true)],
+        shots: &[(1, 10, 10), (1, 14, 14), (2, 10, 0), (2, 14, 14)],
         crossings: &[],
         at: 15,
         expected: Some((2, 14, None)),
+    },
+    Case {
+        name: "a row that waits is no place to go to",
+        shots: &[(1, 10, 10), (1, 14, 10), (1, 18, 10), (1, 22, 22)],
+        crossings: &[],
+        at: 11,
+        expected: Some((1, 10, Some(22))),
+    },
+    Case {
+        name: "a row that waits, and no newer one",
+        shots: &[(1, 10, 10), (1, 14, 10), (1, 18, 10)],
+        crossings: &[],
+        at: 15,
+        expected: Some((1, 14, None)),
     },
 ];
 
@@ -539,10 +798,14 @@ fn cases(probes: &mut Probes) {
     let mut wrong = Vec::new();
     for case in CASES {
         let mut rings: BTreeMap<CellId, ClientRing<Shot>> = BTreeMap::new();
-        for (cell, tick, has) in case.shots {
+        for (cell, tick, since) in case.shots {
             let ring = (rings.entry(CellId(*cell))).or_insert_with(|| ClientRing::new(1, 8));
-            let ids = has.then_some(entity).into_iter().collect();
-            let _ = ring.keep(Shot { tick: *tick, ids });
+            let row = (*since > 0).then_some((entity, *since));
+            let _ = ring.keep(Shot {
+                cell: CellId(*cell),
+                tick: *tick,
+                rows: row.into_iter().collect(),
+            });
         }
         let cells: Vec<_> = rings.iter().map(|(cell, ring)| (*cell, ring)).collect();
         let entries = (case.crossings.iter())
@@ -557,7 +820,7 @@ fn cases(probes: &mut Probes) {
         let mut crossings = ClientCrossings::default();
         crossings.receive(&CrossingRun { first: 1, entries });
         crossings.advance(&cells, 0);
-        let found = drawn(entity, case.at, &crossings, &cells, Shot::has);
+        let found = drawn(entity, case.at, &crossings, &cells, Shot::row);
         let expected = case.expected.map(|(cell, tick, next)| Drawn {
             cell: CellId(cell),
             tick,
