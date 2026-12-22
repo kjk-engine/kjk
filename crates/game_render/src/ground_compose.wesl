@@ -154,14 +154,56 @@ fn ground_value_noise(p: vec2<f32>) -> f32 {
     let cell = floor(p);
     let f = p - cell;
     let u = f * f * (3.0 - 2.0 * f);
-    let a = ground_hash(cell);
-    let b = ground_hash(cell + vec2<f32>(1.0, 0.0));
-    let c = ground_hash(cell + vec2<f32>(0.0, 1.0));
-    let d = ground_hash(cell + vec2<f32>(1.0, 1.0));
+    let at = vec2<i32>(cell);
+    let a = ground_hash(at);
+    let b = ground_hash(at + vec2<i32>(1, 0));
+    let c = ground_hash(at + vec2<i32>(0, 1));
+    let d = ground_hash(at + vec2<i32>(1, 1));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
-fn ground_hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+// fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453) in whole numbers. In
+// floats, a card may round the same corner differently from two neighbouring
+// cells, which breaks the noise into squares, and each card's sine gives
+// another pattern. The steps below round where Apple's floats do, so they
+// keep the pattern that the ground's looks were tuned on.
+fn ground_hash(cell: vec2<i32>) -> f32 {
+    // The angle: x its whole part, y the rest in steps of 2^-17.
+    let m = abs(cell.x) * 13107;
+    var t = ground_hash_round(vec2<i32>(abs(cell.x) * 127 + (m >> 17u), m & 131071));
+    t *= select(1, -1, cell.x < 0);
+    let n = cell.y * 11469;
+    t += vec2<i32>(cell.y * 311 + (n >> 14u), (n & 16383) << 3u);
+    t = vec2<i32>(t.x + (t.y >> 17u), t.y & 131071);
+    let below = t.x < 0;
+    if below { t = vec2<i32>(-t.x - select(0, 1, t.y > 0), (-t.y) & 131071); }
+    t = ground_hash_round(t);
+    // In steps of 2^-32 of a turn, then folded to a quarter turn each way.
+    let turn = t.x * 683565276 - (((t.x >> 4u) * 1735) >> 8u) + t.y * 5215 + ((t.y * 97) >> 9u);
+    var q = turn;
+    if turn > 1073741824 || turn < -1073741824 { q = bitcast<i32>(2147483648u - bitcast<u32>(turn)); }
+    let w = ground_hash_times(q, q);
+    // The sine's polynomial, in steps of 2^-30.
+    var s = 161938;
+    s = ground_hash_times(s, w) - 5016758;
+    s = ground_hash_times(s, w) + 85564848;
+    s = ground_hash_times(s, w) - 693597874;
+    s = ground_hash_times(s, w) + 1686629673;
+    s = ground_hash_times(s, q) * select(1, -1, below);
+    return f32((s * 43758 + (s >> 6u) * 35) & 1073741823) / 1073741824.0;
+}
+// The product of two numbers in steps of 2^-30.
+fn ground_hash_times(a: i32, b: i32) -> i32 {
+    let x = a >> 15u;
+    let y = b >> 15u;
+    return x * y + (((a & 32767) * y) >> 15u) + (((b & 32767) * x) >> 15u);
+}
+// Rounds a positive angle to the 24 bits of a float, a half to the even side.
+fn ground_hash_round(v: vec2<i32>) -> vec2<i32> {
+    let n = u32(clamp(firstLeadingBit(max(v.x, 1)) - 6, 0, 17));
+    let c = (u32(v.x) << 17u) | u32(v.y);
+    let r = select(c, ((c + ((1u << n) >> 1u) - 1u + ((c >> n) & 1u)) >> n) << n, n > 0u);
+    let low = v.y + bitcast<i32>(r - c);
+    return vec2<i32>(v.x + (low >> 17u), low & 131071);
 }
 // Fade a layer in as its mask rises above the sampling threshold.
 // A tall moss texel can otherwise appear at full height in one step.
