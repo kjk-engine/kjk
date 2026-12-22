@@ -130,18 +130,43 @@ pub struct ReplyInput {
     wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
-    host_only: Option<(Line, Vec<bool>)>,
+    host_only: Option<(Offer, Vec<bool>)>,
 }
 
 /// A line: its conversation, and when it was shown.
 type Line = (u32, u64);
 
+/// The replies a line offers: the line, and the replies themselves. A line
+/// is shown with none and offers them once it has played, or once a party
+/// member it waited on is free, so what is worked out for its replies is
+/// worked out anew when they change.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Offer {
+    line: Line,
+    replies: Vec<u32>,
+}
+
+impl Offer {
+    pub(crate) fn of(talk: &Conversation) -> Offer {
+        Offer {
+            line: (talk.id, talk.shown_ms),
+            replies: talk.replies.clone(),
+        }
+    }
+
+    /// Whether `talk` still offers these.
+    pub(crate) fn is(&self, talk: &Conversation) -> bool {
+        self.line == (talk.id, talk.shown_ms) && self.replies == talk.replies
+    }
+}
+
 impl ReplyInput {
     /// The replies of the line `talk` shows that this player only points
-    /// at, as last worked out for it (`answer` works it out once a line).
+    /// at, as last worked out for them (`answer` works it out once an
+    /// offer).
     fn host_only(&self, talk: &Conversation) -> &[bool] {
         match &self.host_only {
-            Some((line, only)) if *line == (talk.id, talk.shown_ms) => only,
+            Some((offer, only)) if offer.is(talk) => only,
             _ => &[],
         }
     }
@@ -660,7 +685,7 @@ fn words(
 /// (`Snapshot::takes_story`: the conversation's player, or the host); else
 /// the story's (`dialogue::story`), and every one for a seat with no body
 /// (watching).
-fn host_only(
+pub(crate) fn host_only(
     talk: &Conversation,
     snapshot: &Snapshot,
     seat: sim::Seat,
@@ -742,6 +767,14 @@ fn requests(
         asks: asking
             .iter()
             .map(|talk| (name(talk.asking), name(talk.owner)))
+            .collect(),
+        computers: asking
+            .iter()
+            .map(|talk| {
+                (swap.level.scripts())
+                    .and_then(|library| library.dialogue(&talk.dialog))
+                    .is_some_and(|dlg| dlg.kind == fmt_odyssey::dlg::Kind::Computer)
+            })
             .collect(),
         accept: map.shown(KeyAction::AcceptCall),
         end: map.shown(KeyAction::EndCall),
@@ -1365,13 +1398,12 @@ fn answer(
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
     let talk = shown(snapshot, own.0, watching.0);
     let active = talk.is_some();
-    // The line's replies this player only points at, once a line.
+    // The line's replies this player only points at, once an offer.
     let shared = snapshot.seats() > 1;
-    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared) {
-        let line = (talk.id, talk.shown_ms);
-        if input.host_only.as_ref().is_none_or(|(of, _)| *of != line) {
-            input.host_only = Some((line, host_only(talk, snapshot, own.0, swap)));
-        }
+    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared)
+        && (input.host_only.as_ref()).is_none_or(|(offer, _)| !offer.is(talk))
+    {
+        input.host_only = Some((Offer::of(talk), host_only(talk, snapshot, own.0, swap)));
     }
     if active != input.active {
         input.active = active;
