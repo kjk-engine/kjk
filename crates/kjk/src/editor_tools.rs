@@ -82,8 +82,9 @@ pub(crate) struct DetailBakeArgs {
     #[arg(long)]
     pub(crate) game: Option<String>,
     /// The fitted lights to bake from: a file the game writes when
-    /// KJK_FITTED_DUMP names it. Every bake needs it
-    #[arg(long, required_unless_present_any = ["fingerprint", "stamp"])]
+    /// KJK_FITTED_DUMP names it. Every bake needs it, and a bake that
+    /// stays open (--serve) takes it with each request
+    #[arg(long, required_unless_present_any = ["fingerprint", "stamp", "serve", "bake_settings"])]
     pub(crate) lights: Option<std::path::PathBuf>,
     /// The bake always runs on the graphics card. The flag is still
     /// taken, so older command lines keep working
@@ -159,6 +160,52 @@ pub(crate) struct DetailBakeArgs {
     /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
     #[arg(long, default_value_t = 0.0)]
     pub(crate) ambient_floor: f32,
+    /// With --sun, the sky's brightness at the horizon over its
+    /// brightness straight up. It is 1 when left out, and the sky then has
+    /// one brightness. The standard overcast sky is 0.33. Over 1, the low
+    /// sky is the brightest
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_horizon: f32,
+    /// With --sun, the reach of the lit mist in metres. A sky ray that
+    /// meets a surface far away still brings the light of the mist on its
+    /// way. It is 0 when left out, and there is then no mist
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_mist: f32,
+    /// With --sun, the least share of the sky's light that a sky ray
+    /// brings to a floor when it meets a surface. It is at most 2, and 0
+    /// when left out. Walls and roofs take the share --sky-least-walls of
+    /// it
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least: f32,
+    /// With --sun, the share of --sky-least that a wall or a roof takes.
+    /// It is 0 when left out, and walls and roofs then take none
+    #[arg(long, default_value_t = 0.0)]
+    pub(crate) sky_least_walls: f32,
+    /// With --sun and --sky-mist, how bright the lit mist is against the
+    /// sky. It is 1 when left out, and the mist is then as bright as the
+    /// sky
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_mist_gain: f32,
+    /// With --sun and --sky-least, the least share lights a texel but adds
+    /// nothing to its main light's direction in the directional lightmaps
+    #[arg(long)]
+    pub(crate) sky_least_undirected: bool,
+    /// With --sun, no room counts as under a roof. A floor that sees
+    /// little sky then takes only that sky and the light that bounces in
+    #[arg(long)]
+    pub(crate) open_sky: bool,
+    /// The rooms that are the area's sky, by their model's name, with
+    /// commas or spaces between. They are not baked and block no ray
+    #[arg(long)]
+    pub(crate) sky_rooms: Option<String>,
+    /// With --sun, how many times the sun's and the sky's light bounces,
+    /// at least 1. It is 3 when left out
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) sky_bounces: Option<u32>,
+    /// With --sun, what each bounce of the sun's and the sky's light
+    /// keeps over what the surfaces' colours keep. It is 1 when left out
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) sky_bounce_gain: f32,
     /// Bake nothing. Print the fingerprint of each of the module's
     /// areas in the game files as they are now: the format, and the
     /// digests of the rooms and of the placeables. The game compares it
@@ -172,6 +219,45 @@ pub(crate) struct DetailBakeArgs {
     /// bake that does not fit them
     #[arg(long)]
     pub(crate) stamp: Option<std::path::PathBuf>,
+    /// Hold each room to a share of its own level, which this bake works
+    /// out from the stored lightmaps as a first bake reports it: original,
+    /// lit or live. It takes the place of a first bake and --levels
+    #[arg(long)]
+    pub(crate) levels_of: Option<String>,
+    /// With --levels-of, the share of each room's level the bake aims at.
+    /// It is 1 when left out
+    #[arg(long, default_value_t = 1.0)]
+    pub(crate) share: f32,
+    /// With --levels-of, the most any room aims at. When it is left out,
+    /// there is no most
+    #[arg(long)]
+    pub(crate) ceiling: Option<f32>,
+    /// With --levels-of, the file the rooms' aims are written to, as a
+    /// levels file for --levels
+    #[arg(long)]
+    pub(crate) levels_out: Option<std::path::PathBuf>,
+    /// Keep the bounces' light fields on the graphics card from one
+    /// bounce to the next. The fill of their holes and their smoothing run
+    /// there too, with the same rules as on the CPU
+    #[arg(long)]
+    pub(crate) gpu_fields: bool,
+    /// Bake set b alone, as the editor shows it. The bake then writes no
+    /// set a and no probes as text, and it compresses its files the
+    /// fastest way. Set b holds the same texels as a whole bake's
+    #[arg(long)]
+    pub(crate) b_only: bool,
+    /// Bake nothing. Print the module's bake settings as kjk Studio reads
+    /// them, one setting a line. They come from the [bake] table of the
+    /// area's light file, in a mod of the profile, or else from the
+    /// module's entry in this file, data/lights/bake.toml.
+    /// tools/light-kinds/bake.sh reads them
+    #[arg(long, value_name = "BAKE_TOML")]
+    pub(crate) bake_settings: Option<std::path::PathBuf>,
+    /// Stay open for the module and bake once for each request on the
+    /// input, reusing what did not change. --lights, --out, --levels and
+    /// --levels-out come with each request (`detail_bake::serve`)
+    #[arg(long)]
+    pub(crate) serve: bool,
     /// The folder the files are written to
     #[arg(long, default_value_os_t = detail_bake::default_out())]
     pub(crate) out: std::path::PathBuf,
@@ -180,8 +266,13 @@ pub(crate) struct DetailBakeArgs {
 /// Runs `kjk detail-bake`.
 pub(crate) fn detail_bake(
     args: DetailBakeArgs,
-    profile: Option<&kjk_game::profile::LoadedProfile>,
+    profile_path: Option<&std::path::Path>,
 ) -> ExitCode {
+    let profile = match crate::cli_profile::load_flag(profile_path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let profile = profile.as_deref();
     let DetailBakeArgs {
         module,
         game,
@@ -203,10 +294,36 @@ pub(crate) fn detail_bake(
         placeables,
         placeable_light,
         ambient_floor,
+        sky_horizon,
+        sky_mist,
+        sky_least,
+        sky_least_walls,
+        sky_mist_gain,
+        sky_least_undirected,
+        open_sky,
+        sky_rooms,
+        sky_bounces,
+        sky_bounce_gain,
         fingerprint,
         stamp,
+        levels_of,
+        share,
+        ceiling,
+        levels_out,
+        gpu_fields,
+        b_only,
+        serve,
+        bake_settings,
         out,
     } = args;
+    if let Some(bake_toml) = bake_settings {
+        return detail_bake::print_bake_settings(
+            &discover(),
+            &module,
+            (game.as_deref(), profile),
+            &bake_toml,
+        );
+    }
     if fingerprint || stamp.is_some() {
         return detail_bake::fingerprint(&discover(), &module, game.as_deref(), profile, stamp.as_deref());
     }
@@ -241,6 +358,12 @@ pub(crate) fn detail_bake(
                 sky: three(6),
                 second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
                 width,
+                horizon: sky_horizon,
+                mist: sky_mist.max(0.0),
+                least: sky_least.clamp(0.0, 2.0),
+                least_walls: sky_least_walls.clamp(0.0, 1.0),
+                mist_gain: sky_mist_gain.clamp(0.0, 8.0),
+                least_undirected: sky_least_undirected,
             })
         }
         Some(_) => {
@@ -248,10 +371,31 @@ pub(crate) fn detail_bake(
             return ExitCode::from(2);
         }
     };
-    let Some(lights) = lights else {
-        eprintln!("detail-bake: give the fitted lights with --lights");
-        return ExitCode::from(2);
+    let lights = match lights {
+        Some(lights) => lights,
+        None if serve => std::path::PathBuf::new(),
+        None => {
+            eprintln!("detail-bake: give the fitted lights with --lights");
+            return ExitCode::from(2);
+        }
     };
+    let levels_of = match levels_of.as_deref().map(|name| (name, detail_bake::LevelKind::named(name))) {
+        None => None,
+        Some((_, Some(of))) => Some(detail_bake::LevelsOf {
+            of,
+            share,
+            ceiling,
+            out: levels_out,
+        }),
+        Some((other, None)) => {
+            eprintln!("--levels-of: give original, lit or live, not {other}");
+            return ExitCode::from(2);
+        }
+    };
+    if levels_of.is_some() && levels.is_some() {
+        eprintln!("detail-bake: give --levels or --levels-of, not both");
+        return ExitCode::from(2);
+    }
     let options = detail_bake::GpuOptions {
         probe,
         levels,
@@ -272,7 +416,26 @@ pub(crate) fn detail_bake(
         placeables: placeables || placeable_light,
         placeable_light,
         ambient_floor,
+        open_sky,
+        sky_rooms: (sky_rooms.iter())
+            .flat_map(|names| names.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|name| !name.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        sky_bounces: sky_bounces.map(|count| count as usize),
+        sky_bounce_gain,
+        levels_of,
+        gpu_fields,
+        b_only,
     };
+    if serve {
+        return detail_bake::serve(
+            &discover(),
+            &module,
+            (game.as_deref(), profile_path),
+            &options,
+        );
+    }
     detail_bake::run(
         &discover(),
         &module,

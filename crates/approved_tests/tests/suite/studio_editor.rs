@@ -3,7 +3,7 @@
 //! install.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ use studio_core::launch::{
 };
 use studio_core::levels;
 use studio_core::nav;
-use studio_core::project::{Project, TestPlayMode};
+use studio_core::project::{self, Project, TestPlayMode};
 use studio_core::recover;
 use studio_core::scripts;
 use studio_core::settings::{self, AreaChange};
@@ -3008,6 +3008,71 @@ hash = "jkl"
 /// `take` restoring `kind_originals` (findings 44, 45), `clip::paste` range
 /// validation (finding 70), and mixed-case template cleanup (finding 66).
 /// No installs.
+/// `studio_core::project::keep_bake` copies every file of a bake that the
+/// game reads into the project, and no other. A bake kept later takes the
+/// place of the whole one before. A bake with no lightmap is refused, and
+/// the bake kept before stays as it was.
+#[test]
+fn studio_keeps_a_whole_bake() {
+    let root = temp_dir("keep-bake");
+    let bake = |name: &str, files: &[&str]| {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).expect("create the bake's folder");
+        for file in files {
+            std::fs::write(folder.join(file), name).expect("write a bake file");
+        }
+        folder
+    };
+    let names = |folder: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("read the kept bake")
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let read_by_the_game = [
+        "fill.txt",
+        "fingerprint.txt",
+        "floor.txt",
+        "lm0.dir.png",
+        "lm0.klm",
+        "lm1.png",
+        "placeables.txt",
+        "probes-hybrid.bin",
+        "probes-hybrid.txt",
+        "props.txt",
+        "stored.txt",
+        "unlit.txt",
+    ];
+    let whole = bake(
+        "whole",
+        &[&read_by_the_game[..], &["detail-bake.txt", "bake.toml"]].concat(),
+    );
+    let later = bake("later", &["lm1.klm", "fingerprint.txt"]);
+    let unlit = bake("unlit", &["fill.txt", "lm0.dir.png"]);
+    let project = root.join("project");
+    let keep = |shown: &Path| project::keep_bake(shown, &project, "DANM13");
+
+    let kept = project.join("bakes").join("danm13");
+    assert_eq!(keep(&whole), Ok((kept.clone(), 2)));
+    assert_eq!(names(&kept), read_by_the_game);
+    assert_eq!(keep(&later), Ok((kept.clone(), 1)));
+    assert!(keep(&unlit).is_err(), "a bake with no lightmap");
+    assert!(keep(&kept).is_err(), "the kept bake itself");
+    assert_eq!(names(&kept), ["fingerprint.txt", "lm1.klm"]);
+    assert_eq!(
+        std::fs::read_to_string(kept.join("lm1.klm")).unwrap(),
+        "later"
+    );
+    assert_eq!(
+        names(&project.join(".kjk-studio").join("bakes")),
+        [""; 0],
+        "the copy leaves nothing behind"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn studio_command_bus_parity_and_batch_undo() {
     approved_tests::init_stage_plugins();

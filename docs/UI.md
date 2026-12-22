@@ -684,7 +684,10 @@ of more than one seat:
   while a guest asks the host in, each "Carth asks you to join:
   Garouk", then "Y: accept   N: end" in the highlight colour, the bound
   keys named (key mapping "Accept a join request" Y, "End a join
-  request" N). It stands in the top bar's bottom right corner while the
+  request" N). A guest at a computer needs the host for one reply only,
+  so its card reads "Carth asks you to approve a choice: Terminal", then
+  "Y: approve   N: decline". It stands in the top bar's bottom right
+  corner while the
   host walks, under the top bar while the host talks, never wider than
   half the replies, on a black backing. The keys answer the first
   guest asking (`Action::Request`) while no screen is open; while an

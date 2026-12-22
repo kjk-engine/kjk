@@ -207,6 +207,58 @@ impl BakeSource {
     }
 }
 
+/// A file inside one of the profile's mods: its mod and its path there.
+#[derive(Clone, Debug)]
+pub struct ModFileRef {
+    pub source: ModSource,
+    pub path: String,
+}
+
+impl ModFileRef {
+    /// The file's bytes, read with a packed mod's limit for one entry.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        self.source
+            .read_file(&self.path, MAX_ENTRY_UNCOMPRESSED as u64)
+    }
+
+    /// A value that changes when the file changes. For a file on disk it is
+    /// its size and the time it last changed. For a file in a packed mod it
+    /// is the digest of the whole packed mod.
+    pub fn revision(&self) -> FileRevision {
+        match &self.source {
+            ModSource::Dir(root) => {
+                let meta = std::fs::metadata(root.join(&self.path)).ok();
+                FileRevision::OnDisk(
+                    meta.as_ref().map(std::fs::Metadata::len),
+                    meta.and_then(|meta| meta.modified().ok()),
+                )
+            }
+            ModSource::Archive(archive) => FileRevision::Packed(archive.mod_digest()),
+        }
+    }
+
+    /// Where the file is, for the log. A file in a packed mod names the
+    /// packed mod's file, so two packed mods never give the same label.
+    pub fn label(&self) -> String {
+        match &self.source {
+            ModSource::Dir(root) => root.join(&self.path).display().to_string(),
+            ModSource::Archive(archive) => match archive.source_path() {
+                Some(packed) => format!("{} in the packed mod {}", self.path, packed.display()),
+                None => format!("{} in a packed mod", self.path),
+            },
+        }
+    }
+}
+
+/// What `ModFileRef::revision` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileRevision {
+    /// A file on disk: its size and the time it last changed.
+    OnDisk(Option<u64>, Option<std::time::SystemTime>),
+    /// A file in a packed mod: the digest of the packed mod.
+    Packed([u8; 32]),
+}
+
 /// Merged Studio level data for one opened install.
 #[derive(Clone, Default)]
 pub struct LevelData {
@@ -238,6 +290,9 @@ pub struct LevelData {
     map_provider: Option<Arc<map_build::MapProvider>>,
     /// Diagnostics noted while reading solid Jedi Academy prop meshes.
     pub notes: Vec<String>,
+    /// The profile's mods, in load order, which the remaster systems read
+    /// their files from (`area_data`).
+    pub mods: Vec<ModSource>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -262,6 +317,7 @@ impl LevelData {
         // is missing, naming the mod clearly.
         crate::installs::check_ja_assets_requirement(solved_mods, ja.is_some())?;
 
+        let mut mods: Vec<ModSource> = Vec::new();
         let mut area_layers: BTreeMap<String, Vec<(String, AreaFile)>> = BTreeMap::new();
         let mut map_layers: BTreeMap<String, Vec<(String, MapFile)>> = BTreeMap::new();
         let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
@@ -271,6 +327,7 @@ impl LevelData {
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
             let source = sources.get(&solved.root)?;
+            mods.push(source.clone());
 
             // `areas/<module>.toml`
             for (rel, text) in source.texts("areas", ".toml", false)? {
@@ -463,6 +520,7 @@ impl LevelData {
             ja_level_digests: BTreeMap::new(),
             map_provider: None,
             notes: Vec::new(),
+            mods,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };

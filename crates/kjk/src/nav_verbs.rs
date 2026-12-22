@@ -135,25 +135,26 @@ pub fn nav(
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     };
+    // As the session bakes an area (`session::build_area`).
+    let bake = || {
+        let mut mesh = NavMesh::build_unmeasured(
+            &walkable,
+            sim::walk::CLEARANCE * UNIT,
+            rules::walking::walkmesh::RADIUS_M,
+            collision::nav::SEAM_RISE,
+        );
+        let tagged = mesh.mark_measured(
+            &loaded.collision.level,
+            collision::nav::SEAM_RISE,
+            &is_placeable,
+        );
+        let obstacles = mesh.add_obstacles(&unwalkable);
+        (mesh, tagged, obstacles)
+    };
     let started = Instant::now();
-    let mut mesh = NavMesh::build_with_walk_radius(
-        &walkable,
-        sim::walk::CLEARANCE * UNIT,
-        rules::walking::walkmesh::RADIUS_M,
-    );
-    let tagged = mesh.mark(&loaded.collision.level);
-    mesh.compute_clearance(&is_placeable);
-    let obstacles = mesh.add_obstacles(&unwalkable);
+    let (mesh, tagged, obstacles) = bake();
     let bake_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut again = NavMesh::build_with_walk_radius(
-        &walkable,
-        sim::walk::CLEARANCE * UNIT,
-        rules::walking::walkmesh::RADIUS_M,
-    );
-    again.mark(&loaded.collision.level);
-    again.compute_clearance(&is_placeable);
-    again.add_obstacles(&unwalkable);
-    let again = again.digest();
+    let again = bake().0.digest();
     let digest = mesh.digest();
     let same = digest == again;
     let mut ja_ref = NavMesh::build_ja_only(&walkable, sim::walk::CLEARANCE * UNIT);

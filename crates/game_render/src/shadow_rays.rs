@@ -170,7 +170,7 @@ impl Plugin for ShadowRaysPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        if !kjk_game::render_options::available() || !compute_shadow_rays_enabled() {
+        if !kjk_game::render_options::available() {
             return;
         }
         crate::shaders::SHADOW_RAYS.load(app);
@@ -178,8 +178,20 @@ impl Plugin for ShadowRaysPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        // `OdysseyMaterial::as_bind_group` binds the output buffer on every card
+        // with ray queries, so the buffer is made even when the pass is off.
+        // Without it no material is ever ready, and the world draws black.
+        render_app.add_systems(RenderStartup, init);
+        if !compute_shadow_rays_enabled() {
+            return;
+        }
         render_app
-            .add_systems(RenderStartup, init)
+            // `ensure_output_buffer` reads the capacity from the first frame.
+            // Without a copy here, extraction adds the resource through
+            // commands, and Bevy applies those commands in the same set as
+            // `ensure_output_buffer`, in no fixed order, so the first frame
+            // could panic. With the copy, extraction updates it in place.
+            .init_resource::<ShadowRaysCapacity>()
             .add_systems(
                 Render,
                 ensure_output_buffer.in_set(RenderSystems::ExtractCommands),

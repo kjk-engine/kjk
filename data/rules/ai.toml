@@ -390,7 +390,7 @@ value = 200.0
 unit = "HP"
 range = [1.0, 2000.0]
 summary = "When a creature judges a new enemy, {ai.blades.rating.health_full:bare} vitality points count as full health. A creature that has all of its vitality also counts as at full health, even if its maximum is lower."
-source = "JA: a Jedi NPC's rating of a new enemy. The share is ours: early characters have about 30 vitality points, and rated themselves too weak to attack (playtest of 2026-12-21)."
+source = "JA: a Jedi NPC's rating of a new enemy. The share is ours: early characters have about 30 vitality points, and rated themselves too weak to attack (playtest of 2026-12-21)"
 see = "sim::combat::pace::Pace::rate"
 
 [blades.rating.gun_far_health_min]
