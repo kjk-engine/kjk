@@ -16,11 +16,16 @@ use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind};
 /// into, so that those behind the camera are not drawn.
 const COLUMNS: usize = 960;
 const PIECES: usize = 16;
-/// How much wider each ring is than the one inside it.
-const RING_GROWS: f32 = 1.018;
-/// The same where the rock begins, whose cliffs need finer rings.
-const ROCK_RING_GROWS: f32 = 1.007;
-const ROCK_RINGS_M: [f32; 2] = [2300.0, 4300.0];
+/// Where the land's outer belt begins, which has twice the columns, as the
+/// cliffs of the rock need them.
+const BELT_FROM_M: f32 = 1900.0;
+/// How much wider each ring is than the one inside it, by how far away it is.
+const RINGS_GROW: [(f32, f32); 4] = [
+    (450.0, 1.018),
+    (BELT_FROM_M, 1.011),
+    (4200.0, 1.0055),
+    (f32::MAX, 1.020),
+];
 /// The metres between two places that the land takes a height from.
 const ANCHOR_STEP_M: f32 = 3.0;
 /// The land lies under the lowest ground within so many metres, because its
@@ -76,72 +81,109 @@ pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) 
     let first = (first - overlap * 1.5).max(20.0);
     let mut radii = vec![first];
     while let Some(last) = radii.last().copied().filter(|last| *last < land.reach_m) {
-        let rock = (ROCK_RINGS_M[0]..ROCK_RINGS_M[1]).contains(&last);
-        radii.push(last * if rock { ROCK_RING_GROWS } else { RING_GROWS });
+        let grows = RINGS_GROW
+            .iter()
+            .find(|(to, _)| last < *to)
+            .map_or(1.02, |(_, grows)| *grows);
+        radii.push(last * grows);
     }
+    let split = (radii.iter().position(|r| *r >= BELT_FROM_M)).unwrap_or(radii.len() - 1);
+    let place = |p: Vec2| one(&shaper, &under, &anchors, file, p);
+    let mut pieces = belt(&radii[..=split], COLUMNS, shaper.middle, false, &place);
+    pieces.extend(belt(
+        &radii[split..],
+        COLUMNS * 2,
+        shaper.middle,
+        true,
+        &place,
+    ));
+    Some(Shaped {
+        pieces,
+        middle: shaper.middle,
+    })
+}
+
+/// A place's height and colour, and whether it is part of the land.
+type Place = (Vec3, [f32; 4], bool);
+
+/// The rings `radii` of the land, cut into pieces. With `joins`, the first
+/// ring belongs to a belt with half the columns, whose edges it follows.
+fn belt(
+    radii: &[f32],
+    columns: usize,
+    middle: Vec2,
+    joins: bool,
+    place: &(impl Fn(Vec2) -> Place + Sync),
+) -> Vec<Piece> {
     let rings = radii.len();
     let at = |ring: usize, column: usize| {
-        let turn = column as f32 / COLUMNS as f32 * std::f32::consts::TAU;
-        shaper.middle + Vec2::from_angle(turn) * radii[ring]
+        let turn = column as f32 / columns as f32 * std::f32::consts::TAU;
+        middle + Vec2::from_angle(turn) * radii[ring]
     };
-    // A place's height and colour, and whether it is part of the land.
-    let mut places: Vec<(Vec3, [f32; 4], bool)> =
-        vec![(Vec3::ZERO, [0.0; 4], false); rings * COLUMNS];
-    let threads = std::thread::available_parallelism()
+    let mut places: Vec<Place> = vec![(Vec3::ZERO, [0.0; 4], false); rings * columns];
+    let threads = (std::thread::available_parallelism())
         .map_or(4, |n| n.get())
         .min(8);
-    let rows = rings.div_ceil(threads) * COLUMNS;
+    // Short runs of rings, as those with rock take longest.
+    let next = std::sync::Mutex::new(places.chunks_mut(columns * 4).enumerate());
     std::thread::scope(|scope| {
-        for (n, part) in places.chunks_mut(rows).enumerate() {
-            let (shaper, under, anchors, at) = (&shaper, &under, &anchors, &at);
-            scope.spawn(move || {
-                for (i, place) in part.iter_mut().enumerate() {
-                    let i = n * rows + i;
-                    let p = at(i / COLUMNS, i % COLUMNS);
-                    *place = one(shaper, under, anchors, file, p);
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) else {
+                        break;
+                    };
+                    for (i, there) in part.iter_mut().enumerate() {
+                        let i = n * columns * 4 + i;
+                        *there = place(at(i / columns, i % columns));
+                    }
                 }
             });
         }
     });
+    if joins {
+        for column in (1..columns).step_by(2) {
+            let (a, b) = (places[column - 1], places[(column + 1) % columns]);
+            places[column].0 = a.0.midpoint(b.0);
+        }
+    }
+    let get = |ring: usize, column: usize| places[ring * columns + column % columns].0;
     let normal = |ring: usize, column: usize| {
-        let get = |r: usize, c: usize| places[r * COLUMNS + c % COLUMNS].0;
-        let along = get(ring, column + 1) - get(ring, column + COLUMNS - 1);
+        let along = get(ring, column + 1) - get(ring, column + columns - 1);
         let out = get((ring + 1).min(rings - 1), column) - get(ring.saturating_sub(1), column);
         let up = out.cross(along).normalize_or(Vec3::Z);
         if up.z < 0.0 { -up } else { up }
     };
     // A hollow sees less of the sky than a crest does.
     let open = |ring: usize, column: usize| {
-        const BESIDE: usize = 4;
-        let get = |r: usize, c: usize| places[r * COLUMNS + c % COLUMNS].0;
+        let beside = columns / 240;
         let here = get(ring, column);
-        let beside = [
-            get((ring + BESIDE).min(rings - 1), column),
-            get(ring.saturating_sub(BESIDE), column),
-            get(ring, column + BESIDE),
-            get(ring, column + COLUMNS - BESIDE),
+        let all = [
+            get((ring + 4).min(rings - 1), column),
+            get(ring.saturating_sub(4), column),
+            get(ring, column + beside),
+            get(ring, column + columns - beside),
         ];
-        let away = beside.iter().map(|b| b.distance(here)).sum::<f32>() / 4.0;
-        let above = beside.iter().map(|b| b.z - here.z).sum::<f32>() / 4.0;
-        1.0 - (above / away.max(1.0) * 1.6).clamp(-0.06, 0.30)
+        let away = all.iter().map(|b| b.distance(here)).sum::<f32>() / 4.0;
+        let above = all.iter().map(|b| b.z - here.z).sum::<f32>() / 4.0;
+        1.0 - (above / away.max(1.0) * 1.6).clamp(-0.06, 0.34)
     };
-    let wide = COLUMNS / PIECES;
-    let pieces = (0..PIECES)
+    let wide = columns / PIECES;
+    (0..PIECES)
         .map(|piece| {
             let mut made = Piece::default();
             for ring in 0..rings {
                 for column in 0..=wide {
                     let column = piece * wide + column;
-                    let (at, colour, _) = places[ring * COLUMNS + column % COLUMNS];
+                    let (at, [r, g, b, rock], _) = places[ring * columns + column % columns];
+                    let open = open(ring, column);
                     made.positions.push(at);
                     made.normals.push(normal(ring, column));
-                    let [r, g, b, rock] = colour;
-                    let open = open(ring, column);
                     made.colours.push([r * open, g * open, b * open, rock]);
                 }
             }
-            let part = |ring: usize, column: usize| {
-                places[ring * COLUMNS + (piece * wide + column) % COLUMNS].2
+            let part = |(ring, column): (usize, usize)| {
+                places[ring * columns + (piece * wide + column) % columns].2
             };
             for ring in 0..rings - 1 {
                 for column in 0..wide {
@@ -151,7 +193,7 @@ pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) 
                         (ring + 1, column + 1),
                         (ring, column + 1),
                     ];
-                    if corners.iter().all(|(r, c)| part(*r, *c)) {
+                    if corners.iter().all(|corner| part(*corner)) {
                         let i = |(r, c): (usize, usize)| (r * (wide + 1) + c) as u32;
                         let [a, b, c, d] = corners.map(i);
                         made.indices.extend([a, b, c, a, c, d]);
@@ -160,11 +202,7 @@ pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) 
             }
             made
         })
-        .collect();
-    Some(Shaped {
-        pieces,
-        middle: shaper.middle,
-    })
+        .collect()
 }
 
 fn one(
@@ -367,9 +405,31 @@ impl<'a> Shaper<'a> {
         // The plain itself rolls a little.
         let mut z = self.land.base_m + 6.0 * (noise(p / 900.0, seed) - 0.5);
         let mut colour = self.land.colour;
-        let mut stone_here = 0.0_f32;
+        let (mut stone_here, mut rock) = (0.0_f32, 0.0_f32);
         for (n, shape) in self.land.shapes.iter().enumerate() {
             let [from, to] = shape.from_m;
+            if matches!(shape.kind, ShapeKind::Ridges | ShapeKind::Buttes) {
+                let mut inside = from_edge - from;
+                if to < self.land.reach_m {
+                    inside = inside.min(to - from_edge);
+                }
+                if let Some(arc) = shape.arc {
+                    inside = inside.min(into_arc(arc, bearing).to_radians() * way.length());
+                }
+                let seed = seed.wrapping_add(17 * (n as u32 + 1));
+                let (height, stone) = match shape.kind {
+                    ShapeKind::Ridges => wall(shape, p, seed, inside),
+                    _ => buttes(shape, p, seed, inside),
+                };
+                if height > rock {
+                    rock = height;
+                    stone_here = stone;
+                    if let Some(own) = shape.colour {
+                        colour = std::array::from_fn(|i| colour[i] + (own[i] - colour[i]) * stone);
+                    }
+                }
+                continue;
+            }
             let grow = ((to - from) * 0.15).min(400.0);
             let here =
                 smooth((from_edge - from) / grow.max(1.0) + if from <= 0.0 { 1.0 } else { 0.0 })
@@ -377,34 +437,28 @@ impl<'a> Shaper<'a> {
                         (to - from_edge) / grow.max(1.0)
                             + if to >= self.land.reach_m { 1.0 } else { 0.0 },
                     )
-                    * shape.arc.map_or(1.0, |arc| in_arc(arc, bearing));
+                    * shape
+                        .arc
+                        .map_or(1.0, |arc| smooth(into_arc(arc, bearing) / 5.0));
             if here <= 0.0 {
                 continue;
             }
             let seed = seed.wrapping_add(17 * (n as u32 + 1));
-            let (share, stone) = match shape.kind {
-                ShapeKind::Dunes => {
-                    let (height, sand) = dunes(shape, p, seed);
-                    z += here * height;
-                    (sand * here, 0.0)
-                }
-                ShapeKind::Flats => {
-                    let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
-                    let flat = covered(shape.cover, p / length, seed) * here;
-                    z += (self.land.base_m - z) * flat * 0.9;
-                    (flat, 0.0)
-                }
-                ShapeKind::Ridges => {
-                    let (height, rock) = ridges(shape, p, seed, here);
-                    z += height;
-                    (rock, rock)
-                }
+            let share = if shape.kind == ShapeKind::Dunes {
+                let (height, sand) = dunes(shape, p, seed);
+                z += here * height;
+                sand * here
+            } else {
+                let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
+                let flat = covered(shape.cover, p / length, seed) * here;
+                z += (self.land.base_m - z) * flat * 0.9;
+                flat
             };
-            stone_here = stone_here.max(stone);
             if let Some(own) = shape.colour {
                 colour = std::array::from_fn(|i| colour[i] + (own[i] - colour[i]) * share);
             }
         }
+        z += rock;
         for hill in &self.hills {
             let ragged = 0.8 + 0.4 * noise(p / (hill.half_m * 0.3), seed + 91);
             let on =
@@ -418,14 +472,15 @@ impl<'a> Shaper<'a> {
     }
 }
 
-/// How far inside an arc `bearing` lies, from 0 outside it to 1.
-fn in_arc([from, to]: [f32; 2], bearing: f32) -> f32 {
+/// The degrees from `bearing` to the nearer end of an arc, below 0 outside it.
+fn into_arc([from, to]: [f32; 2], bearing: f32) -> f32 {
     let wide = (to - from).rem_euclid(360.0);
     let into = (bearing - from).rem_euclid(360.0);
-    if into > wide {
-        return 0.0;
+    if into <= wide {
+        into.min(wide - into)
+    } else {
+        -(into - wide).min(360.0 - into)
     }
-    smooth(into.min(wide - into) / 5.0)
 }
 
 /// Where a shape with `cover` stands, from 0 to 1.
@@ -476,39 +531,117 @@ fn dunes(shape: &Shape, p: Vec2, seed: u32) -> (f32, f32) {
     )
 }
 
-/// Flat-topped rock, and how much of the place is bare rock. From the plain
-/// up it has a slope that rain once cut into gullies, with sand in them, and
-/// then a cliff of harder rock at the rim.
-fn ridges(shape: &Shape, p: Vec2, seed: u32, here: f32) -> (f32, f32) {
-    let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
-    let wide = noise(p / length, seed) * 0.66
-        + noise(p / (length * 0.37), seed + 1) * 0.26
-        + noise(p / (length * 0.13), seed + 2) * 0.08;
-    // Canyons that cut back into the rock from its rim.
-    let canyon = (noise(p / (length * 0.42), seed + 7) - 0.5).abs() * 2.0;
-    let wide = wide - 0.30 * (1.0 - smooth(canyon / 0.16));
-    // Where the shape begins or ends, only its highest parts stand.
-    let start = 0.74 - 0.52 * shape.cover + 0.45 * (1.0 - here);
-    let gully = |across: f32, seed: u32| (noise(p / across, seed) - 0.5).abs() * 2.0;
-    let cut = 0.65 * gully(length * 0.085, seed + 4) + 0.35 * gully(length * 0.036, seed + 5);
-    // 0 at the foot, 1 at the rim. A gully bites deepest halfway up.
-    let side = (wide - start) / 0.15;
-    if side <= 0.0 {
+/// 0 along the lines of a net about `across` wide, up to 1 between them.
+fn net(p: Vec2, across: f32, seed: u32) -> f32 {
+    ((noise(p / across, seed) - 0.5).abs() * 3.2).min(1.0)
+}
+
+/// How far gullies cut back a rock's edge at `p`, in metres.
+fn gullies(p: Vec2, seed: u32) -> f32 {
+    let deep = |across: f32, seed: u32| (1.0 - net(p, across, seed)).powi(3);
+    34.0 * deep(120.0, seed) + 17.0 * deep(56.0, seed + 1) + 7.0 * deep(27.0, seed + 2)
+}
+
+/// The height of flat-topped rock `into` metres from its foot, and how much
+/// of the place is bare rock. First comes a slope of fallen rock, `slope_m`
+/// wide, then a cliff, a ledge, and a second cliff up to the cap.
+fn profile(p: Vec2, into: f32, slope_m: f32, high: f32, seed: u32) -> (f32, f32) {
+    if into <= 0.0 {
         return (0.0, 0.0);
     }
-    let bite = 0.34
-        * (1.0 - smooth(cut / 0.45))
-        * smooth(side / 0.25)
-        * (1.0 - smooth((side - 0.8) / 0.5));
-    let side = (side - bite).max(0.0);
-    let slope = 0.68 * (side / 0.86).min(1.0).powf(1.35);
-    let cliff = 0.32 * smooth((side - 0.86) / 0.07);
-    // The tops lie on two levels, and each is nearly flat.
-    let level = smooth((noise(p / (length * 1.2), seed + 3) - 0.42) / 0.012);
-    let top = level * 0.95 + 0.05 * noise(p / (length * 0.2), seed + 6);
-    let height = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * top;
-    let sand = smooth((bite - 0.10) / 0.16) * 0.85;
-    (height * (slope + cliff), smooth(side / 0.16) * (1.0 - sand))
+    let fallen = 0.26 + 0.26 * noise(p / 260.0, seed);
+    let ledge_at = 0.70 + 0.10 * noise(p / 190.0, seed + 1);
+    let ledge_m = 6.0 + 26.0 * noise(p / 150.0, seed + 2);
+    let up = into / slope_m;
+    if up < 1.0 {
+        let sand = noise(p / 74.0, seed + 3) * 0.45 + noise(p / 23.0, seed + 4) * 0.25;
+        return (high * fallen * up.powf(1.3), smooth((up - sand) / 0.30));
+    }
+    let on = into - slope_m;
+    let lower = (ledge_at - fallen) * smooth(on / 17.0);
+    let upper = (1.0 - ledge_at) * smooth((on - 17.0 - ledge_m) / 12.0);
+    (high * (fallen + lower + upper), 1.0)
+}
+
+/// The height of the cap: level as a whole, with steps and notches in it.
+fn cap(shape: &Shape, p: Vec2, seed: u32) -> f32 {
+    let [low, high] = shape.height_m;
+    let step = |across: f32, from: f32, seed: u32| smooth((noise(p / across, seed) - from) / 0.03);
+    let level = 0.35 * step(1500.0, 0.42, seed) + 0.65 * step(620.0, 0.36, seed + 1);
+    low + (high - low) * level
+        - 9.0 * step(230.0, 0.62, seed + 2)
+        - 5.0 * step(96.0, 0.60, seed + 3)
+        + 3.0 * (noise(p / 41.0, seed + 4) - 0.5)
+}
+
+/// A wall of rock from `inside` metres 0 on, that rain has cut into bays,
+/// headlands and canyons.
+fn wall(shape: &Shape, p: Vec2, seed: u32, inside: f32) -> (f32, f32) {
+    if inside < -900.0 {
+        return (0.0, 0.0);
+    }
+    let sway = |across: f32, most: f32, seed: u32| most * (noise(p / across, seed) - 0.5) * 2.0;
+    let edge = inside
+        + sway(1500.0, 480.0, seed)
+        + sway(560.0, 250.0, seed + 1)
+        + sway(210.0, 90.0, seed + 2)
+        + sway(80.0, 26.0, seed + 3);
+    // Canyons get narrower the farther they reach into the rock.
+    let apart = (shape.length_m[0] + shape.length_m[1]) * 0.5;
+    let open = 1.0 - shape.cover;
+    let narrow = 1.0 - 0.65 * smooth(inside / 1900.0);
+    let canyon = |across: f32, wide: f32, seed: u32| {
+        (noise(p / across, seed) - 0.5).abs() * across * 1.5 - wide * narrow
+    };
+    let edge = edge
+        .min(canyon(apart, 70.0 + 520.0 * open, seed + 4))
+        .min(canyon(apart * 0.43, 26.0 + 190.0 * open, seed + 5));
+    if edge <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let slope = 90.0 + 120.0 * noise(p / 430.0, seed + 6);
+    profile(
+        p,
+        edge - gullies(p, seed + 7),
+        slope,
+        cap(shape, p, seed + 20),
+        seed + 30,
+    )
+}
+
+/// Single blocks and towers that have come loose from such a wall.
+fn buttes(shape: &Shape, p: Vec2, seed: u32, inside: f32) -> (f32, f32) {
+    if inside < 0.0 {
+        return (0.0, 0.0);
+    }
+    let [narrow, wide] = shape.length_m;
+    let cell_m = wide * 2.2;
+    let cell = (p / cell_m).floor();
+    let mut most = (0.0, 0.0);
+    for i in 0..9 {
+        let cell = cell + Vec2::new((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0);
+        let any = |n: u32| noise(cell + 0.001, seed + 40 + n);
+        if any(0) > shape.cover {
+            continue;
+        }
+        let half = (narrow + (wide - narrow) * any(1).powi(2)) * 0.5;
+        let way = p - (cell + 0.3 + 0.4 * Vec2::new(any(2), any(3))) * cell_m;
+        let turned =
+            Vec2::from_angle(any(4) * 3.1).rotate(way) * Vec2::new(1.0, 0.65 + 0.7 * any(5));
+        let ragged = 0.62 + 0.76 * noise(p / (half * 0.8), seed + 50);
+        let into = half * ragged - turned.length();
+        if into <= 0.0 {
+            continue;
+        }
+        let [low, high] = shape.height_m;
+        let tall = low + (high - low) * any(6);
+        let cut = gullies(p, seed + 7) * (half / 160.0).min(0.6);
+        let made = profile(p, into - cut, half * 0.42, tall, seed + 60);
+        if made.0 > most.0 {
+            most = made;
+        }
+    }
+    most
 }
 
 fn smooth(t: f32) -> f32 {

@@ -32,7 +32,7 @@ struct Land {
     // x the height of the plain, yz the metres over which the haze goes from
     // the area's colour to the sky's, w how strong the wind's streaks are.
     plain: vec4<f32>,
-    // rgb the plain's own colour (linear).
+    // rgb the plain's own colour (linear), w how much of the haze rock takes.
     ground: vec4<f32>,
     // rgb the beds of rock from the lowest up (stored levels), w the height
     // of each one's upper end over the plain.
@@ -70,6 +70,21 @@ fn lean(run: f32, length: f32, pixel: f32) -> f32 {
     return slope * smoothstep(0.30, 0.10, pixel / length);
 }
 
+// Ribs and gullies `across` metres wide: x and y the way their side leans
+// (Bevy space: x and z), z 0 in a gully and 1 on a rib. They fade into their
+// average before a pixel gets as large as they are.
+fn ribs(at: vec2<f32>, across: f32, pixel: f32) -> vec3<f32> {
+    let shown = smoothstep(0.55, 0.22, pixel / across);
+    if shown <= 0.0 {
+        return vec3<f32>(0.0, 0.0, 0.5);
+    }
+    let q = at / across;
+    let here = abs(noise(q) - 0.5) * 2.0;
+    let x = abs(noise(q + vec2<f32>(0.12, 0.0)) - 0.5) * 2.0;
+    let z = abs(noise(q + vec2<f32>(0.0, 0.12)) - 0.5) * 2.0;
+    return vec3<f32>(vec2<f32>(x - here, z - here) / 0.12 * shown, mix(0.5, min(here * 1.6, 1.0), shown));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let at = in.world_position.xyz;
@@ -96,18 +111,35 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fine = (noise(vec2<f32>(run / 95.0, across / 9.0)) - 0.5) * smoothstep(9.0, 3.0, pixel);
     let wide = (noise(vec2<f32>(run / 420.0, across / 62.0)) - 0.5) * smoothstep(60.0, 20.0, pixel);
     let streaks = 1.0 + land.plain.w * sand * (1.2 * fine + 1.8 * wide);
-    // Beds of rock, each at one height everywhere. They blend over a pixel,
-    // so that none flickers, and rock that fell from above dulls their ends.
-    let run_off = noise(at.xz / 34.0);
-    let high = at.y - land.plain.x + 7.0 * (run_off - 0.5) + 6.0 * (noise(at.xz / 310.0) - 0.5);
-    let level = high - floor(max(high, 0.0) / max(land.beds[5].w, 1.0)) * max(land.beds[5].w, 1.0);
-    let edge = 2.0 + distance * 0.0012;
-    var bed = land.beds[0].rgb;
-    for (var n = 1u; n < 6u; n++) {
-        bed = mix(bed, land.beds[n].rgb, smoothstep(-edge, edge, level - land.beds[n - 1u].w));
+    var own = in.color.rgb;
+    var shade = 1.0;
+    if stone > 0.01 {
+        let dot_m = distance * 0.0012;
+        // Beds of rock, each at one height everywhere: a few broad ones, and
+        // thin ones between them. Each fades before a pixel is as large.
+        let high = at.y - land.plain.x + 7.0 * (noise(at.xz / 310.0) - 0.5);
+        let top = max(land.beds[5].w, 1.0);
+        let level = select(high, fract(high / top) * top, high > top);
+        let edge = 1.0 + dot_m;
+        var bed = land.beds[0].rgb;
+        for (var n = 1u; n < 6u; n++) {
+            bed = mix(bed, land.beds[n].rgb, smoothstep(-edge, edge, level - land.beds[n - 1u].w));
+        }
+        // Above the cap the beds begin again.
+        bed = mix(land.beds[5].rgb, bed, select(1.0, smoothstep(0.0, 2.0 * edge, level), high > top));
+        let thin = (noise(vec2<f32>(high / 6.5, 3.0)) - 0.5) * smoothstep(0.8, 0.35, dot_m / 6.5);
+        let thinner = (noise(vec2<f32>(high / 3.1, 9.0)) - 0.5) * smoothstep(0.8, 0.35, dot_m / 3.1);
+        // Gullies wander on their way down.
+        let wander = 11.0 * vec2<f32>(noise(vec2<f32>(at.x + at.z, at.y) / 37.0), noise(vec2<f32>(at.x - at.z, at.y + 90.0) / 41.0));
+        let broad = ribs(at.xz + wander, 46.0, dot_m);
+        let narrow = ribs(at.xz + wander * 0.6, 19.0, dot_m);
+        let steep = 1.0 - normal.y * normal.y;
+        let lean_xz = (0.55 * broad.xy + 0.42 * narrow.xy) * steep * stone;
+        normal = normalize(normal - vec3<f32>(lean_xz.x, -0.5 * (thin + thinner) * steep, lean_xz.y));
+        shade = mix(1.0, (0.62 + 0.52 * broad.z) * (0.78 + 0.40 * narrow.z), steep * stone);
+        own = mix(own, bed * (1.0 + 0.75 * thin + 0.55 * thinner), stone);
     }
-    let own = mix(in.color.rgb, bed, stone);
-    let albedo = decode_22(own) * streaks * (1.0 - 0.5 * stone * (run_off - 0.5));
+    let albedo = decode_22(own) * streaks * shade;
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
@@ -120,13 +152,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let low = exp(-max(at.y - land.plain.x, 0.0) / max(land.horizon.w, 1.0));
     let far = smoothstep(land.horizon.y, land.horizon.z, distance);
     let on_horizon = land.horizon.x * far * low;
-    let amount = 1.0 - (1.0 - fog_share(land.fog_range, land.fog_color.w, distance)) * (1.0 - on_horizon);
+    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x)));
+    let amount = 1.0 - (1.0 - share) * (1.0 - on_horizon);
     // The haze has the area's own colour close by, and that of the sky just
-    // over the horizon far away. What stands high in the sky, or on
-    // the horizon, takes the sky's colour behind it.
+    // over the horizon far away.
     var haze = land.fog_color.rgb;
     if land.more.x > 0.5 {
-        let way = normalize(vec3<f32>(from_eye.x, mix(max(from_eye.y - 0.028 * distance, 0.0) + 0.012 * distance, max(from_eye.y, 0.006 * distance), far * step(0.001, land.horizon.x)), from_eye.z));
+        let high = clamp(from_eye.y / distance, 0.008, 0.022);
+        let way = normalize(vec3<f32>(from_eye.x, high * distance, from_eye.z));
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
         haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(land.plain.y, land.plain.z, distance));
     }

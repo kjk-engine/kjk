@@ -109,7 +109,10 @@ pub struct Bed {
 #[serde(rename_all = "lowercase")]
 pub enum ShapeKind {
     Dunes,
+    /// A flat-topped wall of rock. `length_m` is how far its canyons lie apart.
     Ridges,
+    /// Single blocks and towers of the same rock. `length_m` is their width.
+    Buttes,
     /// Open level ground in its own colour, such as gravel or salt.
     Flats,
 }
@@ -183,6 +186,10 @@ pub struct Haze {
     pub low_m: f32,
     /// The same for the thin haze, which covers the rest.
     pub thin_m: f32,
+    /// How much of the haze the land's rock takes, from 0 to 1, over what lies
+    /// on the horizon.
+    #[serde(default = "whole")]
+    pub rock: f32,
     /// The metres from the eye over which the haze goes from the area's own
     /// colour to the sky's.
     #[serde(default = "sky_from")]

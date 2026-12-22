@@ -355,7 +355,9 @@ fn follow(
             sky_m[1].max(sky_m[0] + 1.0),
             land.streaks,
         ),
-        ground: land.ground.extend(0.0),
+        ground: land
+            .ground
+            .extend(fog.and_then(|fog| fog.haze).map_or(1.0, |haze| haze.rock)),
         beds: land.beds,
     };
     for (material, mut visibility) in &mut lands {
