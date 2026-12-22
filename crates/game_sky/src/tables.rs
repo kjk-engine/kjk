@@ -100,6 +100,11 @@ impl Air {
         }
     }
 
+    /// What a metre of the air at the ground takes out of the light.
+    pub fn lost_per_m(&self) -> Vec3 {
+        (self.gas + self.dust + self.dust_absorb).truncate() * 1e-3
+    }
+
     /// Whether the tables of the air alone differ, which hold no sun.
     fn other_air(&self, held: &Air) -> bool {
         let of = |air: &Air| {
