@@ -85,26 +85,24 @@ impl Default for Ripples {
     }
 }
 
-/// The layers in the land's rock.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+/// The beds of the land's rock. Each lies at one height over the plain, on
+/// every block of rock and every landmark with `layers`. Over the highest one
+/// they begin again.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Layers {
-    /// The height of one layer.
-    pub thick_m: f32,
-    /// How much of their own colour the pale layers show, from 0 to 1.
-    pub shade: f32,
-    /// The colour of the pale layers. The dark ones have the rock's.
-    pub colour: [f32; 3],
+    /// From the lowest bed up, at most `MOST_BEDS`.
+    pub beds: Vec<Bed>,
 }
 
-impl Default for Layers {
-    fn default() -> Layers {
-        Layers {
-            thick_m: 24.0,
-            shade: 0.3,
-            colour: [0.6, 0.45, 0.3],
-        }
-    }
+pub const MOST_BEDS: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bed {
+    /// The height of its upper end over the plain.
+    pub to_m: f32,
+    pub colour: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -112,6 +110,8 @@ impl Default for Layers {
 pub enum ShapeKind {
     Dunes,
     Ridges,
+    /// Open level ground in its own colour, such as gravel or salt.
+    Flats,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -128,7 +128,10 @@ pub struct Shape {
     /// The part of the land that has it, from 0 to 1. The rest lies open.
     #[serde(default = "whole")]
     pub cover: f32,
-    /// The colour of its rock. The land's own without it.
+    /// The part of the way round that has it, in degrees counterclockwise
+    /// from east, from the middle of the area. All of it without this.
+    pub arc: Option<[f32; 2]>,
+    /// The colour of its sand, rock or ground. The land's own without it.
     pub colour: Option<[f32; 3]>,
 }
 
@@ -213,6 +216,14 @@ impl Distance {
             && !((0.0..1.0).contains(&haze.low_most) && haze.low_m > 1.0 && haze.thin_m > 1.0)
         {
             return Err("[haze] needs low_most from 0 to 1, and low_m and thin_m over 1".into());
+        }
+        if (file.land.iter()).any(|land| {
+            let beds = &land.layers.beds;
+            beds.len() > MOST_BEDS || !beds.is_sorted_by(|a, b| a.to_m < b.to_m)
+        }) {
+            return Err(format!(
+                "[land.layers] has at most {MOST_BEDS} beds, from the lowest up"
+            ));
         }
         if (file.land.iter().flat_map(|land| &land.shapes)).any(|s| s.length_m[0] < 5.0) {
             return Err("a shape's length_m must be at least 5".into());

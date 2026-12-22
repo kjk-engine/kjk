@@ -26,16 +26,17 @@ struct Land {
     // xy the length of the small and the large ripples, z how steep they are,
     // w the wind's turn from east (game space).
     sand: vec4<f32>,
-    // x the height of one layer of rock, y the layers' shade, z the streaks'.
-    rock: vec4<f32>,
     // x how much the haze on the horizon covers, y where it begins, z where
     // it is complete, w its height (`distance_file::Horizon`).
     horizon: vec4<f32>,
     // x the height of the plain, yz the metres over which the haze goes from
-    // the area's colour to the sky's.
+    // the area's colour to the sky's, w how strong the wind's streaks are.
     plain: vec4<f32>,
-    // rgb the pale layers of rock (stored levels).
-    pale: vec4<f32>,
+    // rgb the plain's own colour (linear).
+    ground: vec4<f32>,
+    // rgb the beds of rock from the lowest up (stored levels), w the height
+    // of each one's upper end over the plain.
+    beds: array<vec4<f32>, 6>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
@@ -94,22 +95,26 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The wind's streaks run along it.
     let fine = (noise(vec2<f32>(run / 95.0, across / 9.0)) - 0.5) * smoothstep(9.0, 3.0, pixel);
     let wide = (noise(vec2<f32>(run / 420.0, across / 62.0)) - 0.5) * smoothstep(60.0, 20.0, pixel);
-    let streaks = 1.0 + land.rock.z * sand * (1.2 * fine + 1.8 * wide);
-    // Level beds of rock, pale and dark, each with its own thickness. The
-    // stone between them is streaked where water ran down.
-    let level = (at.y - land.plain.x + 5.0 * bend) / land.rock.x;
-    let bed = noise(vec2<f32>(level, 3.0)) * 0.7 + noise(vec2<f32>(level * 2.3, 9.0)) * 0.3;
-    let run_off = noise(at.xz / 31.0);
-    let pale = smoothstep(0.50, 0.60, bed) * land.rock.y * stone * (0.65 + 0.5 * run_off);
-    let colour_here = mix(in.color.rgb, land.pale.rgb, clamp(pale, 0.0, 1.0));
-    let albedo = decode_22(colour_here) * streaks * (1.0 - 0.45 * stone * (run_off - 0.5));
+    let streaks = 1.0 + land.plain.w * sand * (1.2 * fine + 1.8 * wide);
+    // Beds of rock, each at one height everywhere. They blend over a pixel,
+    // so that none flickers, and rock that fell from above dulls their ends.
+    let run_off = noise(at.xz / 34.0);
+    let high = at.y - land.plain.x + 7.0 * (run_off - 0.5) + 6.0 * (noise(at.xz / 310.0) - 0.5);
+    let level = high - floor(max(high, 0.0) / max(land.beds[5].w, 1.0)) * max(land.beds[5].w, 1.0);
+    let edge = 2.0 + distance * 0.0012;
+    var bed = land.beds[0].rgb;
+    for (var n = 1u; n < 6u; n++) {
+        bed = mix(bed, land.beds[n].rgb, smoothstep(-edge, edge, level - land.beds[n - 1u].w));
+    }
+    let own = mix(in.color.rgb, bed, stone);
+    let albedo = decode_22(own) * streaks * (1.0 - 0.5 * stone * (run_off - 0.5));
     var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
         + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
     // The soft light of the sky from above, and the sand's own light from
     // below on a steep face.
     let up = 0.5 + 0.5 * normal.y;
     let flat_light = land.sun1.rgb * max(land.way1.y, 0.0) + land.sun2.rgb * max(land.way2.y, 0.0);
-    light += land.soft.rgb * up + flat_light * decode_22(in.color.rgb) * (1.0 - up);
+    light += land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up);
     let colour = albedo * light;
 
     let low = exp(-max(at.y - land.plain.x, 0.0) / max(land.horizon.w, 1.0));

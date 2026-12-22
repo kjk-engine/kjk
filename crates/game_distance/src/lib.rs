@@ -74,10 +74,12 @@ struct AreaLand {
     pieces: Vec<land::Piece>,
     /// The height of its plain.
     plain: f32,
-    /// The colour of its pale layers of rock.
-    pale: Vec4,
     sand: Vec4,
-    rock: Vec4,
+    /// How strong the wind's streaks are.
+    streaks: f32,
+    /// The plain's colour (linear), which throws light back at the rock.
+    ground: Vec3,
+    beds: [Vec4; distance_file::MOST_BEDS],
 }
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
@@ -179,13 +181,14 @@ fn make(
             blows,
         ),
         plain: land.base_m,
-        rock: Vec4::new(
-            land.layers.thick_m.max(0.5),
-            land.layers.shade,
-            land.ripples.streaks,
-            0.0,
-        ),
-        pale: Vec3::from_array(land.layers.colour).extend(0.0),
+        streaks: land.ripples.streaks,
+        ground: Vec3::from_array(land.colour).powf(kjk_game::stored_fill::GAMMA),
+        beds: std::array::from_fn(|n| {
+            let beds = &land.layers.beds;
+            (beds.get(n).or(beds.last())).map_or(Vec4::ZERO, |bed| {
+                Vec3::from_array(bed.colour).extend(bed.to_m)
+            })
+        }),
     })
 }
 
@@ -201,10 +204,10 @@ struct LandParams {
     fog_range: Vec4,
     more: Vec4,
     sand: Vec4,
-    rock: Vec4,
     horizon: Vec4,
     plain: Vec4,
-    pale: Vec4,
+    ground: Vec4,
+    beds: [Vec4; distance_file::MOST_BEDS],
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -316,10 +319,9 @@ fn follow(
     let sky_m = fog
         .and_then(|fog| fog.haze)
         .map_or([300.0, 2500.0], |haze| haze.sky_m);
-    let (plain, pale) = (scene.0.builds.get::<AreaLand>())
-        .map_or((0.0, Vec4::ZERO), |land| (land.plain, land.pale));
-    let (sand, rock) = (scene.0.builds.get::<AreaLand>())
-        .map_or((Vec4::ONE, Vec4::ONE), |land| (land.sand, land.rock));
+    let Some(land) = scene.0.builds.get::<AreaLand>() else {
+        return;
+    };
     let params = LandParams {
         way1,
         sun1,
@@ -345,11 +347,16 @@ fn follow(
             0.0,
             0.0,
         ),
-        sand,
-        rock,
+        sand: land.sand,
         horizon,
-        plain: Vec4::new(plain, sky_m[0], sky_m[1].max(sky_m[0] + 1.0), 0.0),
-        pale,
+        plain: Vec4::new(
+            land.plain,
+            sky_m[0],
+            sky_m[1].max(sky_m[0] + 1.0),
+            land.streaks,
+        ),
+        ground: land.ground.extend(0.0),
+        beds: land.beds,
     };
     for (material, mut visibility) in &mut lands {
         visibility.set_if_neq(if off {

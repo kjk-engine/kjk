@@ -17,7 +17,10 @@ use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind};
 const COLUMNS: usize = 960;
 const PIECES: usize = 16;
 /// How much wider each ring is than the one inside it.
-const RING_GROWS: f32 = 1.015;
+const RING_GROWS: f32 = 1.018;
+/// The same where the rock begins, whose cliffs need finer rings.
+const ROCK_RING_GROWS: f32 = 1.007;
+const ROCK_RINGS_M: [f32; 2] = [2300.0, 4300.0];
 /// The metres between two places that the land takes a height from.
 const ANCHOR_STEP_M: f32 = 3.0;
 /// The land lies under the lowest ground within so many metres, because its
@@ -71,10 +74,15 @@ pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) 
         .map(|anchor| anchor.at.distance(shaper.middle))
         .fold(f32::MAX, f32::min);
     let first = (first - overlap * 1.5).max(20.0);
-    let rings = ((land.reach_m / first).ln() / RING_GROWS.ln()).ceil() as usize + 1;
+    let mut radii = vec![first];
+    while let Some(last) = radii.last().copied().filter(|last| *last < land.reach_m) {
+        let rock = (ROCK_RINGS_M[0]..ROCK_RINGS_M[1]).contains(&last);
+        radii.push(last * if rock { ROCK_RING_GROWS } else { RING_GROWS });
+    }
+    let rings = radii.len();
     let at = |ring: usize, column: usize| {
         let turn = column as f32 / COLUMNS as f32 * std::f32::consts::TAU;
-        shaper.middle + Vec2::from_angle(turn) * first * RING_GROWS.powi(ring as i32)
+        shaper.middle + Vec2::from_angle(turn) * radii[ring]
     };
     // A place's height and colour, and whether it is part of the land.
     let mut places: Vec<(Vec3, [f32; 4], bool)> =
@@ -352,6 +360,9 @@ impl<'a> Shaper<'a> {
         let from_edge = p.distance(self.middle) - self.edge_m;
         // No shape starts or ends on a circle.
         let from_edge = from_edge * (1.0 + 0.5 * (noise(p / 1300.0, self.land.seed + 57) - 0.5));
+        let way = p - self.middle;
+        let bearing =
+            way.to_angle().to_degrees() + 7.0 * (noise(p / 420.0, self.land.seed + 58) - 0.5);
         let seed = self.land.seed;
         // The plain itself rolls a little.
         let mut z = self.land.base_m + 6.0 * (noise(p / 900.0, seed) - 0.5);
@@ -365,21 +376,33 @@ impl<'a> Shaper<'a> {
                     * smooth(
                         (to - from_edge) / grow.max(1.0)
                             + if to >= self.land.reach_m { 1.0 } else { 0.0 },
-                    );
+                    )
+                    * shape.arc.map_or(1.0, |arc| in_arc(arc, bearing));
             if here <= 0.0 {
                 continue;
             }
             let seed = seed.wrapping_add(17 * (n as u32 + 1));
-            match shape.kind {
-                ShapeKind::Dunes => z += here * dunes(shape, p, seed),
+            let (share, stone) = match shape.kind {
+                ShapeKind::Dunes => {
+                    let (height, sand) = dunes(shape, p, seed);
+                    z += here * height;
+                    (sand * here, 0.0)
+                }
+                ShapeKind::Flats => {
+                    let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
+                    let flat = covered(shape.cover, p / length, seed) * here;
+                    z += (self.land.base_m - z) * flat * 0.9;
+                    (flat, 0.0)
+                }
                 ShapeKind::Ridges => {
                     let (height, rock) = ridges(shape, p, seed, here);
                     z += height;
-                    if let Some(stone) = shape.colour {
-                        stone_here = stone_here.max(rock);
-                        colour = std::array::from_fn(|i| colour[i] + (stone[i] - colour[i]) * rock);
-                    }
+                    (rock, rock)
                 }
+            };
+            stone_here = stone_here.max(stone);
+            if let Some(own) = shape.colour {
+                colour = std::array::from_fn(|i| colour[i] + (own[i] - colour[i]) * share);
             }
         }
         for hill in &self.hills {
@@ -395,6 +418,16 @@ impl<'a> Shaper<'a> {
     }
 }
 
+/// How far inside an arc `bearing` lies, from 0 outside it to 1.
+fn in_arc([from, to]: [f32; 2], bearing: f32) -> f32 {
+    let wide = (to - from).rem_euclid(360.0);
+    let into = (bearing - from).rem_euclid(360.0);
+    if into > wide {
+        return 0.0;
+    }
+    smooth(into.min(wide - into) / 5.0)
+}
+
 /// Where a shape with `cover` stands, from 0 to 1.
 fn covered(cover: f32, p: Vec2, seed: u32) -> f32 {
     if cover >= 1.0 {
@@ -407,14 +440,15 @@ fn covered(cover: f32, p: Vec2, seed: u32) -> f32 {
 }
 
 /// Dunes across the wind: a gentle back, a sharp crest that wanders and
-/// ends, and a steep lee face. No two stand equally high.
-fn dunes(shape: &Shape, p: Vec2, seed: u32) -> f32 {
+/// ends, and a steep lee face. No two stand equally high. Also how much of
+/// the place is its sand.
+fn dunes(shape: &Shape, p: Vec2, seed: u32) -> (f32, f32) {
     let flow = Vec2::from_array(shape.wind).normalize_or(Vec2::X);
     let length = (shape.length_m[0] + shape.length_m[1]) * 0.5;
     let uneven = (shape.length_m[1] - shape.length_m[0]) / length;
     let here = covered(shape.cover, p / (length * 4.5), seed + 5);
     if here <= 0.0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let across = flow.perp_dot(p);
     let run = flow.dot(p)
@@ -422,12 +456,12 @@ fn dunes(shape: &Shape, p: Vec2, seed: u32) -> f32 {
         + length * 0.30 * (noise(p / (length * 0.9), seed + 1) - 0.5) * 2.0;
     let row = (run / length).floor();
     let phase = run / length - row;
-    const CREST: f32 = 0.78;
+    const CREST: f32 = 0.87;
     let ridge = if phase < CREST {
         let t = phase / CREST;
         t * t * (1.6 - 0.6 * t)
     } else {
-        smooth((1.0 - phase) / (1.0 - CREST))
+        ((1.0 - phase) / (1.0 - CREST)).powf(1.15)
     };
     // A row's height rises and falls along it, so its crest breaks up into
     // single dunes. Both rows beside a trough reach 0 there.
@@ -435,7 +469,11 @@ fn dunes(shape: &Shape, p: Vec2, seed: u32) -> f32 {
     let along = smooth((along - 0.22) / 0.5);
     let tall = noise(p / (length * 3.1), seed + 3);
     let height = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * tall;
-    height * ridge * along * here
+    let there = along * here;
+    (
+        height * ridge * there,
+        smooth(ridge * 3.0) * smooth(there * 2.5),
+    )
 }
 
 /// Flat-topped rock, and how much of the place is bare rock. From the plain
@@ -446,6 +484,9 @@ fn ridges(shape: &Shape, p: Vec2, seed: u32, here: f32) -> (f32, f32) {
     let wide = noise(p / length, seed) * 0.66
         + noise(p / (length * 0.37), seed + 1) * 0.26
         + noise(p / (length * 0.13), seed + 2) * 0.08;
+    // Canyons that cut back into the rock from its rim.
+    let canyon = (noise(p / (length * 0.42), seed + 7) - 0.5).abs() * 2.0;
+    let wide = wide - 0.30 * (1.0 - smooth(canyon / 0.16));
     // Where the shape begins or ends, only its highest parts stand.
     let start = 0.74 - 0.52 * shape.cover + 0.45 * (1.0 - here);
     let gully = |across: f32, seed: u32| (noise(p / across, seed) - 0.5).abs() * 2.0;
@@ -462,10 +503,9 @@ fn ridges(shape: &Shape, p: Vec2, seed: u32, here: f32) -> (f32, f32) {
     let side = (side - bite).max(0.0);
     let slope = 0.68 * (side / 0.86).min(1.0).powf(1.35);
     let cliff = 0.32 * smooth((side - 0.86) / 0.07);
-    // The tops lie on a few levels, each one nearly flat.
-    let level = noise(p / (length * 1.5), seed + 3) * 2.99;
-    let level = (level.floor() + smooth((level.fract() - 0.42) / 0.16)) / 2.0;
-    let top = level.clamp(0.0, 1.0) * 0.94 + 0.06 * noise(p / (length * 0.2), seed + 6);
+    // The tops lie on two levels, and each is nearly flat.
+    let level = smooth((noise(p / (length * 1.2), seed + 3) - 0.42) / 0.012);
+    let top = level * 0.95 + 0.05 * noise(p / (length * 0.2), seed + 6);
     let height = shape.height_m[0] + (shape.height_m[1] - shape.height_m[0]) * top;
     let sand = smooth((bite - 0.10) / 0.16) * 0.85;
     (height * (slope + cliff), smooth(side / 0.16) * (1.0 - sand))
