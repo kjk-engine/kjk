@@ -477,6 +477,20 @@ struct Module {
     visuals: Vec<crate::visuals::OnObject>,
 }
 
+impl Module {
+    /// Changes the entities of the modules left (`stash`). The stash is made
+    /// anew only when one of them changed.
+    fn change_left(&mut self, change: impl FnMut(&mut EntityState)) {
+        let mut left = self.stash.to_vec();
+        left.iter_mut()
+            .flat_map(|stashed| stashed.entities.iter_mut())
+            .for_each(change);
+        if left[..] != self.stash[..] {
+            self.stash = Stash::new(left);
+        }
+    }
+}
+
 /// Who ran into which entity this step, in move order: a closed door
 /// that opens opens for that creature, its opener (`interact`). Not state.
 #[derive(Resource, Default)]

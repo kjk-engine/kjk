@@ -1629,29 +1629,39 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
                 ps.ground = Some(Ground::World);
             }
         }
-        // Clear transient crouch/jump/carry/knockback-hold state so neither mode
-        // inherits stuck physics flags while preserving `ps.view` bit-exact.
-        ps.flags &= !(motion_flags::CARRIED
-            | motion_flags::DUCKED
-            | motion_flags::JUMP_PRESSED
-            | motion_flags::KNOCKBACK_HOLD);
-        ps.maxs_z = motion::STAND_HEIGHT;
-        ps.in_air_anim = false;
-        ps.takeoff_z = 0.0;
-        ps.hold_ms = 0;
-        ps.jam = Default::default();
-        if !entering_ground_nav {
-            // In `ground_nav` the body turns (`view`) on its own, apart from
-            // the heading in its commands. Jedi Academy's step sets the view
-            // from the commands every tick, so without this the body would
-            // snap to the camera's heading on the first JA tick. Recomputing
-            // `view_offset` from the current view absorbs the difference, so
-            // the body keeps facing the same way.
-            ps.set_view(ps.view);
-        }
-        stand_for_new_mode(ps, &fighting.0);
-        fighting.0.mind.walker = None;
+        clear_old_locomotion(ps, &mut fighting.0, entering_ground_nav);
     }
+}
+
+/// Clears what the old locomotion mode left on one character. That is the
+/// crouch, jump, carry and knockback state, the animation and the walk under
+/// way, so neither mode inherits stuck physics flags. `ps.view` stays
+/// bit-exact.
+pub(super) fn clear_old_locomotion(
+    ps: &mut MotionState,
+    fighter: &mut Fighter,
+    entering_ground_nav: bool,
+) {
+    ps.flags &= !(motion_flags::CARRIED
+        | motion_flags::DUCKED
+        | motion_flags::JUMP_PRESSED
+        | motion_flags::KNOCKBACK_HOLD);
+    ps.maxs_z = motion::STAND_HEIGHT;
+    ps.in_air_anim = false;
+    ps.takeoff_z = 0.0;
+    ps.hold_ms = 0;
+    ps.jam = Default::default();
+    if !entering_ground_nav {
+        // In `ground_nav` the body turns (`view`) on its own, apart from
+        // the heading in its commands. Jedi Academy's step sets the view
+        // from the commands every tick, so without this the body would
+        // snap to the camera's heading on the first JA tick. Recomputing
+        // `view_offset` from the current view absorbs the difference, so
+        // the body keeps facing the same way.
+        ps.set_view(ps.view);
+    }
+    stand_for_new_mode(ps, fighter);
+    fighter.mind.walker = None;
 }
 
 /// Puts a living character's legs and torso in the plain stand at a switch

@@ -39,9 +39,11 @@ use crate::combat::Sheet;
 use crate::hooks::{Hooks, ModeCaps, SimModeSpec};
 use crate::input::{Command, Seat, buttons, holds};
 use crate::module::ObjectData;
+use crate::motion::MotionState;
 use crate::notice::Notice;
 use crate::snapshot::SimId;
 
+use sim_world::combat::grab::Grapple;
 pub use sim_world::modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
 
 /// Per-capability button and hold masks stripped from every command at the top
@@ -183,6 +185,8 @@ fn combat_action_provider(modes: &ActiveSimModes, specs: &[SimModeSpec]) -> Opti
 /// 12. (Reserved for Phase G Classic cast cancellation.)
 /// 13. Notify mods via `sim_v7::dispatch_mode_changes`.
 /// 14. Never resume a pause.
+///
+/// Steps 4 to 8 also run for the characters of the modules left (`Ending`).
 pub(super) fn transition(
     world: &mut World,
     specs: &[SimModeSpec],
@@ -265,153 +269,23 @@ pub(super) fn transition(
         plugin.on_mode_switch_cleanup(world);
     }
 
-    // 4. End every real-time Force effect, purge Grip deferred code, restore
-    //    gripped gravity & run speed, clear CARRIED, and stop Force jump lift.
-    let (base_gravity, base_speed) = {
-        let book = &world.resource::<super::RuleBookRes>().0;
-        (book.movement.air.gravity, book.movement.ground.base_speed)
-    };
-    let mut grip_let_go: Vec<(ObjectId, u16, ObjectId)> = Vec::new();
-    {
-        let mut actors = world.query::<(&Id, &mut Player, &mut Fighting)>();
-        for (id, mut player, mut fighting) in actors.iter_mut(world) {
-            let fighter = &mut fighting.0;
-            if let Some(ch) = fighter.force.channel
-                && ch.power == crate::combat::force::Power::Grip
-                && let Some(target) = ch.target
-            {
-                grip_let_go.push((ObjectId(id.0.0), ch.row, ObjectId(target.0)));
-            }
-            let was_jumping = fighter.force.jumping;
-            let was_gripped = fighter.force.stop_realtime(now);
-            if was_gripped {
-                player.0.gravity = base_gravity;
-                player.0.run_speed = base_speed;
-            }
-            if was_jumping && player.0.velocity[2] > 0.0 {
-                player.0.velocity[2] = 0.0;
-            }
-            player.0.flags &= !crate::motion::motion_flags::CARRIED;
-        }
+    // 4 to 8. End what the old mode does to every character, in the area and
+    //    in the modules left (`Ending`).
+    Ending {
+        now,
+        resets_sheath: combat_provider_changed || ground_nav_changed,
+        into_combat_mode: combat_provider_changed && after_combat_provider.is_some(),
+        loading: false,
+        locomotion: ground_nav_changed.then_some(after_ground_nav),
+        deactivated: &deactivated,
     }
-    if !grip_let_go.is_empty() {
-        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-        scripts.state.delayed.retain(|delayed| {
-            !delayed
-                .spell
-                .as_ref()
-                .is_some_and(|cast| grip_let_go.contains(&(cast.caster, cast.row, cast.target)))
-        });
-    }
-
-    // 5. Cancel every Force leap in flight (both directions).
-    super::ground_nav::cancel_all_force_leaps(world);
-
-    // 6. Break off every item use under way and clear queued item uses.
-    {
-        let mut fighters = world.query::<&mut Fighting>();
-        for mut fighting in fighters.iter_mut(world) {
-            crate::combat::items::break_off(&mut fighting.0, now);
-            fighting.0.pack.queued = None;
-        }
-    }
-
-    // 7. Put away every readied grenade, clear GrenadeHolsterKeys, and cancel
-    //    any mine being set (mine stays in inventory).
-    //    When combat or locomotion changes hands, reset manual JA sheath
-    //    overrides (`Drawn` / `Holstered` / `Holstering`) back to `Sheath::Fight`
-    //    before `stow_grenade` so pressing Holster/Draw in Real-Time never
-    //    leaves an actor stuck in combat stance out of combat in Classic RTwP,
-    //    while a readied grenade with `redraw` still restores `Sheath::Drawn`.
-    {
-        let reset_sheath = combat_provider_changed || ground_nav_changed;
-        let mut fighters = world.query::<&mut Fighting>();
-        for mut fighting in fighters.iter_mut(world) {
-            if reset_sheath
-                && matches!(
-                    fighting.0.sheath,
-                    crate::combat::Sheath::Drawn
-                        | crate::combat::Sheath::Holstered
-                        | crate::combat::Sheath::Holstering
-                )
-            {
-                fighting.0.sheath = crate::combat::Sheath::Fight;
-            }
-            super::movement::stow_grenade(
-                &mut fighting.0,
-                crate::combat::items::Readied::Off,
-                false,
-            );
-            fighting.0.pack.charging_from = None;
-            fighting.0.pack.charge_off = false;
-        }
-    }
-    world.resource_mut::<super::GrenadeHolsterKeys>().0.clear();
-    super::traps::cancel_laying(world);
-
-    // 8. End the combat moves of every fighter (keeping scripted/skill/death poses).
-    //    When a combat mode replaces the game's own combat actions, drop the
-    //    real-time weapon-out timer, clear out-of-combat attack timers, and
-    //    match every living fighter's blade to its combat state immediately,
-    //    including while paused.
-    {
-        let entering_combat_mode = combat_provider_changed && after_combat_provider.is_some();
-        let party_in_combat = world.resource::<super::InCombat>().0;
-        let mut fighters = world.query::<(&mut Fighting, Option<&PlayerSheet>, Option<&Object>)>();
-        for (mut fighting, sheet, object) in fighters.iter_mut(world) {
-            end_combat_moves(&mut fighting.0);
-            if entering_combat_mode {
-                fighting.0.saber.out_until = 0;
-                if !party_in_combat && fighting.0.target.is_none() && !fighting.0.faking(now) {
-                    fighting.0.combat_until = fighting.0.combat_until.min(now);
-                }
-                if fighting.0.alive() && fighting.0.sheath != crate::combat::Sheath::Lit {
-                    if fighting.0.weapon_away(now) {
-                        fighting.0.saber.on = false;
-                    } else if !fighting.0.covert.stealth && fighting.0.force.gripped_by.is_none() {
-                        let worn = super::sheet_of(sheet, object);
-                        let hand = usize::from(fighting.0.hand.min(1));
-                        let has_saber = matches!(
-                            worn.weapons[hand].as_ref().map(|w| w.delivery),
-                            Some(crate::combat::sheet::Delivery::Saber(_))
-                        );
-                        if has_saber {
-                            fighting.0.saber.on = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    .end_all(world);
 
     // 9. If the provider of `combat.action` changed, clear paired choreography
     //    and expire non-grenade bolts in flight (thrown grenades finish their
     //    flight intact).
     if combat_provider_changed {
-        world
-            .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
-            .clear();
-        let mut to_expire: Vec<Entity> = Vec::new();
-        {
-            let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
-            for (entity, mut bolt, life) in bolts.iter_mut(world) {
-                if bolt.0.lob.is_some() {
-                    continue;
-                }
-                bolt.0.until_ms = bolt.0.until_ms.min(now);
-                if let Some(mut life) = life {
-                    life.left_ms = life.left_ms.min(1);
-                } else {
-                    to_expire.push(entity);
-                }
-            }
-        }
-        for entity in to_expire {
-            world.entity_mut(entity).insert(Lifetime {
-                left_ms: 1,
-                going: None,
-            });
-        }
+        end_exchanges(world, now);
     }
 
     // 10. Transition locomotion if `ground_nav` changed.
@@ -457,118 +331,186 @@ pub(super) fn transition(
     true
 }
 
-/// Sweeps residual real-time / Jedi Academy combat state when a save made in
-/// real-time combat is loaded into a JA-free (`odyssey_only`) session where
-/// Classic KOTOR is fixed active from the start.
-pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
-    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
-    for plugin in stage_plugins.iter() {
-        plugin.on_mode_switch_cleanup(world);
-    }
+/// What a change of the combat mode ends on a character. The same code runs
+/// for the characters in the area and for the ones in the modules that the
+/// party left. Nothing else changes those until the party comes back, so
+/// without this they would come back in the middle of the old mode's moves.
+struct Ending<'a> {
+    now: u64,
+    /// The combat or the locomotion changes hands. A character that the player
+    /// drew or put away a weapon for goes back to `Sheath::Fight`, so that
+    /// nobody is stuck in or out of the combat stance.
+    resets_sheath: bool,
+    /// A combat mode takes over the game's own combat actions.
+    into_combat_mode: bool,
+    /// The change happens because a save made in real-time combat loads.
+    loading: bool,
+    /// The locomotion that takes over, if it changes: `ground_nav` or not.
+    locomotion: Option<bool>,
+    /// The mods whose mode ends.
+    deactivated: &'a [u16],
+}
 
-    let (base_gravity, base_speed) = {
-        let book = &world.resource::<super::RuleBookRes>().0;
-        (book.movement.air.gravity, book.movement.ground.base_speed)
-    };
-    let mut grip_let_go: Vec<(ObjectId, u16, ObjectId)> = Vec::new();
-    {
-        let mut actors = world.query::<(&Id, &mut Player, &mut Fighting)>();
-        for (id, mut player, mut fighting) in actors.iter_mut(world) {
-            let fighter = &mut fighting.0;
-            if let Some(ch) = fighter.force.channel
-                && ch.power == crate::combat::force::Power::Grip
-                && let Some(target) = ch.target
-            {
-                grip_let_go.push((ObjectId(id.0.0), ch.row, ObjectId(target.0)));
-            }
-            let was_jumping = fighter.force.jumping;
-            let was_gripped = fighter.force.stop_realtime(now);
-            if was_gripped {
-                player.0.gravity = base_gravity;
-                player.0.run_speed = base_speed;
-            }
-            if was_jumping && player.0.velocity[2] > 0.0 {
-                player.0.velocity[2] = 0.0;
-            }
-            player.0.flags &= !crate::motion::motion_flags::CARRIED;
+/// A Grip that a character lets go: the caster, the power's row, the target.
+type LetGo = (ObjectId, u16, ObjectId);
+
+impl Ending<'_> {
+    /// Ends the old mode's moves on one character, and returns the Grip that
+    /// it casts, if any. `worn` is its sheet, where it is known.
+    fn end(
+        &self,
+        id: SimId,
+        fighter: &mut crate::combat::Fighter,
+        motion: &mut MotionState,
+        book: &rules::RuleBook,
+        party_fights: bool,
+        worn: Option<&Sheet>,
+    ) -> Option<LetGo> {
+        use crate::combat::{Sheath, force::Power, items, sheet::Delivery};
+
+        // Every real-time Force effect ends, and a gripped character gets
+        // its gravity and its run speed back.
+        let grip = fighter
+            .force
+            .channel
+            .filter(|channel| channel.power == Power::Grip)
+            .and_then(|channel| Some((ObjectId(id.0), channel.row, ObjectId(channel.target?.0))));
+        let was_jumping = fighter.force.jumping;
+        if fighter.force.stop_realtime(self.now) {
+            motion.gravity = book.movement.air.gravity;
+            motion.run_speed = book.movement.ground.base_speed;
         }
-    }
-    if !grip_let_go.is_empty() {
-        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-        scripts.state.delayed.retain(|delayed| {
-            !delayed
-                .spell
-                .as_ref()
-                .is_some_and(|cast| grip_let_go.contains(&(cast.caster, cast.row, cast.target)))
-        });
-    }
+        if was_jumping && motion.velocity[2] > 0.0 {
+            motion.velocity[2] = 0.0;
+        }
+        motion.flags &= !crate::motion::motion_flags::CARRIED;
 
-    super::ground_nav::cancel_all_force_leaps(world);
+        // The item use under way and the queued one end, and a readied
+        // grenade is put away. The sheath resets first, because a grenade
+        // with `redraw` then still restores `Sheath::Drawn`.
+        items::break_off(fighter, self.now);
+        fighter.pack.queued = None;
+        if self.resets_sheath
+            && matches!(
+                fighter.sheath,
+                Sheath::Drawn | Sheath::Holstered | Sheath::Holstering
+            )
+        {
+            fighter.sheath = Sheath::Fight;
+        }
+        super::movement::stow_grenade(fighter, items::Readied::Off, false);
 
-    let party_in_combat = world.resource::<super::InCombat>().0;
-    {
-        let mut fighters = world.query::<(&mut Fighting, Option<&PlayerSheet>, Option<&Object>)>();
-        for (mut fighting, sheet, object) in fighters.iter_mut(world) {
-            crate::combat::items::break_off(&mut fighting.0, now);
-            fighting.0.pack.queued = None;
-            if matches!(
-                fighting.0.sheath,
-                crate::combat::Sheath::Drawn
-                    | crate::combat::Sheath::Holstered
-                    | crate::combat::Sheath::Holstering
-            ) {
-                fighting.0.sheath = crate::combat::Sheath::Fight;
-            }
-            super::movement::stow_grenade(
-                &mut fighting.0,
-                crate::combat::items::Readied::Off,
-                false,
-            );
-            fighting.0.pack.charging_from = None;
-            fighting.0.pack.charge_off = false;
-            end_combat_moves(&mut fighting.0);
-            fighting.0.pain_until = 0;
-            fighting.0.saber.out_until = 0;
-            fighting.0.force.pending_cast = None;
-            if !party_in_combat && fighting.0.target.is_none() && !fighting.0.faking(now) {
-                fighting.0.combat_until = fighting.0.combat_until.min(now);
-            }
-            if fighting.0.alive() && fighting.0.sheath != crate::combat::Sheath::Lit {
-                if fighting.0.weapon_away(now) {
-                    fighting.0.saber.on = false;
-                } else if !fighting.0.covert.stealth && fighting.0.force.gripped_by.is_none() {
-                    let worn = super::sheet_of(sheet, object);
-                    let hand = usize::from(fighting.0.hand.min(1));
-                    let has_saber = matches!(
-                        worn.weapons[hand].as_ref().map(|w| w.delivery),
-                        Some(crate::combat::sheet::Delivery::Saber(_))
-                    );
-                    if has_saber {
-                        fighting.0.saber.on = true;
-                    }
+        end_combat_moves(fighter);
+        if self.loading {
+            fighter.pain_until = 0;
+        }
+        if !self.into_combat_mode {
+            return grip;
+        }
+
+        // The real-time weapon-out timer goes, and so do attack timers out of
+        // combat. A living character's blade matches its combat state at
+        // once, also while the game is paused.
+        fighter.saber.out_until = 0;
+        if !party_fights && fighter.target.is_none() && !fighter.faking(self.now) {
+            fighter.combat_until = fighter.combat_until.min(self.now);
+        }
+        if fighter.alive() && fighter.sheath != Sheath::Lit {
+            if fighter.weapon_away(self.now) {
+                fighter.saber.on = false;
+            } else if !fighter.covert.stealth && fighter.force.gripped_by.is_none() {
+                let hand = usize::from(fighter.hand.min(1));
+                let wields_saber = worn.is_some_and(|worn| {
+                    matches!(
+                        worn.weapons[hand].as_ref().map(|weapon| weapon.delivery),
+                        Some(Delivery::Saber(_))
+                    )
+                });
+                if wields_saber {
+                    fighter.saber.on = true;
                 }
             }
         }
+        grip
     }
-    world.resource_mut::<super::GrenadeHolsterKeys>().0.clear();
-    super::traps::cancel_laying(world);
 
+    /// Ends the old mode's moves on every character, in the area and in the
+    /// modules left. It also purges the code that a Grip deferred, and
+    /// cancels the Force leaps, the grenade keys and the mines being laid.
+    fn end_all(&self, world: &mut World) {
+        let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+        let party_fights = world.resource::<super::InCombat>().0;
+        let mut let_go: Vec<LetGo> = Vec::new();
+        let mut actors = world.query::<(
+            &Id,
+            &mut Player,
+            &mut Fighting,
+            Option<&PlayerSheet>,
+            Option<&Object>,
+        )>();
+        for (id, mut player, mut fighting, sheet, object) in actors.iter_mut(world) {
+            let worn = super::sheet_of(sheet, object);
+            let_go.extend(self.end(
+                id.0,
+                &mut fighting.0,
+                &mut player.0,
+                &book,
+                party_fights,
+                Some(&worn),
+            ));
+        }
+        world.resource_mut::<super::Module>().change_left(|entity| {
+            let (Some(fighter), Some(motion)) = (&mut entity.fighter, &mut entity.player) else {
+                return;
+            };
+            Grapple::finish(fighter, motion);
+            let_go.extend(self.end(
+                entity.id,
+                fighter,
+                motion,
+                &book,
+                false,
+                entity.sheet.as_ref(),
+            ));
+            if let Some(ground_nav) = self.locomotion {
+                super::ground_nav::clear_old_locomotion(motion, fighter, ground_nav);
+            }
+            for mod_index in self.deactivated {
+                super::sim_v7::end_mod_rounds(fighter, *mod_index);
+            }
+        });
+        if !let_go.is_empty() {
+            let mut scripts = world.resource_mut::<super::scripts::Scripts>();
+            scripts.state.delayed.retain(|delayed| {
+                !delayed
+                    .spell
+                    .as_ref()
+                    .is_some_and(|cast| let_go.contains(&(cast.caster, cast.row, cast.target)))
+            });
+        }
+        super::ground_nav::cancel_all_force_leaps(world);
+        world.resource_mut::<super::GrenadeHolsterKeys>().0.clear();
+        super::traps::cancel_laying(world);
+    }
+}
+
+/// Clears the paired choreography and ends the bolts in flight. A thrown
+/// grenade finishes its flight.
+fn end_exchanges(world: &mut World, now: u64) {
     world
         .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
         .clear();
     let mut to_expire: Vec<Entity> = Vec::new();
-    {
-        let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
-        for (entity, mut bolt, life) in bolts.iter_mut(world) {
-            if bolt.0.lob.is_some() {
-                continue;
-            }
-            bolt.0.until_ms = bolt.0.until_ms.min(now);
-            if let Some(mut life) = life {
-                life.left_ms = life.left_ms.min(1);
-            } else {
-                to_expire.push(entity);
-            }
+    let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
+    for (entity, mut bolt, life) in bolts.iter_mut(world) {
+        if bolt.0.lob.is_some() {
+            continue;
+        }
+        bolt.0.until_ms = bolt.0.until_ms.min(now);
+        if let Some(mut life) = life {
+            life.left_ms = life.left_ms.min(1);
+        } else {
+            to_expire.push(entity);
         }
     }
     for entity in to_expire {
@@ -577,11 +519,28 @@ pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
             going: None,
         });
     }
+}
 
+/// Ends the moves of real-time combat when a save made in it loads into a
+/// session without Jedi Academy (`odyssey_only`), where Classic KOTOR is
+/// active from the start.
+pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    for plugin in stage_plugins.iter() {
+        plugin.on_mode_switch_cleanup(world);
+    }
+    Ending {
+        now,
+        resets_sheath: true,
+        into_combat_mode: true,
+        loading: true,
+        locomotion: Some(true),
+        deactivated: &[],
+    }
+    .end_all(world);
+    end_exchanges(world, now);
     super::ground_nav::on_locomotion_mode_switch(world, true);
-
-    let mut modes = world.resource_mut::<ActiveSimModes>();
-    modes.pending = None;
+    world.resource_mut::<ActiveSimModes>().pending = None;
 }
 
 /// The switch between `[sim]` modes (`Stage::ModModeSwitch`, see the
