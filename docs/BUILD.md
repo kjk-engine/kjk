@@ -233,17 +233,21 @@ switch of branch.
 
 ### Compiled crates that worktrees use together
 
-A compiler cache such as `sccache` can take a crate that one worktree
-compiled and use it in another worktree. This works only when the compiled
-crate does not hold the path of its checkout. When it does, the crate and
-every crate that depends on it are compiled again in each worktree.
+A compiler cache such as `kache` or `sccache` can take a crate that one
+worktree compiled and use it in another worktree. This works only when the
+crate does not read the path of its checkout while it compiles. When it
+does, the crate and every crate that depends on it are compiled again in
+each worktree.
 
-So a library crate must not build in `env!("CARGO_MANIFEST_DIR")`:
+So a library crate must not use `env!("CARGO_MANIFEST_DIR")` anywhere:
 
 - To find a file of the checkout while the program runs, use
   `ui::catalogue::root()`.
-- `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` is fine. It
-  builds in the file's text and not its path.
+- To build a file's text into the program, write its path from the source
+  file that names it, `include_str!("grass.wgsl")`. The compiler tells the
+  cache every variable that the crate reads, so
+  `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` also ties the
+  crate to its checkout, even though only the text is built in.
 - A build script that writes Rust source writes the text of a data file
   into it, and not the file's path.
 
