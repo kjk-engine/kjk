@@ -466,7 +466,7 @@ impl LoadedProfile {
             applied_rule_count += changed;
         }
 
-        let saved_layers = saved_layers(&profile, &base_dir, &solved_mods);
+        let saved_layers = saved_layers(&profile, &base_dir, &solved_mods, &sources);
         Ok(Self {
             profile,
             asked,
@@ -778,9 +778,10 @@ fn save_fingerprint(game: vfs::Game, dir: &Path, layer: &vfs::profile::ProfileLa
 }
 
 /// The save fingerprint of the `.kjkmod` file `file`: its entries that can
-/// break a save. It is empty when kjk cannot read the file.
-fn kjkmod_fingerprint(game: vfs::Game, file: &Path) -> String {
-    let Ok(archive) = vfs::kjkm::KjkmArchive::open(file) else {
+/// break a save. It reads the archive that `sources` already has. It is
+/// empty when kjk cannot read the file.
+fn kjkmod_fingerprint(game: vfs::Game, file: &Path, sources: &record::ModSources) -> String {
+    let Ok(record::ModSource::Archive(archive)) = sources.get(file) else {
         return String::new();
     };
     // Each entry records the digest of its bytes, so nothing is unpacked.
@@ -801,6 +802,7 @@ fn saved_layers(
     profile: &Profile,
     base_dir: &Path,
     solved: &[record::SolvedMod],
+    sources: &record::ModSources,
 ) -> Vec<saves::ProfileLayerMeta> {
     profile
         .layers
@@ -813,7 +815,7 @@ fn saved_layers(
                 (LayerKind::ModFolder | LayerKind::TslPatch, Some(dir)) => {
                     save_fingerprint(profile.game, dir, layer)
                 }
-                (LayerKind::KjkMod, Some(file)) => kjkmod_fingerprint(profile.game, file),
+                (LayerKind::KjkMod, Some(file)) => kjkmod_fingerprint(profile.game, file, sources),
                 _ => String::new(),
             };
             saves::ProfileLayerMeta {
