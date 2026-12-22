@@ -16,7 +16,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
 @if(SAND_RELIEF) import kjk::sand_relief::sand_pressed;
 @if(SAND_RELIEF) import kjk::odyssey_sand::quartz_cluster;
-@if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain, sand_divide, sand_summit, local_wind, sand_land};
+@if(SAND_RELIEF) import kjk::ground_compose::{GroundTexel, sand_grain, sand_divide, sand_summit, sand_shelter, local_wind, sand_land};
 
 // The area's ground (`ground.rs`, `material::GroundBound`), bound only for
 // a room's floor face whose texture the ground takes over, under Enhanced
@@ -450,7 +450,7 @@ fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let dy = quartz_dy;
     let n = quartz_normal;
     let h = safe_normalize(eye + sun, n);
-    let incidence = smoothstep(0.02,0.61,dot(n,sun));
+    let incidence = smoothstep(0.30,0.80,dot(n,sun))*(1.0-smoothstep(0.03,0.25,sand_shelter));
     let path = clamp(-dot(eye.xz,sun.xz)/max(0.001,length(eye.xz)*length(sun.xz)),0.0,1.0);
     let focus = pow(path,19.0);
     let projected = max(length(dx),length(dy));

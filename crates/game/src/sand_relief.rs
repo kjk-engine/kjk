@@ -468,18 +468,18 @@ impl SandFloor<'_> {
     /// its height and how strong the ripples on it are.
     fn train(run: f32, spacing: f32, size: f32) -> (f32, f32) {
         let f = (run / spacing).rem_euclid(1.0);
-        if f < 0.78 {
-            let up = f / 0.78;
+        if f < 0.76 {
+            let up = f / 0.76;
             let keep =
-                1.0 - size * (0.72 * (1.0 - smooth(0.04, 0.34, f)) + 0.40 * smooth(0.60, 0.78, f));
-            return (size * up * up * (1.35 - 0.35 * up), keep.clamp(0.0, 1.0));
+                1.0 - size * (0.30 * (1.0 - smooth(0.04, 0.24, f)) + 0.12 * smooth(0.62, 0.76, f));
+            return (size * up * up * (1.35 - 0.35 * up), keep);
         }
-        let down = (1.0 - f) / 0.22;
+        let down = (1.0 - f) / 0.24;
         let fall = 1.0 - down;
+        let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
         (
-            size * down * down.sqrt() * (1.0 + 0.5 * fall),
-            (1.0 - size * (0.40 + 0.32 * fall))
-                * (1.0 - smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall)),
+            size * down * down * (0.70 + 0.30 * down),
+            (1.0 - size * (0.12 + 0.18 * fall)) * (1.0 - 0.62 * bare),
         )
     }
 

@@ -424,20 +424,20 @@ fn sand_mineral(q: vec2<f32>, footprint: f32) -> vec3<f32> {
 // here. x is its height, y how strong the ripples on it are, z its steep side.
 fn sand_train(run: f32, spacing: f32, size: f32) -> vec3<f32> {
     let f = fract(run / spacing);
-    if f < 0.78 {
-        let up = f / 0.78;
-        let keep = 1.0 - size * (0.72 * (1.0 - smoothstep(0.04, 0.34, f)) + 0.40 * smoothstep(0.60, 0.78, f));
-        return vec3<f32>(size * up * up * (1.35 - 0.35 * up), clamp(keep, 0.0, 1.0), 0.0);
+    if f < 0.76 {
+        let up = f / 0.76;
+        let keep = 1.0 - size * (0.30 * (1.0 - smoothstep(0.04, 0.24, f)) + 0.12 * smoothstep(0.62, 0.76, f));
+        return vec3<f32>(size * up * up * (1.35 - 0.35 * up), keep, 0.0);
     }
-    let down = (1.0 - f) / 0.22;
+    let down = (1.0 - f) / 0.24;
     let fall = 1.0 - down;
-    // A low swell keeps its ripples there, and only a high one is bare. The
+    // The sand falls steepest right under the edge and runs out in a long foot.
+    // The steep side keeps low ripples, fainter on a high swell. Their
     // strength meets the long side's at the edge and at the foot, or the sand
     // would step up and down there.
-    // Darkest right under the edge, easing out all the way down to the foot.
-    let slip = size * smoothstep(0.0, 0.04, fall) * pow(1.0 - fall, 1.4);
-    return vec3<f32>(size * down * sqrt(down) * (1.0 + 0.5 * fall),
-        (1.0 - size * mix(0.40, 0.72, fall)) * (1.0 - smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
+    let slip = size * smoothstep(0.0, 0.04, fall) * (1.0 - smoothstep(0.35, 0.90, fall));
+    return vec3<f32>(size * down * down * (0.70 + 0.30 * down),
+        (1.0 - size * mix(0.12, 0.30, fall)) * (1.0 - 0.62 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
 }
 
 // Where the swells stand along and across the wind.
@@ -500,6 +500,8 @@ fn sand_divide(p: vec2<f32>) -> vec3<f32> {
 // Shared by the two direct sun paths and the forward-scattering term.
 // It follows the filtered surface, so glints never reveal a distant tile.
 var<private> sand_summit: f32;
+// How far a point lies on the steep side of a swell, where no grain glints.
+var<private> sand_shelter: f32;
 var<private> local_wind: vec2<f32>;
 // The untraced terrain is continuous across the rendered ripple field.
 // xyz carries its smooth world normal and w its elevation in metres.
@@ -536,7 +538,7 @@ fn sand_wake(delta: vec2<f32>, wind: vec2<f32>, size: vec2<f32>) -> vec2<f32> {
 // Single dry grains at the size of a pixel, at any distance: two sizes of
 // fixed grains fade into one another as the pixel grows. They stay in place
 // on the sand and never blur into a smooth skin.
-fn sand_speckle(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+fn sand_speckle(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
     // Lean toward the pixel's short side: a grain sized by its long side
     // smears into a hair when the ground is seen at a low angle.
     let long_side = max(length(dx), length(dy));
@@ -545,10 +547,12 @@ fn sand_speckle(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
     let octave = log2(0.55 / span);
     let whole = floor(octave);
     let turn = mat2x2<f32>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.6, 0.8));
-    let far = sand_noise(turn * game * exp2(whole) + vec2<f32>(whole * 7.3));
-    let near = sand_noise(turn * game * exp2(whole + 1.0) + vec2<f32>(whole * 7.3 + 7.3));
+    let coarse = turn * game * exp2(whole) + vec2<f32>(whole * 7.3);
+    let fine = turn * game * exp2(whole + 1.0) + vec2<f32>(whole * 7.3 + 7.3);
+    let far = vec3<f32>(sand_noise(coarse), sand_noise(coarse + vec2<f32>(37.2, 11.8)), sand_noise(coarse + vec2<f32>(5.1, 71.4)));
+    let near = vec3<f32>(sand_noise(fine), sand_noise(fine + vec2<f32>(37.2, 11.8)), sand_noise(fine + vec2<f32>(5.1, 71.4)));
     let t = octave - whole;
-    let grains = (mix(far, near, t) - 0.5) * inverseSqrt(t * t + (1.0 - t) * (1.0 - t));
+    let grains = (mix(far, near, t) - vec3<f32>(0.5)) * inverseSqrt(t * t + (1.0 - t) * (1.0 - t));
     return 0.30 * grains * (1.0 - 0.75 * smoothstep(0.006, 0.05, span));
 }
 
@@ -571,7 +575,9 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let crisp = max(vec3<f32>(0.0), ch.rgb - 0.85 * (blotch - mean));
     var grain = mix(mean, crisp, ground.sand_grain.x) * ground.sand_colour.rgb;
     let ground_tone = mean * ground.sand_colour.rgb;
-    grain *= 1.0 + sand_speckle(game, dx, dy);
+    // One dry grain of its own tone and its own tilt to the light a pixel.
+    let grains_at = sand_speckle(game, dx, dy);
+    grain *= 1.0 + 0.85 * grains_at.x;
     if ground.sand_spill.y > 0.0 && lifted > 0.0 {
         let span = sqrt(max(abs(dx.x * dy.y - dx.y * dy.x), 0.000000001));
         let turn = mat2x2<f32>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.6, 0.8));
@@ -624,7 +630,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.045,0.115,span))*floor_share;
+    let resolve = (1.0 - smoothstep(0.034,0.090,span))*floor_share;
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -707,20 +713,16 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // Slow tongues of paler drift along the wind.
     let tongue = sand_noise(p*vec2<f32>(0.075,0.31)+0.4*bend);
     let reach = smoothstep(0.004,0.023,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
-    // The low swells (`sand_form`) stand at most ten centimetres high. Their
-    // shade is that of a swell five times as tall, at every distance. They
+    // The low swells (`sand_form`) stand at most ten centimetres high. They
+    // are lit as slopes ten times as steep, by the suns' true directions. They
     // lie down on steep ground and behind the wrecks.
     let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
     let swell_share = select(0.0,1.0,ground.sand_shape.w > 0.0)*basin*(1.0-smoothstep(0.9,2.6,span));
-    let reach_m = clamp(0.5*span,0.10,0.6);
-    let swell_grade = swell_share*0.55/(2.0*reach_m)*vec2<f32>(
+    let reach_m = clamp(0.5*span,0.03,0.6);
+    let swell_grade = swell_share*1.05/(2.0*reach_m)*vec2<f32>(
         sand_form(local+vec2<f32>(reach_m,0.0)).x-sand_form(local-vec2<f32>(reach_m,0.0)).x,
         sand_form(local+vec2<f32>(0.0,reach_m)).x-sand_form(local-vec2<f32>(0.0,reach_m)).x);
-    grain *= 1.0 + vec3<f32>(0.10,0.15,0.19)*swell_share*(smoothstep(0.10,0.75,form.x)-0.20)*(1.0-form.z);
-    // Far away the light between them evens the shade out.
-    let near_shade = 1.0-0.55*smoothstep(0.014,0.045,away);
-    // Warm umber: the lit side across the hollow throws some light back.
-    grain *= 1.0 - vec3<f32>(0.33,0.42,0.52)*swell_share*near_shade*min(1.15*form.z,1.0);
+    sand_shelter = swell_share*form.z;
     let drift_tone = 0.19*wake.x+0.030*reach*(tongue-0.5);
     grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
     let strata = sand_deposit((p + 0.45*vec2<f32>(bend,streaks)) * 0.105)/tall;
@@ -771,7 +773,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // The normals' own slopes a centimetre wide would shade the same felt.
     let hump = textureSampleLevel(ground_surfaces_pbr, ground_surface_sampler, uv, layer, blur).rg;
     let facet = 2.0 * (nr.rg - 0.85 * (hump - 0.5)) - 1.0;
-    let n = normalize(vec3<f32>(facet * ground.sand_grain.y - slope, 1.0));
+    let n = normalize(vec3<f32>(facet * ground.sand_grain.y + 1.5 * grains_at.yz - slope, 1.0));
     // Dry sand stays matte: a crest may be lighter than the ground around it
     // but its colour never washes out to cream.
     let bare = max(mean * ground.sand_colour.rgb, vec3<f32>(0.001));
