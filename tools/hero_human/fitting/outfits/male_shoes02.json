@@ -1,0 +1,14 @@
+{
+  "name": "male_shoes02",
+  "label": "Leather shoes",
+  "gender": "male",
+  "layer": "middle",
+  "slot": "feet",
+  "source": "mpfb_user_data/clothes/shoes02/shoes02.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "leather"
+  ],
+  "chest_fit": "natural"
+}

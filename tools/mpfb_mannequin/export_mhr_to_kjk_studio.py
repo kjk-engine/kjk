@@ -38,21 +38,28 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR / "body_shape"))
+import bank  # noqa: E402
+
 REPO_ROOT = SCRIPT_DIR.parent.parent
 WORK_ROOT = Path(os.environ.get("MPFB_WORK_DIR", SCRIPT_DIR / "work_mpfb")).resolve()
 V2_DIR = WORK_ROOT / "mhr_body_killtest" / "v2"
 MHR_DIR = WORK_ROOT / "mhr_v122"
 REF_TMP = WORK_ROOT / "mannequin_build_tmp"
 OUT_MOD = Path(os.environ.get("MHR_MOD_OUT", WORK_ROOT / "mod_mhr_character")).resolve()
-BUILD_TMP = WORK_ROOT / "mhr_studio_build_tmp"
+# An export to another folder also gets its own build folder, so that two exports never share one.
+BUILD_TMP = Path(
+    os.environ.get("MHR_BUILD_TMP")
+    or (f"{OUT_MOD}_tmp" if os.environ.get("MHR_MOD_OUT") else WORK_ROOT / "mhr_studio_build_tmp")
+).resolve()
+# Version 1 holds the channels only. Version 2 adds the slider table and the bone movements that belong to them.
+BANK_VERSION = int(os.environ.get("MHR_BANK_VERSION", "1"))
 
 default_kjk = REPO_ROOT / "target" / "release" / ("kjk.exe" if os.name == "nt" else "kjk")
 KJK_BIN = Path(os.environ.get("KJK_BIN", str(default_kjk))).resolve()
 K1_DIR = os.environ.get("KJK_K1_DIR") or os.environ.get("KJK_KOTOR1") or ""
 
 UNDERWEAR_SWATCHES = ("charcoal", "navy", "olive", "sand", "burgundy")
-MACRO_KEYS = ("gender", "age", "muscle", "weight", "proportions", "height", "cupsize", "firmness")
-RACE_KEYS = ("caucasian", "asian", "african")
 
 # How far (metres) `pelvis_g` sits under `torso_g`. The two are siblings under `rootdummy`, so a clip
 # turns each about its own pivot. The retail bodies keep the pivots 16 mm (Carth) and 61 mm (Bastila)
@@ -84,19 +91,6 @@ ELBOW_BONES = {
     for helper, carrier in (("elbowu", "bicepl"), ("elbowf", "forearm"))
 }
 ELBOW_REACH = 1.8
-CURATED_SLIDER_IDS = (
-    # Face (18)
-    "head_width", "head_length", "face_shape", "forehead_height",
-    "brow_height", "brow_tilt", "eye_size", "eye_spacing",
-    "nose_width", "nose_length", "nose_tip",
-    "cheekbones", "cheek_fullness", "mouth_width", "upper_lip",
-    "chin_width", "chin_projection", "jaw_drop",
-    # Body (16)
-    "neck_width", "neck_length", "shoulder_width", "torso_width",
-    "chest_depth", "torso_vshape", "pectorals", "waist_size",
-    "stomach_tone", "hip_width", "hip_depth", "glute_volume",
-    "upperarm_muscle", "forearm_muscle", "thigh_muscle", "calf_muscle",
-)
 
 
 def run_kjk(args: list[str], capture: bool = False) -> str | None:
@@ -786,6 +780,8 @@ def write_custom_sidecar(
         out.append(f'bitmap = "{m["bitmap"]}"')
         out.append(f'shadow = {"true" if m.get("shadow", True) else "false"}')
         out.append(f'transparency_hint = {int(m.get("transparency_hint", 0))}')
+        # The visible skin of the games' own characters takes all of the light. The packer's own values would take only a part.
+        out += ["diffuse = [1.0, 1.0, 1.0]", "ambient = [1.0, 1.0, 1.0]"]
         out.append("")
     if override_nodes:
         for nm in override_nodes:
@@ -979,262 +975,28 @@ def _gauss_ellipsoid(V: np.ndarray, center: tuple[float, float, float], radii: t
     return np.exp(-0.5 * d2)
 
 
-def _compute_apose_vertex_rotations(bind_state, lod1_raw) -> np.ndarray:
-    """Computes per-vertex SO(3) rotation from MHR rest T-pose into locked A-pose bind."""
-    Q_bind = bind_state["Q_bind"].astype(np.float64)  # (127, 3, 3)
-    si = lod1_raw["skin_indices"]  # (18439, 8)
-    sw = lod1_raw["skin_weights"].astype(np.float64)  # (18439, 8)
-    n = len(si)
-    R_v = np.zeros((n, 3, 3), dtype=np.float64)
-    for k in range(si.shape[1]):
-        R_v += sw[:, k, None, None] * Q_bind[si[:, k]]
-    # Polar decomposition (SVD) -> exact SO(3) per vertex
-    U, _, Vt = np.linalg.svd(R_v)
-    R = U @ Vt
-    det = np.linalg.det(R)
-    U[det < 0, :, 2] *= -1.0
-    R = U @ Vt
-    return R
+def synthesize_mhr_morph_channels(gender: str, V_mhr: np.ndarray, chest_morphs, stage_b: dict | None = None) -> dict[str, np.ndarray]:
+    """The face, ancestry and chest fit channels as movements of the MHR vertices in metres.
 
-
-def _pca_fit_direction(
-    pca_basis: np.ndarray,
-    target_dv: np.ndarray,
-    mask: np.ndarray,
-    reg: float = 0.25,
-    pca_blend: float = 0.65,
-) -> np.ndarray:
-    """Blends MHR's real anatomical PCA projection (`pca_blend`) with smooth region target (`1-pca_blend`)
-    so every slider combines Meta's authentic anatomical correlations with clean localized control."""
-    # pca_basis: (K, N, 3), target_dv: (N, 3), mask: (N,)
-    w = mask[:, None]
-    masked_target = target_dv * w
-    # Solve weighted ridge regression over K=45 PCA components
-    B = (pca_basis * np.sqrt(mask)[None, :, None]).reshape(pca_basis.shape[0], -1)  # (K, 3N)
-    y = (target_dv * np.sqrt(mask)[:, None]).reshape(-1)
-    G = B @ B.T + reg * np.eye(B.shape[0], dtype=np.float64)
-    rhs = B @ y
-    coeffs = np.linalg.solve(G, rhs)
-    # Clamp extreme PCA noise
-    cnorm = float(np.linalg.norm(coeffs))
-    if cnorm > 3.5:
-        coeffs *= 3.5 / cnorm
-    pca_rec = np.tensordot(coeffs, pca_basis, axes=(0, 0)) * w
-    out = pca_blend * pca_rec + (1.0 - pca_blend) * masked_target
-    return out
-
-
-def synthesize_mhr_morph_channels(
-    gender: str,
-    V_mhr: np.ndarray,
-    V_other_mhr: np.ndarray,
-    N_mhr: np.ndarray,
-    faces1: np.ndarray,
-    is_head_v: np.ndarray,
-    neck_ring_dist: np.ndarray,
-    bind_state,
-    lod1_raw,
-    chest_morphs,
-    stage_b: dict | None = None,
-) -> dict[str, np.ndarray]:
-    """Synthesizes smooth, anatomically grounded MHR LOD1 displacement fields (`(N, 3)` in
-    MHR space) for ALL 8 Macro + 3 Ancestry + 34 Bipolar Face/Body sliders + Female ChestFit."""
+    The body sliders come from real scans instead. `body_shape/sliders.py` makes them.
+    """
     is_female = gender == "female"
     V = V_mhr.astype(np.float64)
-    N = N_mhr.astype(np.float64)
     x, y, z = V[:, 0], V[:, 1], V[:, 2]
     ax = np.abs(x)
-
-    # Transform MHR's 45 real identity PCA blendshapes into A-pose bind space (cm -> m)
-    R_v = _compute_apose_vertex_rotations(bind_state, lod1_raw)
-    sv45 = lod1_raw["shape_vectors"][:45].astype(np.float64) * 0.01  # (45, N_orig, 3)
-    pca_apose_orig = np.einsum("nij,knj->kni", R_v, sv45)
-    if stage_b is not None:
-        # Lift 45 A-pose PCA vectors cleanly onto Option 2A refined topology via exact barycentric provenance!
-        f_orig = stage_b["faces_orig"]
-        ptri = stage_b["prov_tri"]
-        pb = stage_b["prov_bary"]
-        t0, t1, t2 = f_orig[ptri, 0], f_orig[ptri, 1], f_orig[ptri, 2]
-        pca_apose = (
-            pb[None, :, 0:1] * pca_apose_orig[:, t0, :]
-            + pb[None, :, 1:2] * pca_apose_orig[:, t1, :]
-            + pb[None, :, 2:3] * pca_apose_orig[:, t2, :]
-        )
-    else:
-        pca_apose = pca_apose_orig
-
-    # Pin feet cleanly at floor so no body morph causes floating or floor sinking
-    foot_pin = _smoothstep(0.025, 0.14, y)
-    # Strict head/face mask vs body mask (smoothly separated across upper neck)
     y_neck = 1.433 if is_female else 1.438
     y_head_c = 1.585 if is_female else 1.605
     z_nose = float(z[y > y_neck + 0.06].max())
     face_only = _smoothstep(y_neck + 0.035, y_neck + 0.080, y)
-    head_mask = _smoothstep(y_neck + 0.010, y_neck + 0.055, y)
-    body_only = 1.0 - _smoothstep(y_neck - 0.010, y_neck + 0.030, y)
 
-    # Arm vs Torso mask (in A-pose, arms extend out |x| > 0.16..0.67 around y=0.80..1.48)
-    arm_mask = _smoothstep(0.155, 0.225, ax) * _smoothstep(0.70, 0.90, y) * (1.0 - _smoothstep(1.44, 1.52, y))
-    torso_no_arm = (1.0 - arm_mask) * body_only * _smoothstep(0.84, 0.94, y)
-    leg_mask = (1.0 - _smoothstep(0.86, 0.98, y)) * foot_pin
-
-    # Helper to make symmetric bilateral target
     def sym_gauss(cx: float, cy: float, cz: float, rx: float, ry: float, rz: float) -> np.ndarray:
         g_l = _gauss_ellipsoid(V, (cx, cy, cz), (rx, ry, rz))
         g_r = _gauss_ellipsoid(V, (-cx, cy, cz), (rx, ry, rz))
         return np.clip(g_l + g_r, 0.0, 1.0)
 
-    def make_radial(mask: np.ndarray, amp_m: float, radial_scale=(1.0, 0.0, 1.0), center_y: float | None = None) -> np.ndarray:
-        dv = np.zeros_like(V)
-        # Outward along surface normal blended with axis-aligned radial
-        dv[:, 0] = N[:, 0] * radial_scale[0]
-        dv[:, 1] = N[:, 1] * radial_scale[1]
-        dv[:, 2] = N[:, 2] * radial_scale[2]
-        return dv * (mask[:, None] * amp_m)
-
-    def ground_floor(dv: np.ndarray) -> np.ndarray:
-        # Keep feet planted at y=0 and prevent inner thighs from crossing x=0 into opposite thigh
-        dv = dv.copy()
-        dv[:, 1] *= foot_pin
-        in_leg = (1.0 - _smoothstep(0.76, 0.86, y)) * (1.0 - _smoothstep(0.035, 0.095, ax))
-        inward = -np.sign(x) * dv[:, 0]
-        dv[:, 0] += np.sign(x) * (np.maximum(inward, 0.0) * (0.85 * in_leg))
-        return dv
-
     channels: dict[str, np.ndarray] = {}
 
-    # --- 1. MACRO CHANNELS ---
-    # Gender: exact smooth delta to opposite locked canonical body!
-    d_gender = V_other_mhr.astype(np.float64) - V
-    if is_female:
-        # Female neutral = 0.0; gender:max = 1.0 -> Male
-        channels["macro:gender:max"] = d_gender
-    else:
-        # Male neutral = 1.0; gender:min = 0.0 -> Female
-        channels["macro:gender:min"] = d_gender
-
-    # Weight: broad soft tissue fullness vs lean slender
-    # Use smooth surface-normal expansion so the belly/navel expand uniformly without tearing/shearing!
-    w_torso = _smoothstep(0.45, 0.72, y) * (1.0 - _smoothstep(1.42, 1.52, y))
-    w_cheek = sym_gauss(0.048, y_head_c - 0.042, z_nose - 0.045, 0.032, 0.034, 0.038) * face_only
-    w_mask = np.clip(w_torso * (1.0 - 0.55 * arm_mask) + 0.45 * leg_mask + 0.35 * w_cheek, 0.0, 1.0)
-    t_heavy = make_radial(w_mask, 0.036, (1.15, 0.12, 1.15))
-    # Broad flat-topped abdominal fullness (smooth across navel so navel dish travels rigidly!)
-    belly_full_m = _gauss_ellipsoid(V, (0.0, 1.055, 0.105), (0.145, 0.145, 0.115)) * torso_no_arm * _smoothstep(0.01, 0.06, z)
-    t_heavy[:, 2] += belly_full_m * 0.026
-    d_weight_max = ground_floor(_pca_fit_direction(pca_apose, t_heavy, np.clip(w_mask + 0.15 * foot_pin, 0, 1), reg=0.35, pca_blend=0.55))
-    d_weight_min = ground_floor(-0.62 * d_weight_max)
-    channels["macro:weight:max"] = d_weight_max
-    channels["macro:weight:min"] = d_weight_min
-
-    # Helper: Male curve-aligned pectoral region (Astra Pass 2 in-memory verified parameters:
-    # broad -32..30 mm fold transition, 2..54 mm medial, 127..185 mm lateral -> zero angular cliffs!)
-    spec_male_p = SCRIPT_DIR / "anatomy_spec_male.json"
-    d_above_fold = None
-    if (not is_female) and spec_male_p.is_file():
-        _spec_m = json.loads(spec_male_p.read_text(encoding="utf-8"))
-        _lp = np.array([c["pos_mhr"] for c in _spec_m["curves"]["lower_pec_L"]["control_points"]], dtype=np.float64)
-        _lp_poly = np.polyfit(_lp[:, 0], _lp[:, 1], 3)
-        y_fold = np.polyval(_lp_poly, np.clip(ax, 0.014, 0.156))
-        d_above_fold = y - y_fold
-        pec_hinge = (
-            _smoothstep(-0.032, 0.030, d_above_fold)
-            * (1.0 - _smoothstep(1.365, 1.405, y))
-            * _smoothstep(0.002, 0.054, ax)
-            * (1.0 - _smoothstep(0.127, 0.185, ax))
-            * _smoothstep(0.035, 0.075, z)
-            * torso_no_arm
-        )
-    elif stage_b is not None:
-        # On Female Stage B, keep pectorals strictly on upper sub-clavicular shelf above the breast apex
-        # so `muscle` and `pectorals` tone the upper chest without distorting the teardrop breast dome or belly!
-        s_mhr_b = stage_b["s_mhr"].astype(np.float64)
-        pec_hinge = (
-            _smoothstep(0.45, 0.72, s_mhr_b)
-            * (1.0 - _smoothstep(1.365, 1.405, y))
-            * _smoothstep(0.018, 0.065, ax)
-            * (1.0 - _smoothstep(0.120, 0.170, ax))
-            * _smoothstep(0.030, 0.070, z)
-            * torso_no_arm
-        )
-    else:
-        pec_hinge = sym_gauss(0.085, 1.295, 0.095, 0.080, 0.072, 0.072) * torso_no_arm * _smoothstep(0.01, 0.06, z)
-
-    # Muscle: athletic muscular volume (shoulders, curve-aligned pecs, lats, arms, quads, calves)
-    m_delts = sym_gauss(0.185, 1.385, -0.015, 0.075, 0.075, 0.075) * body_only
-    m_pecs = pec_hinge
-    m_lats = sym_gauss(0.125, 1.245, -0.085, 0.085, 0.110, 0.075) * torso_no_arm
-    m_uarm = sym_gauss(0.285, 1.310, 0.005, 0.115, 0.095, 0.085) * arm_mask
-    m_quad = sym_gauss(0.095, 0.680, 0.020, 0.085, 0.160, 0.095) * leg_mask
-    m_calf = sym_gauss(0.145, 0.310, -0.055, 0.065, 0.115, 0.075) * leg_mask
-    m_mask = np.clip(m_delts + 0.60 * m_pecs + 0.85 * m_lats + 0.95 * m_uarm + 0.85 * m_quad + 0.75 * m_calf, 0.0, 1.0)
-    amp_m = 0.024 if is_female else 0.030
-    t_musc = make_radial(m_mask, amp_m, (1.05, 0.18, 1.00))
-    # Broaden shoulders smoothly lateral of the chest (`ax > 0.125`) so nipples never stretch horizontally!
-    t_musc[:, 0] += np.sign(x) * _smoothstep(1.24, 1.41, y) * _smoothstep(0.115, 0.175, ax) * body_only * (0.014 if is_female else 0.020)
-    d_muscle_max = ground_floor(_pca_fit_direction(pca_apose, t_musc, m_mask, reg=0.30, pca_blend=0.40))
-    d_muscle_min = ground_floor(-0.55 * d_muscle_max)
-    channels["macro:muscle:max"] = d_muscle_max
-    channels["macro:muscle:min"] = d_muscle_min
-
-    # Age: subtle maturity (slight midface softening, jawline fullness, brow weight) vs youthful tautness
-    age_face = sym_gauss(0.036, y_head_c - 0.048, z_nose - 0.035, 0.032, 0.035, 0.035) * face_only
-    age_torso = _gauss_ellipsoid(V, (0.0, 1.03, 0.09), (0.14, 0.12, 0.10)) * torso_no_arm
-    t_age = np.zeros_like(V)
-    t_age[:, 1] -= age_face * 0.0045
-    t_age[:, 2] += age_face * 0.0030 + age_torso * 0.014
-    t_age += make_radial(age_torso, 0.008, (1.0, 0.0, 1.0))
-    channels["macro:age:max"] = ground_floor(t_age)
-    channels["macro:age:min"] = ground_floor(-0.55 * t_age)
-
-    # Proportions: heroic long-limbed / broader shoulders vs compact stocky
-    t_prop = np.zeros_like(V)
-    t_prop[:, 0] += np.sign(x) * _smoothstep(1.18, 1.40, y) * body_only * 0.018
-    t_prop[:, 0] -= np.sign(x) * _gauss_ellipsoid(V, (0.0, 1.04, 0.0), (0.18, 0.11, 0.16)) * torso_no_arm * 0.012
-    t_prop[:, 1] += _smoothstep(0.15, 0.90, y) * 0.018 - _smoothstep(0.95, 1.45, y) * 0.012
-    channels["macro:proportions:max"] = ground_floor(_pca_fit_direction(pca_apose, t_prop, foot_pin, reg=0.40, pca_blend=0.45))
-    channels["macro:proportions:min"] = ground_floor(-0.85 * channels["macro:proportions:max"])
-
-    # Height subtle proportional head-size counter-scale (main stature scaling is done by root Transform!)
-    # When tall (height=1.0), keep head slightly leaner relative to body; when short, slightly fuller
-    head_rel = V - np.array([0.0, y_neck, 0.0])
-    d_h_max = -0.035 * head_rel * head_mask[:, None]
-    d_h_min = +0.035 * head_rel * head_mask[:, None]
-    channels["macro:height:max"] = d_h_max
-    channels["macro:height:min"] = d_h_min
-
-    # Female breast volume (`cupsize`) & lift (`firmness`)
-    if is_female:
-        if stage_b is not None:
-            # Stage B anatomical-membership-masked breast sliders (0.000000 mm belly/rib-wall bleed!)
-            channels["macro:cupsize:max"] = stage_b["d_cup_max"].astype(np.float64)
-            channels["macro:cupsize:min"] = stage_b["d_cup_min"].astype(np.float64)
-            channels["macro:firmness:max"] = stage_b["d_firm_max"].astype(np.float64)
-            channels["macro:firmness:min"] = stage_b["d_firm_min"].astype(np.float64)
-        else:
-            # Legacy fallback: gaussian breast region centered over locked female bust
-            b_mask = sym_gauss(0.092, 1.245, 0.098, 0.068, 0.066, 0.072) * torso_no_arm * _smoothstep(0.025, 0.065, z)
-            d_cup_max = np.zeros_like(V)
-            d_cup_max[:, 2] = b_mask * 0.026
-            d_cup_max[:, 0] = np.sign(x) * b_mask * 0.008
-            d_cup_max[:, 1] = -b_mask * 0.005
-            d_cup_min = np.zeros_like(V)
-            d_cup_min[:, 2] = -b_mask * 0.020
-            d_cup_min[:, 0] = -np.sign(x) * b_mask * 0.005
-            d_cup_min[:, 1] = b_mask * 0.004
-            channels["macro:cupsize:max"] = d_cup_max
-            channels["macro:cupsize:min"] = d_cup_min
-
-            d_firm_max = np.zeros_like(V)
-            d_firm_max[:, 1] = b_mask * 0.012
-            d_firm_max[:, 2] = b_mask * 0.006
-            d_firm_min = np.zeros_like(V)
-            d_firm_min[:, 1] = -b_mask * 0.014
-            d_firm_min[:, 2] = -b_mask * 0.004
-            channels["macro:firmness:max"] = d_firm_max
-            channels["macro:firmness:min"] = d_firm_min
-
-    # --- 2. ANCESTRY CHANNELS (subtle craniofacial variations) ---
+    # --- 1. ANCESTRY CHANNELS (subtle craniofacial variations) ---
     nose_bridge = _gauss_ellipsoid(V, (0.0, y_head_c - 0.004, z_nose - 0.012), (0.022, 0.028, 0.026)) * face_only
     nose_wings = sym_gauss(0.017, y_head_c - 0.026, z_nose - 0.018, 0.016, 0.015, 0.018) * face_only
     malar = sym_gauss(0.052, y_head_c - 0.020, z_nose - 0.036, 0.030, 0.026, 0.030) * face_only
@@ -1251,7 +1013,7 @@ def synthesize_mhr_morph_channels(
     channels["race:asian"] = d_asian
     channels["race:african"] = d_african
 
-    # --- 3. 18 CURATED FACE BIPOLAR SLIDERS (strictly above neck seam!) ---
+    # --- 2. 18 CURATED FACE BIPOLAR SLIDERS (strictly above neck seam!) ---
     def add_bipolar(cid: str, d_pos: np.ndarray, neg_scale: float = -1.0):
         channels[f"bipolar:{cid}:pos"] = d_pos
         channels[f"bipolar:{cid}:neg"] = neg_scale * d_pos
@@ -1362,92 +1124,7 @@ def synthesize_mhr_morph_channels(
     d[:, 1] = -jaw_all * 0.0095
     add_bipolar("jaw_drop", d)
 
-    # --- 4. 16 CURATED BODY BIPOLAR SLIDERS ---
-    # Neck Width / Length (smooth across neck seam, identical pre-cut!)
-    neck_m = _gauss_ellipsoid(V, (0.0, y_neck + 0.015, 0.005), (0.080, 0.058, 0.080))
-    d = np.zeros_like(V)
-    d[:, 0] = N[:, 0] * neck_m * 0.012
-    d[:, 2] = N[:, 2] * neck_m * 0.010
-    add_bipolar("neck_width", d)
-
-    # Neck length raises head & upper neck smoothly
-    nl_t = _smoothstep(y_neck - 0.035, y_neck + 0.045, y)
-    d = np.zeros_like(V)
-    d[:, 1] = nl_t * 0.018
-    add_bipolar("neck_length", d)
-
-    # Shoulder Width (broadens deltoids + clavicles lateral of nipples + moves arms out cleanly!)
-    sh_t = _smoothstep(1.20, 1.38, y) * body_only
-    d = np.zeros_like(V)
-    d[:, 0] = np.sign(x) * sh_t * _smoothstep(0.105, 0.185, ax) * 0.028
-    add_bipolar("shoulder_width", d)
-
-    # Torso Width
-    tw_m = _smoothstep(0.95, 1.08, y) * (1.0 - _smoothstep(1.36, 1.44, y)) * torso_no_arm
-    d = np.zeros_like(V)
-    d[:, 0] = np.sign(x) * tw_m * _smoothstep(0.02, 0.12, ax) * 0.024
-    add_bipolar("torso_width", d)
-
-    # Chest Depth
-    cd_m = _gauss_ellipsoid(V, (0.0, 1.26, 0.01), (0.19, 0.14, 0.18)) * torso_no_arm
-    d = np.zeros_like(V)
-    d[:, 2] = N[:, 2] * cd_m * 0.024
-    add_bipolar("chest_depth", d)
-
-    # Torso V-Shape (broader lats/upper chest + narrower waist)
-    lat_m = _gauss_ellipsoid(V, (0.0, 1.27, -0.02), (0.22, 0.11, 0.16)) * torso_no_arm
-    wst_m = _gauss_ellipsoid(V, (0.0, 1.04, 0.00), (0.19, 0.09, 0.16)) * torso_no_arm
-    d = np.zeros_like(V)
-    d[:, 0] = np.sign(x) * _smoothstep(0.02, 0.12, ax) * (lat_m * 0.024 - wst_m * 0.020)
-    add_bipolar("torso_vshape", d)
-
-    # Pectorals: broad curve-aligned projection (Astra Pass 2 verified 14 mm -> zero dark cliff under Heroic/Ripped!)
-    d = make_radial(pec_hinge, 0.014, (0.20, 0.05, 1.00))
-    add_bipolar("pectorals", d)
-
-    # Waist Size
-    d = make_radial(wst_m, 0.026, (1.15, 0.0, 1.05))
-    add_bipolar("waist_size", d)
-
-    # Stomach Tone (flat/taut + clean rectus contour vs fuller soft belly, carrying navel smoothly!)
-    belly_m = _gauss_ellipsoid(V, (0.0, 1.060, 0.105), (0.135, 0.135, 0.095)) * torso_no_arm * _smoothstep(0.01, 0.065, z)
-    d = np.zeros_like(V)
-    d[:, 2] = -belly_m * 0.020
-    add_bipolar("stomach_tone", d, neg_scale=-1.25)
-
-    # Hip Width / Hip Depth
-    hip_m = _gauss_ellipsoid(V, (0.0, 0.90, 0.00), (0.24, 0.12, 0.18)) * body_only * (1.0 - arm_mask)
-    d = np.zeros_like(V)
-    d[:, 0] = np.sign(x) * _smoothstep(0.03, 0.14, ax) * hip_m * 0.028
-    add_bipolar("hip_width", d)
-
-    d = np.zeros_like(V)
-    d[:, 2] = N[:, 2] * hip_m * 0.024
-    add_bipolar("hip_depth", d)
-
-    # Glute Volume
-    glute_m = sym_gauss(0.085, 0.895, -0.095, 0.095, 0.105, 0.085) * body_only * _smoothstep(-0.01, -0.05, z)
-    d = np.zeros_like(V)
-    d[:, 2] = -glute_m * 0.028
-    d[:, 0] = np.sign(x) * glute_m * 0.008
-    add_bipolar("glute_volume", d)
-
-    # Upper Arm Muscle / Forearm Muscle
-    d = make_radial(m_uarm, 0.020, (1.0, 1.0, 1.0))
-    add_bipolar("upperarm_muscle", d)
-
-    m_farm = sym_gauss(0.430, 1.195, 0.065, 0.110, 0.095, 0.085) * arm_mask
-    d = make_radial(m_farm, 0.016, (1.0, 1.0, 1.0))
-    add_bipolar("forearm_muscle", d)
-
-    # Thigh Muscle / Calf Muscle
-    d = ground_floor(make_radial(m_quad, 0.024, (1.10, 0.15, 1.05)))
-    add_bipolar("thigh_muscle", d)
-
-    d = ground_floor(make_radial(m_calf, 0.018, (1.05, 0.15, 1.15)))
-    add_bipolar("calf_muscle", d)
-
-    # --- 5. FEMALE LOCKED CHEST FIT CHANNELS (Stage B refined -> legacy fallback) ---
+    # --- 3. FEMALE LOCKED CHEST FIT CHANNELS (Stage B refined -> legacy fallback) ---
     if is_female:
         if stage_b is not None:
             channels["chest_fit:supported_from_natural"] = stage_b["d_sup"].astype(np.float64)
@@ -1457,24 +1134,6 @@ def synthesize_mhr_morph_channels(
             d_cmp = chest_morphs["delta_chest_compressed_lod1"].astype(np.float64)
             channels["chest_fit:supported_from_natural"] = d_sup
             channels["chest_fit:compressed_from_natural"] = d_cmp
-
-    # Male lower-pec fold-band stabilizer (Astra Pass 2 in-memory verified: drops G5 fold shear to
-    # <= 1.06 mm Soft/Heavy, 0.69 mm Heroic, 0.40 mm Ripped while keeping landmark aniso <= 1.231!)
-    if (not is_female) and d_above_fold is not None:
-        band = (
-            (1.0 - _smoothstep(0.021, 0.055, np.abs(d_above_fold)))
-            * (1.0 - _smoothstep(0.155, 0.185, ax))
-            * _smoothstep(0.015, 0.055, z)
-        )
-        fi_i = faces1.ravel()
-        fi_j = np.roll(faces1, -1, axis=1).ravel()
-        deg = np.maximum(np.bincount(fi_i, minlength=len(V)), 1).astype(np.float64)
-        for ck, cd in channels.items():
-            if ck.startswith(("macro:weight:", "macro:muscle:", "bipolar:pectorals:")):
-                cd[:, 1] *= 1.0 - 0.74 * band
-                for _ in range(3):
-                    avg_z = np.bincount(fi_i, weights=cd[fi_j, 2], minlength=len(V)) / deg
-                    cd[:, 2] += 0.5 * band * (avg_z - cd[:, 2])
 
     return channels
 
@@ -1511,6 +1170,46 @@ def _match_packed_to_prepack(
     return idxs
 
 
+def bone_moves(channels: dict, models) -> tuple[dict, dict]:
+    """Turns the joint movements of the body channels into the `bones` and `bind` blocks of a version 2 bank.
+
+    `channels` holds, by channel and bone, a movement in metres along the MHR axes. `bones` gives the change of each
+    node's translation, in its parent's space. A child moves along with its parent, so it is listed only if it moves
+    differently. `bind` gives the movement of every moved node in the space of the mesh. The skin needs it, because
+    its vertices have already moved with the channel: bind matrix = old bind matrix * translation(-movement).
+    """
+    local: dict[str, list] = {}
+    in_mesh: dict[str, list] = {}
+    for cname, moved in channels.items():
+        rows, binds = [], []
+        for model, nodes, world in models:
+            parent = {c: i for i, nd in enumerate(nodes) for c in nd.get("children", [])}
+            own = {k: np.asarray(v) for k, v in moved.items()}
+            if model == "head" and "head_g" in own:
+                # The head model has a joint 45 percent up the neck, and `hturn_g` lies in the same place as `head_g`.
+                own["hturn_g"], own["neck_g"] = own["head_g"], 0.45 * own["head_g"]
+            total: dict[int, np.ndarray] = {}
+
+            def movement(i: int) -> np.ndarray:
+                if i not in total:
+                    up = movement(parent[i]) if i in parent else np.zeros(3)
+                    total[i] = mhr_to_gltf(own[nodes[i]["name"].lower()]) if nodes[i].get("name", "").lower() in own else up
+                return total[i]
+
+            for i, nd in enumerate(nodes):
+                d = movement(i)
+                step = d - (movement(parent[i]) if i in parent else 0.0)
+                name = nd.get("name", "")
+                if np.abs(step).max() > 1e-6:
+                    turn = world[parent[i]][:3, :3] if i in parent else np.eye(3)
+                    rows.append([model, name, *(round(float(x), 6) for x in _gltf_local_to_mesh_space((step @ turn)[None])[0])])
+                if np.abs(d).max() > 1e-6 and "mesh" not in nd:
+                    binds.append([model, name, *(round(float(x), 6) for x in _gltf_local_to_mesh_space(d[None])[0])])
+        if rows:
+            local[cname], in_mesh[cname] = rows, binds
+    return local, in_mesh
+
+
 def export_gender(
     gender: str,
     prefix: str,
@@ -1531,7 +1230,6 @@ def export_gender(
 ):
     t0 = time.perf_counter()
     is_female = gender == "female"
-    other_gender = "male" if is_female else "female"
     cwork = BUILD_TMP / prefix
     cwork.mkdir(parents=True, exist_ok=True)
     tex_work = cwork / "tex"
@@ -1550,15 +1248,6 @@ def export_gender(
         bs_p = low_back[0]
     bs = np.load(bs_p)
     has_posterior_a3 = is_female and (sb_p.is_file() or sa_p.is_file() or a3_p.is_file())
-
-    other_sa = V2_DIR / f"{other_gender}_stage_a_bind.npz"
-    other_a3 = V2_DIR / f"{other_gender}_posterior_a3_bind.npz"
-    other_v3 = V2_DIR / f"{other_gender}_torso_v3_bind.npz"
-    bso_p = other_sa if other_sa.is_file() else (other_a3 if other_a3.is_file() else (other_v3 if other_v3.is_file() else (V2_DIR / f"{other_gender}_bind_state.npz")))
-    low_back_other = low_back_files(other_gender)
-    if low_back_other:
-        bso_p = low_back_other[0]
-    bs_other = np.load(bso_p)
 
     uw_sb = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_b.npz"
     uw_sa = V2_DIR / "underwear" / f"{gender}_mhr_underwear_stage_a.npz"
@@ -1582,14 +1271,6 @@ def export_gender(
         parent_f0 = sb["parent_f0"].astype(np.int32)
         prov_tri = sb["prov_tri"].astype(np.int32)
         prov_bary = sb["prov_bary"].astype(np.float64)
-        t0_i, t1_i, t2_i = faces1_orig[prov_tri, 0], faces1_orig[prov_tri, 1], faces1_orig[prov_tri, 2]
-        # Lift Male counterpart onto refined Female topology via exact barycentric provenance!
-        V_oth_base = bs_other["bind1_v"].astype(np.float64)
-        V_other_mhr = (
-            prov_bary[:, 0:1] * V_oth_base[t0_i]
-            + prov_bary[:, 1:2] * V_oth_base[t1_i]
-            + prov_bary[:, 2:3] * V_oth_base[t2_i]
-        )
         d_sup_lod1 = sb["d_sup"].astype(np.float64)
         V_clothed_mhr = sb["V_sup"].astype(np.float64)
         N_nat_geom = compute_smooth_normals(V_nat_mhr, faces1)
@@ -1609,10 +1290,6 @@ def export_gender(
             "s_mhr": sb["s_mhr"],
             "d_sup": sb["d_sup"],
             "d_cmp": sb["d_cmp"],
-            "d_cup_min": sb["d_cup_min"],
-            "d_cup_max": sb["d_cup_max"],
-            "d_firm_min": sb["d_firm_min"],
-            "d_firm_max": sb["d_firm_max"],
             "phys_breast_l": sb["phys_breast_l"].astype(np.float32),
             "phys_breast_r": sb["phys_breast_r"].astype(np.float32),
             "phys_glute_l": sb["phys_glute_l"].astype(np.float32),
@@ -1623,7 +1300,6 @@ def export_gender(
             print(f"  [torso_v3:{gender}] using bind mesh ({bs_p.name}) & underwear ({uw_p.name})", flush=True)
 
         V_nat_mhr = bs["bind1_v"].astype(np.float64)  # (18439, 3) Natural bind
-        V_other_mhr = bs_other["bind1_v"].astype(np.float64)
         faces1 = faces1_orig
         tc1 = lod1_raw["texcoords"].astype(np.float32)
         tcf1 = lod1_raw["texcoord_faces"].astype(np.int32)
@@ -1734,106 +1410,17 @@ def export_gender(
     uV_g = mhr_to_gltf(uV_mhr)
     uN_g = mhr_to_gltf(uN_mhr)
 
-    # Build smooth underwear adjacency for C1-continuous outward normal lift (zero hem scalloping!)
-    u_adj: list[list[int]] = [[] for _ in range(len(uV_mhr))]
-    _u_adj_set: list[set[int]] = [set() for _ in range(len(uV_mhr))]
+    u_pid = undw["lod1_piece_id"].astype(np.int32)
     edge_cnt: dict[tuple[int, int], int] = {}
     for a, b, c in uT:
         for u_e, v_e in ((a, b), (b, c), (c, a)):
             key = (min(int(u_e), int(v_e)), max(int(u_e), int(v_e)))
             edge_cnt[key] = edge_cnt.get(key, 0) + 1
-            _u_adj_set[int(u_e)].add(int(v_e))
-            _u_adj_set[int(v_e)].add(int(u_e))
-    for v_i, s_nb in enumerate(_u_adj_set):
-        u_adj[v_i] = list(s_nb)
     u_bnd_mask = np.zeros(len(uV_mhr), dtype=bool)
     for (u_e, v_e), cnt in edge_cnt.items():
         if cnt == 1:
             u_bnd_mask[u_e] = True
             u_bnd_mask[v_e] = True
-
-    # Build welded underwear topology so UV seams never break circumferential boundary loops
-    # (needed for smooth waistband vertical filtering during extreme gender cross-morphs).
-    _u_wmap: dict[tuple[int, int, int], int] = {}
-    u_weld_of = np.empty(len(uV_mhr), dtype=np.int32)
-    for _vi, _p in enumerate(uV_mhr):
-        _k = (int(round(_p[0] * 10000.0)), int(round(_p[1] * 10000.0)), int(round(_p[2] * 10000.0)))
-        _wid = _u_wmap.get(_k)
-        if _wid is None:
-            _wid = len(_u_wmap)
-            _u_wmap[_k] = _wid
-        u_weld_of[_vi] = _wid
-    u_nw = len(_u_wmap)
-    u_wpos = np.zeros((u_nw, 3), dtype=np.float64)
-    u_wcnt = np.zeros(u_nw, dtype=np.float64)
-    for _vi, _w in enumerate(u_weld_of):
-        u_wpos[_w] += uV_mhr[_vi]
-        u_wcnt[_w] += 1.0
-    u_wpos /= np.maximum(u_wcnt[:, None], 1.0)
-    _w_ecnt: dict[tuple[int, int], int] = {}
-    u_wadj_set: list[set[int]] = [set() for _ in range(u_nw)]
-    for a, b, c in uT:
-        wa, wb, wc = int(u_weld_of[a]), int(u_weld_of[b]), int(u_weld_of[c])
-        for _u, _v in ((wa, wb), (wb, wc), (wc, wa)):
-            if _u == _v:
-                continue
-            _ek = (min(_u, _v), max(_u, _v))
-            _w_ecnt[_ek] = _w_ecnt.get(_ek, 0) + 1
-            u_wadj_set[_u].add(_v)
-            u_wadj_set[_v].add(_u)
-    u_wadj = [list(s) for s in u_wadj_set]
-    _wb_badj: dict[int, list[int]] = {}
-    for (_u, _v), _cnt in _w_ecnt.items():
-        if _cnt == 1:
-            _wb_badj.setdefault(_u, []).append(_v)
-            _wb_badj.setdefault(_v, []).append(_u)
-    _wb_vis: set[int] = set()
-    _wb_loops: list[list[int]] = []
-    for _st in _wb_badj:
-        if _st in _wb_vis:
-            continue
-        _lp: list[int] = []
-        _cur, _prev = _st, -1
-        while _cur not in _wb_vis:
-            _wb_vis.add(_cur)
-            _lp.append(_cur)
-            _nbs = [x for x in _wb_badj[_cur] if x != _prev]
-            _prev, _cur = _cur, (_nbs[0] if _nbs else _cur)
-        _wb_loops.append(_lp)
-    u_pid = undw["lod1_piece_id"].astype(np.int32)
-    u_wpid = np.zeros(u_nw, dtype=np.int32)
-    for _vi, _w in enumerate(u_weld_of):
-        u_wpid[_w] = u_pid[_vi]
-    u_wb_loop = max(_wb_loops, key=lambda lp: float(u_wpos[lp, 1].mean())) if _wb_loops else []
-    u_wb_ring0 = set(u_wb_loop)
-    u_wb_ring1 = {nb for v in u_wb_ring0 for nb in u_wadj[v]} - u_wb_ring0
-    u_wb_ymin = float(u_wpos[u_wb_loop, 1].min()) if u_wb_loop else 0.98
-
-    # Female has two exposed horizontal torso rims: piece-1 briefs top waistband AND piece-2 bra bottom underbust!
-    u_fem_rims: list[tuple[list[int], set[int], set[int], int, float, int]] = []
-    if is_female and _wb_loops:
-        p1_loops = [lp for lp in _wb_loops if int(u_wpid[lp[0]]) == 1]
-        p2_loops = [lp for lp in _wb_loops if int(u_wpid[lp[0]]) == 2]
-        if p1_loops:
-            lp_brf = max(p1_loops, key=lambda lp: float(u_wpos[lp, 1].mean()))
-            r0 = set(lp_brf)
-            r1 = {nb for v in r0 for nb in u_wadj[v]} - r0
-            u_fem_rims.append((lp_brf, r0, r1, 1, float(u_wpos[lp_brf, 1].min()), -1))  # fade downward into briefs
-        if p2_loops:
-            lp_bra = min(p2_loops, key=lambda lp: float(u_wpos[lp, 1].mean()))
-            r0 = set(lp_bra)
-            r1 = {nb for v in r0 for nb in u_wadj[v]} - r0
-            u_fem_rims.append((lp_bra, r0, r1, 2, float(u_wpos[lp_bra, 1].max()), +1))  # fade upward into bra
-
-    def smooth_undw_scalar(arr: np.ndarray, iters: int = 6) -> np.ndarray:
-        cur = arr.copy()
-        for _ in range(iters):
-            nxt = cur.copy()
-            for v_i, nb in enumerate(u_adj):
-                if nb:
-                    nxt[v_i] = 0.5 * cur[v_i] + 0.5 * cur[nb].mean()
-            cur = nxt
-        return cur
 
     # Smooth outward body normal at every underwear provenance anchor (NEVER use rolled-hem mesh normal,
     # whose tucked inner-rim faces point downward/inward into the thigh!)
@@ -2095,10 +1682,19 @@ def export_gender(
             )
 
     # 7. Synthesize ALL live MHR morph channels & build sparse quantized deltas!
-    raw_channels = synthesize_mhr_morph_channels(
-        gender, V_nat_mhr, V_other_mhr, N_nat_mhr, faces1, np.zeros(len(V_nat_mhr), dtype=bool),
-        neck_ring_dist1, bs, lod1_raw, chest_morphs, stage_b=stage_b_ctx
-    )
+    raw_channels = synthesize_mhr_morph_channels(gender, V_nat_mhr, chest_morphs, stage_b=stage_b_ctx)
+    body_moves, body_undw, body_bones = bank.load(gender, bs["bind1_v"])
+    if stage_b_ctx is not None:
+        from cloth import Cloth  # needs SciPy
+
+        corners = faces1_orig[stage_b_ctx["prov_tri"]]
+        body_moves = {k: np.einsum("nc,ncx->nx", stage_b_ctx["prov_bary"], d[corners]) for k, d in body_moves.items()}
+        follower = Cloth(V_clothed_mhr, faces1, {"V": uV_mhr, "T": uT, "prov_a": u_prov_a, "prov_b": u_prov_b, "prov_t": u_prov_t})
+        body_undw = {k: follower.follow(d) for k, d in body_moves.items()}
+    if BANK_VERSION < 2:
+        # A correction weighs the product of two sliders, and a version 1 reader has no rule for that.
+        body_moves = {k: d for k, d in body_moves.items() if not k.startswith("corr:")}
+    raw_channels = {**body_moves, **raw_channels}
 
     # Base normals for clothed body, bare body, underwear, head.
     # CRITICAL: Subtract exact `compute_smooth_normals(V_base, faces1)` (NOT `bind1_n`!)
@@ -2194,114 +1790,14 @@ def export_gender(
         if md_list:
             out_channels.append((cname, md_list))
 
-    # Build standard morph channels + smooth C1-continuous outward body-normal underwear propagation!
-    # CRITICAL: Push strictly along true outward body normal `u_anc_n_mhr` with Laplacian-smoothed
-    # linear lift (NEVER per-channel nonlinear step along rolled-hem `N_u_base_mhr`, which inverted
-    # tucked hem rims inward into the thigh and scalloped shorts hems under stacked morphs!).
+    # The underwear moves with the skin. `body_shape/cloth.py` has already worked that out for the body channels.
     undw_deltas_by_ch: dict[str, np.ndarray] = {}
     for cname, dV_mhr in raw_channels.items():
         if cname.startswith("chest_fit:"):
             continue
-        dV_u0 = (1.0 - u_prov_t[:, None]) * dV_mhr[u_prov_a] + u_prov_t[:, None] * dV_mhr[u_prov_b]
-        out_r = np.maximum(np.sum(dV_u0 * u_anc_n_mhr, axis=1), 0.0)
-        out_s = smooth_undw_scalar(out_r, iters=6)
-        mag_s = smooth_undw_scalar(np.linalg.norm(dV_u0, axis=1), iters=6)
-        lift = 0.08 * out_s + 0.04 * mag_s
-        if not is_female and cname.startswith("macro:gender:") and u_wb_loop:
-            # Smooth vertical gender-morph displacement along the welded waistband rim
-            # (eliminates 3.9 mm anchor-inherited dips on Shot 16 while preserving profile!)
-            w_dy = np.zeros(u_nw, dtype=np.float64)
-            for _vi, _w in enumerate(u_weld_of):
-                w_dy[_w] += dV_u0[_vi, 1]
-            w_dy /= np.maximum(u_wcnt, 1.0)
-            arr0 = np.array([w_dy[v] for v in u_wb_loop], dtype=np.float64)
-            for _ in range(16):
-                arr0 = 0.25 * np.roll(arr0, 1) + 0.50 * arr0 + 0.25 * np.roll(arr0, -1)
-            w_dy_sm = w_dy.copy()
-            for v, val in zip(u_wb_loop, arr0):
-                w_dy_sm[v] = val
-            # Match paired outer rolled-lip ring1 to ring0's smoothed vertical shift
-            for v1 in u_wb_ring1:
-                nbs0 = [nb for nb in u_wadj[v1] if nb in u_wb_ring0]
-                if nbs0:
-                    w_dy_sm[v1] = float(np.mean([w_dy_sm[nb] for nb in nbs0]))
-            # Propagate smoothly 25 mm down into adjacent upper garment rows
-            pin_set = u_wb_ring0 | u_wb_ring1
-            for _ in range(16):
-                nxt = w_dy_sm.copy()
-                for _w in range(u_nw):
-                    if _w in pin_set:
-                        continue
-                    if u_wpos[_w, 1] >= u_wb_ymin - 0.035 and u_wadj[_w]:
-                        nxt[_w] = 0.5 * w_dy_sm[_w] + 0.5 * float(w_dy_sm[u_wadj[_w]].mean())
-                w_dy_sm = nxt
-            wb_blend = _smoothstep(u_wb_ymin - 0.032, u_wb_ymin - 0.008, u_wpos[u_weld_of, 1])
-            dV_u0 = dV_u0.copy()
-            dV_u0[:, 1] = dV_u0[:, 1] * (1.0 - wb_blend) + w_dy_sm[u_weld_of] * wb_blend
-            # Recompute smooth outward lift + re-centered horizontal waistband clearance guard
-            out_r = np.maximum(np.sum(dV_u0 * u_anc_n_mhr, axis=1), 0.0)
-            out_s = smooth_undw_scalar(out_r, iters=6)
-            mag_s = smooth_undw_scalar(np.linalg.norm(dV_u0, axis=1), iters=6)
-            wb_clr = _smoothstep(u_wb_ymin - 0.028, u_wb_ymin - 0.002, uV_mhr[:, 1])
-            lift = 0.08 * out_s + 0.04 * mag_s + 0.0022 * wb_clr
-            u_n_push = u_anc_n_mhr.copy()
-            wb_h = _smoothstep(u_wb_ymin - 0.020, u_wb_ymin - 0.002, uV_mhr[:, 1])
-            u_n_push[:, 1] *= (1.0 - wb_h)
-            u_n_push /= np.maximum(np.linalg.norm(u_n_push, axis=1, keepdims=True), 1e-12)
-            dV_u = dV_u0 + u_n_push * lift[:, None]
-        elif is_female and cname.startswith("macro:gender:") and u_fem_rims:
-            # Smooth BOTH female briefs top waistband AND sports-bra bottom underbust vertical shifts
-            # (eliminates 4.44 mm briefs + 3.18 mm bra gender-morph anchor dips cleanly!)
-            w_dy = np.zeros(u_nw, dtype=np.float64)
-            for _vi, _w in enumerate(u_weld_of):
-                w_dy[_w] += dV_u0[_vi, 1]
-            w_dy /= np.maximum(u_wcnt, 1.0)
-            dV_u0 = dV_u0.copy()
-            wb_clr = np.zeros(len(uV_mhr), dtype=np.float64)
-            wb_h = np.zeros(len(uV_mhr), dtype=np.float64)
-            for lp_rim, r0, r1, pid_t, y_edge, fade_dir in u_fem_rims:
-                arr0 = np.array([w_dy[v] for v in lp_rim], dtype=np.float64)
-                for _ in range(16):
-                    arr0 = 0.25 * np.roll(arr0, 1) + 0.50 * arr0 + 0.25 * np.roll(arr0, -1)
-                w_dy_sm = w_dy.copy()
-                for v, val in zip(lp_rim, arr0):
-                    w_dy_sm[v] = val
-                for v1 in r1:
-                    nbs0 = [nb for nb in u_wadj[v1] if nb in r0]
-                    if nbs0:
-                        w_dy_sm[v1] = float(np.mean([w_dy_sm[nb] for nb in nbs0]))
-                pin_set = r0 | r1
-                for _ in range(16):
-                    nxt = w_dy_sm.copy()
-                    for _w in range(u_nw):
-                        if _w in pin_set or int(u_wpid[_w]) != pid_t:
-                            continue
-                        dist_in = (y_edge - u_wpos[_w, 1]) if fade_dir < 0 else (u_wpos[_w, 1] - y_edge)
-                        if dist_in <= 0.032 and u_wadj[_w]:
-                            nxt[_w] = 0.5 * w_dy_sm[_w] + 0.5 * float(w_dy_sm[u_wadj[_w]].mean())
-                    w_dy_sm = nxt
-                pmask = (u_pid == pid_t).astype(np.float64)
-                if fade_dir < 0:
-                    bl = _smoothstep(y_edge - 0.030, y_edge - 0.006, u_wpos[u_weld_of, 1]) * pmask
-                    cl = _smoothstep(y_edge - 0.026, y_edge - 0.002, uV_mhr[:, 1]) * pmask
-                    hl = _smoothstep(y_edge - 0.018, y_edge - 0.002, uV_mhr[:, 1]) * pmask
-                else:
-                    bl = (1.0 - _smoothstep(y_edge + 0.006, y_edge + 0.030, u_wpos[u_weld_of, 1])) * pmask
-                    cl = (1.0 - _smoothstep(y_edge + 0.002, y_edge + 0.026, uV_mhr[:, 1])) * pmask
-                    hl = (1.0 - _smoothstep(y_edge + 0.002, y_edge + 0.018, uV_mhr[:, 1])) * pmask
-                dV_u0[:, 1] = dV_u0[:, 1] * (1.0 - bl) + w_dy_sm[u_weld_of] * bl
-                wb_clr = np.maximum(wb_clr, cl)
-                wb_h = np.maximum(wb_h, hl)
-            out_r = np.maximum(np.sum(dV_u0 * u_anc_n_mhr, axis=1), 0.0)
-            out_s = smooth_undw_scalar(out_r, iters=6)
-            mag_s = smooth_undw_scalar(np.linalg.norm(dV_u0, axis=1), iters=6)
-            lift = 0.08 * out_s + 0.04 * mag_s + 0.0022 * wb_clr
-            u_n_push = u_anc_n_mhr.copy()
-            u_n_push[:, 1] *= (1.0 - wb_h)
-            u_n_push /= np.maximum(np.linalg.norm(u_n_push, axis=1, keepdims=True), 1e-12)
-            dV_u = dV_u0 + u_n_push * lift[:, None]
-        else:
-            dV_u = dV_u0 + u_anc_n_mhr * lift[:, None]
+        dV_u = body_undw.get(cname)
+        if dV_u is None:
+            dV_u = (1.0 - u_prov_t[:, None]) * dV_mhr[u_prov_a] + u_prov_t[:, None] * dV_mhr[u_prov_b]
         undw_deltas_by_ch[cname] = dV_u
         encode_channel(cname, dV_mhr, dV_mhr, dV_mhr, dV_u)
 
@@ -2368,11 +1864,11 @@ def export_gender(
         d_u_to_cmp = (1.0 - u_prov_t[:, None]) * d_cl_to_cmp[u_prov_a] + u_prov_t[:, None] * d_cl_to_cmp[u_prov_b]
         encode_channel("chest_fit:compressed", d_cmp, d_cl_to_cmp, zero_b, d_u_to_cmp)
 
-    # Write atomic MPFBM001 binary
+    # Write the bank to a temporary file first, so that Studio never reads half of it
     out_path = morph_dir / f"{prefix}.mpfbm"
     tmp_path = morph_dir / f"{prefix}.mpfbm.tmp"
     with open(tmp_path, "wb") as f:
-        f.write(b"MPFBM001")
+        f.write(b"MPFBM%03d" % BANK_VERSION)
         _write_u16_str(f, prefix)
         f.write(struct.pack("<8f", *baked_macro))
         f.write(struct.pack("<3f", *baked_race))
@@ -2391,6 +1887,21 @@ def export_gender(
                 f.write(idxs.tobytes())
                 f.write(dp_i16.tobytes())
                 f.write(dn_i8.tobytes())
+        if BANK_VERSION >= 2:
+            names = [cname for cname, _ in out_channels]
+            local, in_mesh = bone_moves(body_bones, (("body", pb_nodes, pb_world), ("head", ph_nodes, ph_world)))
+            block = {
+                "sliders": bank.slider_table(names),
+                "shapes": [],
+                # The weight of a correction is the product of the weights of its two channels.
+                "corrections": {n: bank.corr_parts(n) for n in names if n.startswith("corr:")},
+                "bones": local,
+                "bind": in_mesh,
+                "presets": [],
+            }
+            text = json.dumps(block, separators=(",", ":")).encode("utf-8")
+            f.write(struct.pack("<I", len(text)))
+            f.write(text)
     os.replace(str(tmp_path), str(out_path))
     size_mb = out_path.stat().st_size / (1024.0 * 1024.0)
 

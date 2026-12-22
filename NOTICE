@@ -64,5 +64,20 @@ pore micro-relief synthesis algorithm from humanoit
 (https://github.com/azakhary/humanoit, scripts/skin/micro.mjs), licensed under
 the MIT License.
 
+Character heads and bodies
+--------------------------
+The tools in tools/hero_human build people from two statistical models. The
+heads come from Google's GNM Head v4 (https://github.com/google/GNM). The
+bodies come from Meta's Momentum Human Rig
+(https://github.com/facebookresearch/MHR). Both are licensed under the Apache
+License 2.0. This repository contains neither model. The tools read copies
+that the user downloads. A release that ships finished characters must
+include the Apache License 2.0 and this notice, and must say that kjk changed
+the shapes.
+
+Some hair styles start from MakeHuman community meshes that their authors
+released under CC0 1.0. The NOTICE.txt file in the folder of each style names
+its author.
+
 Binary releases include THIRD-PARTY-LICENSES.html for the Rust crates they
 are built from.

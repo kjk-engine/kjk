@@ -1,0 +1,16 @@
+{
+  "name": "male_casualsuit05",
+  "label": "Field jacket and trousers",
+  "gender": "male",
+  "layer": "outer",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/male_casualsuit05/male_casualsuit05.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "jacket",
+    "shirt",
+    "trousers"
+  ],
+  "chest_fit": "natural"
+}

@@ -1,0 +1,16 @@
+{
+  "name": "female_hat01",
+  "label": "Cocked fedora",
+  "gender": "female",
+  "layer": "outer",
+  "slot": "head",
+  "source": "mpfb_user_data/clothes/fedora_cocked/fedora_cocked.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "felt"
+  ],
+  "chest_fit": "supported",
+  "refine": false,
+  "room": 0.006
+}
