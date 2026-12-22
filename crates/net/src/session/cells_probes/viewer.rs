@@ -37,8 +37,15 @@ impl Past {
     }
 
     /// What is wrong in a snapshot that a client rebuilt. `hidden` are the
-    /// entities that the client may not know of.
-    pub fn faults(&self, made: &CellRebuilt, hidden: impl Fn(SimId) -> bool) -> Vec<&'static str> {
+    /// entities that the client may not know of. Rows with a state from before
+    /// `from` are not compared: in the classic form a session with more than 4
+    /// seats does not say which rows are old.
+    pub fn faults(
+        &self,
+        made: &CellRebuilt,
+        from: u64,
+        hidden: impl Fn(SimId) -> bool,
+    ) -> Vec<&'static str> {
         let mut faults = Vec::new();
         let mut fault = |what, is: bool| {
             if is && !faults.contains(&what) {
@@ -48,6 +55,11 @@ impl Past {
         let now = self.0.get(&made.state.tick).map(|(_, world)| world);
         let sections = now.map_or(&[][..], |world| &world.mod_components);
         fault("a tick that the host did not send", now.is_none());
+        let state = self.0.get(&made.state.tick).map(|(state, _)| state);
+        fault(
+            "another place of the cell than the host's",
+            state.is_some_and(|state| state.frame != made.state.frame),
+        );
         fault(
             "a list of components that the host does not have",
             (made.snapshot.mod_components.iter())
@@ -55,7 +67,11 @@ impl Past {
         );
         for (at, row) in made.state.parts.entities.iter().enumerate() {
             fault("a hidden entity", hidden(row.id));
-            let then = self.0.get(&made.state.since(at));
+            let since = made.state.since(at);
+            if since < from {
+                continue;
+            }
+            let then = self.0.get(&since);
             let host = then.and_then(|(state, world)| {
                 let rows = &state.parts.entities;
                 let at = rows.binary_search_by_key(&row.id, |row| row.id).ok()?;
@@ -198,7 +214,7 @@ impl Lane {
         if back {
             self.fault("an entity went back to an older state");
         }
-        for what in past.faults(&made, hidden) {
+        for what in past.faults(&made, 0, hidden) {
             self.fault(what);
         }
         self.client.get(tick)
@@ -215,6 +231,7 @@ pub fn send(
 ) -> Vec<(Vec<u8>, Vec<Pick>)> {
     let mut rows: Vec<CellRows> = (lanes.iter_mut().zip(cells).enumerate())
         .map(|(cell, (lane, (now, base)))| CellRows {
+            own: cell == 0,
             now,
             base: base.and_then(|tick| lane.views.get(&tick)),
             wishes: (now.parts.entities.iter())

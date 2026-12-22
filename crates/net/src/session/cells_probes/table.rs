@@ -2,8 +2,10 @@
 //! delay and limit their packets. They use the parts of the cell form
 //! together: the states and views of a cell, the choice of the rows, the
 //! datagrams, the fragments, the parts of a keyframe, the confirmations, the
-//! place from which an entity is drawn, new portals and the hold. The server
-//! and the client of a session do not do so yet.
+//! place from which an entity is drawn, new portals and the hold.
+//!
+//! The sessions of `universe_host` check the real server with a client that
+//! draws nothing. These probes also check from which cell an entity is drawn.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -317,6 +319,7 @@ impl Table {
                 let body = (cell.running.id == OWN).then_some(SimId(0));
                 let ids = cell.running.state.parts.entities.iter();
                 CellRows {
+                    own: cell.running.id == OWN,
                     now: &cell.running.state,
                     base: cell.views.baseline(&cell.confirmed),
                     wishes: ids.map(|row| wish(row.id, body)).collect(),
@@ -391,6 +394,7 @@ impl Table {
             let ids = now.parts.entities.iter().map(|row| row.id);
             let secret: BTreeSet<SimId> = ids.clone().filter(|id| hidden(*id)).collect();
             let mut rows = [CellRows {
+                own: cell.running.id == OWN,
                 now,
                 base: None,
                 wishes: ids.map(|id| wish(id, None)).collect(),
@@ -557,7 +561,7 @@ impl Table {
         let made = (cell.ring)
             .receive_cell(id.0, payload.header, payload.packed, &waiting)
             .map(|made| {
-                let faults = host.map(|host| host.past.faults(made, hidden));
+                let faults = host.map(|host| host.past.faults(made, 0, hidden));
                 (made.state.check, faults.unwrap_or(vec!["an unknown cell"]))
             })
             .map_err(|error| error.kind());

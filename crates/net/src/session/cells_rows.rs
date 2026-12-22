@@ -97,6 +97,8 @@ pub type Skips = BTreeMap<u32, u8>;
 
 /// One cell in one player's send.
 pub struct CellRows<'a> {
+    /// The player's body is in the cell.
+    pub own: bool,
     pub now: &'a CellState,
     /// What the client has. Without it the cell's keyframe goes.
     pub base: Option<&'a CellState>,
@@ -105,23 +107,19 @@ pub struct CellRows<'a> {
     pub skips: &'a mut Skips,
 }
 
-/// The rows of every cell for one send (`CellState::view`). The first cell is
-/// the one of the player's body.
+/// The rows of every cell for one send (`CellState::view`).
 pub fn choose_rows(cells: &mut [CellRows<'_>]) -> Vec<Vec<Pick>> {
     let mut chosen: Vec<Vec<Option<Pick>>> = Vec::with_capacity(cells.len());
     // New rows of the other cells: distance, cell, place.
     let mut new: Vec<(f32, usize, usize)> = Vec::new();
     for (index, cell) in cells.iter_mut().enumerate() {
-        let limit = if index == 0 {
-            MTU_ENTITY_BUDGET
-        } else {
-            OTHER_BYTES
-        };
+        let own = cell.own;
+        let limit = if own { MTU_ENTITY_BUDGET } else { OTHER_BYTES };
         chosen.push(changed_rows(cell, limit, |distance, at| {
-            if index > 0 {
+            if !own {
                 new.push((distance, index, at));
             }
-            index == 0
+            own
         }));
     }
     new.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));

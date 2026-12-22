@@ -125,7 +125,7 @@ pub use frame::{
     encode_parts_frame, pack, rebuild, unpack,
 };
 pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
-pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, rebuild_state};
+pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, parts_with, rebuild_state};
 
 /// The most entities a rebuilt snapshot may have.
 pub const MAX_ENTITIES: usize = 65_536;

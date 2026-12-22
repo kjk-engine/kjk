@@ -54,8 +54,8 @@
 //!   (`CellNotice::admit`). The messages 11, 12, 15 and 24 alone have no cell
 //!   and are only for the classic form.
 //! - Message 14 stops the world. In the cell form it has only the tick
-//!   (`msg::cells_hold`). The last state of every cell of the client goes
-//!   before it, as a keyframe in message 29.
+//!   (`msg::cells_hold`). The last state of every cell that the client has goes
+//!   before it in message 29, as a difference or as a keyframe.
 //!
 //! Here too, because the server and the client share the rules: how the parts
 //! of one send are put in datagrams (`datagrams`). `cells_rows` chooses the
@@ -98,6 +98,13 @@ const MAX_FRAME: usize = 256;
 pub struct Epochs(u16);
 
 impl Epochs {
+    /// The first stay has the epoch after `installed`, the epoch of the
+    /// session's level. So a part of a keyframe in the classic form, which names
+    /// that epoch and cell 0, is never taken for a part of cell 0.
+    pub fn after(installed: u16) -> Epochs {
+        Epochs(installed)
+    }
+
     pub fn next_stay(&mut self) -> u16 {
         self.0 = self.0.checked_add(1).unwrap_or(1);
         self.0
@@ -428,7 +435,8 @@ pub struct CellStay {
     pub loaded: bool,
 }
 
-fn of_universe(action: &Action) -> bool {
+/// Whether `action` is for the whole universe and not for one cell.
+pub(super) fn of_universe(action: &Action) -> bool {
     action.route(CellId(0), &|_| None) == ActionRoute::Universe
 }
 

@@ -529,6 +529,7 @@ fn new_rows(probes: &mut Probes) {
     let mut rows: Vec<CellRows> = (cells.iter().zip(&bases).zip(&mut skips))
         .enumerate()
         .map(|(index, ((cell, base), skips))| CellRows {
+            own: index == 0,
             now: &cell.state,
             base: Some(base),
             wishes: (0..cell.state.parts.entities.len())

@@ -63,7 +63,9 @@ use super::msg::{
 use super::parts::{Assembly, CellPart, Fragments};
 pub use super::rebase::RebaseOn;
 use super::rebase::{self, Beside, Bolts, Done, Job, Rebaser, Steps};
-use crate::codec::{Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Rebuilt};
+use crate::codec::{
+    Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Held, Rebuilt,
+};
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::{self, Link};
 use crate::wire::{self, Class, Header, WireError, frame};
@@ -3409,7 +3411,8 @@ fn queue_lockstep(session: &mut Session, target: u64, command: Command) -> u64 {
     made
 }
 
-fn confirmed_mask(ring: &ClientRing, confirmed: Option<u64>) -> u8 {
+/// Which of the 8 snapshots before the confirmed one the client has too.
+pub(super) fn confirmed_mask<R: Held>(ring: &ClientRing<R>, confirmed: Option<u64>) -> u8 {
     let Some(top) = confirmed else {
         return 0;
     };

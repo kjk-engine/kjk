@@ -27,6 +27,8 @@
 //! - `sessions`: the sessions it plays on the determinism world and the
 //!   checks every session's report must pass.
 
+#[cfg(feature = "probes")]
+pub mod cells_client;
 pub mod cells_msg;
 #[cfg(feature = "probes")]
 pub(crate) mod cells_probes;

@@ -183,6 +183,18 @@ impl CellState {
         self.rows[at] == other.rows[other_at]
     }
 
+    /// Whether a client is shown the same with `other`: the same rows, shared
+    /// parts, tail and frame. The head is not compared, because it has the tick
+    /// and changes in every step.
+    pub fn shows_what(&self, other: &CellState) -> bool {
+        let (rows, others) = (&self.parts.entities, &other.parts.entities);
+        self.rows == other.rows
+            && self.shared == other.shared
+            && self.parts.tail == other.parts.tail
+            && self.frame == other.frame
+            && (rows.iter().zip(others)).all(|(row, other)| row.id == other.id)
+    }
+
     /// This state as one receiver is sent it, with only the rows of `picks`,
     /// in the order of their ids. `base` is the state that the receiver has.
     /// `redacted` is the tail for a receiver who may not know of some
@@ -227,23 +239,7 @@ impl CellState {
                 }),
             "a row waits although the list of component sections changed"
         );
-        let mut mod_components = self.parts.mod_components.clone();
-        if sim::components::has_mod_sections(&mod_components) {
-            mod_components = sim::components::recompute_parts_headers(&mod_components, &entities);
-        }
-        let parts = Parts {
-            head: self.parts.head.clone(),
-            tail: redacted.map_or(&self.parts.tail, |told| &told.tail).clone(),
-            tail_cold: match redacted {
-                Some(redacted) => redacted.tail_cold(&self.parts),
-                None => self.parts.tail_cold.clone(),
-            },
-            mod_kv: self.parts.mod_kv.clone(),
-            stash: self.parts.stash.clone(),
-            entities,
-            mod_components,
-            ..Parts::default()
-        };
+        let parts = parts_with(&self.parts, entities, redacted);
         CellState {
             waiting: waiting.into(),
             ..CellState::with_rows(
@@ -254,6 +250,29 @@ impl CellState {
                 Some(self),
             )
         }
+    }
+}
+
+/// `whole` as one receiver is sent it, with the rows `entities` in place of its
+/// own. `redacted` is the tail for a receiver who may not know of some entities.
+/// What no client is sent is left out.
+pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Redacted>) -> Parts {
+    let mut mod_components = whole.mod_components.clone();
+    if sim::components::has_mod_sections(&mod_components) {
+        mod_components = sim::components::recompute_parts_headers(&mod_components, &entities);
+    }
+    Parts {
+        head: whole.head.clone(),
+        tail: redacted.map_or(&whole.tail, |told| &told.tail).clone(),
+        tail_cold: match redacted {
+            Some(redacted) => redacted.tail_cold(whole),
+            None => whole.tail_cold.clone(),
+        },
+        mod_kv: whole.mod_kv.clone(),
+        stash: whole.stash.clone(),
+        entities,
+        mod_components,
+        ..Parts::default()
     }
 }
 

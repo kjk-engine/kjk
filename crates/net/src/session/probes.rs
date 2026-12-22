@@ -385,7 +385,7 @@ const SAMPLES: usize = 12;
 const REJOIN_US: u64 = 30_000_000;
 const SAMPLE_TICKS: usize = 25;
 
-fn credentials(name: &str) -> Credentials {
+pub(super) fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
         rules_edition: 0,
@@ -871,8 +871,10 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         seat.0
                     ));
                 }
-                // This harness has no lobby, so its host never moves seat.
+                // This harness has no lobby, so its host never moves seat. It has
+                // one cell.
                 ServerEvent::Loaded { .. }
+                | ServerEvent::CellRefused { .. }
                 | ServerEvent::Asked { .. }
                 | ServerEvent::LobbyJoined { .. }
                 | ServerEvent::LobbyLeft { .. }
@@ -1991,7 +1993,7 @@ fn one_seat() -> (Server, Snapshot) {
 }
 
 /// What a probe's host of `seats` seats is set to.
-fn config_of(seats: u8) -> ServerConfig {
+pub fn config_of(seats: u8) -> ServerConfig {
     ServerConfig {
         seats,
         rate: TickRate::default(),

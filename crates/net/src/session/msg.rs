@@ -1260,7 +1260,8 @@ fn read_waiting(input: &mut Reader<'_>) -> Result<Vec<u32>, WireError> {
 
 /// The payload of `Message::Hold` in a session with several active cells: only
 /// the tick after which the host holds its world. The last state of every cell
-/// of the client goes before it, as a keyframe in message 29.
+/// that the client has goes before it in message 29, as a difference or as a
+/// keyframe.
 pub fn cells_hold(tick: u64) -> Vec<u8> {
     let mut out = Vec::new();
     put_varint(&mut out, tick);

@@ -58,22 +58,38 @@
 //! after waits one part at most. A copy over `MAX_SAVE_PARTS` parts is
 //! refused; a player with `MAX_QUEUED_COPIES` waiting is left out.
 
+mod cells;
+mod cells_job;
+mod jobs;
+mod throttle;
+mod view;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use sim::{Announcement, Command, Parts, Seat, Snapshot, TickInput, TickRate};
+use sim::action::Action;
+use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
-use super::cells_msg::admit_without_cell;
+pub use cells::{CellAbout, CellView, CellsStep, GroupMove, LEAVE_US};
+pub use jobs::{EncodeJob, EncodedJob};
+pub use throttle::LEAST_RATE;
+
+use self::cells::{HostCells, SeatCells};
+use self::jobs::{Finished, Work};
+use self::throttle::Throttle;
+use self::view::SeatView;
+use super::cells_msg::CellCommands;
+use super::cells_rows::TooLarge;
 use super::msg::{
-    ClockReport, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest, MAX_FRAGMENTS,
-    MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart, Welcome,
-    put_cell_seats, put_payload_body_for, put_payload_head,
+    ClockReport, CommandRun, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest,
+    MAX_FRAGMENTS, MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart,
+    Welcome, put_cell_seats, put_payload_body_for, put_payload_head,
 };
 use super::parts::{Kind, Large, MAX_PARTS, PART, Sender, whole_limit};
 use crate::codec::{
     Check, Confirmed, FrameHeader, MAX_DELTA, SERVER_RING, ServerRing, Stepped, encode_cell,
-    encode_frame, encode_parts_frame,
+    encode_frame, encode_parts_frame, parts_with,
 };
 use crate::handshake::{self, Credentials, Refusal};
 use crate::link::{self, Link};
@@ -207,7 +223,7 @@ const KEYFRAME_EVERY_US: u64 = 2_000_000;
 /// downloads the install's keyframe.
 const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
-const MAX_WAITING_ACTIONS: usize = 320;
+pub const MAX_WAITING_ACTIONS: usize = 320;
 /// Maximum in-flight reliable messages on a connection below which mod notices
 /// may still be queued (half of `link::MAX_IN_FLIGHT`).
 pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
@@ -290,6 +306,9 @@ pub enum ServerEvent {
         seat: Seat,
         dropped: u64,
     },
+    /// An active cell has more portals or creatures than a session can have, so
+    /// no player is sent it (`cells_rows::fits`).
+    CellRefused { cell: CellId, why: TooLarge },
 }
 
 /// The co-op lobby before the world exists: players gather, and no one is
@@ -388,9 +407,9 @@ struct Base {
     from_install: bool,
 }
 
-/// An off-lock snapshot encoding job extracted from `Server::poll_encode_job`.
+/// The encoding of one player's snapshot in the classic form.
 #[derive(Debug)]
-pub struct EncodeJob {
+struct ClassicJob {
     peer: Peer,
     conn_id: u64,
     job_id: u64,
@@ -408,16 +427,26 @@ pub struct EncodeJob {
     every: u8,
     /// The player runs in the host's process.
     own: bool,
+    /// What the host added for the player.
+    view: Option<Arc<SeatView>>,
+    /// `newest` before it was split, if the host still has it.
+    whole: Option<Arc<Snapshot>>,
 }
 
-impl EncodeJob {
-    /// Whether this job encodes a full keyframe rather than a delta.
-    pub fn is_keyframe(&self) -> bool {
+impl ClassicJob {
+    fn is_keyframe(&self) -> bool {
         self.base.is_none()
     }
 
+    /// `parts` of the newest snapshot without what the player may not know of.
+    /// None when nothing is hidden from the player.
+    fn told(&self, parts: &Parts) -> Option<Parts> {
+        let view = self.view.as_ref()?;
+        view.told(&self.newest, self.whole.as_deref(), parts)
+    }
+
     /// Encodes and compresses the snapshot frame without holding any lock.
-    pub fn run(self) -> EncodedJob {
+    fn run(self) -> ClassicDone {
         let mut frame = Vec::new();
         let (filtered_view, selected_entities, skipped_entities) =
             if let Some((base_tick, base_parts)) = &self.base_view {
@@ -428,8 +457,9 @@ impl EncodeJob {
                     &self.newest,
                     base_parts,
                     &self.entity_skips,
+                    self.view.as_deref(),
                 );
-                let filtered = Arc::new(filtered);
+                let filtered = Arc::new(self.told(&filtered).unwrap_or(filtered));
                 encode_parts_frame(
                     self.epoch,
                     self.newest.tick,
@@ -438,6 +468,9 @@ impl EncodeJob {
                     &mut frame,
                 );
                 (Some(filtered), selected_entities, skipped_entities)
+            } else if let Some(told) = self.told(self.newest.parts()) {
+                encode_parts_frame(self.epoch, self.newest.tick, &told, None, &mut frame);
+                (Some(Arc::new(told)), Vec::new(), Vec::new())
             } else {
                 encode_frame(
                     self.epoch,
@@ -456,7 +489,7 @@ impl EncodeJob {
         } else {
             Encoded::Whole(payload)
         };
-        EncodedJob {
+        ClassicDone {
             peer: self.peer,
             conn_id: self.conn_id,
             job_id: self.job_id,
@@ -520,9 +553,9 @@ enum Encoded {
     TooLarge(usize),
 }
 
-/// The finished bytes of an `EncodeJob`, ready for `Server::finish_encode`.
+/// The finished bytes of a `ClassicJob`.
 #[derive(Debug)]
-pub struct EncodedJob {
+struct ClassicDone {
     peer: Peer,
     conn_id: u64,
     job_id: u64,
@@ -683,6 +716,11 @@ struct Connection {
     /// `Stash`), because it was sent a keyframe: it cannot compute an
     /// install's result.
     stash_unknown: bool,
+    /// The player's cells, while the session has several active ones.
+    cells: Option<Box<SeatCells>>,
+    /// What the host added for the player in the classic form.
+    view: Option<Arc<SeatView>>,
+    throttle: Throttle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,6 +758,9 @@ pub struct ConnectionView {
     pub held_bytes: usize,
     /// Reliable control messages queued behind a full reliable window.
     pub control_queued: usize,
+    /// The player's cells, the one of its character first. Empty while the
+    /// session has one cell.
+    pub cells: Vec<CellView>,
 }
 
 /// The host's counts.
@@ -811,6 +852,17 @@ pub struct Server {
     /// Whether this session uses Jedi Academy assets (`true`) or runs strictly
     /// JA-free on `AnimTable::stand_in()` (`false`).
     ja_assets: bool,
+    /// What the host stepped last, while the session has several active cells.
+    cells: Option<Box<HostCells>>,
+    /// What the host said of its cells (`describe_cell`).
+    abouts: BTreeMap<CellId, CellAbout>,
+    /// The newest snapshot of the ring before it was split, while something is
+    /// hidden from a player.
+    newest_whole: Option<Arc<Snapshot>>,
+    /// `set_highest_rate`.
+    highest_rates: BTreeMap<Seat, u64>,
+    /// What each player may not know of (`Server::set_hidden`).
+    hidden: BTreeMap<Seat, view::Hidden>,
 }
 
 impl Server {
@@ -853,6 +905,11 @@ impl Server {
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
             ja_assets: true,
+            cells: None,
+            abouts: BTreeMap::new(),
+            newest_whole: None,
+            highest_rates: BTreeMap::new(),
+            hidden: BTreeMap::new(),
         }
     }
 
@@ -1081,7 +1138,9 @@ impl Server {
             };
             let (seat, token, name) = (slot.conn.seat, slot.conn.token, slot.conn.name.clone());
             let welcome = self.welcome(seat, token);
+            let throttle = self.throttle_of(peer, seat);
             if let Some(slot) = self.connections[idx].as_mut() {
+                slot.conn.throttle = throttle;
                 send_control(&mut slot.conn, Some(now), welcome);
             }
             self.events
@@ -1231,15 +1290,16 @@ impl Server {
             if over_limit {
                 dropped += batch_len as u64;
             } else {
-                let encoded = Message::ModNotices {
+                let encoded = slot.conn.bytes_of(&Message::ModNotices {
                     tick,
                     epoch,
                     notices: batch,
-                }
-                .to_bytes();
-                let over_bytes =
-                    slot.conn.link.window_bytes() + encoded.len() > MOD_NOTICE_MAX_WINDOW_BYTES;
-                if over_bytes || slot.conn.link.send_reliable(&encoded).is_err() {
+                });
+                let room =
+                    MOD_NOTICE_MAX_WINDOW_BYTES.saturating_sub(slot.conn.link.window_bytes());
+                let sent = (encoded.filter(|encoded| encoded.len() <= room))
+                    .is_some_and(|encoded| slot.conn.link.send_reliable(&encoded).is_ok());
+                if !sent {
                     dropped += batch_len as u64;
                 }
             }
@@ -1264,11 +1324,11 @@ impl Server {
     }
 
     fn tell(&mut self, seat: Seat, message: &Message) {
-        let message = message.to_bytes();
         if let Some(slot) = self
             .connections
             .get_mut(usize::from(seat.0))
             .and_then(Option::as_mut)
+            && let Some(message) = slot.conn.bytes_of(message)
         {
             send_control(&mut slot.conn, None, message);
         }
@@ -1551,6 +1611,7 @@ impl Server {
         }
         if let Some(old_slot) = self.connections[index].take() {
             self.peer_to_slot.remove(&old_slot.peer);
+            self.leave_cells(&old_slot.conn);
         }
         let name = credentials.name.clone();
         let seat = Seat(index as u8);
@@ -1596,6 +1657,9 @@ impl Server {
             last_notice_drop_log: None,
             client_mods: Vec::new(),
             stash_unknown: false,
+            cells: None,
+            view: self.first_view(seat).map(Arc::new),
+            throttle: self.throttle_of(peer, seat),
         };
         // In the lobby the welcome waits for `begin`. A player who joins
         // after Start is told at once that the game is starting.
@@ -1618,6 +1682,10 @@ impl Server {
     /// Sends the level and a keyframe to connections that have neither,
     /// while the world runs and has a snapshot.
     fn join_waiting(&mut self) {
+        if self.phase == Phase::Running && self.cells.is_some() {
+            self.join_cells();
+            return;
+        }
         if self.phase != Phase::Running
             || self.ring.newest().is_none()
             || self
@@ -1653,6 +1721,10 @@ impl Server {
             return;
         };
         let mut commands = None;
+        let cell_commands = (received.frames())
+            .filter(|frame| frame.kind == frame::CELL_COMMANDS)
+            .filter_map(|frame| CellCommands::read(frame.payload).ok())
+            .max_by_key(|commands| commands.run.newest);
         for frame in received.frames() {
             if frame.kind == frame::COMMANDS
                 && let Ok(frame) = Commands::decode(frame.payload)
@@ -1676,9 +1748,14 @@ impl Server {
         }
         if let Some(connection) = self.connection_mut(from) {
             connection.bases.large.heard(&connection.link);
+            if let Some(cells) = connection.cells.as_deref_mut() {
+                cells.heard(&connection.link, now);
+            }
             flush_control(connection, now);
         }
-        if let Some(commands) = commands {
+        if let Some(commands) = cell_commands {
+            self.take_cell_commands(now, from, &commands);
+        } else if let Some(commands) = commands {
             self.take_commands(now, from, &commands);
         }
         for message in messages {
@@ -1700,7 +1777,12 @@ impl Server {
             return;
         };
         let connection = &mut slot.conn;
+        let switched = connection.is_switched();
         match message {
+            Message::CellLoaded(loaded) => self.cell_loaded(from, loaded),
+            Message::CellAction(asked) => self.cell_action(from, asked),
+            // They speak of the classic form's snapshots.
+            Message::Loaded { .. } | Message::Resync if switched => {}
             Message::Loaded {
                 epoch: theirs,
                 tick,
@@ -1781,10 +1863,11 @@ impl Server {
             {
                 let seat = connection.seat;
                 let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
-                if waiting < MAX_WAITING_ACTIONS && admit_without_cell(&action, false).is_ok() {
-                    self.actions.push((seat, action));
-                } else {
-                    connection.stats.actions_dropped += 1;
+                let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
+                    .filter(|_| waiting < MAX_WAITING_ACTIONS);
+                match action {
+                    Some(action) => self.actions.push((seat, action)),
+                    None => connection.stats.actions_dropped += 1,
                 }
             }
             _ => {}
@@ -1792,7 +1875,7 @@ impl Server {
     }
 
     fn take_commands(&mut self, now: NetTime, from: Peer, commands: &Commands) {
-        let (epoch, running, last) = (self.epoch, self.phase == Phase::Running, self.last);
+        let epoch = self.epoch;
         let Some(&slot_idx) = self.peer_to_slot.get(&from) else {
             return;
         };
@@ -1800,6 +1883,10 @@ impl Server {
             return;
         };
         let connection = &mut slot.conn;
+        // The client uses the cell form already, and this came late.
+        if connection.is_switched() {
+            return;
+        }
         if commands.epoch == epoch
             && let Some(tick) = commands.confirmed
         {
@@ -1823,9 +1910,19 @@ impl Server {
                 connection.bases.pinned = None;
             }
         }
+        self.take_run(now, slot_idx, commands.epoch, commands);
+    }
 
+    /// Takes the commands `commands`, which are for the epoch `of`, of the
+    /// player in slot `slot_idx`.
+    fn take_run(&mut self, now: NetTime, slot_idx: usize, of: u16, commands: &CommandRun) {
+        let (epoch, running, last) = (self.epoch, self.phase == Phase::Running, self.last);
+        let Some(slot) = self.connections[slot_idx].as_mut() else {
+            return;
+        };
+        let connection = &mut slot.conn;
         let seat = &mut self.seats[usize::from(connection.seat.0)];
-        if commands.epoch != epoch || !running || connection.loaded != Some(epoch) {
+        if of != epoch || !running || connection.loaded != Some(epoch) {
             connection.stats.dropped += 1;
             return;
         }
@@ -1953,6 +2050,12 @@ impl Server {
     /// `stepped` with a snapshot shared already: it is split only when a
     /// frame, a hold or a joiner reads it (`Stepped::shared`).
     pub fn stepped_shared(&mut self, now: NetTime, input: &TickInput, snapshot: Arc<Snapshot>) {
+        let hides = |slot: &Slot| {
+            let view = slot.conn.view.as_ref();
+            view.is_some_and(|view| !view.hidden.is_empty())
+        };
+        let kept = self.connections.iter().flatten().any(hides);
+        self.newest_whole = kept.then(|| snapshot.clone());
         self.keep_stepped(now, input, Stepped::shared(snapshot));
     }
 
@@ -2021,6 +2124,14 @@ impl Server {
         } else {
             0
         };
+        self.keep_input(now, tick, input);
+        self.ring.push(stepped);
+        self.cache.clear();
+        self.note_step(now, tick, was_idle);
+    }
+
+    /// Keeps what the authority applied at `tick`, which it stepped at `now`.
+    fn keep_input(&mut self, now: NetTime, tick: u64, input: &TickInput) {
         while self.applied.back().is_some_and(|(last, _)| *last >= tick) {
             self.applied.pop_back();
         }
@@ -2029,8 +2140,12 @@ impl Server {
             self.applied.pop_front();
         }
         self.last = Some((tick, now));
-        self.ring.push(stepped);
-        self.cache.clear();
+    }
+
+    /// What follows from the step of `tick` for the connections: who joins, how
+    /// early the commands came, and to whom a snapshot is due. `was_idle` says
+    /// whether nothing had changed for a while before it.
+    fn note_step(&mut self, now: NetTime, tick: u64, was_idle: bool) {
         self.flush_mod_notices(now, tick);
         self.join_waiting();
         let slot = (tick % SEAT_BUFFER as u64) as usize;
@@ -2066,6 +2181,10 @@ impl Server {
             } else {
                 0
             };
+            if let Some(cells) = connection.switched_cells() {
+                cells.note_step(tick, effective);
+                continue;
+            }
             if connection.joined
                 && ((was_idle && idle_ticks == 0 && !in_proc)
                     || (tick + stagger).is_multiple_of(u64::from(effective)))
@@ -2086,22 +2205,29 @@ impl Server {
     /// every client gets that tick's snapshot with the request, and starts
     /// planning.
     pub fn installing(&mut self, request: InstallRequest) {
-        let Some(newest) = self.ring.newest().cloned() else {
+        let Some(tick) = self.newest_tick() else {
             return;
         };
         self.encode_gen = self.encode_gen.wrapping_add(1);
-        self.phase = Phase::Installing { tick: newest.tick };
-        self.actions.clear();
+        self.phase = Phase::Installing { tick };
+        // The host's own word on who has which cell stays. The install can
+        // still be abandoned.
+        let kept = |action: &Action| matches!(action, Action::CellReady { .. });
+        self.actions.retain(|(_, action)| kept(action));
         for seat in &mut self.seats {
             seat.clear();
         }
-        self.stop_clients(&newest, |payload| {
+        let message = |payload: &[u8]| {
             Message::Installing {
                 request: request.clone(),
                 payload,
             }
             .to_bytes()
-        });
+        };
+        if let Some(newest) = self.ring.newest().cloned() {
+            self.stop_clients(&newest, message);
+        }
+        self.stop_cells(&message(&[]));
     }
 
     /// The world holds after its newest tick (a movie, a break: the host
@@ -2114,15 +2240,18 @@ impl Server {
         if self.phase != Phase::Running {
             return;
         }
-        let Some(newest) = self.ring.newest().cloned() else {
+        let Some(tick) = self.newest_tick() else {
             return;
         };
         self.encode_gen = self.encode_gen.wrapping_add(1);
-        self.phase = Phase::Held { tick: newest.tick };
+        self.phase = Phase::Held { tick };
         for seat in &mut self.seats {
             seat.clear();
         }
-        self.stop_clients(&newest, |payload| Message::Hold { payload }.to_bytes());
+        if let Some(newest) = self.ring.newest().cloned() {
+            self.stop_clients(&newest, |payload| Message::Hold { payload }.to_bytes());
+        }
+        self.hold_cells(tick);
     }
 
     /// The hold ends: the world goes on from where it stopped, every client
@@ -2160,20 +2289,25 @@ impl Server {
         let in_process = &self.in_process;
         let holds = matches!(self.phase, Phase::Held { .. });
         let epoch = self.epoch;
-        let single_seat = self.config.seats > 4;
-        let newest_filtered = single_seat || newest.positions().is_some();
+        let many_seats = self.config.seats > 4;
+        let newest_filtered = many_seats || newest.positions().is_some();
         for slot in self.connections.iter_mut().flatten() {
             let connection = &mut slot.conn;
-            if !connection.joined {
+            if !connection.joined || connection.is_switched() {
                 continue;
             }
+            let single_seat = many_seats || connection.view.is_some();
+            // What the player may know of `newest`, when that is not all.
+            let told = (connection.view.as_ref())
+                .and_then(|view| view.told(newest, self.newest_whole.as_deref(), newest.parts()));
+            let check =
+                (told.as_ref()).map_or_else(|| newest.check(), |told| Check::of(&told.hash()));
             connection.bases.due = false;
             connection.bases.encoding = None;
             connection.paced_fragments.clear();
-            // Reports of commands before the stop mean nothing after.
-            connection.report = ClockReport::default();
-            connection.report_due = false;
-            let filter_view = newest_filtered || !connection.bases.sent_views.is_empty();
+            connection.forget_report();
+            let filter_view =
+                newest_filtered || single_seat || !connection.bases.sent_views.is_empty();
             let already_holds = (connection.bases.confirmed
                 == Confirmed(Some((epoch, newest.tick)))
                 || connection
@@ -2182,7 +2316,7 @@ impl Server {
                     .as_ref()
                     .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install))
                 && lookup_view(&connection.bases, newest.tick)
-                    .is_none_or(|v| Check::of(&v.hash()) == newest.check());
+                    .map_or(told.is_none(), |v| Check::of(&v.hash()) == check);
             let base = baseline(ring, applied, &connection.bases)
                 .filter(|base| base.stepped.tick < newest.tick);
             let own = in_process.contains(&slot.peer);
@@ -2204,7 +2338,7 @@ impl Server {
                     epoch,
                     tick: newest.tick,
                     baseline: None,
-                    check: newest.check(),
+                    check,
                 }
                 .write(&mut header);
                 let empty = TickInput::default();
@@ -2214,7 +2348,7 @@ impl Server {
                     lookup_view_for_base(&connection.bases, &base.stepped)
                         .map(|parts| (base, parts))
                 });
-                let full = Arc::clone(newest.shared_parts());
+                let full = told.map_or_else(|| Arc::clone(newest.shared_parts()), Arc::new);
                 let mut frame = Vec::new();
                 let empty = TickInput::default();
                 let commands = applied_at(applied, newest.tick).map_or(&empty, Arc::as_ref);
@@ -2256,7 +2390,7 @@ impl Server {
         self.idle_ticks = 0;
         let resume = Message::Resume { tick }.to_bytes();
         for slot in self.connections.iter_mut().flatten() {
-            if !slot.conn.joined {
+            if !slot.conn.joined || slot.conn.resume_cells(now, &resume) {
                 continue;
             }
             if slot.conn.bases.large.sending() {
@@ -2313,6 +2447,8 @@ impl Server {
         self.actions.clear();
         self.pending_mod_notices.clear();
         self.idle_ticks = 0;
+        self.end_cell_form();
+        self.newest_whole = None;
         self.ring.begin_epoch(self.epoch);
         let first = Stepped::new(after);
         self.ring.push(first.clone());
@@ -2339,8 +2475,12 @@ impl Server {
             // The host's own client keeps what it was told: it starts from
             // a keyframe once the world runs, as fast as ever.
             let own = in_process.contains(&slot.peer);
-            let whole =
-                !own && (reload || connection.stash_unknown || connection.bases.keyframe_owed);
+            // A client that computed the result would know what is hidden from
+            // its player.
+            let hides = (connection.view.as_ref()).is_some_and(|view| !view.hidden.is_empty());
+            let whole = hides
+                || (!own && (reload || connection.stash_unknown || connection.bases.keyframe_owed));
+            let filter_view = filter_view || connection.view.is_some();
             if !own {
                 connection.bases.large.installed(whole);
             }
@@ -2442,10 +2582,11 @@ impl Server {
             if Some(slot.peer) != exclude
                 && let Some(job) = self.encode_job(now, idx, false)
             {
-                return Some(job);
+                return Some(EncodeJob(Work::Classic(Box::new(job))));
             }
         }
-        None
+        self.cells_job(now, |peer| Some(peer) != exclude)
+            .map(|job| EncodeJob(Work::Cells(job)))
     }
 
     /// The encode job of the snapshot due for connection `idx`, if it can
@@ -2455,7 +2596,7 @@ impl Server {
     ///
     /// While the world waits after an install or holds, only a guest's
     /// keyframe starts. While a module comes in, nothing does.
-    fn encode_job(&mut self, now: NetTime, idx: usize, cached: bool) -> Option<EncodeJob> {
+    fn encode_job(&mut self, now: NetTime, idx: usize, cached: bool) -> Option<ClassicJob> {
         if matches!(self.phase, Phase::Installing { .. }) {
             return None;
         }
@@ -2465,13 +2606,14 @@ impl Server {
             || conn.bases.encoding.is_some()
             || !conn.paced_fragments.is_empty()
             || conn.bases.large.sending()
+            || conn.throttle.blocked(now)
         {
             return None;
         }
         let own = self.in_process.contains(&slot.peer);
         let running = self.phase == Phase::Running;
         let newest = self.ring.newest()?.clone();
-        let single_seat = self.config.seats > 4;
+        let single_seat = self.config.seats > 4 || conn.view.is_some();
         let filter_view = single_seat || newest.positions().is_some();
         let seat = conn.seat;
         let only_seat = single_seat.then_some(seat);
@@ -2493,7 +2635,7 @@ impl Server {
             return None;
         }
         let every = effective_every(conn.every, own, self.idle_ticks);
-        let mut job = EncodeJob {
+        let mut job = ClassicJob {
             peer: slot.peer,
             conn_id: conn.id,
             job_id: 0,
@@ -2513,6 +2655,8 @@ impl Server {
             since_us: self.last.map_or(0, |(_, at)| now.since(at)),
             every,
             own,
+            view: conn.view.clone(),
+            whole: self.newest_whole.clone(),
         };
         if !filter_view
             && let Some(base) = &job.base
@@ -2544,6 +2688,13 @@ impl Server {
     /// Commits a finished `EncodedJob` back into `Server`, caching deltas
     /// and enqueueing frames onto the connection's `Link`.
     pub fn finish_encode(&mut self, now: NetTime, done: EncodedJob) {
+        match done.0 {
+            Finished::Classic(done) => self.finish_classic(now, *done),
+            Finished::Cells(done) => self.finish_cells(now, done),
+        }
+    }
+
+    fn finish_classic(&mut self, now: NetTime, done: ClassicDone) {
         let Some(&slot_idx) = self.peer_to_slot.get(&done.peer) else {
             return;
         };
@@ -2626,6 +2777,7 @@ impl Server {
             return self.outbox.remove(at).map(|(_, bytes)| bytes);
         }
         self.expire(now);
+        self.send_cells(now, |peer| peer == target);
         let slot_idx = *self.peer_to_slot.get(&target)?;
         self.transmit_slot(now, slot_idx, true)
     }
@@ -2649,6 +2801,9 @@ impl Server {
             }
         }
         self.expire(now);
+        if sync_encode {
+            self.send_cells(now, |peer| Some(peer) != exclude);
+        }
         let len = self.connections.len();
         for turn in 0..len {
             let idx = (self.poll_cursor + turn) % len;
@@ -2672,20 +2827,26 @@ impl Server {
     fn transmit_slot(&mut self, now: NetTime, idx: usize, sync_encode: bool) -> Option<Vec<u8>> {
         let slot = self.connections[idx].as_mut()?;
         flush_control(&mut slot.conn, now);
+        if slot.conn.throttle.blocked(now) {
+            return None;
+        }
         flush_paced(&mut slot.conn, now);
+        slot.conn.transmit_cells(now);
         if let Some(job) = self.encode_job(now, idx, !sync_encode) {
             self.warn_mod_components(&job);
-            self.finish_encode(now, job.run());
+            self.finish_classic(now, job.run());
         }
         let conn = &mut self.connections[idx].as_mut()?.conn;
         send_large(conn, now);
         feed_copy(conn);
-        conn.link.poll_transmit(now)
+        let bytes = conn.link.poll_transmit(now)?;
+        conn.throttle.sent(now, bytes.len());
+        Some(bytes)
     }
 
     /// Reports the mods whose components changed more than
     /// `MOD_COMPONENT_FRAME_WARN_BYTES` in `job`'s delta, once per tick.
-    fn warn_mod_components(&mut self, job: &EncodeJob) {
+    fn warn_mod_components(&mut self, job: &ClassicJob) {
         let Some(base) = &job.base else {
             return;
         };
@@ -2846,6 +3007,7 @@ impl Server {
                 until: now.plus(RECONNECT_US),
             });
         }
+        self.leave_cells(&slot.conn);
         self.host_takes_first_seat();
         if tell {
             for bytes in super::goodbye(&mut slot.conn.link, now, &why) {
@@ -2879,7 +3041,7 @@ impl Server {
                     |message| slot.conn.link.has_room(message.len()),
                 ) || slot.conn.control_failed.is_some()
                 {
-                    return Some(NetTime(0));
+                    return Some(slot.conn.throttle.from(NetTime(0)));
                 }
                 let due = slot.conn.bases.due
                     && slot.conn.bases.encoding.is_none()
@@ -2887,17 +3049,19 @@ impl Server {
                     && !slot.conn.bases.large.sending();
                 let starts = due.then(|| self.starts_at(slot)).flatten();
                 if starts == Some(NetTime(0)) {
-                    return starts;
+                    return starts.map(|starts| slot.conn.throttle.from(starts));
                 }
                 let paced = (!slot.conn.paced_fragments.is_empty()).then_some(slot.conn.paced_at);
                 let stall = (!slot.conn.control_queue.is_empty())
                     .then_some(slot.conn.control_stalled_since)
                     .flatten()
                     .map(|since| since.plus(CONTROL_STALL_US));
-                [slot.conn.link.next_deadline(), starts, paced, stall]
+                let cells = self.cells_deadline(&slot.conn);
+                [slot.conn.link.next_deadline(), starts, paced, stall, cells]
                     .into_iter()
                     .flatten()
                     .min()
+                    .map(|at| slot.conn.throttle.from(at))
             })
             .min()
     }
@@ -2943,6 +3107,10 @@ impl Server {
                         window_bytes: c.link.window_bytes(),
                         held_bytes: c.link.held_bytes(),
                         control_queued: c.control_queue.len(),
+                        cells: c
+                            .cells
+                            .as_ref()
+                            .map_or_else(Vec::new, |cells| cells.views()),
                     }
                 })
                 .collect(),
@@ -3032,7 +3200,7 @@ fn enqueue_delta(connection: &mut Connection, now: NetTime, tick: u64, payload: 
 /// Starts the keyframe `done` for the player and makes it the baseline of
 /// the next delta. One that the link does not take is tried again after
 /// `KEYFRAME_EVERY_US`.
-fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, done: EncodedJob) {
+fn start_keyframe(connection: &mut Connection, ring: &ServerRing, now: NetTime, done: ClassicDone) {
     flush_control(connection, now);
     if !connection.control_queue.is_empty() {
         connection.bases.due = true;
@@ -3385,6 +3553,7 @@ fn filter_parts_for_seat(
     now: &Stepped,
     base_parts: &Parts,
     entity_skips: &BTreeMap<u32, u8>,
+    view: Option<&SeatView>,
 ) -> (Parts, Vec<u32>, Vec<u32>) {
     let now_parts = now.parts();
     let Some(positions) = now.positions() else {
@@ -3397,11 +3566,11 @@ fn filter_parts_for_seat(
     {
         return (now_parts.clone(), Vec::new(), Vec::new());
     }
-    let Some(own_pos) = positions
-        .iter()
-        .find(|(_, avatar_seat, _)| *avatar_seat == Some(seat.0))
-        .map(|(_, _, pos)| *pos)
-    else {
+    let Some(own_pos) = view.map(|view| view.eye).or_else(|| {
+        (positions.iter())
+            .find(|(_, avatar_seat, _)| *avatar_seat == Some(seat.0))
+            .map(|(_, _, pos)| *pos)
+    }) else {
         return (now_parts.clone(), Vec::new(), Vec::new());
     };
 
@@ -3426,6 +3595,11 @@ fn filter_parts_for_seat(
     let mut skipped_ids = Vec::new();
 
     for (i, entity) in now_parts.entities.iter().enumerate() {
+        // `SeatView::told` takes its row out.
+        if view.is_some_and(|view| view.hidden.contains(&entity.id)) {
+            continue;
+        }
+        let always = view.is_some_and(|view| view.always.contains(&entity.id));
         let pos_entry = positions
             .get(i)
             .filter(|p| p.0 == entity.id.0)
@@ -3447,7 +3621,7 @@ fn filter_parts_for_seat(
             );
             continue;
         };
-        if avatar_seat == Some(seat.0) {
+        if avatar_seat == Some(seat.0) || always {
             selected[i] = true;
             if entity_skips.contains_key(&entity.id.0) {
                 selected_ids.push(entity.id.0);
@@ -3580,23 +3754,7 @@ fn filter_parts_for_seat(
         }
     }
 
-    let mod_components = if sim::components::has_mod_sections(&now_parts.mod_components) {
-        sim::components::recompute_parts_headers(&now_parts.mod_components, &entities)
-    } else {
-        now_parts.mod_components.clone()
-    };
-    let parts = Parts {
-        head: now_parts.head.clone(),
-        entities,
-        tail: now_parts.tail.clone(),
-        tail_cold: now_parts.tail_cold.clone(),
-        mod_components,
-        mod_kv: now_parts.mod_kv.clone(),
-        authority_components: sim::components::empty_sections_bytes(),
-        authority_kv: sim::kv::empty_kv_bytes(),
-        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
-        stash: now_parts.stash.clone(),
-    };
+    let parts = parts_with(now_parts, entities, None);
     (parts, selected_ids, skipped_ids)
 }
 
@@ -3746,6 +3904,7 @@ fn record_notice_drop(
 fn feed_copy(connection: &mut Connection) {
     if !connection.control_queue.is_empty()
         || connection.bases.large.sending()
+        || (connection.cells.as_ref()).is_some_and(|cells| cells.sending())
         || connection.link.reliable_in_flight() > 0
     {
         return;
