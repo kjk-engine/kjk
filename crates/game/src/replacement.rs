@@ -37,7 +37,7 @@
 //! lightmap is drawn replaced only under a bake (`Spawner`), and detail-bake
 //! bakes it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use asset_odyssey::model::{MeshIr, ModelIr};
@@ -303,6 +303,25 @@ pub fn new_lightmaps(ir: &ModelIr, drawn: &[MeshIr]) -> Vec<NewLightmap> {
     out
 }
 
+/// The textures of the meshes that the files of room (`is_room`) or model
+/// `ir` add, which no mesh of its own names, with how many added meshes use
+/// each. The game's data does not lead to them, so the area's load asks for
+/// them here.
+pub fn added_textures(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> BTreeMap<String, usize> {
+    let mut names = BTreeMap::new();
+    let Some(drawn) = draw_meshes(area_data, ir, is_room) else {
+        return names;
+    };
+    for mesh in drawn.iter().skip(ir.meshes.len()) {
+        if let Some(name) = &mesh.texture
+            && !ir.meshes.iter().any(|own| own.texture.as_ref() == Some(name))
+        {
+            *names.entry(name.clone()).or_insert(0) += 1;
+        }
+    }
+    names
+}
+
 /// The new lightmaps of room `ir`'s replacement, empty when it has none.
 pub fn room_new_lightmaps(area_data: &AreaData, ir: &ModelIr) -> Vec<NewLightmap> {
     draw_meshes(area_data, ir, true).map_or_else(Vec::new, |drawn| new_lightmaps(ir, &drawn))
@@ -492,7 +511,7 @@ fn fit_file(
         }
         mesh.indices = g.indices.clone();
         if is_add {
-            mesh.texture = opt(texture);
+            mesh.texture = opt(&texture.to_ascii_lowercase());
             mesh.lightmap = opt(lightmap);
             mesh.self_illum = [0.0; 3];
             mesh.uv_scroll = None;

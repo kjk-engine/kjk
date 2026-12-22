@@ -1180,6 +1180,8 @@ pub(crate) struct Spawner<'t> {
     /// trunk meshes it names. None without one.
     pub(crate) bark: Option<std::sync::Arc<kjk_game::surface_bark::AreaBark>>,
     pub(crate) falls: Vec<(String, usize, f32)>,
+    /// The area's metals and cloth (`kjk_game::surface_metal`).
+    pub(crate) metals: Option<std::sync::Arc<kjk_game::surface_metal::AreaMetals>>,
     /// Where each fall lands (Bevy space), and how far round it the water
     /// heaves (`refined_for_falls`).
     pub(crate) fall_feet: Vec<(Vec3, f32)>,
@@ -1439,6 +1441,7 @@ impl<'t> Spawner<'t> {
             fall_bodies: Vec::new(),
             water: None,
             bark: None,
+            metals: None,
             wall_shapes: None,
             floor_shapes: None,
             stones: None,
@@ -2115,8 +2118,12 @@ impl<'t> Spawner<'t> {
         let strip = is_room
             && (self.strips.iter())
                 .any(|pattern| kjk_game::hanging::glob_match(pattern, node_name(placed, part)));
+        let metal = (self.metals.as_deref())
+            .filter(|_| is_room && !barked)
+            .and_then(|metals| metals.slot_of(part.texture.as_deref()));
         let walled = is_room
             && !barked
+            && metal.is_none()
             && kjk_game::surface_walls::takes(
                 &self.walls,
                 &self.walls_except,
@@ -2440,6 +2447,7 @@ impl<'t> Spawner<'t> {
         bits[10] |= u32::from(character) << 10;
         bits[10] |= u32::from(barked) << 8;
         bits[10] |= u32::from(walled) << 9;
+        bits[10] |= u32::from(metal.is_some()) << 11;
         bits[10] |= u32::from(light.is_some()) << 4;
         // A prop's glow that stands in for the room's light
         // (`Placed::room_glow`) takes a material of its own too.
@@ -2630,6 +2638,7 @@ impl<'t> Spawner<'t> {
                     .sand_relief(self.dunes.as_ref().is_some_and(|g| g.ground.sand.is_some()))
                     .wall(walled)
                     .bark(barked)
+                    .metal(metal)
                     .own_surface(
                         self.stones.is_some()
                             && texture.is_some_and(kjk_game::ground_stones::GroundStones::is_piece),
@@ -3650,6 +3659,7 @@ pub(crate) fn spawn_scene(
         spawner.dunes = loaded.ground.clone().filter(|g| g.ground.sand_wind != [0.0; 2]);
     }
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
+    spawner.metals = loaded.builds.shared::<kjk_game::surface_metal::AreaMetals>();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.walls_except = walls.rock.except.clone();

@@ -53,6 +53,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
     bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
+@if(METAL_SURFACE) import kjk::odyssey_metal::{metal_bounce, metal_mirror, metal_normal, metal_pbr, metal_surface};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -790,6 +791,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
     }
 }
+@if(METAL_SURFACE) {
+    texel = vec4<f32>(metal_surface(in.world_position.xyz, uv, safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0)), texel.rgb), texel.a);
+}
     // A texture without alpha (DXT1 kept in blocks): its transparent texel
     // is opaque black, as the games drew DXT1.
     if (params.flags & OPAQUE_TEXTURE) != 0u {
@@ -1058,6 +1062,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
     }
+@if(METAL_SURFACE) {
+    if pbr_on && raw_has_normal {
+        shade_normal = metal_normal(shade_normal);
+    }
+}
 @if(GROUND_LAYERS) {
     if ground_on && pbr_on && raw_has_normal {
 @if(ROCK_WALL) {
@@ -1092,6 +1101,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
+@if(METAL_SURFACE) {
+        pbr = metal_pbr(pbr, base.rgb, shade_normal);
+}
 @if(GROUND_LAYERS) {
         if ground_on {
             // Where a ground file asks for it (`specular_aa`), bumps smaller
@@ -2525,6 +2537,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + reflected));
     }
 }
+@if(METAL_SURFACE && ENHANCED_LIGHTING) {
+    let metal_unbaked = !baked_trial && (params.flags & HAS_LIGHTMAP) == 0u;
+    if metal_unbaked {
+        lighting = encode_22(min(vec3<f32>(1.0), decode_22(lighting) + metal_bounce(shade_normal, pbr.metalness)));
+    }
+}
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
@@ -3172,6 +3190,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
     }
+@if(METAL_SURFACE && ENHANCED_LIGHTING) {
+    if pbr_on && !has_env_shine {
+        let metal_sky = select(vec3<f32>(0.0), decode_22(params.fog_color.rgb), (params.flags & FOG) != 0u);
+        let mirrored = metal_mirror(shade_normal, view_dir, pbr, decode_22(lighting), dot(decode_22(room_kept), LUMA), metal_sky, metal_unbaked);
+        if linear_output {
+            colour = colour + mirrored;
+        } else {
+            colour = encode(decode(colour) + mirrored);
+        }
+    }
+}
 @if(WET_SURFACE && GROUND_LAYERS && !ROCK_WALL) {
     // At the bottom of the print silt absorbs light from the bed.
     // The thin water surface above it reflects the overcast sky.

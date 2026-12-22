@@ -99,6 +99,8 @@ game_render = { workspace = true, optional = true }
 # own wgpu does.
 wgpu = { version = "30", default-features = false, features = ["wgsl"], optional = true }
 game_effects = { workspace = true, optional = true }
+# Writes the small pictures that `metal_materials` reads.
+image = { workspace = true, optional = true }
 # The grass, a rendering system in a crate of its own (`grass_in_scenes`).
 game_grass = { path = "../game_grass", optional = true }
 game_action_hud = { workspace = true, optional = true }
@@ -110,6 +112,7 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
 rig = [
+    "dep:image",
     "dep:kjk",
     "dep:game",
     "dep:game_grass",
