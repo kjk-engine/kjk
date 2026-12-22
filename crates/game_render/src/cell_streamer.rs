@@ -572,8 +572,12 @@ impl CellUploadQueue {
                         return UnitAction::StopFrame;
                     }
                     // A texture the card has no room for is not staged: it
-                    // would only be made smaller or refused.
-                    if !kjk_game::video_memory::can_stage_texture(est_bytes as u64) {
+                    // would only be made smaller or refused. The room was
+                    // read at the start of the frame, so the textures staged
+                    // earlier in this frame count against it too.
+                    if !kjk_game::video_memory::can_stage_texture(
+                        frame_bytes.saturating_add(est_bytes) as u64,
+                    ) {
                         return UnitAction::StopFrame;
                     }
 
