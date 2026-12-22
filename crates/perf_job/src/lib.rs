@@ -208,6 +208,8 @@ pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_OVERLAY_KEY",
     "KJK_AA",
     "KJK_FLORA_VARIANT",
+    "KJK_SKY",
+    "KJK_SKY_SHIPS",
 ];
 
 impl Job {

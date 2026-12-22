@@ -127,6 +127,7 @@ fade_end_m = 40.0                    # and goes into it at its end
 
 For every lane:
 
+- `on = false` keeps the lane in the file, and no ship flies on it.
 - `height` is added to every point, in metres.
 - `vary_spacing`, `vary_speed`, `vary_size` and `vary_radius` make the ships of a lane uneven, each as a share from 0 to 1. `vary_height` does so in metres. All are 0 by default.
 

@@ -130,6 +130,8 @@ pub struct Lane {
     /// open flight, and goes into it at the end.
     pub fade_m: f64,
     pub fade_end_m: f64,
+    /// Whether any ship flies on it.
+    pub on: bool,
     /// How many ships fly together, and how far apart, in metres.
     pub wing: usize,
     pub wing_gap_m: f64,
@@ -166,9 +168,9 @@ fn facing(way: Vec3) -> Quat {
 }
 
 impl Lane {
-    /// How many ships it has, with those of every group.
+    /// How many ships fly on it, with those of every group.
     pub fn ships(&self) -> usize {
-        self.count * self.wing
+        if self.on { self.count * self.wing } else { 0 }
     }
 
     /// How long a ship is in the air on one round, in seconds.
@@ -484,6 +486,7 @@ fn lane(table: &Table, kinds: &[Kind]) -> Result<Lane, String> {
         delay_s: 0.0,
         fade_m: 0.0,
         fade_end_m: 0.0,
+        on: true,
         wing: 1,
         wing_gap_m: 40.0,
     };
@@ -506,6 +509,10 @@ fn lane(table: &Table, kinds: &[Kind]) -> Result<Lane, String> {
     keys.number("fade_m", &mut lane.fade_m, 0.0..=50_000.0)?;
     lane.fade_end_m = lane.fade_m;
     keys.number("fade_end_m", &mut lane.fade_end_m, 0.0..=50_000.0)?;
+    if let Some(item) = keys.get("on") {
+        lane.on = (item.as_bool())
+            .ok_or_else(|| format!("the lane {}: `on` is not true or false", lane.name))?;
+    }
     keys.done()?;
     lane.wing = wing as usize;
     if let Path::Stops { stops, turns } = &lane.path

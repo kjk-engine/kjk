@@ -475,6 +475,8 @@ fn a_closed_flight_goes_on_at_its_end_without_a_jump() {
     .unwrap();
     let lane = &sky.traffic.lanes[0];
     assert_eq!((lane.ships(), lane.closes()), (6, true));
+    let off = with_lane("ships = [\"glow\"]\npoints = [[0, 0, 100], [6000, 0, 100]]\non = false\n");
+    assert_eq!(off.unwrap().traffic.lanes[0].ships(), 0);
     let (end, start) = (lane.place(0.99999), lane.place(0.0));
     assert!(end.at.distance(start.at) < 2.0 && end.there == 1.0);
     assert!(end.turn.angle_between(start.turn) < 1e-2);

@@ -625,6 +625,11 @@ fn one_lane(
             ),
         );
     }
+    let mut on = lane.on;
+    let hint = "Off, the lane stays in the file and no ship flies on it.";
+    if ui.checkbox(&mut on, "On").on_hover_text(hint).changed() {
+        changes.push(Change::Set(place("on"), toml_edit::value(on)));
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label("Kinds")
             .on_hover_text("The ships that take turns on the lane.");

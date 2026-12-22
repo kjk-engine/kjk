@@ -320,6 +320,7 @@ impl TrafficLane {
             delay_s: 0.0,
             fade_m: 0.0,
             fade_end_m: 0.0,
+            on: true,
             wing: 1,
             wing_gap_m: 0.0,
         };
