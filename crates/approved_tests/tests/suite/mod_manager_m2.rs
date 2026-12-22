@@ -65,7 +65,7 @@ fn with_alpha(name: &str) -> Kjk {
 }
 
 /// The player sets the access mode or Pause AI with `word`.
-fn set_access(kjk: &Kjk, word: &str) {
+pub(crate) fn set_access(kjk: &Kjk, word: &str) {
     let change = Change::parse(word).expect("an access word");
     access::change(kjk.paths(), change, Caller::Person).expect("the player changes access");
 }
@@ -501,6 +501,53 @@ fn a_locked_profile_refuses_every_change_but_the_players() {
             "{mode}"
         );
         assert!(kjk.run(vec![disable("alpha")]).changed, "{mode}");
+    }
+}
+
+/// An add that only puts back the missing files of a mod changes no profile.
+/// The mod still loads again in every profile that has it on. A locked
+/// profile therefore refuses such an add, also when it is not the profile
+/// that the change names.
+#[test]
+fn a_locked_profile_refuses_the_return_of_a_mod() {
+    // The locked profile, whether the mod is on in it, and whether kjk
+    // refuses the add.
+    for (locked, on, refuses) in [
+        ("default-tsl", true, true),
+        ("spare", true, true),
+        ("spare", false, false),
+    ] {
+        let kjk = with_alpha("m2-locked-return");
+        kjk.run(vec![ModCommand::ProfileCopy {
+            from: "default-tsl".into(),
+            name: "Spare".into(),
+        }]);
+        let mut commands = vec![ModCommand::Lock { on: true }];
+        if !on {
+            commands.insert(0, disable("alpha"));
+        }
+        let lock = on_profile(&kjk, locked, commands);
+        kjk.apply(lock).expect("locks the profile");
+        set_access(&kjk, "allow");
+        let files = delete_from_library(&kjk, "alpha");
+        let again = || vec![add(kjk.download("alpha"))];
+        let before = kjk.profile();
+        if refuses {
+            for (caller, actor) in [(Caller::Ai, AI), (Caller::Program, "kjk Studio")] {
+                let error = by(&kjk, caller, actor, again()).expect_err("locked");
+                assert_eq!(error.code, ErrorCode::ProfileLocked, "{locked} {actor}");
+                assert_one_sentence(&error.message);
+            }
+            assert!(!files.exists(), "a refused add writes nothing");
+        }
+        let reply = if refuses {
+            kjk.run(again())
+        } else {
+            by_ai(&kjk, again()).expect("no locked profile has the mod on")
+        };
+        assert_eq!(reply.restored, ["alpha"], "{locked}, on: {on}");
+        assert!(files.is_dir());
+        assert_eq!(kjk.profile(), before, "the profile stays the same");
     }
 }
 
@@ -1316,7 +1363,7 @@ fn mcp_speaks_the_older_versions_after_initialize() {
 }
 
 /// A full check that finds the issues it was given.
-struct Found(Vec<Issue>);
+pub(crate) struct Found(pub(crate) Vec<Issue>);
 
 impl Checks for Found {
     fn install_issues(
@@ -1345,7 +1392,7 @@ fn health_line(kjk: &Kjk) -> String {
 }
 
 /// How old the last full check is, and the revision that it checked.
-fn install_check(kjk: &Kjk) -> (InstallCheck, Option<u64>) {
+pub(crate) fn install_check(kjk: &Kjk) -> (InstallCheck, Option<u64>) {
     let health = listing(kjk).health;
     (health.install_check, health.install_check_rev)
 }
@@ -3329,6 +3376,14 @@ fn library_folder(kjk: &Kjk, name: &str) -> PathBuf {
         .find(|layer| layer.name == name)
         .expect("the mod");
     kjk.paths().profiles().join(layer.path.expect("a path"))
+}
+
+/// Deletes the library entry of the profile's mod `name` without kjk, as a
+/// player can by hand. Answers the folder that the profile's mod loads.
+pub(crate) fn delete_from_library(kjk: &Kjk, name: &str) -> PathBuf {
+    let files = library_folder(kjk, name);
+    fs::remove_dir_all(files.parent().expect("the entry")).expect("deletes the entry");
+    files
 }
 
 #[test]

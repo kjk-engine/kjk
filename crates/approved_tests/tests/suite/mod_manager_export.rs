@@ -580,6 +580,31 @@ fn an_import_reads_only_a_regular_file() {
 
 /// An export keeps the player's groups, pins and order rules. It renames a
 /// mod whose name no import accepts.
+/// An import keeps every combat mode that the command `combat-mode` accepts,
+/// also an ID that is no name for a profile file.
+#[test]
+fn an_import_keeps_every_combat_mode() {
+    let kjk = kjk("import-modes");
+    for (mode, kept) in [
+        ("ja", true),
+        ("advanced", true),
+        (mod_manager::bus::CLASSIC_MODE, true),
+        ("my--combat", true),
+        ("aux.combat", true),
+        ("a..b", true),
+        ("no mode!", false),
+        ("../up", false),
+        ("", false),
+    ] {
+        let mut profile = shared(&[]);
+        profile.foundation.combat_mode = Some(mode.into());
+        let file = stranger(&kjk, &profile, "");
+        let reply = import_file(&kjk, &file).expect(mode);
+        let found = imported(&kjk, &reply).foundation.combat_mode;
+        assert_eq!(found.as_deref(), kept.then_some(mode), "{mode}");
+    }
+}
+
 #[test]
 fn an_export_keeps_the_choices_and_makes_plain_names() {
     let kjk = kjk("export-names");

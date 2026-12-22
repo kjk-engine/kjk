@@ -2443,39 +2443,56 @@ assets = true
         assert!(found.has_lightmaps());
     }
 
-    /// On the main `play`/`host`/`join` path (`play::load`), a mod that
-    /// declares `ja_assets` pauses when Jedi Academy is absent, so the error
-    /// of the empty install never names it. A replay of a recording that was
-    /// made with Jedi Academy needs that mod, so it is refused with a message
-    /// naming the mod (D25, changed by the mod manager's milestone M4).
+    /// On the main `play`/`host`/`join` path (`play::load`), a mod that needs
+    /// Jedi Academy pauses when Jedi Academy is absent. The game then opens
+    /// the install, and the error is about the module that the install does
+    /// not have. A replay of a recording that was made with Jedi Academy
+    /// needs that mod, so it is refused with a message naming the mod. A mod
+    /// can say in three ways that it needs Jedi Academy (D25, changed by the
+    /// mod manager's milestone M4).
     #[test]
-    fn play_load_pauses_a_ja_assets_mod_and_refuses_its_replay() {
+    fn play_load_pauses_a_mod_that_needs_jedi_academy_and_refuses_its_replay() {
         approved_tests::init_stage_plugins();
         let scratch = Scratch::new("play-ja-missing");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
-        let manifest = concat!(
-            "[mod]\n",
-            "id = \"odyssey-ja-mod\"\n",
-            "name = \"Odyssey JA Mod\"\n",
-            "version = \"0.1.0\"\n",
-            "game = \"tsl\"\n",
-            "engine_api = \"0.4\"\n",
-            "[capabilities]\n",
-            "areas = true\n",
-            "ja_assets = true\n",
-            "sim_replace = true\n",
-            "[sim]\n",
-            "replaces = [\"combat.action\"]\n",
-            "locomotion_mode = \"ground_nav\"\n",
-        );
-        let mod_dir = scratch.folder("odyssey-ja-mod", &[("mod.toml", manifest.as_bytes())]);
-        let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
-        let mods = [("odyssey-ja-mod", LayerKind::ModFolder, rel)];
-        let loaded = std::sync::Arc::new(
-            LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap(),
-        );
-        let recording = crate::optional_ja::empty_recording(false);
-        let options = |replay| kjk_game::play::Options {
+        let needs = [
+            "[capabilities]\nareas = true\nja_assets = true\n",
+            "[requires]\ngames = [\"ja\"]\n",
+            "[requires]\ninterfaces = [\"combat.realtime@1\"]\n",
+        ];
+        for (at, needs) in needs.into_iter().enumerate() {
+            let id = format!("odyssey-ja-mod-{at}");
+            let manifest = format!(
+                "[mod]\nid = {id:?}\nname = \"Odyssey JA Mod\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n{needs}"
+            );
+            let mod_dir = scratch.folder(&id, &[("mod.toml", manifest.as_bytes())]);
+            let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
+            let mods = [(id.as_str(), LayerKind::ModFolder, rel)];
+            let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path()));
+            let loaded = std::sync::Arc::new(loaded.expect(needs));
+            let recording = crate::optional_ja::empty_recording(false);
+            for (replay, expected) in [
+                (None, "001ebo"),
+                (Some(recording), "The recording was made with the mod"),
+            ] {
+                let replays = replay.is_some();
+                let options = options_of_module(&loaded, replay);
+                let Err(err) = kjk_game::play::load(&discovery, &options) else {
+                    panic!("play::load must refuse an install without modules");
+                };
+                assert!(err.contains(expected), "{needs}: {err}");
+                assert!(!err.contains("is required"), "{needs}: {err}");
+                assert_eq!(err.contains(&id), replays, "{needs}: {err}");
+            }
+        }
+    }
+
+    /// What starts the module `001ebo` with the profile `loaded`.
+    fn options_of_module(
+        loaded: &std::sync::Arc<LoadedProfile>,
+        replay: Option<sim::Recording>,
+    ) -> kjk_game::play::Options<'static> {
+        kjk_game::play::Options {
             aim: None,
             stage: "001ebo",
             arrive: None,
@@ -2505,21 +2522,10 @@ assets = true
             inexact: None,
             story: None,
             made: None,
-            profile: Some(std::sync::Arc::clone(&loaded)),
+            profile: Some(std::sync::Arc::clone(loaded)),
             bake: None,
-            combat_modes: sim::CombatModeRegistry::new(),
+            combat_modes: approved_tests::combat_modes(),
             force_stand_in: false,
-        };
-        for (replay, names_the_mod) in [(None, false), (Some(recording), true)] {
-            let err = match kjk_game::play::load(&discovery, &options(replay)) {
-                Ok(_) => panic!("play::load must refuse an install without modules"),
-                Err(err) => err,
-            };
-            assert_eq!(
-                err.contains("odyssey-ja-mod"),
-                names_the_mod,
-                "play::load got: {err}"
-            );
         }
     }
 

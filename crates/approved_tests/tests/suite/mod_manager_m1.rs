@@ -1453,7 +1453,7 @@ pub(crate) mod game_profiles {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use kjk_game::net_join::{JoinWay, next_way, way_for};
+    use kjk_game::net_join::{HostSession, JoinWay, next_way, way_for};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::session_flow::RunContext;
     use mod_manager::issues::{self, DigestCache};
@@ -1565,20 +1565,29 @@ pub(crate) mod game_profiles {
         }
     }
 
+    /// The rules of a mod that changes one rule.
+    pub(crate) fn modded_rules() -> Arc<rules::RuleBook> {
+        let mut rules = rules::RuleBook::defaults();
+        let doubled = rules.combat.damage.pace * 2;
+        rules
+            .apply_toml(&format!("[combat.damage]\npace = {doubled}\n"))
+            .expect("changes a rule");
+        Arc::new(rules)
+    }
+
     /// Review finding 1: a join offers each profile in turn and plays the
     /// profile of the host's game.
     #[test]
     fn a_join_plays_the_profile_of_the_hosts_game() {
-        let mut modded_rules = rules::RuleBook::defaults();
-        let doubled = modded_rules.combat.damage.pace * 2;
-        modded_rules
-            .apply_toml(&format!("[combat.damage]\npace = {doubled}\n"))
-            .expect("changes a rule");
-        let modded_rules = Arc::new(modded_rules);
+        let host = |game| HostSession {
+            game: Some(game),
+            ja_assets: true,
+            allow_client_mods: true,
+        };
         let plain = JoinWay::plain(Vec::new());
         let tsl = JoinWay {
             game: Some(Game::Kotor2),
-            rules: Arc::clone(&modded_rules),
+            rules: modded_rules(),
             client_mods: vec!["look".into()],
             ..plain.clone()
         };
@@ -1599,14 +1608,14 @@ pub(crate) mod game_profiles {
         );
         assert_eq!(next_way(&ways, 2, &editions), None);
         // The KOTOR way was taken, and the host plays KOTOR.
-        assert_eq!(way_for(&ways, Some(Game::Kotor1), 1), 1);
+        assert_eq!(way_for(&ways, &host(Game::Kotor1), 1), 1);
         // A KOTOR II host took the KOTOR II way.
-        assert_eq!(way_for(&ways, Some(Game::Kotor2), 0), 0);
+        assert_eq!(way_for(&ways, &host(Game::Kotor2), 0), 0);
         // With only a KOTOR II profile, a KOTOR host plays no profile, and
         // the plain way is the same as the way the host took.
         let only_tsl = [tsl.clone(), plain.clone()];
         let accepted = next_way(&only_tsl, 0, &editions).expect("the plain way");
-        let playing = way_for(&only_tsl, Some(Game::Kotor1), accepted);
+        let playing = way_for(&only_tsl, &host(Game::Kotor1), accepted);
         assert_eq!(playing, 1);
         assert!(only_tsl[playing].same(&only_tsl[accepted]));
         assert!(!tsl.same(&plain));
@@ -1807,7 +1816,8 @@ pub(crate) mod game_profiles {
             [appearance.2da]\nAddRow0=gamma_row\n\
             [racialtypes.2da]\nAddRow0=gamma_row\n\
             [gamma_row]\nlabel=GAMMA\n";
-        let mods: [(&str, Vec<(&str, Vec<u8>)>); 4] = [
+        type Files = Vec<(&'static str, Vec<u8>)>;
+        let mods: [(&str, Files); 4] = [
             (
                 "lower",
                 vec![

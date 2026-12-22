@@ -8,17 +8,19 @@ use net::session::msg::{Message, Welcome};
 use session::lobby::{Collision, Lobby};
 use session::odyssey_anim::JaAssets;
 use sim::action::Action;
+use sim::combat::Sheath;
+use sim::combat::grab::Grapple;
 use sim::combat::saber::blades::{Posed, Shown};
 use sim::combat::sheet::Sheet;
 use sim::hooks::{
     CombatStepCtx, CombatTickHook, HookKey, Hooks, ModHooks, ModeCaps, SimCmdDealCombatBlow,
     SimCmdUseConsumable, SimModeSpec, SimV7Host, ValidatedSimCmd, consumable_flags, sim_cmd,
 };
-use sim::motion::{Anim, AnimInfo, AnimTable};
+use sim::motion::{Anim, AnimInfo, AnimTable, motion_flags};
 use sim::skeleton::{Playback, Played};
 use sim::{
-    Command, Level, Recorder, Recording, Save, Seat, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate, WorldConfig, step,
+    CellId, Command, Level, Place, Recorder, Recording, Save, Seat, SimId, SimWorld, Snapshot,
+    Stash, Stashed, StepReason, TickInput, TickRate, WorldConfig, step,
 };
 
 const DT_MS: u32 = 16;
@@ -250,6 +252,82 @@ fn ja_free_save_and_area_transition_do_not_retrigger_reconcile() {
             .contains(ModeCaps::COMBAT_ACTION),
         "JA-free save loaded on a JA machine must stay in Classic"
     );
+}
+
+/// A module that the party left keeps its characters as they were. When the
+/// combat mode changes, the moves of the old mode end there too, so that no
+/// character is in the middle of one when the party comes back. Without a
+/// change of the mode, the module left stays exactly the same. (proposed
+/// 2026-12-22, awaiting approval)
+#[test]
+fn a_module_left_follows_a_change_of_the_combat_mode() {
+    approved_tests::init_stage_plugins();
+    // Whether the save is made without Jedi Academy, whether it loads without
+    // it, whether the player then switches to Classic, and whether the moves
+    // of real-time combat end.
+    for (saved_without, loaded_without, switches, ends) in [
+        (false, true, false, true),
+        (false, false, true, true),
+        (false, false, false, false),
+        (true, true, false, false),
+    ] {
+        let case = format!("{saved_without} {loaded_without} {switches}");
+        let level = arena_level(AnimTable::stand_in(), saved_without);
+        let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("a world");
+        let mut snapshot = step_at(&mut world, 1, &TickInput::default());
+        let mut held = snapshot.entities[0];
+        held.id = SimId(4000);
+        let holder = SimId(4001);
+        let fighter = held.fighter.as_mut().expect("a fighter");
+        fighter.grapple = Some(Grapple {
+            partner: holder,
+            ..Grapple::BLANK
+        });
+        fighter.force.gripped_by = Some(holder);
+        fighter.sheath = Sheath::Holstered;
+        fighter.saber.out_until = snapshot.time_ms + 5000;
+        held.player.as_mut().expect("a movement state").flags |= motion_flags::CARRIED;
+        snapshot.stash = Stash::new(vec![Stashed {
+            place: Place {
+                game: "tsl".into(),
+                module: "102per".into(),
+                digest: [0x55; 32],
+                players: 1,
+                cell: CellId(7),
+            },
+            entities: vec![held],
+            spawned: Vec::new(),
+            roster: None,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
+            awaited: Vec::new(),
+        }]);
+
+        let level = arena_level(AnimTable::stand_in(), loaded_without);
+        let mut world = SimWorld::from_snapshot(&snapshot, level).expect("loads");
+        if switches {
+            let mut input = TickInput::default();
+            let (mod_index, active) = (combat_rtwp::MOD_INDEX, true);
+            input.act(Seat(0), Action::SetModMode { mod_index, active });
+            step_at(&mut world, 2, &input);
+            step_at(&mut world, 3, &TickInput::default());
+        }
+        let classic = world.active_sim_modes().caps;
+        let plays_classic = saved_without || ends;
+        assert_eq!(classic.contains(ModeCaps::COMBAT_ACTION), plays_classic);
+        let left = world.snapshot().stash.to_vec().remove(0).entities.remove(0);
+        if !ends {
+            assert_eq!(left, held, "{case}");
+            continue;
+        }
+        let fighter = left.fighter.expect("a fighter");
+        assert_eq!(fighter.grapple, None, "{case}");
+        assert_eq!(fighter.force.gripped_by, None, "{case}");
+        assert_eq!(fighter.sheath, Sheath::Fight, "{case}");
+        assert_eq!(fighter.saber.out_until, 0, "{case}");
+        let flags = left.player.expect("a movement state").flags;
+        assert_eq!(flags & motion_flags::CARRIED, 0, "{case}");
+    }
 }
 
 /// A save made with Jedi Academy records which frames of its skeleton each

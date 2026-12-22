@@ -6,10 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use mod_manager::bus::CLASSIC_MODE;
-use mod_manager::issues::{self, Issue};
+use mod_manager::issues::{self, InstallCheck, Issue};
+use mod_manager::pending::Reason;
 use mod_manager::store::{self, Revision};
 use mod_manager::{
-    Caller, Computer, ErrorCode, Games, ModCommand, Place, Request, bus::Part, folders, text,
+    Caller, Computer, ErrorCode, Games, ModCommand, Place, Request, bus::Part, folders, query, text,
 };
 use record::{EngineInterfaces, ModEntry, ModManifest, SolveError, engine};
 use serde_json::{Value, json};
@@ -18,13 +19,16 @@ use vfs::{DirIndex, Game, Install};
 
 use super::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
 use super::mod_manager_m2::{
-    Mcp, SaveMods, by_ai, change_folders, move_to, serve_with, write_save,
+    Found, Mcp, SaveMods, by_ai, change_folders, delete_from_library, install_check, move_to,
+    serve_with, set_access, write_save,
 };
 
-/// The `mod.toml` of a KOTOR II mod `id` with the sections `rest`.
+/// The `mod.toml` of a mod with the sections `rest`. `id` is the mod's ID,
+/// for a KOTOR II mod, or the ID after `k1:` for a KOTOR mod.
 fn mod_toml(id: &str, rest: &str) -> String {
+    let (game, id) = id.split_once(':').unwrap_or(("tsl", id));
     format!(
-        "[mod]\nid = {id:?}\nname = {id:?}\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n{rest}\n"
+        "[mod]\nid = {id:?}\nname = {id:?}\nversion = \"1.0.0\"\ngame = {game:?}\nengine_api = \"0.4\"\n{rest}\n"
     )
 }
 
@@ -41,7 +45,7 @@ fn replaces_combat(switchable: bool) -> String {
 }
 
 const NEEDS_JA: &str = "[requires]\ngames = [\"ja\"]";
-const JA_ASSETS: &str = "[capabilities]\nareas = true\nja_assets = true";
+pub(crate) const JA_ASSETS: &str = "[capabilities]\nareas = true\nja_assets = true";
 
 fn entries(mods: &[(&str, &str)]) -> Vec<ModEntry> {
     (mods.iter().enumerate())
@@ -137,6 +141,47 @@ fn mods_wait_for_jedi_academy_with_the_mods_that_require_them() {
     let (order, paused) = solve(&mods, JediAcademy::On);
     assert_eq!(paused, [("M104", "rival".to_string())]);
     assert_eq!(order, ["sabers", "hilts", "colours", "plain"]);
+}
+
+/// Which mods wait for Jedi Academy does not depend on a mod that never
+/// loads. A mod for the other game provides nothing, and neither does a mod
+/// that claims one of the engine's own interfaces.
+#[test]
+fn a_mod_that_never_loads_makes_no_mod_wait() {
+    use JediAcademy::{Off, On};
+    let claims = format!("{NEEDS_JA}\n[[provides]]\ninterface = \"combat.classic@1\"");
+    let claimed = [
+        ("broken", claims.as_str()),
+        ("tweaks", "[requires]\ninterfaces = [\"combat.classic@1\"]"),
+    ];
+    let hilts = ("hilts", "[requires]\nmods = [\"sabers\"]");
+    let other_game = [("k1:sabers", ""), ("sabers", NEEDS_JA), hilts];
+    let mut other_game_last = other_game;
+    other_game_last.swap(0, 1);
+    type Case<'a> = (
+        &'a [(&'a str, &'a str)],
+        JediAcademy,
+        &'a [&'a str],
+        &'a [(&'a str, &'a str)],
+    );
+    let waits: &[(&str, &str)] = &[("M101", "sabers"), ("M103", "hilts"), ("M103", "sabers")];
+    let cases: [Case; 6] = [
+        (&claimed, Off, &["tweaks"], &[("M103", "broken")]),
+        (&claimed, On, &["tweaks"], &[("M106", "broken")]),
+        (&other_game, Off, &[], waits),
+        (&other_game, On, &["sabers", "hilts"], &waits[..1]),
+        (&other_game_last, Off, &[], waits),
+        (&other_game_last, On, &["sabers", "hilts"], &waits[..1]),
+    ];
+    for (at, (mods, state, loads, pauses)) in cases.into_iter().enumerate() {
+        let (order, mut paused) = solve(mods, state);
+        paused.sort();
+        let paused: Vec<_> = (paused.iter())
+            .map(|(code, id)| (*code, id.as_str()))
+            .collect();
+        assert_eq!(paused, pauses, "case {at}, {state:?}");
+        assert_eq!(order, loads, "case {at}, {state:?}");
+    }
 }
 
 /// The mods of a profile (each an ID and the rest of its `mod.toml`), the
@@ -283,6 +328,103 @@ fn a_change_lists_the_mods_that_it_pauses() {
         (&gone["pauses"], &gone["resumes"]),
         (&Value::Null, &Value::Null)
     );
+}
+
+/// `jedi_academy.mods` names the mods that need Jedi Academy and the mods
+/// that require them. Without Jedi Academy `rival` loads and pauses `third`,
+/// but `third` does not need Jedi Academy.
+#[test]
+fn only_mods_that_need_jedi_academy_wait_for_it() {
+    let mods = [
+        ("sabers", NEEDS_JA),
+        ("hilts", "[requires]\nmods = [\"sabers\"]"),
+        ("rival", "[requires]\nconflicts = [\"sabers\"]"),
+        ("third", "[requires]\nconflicts = [\"rival\"]"),
+    ];
+    let kjk = with_mods("ja-waiting", &mods, JediAcademy::On);
+    let list = json!({ "op": "list", "id": 1, "game": "tsl" });
+    for on in [true, false] {
+        kjk.run(vec![foundation(Part::Ja, on)]);
+        let answer = serve_with(&kjk.service, std::slice::from_ref(&list)).remove(0);
+        let waiting = &answer["result"]["setup"]["jedi_academy"]["mods"];
+        assert_eq!(*waiting, json!(["sabers", "hilts"]), "{on}: {answer}");
+        let pauses_third = found(&kjk)
+            .iter()
+            .any(|issue| issue.paused.as_deref() == Some("third"));
+        assert_eq!(pauses_third, !on);
+    }
+}
+
+/// Files that come back can bring back a mod that pauses another one. An
+/// AI's change that pauses a mod that saves need waits for the player, also
+/// when the change edits no profile.
+#[test]
+fn a_returning_mod_that_pauses_another_one_waits_for_the_player() {
+    let mods = [
+        ("alpha", ""),
+        ("beta", "[requires]\nconflicts = [\"alpha\"]"),
+    ];
+    let kjk = with_mods("returns", &mods, JediAcademy::On);
+    let paused = || -> Vec<(&'static str, String)> {
+        (found(&kjk).into_iter())
+            .map(|issue| (issue.code, issue.paused.expect("a pause")))
+            .collect()
+    };
+    let conflict = [("M104", "beta".to_string())];
+    assert_eq!(paused(), conflict);
+    set_access(&kjk, "allow");
+    let files = delete_from_library(&kjk, "alpha");
+    assert_eq!(paused(), [("M109", "alpha".to_string())]);
+    let layers = SaveMods::Layers;
+    write_save(kjk.paths(), "000001", "tsl", 10, layers, &[("beta", "f1")]);
+    let again = || add(kjk.download("alpha"));
+    let mode = ModCommand::CombatMode {
+        mode: Some("advanced".into()),
+    };
+    for commands in [vec![again()], vec![again(), mode]] {
+        let reply = by_ai(&kjk, commands.clone()).expect("answers");
+        let plan = reply.pending.expect("the change waits for the player");
+        assert_eq!(plan.reason, Reason::SavesNeedMod, "{commands:?}");
+        assert_eq!(plan.saves_count, Some(1), "{}", plan.message);
+        assert!(
+            !files.exists(),
+            "nothing changes before the player approves"
+        );
+    }
+    assert_eq!(kjk.run(vec![again()]).restored, ["alpha"]);
+    assert_eq!(paused(), conflict);
+}
+
+/// The stored full check counts only while Jedi Academy is in the state that
+/// it had at the check, because other mods load in another state. For a
+/// profile without a mod that needs Jedi Academy, the state changes nothing.
+#[test]
+fn a_full_check_counts_for_one_state_of_jedi_academy() {
+    for (mods, depends) in [([("sabers", NEEDS_JA)], true), ([("plain", "")], false)] {
+        let mut kjk = with_mods("ja-check", &mods, JediAcademy::On);
+        let check = |kjk: &Kjk| {
+            let target = kjk.request(Vec::new()).target;
+            query::issues(&kjk.service, &target, Some(&Found(Vec::new()))).expect("checks");
+            assert_eq!(install_check(kjk).0, InstallCheck::Current);
+        };
+        let changed = if depends {
+            InstallCheck::Missing
+        } else {
+            InstallCheck::Current
+        };
+        check(&kjk);
+        kjk.run(vec![foundation(Part::Ja, false)]);
+        assert_eq!(install_check(&kjk).0, changed, "off, {mods:?}");
+        check(&kjk);
+        kjk.run(vec![foundation(Part::Ja, true)]);
+        assert_eq!(install_check(&kjk).0, changed, "on again, {mods:?}");
+        check(&kjk);
+        kjk.service.paths.games = Games::Fixed(Computer {
+            installs: Vec::new(),
+            jedi_academy: JediAcademy::Missing,
+        });
+        assert_eq!(install_check(&kjk).0, changed, "missing, {mods:?}");
+    }
 }
 
 /// Three Steam Workshop items, each with a copy of the same files.
@@ -435,14 +577,52 @@ fn a_skipped_override_folder_is_no_part_of_the_world() {
     }
 }
 
-/// A kjk folder on a computer with KOTOR II, its Workshop items [`ITEMS`]
-/// and TSLRCM.
-fn with_steam(name: &str) -> Kjk {
-    let mut kjk = kjk(name);
+/// Installs KOTOR II on the computer of `kjk`, with the Workshop items
+/// [`ITEMS`] and TSLRCM.
+fn install_steam_game(kjk: &mut Kjk) {
     let items = [&ITEMS[..], &[485_537_937]].concat();
     let install = steam_game(&kjk.temp.0.join("steam"), &items, "ours");
     kjk.service.paths.games = Games::Fixed(Computer::with(vec![install]));
+}
+
+/// A kjk folder on a computer with [`install_steam_game`].
+fn with_steam(name: &str) -> Kjk {
+    let mut kjk = kjk(name);
+    install_steam_game(&mut kjk);
     kjk
+}
+
+/// Turns the Workshop item `item` on or off.
+fn workshop_item(item: &str, on: bool) -> ModCommand {
+    ModCommand::WorkshopItem {
+        item: item.into(),
+        on,
+    }
+}
+
+/// An ID that is not installed is a mistake when kjk finds the game. The
+/// player can still turn on an item that the profile has off, because Steam
+/// can remove an item after the player turned it off.
+#[test]
+fn a_workshop_item_that_is_not_installed_is_not_found() {
+    let mut kjk = kjk("workshop-missing");
+    for (item, on, changes) in [
+        ("44", false, true),
+        ("55", false, true),
+        ("55", true, true),
+        ("66", true, false),
+    ] {
+        let reply = kjk.run(vec![workshop_item(item, on)]);
+        assert_eq!(reply.changed, changes, "without the game, {item} {on}");
+    }
+    install_steam_game(&mut kjk);
+    assert!(kjk.run(vec![workshop_item("44", true)]).changed);
+    assert_eq!(kjk.profile().foundation.workshop_off, None);
+    for on in [true, false] {
+        let refused = kjk.send(vec![workshop_item("44", on)], true, None);
+        let code = refused.expect_err("refused").code;
+        assert_eq!(code, ErrorCode::ModNotFound, "{on}");
+    }
 }
 
 /// Every way to send a command for the Game setup makes the same change, and
@@ -452,10 +632,7 @@ fn the_setup_commands_change_the_profile() {
     let kjk = with_steam("setup-commands");
     let mut mcp = Mcp::new(&kjk, None);
     let order = |ids: [u64; 4]| Some(self::ids(&ids));
-    let item = |item: &str, on: bool| ModCommand::WorkshopItem {
-        item: item.into(),
-        on,
-    };
+    let item = workshop_item;
     let before = |item: &str, other: &str| ModCommand::WorkshopMove {
         item: item.into(),
         to: Place::Before(other.into()),
@@ -707,13 +884,16 @@ fn a_missing_library_stays_until_the_player_goes_on_without_it() {
 }
 
 #[cfg(feature = "rig")]
-mod game {
+pub(crate) mod game {
     use std::sync::Arc;
 
+    use fmt_odyssey::twoda::TwoDa;
+    use kjk_game::installs;
     use kjk_game::lobby_host::host_has_jedi_academy;
     use kjk_game::play::{self, Options};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::profile_mode::{ProfileMode, finish_saves};
+    use kjk_game::session_flow::RunContext;
     use kjk_game::settings::Settings;
     use sim::combat::saber::SaberRules;
 
@@ -721,7 +901,11 @@ mod game {
     use super::*;
 
     /// A profile of KOTOR II with the mod folders `mods` in `root`.
-    fn profile(root: &Path, mods: &[(&str, &str)], jedi_academy: Option<bool>) -> Profile {
+    pub(crate) fn profile(
+        root: &Path,
+        mods: &[(&str, &str)],
+        jedi_academy: Option<bool>,
+    ) -> Profile {
         let mut profile = Profile::stock("Test", Game::Kotor2);
         profile.foundation.jedi_academy = jedi_academy;
         for (id, rest) in mods {
@@ -789,7 +973,7 @@ mod game {
     }
 
     /// What starts the proving ground with `profile`.
-    fn options(profile: Arc<LoadedProfile>) -> Options<'static> {
+    pub(crate) fn options(profile: Arc<LoadedProfile>) -> Options<'static> {
         Options {
             aim: None,
             stage: "course",
@@ -829,7 +1013,7 @@ mod game {
 
     /// A computer with a folder for Jedi Academy that has no archives in it.
     /// Whatever reads Jedi Academy's files there fails.
-    fn empty_jedi_academy(temp: &Temp) -> vfs::Discovery {
+    pub(crate) fn empty_jedi_academy(temp: &Temp) -> vfs::Discovery {
         let root = temp.0.join("ja");
         vfs::Discovery {
             installs: vec![vfs::Install {
@@ -868,6 +1052,139 @@ mod game {
             assert_eq!(refused.is_some(), reads, "{on:?}: {refused:?}");
         }
     }
+
+    /// `--profile` takes the file of a profile, or the short name of one of
+    /// the mod manager's profiles. The run keeps the file in both cases, so
+    /// that the game can store the player's combat mode in the profile.
+    #[test]
+    fn a_profile_named_on_the_command_line_keeps_its_file() {
+        approved_tests::init_stage_plugins();
+        let kjk = kjk("flag-file");
+        kjk.run(vec![
+            ModCommand::CombatMode {
+                mode: Some("advanced".into()),
+            },
+            ModCommand::ProfileCopy {
+                from: "default-tsl".into(),
+                name: "Flag profile".into(),
+            },
+        ]);
+        let file = kjk.paths().profile("flag-profile");
+        for named in [Path::new("flag-profile"), &file] {
+            let found = LoadedProfile::from_flag(named, Some(kjk.paths()), JediAcademy::On);
+            let found = found.expect("loads the profile");
+            assert_eq!(found.0, file, "{}", named.display());
+            let run = RunContext {
+                profile: Some(found),
+                ..RunContext::default()
+            };
+            let mode = run.profile_mode(Some(Game::Kotor2)).expect("a mode");
+            assert_eq!(mode.file.as_ref(), Some(&file));
+            let mut settings = Settings::load_from(Some(kjk.temp.0.join("settings.json")));
+            let next = if named.is_absolute() {
+                "ja"
+            } else {
+                CLASSIC_MODE
+            };
+            assert!(settings.follow(Some(mode)));
+            settings.apply("game.combat_mode", next);
+            finish_saves();
+            let stored = Profile::from_file(&file).expect("reads the profile");
+            assert_eq!(stored.foundation.combat_mode.as_deref(), Some(next));
+        }
+    }
+
+    /// The main menu, the music and the movies open the files of the profile
+    /// that the game plays now.
+    #[test]
+    fn the_readers_outside_a_session_open_the_profile_that_plays() {
+        approved_tests::init_stage_plugins();
+        let temp = Temp::new("played");
+        let discovery = discovery(&temp);
+        write_files(&temp.0.join("tsl"), &[("Override/ours.2da", b"ours")]);
+        let with_override = |on: bool| {
+            let mut profile = profile(&temp.0, &[("look", "")], None);
+            (profile.layers.iter_mut())
+                .filter(|layer| layer.kind == LayerKind::Override)
+                .for_each(|layer| layer.enabled = on);
+            let loaded = LoadedProfile::from_profile_here(profile, Some(&temp.0), JediAcademy::On);
+            Arc::new(loaded.expect("loads the profile"))
+        };
+        for (played, reads) in [
+            (Vec::new(), true),
+            (vec![with_override(false)], false),
+            (vec![with_override(true)], true),
+        ] {
+            installs::play_profiles(played);
+            for (game, reads) in [(Game::Kotor2, reads), (Game::Kotor1, false)] {
+                let install = installs::open_played(&discovery, game).expect("opens the game");
+                let found = install.index.get("override/ours.2da").is_some();
+                assert_eq!(found, reads, "{}", game.key());
+            }
+        }
+        installs::play_profiles(Vec::new());
+    }
+
+    /// A `spells.2da` with the power `shared`, whose impact script is
+    /// `script`.
+    fn spells(script: &str) -> Vec<u8> {
+        let texts = |texts: [&str; 3]| texts.map(|text| text.as_bytes().to_vec()).to_vec();
+        TwoDa {
+            columns: texts(["label", "impactscript", "forcepoints"]),
+            row_labels: vec![b"0".to_vec()],
+            cells: vec![texts(["shared", script, "1"])],
+            column_separator: b'\t',
+            row_separator: b'\t',
+        }
+        .write()
+    }
+
+    /// `kjk mod check` reads the tables of the Workshop items that the
+    /// profile has on. Only item 22 names an impact script that no file has.
+    #[test]
+    fn a_profile_check_reads_only_the_items_that_are_on() {
+        use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
+        approved_tests::init_stage_plugins();
+        let temp = Temp::new("check-items");
+        let steam = temp.0.join("steam");
+        let game = steam_game(&steam, &ITEMS[..2], "ours");
+        let mut key = vec![0; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..24].copy_from_slice(&[64, 0, 0, 0, 64, 0, 0, 0]);
+        write_files(&game.root, &[("chitin.key", &key)]);
+        for (item, script) in [(11, "****"), (22, "k_gone")] {
+            let folder = steam.join(format!("steamapps/workshop/content/208580/{item}"));
+            std::fs::remove_file(folder.join("dialog.tlk")).expect("removes the texts");
+            write_files(&folder, &[("override/spells.2da", &spells(script))]);
+        }
+        let discovery = vfs::Discovery {
+            installs: vec![game],
+            refusals: Vec::new(),
+        };
+        let mut profile = profile(
+            &temp.0,
+            &[("power", "[capabilities]\nrecords = true")],
+            None,
+        );
+        write_files(
+            &temp.0.join("power"),
+            &[(
+                "records/shared.rec.toml",
+                b"record = \"tsl:2da/spells/shared\"\n[fields]\nforcepoints = \"9\"\n",
+            )],
+        );
+        for (off, warns) in [("11", true), ("22", false)] {
+            profile.foundation.workshop_off = Some(vec![off.into()]);
+            let file = temp.0.join("check.toml");
+            std::fs::write(&file, profile.to_toml()).expect("writes the profile");
+            let (_, report) =
+                exec_check_with_discovery(&file, OutputFormat::Json, false, &discovery);
+            let read: Value = serde_json::from_str(&report).expect("JSON");
+            assert!(!read["scripts_compiled"].is_null(), "{report}");
+            assert_eq!(report.contains("k_gone"), warns, "without {off}: {report}");
+        }
+    }
+
     /// The combat mode of a profile comes before the one of `settings.json`.
     /// A change in the game's options goes to the profile, and
     /// `settings.json` keeps its own mode.
@@ -939,14 +1256,23 @@ mod game {
     /// co-op host see no difference.
     #[test]
     fn a_combat_mode_is_no_part_of_the_games_files() {
+        type Edit = fn(&mut Profile);
         approved_tests::init_stage_plugins();
         let temp = Temp::new("mode-digests");
         let discovery = discovery(&temp);
-        let patches = ::store::Store::at(temp.0.join("patches"));
-        let digests = |edit: fn(&mut Profile)| {
+        let opened = std::cell::Cell::new(0);
+        let digests = |edit: Edit| {
             let mut profile = Profile::stock("Test", Game::Kotor2);
             edit(&mut profile);
-            let loaded = LoadedProfile::from_profile(profile, Some(&temp.0)).expect("loads");
+            let here = JediAcademy::On;
+            let loaded = LoadedProfile::from_profile_here(profile, Some(&temp.0), here);
+            let loaded = loaded.expect("loads");
+            // kjk keeps an opened install for every profile that loads the
+            // same files. With a store of its own, each profile here opens
+            // the game again.
+            opened.set(opened.get() + 1);
+            let patches = temp.0.join(format!("patches-{}", opened.get()));
+            let patches = ::store::Store::at(patches);
             let install = kjk_game::installs::open_with_profile_in_store(
                 &discovery,
                 Game::Kotor2,
@@ -964,7 +1290,7 @@ mod game {
         };
         let stock = digests(|_| ());
         assert_eq!((stock.0, stock.1), (None, None));
-        let edits: [(fn(&mut Profile), bool); 4] = [
+        let edits: [(Edit, bool); 4] = [
             (|p| p.foundation.combat_mode = Some("classic".into()), true),
             (|p| p.foundation.jedi_academy = Some(false), true),
             (|p| p.foundation.workshop_off = Some(Vec::new()), true),
@@ -981,8 +1307,6 @@ mod game {
             let mut profile = Profile::stock("Test", Game::Kotor2);
             edit(&mut profile);
             assert!(!profile.is_stock_equivalent(), "edit {at}");
-            // kjk keeps an opened install for every profile that loads the
-            // same files, so the digests above can come from the first one.
             assert_eq!(profile.loads_stock_files(), same, "edit {at}");
         }
     }

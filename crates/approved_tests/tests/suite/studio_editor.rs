@@ -2386,7 +2386,12 @@ fn studio_ephemeral_test_play_profile_modes() {
             },
         ],
         rules_override: None,
-        foundation: Default::default(),
+        foundation: vfs::profile::Foundation {
+            jedi_academy: Some(false),
+            combat_mode: Some("advanced".into()),
+            workshop_items: Some(vec!["22".into(), "11".into()]),
+            workshop_off: Some(vec!["33".into()]),
+        },
         manager: Default::default(),
     };
     project.test_play = TestPlayMode::BaseProfile("k1cp-base".into());
@@ -2416,6 +2421,11 @@ fn studio_ephemeral_test_play_profile_modes() {
         Some(project.folder.as_path()),
         "project.folder must be mounted last"
     );
+    assert_eq!(
+        based.foundation, base_profile.foundation,
+        "the test play uses the Game setup of its base profile"
+    );
+    assert!(clean.foundation.is_empty());
 
     // WithInstallOverrides mode turns override/ and Workshop back on
     project.test_play = TestPlayMode::WithInstallOverrides;
