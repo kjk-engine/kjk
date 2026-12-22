@@ -55,8 +55,9 @@ pub enum Freed {
 /// One round of freeing under `pressure`, in the order the module's
 /// documentation gives. Under `Tight`, the dormant pool keeps what leaves
 /// the room to go back to `Normal`, and one hidden cell is evicted per
-/// round. Under `Critical` and `Emergency`, every dormant texture and every
-/// hidden cell goes.
+/// round, but only when the staged and dormant textures freed less than
+/// that room. Under `Critical` and `Emergency`, every dormant texture and
+/// every hidden cell goes.
 pub fn free_unseen(
     pressure: Pressure,
     queue: &mut CellUploadQueue,
@@ -68,20 +69,26 @@ pub fn free_unseen(
     if pressure == Pressure::Normal {
         return freed;
     }
+    // The bytes still to free to go back to `Normal`, under `Tight`.
+    let mut short = (pressure == Pressure::Tight).then(|| {
+        let (_, exit) = video_memory::margins(video_memory::usable_limit().unwrap_or(0));
+        usize::try_from(exit.saturating_sub(video_memory::headroom())).unwrap_or(usize::MAX)
+    });
     if let Some(bytes) = queue.staged_bytes() {
         queue.cancel_active(ledger);
         freed.push(Freed::Staging(bytes));
+        short = short.map(|short| short.saturating_sub(bytes));
     }
-    let dormant = if pressure == Pressure::Tight {
-        let (_, exit) = video_memory::margins(video_memory::usable_limit().unwrap_or(0));
-        let short =
-            usize::try_from(exit.saturating_sub(video_memory::headroom())).unwrap_or(usize::MAX);
-        pool.evict_dormant_to_budget(pool.dormant_bytes().saturating_sub(short))
-    } else {
-        pool.evict_all_dormant()
+    let dormant = match short {
+        Some(short) => pool.evict_dormant_to_budget(pool.dormant_bytes().saturating_sub(short)),
+        None => pool.evict_all_dormant(),
     };
     if dormant > 0 {
         freed.push(Freed::Dormant(dormant));
+        short = short.map(|short| short.saturating_sub(dormant));
+    }
+    if short == Some(0) {
+        return freed;
     }
     let hidden: Vec<RenderCell> = ledger
         .unpinned_oldest_first()
@@ -190,6 +197,7 @@ pub(crate) fn enforce_vram_pressure(
     (mut reduced, mut keys): (ResMut<ReducedTextures>, ResMut<ReducedKeys>),
     mut images: ResMut<Assets<Image>>,
     swap: Option<Res<SceneSwap>>,
+    teardown: Option<Res<crate::cell_streamer::CellTeardownQueue>>,
 ) {
     note_reduced(
         video_memory::take_reduced(),
@@ -234,12 +242,16 @@ pub(crate) fn enforce_vram_pressure(
         info!(target: "video_memory", "under {} pressure, freed {step:?}", pressure.name());
     }
     // A texture made smaller frees its memory only when the renderer has
-    // replaced it, so the next one waits `TIGHT_ROUND_EVERY` frames.
+    // replaced it, so the next one waits `TIGHT_ROUND_EVERY` frames. No
+    // texture in view is made smaller while a departing area is still torn
+    // down, because its textures are freed meanwhile.
     let last_reduced = reduced.0.values().map(|entry| entry.at_frame).max();
     let settled =
         last_reduced.is_none_or(|at| video_memory::frame() >= at + u64::from(TIGHT_ROUND_EVERY));
+    let departing = departing(&active, teardown.as_deref());
     if freed.is_empty()
         && settled
+        && !departing
         && pressure >= Pressure::Critical
         && let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.as_deref())
     {
@@ -643,10 +655,62 @@ pub fn probes() -> sim::probe::Checks {
             promote_probe(),
         ),
         (
+            "tight pressure keeps the hidden cell when enough was freed",
+            hidden_cell_probe(),
+        ),
+        (
             "refused ray structures turn ray queries off",
             crate::ray_structures::refused_structures_probe(),
         ),
     ]
+}
+
+/// Under a test budget of 2 GiB with 1700 MiB in use, the pressure is tight
+/// and 164 MiB must be freed to go back to normal. With three dormant
+/// textures of 100 MiB, the round frees two of them and keeps the hidden
+/// neighbour cell. With no dormant texture, the round evicts the hidden cell.
+#[cfg(feature = "probes")]
+fn hidden_cell_probe() -> Result<String, String> {
+    let _budget = video_memory::install_test_budget(2048 * MIB as u64, false);
+    video_memory::set_test_used(1700 * MIB as u64);
+    video_memory::track(None, None);
+    let pressure = video_memory::pressure();
+    let round = |dormant: u64| {
+        let mut images = Assets::<Image>::default();
+        let mut pool = AssetTexturePool::default();
+        let offered = (0..dormant)
+            .map(|n| (probe_key(n), images.add(Image::default()), 100 * MIB))
+            .collect();
+        pool.offer_departing_static(offered, 1024 * MIB, true);
+        let mut ledger = CellVramLedger::default();
+        let mut active = ActiveScenes::default();
+        let cell = RenderCell(StreamSlot(5));
+        let scene = Box::new(kjk_game::viewer::LoadedScene::default());
+        active.mount_hidden(cell, None, scene, [0, 0, 0]);
+        if let Some(entry) = active.entry_mut(cell) {
+            entry.state = CellRenderState::ResidentHidden;
+        }
+        ledger.touch_slot(cell.slot(), false);
+        let freed = free_unseen(
+            pressure,
+            &mut CellUploadQueue::default(),
+            &mut pool,
+            &mut ledger,
+            &mut active,
+        );
+        freed
+            .iter()
+            .any(|step| matches!(step, Freed::HiddenCell(_)))
+    };
+    let (with_dormant, without) = (round(3), round(0));
+    sim::probe::check(
+        pressure == Pressure::Tight && !with_dormant && without,
+        format!(
+            "pressure {} (wanted tight), hidden cell evicted with 300 MiB dormant {with_dormant} \
+             (wanted false), with none {without} (wanted true)",
+            pressure.name()
+        ),
+    )
 }
 
 /// Without a budget, no reduced texture is made whole again, however long

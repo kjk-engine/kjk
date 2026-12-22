@@ -3188,10 +3188,13 @@ pub(crate) fn spawn_cells(
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut streaming: StreamingSpawnState,
 ) {
+    // A hidden neighbour waits while video memory is short, so that its
+    // textures do not take the room that freeing just made.
+    let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
-            CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
+            CellRenderState::PendingSpawn { hidden } if !(hidden && short) => Some((cell, hidden)),
             _ => None,
         })
         .collect();
