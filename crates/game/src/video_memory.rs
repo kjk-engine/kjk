@@ -52,6 +52,16 @@ const REFUSE_VAR: &str = "KJK_VIDEO_MEMORY_REFUSE_PERCENT";
 /// readings, the bytes of the textures made since are added to the reading.
 const READ_EVERY: Duration = Duration::from_millis(50);
 
+/// How old a reading must be before a texture that did not fit makes the
+/// next ask read the budget again. Within one burst of textures, the driver's
+/// reading does not change between two tries of the same texture, and on
+/// Windows each reading asks DXGI anew.
+const READ_AGAIN_AFTER_NO: Duration = Duration::from_millis(8);
+
+/// How old a reading of wgpu's own count of its allocations may be. Making
+/// that count walks every block wgpu allocated, so it is read less often.
+const READ_ALLOCATOR_EVERY: Duration = Duration::from_millis(250);
+
 const MIB: u64 = 1024 * 1024;
 
 /// The least memory kept free when ray tracing is off.
@@ -217,10 +227,11 @@ impl Budget {
             Source::Vulkan {
                 instance, physical, ..
             } => vulkan_budget(instance, *physical)?,
+            // A budget of 0 is a driver that reports nothing, not a full card.
             #[cfg(windows)]
-            Source::Dxgi { vendor, device } => {
-                crate::report_perf::video_memory(*vendor, *device)?.budget?
-            }
+            Source::Dxgi { vendor, device } => crate::report_perf::video_memory(*vendor, *device)?
+                .budget
+                .filter(|&(budget, _)| budget > 0)?,
             Source::Allocator(device) => (
                 u64::MAX,
                 device.generate_allocator_report()?.total_allocated_bytes,
@@ -231,9 +242,14 @@ impl Budget {
         Some((self.cap.map_or(budget, |cap| budget.min(cap)), used))
     }
 
-    /// A reading at most `READ_EVERY` old.
+    /// A reading at most `READ_EVERY` old (`READ_ALLOCATOR_EVERY` for wgpu's
+    /// own count).
     fn reading(&mut self) -> Option<Reading> {
-        if self.last.is_none_or(|last| last.at.elapsed() >= READ_EVERY) {
+        let every = match self.source {
+            Source::Allocator(_) => READ_ALLOCATOR_EVERY,
+            _ => READ_EVERY,
+        };
+        if self.last.is_none_or(|last| last.at.elapsed() >= every) {
             self.last = self.read().map(|(budget, used)| Reading {
                 at: Instant::now(),
                 budget,
@@ -253,10 +269,11 @@ impl Budget {
 
     /// Whether `bytes` more fit under the usable limit. A yes counts the
     /// bytes as used until the next reading. A no makes the next ask read
-    /// the budget again, so that memory freed meanwhile, such as the
-    /// textures of an area the party left, counts at once. The images the
-    /// main world added but the renderer has not made yet are not counted
-    /// here, as each of them is asked about in turn.
+    /// the budget again, once the reading is `READ_AGAIN_AFTER_NO` old, so
+    /// that memory freed meanwhile, such as the textures of an area the party
+    /// left, counts soon. The images the main world added but the renderer
+    /// has not made yet are not counted here, as each of them is asked about
+    /// in turn.
     fn room(&mut self, bytes: u64) -> bool {
         let Some(reading) = self.reading() else {
             return true;
@@ -264,7 +281,7 @@ impl Budget {
         let fits = reading.used + self.since + bytes <= self.usable(reading);
         if fits {
             self.since += bytes;
-        } else {
+        } else if reading.at.elapsed() >= READ_AGAIN_AFTER_NO {
             self.last = None;
         }
         fits
@@ -821,6 +838,7 @@ fn source(device: &wgpu::Device, info: &wgpu::AdapterInfo, capped: bool) -> Opti
     let reported = reported.or_else(|| {
         crate::report_perf::video_memory(info.vendor, info.device)
             .and_then(|memory| memory.budget)
+            .filter(|&(budget, _)| budget > 0)
             .map(|_| Source::Dxgi {
                 vendor: info.vendor,
                 device: info.device,
