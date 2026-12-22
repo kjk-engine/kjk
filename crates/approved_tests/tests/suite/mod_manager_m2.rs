@@ -2582,6 +2582,40 @@ fn a_library_move_deletes_only_its_own_copies() {
     assert_mods_in(&kjk, &old);
 }
 
+/// No mod changes when the library moves, so a warning that the player
+/// ignored stays ignored. An entry that was out of date before stays so.
+#[test]
+fn a_library_move_keeps_the_ignored_warnings() {
+    let kjk = with_alpha("m2-move-ignored");
+    let paths = kjk.paths();
+    kjk.add("beta");
+    for line in ["ignore M202 alpha beta", "ignore M206 alpha"] {
+        kjk.run(vec![text::parse(line).expect(line)]);
+    }
+    let mut profile = kjk.profile();
+    profile.manager.ignored[1].stamps = vec!["0000000000000000".into()];
+    fs::write(paths.profile("default-tsl"), profile.to_toml()).expect("writes the profile");
+    kjk.run(vec![disable("beta")]);
+    let shown = |why: &str| {
+        let pair = ["alpha", "beta"].map(String::from).to_vec();
+        let mut found = vec![
+            Issue::new("M202", String::new(), pair.clone()),
+            Issue::new("M206", String::new(), pair[..1].to_vec()),
+        ];
+        issues::drop_ignored(&kjk.profile(), &mut found);
+        let codes: Vec<&str> = found.iter().map(|issue| issue.code).collect();
+        assert_eq!(codes, ["M206"], "{why}");
+    };
+    shown("before the move");
+    let to = kjk.temp.0.join("disk");
+    let moved = change_folders(&kjk, Caller::Person, move_to(&to)).0;
+    moved.expect("moves the library");
+    shown("after the move");
+    kjk.run(vec![ModCommand::Undo]);
+    assert_mods_in(&kjk, &to);
+    shown("a profile from before the move");
+}
+
 /// The library, the kjk folder and the new folder are compared by their real
 /// places, so another path to the same folder changes nothing.
 #[cfg(unix)]

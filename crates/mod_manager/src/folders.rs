@@ -24,6 +24,7 @@ use vfs::profile::Profile;
 
 use crate::access::{self, Caller};
 use crate::import::Progress;
+use crate::issues::stamps_of;
 use crate::paths::clean;
 use crate::store::State;
 use crate::{Error, Paths, Result, fsio, live, store};
@@ -575,12 +576,18 @@ fn delete_files(root: &Path, files: &[PathBuf]) -> u64 {
 /// `text` with each layer path that points into one of the folders `old`
 /// pointed at the same place in `to`. A profile that names none of them
 /// comes back unchanged.
+/// The stamp of a warning that the player ignored depends on the mods'
+/// paths. The mods themselves did not change, so an entry that matched them
+/// before matches them after. An entry that was out of date stays so.
 fn relocate_text(paths: &Paths, text: &str, old: &[PathBuf], to: &Path) -> String {
     let Ok(mut profile) = Profile::from_toml(text) else {
         return text.to_string();
     };
     let base = paths.profiles();
     let old: Vec<PathBuf> = old.iter().map(|folder| clean(folder)).collect();
+    let active: Vec<bool> = (profile.manager.ignored.iter())
+        .map(|entry| stamps_of(&profile, &entry.mods).as_ref() == Some(&entry.stamps))
+        .collect();
     let mut changed = false;
     for layer in &mut profile.layers {
         let Some(path) = &layer.path else {
@@ -593,11 +600,21 @@ fn relocate_text(paths: &Paths, text: &str, old: &[PathBuf], to: &Path) -> Strin
         layer.path = Some(paths.relative_to_profiles(&to.join(rest)));
         changed = true;
     }
-    if changed {
-        profile.to_toml()
-    } else {
-        text.to_string()
+    if !changed {
+        return text.to_string();
     }
+    let mut ignored = std::mem::take(&mut profile.manager.ignored);
+    for entry in ignored
+        .iter_mut()
+        .zip(active)
+        .filter_map(|(entry, active)| active.then_some(entry))
+    {
+        if let Some(stamps) = stamps_of(&profile, &entry.mods) {
+            entry.stamps = stamps;
+        }
+    }
+    profile.manager.ignored = ignored;
+    profile.to_toml()
 }
 
 /// A profile's text from the history, pointed at the library's current
