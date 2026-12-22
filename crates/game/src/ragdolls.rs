@@ -867,6 +867,8 @@ pub struct Ragdolls {
     /// Each body model's doll, by model and how it is made (`None`: its
     /// skeleton has no ragdoll).
     dolls: BTreeMap<(String, &'static str), Option<Arc<Doll>>>,
+    /// The area's sand, whose raised swells the fallen lie on (`sand_rise`).
+    pub(crate) ground: Option<Arc<crate::ground::AreaGround>>,
     falls: BTreeMap<SimId, Fall>,
     /// A floor put under a level that has no faces (the course's boxes).
     floor: bool,
@@ -1195,7 +1197,12 @@ impl Ragdolls {
         self.world.add_faces(
             faces
                 .into_iter()
-                .map(|(brush, corners)| (brush, corners.map(Vec3::from_array))),
+                .map(|(brush, corners)| (brush, corners.map(Vec3::from_array)))
+                .flat_map(|(brush, corners)| {
+                    let raised = (self.ground.as_ref())
+                        .map_or_else(|| vec![corners], |g| g.raised_faces(corners));
+                    raised.into_iter().map(move |corners| (brush, corners))
+                }),
         );
     }
 

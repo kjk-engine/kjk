@@ -691,6 +691,9 @@ pub struct View {
     render_ms: f64,
     started: bool,
     camera: ThirdPerson,
+    /// How far the third-person camera is lifted with the sand that the
+    /// watched body stands on (metres, `sand_rise`).
+    sand_lift: f32,
     /// The watched character's weapons are put away (none readied, no swap
     /// under way, no grenade readied): the default camera's, where it may
     /// stand while the camera turns around it
@@ -1130,6 +1133,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             render_ms: 0.0,
             started: false,
             camera: ThirdPerson::default(),
+            sand_lift: 0.0,
             tune: crate::camera_tune::CameraTune::default(),
             tuned: windowed,
             orbit: [0.0; 2],
@@ -3388,10 +3392,16 @@ fn draw(
             .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
+    let own_shot = photo.is_none() && talk.is_none() && first.is_none();
+    let lift = match scene.0.ground.as_deref().filter(|_| own_shot) {
+        Some(ground) => sand_lift(view, ground, soles, time.delta_secs()),
+        None => (0.0, 0.0),
+    };
+    view.sand_lift = lift.0;
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
-        (camera_soles, fov, shaken),
+        (camera_soles, fov, shaken, lift.1),
         (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
         wall_trace,
         &mut transforms,
@@ -5959,6 +5969,40 @@ fn placed_shot(camera: &PlacedCamera) -> TalkShot {
     (eye.to_array(), angles::look_angles(forward.to_array()), fov)
 }
 
+/// How long the camera takes to rise and sink with the sand under the body it
+/// watches, in seconds: the time constant of that ease.
+const SAND_LIFT_S: f32 = 0.22;
+/// How far the camera stays over the drawn sand, in metres.
+const SAND_CLEAR_M: f32 = 0.35;
+
+/// How far the third-person camera is lifted this frame on the raised swells
+/// (`sand_rise`): with the body whose `soles` it follows, eased, and then
+/// what is drawn, which is more where the camera would come too near the
+/// sand under itself.
+fn sand_lift(
+    view: &View,
+    ground: &crate::ground::AreaGround,
+    soles: Vec3,
+    seconds: f32,
+) -> (f32, f32) {
+    let wanted = ground.rise(soles.truncate());
+    let eased = if view.camera.started {
+        wanted + (view.sand_lift - wanted) * (-seconds / SAND_LIFT_S).exp()
+    } else {
+        wanted
+    };
+    let at = view.camera.shown;
+    let under = ground.rise(Vec2::new(at[0], at[1]) * UNIT);
+    if under <= 0.0 {
+        return (eased, eased);
+    }
+    // The camera's height over the sim's floor, looked for no farther than
+    // the swells could reach.
+    let down = [at[0], at[1], at[2] - 1.5 / UNIT];
+    let over = (at[2] - stop_short((&view.level, view.doors.as_deref()), at, down)[2]) * UNIT;
+    (eased, eased.max(under - (over - SAND_CLEAR_M).max(0.0)))
+}
+
 /// The camera where the view has it: the `photo` camera's shot while photo
 /// mode is on, a conversation's `talk` shot while the player is in one,
 /// else its mode's (`first`, the eye and view angles, for `First`), unless
@@ -5966,7 +6010,7 @@ fn placed_shot(camera: &PlacedCamera) -> TalkShot {
 fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
-    (soles, fov, shaken): (Vec3, f32, [f32; 2]),
+    (soles, fov, shaken, lift): (Vec3, f32, [f32; 2], f32),
     (mod_pose, clock_secs, rig_shot, eye_m): (
         Option<crate::view_mods::ModCameraPose>,
         f32,
@@ -6016,7 +6060,10 @@ fn place_camera(
             wall_trace,
         ),
     };
-    let (location, angles, fov) = shot;
+    // The line aimed along stays the sim's, whose floor is flat.
+    let ([x, y, z], angles, fov) = shot;
+    let location = [x, y, z + lift];
+    let shot = (location, angles, fov);
     let own_eyes = photo.is_none() && talk.is_none() && first.is_some();
     // A screen shake turns the camera, not where it aims, and not the
     // photo camera.

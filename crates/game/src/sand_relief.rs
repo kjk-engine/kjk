@@ -456,6 +456,14 @@ pub struct SandFloor<'a> {
 /// Where the low swells stand along and across the wind, as the constant of
 /// the same name in `ground_compose.wesl`.
 const SWELL_SHIFT_M: Vec2 = Vec2::new(-13.0, 9.0);
+/// The metres between two crests of the large and of the small swells.
+pub(crate) const SWELL_SPACING_M: [f32; 2] = [9.4, 6.3];
+/// Where along its train a swell has its crest, and how far its painted
+/// shade reaches past the crest, for the lowest and for the highest swell,
+/// all as shares of the way from trough to trough, as in
+/// `ground_compose.wesl`.
+pub(crate) const PAINTED_CREST: f32 = 0.76;
+const PAINTED_SHADE: [f32; 2] = [0.24, 0.38];
 
 impl SandFloor<'_> {
     /// The ripples' height at `game` with no print in them, in metres
@@ -467,14 +475,18 @@ impl SandFloor<'_> {
     /// One train of low swells, as `sand_train` in `ground_compose.wesl`:
     /// its height and how strong the ripples on it are.
     fn train(run: f32, spacing: f32, size: f32) -> (f32, f32) {
-        let f = (run / spacing).rem_euclid(1.0);
-        if f < 0.76 {
-            let up = f / 0.76;
-            let keep =
-                1.0 - size * (0.16 * (1.0 - smooth(0.04, 0.24, f)) + 0.06 * smooth(0.62, 0.76, f));
+        let [low, high] = PAINTED_SHADE;
+        let back = 1.0 - (low + (high - low) * size);
+        let f = (run / spacing - PAINTED_CREST + back).rem_euclid(1.0);
+        if f < back {
+            let up = f / back;
+            let keep = 1.0
+                - size
+                    * (0.16 * (1.0 - smooth(0.04, 0.24, f))
+                        + 0.06 * smooth(back - 0.14, back, f));
             return (size * up * up * (1.35 - 0.35 * up), keep);
         }
-        let down = (1.0 - f) / 0.24;
+        let down = (1.0 - f) / (1.0 - back);
         let fall = 1.0 - down;
         let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
         (
@@ -483,9 +495,10 @@ impl SandFloor<'_> {
         )
     }
 
-    /// The low swells' height, from 0 to 1, and the ripples' strength, as
-    /// `sand_form` in `ground_compose.wesl`.
-    fn form(p: Vec2) -> (f32, f32) {
+    /// Where `p` (metres along and across the wind) lies on the two trains of
+    /// low swells, as `sand_lines` in `ground_compose.wesl`: for each train
+    /// the way down the wind and how large its swells are there.
+    pub(crate) fn lines(p: Vec2) -> [(f32, f32); 2] {
         let Vec2 { x, y } = p + SWELL_SHIFT_M;
         let bend = 1.7 * (0.17 * y + 0.9).sin()
             + 1.5 * (0.079 * y - 0.047 * x + 1.3).sin()
@@ -501,12 +514,21 @@ impl SandFloor<'_> {
             1.30,
             0.85 * (0.33 * y - 0.24 * x + 3.6).sin() + 0.45 * (0.58 * y + 0.15 * x + 0.2).sin(),
         );
-        let large = Self::train(x + bend + 1.2 * (0.15 * x + 0.08 * y).sin(), 9.4, a);
-        let small = Self::train(
-            x - 0.21 * y + 0.7 * (0.38 * y + 1.7).sin() + 0.35 * (0.9 * y - 0.2 * x).sin(),
-            6.3,
-            b * (1.0 - 0.6 * a),
-        );
+        [
+            (x + bend + 1.2 * (0.15 * x + 0.08 * y).sin(), a),
+            (
+                x - 0.21 * y + 0.7 * (0.38 * y + 1.7).sin() + 0.35 * (0.9 * y - 0.2 * x).sin(),
+                b * (1.0 - 0.6 * a),
+            ),
+        ]
+    }
+
+    /// The low swells' height, from 0 to 1, and the ripples' strength, as
+    /// `sand_form` in `ground_compose.wesl`.
+    fn form(p: Vec2) -> (f32, f32) {
+        let [large, small] = Self::lines(p);
+        let large = Self::train(large.0, SWELL_SPACING_M[0], large.1);
+        let small = Self::train(small.0, SWELL_SPACING_M[1], small.1);
         (0.8 * large.0 + 0.44 * small.0, large.1 * small.1)
     }
 

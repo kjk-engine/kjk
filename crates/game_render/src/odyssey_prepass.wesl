@@ -14,7 +14,7 @@ import bevy_pbr::prepass::io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_trace, sand_tilt};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_trace, sand_floor, sand_raised, sand_rise_slope};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -210,17 +210,18 @@ struct SandOut {
 }
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SandOut {
+    let slope = sand_rise_slope(in.world_position.xyz);
 @if(NORMAL_PREPASS) {
-    let bed = sand_tilt(sand_bed(in.world_position.xyz), in.world_normal);
+    let bed = sand_floor(sand_bed(in.world_position.xyz), in.world_normal, slope);
 } @else {
-    let bed = sand_bed(in.world_position.xyz);
+    let bed = sand_raised(sand_bed(in.world_position.xyz), -slope);
 }
     let point = sand_trace(in.world_position.xyz, bed);
     cut(in, front);
     var out: SandOut;
     out.depth = sand_depth(point);
 @if(NORMAL_PREPASS) {
-    out.normal = vec4<f32>(sand_normal(point.xz, bed) * 0.5 + 0.5, 1.0);
+    out.normal = vec4<f32>(sand_normal(point.xz, sand_raised(bed, slope)) * 0.5 + 0.5, 1.0);
 }
 @if(MOTION_VECTOR_PREPASS) {
     let now = view.unjittered_clip_from_world * vec4<f32>(point, 1.0);

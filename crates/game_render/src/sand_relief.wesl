@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, sand_ripples, sand_form};
+import kjk::ground_compose::{ground, sand_ripples, sand_form, sand_rise};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
 // Bevy's clock, which the prints' ages are counted on: binding 11 of the
@@ -230,9 +230,50 @@ fn sand_tilt(bed: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return normalize(mix(bed, smooth_up, smoothstep(0.90, 0.96, dot(bed, smooth_up))));
 }
 
+// The height at the share `share` of a ray, whose nine heights `swell` lie at
+// the squares of even steps.
+fn sand_along(swell: ptr<function, array<f32, 9>>, share: f32) -> f32 {
+    let at = 8.0 * sqrt(max(share, 0.0));
+    let i = clamp(i32(at), 0, 7);
+    return mix((*swell)[i], (*swell)[i + 1], at - f32(i));
+}
+
+// The slope of the raised swells at `w` (world space), as the metres they rise
+// per metre along world X and Z.
+fn sand_rise_slope(w: vec3<f32>) -> vec2<f32> {
+    if ground.sand_rise[0].x == 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let game = vec2<f32>(w.x, -w.z);
+    let d = vec2<f32>(0.05, 0.0);
+    return vec2<f32>(sand_rise(game + d) - sand_rise(game - d), sand_rise(game - d.yx) - sand_rise(game + d.yx)) / (2.0 * d.x);
+}
+
+// The normal `n` of the floor as the raised swells of slope `slope` tilt it.
+fn sand_raised(n: vec3<f32>, slope: vec2<f32>) -> vec3<f32> {
+    return normalize(n - vec3<f32>(slope.x, 0.0, slope.y) * n.y);
+}
+
+// The floor's face under the raised swells, from the face `bed` that is drawn
+// and the mesh's `normal`, which is the floor's own. The painted shade and the
+// light keep to it.
+fn sand_floor(bed: vec3<f32>, normal: vec3<f32>, slope: vec2<f32>) -> vec3<f32> {
+    let face = sand_raised(bed, -slope);
+    // Under a raised crest the triangles are flat where the swell bends, so
+    // their faces say little there and the mesh's own normal is taken.
+    let size = dot(normal, normal);
+    if dot(slope, slope) == 0.0 || size < 1.0e-6 {
+        return sand_tilt(face, normal);
+    }
+    let up = normal * inverseSqrt(size) * select(-1.0, 1.0, normal.y >= 0.0);
+    return normalize(mix(face, up, smoothstep(0.70, 0.82, dot(face, up))));
+}
+
 // The point the camera sees on the sand through the face's point `w`: the
 // view ray marched down from the top of the slab to its first crossing of
 // the sand, which is then halved eight times.
+// `bed` is the floor's face without the raised swells. Their height is added
+// along the ray, or the trace would go wrong wherever a crest bends.
 fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     sand_eye_floor = w.y;
     if distance(view.world_position.xz, w.xz) > TRACE_REACH_M {
@@ -245,11 +286,22 @@ fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     let top = min(min(SLAB_M / rate, len * 0.999), ground.sand_reach.w);
     let count = i32(clamp(ceil(top * TRACE_STEPS_M), 5.0, TRACE_MOST));
     let stride = top / f32(count);
+    // The swells bend slowly, so nine heights along the ray are enough. They
+    // lie close together near the face, where the ray meets the sand.
+    var swell = array<f32, 9>();
+    if ground.sand_rise[0].x > 0.0 {
+        let here = sand_rise(vec2<f32>(w.x, -w.z));
+        for (var i = 1; i < 9; i++) {
+            let share = f32(i) / 8.0;
+            let p = w.xz + ray.xz * (top * share * share);
+            swell[i] = sand_rise(vec2<f32>(p.x, -p.y)) - here;
+        }
+    }
     var front = top;
     var behind = 0.0;
     for (var i = 0; i <= count; i++) {
         let t = top - stride * f32(i);
-        if sand_at(w.xz + ray.xz * t) >= rate * t {
+        if sand_at(w.xz + ray.xz * t) + sand_along(&swell, t / top) >= rate * t {
             behind = t;
             break;
         }
@@ -257,7 +309,7 @@ fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     }
     for (var i = 0; i < 8; i++) {
         let t = (front + behind) * 0.5;
-        if sand_at(w.xz + ray.xz * t) >= rate * t {
+        if sand_at(w.xz + ray.xz * t) + sand_along(&swell, t / top) >= rate * t {
             behind = t;
         } else {
             front = t;
@@ -404,7 +456,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     // Its edge is crisp up close. Where a pixel covers more of the ripple the
     // edge widens with it, or crests flicker between light and shade.
     let coarse = sand_coarse(at);
-    let slip = smoothstep(mix(0.135, 0.02, coarse), mix(0.255, 0.62, coarse), -grade)
+    let slip = smoothstep(mix(0.135, 0.02, coarse), mix(0.255, 0.45, coarse), -grade)
         * smoothstep(mix(0.017, 0.010, coarse) * s, mix(0.024, 0.032, coarse) * s, surface);
     let response = mix(lee * shoulder, slip, ground.sand_spill.w);
     // Past a few metres a lee face is thinner than a pixel. Its shade eases
@@ -414,7 +466,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let rel = vec2<f32>(at.x, -at.y) - ground.sand_field.xy;
     let flow = normalize(ground.hex_look.zw);
     let sheltered_by = select(0.0, sand_form(vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)))).z, ground.sand_shape.w > 0.0);
-    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face * (1.0 - 0.7 * sheltered_by);
+    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face * (1.0 - 0.4 * sheltered_by);
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
     let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);
@@ -422,5 +474,8 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let specular = cover * (1.0 - ground.sand_spill.w * smoothstep(0.06, 0.65, sheltered));
     let lit = (shade + ground.sand_light.w * windward * back_light) * cover * grain_light;
     let seen = sand_resolved(at);
-    return vec2<f32>(mix(0.93, lit, seen), mix(0.80, specular, seen));
+    // The rim and the walls of a print in a swell's shade catch no sun either,
+    // or they glow there like an outline.
+    let broken = sheltered_by * smoothstep(0.0004, 0.004, abs(sand_rest(vec2<f32>(at.x, -at.y)) - surface));
+    return vec2<f32>(mix(0.93, lit, seen) * (1.0 - 0.25 * broken), mix(0.80, specular, seen) * (1.0 - 0.9 * broken));
 }
