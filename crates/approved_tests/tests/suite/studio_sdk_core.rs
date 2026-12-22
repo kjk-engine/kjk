@@ -352,7 +352,8 @@ fn full_digest_follows_folder_and_archive_order() {
 /// install with a packed mod among its layers did not open. The archive
 /// cases were first recorded right after that fix. Since an archive's
 /// simulation files are hashed one by one, `sim_archive/sim` equals
-/// `sim_folder/sim`, as in `GOLDEN_MOUNT`.
+/// `sim_folder/sim`, as in `GOLDEN_MOUNT`. The full digests were recorded
+/// again when `Profile::digest` changed for the mod manager.
 #[cfg(feature = "rig")]
 const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ("no_mods/sim", "none"),
@@ -363,17 +364,17 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
     (
         "sim_folder/full",
-        "57a14321792dc9526f6b3c3bd8bcd96734aa9c25408358cb7e2a4f1cdda2dd4a",
+        "d110301ca42736aa92253bfe573ef5a729d31a51f1b2b8b1495dc30ecf39c0b7",
     ),
     ("client_folder/sim", "none"),
     (
         "client_folder/full",
-        "39c1b77327492507cd21589271d4de017093091ec32057f77b7cf19f20d99531",
+        "7273bf7bf46d56f525f0fbd99be8bda46ee9a43c8670c4fe441e37fd91b74dbc",
     ),
     ("client_archive/sim", "none"),
     (
         "client_archive/full",
-        "c5a1697817e0e532596390bb9bcf9d06640a8fdb1bd1d3aa3b9c72d2ba0b8eff",
+        "eca9e17018f46943eacb930588da463b0486add8ea018ae8ec45f4360fb7325e",
     ),
     (
         "sim_archive/sim",
@@ -381,7 +382,7 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
     (
         "sim_archive/full",
-        "53baf37012c7a78920d168abbb54f65bbf4acf829deac512a00fa80a84ed28d3",
+        "873b34e55122899059cd7aae449385a56f08428d046ac432785d159b199dd23b",
     ),
 ];
 
