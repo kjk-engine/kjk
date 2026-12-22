@@ -10,6 +10,7 @@
 //! than a pixel, so drawn by itself it would come and go from frame to frame.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
@@ -163,10 +164,13 @@ fn points(
     (lane, index, ship): (&Lane, usize, usize),
     (trail, hull): (&Trail, (Vec3, Vec3)),
     (seconds, wind): (f64, Vec2),
+    in_view: &impl Fn(Vec3, &Trail) -> bool,
     into: &mut Vec<Point>,
 ) {
     let metres = lane.metres();
     let speed = (metres / lane.flight_s()).max(0.1);
+    let first = into.len();
+    into.resize(first + STEPS, Point::default());
     let closes = lane.closes();
     let Spot {
         at,
@@ -175,6 +179,9 @@ fn points(
         rounds,
         there,
     } = place(lane, index, ship, seconds);
+    if there <= 0.0 || !in_view(game_to_bevy() * at, trail) {
+        return;
+    }
     let round = rounds.floor();
     let before = place(lane, index, ship, seconds - 0.05);
     let way = (at - before.at).normalize_or_zero();
@@ -193,7 +200,30 @@ fn points(
     let mut places = [Vec3::ZERO; STEPS];
     let mut began = [0.0f32; STEPS];
     let mut last = at;
+    // A flight gives the place of each part of the trail by its distance.
+    let flown = lane.flight.as_ref().map(|flight| {
+        let share = rounds.rem_euclid(1.0);
+        let along = flight.metres_at((share * lane.round_s()) as f32);
+        (flight, along, at - flight.place_at(along))
+    });
     for step in 0..STEPS {
+        if let Some((flight, ship_at, aside)) = &flown {
+            let back = (start * here + along(step) * trail.length) as f32;
+            let left = ship_at - back;
+            let wrapped = if closes {
+                left.rem_euclid(flight.length())
+            } else {
+                left.max(0.0)
+            };
+            places[step] = flight.place_at(wrapped) + *aside;
+            began[step] = if closes {
+                1.0
+            } else {
+                (left / (0.2 * trail.length) as f32).clamp(0.0, 1.0)
+                    * lane.there(wrapped).min(there)
+            };
+            continue;
+        }
         let was = place(lane, index, ship, left(step));
         let then = was.rounds;
         // Where an open path starts, the ship has come out of nowhere.
@@ -201,7 +231,6 @@ fn points(
             (true, ..) => 1.0,
             (_, false, _) => 0.0,
             (_, _, false) => then - round,
-            (_, _, true) if lane.flight.is_some() => then - round,
             (_, _, true) => round + 1.0 - then,
         };
         if since > 0.0 {
@@ -212,7 +241,9 @@ fn points(
             as f32
             * was.there.min(there);
     }
-    stir(&mut places);
+    if flown.is_none() {
+        stir(&mut places);
+    }
     for step in 0..STEPS {
         let (along, grown) = (along(step), along(step) as f32);
         let bent = across * bend(left(step) * speed, trail.length, ship);
@@ -220,10 +251,10 @@ fn points(
         let width = trail.width + (trail.end_width - trail.width) * along.powf(trail.spread);
         // What left the ship stays the same, so a wider part is thinner.
         let thin = (trail.width / width) * (1.0 - along).powf(trail.fade);
-        into.push(Point {
+        into[first + step] = Point {
             at: (game_to_bevy() * at).extend(width as f32),
             look: colour.extend((trail.density * thin) as f32 * began[step]),
-        });
+        };
     }
 }
 
@@ -274,7 +305,10 @@ pub(super) fn draw(
     scene: Option<Res<SceneContent>>,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
-    eyes: Query<&GlobalTransform, SceneCamera>,
+    (eyes, frusta): (
+        Query<&GlobalTransform, SceneCamera>,
+        Query<&Frustum, SceneCamera>,
+    ),
     shapes: Res<super::Shapes>,
     profile: Res<game_render::weather_air::AreaProfile>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
@@ -289,6 +323,19 @@ pub(super) fn draw(
     let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
     let seconds = f64::from(animation_seconds(&time, &held));
     let wind = profile.wind_game().unwrap_or(Vec2::ZERO);
+    let view = frusta.iter().next();
+    // The trail lies within its length of the ship, and the wind moves it.
+    let in_view = |at: Vec3, trail: &Trail| {
+        let radius =
+            1.1 * (trail.length + trail.gap + trail.waver + trail.end_width) as f32 + 100.0;
+        view.is_none_or(|view| {
+            let sphere = Sphere {
+                center: at.into(),
+                radius,
+            };
+            view.intersects_sphere(&sphere, false)
+        })
+    };
     let mut all = Vec::new();
     for (number, (lane, index, ship, kind)) in drawn.ships().enumerate() {
         if let Some(trail) = &kind.trail {
@@ -300,6 +347,7 @@ pub(super) fn draw(
                 (lane, index, ship),
                 (trail, hull),
                 (seconds, wind),
+                &in_view,
                 &mut all,
             );
         }
@@ -324,6 +372,13 @@ pub(super) fn draw(
                 ..
             } = place(lane, index, ship, seconds);
             let (at, turn) = (game_to_bevy() * at, (game_to_bevy() * turn).normalize());
+            if there <= 0.0 {
+                all.push(Point {
+                    at: at.extend(0.0),
+                    look: Vec4::ZERO,
+                });
+                continue;
+            }
             let size = size * kind.size as f32;
             let light = mirrored(faces, (at, turn), eye, &suns) * size * size;
             let lit = as_seen(light, eye.distance(at)) * kind.glint as f32 * there;

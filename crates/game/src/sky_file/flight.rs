@@ -196,6 +196,16 @@ impl Flight {
         }
     }
 
+    /// How far a ship is `seconds` after its start, in metres.
+    pub fn metres_at(&self, seconds: f32) -> f32 {
+        self.along(seconds).0
+    }
+
+    /// The place `metres` along the path.
+    pub fn place_at(&self, metres: f32) -> Vec3 {
+        self.on(metres.clamp(0.0, self.length)).0
+    }
+
     /// Where a ship is `seconds` after its start. Its nose (+Y) points along
     /// the path, and it leans into a turn as far as the speed asks for.
     pub fn at(&self, seconds: f32) -> Flown {

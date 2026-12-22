@@ -178,6 +178,18 @@ impl Lane {
         (self.flight.as_ref()).map_or_else(|| self.round_s(), |flight| flight.seconds().into())
     }
 
+    /// How much of a ship is there `metres` along its flight, from 0 to 1.
+    pub fn there(&self, metres: f32) -> f32 {
+        let Some(flight) = self.flight.as_ref().filter(|_| !self.closes()) else {
+            return 1.0;
+        };
+        let share = |metres: f32, over: f64| metres / (over as f32).max(1.0);
+        let part = share(metres, self.fade_m)
+            .min(share(flight.length() - metres, self.fade_end_m))
+            .clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    }
+
     /// How long one round of the path takes, in seconds, with the rest after
     /// it.
     pub fn round_s(&self) -> f64 {
@@ -231,16 +243,10 @@ impl Lane {
         if let Some(flight) = &self.flight {
             let seconds = (share * self.round_s()) as f32;
             let flown = flight.at(seconds);
-            let there = match (seconds > flight.seconds(), self.closes()) {
-                (true, _) => 0.0,
-                (_, true) => 1.0,
-                (_, false) => {
-                    let share = |metres: f32, over: f64| metres / (over as f32).max(1.0);
-                    let part = share(flown.along, self.fade_m)
-                        .min(share(flight.length() - flown.along, self.fade_end_m))
-                        .min(1.0);
-                    part * part * (3.0 - 2.0 * part)
-                }
+            let there = if seconds > flight.seconds() {
+                0.0
+            } else {
+                self.there(flown.along)
             };
             return Placed {
                 at: flown.at + up,

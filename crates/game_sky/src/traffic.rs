@@ -221,6 +221,9 @@ fn add_room_model(
         .find(|view| view.name.eq_ignore_ascii_case(room))
         .and_then(|view| view.model.map(|index| &scene.models[index]))
         .ok_or_else(|| format!("the area has no room {room}"))?;
+    // A mod's own meshes for the room, when it has them.
+    let own = kjk_game::replacement::draw_meshes(&scene.area_data, &placed.ir, true);
+    let meshes = own.as_deref().unwrap_or(&placed.ir.meshes);
     let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
     let mut lead = None;
     for name in nodes.split('+') {
@@ -228,7 +231,7 @@ fn add_room_model(
             .position(|node| node.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| format!("the room {room} has no node {name}"))?;
         let to_ship = *lead.get_or_insert_with(|| rest[node].inverse()) * rest[node];
-        for mesh in placed.ir.meshes.iter().filter(|mesh| mesh.node == node) {
+        for mesh in meshes.iter().filter(|mesh| mesh.node == node) {
             let corners = fleets
                 .entry(mesh.texture.clone().unwrap_or_else(String::new))
                 .or_default();
