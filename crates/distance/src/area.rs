@@ -35,7 +35,8 @@ impl Picture {
     fn mean(&self) -> [u8; 3] {
         let mut sum = [0u64; 3];
         let mut count = 0u64;
-        for texel in self.rgba.chunks_exact(4).filter(|texel| texel[3] > 127) {
+        let texels = self.rgba.as_chunks::<4>().0.iter();
+        for texel in texels.filter(|texel| texel[3] > 127) {
             for (sum, value) in sum.iter_mut().zip(texel) {
                 *sum += u64::from(*value);
             }
@@ -155,7 +156,7 @@ pub fn rooms(
                 let uv = |i: u32| {
                     (part.uv1.get(i as usize)).map_or(Vec2::ZERO, |uv| Vec2::from_array(*uv))
                 };
-                let faces = || part.indices.chunks_exact(3);
+                let faces = || part.indices.as_chunks::<3>().0.iter();
                 let (low, high) = (corners.iter())
                     .fold((Vec3::MAX, Vec3::MIN), |(l, h), &p| (l.min(p), h.max(p)));
                 meshes.push(Mesh {
@@ -164,10 +165,8 @@ pub fn rooms(
                     texture: part.texture.clone(),
                     mean: picture.as_ref().map_or([128; 3], |picture| picture.mean()),
                     picture,
-                    triangles: faces()
-                        .map(|f| [f[0], f[1], f[2]].map(|i| corners[i as usize]))
-                        .collect(),
-                    uvs: faces().map(|f| [uv(f[0]), uv(f[1]), uv(f[2])]).collect(),
+                    triangles: faces().map(|f| f.map(|i| corners[i as usize])).collect(),
+                    uvs: faces().map(|f| f.map(uv)).collect(),
                     moves: moves(&placed.ir, part.node, frame, &rest),
                     low,
                     high,
