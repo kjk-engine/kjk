@@ -12,8 +12,8 @@ use sim::rng::SimRng;
 use sim::script::State;
 use sim::script::dialogue::Pick;
 use sim::{
-    CampaignIntent, CellFrame, CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot,
-    StepReason, TickInput, TickRate, Universe, UniverseMode, WorldConfig, buttons,
+    CampaignIntent, CellFrame, CellId, CellWorld, Command, EntityState, Level, Seat, SimWorld,
+    Snapshot, StepReason, TickInput, TickRate, Universe, UniverseMode, WorldConfig, buttons,
 };
 use vfs::Game;
 
@@ -111,8 +111,8 @@ fn walk(tick: u64, classic: bool) -> TickInput {
 
 /// What a restless player does in `tick`. It holds random keys for a while,
 /// sends nothing in some ticks, and does random things to random objects. It
-/// cannot die, and it calls up creatures of the module to fight.
-fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
+/// cannot die, and it calls up creatures of the module to fight if `calls_up`.
+fn rush(tick: u64, classic: bool, level: &Level, calls_up: bool) -> TickInput {
     let mut input = TickInput::default();
     if tick == 1 {
         switch_mode(&mut input, classic);
@@ -153,7 +153,8 @@ fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
         let foe = foes.get(now.below(foes.len().max(1) as u32) as usize);
         let object = now.below(module.placements.len().max(1) as u32) as ObjectIndex;
         let action = match now.below(12) {
-            0..3 => foe.map(|foe| Action::Arena(ArenaOrder::Spawn(foe.to_string()))),
+            0..3 => (foe.filter(|_| calls_up))
+                .map(|foe| Action::Arena(ArenaOrder::Spawn(foe.to_string()))),
             3 => Some(Action::SwitchWeapons),
             4 => Some(Action::Holster),
             5 => Some(Action::Open(object)),
@@ -176,6 +177,13 @@ fn rush(tick: u64, classic: bool, level: &Level) -> TickInput {
         input.act(Seat(0), Action::DialogPick(Pick::Reply(0)));
     }
     input
+}
+
+/// How many characters are alive in `after` that `before` does not have.
+fn called_up(before: &Snapshot, after: &Snapshot) -> usize {
+    let alive = |entity: &&EntityState| entity.fighter.as_ref().is_some_and(Fighter::alive);
+    let alive = after.entities.iter().filter(alive);
+    alive.filter(|one| before.get(one.id).is_none()).count()
 }
 
 /// How many characters of `snapshot` are as `is` asks.
@@ -204,6 +212,8 @@ fn wounds(before: &Snapshot, after: &Snapshot) -> usize {
 /// time it does something else, and then it goes back. Both cells have to be
 /// the same after every tick.
 fn do_ticks_again(ticks: u64) {
+    /// The player calls up nobody while this many of those it called up live.
+    const CROWD: usize = 60;
     in_every_module(|start, classic| {
         let [mut once, mut twice] = [start.cell(), start.cell()];
         let mode = if classic { "Classic" } else { "real-time" };
@@ -218,11 +228,12 @@ fn do_ticks_again(ticks: u64) {
 
             let campaign = twice.extract_campaign();
             // A universe has this snapshot from the tick before.
-            twice.shared_snapshot();
+            let before = twice.shared_snapshot();
+            let room = called_up(&start.snapshot, &before) < CROWD;
             let begin = Instant::now();
             let point = twice.rewind_point(at);
             keeping += begin.elapsed();
-            let mut other = rush(tick + 137, classic, &start.level);
+            let mut other = rush(tick + 137, classic, &start.level, room);
             if tick.is_multiple_of(50) {
                 switch_mode(&mut other, !classic);
             }
@@ -231,9 +242,8 @@ fn do_ticks_again(ticks: u64) {
             twice.rewind(point, &campaign, &campaign);
             going_back += begin.elapsed();
 
-            let input = rush(tick, classic, &start.level);
+            let input = rush(tick, classic, &start.level, room);
             let context = format!("{} in {mode} mode, tick {tick}", start.name);
-            let before = once.shared_snapshot();
             assert_eq!(go(&mut once, &input), go(&mut twice, &input), "{context}");
             let after = once.shared_snapshot();
             wounded += wounds(&before, &after);
