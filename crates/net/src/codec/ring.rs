@@ -7,14 +7,88 @@ use std::sync::Arc;
 
 use sim::Parts;
 
-use super::{Check, CodecError, Form, FrameHeader, Rebuilt, SERVER_RING, Stepped, encode_frame};
+use super::{
+    CellRebuilt, CellState, Check, CodecError, Form, FrameHeader, Rebuilt, SERVER_RING, Stepped,
+    encode_frame, rebuild_state,
+};
+
+/// A snapshot in a host's ring.
+pub trait Sent {
+    fn tick(&self) -> u64;
+    /// Whether a frame was made of it, so that a client may have it.
+    fn was_read(&self) -> bool;
+}
+
+impl Sent for Stepped {
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    fn was_read(&self) -> bool {
+        self.is_split()
+    }
+}
+
+/// A host makes a cell's state only for a tick that it sends.
+impl Sent for CellState {
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    fn was_read(&self) -> bool {
+        true
+    }
+}
+
+/// A snapshot in a client's ring.
+pub trait Held {
+    /// What a rebuild from it needs, shared with it.
+    type Base;
+    fn tick(&self) -> u64;
+    fn check(&self) -> Check;
+    fn base(&self) -> Self::Base;
+}
+
+impl Held for Rebuilt {
+    type Base = Arc<Parts>;
+
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    fn check(&self) -> Check {
+        Check::of(&self.snapshot.hash())
+    }
+
+    fn base(&self) -> Arc<Parts> {
+        self.parts.clone()
+    }
+}
+
+impl Held for CellRebuilt {
+    type Base = CellRebuilt;
+
+    fn tick(&self) -> u64 {
+        self.state.tick
+    }
+
+    fn check(&self) -> Check {
+        self.state.check
+    }
+
+    fn base(&self) -> CellRebuilt {
+        self.clone()
+    }
+}
 
 /// The host's last `SERVER_RING` stepped snapshots of the current epoch,
-/// oldest first, shared by every client's frames.
+/// oldest first, shared by every client's frames. In a session with several
+/// active cells each cell has a ring of `CellState`. Its epoch does not
+/// change there, because an epoch names one stay of a cell with one client.
 #[derive(Debug, Clone)]
-pub struct ServerRing {
+pub struct ServerRing<S = Stepped> {
     epoch: u16,
-    held: VecDeque<Stepped>,
+    held: VecDeque<S>,
 }
 
 /// One client's newest confirmed snapshot (epoch, tick), which is its
@@ -22,8 +96,8 @@ pub struct ServerRing {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Confirmed(pub Option<(u16, u64)>);
 
-impl ServerRing {
-    pub fn new(epoch: u16) -> ServerRing {
+impl<S: Sent> ServerRing<S> {
+    pub fn new(epoch: u16) -> Self {
         ServerRing {
             epoch,
             held: VecDeque::with_capacity(SERVER_RING),
@@ -43,13 +117,13 @@ impl ServerRing {
     /// Keeps a newly stepped snapshot, forgetting the oldest beyond
     /// `SERVER_RING` (and any not older than it: time went back, as after
     /// a restore). The newest before it goes too if it was never read
-    /// (`Stepped::is_split`): no frame was made of it, so no client holds
-    /// it as a baseline.
-    pub fn push(&mut self, stepped: Stepped) {
+    /// (`Sent::was_read`): no frame was made of it, so no client holds it as
+    /// a baseline.
+    pub fn push(&mut self, stepped: S) {
         while self
             .held
             .back()
-            .is_some_and(|last| last.tick >= stepped.tick || !last.is_split())
+            .is_some_and(|last| last.tick() >= stepped.tick() || !last.was_read())
         {
             self.held.pop_back();
         }
@@ -59,11 +133,11 @@ impl ServerRing {
         self.held.push_back(stepped);
     }
 
-    pub fn newest(&self) -> Option<&Stepped> {
+    pub fn newest(&self) -> Option<&S> {
         self.held.back()
     }
 
-    pub fn oldest(&self) -> Option<&Stepped> {
+    pub fn oldest(&self) -> Option<&S> {
         self.held.front()
     }
 
@@ -76,11 +150,8 @@ impl ServerRing {
         self.held.is_empty()
     }
 
-    pub fn get(&self, tick: u64) -> Option<&Stepped> {
-        let at = self
-            .held
-            .binary_search_by_key(&tick, |held| held.tick)
-            .ok()?;
+    pub fn get(&self, tick: u64) -> Option<&S> {
+        let at = self.held.binary_search_by_key(&tick, S::tick).ok()?;
         self.held.get(at)
     }
 
@@ -92,7 +163,7 @@ impl ServerRing {
             Some((had_epoch, had)) if had_epoch == self.epoch => tick > had,
             _ => true,
         };
-        let known = self.newest().is_some_and(|newest| tick <= newest.tick);
+        let known = self.newest().is_some_and(|newest| tick <= newest.tick());
         if epoch == self.epoch && known && newer {
             *confirmed = Confirmed(Some((epoch, tick)));
             return true;
@@ -102,13 +173,15 @@ impl ServerRing {
 
     /// The baseline for a client: its confirmed snapshot, if of this epoch
     /// and still held; `None` means a keyframe.
-    pub fn baseline(&self, confirmed: &Confirmed) -> Option<&Stepped> {
+    pub fn baseline(&self, confirmed: &Confirmed) -> Option<&S> {
         match confirmed.0 {
             Some((epoch, tick)) if epoch == self.epoch => self.get(tick),
             _ => None,
         }
     }
+}
 
+impl ServerRing {
     /// Appends the frame of the newest snapshot for a client that
     /// confirmed `confirmed`; false if nothing was stepped yet.
     pub fn frame(&self, confirmed: &Confirmed, out: &mut Vec<u8>) -> bool {
@@ -123,16 +196,17 @@ impl ServerRing {
 
 /// A client's last `capacity` rebuilt snapshots of the current epoch (a
 /// network's `CLIENT_RING`), by tick: the baselines its frames are rebuilt
-/// against.
+/// against. In a session with several active cells each cell has a ring of
+/// `CellRebuilt`, whose epoch is the one of the cell's stay.
 #[derive(Debug, Clone)]
-pub struct ClientRing {
+pub struct ClientRing<R = Rebuilt> {
     epoch: u16,
-    held: VecDeque<Rebuilt>,
+    held: VecDeque<R>,
     capacity: usize,
 }
 
-impl ClientRing {
-    pub fn new(epoch: u16, capacity: usize) -> ClientRing {
+impl<R: Held> ClientRing<R> {
+    pub fn new(epoch: u16, capacity: usize) -> Self {
         ClientRing {
             epoch,
             held: VecDeque::with_capacity(capacity),
@@ -150,20 +224,20 @@ impl ClientRing {
 
     /// A module install: a new epoch, starting from `first` (the install's
     /// result, computed here) when there is one.
-    pub fn begin_epoch(&mut self, epoch: u16, first: Option<Rebuilt>) {
+    pub fn begin_epoch(&mut self, epoch: u16, first: Option<R>) {
         self.epoch = epoch;
         self.held.clear();
         self.held.extend(first);
     }
 
     /// The newest snapshot held: what the client confirms.
-    pub fn newest(&self) -> Option<&Rebuilt> {
+    pub fn newest(&self) -> Option<&R> {
         self.held.back()
     }
 
     /// Mutable access to the newest snapshot held (for desync attribution tests).
     #[doc(hidden)]
-    pub fn newest_mut(&mut self) -> Option<&mut Rebuilt> {
+    pub fn newest_mut(&mut self) -> Option<&mut R> {
         self.held.back_mut()
     }
 
@@ -178,17 +252,14 @@ impl ClientRing {
 
     /// The newest snapshot held at or before `tick`, and the oldest after
     /// it: the two a presentation blends between at `tick`.
-    pub fn around(&self, tick: u64) -> (Option<&Rebuilt>, Option<&Rebuilt>) {
-        let after = self.held.partition_point(|held| held.tick <= tick);
+    pub fn around(&self, tick: u64) -> (Option<&R>, Option<&R>) {
+        let after = self.held.partition_point(|held| held.tick() <= tick);
         let before = after.checked_sub(1).and_then(|at| self.held.get(at));
         (before, self.held.get(after))
     }
 
-    pub fn get(&self, tick: u64) -> Option<&Rebuilt> {
-        let at = self
-            .held
-            .binary_search_by_key(&tick, |held| held.tick)
-            .ok()?;
+    pub fn get(&self, tick: u64) -> Option<&R> {
+        let at = self.held.binary_search_by_key(&tick, R::tick).ok()?;
         self.held.get(at)
     }
 
@@ -200,25 +271,19 @@ impl ClientRing {
     /// computed snapshot's place.
     pub fn holds(&self, header: &FrameHeader) -> bool {
         self.held
-            .binary_search_by_key(&header.tick, |held| held.tick)
-            .is_ok_and(|at| header.baseline.is_some() || same(&self.held[at], header.check))
+            .binary_search_by_key(&header.tick, R::tick)
+            .is_ok_and(|at| header.baseline.is_some() || self.held[at].check() == header.check)
     }
 
-    /// Rebuilds a received frame against the baseline it names and keeps
-    /// it. A tick already held is returned as it is (a duplicate datagram),
-    /// unless the frame is a keyframe of another state (`holds`).
-    pub fn receive(&mut self, frame: &[u8]) -> Result<&Rebuilt, CodecError> {
-        let (header, delta) = FrameHeader::read(frame)?;
-        self.receive_read(header, Form::Classic, delta)
-    }
-
-    /// `receive` for a snapshot whose header was read already.
-    pub fn receive_read(
+    /// Takes a frame that `rebuild` rebuilds against the baseline it names,
+    /// and keeps it. A tick already held is returned as it is (a duplicate
+    /// datagram), unless the frame is a keyframe of another state (`holds`).
+    fn take(
         &mut self,
         header: FrameHeader,
-        form: Form,
         delta: &[u8],
-    ) -> Result<&Rebuilt, CodecError> {
+        rebuild: impl FnOnce(&FrameHeader, &[u8], Option<R::Base>) -> Result<R, CodecError>,
+    ) -> Result<&R, CodecError> {
         match self.begin(header, delta)? {
             Begun::Held(at) => Ok(&self.held[at]),
             Begun::New {
@@ -226,7 +291,7 @@ impl ClientRing {
                 delta,
                 base,
             } => {
-                let rebuilt = form.rebuild(&header, delta, base.as_deref())?;
+                let rebuilt = rebuild(&header, delta, base)?;
                 self.keep(rebuilt)
             }
         }
@@ -235,17 +300,18 @@ impl ClientRing {
     /// What `receive` does before the rebuild. The caller then rebuilds
     /// the frame, on a thread of its own if it wants, and hands the result
     /// to `keep`. Nothing may be kept in between.
-    pub fn begin<'f>(&self, header: FrameHeader, delta: &'f [u8]) -> Result<Begun<'f>, CodecError> {
+    pub fn begin<'f>(
+        &self,
+        header: FrameHeader,
+        delta: &'f [u8],
+    ) -> Result<Begun<'f, R::Base>, CodecError> {
         if header.epoch != self.epoch {
             return Err(CodecError::Epoch {
                 frame: header.epoch,
                 here: self.epoch,
             });
         }
-        match self
-            .held
-            .binary_search_by_key(&header.tick, |held| held.tick)
-        {
+        match self.held.binary_search_by_key(&header.tick, R::tick) {
             Ok(held) if self.holds(&header) => return Ok(Begun::Held(held)),
             Ok(_) => {}
             Err(0) if self.held.len() == self.capacity => {
@@ -255,9 +321,11 @@ impl ClientRing {
         }
         let base = match header.baseline {
             None => None,
-            Some(tick) => {
-                Some((self.get(tick).ok_or(CodecError::NoBaseline { tick })?.parts).clone())
-            }
+            Some(tick) => Some(
+                self.get(tick)
+                    .ok_or(CodecError::NoBaseline { tick })?
+                    .base(),
+            ),
         };
         Ok(Begun::New {
             header,
@@ -267,22 +335,21 @@ impl ClientRing {
     }
 
     /// Keeps a snapshot rebuilt from a frame `begin` took.
-    pub fn keep(&mut self, rebuilt: Rebuilt) -> Result<&Rebuilt, CodecError> {
-        let at = match self
-            .held
-            .binary_search_by_key(&rebuilt.tick, |held| held.tick)
-        {
+    pub fn keep(&mut self, rebuilt: R) -> Result<&R, CodecError> {
+        let at = match self.held.binary_search_by_key(&rebuilt.tick(), R::tick) {
             // A keyframe of another state than the one held at its tick
             // (`holds`) takes its place. What was kept after it was
             // rebuilt from the state it replaces, so it goes too.
-            Ok(held) if !same(&self.held[held], Check::of(&rebuilt.snapshot.hash())) => {
+            Ok(held) if self.held[held].check() != rebuilt.check() => {
                 self.held.truncate(held);
                 self.held.push_back(rebuilt);
                 return Ok(&self.held[held]);
             }
             Ok(held) => return Ok(&self.held[held]),
             Err(0) if self.held.len() == self.capacity => {
-                return Err(CodecError::Stale { tick: rebuilt.tick });
+                return Err(CodecError::Stale {
+                    tick: rebuilt.tick(),
+                });
             }
             Err(at) => at,
         };
@@ -298,20 +365,49 @@ impl ClientRing {
     }
 }
 
-/// Whether `held` is the state `check` names.
-fn same(held: &Rebuilt, check: Check) -> bool {
-    Check::of(&held.snapshot.hash()) == check
+impl ClientRing {
+    /// Rebuilds a received frame and keeps it (`take`).
+    pub fn receive(&mut self, frame: &[u8]) -> Result<&Rebuilt, CodecError> {
+        let (header, delta) = FrameHeader::read(frame)?;
+        self.receive_read(header, Form::Classic, delta)
+    }
+
+    /// `receive` for a snapshot whose header was read already.
+    pub fn receive_read(
+        &mut self,
+        header: FrameHeader,
+        form: Form,
+        delta: &[u8],
+    ) -> Result<&Rebuilt, CodecError> {
+        self.take(header, delta, |header, delta, base| {
+            form.rebuild(header, delta, base.as_deref())
+        })
+    }
+}
+
+impl ClientRing<CellRebuilt> {
+    /// Rebuilds a received snapshot of `cell` and keeps it (`take`).
+    pub fn receive_cell(
+        &mut self,
+        cell: u32,
+        header: FrameHeader,
+        delta: &[u8],
+    ) -> Result<&CellRebuilt, CodecError> {
+        self.take(header, delta, |header, delta, base| {
+            rebuild_state(cell, header, delta, base.as_ref())
+        })
+    }
 }
 
 /// A received frame before its rebuild (`ClientRing::begin`).
-pub enum Begun<'f> {
+pub enum Begun<'f, B = Arc<Parts>> {
     /// Its tick is held already, here.
     Held(usize),
-    /// Its header, its packed delta and its baseline's parts, which are
-    /// what `rebuild` takes. A keyframe has no baseline.
+    /// Its header, its packed delta and its baseline (`Held::base`), which
+    /// are what a rebuild takes. A keyframe has no baseline.
     New {
         header: FrameHeader,
         delta: &'f [u8],
-        base: Option<Arc<Parts>>,
+        base: Option<B>,
     },
 }

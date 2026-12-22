@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use sim::{Parts, Snapshot, SnapshotHash};
+use sim::{DecodeError, Parts, Snapshot, SnapshotHash};
 
 use crate::worker::{Queued, Worker};
 
@@ -91,10 +91,7 @@ impl FrameHeader {
 
     /// The baseline a delta is decoded against: `base`, which must be there
     /// unless this is a keyframe's header.
-    pub(super) fn base<'p>(
-        &self,
-        base: Option<&'p Parts>,
-    ) -> Result<Option<&'p Parts>, CodecError> {
+    pub(super) fn base<T>(&self, base: Option<T>) -> Result<Option<T>, CodecError> {
         match (self.baseline, base) {
             (Some(tick), None) => Err(CodecError::NoBaseline { tick }),
             (Some(_), base) => Ok(base),
@@ -483,6 +480,22 @@ pub(super) fn rebuilt(
     parts: Parts,
     made: Check,
 ) -> Result<Rebuilt, CodecError> {
+    let snapshot = proved(header, &parts, made, Snapshot::join)?;
+    Ok(Rebuilt {
+        tick: header.tick,
+        parts: Arc::new(parts),
+        snapshot: Arc::new(snapshot),
+    })
+}
+
+/// The snapshot that `join` makes of `parts`, whose check is `made`, once it
+/// is proved to be the one `header` names.
+pub(super) fn proved(
+    header: &FrameHeader,
+    parts: &Parts,
+    made: Check,
+    join: impl FnOnce(&Parts) -> Result<Snapshot, DecodeError>,
+) -> Result<Snapshot, CodecError> {
     if made != header.check {
         let corrupt_components =
             sim::components::verify_parts_components(&parts.mod_components, &parts.entities);
@@ -491,7 +504,7 @@ pub(super) fn rebuilt(
             corrupt_components,
         });
     }
-    let snapshot = Snapshot::join(&parts).map_err(CodecError::Snapshot)?;
+    let snapshot = join(parts).map_err(CodecError::Snapshot)?;
     let ids_match = snapshot.entities.len() == parts.entities.len()
         && snapshot
             .entities
@@ -504,11 +517,7 @@ pub(super) fn rebuilt(
             at: 0,
         });
     }
-    Ok(Rebuilt {
-        tick: header.tick,
-        parts: Arc::new(parts),
-        snapshot: Arc::new(snapshot),
-    })
+    Ok(snapshot)
 }
 
 /// `FrameHeader::read` and `rebuild` in one, for a caller that knows the

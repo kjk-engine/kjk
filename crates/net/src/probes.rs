@@ -131,6 +131,7 @@ pub fn groups() -> Vec<Group> {
         ),
         ("rewinds", crate::session::rewind_probes::probes),
         ("cells", crate::session::cells_probes::probes),
+        ("rows", crate::codec::rows_probes::probes),
     ];
     #[cfg(feature = "relay")]
     list.push(("relay", crate::relay_probes::probes));

@@ -18,11 +18,12 @@ use std::time::Instant;
 use net::codec;
 use net::link::{Config, Link};
 use net::netem::{Conditions, Shaper};
+use net::session::msg;
 use net::{NetTime, Peer};
 use serde_json::{Value, json};
 use sim::{
-    EntityPart, EntityState, Kind, Level, Parts, Recording, SimId, SimRng, SimWorld, Snapshot,
-    StepReason, TickInput,
+    CellFrame, CellId, EntityPart, EntityState, Kind, Level, Parts, Recording, SimId, SimRng,
+    SimWorld, Snapshot, StepReason, TickInput,
 };
 
 use crate::sim_verbs::Installers;
@@ -829,6 +830,67 @@ fn still_rows(snapshots: &[Snapshot]) -> String {
     )
 }
 
+/// The first three steps in one form: the milliseconds to split a snapshot, to
+/// encode it for one receiver and for eight, and to rebuild it, and the
+/// snapshot that a client has then.
+type Steps = Result<([f64; 4], Arc<Snapshot>), String>;
+
+/// The three steps as a session with one active cell does them.
+fn classic_steps(now: &Snapshot, old: &codec::Stepped) -> Steps {
+    let (split, stepped) = timed(|| codec::Stepped::new(now));
+    let encode = || {
+        let mut frame = Vec::new();
+        codec::encode_frame(1, &stepped, Some(old), &mut frame);
+        frame
+    };
+    let (one, frame) = timed(encode);
+    let (eight, _) = timed(|| (0..8).map(|_| encode().len()).sum::<usize>());
+    let (join, rebuilt) = timed(|| codec::decode_frame(&frame, Some(old.parts())));
+    let rebuilt = rebuilt.map_err(|error| error.to_string())?;
+    Ok(([split, one, eight, join], rebuilt.snapshot))
+}
+
+/// The three steps as a session with several active cells does them. The
+/// receivers have the same baseline, and a different row waits for each of
+/// them. Their views are part of the encoding.
+fn cell_steps(now: &Snapshot, old: &codec::CellRebuilt) -> Steps {
+    let base = &old.state;
+    let (split, state) =
+        timed(|| codec::CellState::stepped(now, base.frame.clone(), Some(base)));
+    let rows = state.parts.entities.len();
+    let encode = |receivers: usize| {
+        let views: Vec<codec::CellState> = (0..receivers)
+            .map(|waits| {
+                let picks: Vec<codec::Pick> = (0..rows)
+                    .map(|at| match at == waits * 3 {
+                        true => codec::Pick::Kept(at),
+                        false => codec::Pick::Now(at),
+                    })
+                    .collect();
+                state.view(Some(base), &picks)
+            })
+            .collect();
+        let mut cache = codec::RowCache::default();
+        let send = |view| {
+            let mut out = Vec::new();
+            codec::encode_state(view, Some(base), &mut cache, &mut out);
+            out
+        };
+        views.iter().map(send).collect::<Vec<_>>()
+    };
+    let (one, _) = timed(|| encode(1));
+    let (eight, mut sent) = timed(|| encode(8));
+    let mut sent = sent.swap_remove(0);
+    let none = TickInput::default();
+    msg::put_cell_seats(&mut sent, &none, &none, None);
+    let (join, rebuilt) = timed(|| {
+        let read = msg::Payload::read_cell(1, now.tick, &sent).map_err(|error| error.to_string())?;
+        codec::rebuild_state(old.frame.id.0, &read.header, read.packed, Some(old))
+            .map_err(|error| error.to_string())
+    });
+    Ok(([split, one, eight, join], rebuilt?.snapshot))
+}
+
 pub fn snapshot_time(
     discovery: &vfs::Discovery,
     recording: &Path,
@@ -844,44 +906,58 @@ pub fn snapshot_time(
         let level = &cell.level;
         let rows = still_rows(&cell.snapshots);
         outln!("{rows}");
-        outln!("milliseconds, median (slowest 1%); one receiver, and in brackets eight");
-        outln!("entities   1 split       2 encode      2 for eight   3 rebuild     4 restore     together");
+        outln!("milliseconds, median (slowest 1%), with one active cell and with several");
+        outln!(
+            "entities  creatures  cells     1 split       2 encode      2 for eight   3 rebuild     4 restore     together"
+        );
         for &count in counts {
             let crowd = crowd(base, count)?;
+            let creatures = crowd.entities.iter().filter(|body| body.sheet.is_some()).count();
             let mut world = SimWorld::from_snapshot(&crowd, level.clone())
                 .map_err(|error| error.to_string())?;
-            let old = codec::Stepped::new(&crowd);
-            let mut spent: [Vec<f64>; 6] = Default::default();
+            let classic = codec::Stepped::new(&crowd);
+            let frame = CellFrame::at_mm(CellId(0), [0; 3]);
+            let several = codec::CellRebuilt {
+                state: codec::CellState::stepped(
+                    &crowd,
+                    sim::cell_frame_bytes(&frame).into(),
+                    None,
+                ),
+                frame,
+                snapshot: Arc::new(crowd.clone()),
+            };
+            let forms: [(&str, &dyn Fn(&Snapshot) -> Steps); 2] = [
+                ("one", &|now| classic_steps(now, &classic)),
+                ("several", &|now| cell_steps(now, &several)),
+            ];
+            let mut spent: [[Vec<f64>; 6]; 2] = Default::default();
             for round in 0..rounds {
                 let now = later(&crowd, BACK + round as u64 % 3);
-                let (split, stepped) = timed(|| codec::Stepped::new(&now));
-                let encode = || {
-                    let mut frame = Vec::new();
-                    codec::encode_frame(1, &stepped, Some(&old), &mut frame);
-                    frame
-                };
-                let (one, frame) = timed(encode);
-                let (eight, _) = timed(|| (0..8).map(|_| encode().len()).sum::<usize>());
-                let (join, rebuilt) = timed(|| codec::decode_frame(&frame, Some(old.parts())));
-                let rebuilt = rebuilt.map_err(|error| error.to_string())?;
-                let (restore, done) =
-                    timed(|| world.restore_from(&rebuilt.snapshot, level));
-                done.map_err(|error| error.to_string())?;
-                let all = [split, one, eight, join, restore, split + one + join + restore];
-                for (list, ms) in spent.iter_mut().zip(all) {
-                    list.push(ms);
+                for ((_, steps), spent) in forms.iter().zip(&mut spent) {
+                    let ([split, one, eight, join], rebuilt) = steps(&now)?;
+                    let (restore, done) = timed(|| world.restore_from(&rebuilt, level));
+                    done.map_err(|error| error.to_string())?;
+                    let all = [split, one, eight, join, restore, split + one + join + restore];
+                    for (list, ms) in spent.iter_mut().zip(all) {
+                        list.push(ms);
+                    }
                 }
             }
-            let spent = spent.map(times);
-            let row: String = (spent.iter())
-                .map(|(middle, slow)| format!("{:14}", format!("{middle:.3} ({slow:.3})")))
-                .collect();
-            outln!("{count:8}   {row}");
-            let together = spent[5].0;
-            if count == 1000 {
-                good = together < 1.0;
+            for ((form, _), spent) in forms.iter().zip(spent) {
+                let spent = spent.map(times);
+                let row: String = (spent.iter())
+                    .map(|(middle, slow)| format!("{:14}", format!("{middle:.3} ({slow:.3})")))
+                    .collect();
+                outln!("{count:8}  {creatures:9}  {form:8}  {row}");
+                let together = spent[5].0;
+                if count == 1000 {
+                    good = together < 1.0;
+                }
+                told.push(json!({
+                    "entities": count, "creatures": creatures, "cells": form, "ms": spent,
+                    "weak_pc_ms": together * WEAK_PC,
+                }));
             }
-            told.push(json!({ "entities": count, "ms": spent, "weak_pc_ms": together * WEAK_PC }));
         }
         Ok((good, told))
     };

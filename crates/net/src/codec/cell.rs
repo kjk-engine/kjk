@@ -12,7 +12,8 @@
 //!
 //! `blob`, `delta` and `pack` are the ones of a classic frame. The check is
 //! the first 8 bytes of the BLAKE3 of the snapshot's hash followed by the
-//! frame's bytes.
+//! frame's bytes. A session with several active cells has the same layout
+//! with another check (`rows`).
 
 use sim::Parts;
 
@@ -22,14 +23,10 @@ use super::{
     pack, put_varint, rebuild, unpack,
 };
 
-/// The frame of a classic session's only cell: cell 0, no parent, a static
-/// area at the origin without rotation (an identity quaternion whose parts
-/// are 2^30 for 1), without motion, never rebased.
-///
-/// ```text
-/// id u32, parent u8 (0 none), kind u8, origin 3 x i64, rotation 4 x i32,
-/// motion u8, rebases u32      (little-endian)
-/// ```
+/// The frame of a classic session's only cell: 51 fixed bytes that both sides
+/// know. They stand for cell 0 at the origin, and nobody decodes them. They
+/// are not the bytes of a `sim::CellFrame`, whose encoding may change
+/// (`rows` sends those).
 const ROOT_FRAME: [u8; 51] = {
     let mut frame = [0; 51];
     let one = (1u32 << 30).to_le_bytes();
@@ -78,12 +75,19 @@ pub fn encode_cell(
     out: &mut Vec<u8>,
 ) -> usize {
     let base = base.filter(|(at, _)| *at < tick);
-    put_varint(out, base.map_or(0, |(at, _)| tick - at));
-    out.extend_from_slice(&check(now, &ROOT_FRAME).0);
+    let made = check(now, &ROOT_FRAME);
     let mut exact = Vec::new();
     encode_blob(base.map(|_| &ROOT_FRAME[..]), &ROOT_FRAME, &mut exact);
     encode(base.map(|(_, parts)| parts), now, &mut exact);
-    let packed = pack(&exact);
+    put_part(base.map_or(0, |(at, _)| tick - at), made, &exact, out)
+}
+
+/// Appends a snapshot in the cell form from its parts. Returns the length of
+/// `exact`, which was not packed yet.
+pub(super) fn put_part(back: u64, check: Check, exact: &[u8], out: &mut Vec<u8>) -> usize {
+    put_varint(out, back);
+    out.extend_from_slice(&check.0);
+    let packed = pack(exact);
     put_varint(out, packed.len() as u64);
     out.extend_from_slice(&packed);
     exact.len()

@@ -32,23 +32,32 @@
 //!                                  last `suffix` bytes around new ones
 //! entities = op* 0                 0 ends the list: the rest of the
 //!                                  baseline is kept as it is
-//! op       = varint(count << 2 | kind), count >= 1, then per kind:
-//!   0 keep   the next `count` baseline records, unchanged
-//!   1 drop   the next `count` baseline records, removed
-//!   2 xor    the next `count` baseline records, changed: `masked` each
-//!   3 new    `count` records inserted here: varint(id gap) varint(len)
-//!            bytes each; the gap is from the id before it (so a run of
-//!            consecutive ids costs a zero byte each)
+//! op       = varint(count << 3 | kind), count >= 1, then per kind:
+//!   0 keep       the next `count` baseline records, unchanged
+//!   1 drop       the next `count` baseline records, removed
+//!   2 hot xor    the next `count` baseline records, changed in what often
+//!                changes: masked(hot) each
+//!   3 xor        the same, also changed in the sheet: masked(hot)
+//!                blob(cold) each
+//!   4 new        `count` records inserted here: varint(id gap) varint(len)
+//!                hot varint(len) cold each. The gap is from the id before
+//!                it, so consecutive ids need a zero byte each
+//!   5 hot blob   the next `count` baseline records, whose hot part has
+//!                another length: blob(hot) each
+//!   6 mod xor    the next `count` baseline records, changed in their mod
+//!                components: blob(hot) blob(cold) blob(mods) each
+//!   7 new mod    4, with varint(len) mods after the cold part
 //! stash    = 0                     the baseline's (the same digest)
-//!          | 2 varint(len) bytes   whole (`sim::Stash::bytes`)
+//!          | 4 digest varint(end)  32 bytes, and the first id above all
+//!                                  ids in the modules left
 //! masked   = a group mask (a bit per 8 bytes of the record, least
 //!            significant first), then per set group a byte mask (a bit
 //!            per byte that changed) and the changed bytes XORed with
 //!            the baseline's: never zero
 //! ```
 //!
-//! A record whose length changed (it cannot today: lengths are fixed per
-//! kind) is dropped and sent new under the same id. Varints are LEB128,
+//! A record that changed both its hot part's length and its cold part is
+//! dropped and sent new under the same id. Varints are LEB128,
 //! at most 10 bytes, minimal. The encoder picks the smallest form of a
 //! blob: masked or whole when its length is the baseline's, spliced or
 //! whole when not. The tail's length changes when a step asks for a
@@ -71,8 +80,8 @@
 //! A `Snapshot` frame (`FrameHeader`) carries the install epoch, the tick,
 //! how many ticks back its baseline is (0: a keyframe) and 8 bytes of the
 //! snapshot's BLAKE3 hash (`Snapshot::hash`), then the delta packed
-//! (`pack`: a byte, then the delta as it is or deflated when that is
-//! smaller; unpacked at most to `MAX_DELTA`). The receiver
+//! (`pack`: a byte, then the delta as it is or compressed with LZ4 when
+//! that is smaller; unpacked at most to `MAX_DELTA`). The receiver
 //! rebuilds the parts, checks their hash (`Parts::hash`), and only then
 //! decodes them with `Snapshot::join` (every rule that validates a
 //! snapshot validates a network one). A hash mismatch is a codec bug or a
@@ -90,8 +99,9 @@
 //! install's own result, which a client computes itself.
 //!
 //! Here: the delta. `frame`: frames, checks and rebuilds. `cell`: the form
-//! large snapshots are sent in. `ring`: baselines. Evidence: `probes` (run
-//! by `kjk net codec`).
+//! large snapshots are sent in. `rows`: that form in a session with several
+//! active cells. `ring`: baselines. Evidence: `probes` (run by
+//! `kjk net codec`) and `rows_probes`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -105,13 +115,17 @@ mod frame;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod ring;
+mod rows;
+#[cfg(feature = "probes")]
+pub(crate) mod rows_probes;
 
 pub use cell::{Form, encode_cell};
 pub use frame::{
     Check, FrameHeader, MAX_DELTA, Rebuilt, Stepped, decode_frame, encode_frame,
     encode_parts_frame, pack, rebuild, unpack,
 };
-pub use ring::{Begun, ClientRing, Confirmed, ServerRing};
+pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
+pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, rebuild_state};
 
 /// The most entities a rebuilt snapshot may have.
 pub const MAX_ENTITIES: usize = 65_536;
@@ -242,12 +256,24 @@ impl CodecError {
 /// Appends `now` as a delta against `base` (`None`: a keyframe) to `out`.
 /// Allocation-free apart from `out` growing.
 pub fn encode(base: Option<&Parts>, now: &Parts, out: &mut Vec<u8>) {
+    encode_with(base, now, encode_row, out);
+}
+
+/// `encode`, where `row` appends each record that changed as `encode_row`
+/// does. It gets the op, the baseline's record and the new one.
+fn encode_with<'a>(
+    base: Option<&'a Parts>,
+    now: &'a Parts,
+    row: impl FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>),
+    out: &mut Vec<u8>,
+) {
     encode_blob(base.map(|base| base.head.as_slice()), &now.head, out);
     let records: &[EntityPart] = base.map_or(&[], |base| &base.entities);
     Walk {
         base: records,
         now: &now.entities,
         out: &mut *out,
+        row,
         kind: OP_KEEP,
         count: 0,
         base_at: 0,
@@ -370,12 +396,29 @@ fn put_masked(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
     put(after.len(), number(before_rest) ^ number(after_rest));
 }
 
+/// Appends `after`, a record that the baseline has as `before`, as `kind`.
+fn encode_row(kind: u64, before: &EntityPart, after: &EntityPart, out: &mut Vec<u8>) {
+    if matches!(kind, OP_HOT_XOR | OP_XOR) {
+        put_masked(&before.hot, &after.hot, out);
+    } else {
+        encode_blob(Some(&before.hot), &after.hot, out);
+    }
+    if matches!(kind, OP_XOR | OP_MOD_XOR) {
+        encode_blob(Some(&before.cold), &after.cold, out);
+    }
+    if kind == OP_MOD_XOR {
+        encode_blob(Some(&before.mods), &after.mods, out);
+    }
+}
+
 /// The entity list's walk: both lists by id, runs of one op kind written
 /// as they end.
-struct Walk<'a> {
+struct Walk<'a, 'o, F> {
     base: &'a [EntityPart],
     now: &'a [EntityPart],
-    out: &'a mut Vec<u8>,
+    out: &'o mut Vec<u8>,
+    /// Appends a changed record (`encode_with`).
+    row: F,
     /// The run in progress: its op, length and where it starts in each
     /// list.
     kind: u64,
@@ -384,7 +427,7 @@ struct Walk<'a> {
     now_at: usize,
 }
 
-impl Walk<'_> {
+impl<'a, F: FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>)> Walk<'a, '_, F> {
     fn run(mut self) {
         let (mut i, mut j) = (0, 0);
         loop {
@@ -466,39 +509,12 @@ impl Walk<'_> {
         }
         put_varint(self.out, ((self.count as u64) << 3) | self.kind);
         match self.kind {
-            OP_HOT_XOR => {
+            OP_HOT_XOR | OP_XOR | OP_HOT_BLOB | OP_MOD_XOR => {
                 let pairs = self.base[self.base_at..]
                     .iter()
                     .zip(&self.now[self.now_at..]);
                 for (before, after) in pairs.take(self.count) {
-                    put_masked(&before.hot, &after.hot, self.out);
-                }
-            }
-            OP_XOR => {
-                let pairs = self.base[self.base_at..]
-                    .iter()
-                    .zip(&self.now[self.now_at..]);
-                for (before, after) in pairs.take(self.count) {
-                    put_masked(&before.hot, &after.hot, self.out);
-                    encode_blob(Some(&before.cold), &after.cold, self.out);
-                }
-            }
-            OP_HOT_BLOB => {
-                let pairs = self.base[self.base_at..]
-                    .iter()
-                    .zip(&self.now[self.now_at..]);
-                for (before, after) in pairs.take(self.count) {
-                    encode_blob(Some(&before.hot), &after.hot, self.out);
-                }
-            }
-            OP_MOD_XOR => {
-                let pairs = self.base[self.base_at..]
-                    .iter()
-                    .zip(&self.now[self.now_at..]);
-                for (before, after) in pairs.take(self.count) {
-                    encode_blob(Some(&before.hot), &after.hot, self.out);
-                    encode_blob(Some(&before.cold), &after.cold, self.out);
-                    encode_blob(Some(&before.mods), &after.mods, self.out);
+                    (self.row)(self.kind, before, after, self.out);
                 }
             }
             OP_NEW | OP_NEW_MOD => {
