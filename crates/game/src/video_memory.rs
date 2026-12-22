@@ -1338,38 +1338,47 @@ fn refused_buffer_probe() -> Result<String, String> {
 }
 
 /// On a device that refuses allocations past the room left, a buffer vector
-/// of 1 MiB grows to the room plus 8 MiB. The driver refuses the larger
-/// buffer, and the vector's buffer is still as large as its data, so that no
-/// draw or copy can reach past its end. The refusal reaches the render error
-/// handler, as on an unchanged renderer, and so does the validation error of
-/// the write into the refused buffer.
+/// of 1 MiB grows to the room plus 64 MiB. The driver refuses the larger
+/// buffer, and the vector's buffer is still as large as it was asked to be,
+/// so that no draw or copy can reach past its end. The refusal reaches the
+/// render error handler, as on an unchanged renderer.
+///
+/// The vector grows with `reserve` alone and never writes its data. A write
+/// needs an upload buffer that the CPU can write. wgpu checks that buffer
+/// against the card's small heap that the CPU can write (246 MiB on an
+/// NVIDIA T4), where the percent leaves almost no room. wgpu then refuses
+/// even a 1 MiB upload and loses the device. A buffer made on a lost device
+/// has the size it was asked for and no memory, so with a write the probe
+/// could not tell a vector that keeps its old buffer from one that grows.
+/// The room is read again just before the vector grows, because the memory
+/// of the device that `tight_device` opened first may be freed only after it
+/// read the room.
 #[cfg(feature = "probes")]
 fn grown_buffer_probe() -> Result<String, String> {
     use bevy::render::render_resource::{BufferUsages, RawBufferVec};
-    use bevy::render::renderer::RenderQueue;
-    let TightDevice { probe, room, .. } = match tight_device()?.device() {
+    let TightDevice { probe, percent, .. } = match tight_device()?.device() {
         Ok(device) => device,
         Err(note) => return Ok(note),
     };
     let device = RenderDevice::new(probe.device.clone());
-    let queue = RenderQueue::new(probe.queue.clone());
-    let large = room + 8 * MIB;
-    if large > probe.device.limits().max_buffer_size {
+    let mut vector = RawBufferVec::<u32>::new(BufferUsages::STORAGE);
+    vector.reserve((MIB / 4) as usize, &device);
+    let first = vector.buffer().map(|buffer| buffer.size());
+    let _ = probe.device.poll(wgpu::PollType::wait_indefinitely());
+    let (budget, used) = probe_budget(&probe).ok_or("the budget no longer reads")?;
+    let room = (budget / 100 * u64::from(percent)).saturating_sub(used);
+    // The room need not be a multiple of 4 bytes, so the vector grows to the
+    // whole values that fit in `large`.
+    let large = room + 64 * MIB;
+    let values = large / 4;
+    if values * 4 > probe.device.limits().max_buffer_size {
         return Ok(format!(
             "{}: a buffer of {} MiB is over the largest buffer the card makes, so there is nothing to see",
             probe.name,
             large / MIB
         ));
     }
-    let mut vector = RawBufferVec::<u32>::new(BufferUsages::STORAGE);
-    *vector.values_mut() = vec![0; (MIB / 4) as usize];
-    vector.write_buffer(&device, &queue);
-    let first = vector.buffer().map(|buffer| buffer.size());
-    // The room need not be a multiple of 4 bytes, so the data is the whole
-    // values that fit in `large`.
-    let values = large / 4;
-    *vector.values_mut() = vec![0; values as usize];
-    vector.write_buffer(&device, &queue);
+    vector.reserve(values as usize, &device);
     let grown = vector.buffer().map(|buffer| buffer.size());
     drop(vector);
     let _ = probe.device.poll(wgpu::PollType::wait_indefinitely());
@@ -1378,10 +1387,15 @@ fn grown_buffer_probe() -> Result<String, String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
+    // Without the refusal, the probe would not show what a refused vector
+    // keeps.
+    let refused = errors
+        .iter()
+        .any(|error| error.starts_with("Out of Memory"));
     sim::probe::check(
-        first == Some(MIB) && grown.is_some_and(|size| size >= values * 4),
+        first == Some(MIB) && grown.is_some_and(|size| size >= values * 4) && refused,
         format!(
-            "{}: {} MiB of room, a vector's buffer of {:?} MiB grown for {} MiB of data is {:?} MiB, \
+            "{}: {} MiB of room, a vector's buffer of {:?} MiB grown to {} MiB is {:?} MiB, \
              errors that reached the error handler {errors:?}",
             probe.name,
             room / MIB,
