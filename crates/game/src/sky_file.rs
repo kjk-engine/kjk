@@ -28,8 +28,17 @@ pub struct Light {
     pub size_deg: f64,
     /// How bright its disc is against its light on a surface.
     pub brightness: f64,
-    /// How bright the glow close around the disc is against the disc.
+    /// The colour of the disc and of the glare around it. Without it they have
+    /// the hue of the light.
+    pub disc_colour: Option<[f64; 3]>,
+    /// How bright the tight halo at the disc's edge is against the disc, and
+    /// how far from the edge it falls to a third, in degrees.
+    pub halo: f64,
+    pub halo_deg: f64,
+    /// How bright the wide glow around the disc is against the disc, and how
+    /// far from the middle it falls to half, in degrees.
     pub glow: f64,
+    pub glow_deg: f64,
 }
 
 impl Light {
@@ -37,6 +46,17 @@ impl Light {
     pub fn way(&self) -> Vec3 {
         let toward = vec3(self.toward).normalize();
         Vec3::new(toward.x, toward.z, -toward.y).normalize_or_zero()
+    }
+
+    /// The linear light of its disc: as bright as its light on a surface, times
+    /// `brightness`, in the disc's own colour. `light` is its light now.
+    pub fn disc(&self, light: Vec3) -> Vec3 {
+        let luma = |colour: Vec3| colour.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let hue = self.disc_colour.map_or(light, |colour| {
+            let own = vec3(colour).powf(crate::stored_fill::GAMMA);
+            own * (luma(light) / luma(own).max(1e-6))
+        });
+        hue * self.brightness as f32
     }
 
     /// Its linear light on a surface that faces it.
@@ -60,6 +80,11 @@ pub struct Air {
     /// How far the dust scatters light on ahead, from 0 (to every side) to
     /// just under 1. More makes a brighter, smaller haze around the suns.
     pub dust_forward: f64,
+    /// The share of the light the dust scatters that its coarse grains send
+    /// almost straight on, and how far on, as `dust_forward`. They make the
+    /// fierce glare around a sun in a dusty sky.
+    pub coarse_dust: f64,
+    pub coarse_forward: f64,
     pub ozone: f64,
     /// How bright the sky is against the suns' light.
     pub brightness: f64,
@@ -80,6 +105,8 @@ impl Default for Air {
             dust_colour: [0.9; 3],
             dust_height_km: 1.2,
             dust_forward: 0.8,
+            coarse_dust: 0.0,
+            coarse_forward: 0.93,
             ozone: 1.0,
             brightness: 1.0,
             white_suns: 0.0,
@@ -121,6 +148,12 @@ pub struct Sky {
     /// The sky straight up, and how fast its pull fades toward the horizon.
     pub top: Pull,
     pub top_reach: f64,
+    /// The sky high up, pulled after `top` and `horizon`: its pull starts at a
+    /// height over the horizon and is whole at another, in degrees. The light
+    /// scattered around the suns stays.
+    pub zenith: Pull,
+    pub zenith_from_deg: f64,
+    pub zenith_full_deg: f64,
     /// The sky just over the horizon, and how high its pull reaches.
     pub horizon: Pull,
     pub horizon_height_deg: f64,
@@ -139,6 +172,9 @@ impl Default for Sky {
             ground_veil_deg: 0.0,
             top: Pull::default(),
             top_reach: 0.5,
+            zenith: Pull::default(),
+            zenith_from_deg: 15.0,
+            zenith_full_deg: 60.0,
             horizon: Pull::default(),
             horizon_height_deg: 6.0,
         }
@@ -167,6 +203,7 @@ impl Sky {
             "air",
             "ground",
             "top",
+            "zenith",
             "horizon",
         ];
         known(table, "", &top_keys)?;
@@ -218,6 +255,8 @@ impl Sky {
             air.share("dust_colour", &mut own.dust_colour)?;
             air.number("dust_height_km", &mut own.dust_height_km, 0.05..=30.0)?;
             air.number("dust_forward", &mut own.dust_forward, 0.0..=0.98)?;
+            air.number("coarse_dust", &mut own.coarse_dust, 0.0..=1.0)?;
+            air.number("coarse_forward", &mut own.coarse_forward, 0.0..=0.98)?;
             air.number("ozone", &mut own.ozone, 0.0..=20.0)?;
             air.number("brightness", &mut own.brightness, 0.0..=20.0)?;
             air.number("white_suns", &mut own.white_suns, 0.0..=1.0)?;
@@ -234,6 +273,16 @@ impl Sky {
             top.number("strength", &mut sky.top.strength, 0.0..=1.0)?;
             top.number("reach", &mut sky.top_reach, 0.05..=8.0)?;
             top.done()?;
+        }
+        if let Some(zenith) = Keys::of(table, "zenith")? {
+            zenith.colour("colour", &mut sky.zenith.colour)?;
+            zenith.number("strength", &mut sky.zenith.strength, 0.0..=1.0)?;
+            zenith.number("from_deg", &mut sky.zenith_from_deg, 0.0..=89.0)?;
+            zenith.number("full_deg", &mut sky.zenith_full_deg, 1.0..=90.0)?;
+            zenith.done()?;
+            if sky.zenith_full_deg <= sky.zenith_from_deg {
+                return Err("[zenith] `full_deg` is not over `from_deg`".into());
+            }
         }
         if let Some(horizon) = Keys::of(table, "horizon")? {
             horizon.colour("colour", &mut sky.horizon.colour)?;
@@ -257,7 +306,11 @@ impl Sky {
             moon: false,
             size_deg: 0.0,
             brightness: 0.0,
+            disc_colour: None,
+            halo: 0.0,
+            halo_deg: 1.0,
             glow: 0.0,
+            glow_deg: 1.0,
         };
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
@@ -302,17 +355,16 @@ impl Sky {
 /// Whether the light file `text` still names suns (`[bake.sun]`), which a
 /// sky file of the same area overrules.
 pub fn light_file_names_suns(text: &str) -> bool {
-    text.parse::<DocumentMut>()
-        .is_ok_and(|document| {
-            document
-                .get("bake")
-                .and_then(|bake| bake.get("sun"))
-                .is_some_and(|sun| {
-                    ["toward", "colour", "sky"]
-                        .iter()
-                        .any(|key| sun.get(key).is_some())
-                })
-        })
+    text.parse::<DocumentMut>().is_ok_and(|document| {
+        document
+            .get("bake")
+            .and_then(|bake| bake.get("sun"))
+            .is_some_and(|sun| {
+                ["toward", "colour", "sky"]
+                    .iter()
+                    .any(|key| sun.get(key).is_some())
+            })
+    })
 }
 
 /// The sky file `text` with what it takes from its preset filled in, and
@@ -416,22 +468,25 @@ impl<'a> Keys<'a> {
         range: std::ops::RangeInclusive<f64>,
     ) -> Result<(), String> {
         if let Some(item) = self.get(key) {
-            *into = number(item).filter(|value| range.contains(value)).ok_or_else(|| {
-                format!(
-                    "{} `{key}` is not a number from {} to {}",
-                    self.place,
-                    range.start(),
-                    range.end()
-                )
-            })?;
+            *into = number(item)
+                .filter(|value| range.contains(value))
+                .ok_or_else(|| {
+                    format!(
+                        "{} `{key}` is not a number from {} to {}",
+                        self.place,
+                        range.start(),
+                        range.end()
+                    )
+                })?;
         }
         Ok(())
     }
 
     fn colour(&self, key: &str, into: &mut [f64; 3]) -> Result<(), String> {
         if let Some(item) = self.get(key) {
-            *into = colour(item)
-                .ok_or_else(|| format!("{} `{key}` is not three numbers of 0 or more", self.place))?;
+            *into = colour(item).ok_or_else(|| {
+                format!("{} `{key}` is not three numbers of 0 or more", self.place)
+            })?;
         }
         Ok(())
     }
@@ -469,11 +524,23 @@ fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
         moon,
         size_deg: 0.53,
         brightness: 40.0,
+        disc_colour: None,
+        halo: 0.0,
+        halo_deg: 0.5,
         glow: 0.02,
+        glow_deg: 1.0,
     };
     keys.number("size_deg", &mut light.size_deg, 0.0..=60.0)?;
     keys.number("brightness", &mut light.brightness, 0.0..=1000.0)?;
+    if keys.get("disc_colour").is_some() {
+        let mut own = [0.0; 3];
+        keys.colour("disc_colour", &mut own)?;
+        light.disc_colour = Some(own);
+    }
+    keys.number("halo", &mut light.halo, 0.0..=1.0)?;
+    keys.number("halo_deg", &mut light.halo_deg, 0.01..=30.0)?;
     keys.number("glow", &mut light.glow, 0.0..=1.0)?;
+    keys.number("glow_deg", &mut light.glow_deg, 0.01..=60.0)?;
     keys.done()?;
     Ok(light)
 }

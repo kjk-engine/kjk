@@ -87,6 +87,21 @@ fn a_calculated_sky_takes_a_few_keys_and_keeps_the_rest() {
     assert_eq!(sky.replaces, ["m18aa_05a"]);
     assert_eq!((sky.air.dust, sky.air.gas), (4.0, 1.0));
     assert_eq!((sky.top.colour, sky.top.strength), ([0.0, 0.0, 1.0], 0.0));
+    assert!(
+        read("[zenith]\nfrom_deg = 60\nfull_deg = 20")
+            .unwrap_err()
+            .contains("full_deg")
+    );
+    // A disc keeps the brightness of its light whatever its own colour is.
+    let sun = "[[sun]]\ntoward = [0, 0, 1]\ncolour = [0.7, 0.6, 0.5]\nbrightness = 2\n";
+    let luma = |text: &str| {
+        let light = &read(text).unwrap().lights[0];
+        light
+            .disc(light.linear())
+            .dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    };
+    let own = format!("{sun}disc_colour = [0.2, 0.2, 1.0]\n");
+    assert!((luma(sun) - luma(&own)).abs() < 1e-4);
     assert!(read("draw = \"painted\"").unwrap_err().contains("draw"));
     assert!(
         read("[air]\ndust = -1")

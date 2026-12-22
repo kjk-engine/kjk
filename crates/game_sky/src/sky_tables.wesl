@@ -130,7 +130,7 @@ fn view(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var s = 0u; s < 2u; s++) {
         let cosine = dot(way, sun_ways[s]);
         gas_phases[s] = gas_phase(cosine);
-        dust_phases[s] = dust_phase(cosine, air.dust_absorb.w);
+        dust_phases[s] = mix(dust_phase(cosine, air.dust_absorb.w), dust_phase(cosine, air.coarse.y), air.coarse.x);
     }
     let steps = 40u;
     var left = vec3<f32>(1.0);
@@ -179,6 +179,17 @@ fn row_mean(row: u32, size: vec2<u32>) -> vec3<f32> {
 }
 
 @if(SKY_MOOD)
+/// The sky's light at the height of `row` where no sun is near: its darkest.
+fn row_least(row: u32, size: vec2<u32>) -> vec3<f32> {
+    var least = vec3<f32>(1e9);
+    for (var i = 0u; i < 16u; i++) {
+        let light = textureLoad(view_tex, vec2<u32>((i * size.x) / 16u, row), 0).rgb;
+        least = select(least, light, luma(light) < luma(least));
+    }
+    return least;
+}
+
+@if(SKY_MOOD)
 /// `wanted` over `is`, a step of `strength` of the way there.
 fn pull(is: vec3<f32>, wanted: vec3<f32>, strength: f32) -> vec3<f32> {
     let ratio = clamp(wanted / max(is, vec3<f32>(1e-5)), vec3<f32>(0.02), vec3<f32>(50.0));
@@ -206,5 +217,22 @@ fn mood(@builtin(global_invocation_id) id: vec3<u32>) {
     // Light well over the sky's own, close to a sun, keeps its own colour.
     let around = row_mean(id.y, size);
     let glare = smoothstep(1.5, 6.0, luma(light) / max(luma(around), 1e-5));
-    textureStore(out_tex, id.xy, vec4<f32>(light * mix(tint, vec3<f32>(luma(tint)), glare), 1.0));
+    let own = light;
+    light *= mix(tint, vec3<f32>(luma(tint)), glare);
+    let raised = air.zenith.w * smoothstep(air.zenith_from.x, air.zenith_from.y, asin(clamp(up, -1.0, 1.0)));
+    if raised > 0.0 {
+        // The clear sky goes to the colour. What the suns scatter around them
+        // comes on top in its own colour, the more of it the brighter it is.
+        let least = row_least(id.y, size);
+        let clear = max(least * tint, vec3<f32>(1e-6));
+        let high_up = exp(mix(log(clear), log(max(air.zenith.rgb, vec3<f32>(1e-6))), raised));
+        let more = max(own - least, vec3<f32>(0.0)) * luma(tint);
+        let bright = luma(more) / luma(clear);
+        let fierce = bright / (bright + 1.5);
+        let kept = mix(luma(high_up) / luma(clear), 1.0, fierce);
+        // Weak scattered light keeps the hue of the sky it lies on.
+        let faint = high_up * (luma(more) / luma(high_up));
+        light = high_up + mix(faint, more, bright / (bright + 0.2)) * kept;
+    }
+    textureStore(out_tex, id.xy, vec4<f32>(light, 1.0));
 }

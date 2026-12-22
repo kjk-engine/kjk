@@ -524,6 +524,10 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                         ),
                         light.colour,
                     );
+                    let disc = place("disc_colour");
+                    let hint = "The color of the disc and of the glare around it.";
+                    let own = light.disc_colour.unwrap_or(light.colour);
+                    colour(ui, changes, (&disc, "Disc color", hint), own);
                     for (key, label, value, range, log, hint) in [
                         (
                             "size_deg",
@@ -542,12 +546,36 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                             "The disc against its light on a surface.",
                         ),
                         (
+                            "halo",
+                            "Halo",
+                            light.halo,
+                            0.0..=0.5,
+                            true,
+                            "The tight halo at the disc's edge, against the disc.",
+                        ),
+                        (
+                            "halo_deg",
+                            "Halo width",
+                            light.halo_deg,
+                            0.05..=10.0,
+                            true,
+                            "How far from the disc's edge the halo falls to a third, in degrees.",
+                        ),
+                        (
                             "glow",
                             "Glow",
                             light.glow,
                             0.0..=0.5,
                             true,
-                            "The glow close around the disc, against the disc.",
+                            "The wide glow around the disc, against the disc.",
+                        ),
+                        (
+                            "glow_deg",
+                            "Glow width",
+                            light.glow_deg,
+                            0.05..=30.0,
+                            true,
+                            "How far from the disc's middle the glow falls to half, in degrees.",
                         ),
                     ] {
                         slider(
@@ -618,6 +646,8 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                 ("air.dust", "Dust", air.dust, 0.0..=50.0, true, "The dust that bleaches the horizon and glows around the suns. 1 is clear air on the Earth."),
                 ("air.dust_height_km", "Dust height", air.dust_height_km, 0.05..=10.0, true, "How high the dust reaches, in kilometers."),
                 ("air.dust_forward", "Dust glare", air.dust_forward, 0.0..=0.98, false, "More makes a brighter, smaller haze around the suns."),
+                ("air.coarse_dust", "Coarse dust", air.coarse_dust, 0.0..=1.0, false, "The share of the dust's light that coarse grains send almost straight on. It makes the fierce glare around a sun."),
+                ("air.coarse_forward", "Coarse glare", air.coarse_forward, 0.8..=0.98, false, "More makes that glare brighter and smaller."),
                 ("air.ozone", "Ozone", air.ozone, 0.0..=10.0, true, "Deepens the blue overhead."),
                 ("air.gas_height_km", "Gas height", air.gas_height_km, 0.5..=30.0, true, "How high the gas reaches, in kilometers."),
                 ("air.planet_km", "Planet radius", air.planet_km, 500.0..=20_000.0, true, "In kilometers. A small planet has a thin band of haze."),
@@ -664,6 +694,52 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                         hint: "More keeps the pull closer to the top.",
                         range: 0.05..=4.0,
                         log: true,
+                    },
+                );
+                colour(
+                    ui,
+                    changes,
+                    (
+                        "zenith.colour",
+                        "Zenith color",
+                        "What the clear sky shows high up at a strength of 1. The light around the suns stays.",
+                    ),
+                    sky.zenith.colour,
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.zenith.strength,
+                    Slider {
+                        place: "zenith.strength",
+                        label: "Zenith strength",
+                        hint: "0 leaves the sky high up as it is.",
+                        range: 0.0..=1.0,
+                        log: false,
+                    },
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.zenith_from_deg,
+                    Slider {
+                        place: "zenith.from_deg",
+                        label: "Zenith starts",
+                        hint: "The height over the horizon where the zenith color starts, in degrees.",
+                        range: 0.0..=60.0,
+                        log: false,
+                    },
+                );
+                slider(
+                    ui,
+                    changes,
+                    sky.zenith_full_deg,
+                    Slider {
+                        place: "zenith.full_deg",
+                        label: "Zenith is whole",
+                        hint: "The height over the horizon where the zenith color is whole, in degrees.",
+                        range: 5.0..=90.0,
+                        log: false,
                     },
                 );
                 colour(

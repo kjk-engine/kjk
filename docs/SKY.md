@@ -34,7 +34,11 @@ toward = [0.444, -0.289, 0.848]
 colour = [0.743, 0.662, 0.532]
 size_deg = 1.1                       # how wide its disc is seen, in degrees
 brightness = 40.0                    # the disc against its light on a surface
-glow = 0.02                          # the glow close around the disc, against the disc
+disc_colour = [1.0, 0.97, 0.9]       # the disc and its glare, or the hue of `colour` without it
+halo = 0.03                          # the tight halo at the disc's edge, against the disc
+halo_deg = 0.5                       # how far from the edge the halo falls to a third
+glow = 0.02                          # the wide glow around the disc, against the disc
+glow_deg = 1.0                       # how far from the middle the glow falls to half
 
 [air]
 gas = 1.0                            # the gas that makes a sky blue
@@ -44,6 +48,8 @@ dust = 4.0
 dust_colour = [0.97, 0.90, 0.78]     # the share of each colour the dust scatters
 dust_height_km = 0.8
 dust_forward = 0.76                  # more makes a brighter, smaller haze around the suns
+coarse_dust = 0.0                    # the share of the dust's light that coarse grains send almost straight on
+coarse_forward = 0.93                # more makes that glare brighter and smaller
 ozone = 1.5                          # deepens the blue overhead
 brightness = 1.0                     # the sky against the suns' light
 white_suns = 0.0                     # 1 lights the air with white suns, whatever their light on the ground
@@ -58,13 +64,19 @@ colour = [0.09, 0.20, 0.52]          # what the sky shows straight up at a stren
 strength = 0.6                       # 0 keeps the calculated colour
 reach = 0.5                          # a higher number keeps the pull closer to the top
 
+[zenith]
+colour = [0.03, 0.06, 0.16]          # what the clear sky shows high up at a strength of 1
+strength = 0.0                       # 0 leaves the sky high up as it is
+from_deg = 15.0                      # the height over the horizon where this pull starts
+full_deg = 60.0                      # and where it is whole
+
 [horizon]
 colour = [0.86, 0.80, 0.68]
 strength = 0.5
 height_deg = 5.0                     # how high the pull reaches
 ```
 
-`gas`, `dust` and `ozone` are 1 for the air of the Earth. Every key has a default, so a file may set only a few.
+`gas`, `dust` and `ozone` are 1 for the air of the Earth. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.
 
 The suns' colours are what the area's surfaces show. The air has already taken its share of that light, so the sky is worked out from a stronger sun above the air. A sun close to the horizon would need an endless light there, so the air is taken to let through a tenth at least.
 

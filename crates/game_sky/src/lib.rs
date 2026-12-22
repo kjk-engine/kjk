@@ -104,6 +104,8 @@ struct DomeParams {
     way2: Vec4,
     disc1: Vec4,
     disc2: Vec4,
+    glare1: Vec4,
+    glare2: Vec4,
     more: Vec4,
 }
 
@@ -163,22 +165,30 @@ const BOX_M: f32 = 50_000.0;
 fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
     let part = |index: usize, sun: Option<kjk_game::sky_now::Sun>| {
         let (Some(sun), Some(light)) = (sun, sky.lights.get(index)) else {
-            return (Vec4::ZERO, Vec4::ZERO, 0.0);
+            return (Vec4::ZERO, Vec4::ZERO, Vec4::ONE, 0.0);
         };
         let half = (0.5 * light.size_deg as f32).to_radians();
         (
             sun.way.extend(half.cos()),
-            (sun.colour * light.brightness as f32).extend(light.glow as f32),
+            light.disc(sun.colour).extend(0.0),
+            Vec4::new(
+                light.halo as f32,
+                (light.halo_deg as f32).to_radians(),
+                light.glow as f32,
+                (light.glow_deg as f32).to_radians(),
+            ),
             half,
         )
     };
-    let (way1, disc1, half1) = part(0, suns.first);
-    let (way2, disc2, half2) = part(1, suns.second);
+    let (way1, disc1, glare1, half1) = part(0, suns.first);
+    let (way2, disc2, glare2, half2) = part(1, suns.second);
     DomeParams {
         way1,
         way2,
         disc1,
         disc2,
+        glare1,
+        glare2,
         more: Vec4::new(half1, half2, if linear { 1.0 } else { 0.0 }, 0.0),
     }
 }

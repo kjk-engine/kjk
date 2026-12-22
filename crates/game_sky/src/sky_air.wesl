@@ -35,6 +35,13 @@ struct Air {
     // down from straight up the top's colour reaches (a power), z how far
     // below the horizon dust hides the ground (radians), w spare.
     reach: vec4<f32>,
+    // rgb a colour high up (linear), w how far the sky is pulled to it.
+    zenith: vec4<f32>,
+    // x and y from what height on, and where that pull is whole (radians).
+    zenith_from: vec4<f32>,
+    // x the share of the dust's light that coarse grains scatter, y how far
+    // forward they do.
+    coarse: vec4<f32>,
 }
 
 struct Medium {

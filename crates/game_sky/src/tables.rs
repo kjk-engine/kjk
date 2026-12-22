@@ -45,6 +45,9 @@ pub struct Air {
     top: Vec4,
     horizon: Vec4,
     reach: Vec4,
+    zenith: Vec4,
+    zenith_from: Vec4,
+    coarse: Vec4,
 }
 
 /// The Earth's air at the ground, per kilometre: what its gas scatters, what
@@ -86,6 +89,14 @@ impl Air {
                 (sky.ground_veil_deg as f32).to_radians(),
                 0.0,
             ),
+            zenith: linear(sky.zenith.colour).extend(sky.zenith.strength as f32),
+            zenith_from: Vec4::new(
+                (sky.zenith_from_deg as f32).to_radians(),
+                (sky.zenith_full_deg as f32).to_radians(),
+                0.0,
+                0.0,
+            ),
+            coarse: Vec4::new(air.coarse_dust as f32, air.coarse_forward as f32, 0.0, 0.0),
         }
     }
 
@@ -105,7 +116,7 @@ impl Air {
     }
 
     fn other_suns(&self, held: &Air) -> bool {
-        let of = |air: &Air| [air.sun1_way, air.sun1, air.sun2_way, air.sun2];
+        let of = |air: &Air| [air.sun1_way, air.sun1, air.sun2_way, air.sun2, air.coarse];
         of(self) != of(held)
     }
 }
