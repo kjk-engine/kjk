@@ -25,7 +25,9 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use crate::player::{STEP_HEIGHT, WALKABLE_NORMAL_Z};
 use crate::vector::sub;
 
+mod cells;
 mod obstacles;
+use cells::{FaceCells, Span};
 pub use obstacles::Obstacle;
 
 type Vec3 = [f32; 3];
@@ -356,7 +358,7 @@ const LINK_ABOVE: f32 = 0.5;
 pub struct NavMesh {
     pub faces: Vec<Face>,
     /// Faces whose extent in x and y touches each grid cell, by cell.
-    grid: BTreeMap<(i32, i32), Vec<u32>>,
+    grid: FaceCells,
     /// Portals from shared edges and from seams.
     pub shared: usize,
     pub seams: usize,
@@ -439,6 +441,14 @@ fn cell(x: f32, y: f32) -> (i32, i32) {
     ((x / CELL).floor() as i32, (y / CELL).floor() as i32)
 }
 
+/// The faces' grid with faces kilometres wide in its coarse levels meets,
+/// at every cell, the faces one grid of fine cells holding every face
+/// would meet (`cells`).
+#[cfg(feature = "probes")]
+pub fn grid_levels_probe() -> Result<String, String> {
+    cells::probe()
+}
+
 impl Portal {
     fn rounded(&self, profile: NavProfile) -> (Vec3, Vec3) {
         match profile {
@@ -468,11 +478,7 @@ impl NavMesh {
             .iter()
             .map(|f| f.portals.capacity() * std::mem::size_of::<Portal>())
             .sum();
-        let grid_bytes: usize = self
-            .grid
-            .values()
-            .map(|v| v.capacity() * std::mem::size_of::<u32>() + 48)
-            .sum();
+        let grid_bytes = self.grid.memory_bytes();
         let obstacles_bytes: usize = self.obstacles.capacity() * std::mem::size_of::<Obstacle>()
             + self
                 .obstacles
@@ -531,7 +537,7 @@ impl NavMesh {
     fn empty_nav(radius: f32, walk_radius: f32) -> NavMesh {
         NavMesh {
             faces: Vec::new(),
-            grid: BTreeMap::new(),
+            grid: FaceCells::default(),
             shared: 0,
             seams: 0,
             islands: 0,
@@ -639,7 +645,7 @@ impl NavMesh {
                 .map(|ids| make_face(ids, false))
                 .chain(steep_faces.iter().map(|ids| make_face(ids, true)))
                 .collect(),
-            grid: BTreeMap::new(),
+            grid: FaceCells::default(),
             shared: 0,
             seams: 0,
             islands: 0,
@@ -931,17 +937,7 @@ impl NavMesh {
     }
 
     fn index(&mut self) {
-        for (at, face) in self.faces.iter().enumerate() {
-            let xs = face.corners.map(|p| p[0]);
-            let ys = face.corners.map(|p| p[1]);
-            let low = cell(xs[0].fmin(xs[1]).fmin(xs[2]), ys[0].fmin(ys[1]).fmin(ys[2]));
-            let high = cell(xs[0].fmax(xs[1]).fmax(xs[2]), ys[0].fmax(ys[1]).fmax(ys[2]));
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    self.grid.entry((x, y)).or_default().push(at as u32);
-                }
-            }
-        }
+        self.grid = FaceCells::new(self.faces.iter().map(|face| Span::of(&face.corners)));
     }
 
     /// Tags each face a body standing on it would be inside an entity of
@@ -1420,7 +1416,7 @@ impl NavMesh {
             let mut near: Vec<u32> = Vec::new();
             for x in low.0..=high.0 {
                 for y in low.1..=high.1 {
-                    for &face in self.grid.get(&(x, y)).into_iter().flatten() {
+                    for face in self.grid.at((x, y)) {
                         let other = &self.faces[face as usize];
                         if !other.steep && other.ja_island != island && !near.contains(&face) {
                             near.push(face);
@@ -1589,10 +1585,10 @@ impl NavMesh {
         above: f32,
         profile: NavProfile,
     ) -> Option<u32> {
-        let near = self.grid.get(&cell(point[0], point[1]))?;
-        near.iter()
-            .filter(|&&face| profile == NavProfile::Walkmesh || !self.faces[face as usize].steep)
-            .filter_map(|&face| {
+        self.grid
+            .at(cell(point[0], point[1]))
+            .filter(|&face| profile == NavProfile::Walkmesh || !self.faces[face as usize].steep)
+            .filter_map(|face| {
                 let z = self.faces[face as usize].height_at(point)?;
                 let rise = z - point[2];
                 (rise <= above && -rise <= below).then_some((rise.abs(), face))
@@ -1657,9 +1653,7 @@ impl NavMesh {
         );
         let near: BTreeSet<u32> = (low.0..=high.0)
             .flat_map(|x| (low.1..=high.1).map(move |y| (x, y)))
-            .filter_map(|at| self.grid.get(&at))
-            .flatten()
-            .copied()
+            .flat_map(|at| self.grid.at(at))
             .collect();
         near.into_iter()
             .map(|index| &self.faces[index as usize])
@@ -2726,10 +2720,7 @@ impl NavMesh {
                     let (x1, y1) = cell(disk.centre[0] + r, disk.centre[1] + r);
                     for cx in x0..=x1 {
                         for cy in y0..=y1 {
-                            let Some(list) = self.grid.get(&(cx, cy)) else {
-                                continue;
-                            };
-                            for &f in list {
+                            for f in self.grid.at((cx, cy)) {
                                 if f == start || scratch.mask_gen[f as usize] == generation {
                                     continue;
                                 }
@@ -3138,15 +3129,7 @@ impl NavMesh {
                 }
             }
         }
-        out.len(self.grid.len());
-        for ((x, y), faces) in &self.grid {
-            out.u32(*x as u32);
-            out.u32(*y as u32);
-            out.len(faces.len());
-            for face in faces {
-                out.u32(*face);
-            }
-        }
+        self.grid.encode(&mut out);
         for count in [
             self.shared,
             self.seams,
@@ -3194,7 +3177,7 @@ impl NavMesh {
     }
 
     /// Bump when `encode`'s bytes change.
-    const FORMAT: u32 = 5;
+    const FORMAT: u32 = 6;
 
     /// A mesh `encode` wrote.
     pub fn decode(bytes: &[u8]) -> Result<NavMesh, crate::pack::Bad> {
@@ -3237,14 +3220,7 @@ impl NavMesh {
                 clearance_mm,
             });
         }
-        let mut grid = BTreeMap::new();
-        for _ in 0..input.len(12)? {
-            let cell = (input.i32()?, input.i32()?);
-            let list = (0..input.len(4)?)
-                .map(|_| input.u32())
-                .collect::<Result<_, _>>()?;
-            grid.insert(cell, list);
-        }
+        let grid = FaceCells::decode(&mut input, faces.len() as u32)?;
         let mut count = || input.u32().map(|count| count as usize);
         let (shared, seams, islands, ja_islands, steep) =
             (count()?, count()?, count()?, count()?, count()?);
@@ -3316,7 +3292,6 @@ impl NavMesh {
         if !faces
             .iter()
             .all(|face| face.portals.iter().all(|portal| inside(&portal.to)))
-            || !grid.values().all(|list: &Vec<u32>| list.iter().all(inside))
             || !links.iter().all(|link| {
                 inside(&link.from_face) && inside(&link.to_face) && link.from_face != link.to_face
             })

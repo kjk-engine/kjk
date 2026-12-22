@@ -553,7 +553,6 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
         .collect()
 }
 
-/// Builds an area's collision. `clip` adds the module's clip brushes.
 fn empty_cancelled(stats: BuildStats) -> AreaCollision {
     AreaCollision {
         level: LevelBuilder::new().build(),
@@ -566,12 +565,29 @@ fn empty_cancelled(stats: BuildStats) -> AreaCollision {
     }
 }
 
+/// How far an area's collision build has got, from 0 to 1, when it has
+/// read the rooms' walkmeshes, read their drawn triangles, sorted those
+/// triangles onto the walkmesh, and found which floors are indoors. The
+/// doors and placeables then take the build to [`BUILT_PLACED`], one
+/// after another, and the walls along the floor's edges to
+/// [`BUILT_EDGES`]. The walls round high tops take it to the end.
+const BUILT_WALKMESH: f32 = 0.05;
+const BUILT_DRAWN: f32 = 0.2;
+const BUILT_SORTED: f32 = 0.4;
+const BUILT_INDOORS: f32 = 0.5;
+const BUILT_PLACED: f32 = 0.7;
+const BUILT_EDGES: f32 = 0.85;
+
+/// Builds an area's collision. `clip` adds the module's clip brushes.
+/// `progress` is told how far the build has got (see [`BUILT_WALKMESH`]),
+/// so a loading screen's bar keeps moving through a long build.
 pub fn build_area(
     loader: &Loader,
     area: &AreaIr,
     surfaces: &Surfaces,
     clip: Option<&ClipFile>,
     options: &BuildOptions,
+    progress: &dyn Fn(f32),
 ) -> AreaCollision {
     let mut stats = BuildStats {
         rooms: area.rooms.len(),
@@ -608,10 +624,12 @@ pub fn build_area(
         }
     }
     let walk_level = walk_builder.build();
+    progress(BUILT_WALKMESH);
     // The rooms' drawn triangles, each with the walkmesh material it lies
     // on and the ground its texture shows there.
     let mut additive = BTreeMap::new();
     let drawn = drawn_triangles(loader, area, &mut additive, &mut stats);
+    progress(BUILT_DRAWN);
     let floors: Vec<([[f32; 3]; 3], usize)> = walk_faces
         .iter()
         .zip(&face_rooms)
@@ -663,6 +681,7 @@ pub fn build_area(
         }
     }
     let look_level = look_builder.build();
+    progress(BUILT_SORTED);
     let face_grounds = par_map(&walk_faces, |(corners, _)| {
         if collision::task_budget::is_cancelled() {
             return None;
@@ -754,11 +773,16 @@ pub fn build_area(
             .map(|&room| edges::indoors(roofed[room], floor[room]))
             .collect()
     });
+    progress(BUILT_INDOORS);
 
     let mut islands = Vec::new();
     let mut entities = Vec::new();
     let mut doorways = Vec::new();
     for (index, instance) in area.instances.iter().enumerate() {
+        progress(
+            BUILT_INDOORS
+                + (BUILT_PLACED - BUILT_INDOORS) * index as f32 / area.instances.len() as f32,
+        );
         let (walkmeshes, origin): (Vec<(u8, Walkmesh)>, Origin) = match instance.kind {
             Kind::Door => {
                 stats.doors += 1;
@@ -975,6 +999,7 @@ pub fn build_area(
         });
     }
 
+    progress(BUILT_PLACED);
     if let Some(walls) = &options.edge_walls {
         let tag = Tag::level(Contents::WALK_CLIP, 0);
         let roofs_wanted = options.roof_walls && area.minigame.is_none();
@@ -992,6 +1017,7 @@ pub fn build_area(
         let (edge_walls, lowered) =
             edges::walls_and_islands(&walkable, &walk_level, furniture, surfaces, walls);
         islands = lowered;
+        progress(BUILT_EDGES);
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
         // placeables' footprints are left out by their contents). An area

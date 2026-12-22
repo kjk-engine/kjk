@@ -1707,6 +1707,7 @@ fn build_area(
         &surfaces,
         clip.as_ref(),
         &request.collision.options(),
+        &|built| progress(PLAN_READ + (PLAN_COLLISION - PLAN_READ) * built),
     );
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
