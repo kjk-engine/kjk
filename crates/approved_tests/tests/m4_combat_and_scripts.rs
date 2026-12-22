@@ -11,8 +11,8 @@
 //! - `M4-14`: Simultaneous `StartNewModule` deterministic `(CellId, seq)` tie-break & conversation/trade cleanup
 
 use sim::{
-    CampaignIntent, CampaignOverlay, CellFrame, CellId, Level, LocalOwnerKey, PortalSpec, Seat,
-    SimId, StepReason, TickInput, Universe, WorldConfig,
+    CampaignIntent, CampaignOverlay, CellFrame, CellId, Level, LocalOwnerKey, ModuleTransition,
+    PortalSpec, Seat, SimId, StepReason, TickInput, Universe, WorldConfig,
 };
 
 fn init_plugins() {
@@ -450,9 +450,14 @@ fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tieb
         },
     ));
     u.flush_pending_intents();
+    let first = ModuleTransition {
+        cell: None,
+        module: "tar_m02aa".into(),
+        waypoint: "wp_a".into(),
+    };
     assert_eq!(
-        u.pending_module_transition(),
-        Some(("tar_m02aa", "wp_a")),
+        u.module_transitions(),
+        [first],
         "M4-14: canonical (CellId, seq) tie-break must pick Cell 0's StartNewModule deterministically"
     );
 }

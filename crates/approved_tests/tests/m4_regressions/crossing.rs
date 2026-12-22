@@ -2,22 +2,17 @@
 
 use collision::UNIT;
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
+use sim::combat::saber::sweep::Contact;
 use sim::script::actions::{Action, Queued, Target};
 use sim::script::{Delayed, State};
-use sim::{Seat, Universe};
+use sim::{Seat, SimId, Universe};
 
-use crate::{A, APART, B, arenas, avatar, commoner, edit, step, universe};
+use crate::{A, APART, B, arenas, avatar, close, commoner, edit, step, universe};
 
 /// A point of cell A, in metres, as cell B measures it.
 fn from_b([x, y, z]: [f32; 3]) -> [f32; 3] {
     let [dx, dy, dz] = APART.map(|units| units as f32 * UNIT);
     [x - dx, y - dy, z - dz]
-}
-
-fn close(at: [f32; 3], expected: [f32; 3]) -> bool {
-    at.iter()
-        .zip(expected)
-        .all(|(at, to)| (at - to).abs() < 1e-3)
 }
 
 /// Code that refers to the location `place`.
@@ -43,17 +38,10 @@ fn place(state: &State, deferred: &Deferred) -> [f32; 3] {
     state.locations[*number as usize - 1].0
 }
 
-/// The places a character still has to walk to, and those its waiting code
-/// refers to, are the same places after it crossed.
-#[test]
-fn queued_places_stay_where_they_are() {
-    let mut universe = universe(&arenas(&[A, B]), 1);
-    step(&mut universe, 1);
-    let walker = commoner(&mut universe, A);
-    let (walk, act, wait) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]);
-    universe.with_cell_script_state_mut(B, |state| new_place(state, [50.0; 3]));
+/// Tells `walker` in cell A to walk to the first of `places` and to run code
+/// about the second. More code about the third waits.
+pub fn keep_places(universe: &mut Universe, walker: SimId, [walk, act, wait]: [[f32; 3]; 3]) {
     universe.with_cell_script_state_mut(A, |state| {
-        new_place(state, [60.0; 3]);
         let queue = [
             Action::Move {
                 to: Target::Point(walk, 0.0),
@@ -91,14 +79,15 @@ fn queued_places_stay_where_they_are() {
             origin_cell: A,
         });
     });
+}
 
-    assert!(universe.rehome_entity(walker, A, B));
-    let state = universe.cell_script_state(B).expect("cell B");
+/// The three places that `walker` was told by [`keep_places`].
+pub fn kept_places(state: &State, walker: SimId) -> [[f32; 3]; 3] {
     let [goes, acts] = &state.actions[&walker.0][..] else {
         panic!("two actions: {:?}", state.actions);
     };
     let Action::Move {
-        to: Target::Point(at, _),
+        to: Target::Point(walk, _),
         ..
     } = goes.action
     else {
@@ -108,11 +97,25 @@ fn queued_places_stay_where_they_are() {
         panic!("then its code runs: {acts:?}");
     };
     let waiting = &state.delayed[0].deferred;
-    for (now, was) in [
-        (at, walk),
-        (place(state, deferred), act),
-        (place(state, waiting), wait),
-    ] {
+    [walk, place(state, deferred), place(state, waiting)]
+}
+
+/// The places a character still has to walk to, and those its waiting code
+/// refers to, are the same places after it crossed.
+#[test]
+fn queued_places_stay_where_they_are() {
+    let mut universe = universe(&arenas(&[A, B]), 1);
+    step(&mut universe, 1);
+    let walker = commoner(&mut universe, A);
+    let places = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
+    for (cell, at) in [(A, [60.0; 3]), (B, [50.0; 3])] {
+        universe.with_cell_script_state_mut(cell, |state| new_place(state, at));
+    }
+    keep_places(&mut universe, walker, places);
+
+    assert!(universe.rehome_entity(walker, A, B));
+    let state = universe.cell_script_state(B).expect("cell B");
+    for (now, was) in kept_places(state, walker).into_iter().zip(places) {
         assert!(close(now, from_b(was)), "{was:?} is at {now:?} in cell B");
     }
     assert_eq!(state.locations[0].0, [50.0; 3], "cell B keeps its own");
@@ -131,11 +134,21 @@ fn a_round_trip_changes_nothing() {
             .entities
             .iter_mut()
             .find(|entity| entity.id == body);
-        let mind = &mut body
-            .and_then(|body| body.fighter.as_mut())
-            .expect("body")
-            .mind;
-        mind.troop.spot = Some([12.0, -8.0, 40.0]);
+        let fighter = body.and_then(|body| body.fighter.as_mut()).expect("body");
+        let at = [12.0, -8.0, 40.0];
+        fighter.mind.troop.spot = Some(at);
+        fighter.swing.contacts[0] = Some(Contact {
+            victim: SimId(1),
+            pending: 1.0,
+            delivered: 0,
+            touched_ms: 8,
+            started_ms: 8,
+            delivered_ms: 0,
+            point: at,
+            direction: [1.0, 0.0, 0.0],
+            turned: false,
+            drawn: false,
+        });
     });
     let look = |universe: &mut Universe, cell| {
         let snapshot = crate::snapshot(universe, cell);
@@ -145,10 +158,11 @@ fn a_round_trip_changes_nothing() {
     let before = look(&mut universe, A);
     assert!(universe.rehome_entity(body, A, B));
     let there = look(&mut universe, B);
-    let spot = |(_, fighter): &(_, Option<sim::combat::Fighter>)| {
-        fighter.and_then(|fighter| fighter.mind.troop.spot)
-    };
-    assert_eq!(spot(&there), Some([-188.0, -8.0, -25.0]));
+    let fighter = there.1.expect("body");
+    let hit = fighter.swing.contacts[0].map(|contact| contact.point);
+    for at in [fighter.mind.troop.spot, hit] {
+        assert_eq!(at, Some([-188.0, -8.0, -25.0]));
+    }
     assert!(universe.rehome_entity(body, B, A));
     assert_eq!(look(&mut universe, A), before);
 }

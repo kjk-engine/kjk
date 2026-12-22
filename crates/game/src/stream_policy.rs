@@ -1,7 +1,8 @@
 //! Host-authoritative multi-cell residency controller (`PR 4.3b` / `M4-17` / `H13`).
 //!
 //! Governs cell lifecycle transitions cleanly with spatial + temporal hysteresis,
-//! keep-alive pins, hardware-budget residency caps (`<= HardwareBudget::max_active_cells <= 3`),
+//! keep-alive pins, the universe's own limit of active cells
+//! (`UniverseMode::max_active_cells`, the same on every machine),
 //! and a last-resort deterministic portal-barrier fallback (`HoldPortalBarrier`) if an
 //! avatar sprints into a mandatory seam before off-thread `PreparedCellData` finishes.
 //!
@@ -11,13 +12,10 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
-use sim::CellId;
+use sim::{CellId, DEFAULT_ACTIVE_CELLS, MAX_ACTIVE_CELLS, UniverseMode};
 
 use crate::hardware_budget::{GpuStreamingClass, HardwareBudget};
 use crate::stream_loader::CellKey;
-
-/// Hard upper bound on simultaneously active sim cells in Milestone 4 (`H13`).
-pub const MAX_HARD_ACTIVE_CELLS: u8 = 3;
 
 /// Minimum temporal grace before an unpinned active cell can be demoted (5 s at 125 Hz).
 pub const MIN_COOLDOWN_TICKS: u64 = 625;
@@ -73,7 +71,8 @@ pub struct StreamPolicyConfig {
     pub worst_case_sim_load_s: f32,
     /// Cooldown grace period (in 125 Hz ticks) before demoting an unpinned cell (`625..=1250`).
     pub cooldown_ticks: u64,
-    /// Hard cap on simultaneously active cells (`1..=3`, aligned with `HardwareBudget`).
+    /// The universe's limit of simultaneously active cells
+    /// (`1..=sim::MAX_ACTIVE_CELLS`).
     pub max_active_cells: u8,
     /// Whether GPU background staging (`CpuReady -> GpuStaging -> ResidentHidden`) is enabled.
     pub gpu_staging_enabled: bool,
@@ -81,13 +80,14 @@ pub struct StreamPolicyConfig {
 
 impl Default for StreamPolicyConfig {
     fn default() -> Self {
-        Self::new(8.0, 16.0, 26.0, 9.0, 0.75, 750, 3, true)
+        Self::with(DEFAULT_ACTIVE_CELLS, true)
     }
 }
 
 impl StreamPolicyConfig {
     /// Constructs a validated policy config, clamping spatial hysteresis ratios,
-    /// temporal cooldown window (`625..=1250`), and active-cell cap (`1..=3`).
+    /// temporal cooldown window (`625..=1250`), and the limit of active cells
+    /// (`1..=sim::MAX_ACTIVE_CELLS`).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         r_activate_m: f32,
@@ -111,20 +111,38 @@ impl StreamPolicyConfig {
             max_speed_mps: max_speed_mps.max(0.0),
             worst_case_sim_load_s: worst_case_sim_load_s.max(0.0),
             cooldown_ticks: cooldown_ticks.clamp(MIN_COOLDOWN_TICKS, MAX_COOLDOWN_TICKS),
-            max_active_cells: max_active_cells.clamp(1, MAX_HARD_ACTIVE_CELLS),
+            max_active_cells: max_active_cells.clamp(1, MAX_ACTIVE_CELLS),
             gpu_staging_enabled,
         }
     }
 
-    /// Derives a policy config aligned with [`HardwareBudget`] and [`GpuStreamingClass`] (`H13`).
-    pub fn from_budget(
+    /// The usual distances and times.
+    fn with(max_active_cells: u8, gpu_staging_enabled: bool) -> Self {
+        Self::new(
+            8.0,
+            16.0,
+            26.0,
+            9.0,
+            0.75,
+            750,
+            max_active_cells,
+            gpu_staging_enabled,
+        )
+    }
+
+    /// The policy for a universe of the given mode. The hardware decides
+    /// whether the GPU gets a cell in the background (`H13`). It does not decide
+    /// how many cells are active, because everybody in a session has to step
+    /// the same ones.
+    pub fn for_universe(
+        mode: UniverseMode,
         budget: &HardwareBudget,
         gpu: &GpuStreamingClass,
-        multi_cell_explicit: bool,
     ) -> Self {
-        let max_active = budget.max_active_cells_for(multi_cell_explicit);
-        let gpu_stage = gpu.allows_background_staging(budget);
-        Self::new(8.0, 16.0, 26.0, 9.0, 0.75, 750, max_active, gpu_stage)
+        Self::with(
+            mode.max_active_cells(),
+            gpu.allows_background_staging(budget),
+        )
     }
 
     /// Effective preload radius accounting for speed-aware lead (`>= max_speed * load_s`).
@@ -347,7 +365,7 @@ impl StreamPolicy {
 
     /// Evaluates one simulation tick deterministically (sorted by `CellId`) and emits
     /// all host residency actions while strictly enforcing spatial/temporal hysteresis,
-    /// keep-alive pins, `max_active_cells <= 3`, and deterministic portal-barrier fallback.
+    /// keep-alive pins, `max_active_cells`, and deterministic portal-barrier fallback.
     pub fn evaluate_tick(
         &mut self,
         tick: u64,

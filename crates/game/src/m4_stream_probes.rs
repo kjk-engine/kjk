@@ -12,18 +12,18 @@
 //!   `universe_ends == false`, recorded lifecycle replay parity under Potato constraints,
 //!   and `CellActivationPhase::Spawning` deterministic multi-tick slicer
 //! - `M4-17`: `StreamPolicy` 20x portal oscillation (0 thrash), spatial/temporal hysteresis,
-//!   keep-alive pins, `Potato`/`Standard`/`High` caps (`<= 3`), and mandatory-seam
+//!   keep-alive pins, the universe's own cell limit on every hardware tier, and mandatory-seam
 //!   `HoldPortalBarrier` / `ReleasePortalBarrier` fallback
 //! - `M4-16`: Real K1/TSL zero-MDL/MDX/TPC/TGA/TXI warm-plan census via `RecordingSource`
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bevy::prelude::World as BevyWorld;
+use bevy::prelude::{Mut, World as BevyWorld};
 use collision::UNIT;
 use sim::{
-    CellFrame, CellId, Command, Level, PortalSpec, Seat, StepReason, TickInput, Universe,
-    UniverseRecording, WorldConfig,
+    CellFrame, CellId, Command, FramePos, Level, PortalSpec, Seat, StepReason, TickInput, Universe,
+    UniverseMode, UniverseRecording, UniverseStep, WorldConfig,
 };
 use vfs::Game;
 
@@ -130,9 +130,15 @@ fn probe_m4_9_ja_action_presentation_continuity() -> Result<String, String> {
         .ok_or_else(|| "missing seat 0 player state".to_string())?
         .origin;
 
-    app_world
-        .resource_mut::<PresentedUniverse>()
-        .push_step(&step1, u.frames());
+    let present = |world: &mut BevyWorld, step: &UniverseStep, u: &Universe| {
+        world.resource_scope(|world, mut origin: Mut<RenderOrigin>| {
+            world
+                .resource_mut::<PresentedUniverse>()
+                .push_step(step, u.frames(), &mut origin);
+        });
+    };
+    present(&mut app_world, &step1, &u);
+    let place_before = FramePos::new(&u.frames()[&CellId(0)], pos_before.map(|c| c * UNIT));
 
     // Rehome avatar seamlessly across Cell 0 -> Cell 1 (elevation +64 units) and step.
     if !u.rehome_entity(avatar_id, CellId(0), CellId(1)) {
@@ -146,11 +152,12 @@ fn probe_m4_9_ja_action_presentation_continuity() -> Result<String, String> {
         .origin;
 
     // Ingest step 2, promote Cell 1 seamlessly, and verify cross-cell interpolation <= 1 cm!
+    present(&mut app_world, &step2, &u);
+    let place_after = FramePos::new(&u.frames()[&CellId(1)], pos_after.map(|c| c * UNIT));
     let promoted = {
-        let mut presented = app_world.resource_mut::<PresentedUniverse>();
-        presented.push_step(&step2, u.frames());
+        let presented = app_world.resource::<PresentedUniverse>();
         let interp_mid = presented
-            .interpolate_entity_metres(CellId(0), pos_before, CellId(1), pos_after, 0.5, CellId(1))
+            .interpolate_entity_metres(place_before, place_after, 0.5, CellId(1))
             .ok_or_else(|| "cross-cell interpolate_entity_metres returned None".to_string())?;
         // Convert pos_before into Cell 1 metres directly and check midpoint stays within 1 cm of trajectory.
         let xf = sim::frame_xform(u.frames(), CellId(0), CellId(1))
@@ -294,7 +301,7 @@ fn probe_m4_10_classic_rtwp_continuity() -> Result<String, String> {
     let mut presented = PresentedUniverse::default();
     let mut swap = make_scene_swap(12);
     let mut origin = RenderOrigin::default();
-    presented.push_step(&s2, u.frames());
+    presented.push_step(&s2, u.frames(), &mut origin);
     let _ = presented.promote_primary(CellId(1), Level::arena(), &mut swap, &mut origin);
     let _ = presented.promote_primary(CellId(0), Level::arena(), &mut swap, &mut origin);
     if swap.generation != 12 {
@@ -461,25 +468,13 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
 }
 
 /// `M4-17`: `StreamPolicy` 20x portal oscillation (0 thrash), hysteresis, keep-alive pins,
-/// Potato/Standard/High caps (`<= 3`), and mandatory-seam deterministic portal-barrier fallback.
+/// the universe's own cell limit on every hardware tier, and mandatory-seam deterministic
+/// portal-barrier fallback.
 fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String, String> {
-    // 1. HardwareBudget tier alignment (`H13`): Potato=1 default / 2 explicit, Standard=3, High=3.
     let gib = 1024u64 * 1024 * 1024;
     let potato = HardwareBudget::preset(StreamingTier::Potato, 8 * gib, 6 * gib, 4, None);
     let standard = HardwareBudget::preset(StreamingTier::Standard, 16 * gib, 12 * gib, 8, None);
     let high = HardwareBudget::preset(StreamingTier::High, 32 * gib, 24 * gib, 16, None);
-    if potato.max_active_cells != 1
-        || potato.max_active_cells_for(false) != 1
-        || potato.max_active_cells_for(true) != 2
-        || standard.max_active_cells != 3
-        || high.max_active_cells != 3
-    {
-        return Err(format!(
-            "M4-17: HardwareBudget max_active_cells mismatch (potato={}, standard={}, high={})",
-            potato.max_active_cells, standard.max_active_cells, high.max_active_cells
-        ));
-    }
-
     let discrete_gpu = GpuStreamingClass::from_adapter(
         GpuDeviceClass::Discrete,
         Some(8 * gib),
@@ -492,12 +487,15 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         None,
     );
 
-    // 2. 20x portal seam oscillation under BOTH Standard (3-cell) and Potato explicit (2-cell).
-    for (label, budget, multi_explicit, expected_cap) in [
-        ("Standard", &standard, true, 3u8),
-        ("Potato-2cell", &potato, true, 2u8),
+    // 1. 20x portal seam oscillation. The machine does not change how many cells there are.
+    for (label, budget, expected_cap) in [
+        ("Potato", &potato, 3u8),
+        ("Standard", &standard, 3u8),
+        ("Standard-2cell", &standard, 2u8),
+        ("High", &high, 3u8),
     ] {
-        let cfg = StreamPolicyConfig::from_budget(budget, &discrete_gpu, multi_explicit);
+        let mode = UniverseMode::multi_cell(expected_cap);
+        let cfg = StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu);
         if cfg.max_active_cells != expected_cap {
             return Err(format!(
                 "M4-17/{label}: expected cap {expected_cap}, got {}",
@@ -632,7 +630,7 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
         }
     }
 
-    // 3. Mandatory-seam deterministic portal-barrier fallback (`S7`) when unready!
+    // 2. Mandatory-seam deterministic portal-barrier fallback (`S7`) when unready!
     let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
     policy.seed_active(CellId(0), CellKey::module(Game::Kotor1, "cell_0"), 0);
     let acts = policy.evaluate_tick(

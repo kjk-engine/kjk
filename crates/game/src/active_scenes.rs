@@ -977,6 +977,21 @@ impl RenderOrigin {
         self.generation = self.generation.wrapping_add(1).max(1);
     }
 
+    /// Follows [`Self::frame`], whose own origin moved
+    /// (`sim::Universe::rebase_frame`). `way` leads from that frame as it was to
+    /// the frame as it is now. The render origin moves by the same distance, so
+    /// nothing that is drawn changes its place. This begins a new `epoch`,
+    /// because the consumers have no shift to apply. The light probes, whose
+    /// numbers count from the frame's origin, are lit anew.
+    pub fn follow_frame(&mut self, way: sim::RigidXform) {
+        for (mm, moved) in self.origin_mm.iter_mut().zip(way.delta_mm) {
+            *mm = mm.saturating_add(moved);
+        }
+        self.last_shift_mm = [0, 0, 0];
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
     /// Current origin in unshifted game-space metres (f64 for full precision),
     /// expressed in the root frame ([`Self::frame`]).
     pub fn origin_game_m_f64(&self) -> [f64; 3] {

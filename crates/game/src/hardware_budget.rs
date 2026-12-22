@@ -100,10 +100,6 @@ pub struct HardwareBudget {
     /// M3 maximum simultaneously resident render cells (1 lit primary + N-1
     /// hidden dormant cells): `1` Potato, `2` Standard, `3` High.
     pub max_resident_render_cells: usize,
-    /// M4 maximum simultaneously active sim cells in `UniverseMode::MultiCell`
-    /// (`H13`): `1` Potato (default safe cap; `2` when explicitly testing
-    /// multi-cell via `max_active_cells_for(true)`), `3` Standard, `3` High.
-    pub max_active_cells: u8,
 }
 
 /// Adapter class reported by the active render device (`RenderAdapterInfo`).
@@ -372,23 +368,20 @@ impl HardwareBudget {
             upload_us,
             upload_bytes,
             max_resident_render_cells,
-            max_active_cells,
         ) = match tier {
-            StreamingTier::Potato => (0, 512 * MIB as usize, 750, 4 * MIB as usize, 1, 1),
+            StreamingTier::Potato => (0, 512 * MIB as usize, 750, 4 * MIB as usize, 1),
             StreamingTier::Standard => (
                 192 * MIB as usize,
                 1536 * MIB as usize,
                 1500,
                 8 * MIB as usize,
                 2,
-                3,
             ),
             StreamingTier::High => (
                 512 * MIB as usize,
                 2560 * MIB as usize,
                 1500,
                 8 * MIB as usize,
-                3,
                 3,
             ),
         };
@@ -416,7 +409,6 @@ impl HardwareBudget {
             upload_budget_bytes_throttled: 2 * MIB as usize,
             rt_room_chunks_per_frame: 1,
             max_resident_render_cells,
-            max_active_cells,
         }
     }
 
@@ -453,7 +445,6 @@ impl HardwareBudget {
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
                 max_resident_render_cells: 1,
-                max_active_cells: 1,
             },
             StreamingTier::Standard => HardwareBudget {
                 tier,
@@ -478,7 +469,6 @@ impl HardwareBudget {
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
                 max_resident_render_cells: 2,
-                max_active_cells: 3,
             },
             StreamingTier::High => HardwareBudget {
                 tier,
@@ -503,26 +493,7 @@ impl HardwareBudget {
                 upload_budget_bytes_throttled: 2 * MIB as usize,
                 rt_room_chunks_per_frame: 1,
                 max_resident_render_cells: 3,
-                max_active_cells: 3,
             },
-        }
-    }
-
-    /// Effective M4 active-cell cap (`H13`):
-    /// - `Potato` defaults to `1` so classic single-cell hardware pays zero
-    ///   dual-cell overhead, and allows `2` when explicitly running an opt-in
-    ///   multi-cell world/test profile (`multi_cell_explicit = true`).
-    /// - `Standard` and `High` cap at `3`.
-    pub const fn max_active_cells_for(&self, multi_cell_explicit: bool) -> u8 {
-        match self.tier {
-            StreamingTier::Potato => {
-                if multi_cell_explicit {
-                    2
-                } else {
-                    1
-                }
-            }
-            StreamingTier::Standard | StreamingTier::High => 3,
         }
     }
 
@@ -659,19 +630,10 @@ pub fn verify_invariants() -> Result<(), String> {
                 return Err(format!("budget out of range for {gib}GiB/{cores}c"));
             }
             if b.tier == StreamingTier::Potato
-                && (b.bg_workers != 1
-                    || b.speculative_exits
-                    || b.speculative_render
-                    || b.max_active_cells != 1)
+                && (b.bg_workers != 1 || b.speculative_exits || b.speculative_render)
             {
                 return Err(format!(
                     "Potato tier invariant failed for {gib}GiB/{cores}c: {b:?}"
-                ));
-            }
-            if b.max_active_cells < 1 || b.max_active_cells > 3 {
-                return Err(format!(
-                    "max_active_cells out of range for {gib}GiB/{cores}c: {}",
-                    b.max_active_cells
                 ));
             }
             if cores <= 4

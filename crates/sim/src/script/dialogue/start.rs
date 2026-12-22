@@ -25,10 +25,11 @@ impl Step<'_> {
         // A player's use starts their own conversation, its listener their
         // body; the game's, or a cutscene's, holds every seat, its listener
         // the PC (R1, R2). One with someone else as its PC (two others
-        // talking) is neither.
+        // talking) is neither. Where time never stops, it is the PC's own.
         let (mains, lent) = (self.view.main_characters(&self.state.party), self.lent());
         let private = self.view.seat_of(start.asker).is_some() && !cutscene(dlg);
-        let party = !private && party_pc(&mains, lent, start.pc);
+        let runs_on = self.state.time_runs_on;
+        let party = !runs_on && !private && party_pc(&mains, lent, start.pc);
         let listener = if private { start.asker } else { start.pc };
         self.state.talk.user = Some(listener);
         if !start.bark && private && self.join(&start) {
@@ -224,6 +225,7 @@ impl Step<'_> {
             until_ms: now,
             listener,
             party,
+            runs_on,
             locked: party || story_abort(library, dlg),
             lock_turn: self.state.lock_turn.iter().copied().map(ObjectId).collect(),
             lock_head: self.state.lock_head.iter().copied().map(ObjectId).collect(),

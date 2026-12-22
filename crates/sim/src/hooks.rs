@@ -75,6 +75,9 @@ pub struct Hooks {
     /// Lifetime (`entity` / `area` / `game`) of registered mod components keyed by
     /// `(mod_index, local_index)` (Phase F). Absent entries default to `Entity`.
     pub component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
+    /// Where the rows of these components store places, by `(mod_index,
+    /// local_index)`. A component without an entry does not say.
+    pub component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
     /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
     pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
@@ -165,6 +168,8 @@ impl Hooks {
         self.components.retain(|c| !is_builtin_u32(c.mod_index));
         self.component_lifetimes
             .retain(|&(idx, _), _| !is_builtin_u32(idx));
+        self.component_places
+            .retain(|&(idx, _), _| !is_builtin_u32(idx));
         self.pause_actions
             .retain(|&(idx, _)| !combat_api::is_builtin_index(idx));
         self.mod_settings.retain(|s| !is_builtin_u32(s.mod_index));
@@ -199,6 +204,7 @@ impl Hooks {
                     .retain(|spec| u32::from(spec.mod_index) != stale);
                 self.components.retain(|c| c.mod_index != stale);
                 self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
+                self.component_places.retain(|&(idx, _), _| idx != stale);
                 self.pause_actions
                     .retain(|&(idx, _)| u32::from(idx) != stale);
                 self.mod_settings.retain(|s| s.mod_index != stale);
@@ -238,6 +244,9 @@ impl Hooks {
                         .entry((mod_index_u32, comp.local_index))
                         .or_insert(comp.lifetime);
                 }
+                self.component_places
+                    .entry((mod_index_u32, comp.local_index))
+                    .or_insert_with(|| comp.places.clone());
             }
             for &tag in &desc.pause_action_tags {
                 self.pause_actions.insert((mod_index_u16, tag));

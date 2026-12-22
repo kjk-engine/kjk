@@ -96,6 +96,7 @@ fn dummy_conversation(
         listener: ObjectId(listener.0),
         joined: joined.into_iter().map(|s| ObjectId(s.0)).collect(),
         party,
+        runs_on: false,
         locked: false,
         asking: ObjectId::INVALID,
         waits_for: ObjectId::INVALID,

@@ -26,6 +26,7 @@ pub mod muzzle;
 pub mod notice;
 pub mod object;
 pub mod party;
+pub mod rebase;
 pub mod saber;
 pub mod shared_sections;
 pub mod skeleton;
