@@ -321,6 +321,11 @@ const SOFT_PARTICLES_BIT: u32 = 64u;
 const RT_DIRECT_BIT: u32 = 128u;
 const RT_GI_BIT: u32 = 256u;
 const RT_REFLECTIONS_BIT: u32 = 512u;
+// The light of a room's lamps on a character (`character_lamp_limit`), as
+// linear light: up to the first number it is kept whole, and it never passes
+// the second. A texture shows its own colour at 1.
+const CHAR_LAMPS_FULL: f32 = 1.0;
+const CHAR_LAMPS_MOST: f32 = 1.5;
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
 const DDGI_NEAR_DIM_Z: u32 = 16u;
