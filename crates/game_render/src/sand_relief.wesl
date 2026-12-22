@@ -328,6 +328,64 @@ fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     return w + ray * max(behind, 0.0);
 }
 
+// `sand_ripple` at `p`, and its slope along and across the wind.
+fn sand_ripple_slope(p: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(sand_ripples));
+    let q = p * ground.sand_field.z + 0.5 * vec2<f32>(size);
+    let c = round(q);
+    let u = q - c;
+    let wx = sand_spline(u.x);
+    let wy = sand_spline(u.y);
+    let dx = vec3<f32>(u.x - 0.5, -2.0 * u.x, u.x + 0.5);
+    let dy = vec3<f32>(u.y - 0.5, -2.0 * u.y, u.y + 0.5);
+    var raw = 0.0;
+    var grade = vec2<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 3; j++) {
+            let at = clamp(vec2<i32>(c) + vec2<i32>(i - 1, j - 1), vec2<i32>(0), size - 1);
+            let h = f32(textureLoad(sand_ripples, at, 0).r) * ground.sand_field.w;
+            raw += wx[i] * wy[j] * h;
+            grade += vec2<f32>(dx[i] * wy[j], wx[i] * dy[j]) * h;
+        }
+    }
+    grade *= ground.sand_field.z;
+    let s = ground.sand_shape.x;
+    let z = clamp((raw - 0.008 * s) / (0.036 * s), 0.0, 1.0);
+    let lip = clamp((z - 0.85) / 0.15, 0.0, 1.0);
+    let bent = select(1.0, 1.0 - 0.6666667 * (1.0 - 2.0 * z) - ground.sand_shape.y * 6.0 * lip * (1.0 - lip) / (0.0054 * s), z > 0.0 && z < 1.0);
+    let height = raw - 0.024 * s * z * (1.0 - z) - ground.sand_shape.y * lip * lip * (3.0 - 2.0 * lip);
+    let a = 5.1 * p.y + 7.0 * p.x;
+    let b = 14.0 * p.y - 4.0 * p.x;
+    let phase = 84.0 * p.x + 2.4 * sin(a) + 0.76 * sin(b);
+    let turn = vec2<f32>(84.0 + 16.8 * cos(a) - 3.04 * cos(b), 12.24 * cos(a) + 10.64 * cos(b));
+    let back = smoothstep(0.015, 0.14, grade.x) * (1.0 - smoothstep(0.68, 0.97, z));
+    let wave = back * 0.5 * ground.sand_shape.z * (0.78 + 0.22 * sin(17.0 * p.x + 8.0 * p.y));
+    let along = phase - 0.26 * cos(phase);
+    return vec3<f32>(height + wave * sin(along), bent * grade + wave * cos(along) * (1.0 + 0.26 * sin(phase)) * turn);
+}
+
+// How near the camera the stored ripples' samples can be told apart, in
+// metres: closer than x the ripples are worked out in full, past y they come
+// from the maps alone.
+const SHARP_M: vec2<f32> = vec2<f32>(4.5, 6.0);
+
+// How much of the pixel at the world point `at` takes the ripples in full.
+fn sand_sharp(at: vec2<f32>) -> f32 {
+    return 1.0 - smoothstep(SHARP_M.x, SHARP_M.y, distance(at, view.world_position.xz));
+}
+
+// The ripples' height at `at` without a print, in full, and their slope along
+// world X and Z.
+fn sand_full(at: vec2<f32>) -> vec3<f32> {
+    let uv = sand_uv(at);
+    let keep = textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).y;
+    let kept = sand_kept(at, uv);
+    let ripple = sand_ripple_slope((uv - 0.5) / ground.sand_layer.z);
+    let flow = normalize(ground.hex_look.zw);
+    let game = flow * ripple.y + vec2<f32>(-flow.y, flow.x) * ripple.z;
+    return kept * vec3<f32>(mix(0.0099 * ground.sand_shape.x, ripple.x, keep), keep * vec2<f32>(game.x, -game.y));
+}
+
 // The boots' prints near the pixel (`sand_gather`), by record number. Every
 // stored height of the pixel then looks at these alone.
 var<private> near_prints: array<u32, 8>;
@@ -391,7 +449,10 @@ fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
 
 // `sand_at` from the maps and the gathered prints.
 fn sand_quick(at: vec2<f32>) -> f32 {
-    let h = sand_stored(at);
+    var h = sand_stored(at);
+    if near_count > 0u && sand_sharp(at) > 0.0 {
+        h.x = sand_full(at).x;
+    }
     if near_count == 0u || h.x <= 0.0 {
         return h.x + h.y;
     }
@@ -568,7 +629,11 @@ fn sand_crest(at: vec2<f32>) -> f32 {
     if !STORED_HEIGHTS {
         return sand_pressed(vec2<f32>(at.x, -at.y));
     }
-    let h = sand_stored(at).x;
+    var h = sand_stored(at).x;
+    let sharp = sand_sharp(at);
+    if sharp > 0.0 {
+        h = mix(h, sand_full(at).x, sharp);
+    }
     if near_count == 0u || h <= 0.0 {
         return h;
     }
@@ -628,12 +693,20 @@ fn sand_normal(p: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
     let aside = vec2<f32>(-ahead.y, ahead.x);
     let da = clamp(0.5 * run, SLOPE_M, 0.030);
     let ds = clamp(0.5 * pixel, SLOPE_M, 0.030);
-    let ga = (sand_lit(p - ahead * da) - sand_lit(p + ahead * da)) / (2.0 * da);
-    let gs = (sand_lit(p - aside * ds) - sand_lit(p + aside * ds)) / (2.0 * ds);
-    let slope = vec3<f32>(ga * ahead.x + gs * aside.x, 0.0, ga * ahead.y + gs * aside.y);
     let wide = vec2<f32>(0.16, 0.0);
     let broad = vec3<f32>(sand_lit_swell(p - wide) - sand_lit_swell(p + wide), 0.0,
         sand_lit_swell(p - wide.yx) - sand_lit_swell(p + wide.yx)) / 0.32;
+    let sharp = select(0.0, sand_sharp(p), STORED_HEIGHTS);
+    var slope = vec3<f32>(0.0);
+    if sharp < 1.0 || near_count > 0u {
+        let ga = (sand_lit(p - ahead * da) - sand_lit(p + ahead * da)) / (2.0 * da);
+        let gs = (sand_lit(p - aside * ds) - sand_lit(p + aside * ds)) / (2.0 * ds);
+        slope = vec3<f32>(ga * ahead.x + gs * aside.x, 0.0, ga * ahead.y + gs * aside.y);
+    }
+    if sharp > 0.0 && near_count == 0u {
+        let full = sand_full(p).yz;
+        slope = mix(slope, broad - vec3<f32>(full.x, 0.0, full.y), sharp);
+    }
     return normalize(n + mix(broad, slope, sand_resolved(p)) * n.y);
 }
 
@@ -720,6 +793,10 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     var rested: f32;
     if STORED_HEIGHTS {
         rested = sand_stored(at).x;
+        let sharp = sand_sharp(at);
+        if sharp > 0.0 {
+            rested = mix(rested, sand_full(at).x, sharp);
+        }
         surface = rested;
         if near_count > 0u && rested > 0.0 {
             surface = sand_trodden(at, rested);

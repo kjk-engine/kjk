@@ -800,7 +800,15 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let along = vec2<f32>(dot(dy, wind), dot(dy, side));
     var bare_field: vec3<f32>;
     if STORED_SLOPES {
-        bare_field = sand_drifted(local, across, along) * vec3<f32>(1.0/tall,1.0,1.0);
+        // Where a pixel is smaller than the map's texel the field is read in full.
+        let fine_share = 1.0 - smoothstep(0.012, 0.020, width);
+        if fine_share < 1.0 {
+            bare_field = sand_drifted(local, across, along);
+        }
+        if fine_share > 0.0 {
+            bare_field = mix(bare_field, sand_deposit(local), fine_share);
+        }
+        bare_field *= vec3<f32>(1.0/tall,1.0,1.0);
     } else {
         bare_field = (sand_deposit(local) + sand_deposit(local + spread) + sand_deposit(local - spread))
             * vec3<f32>(1.0/tall,1.0,1.0) / 3.0;
