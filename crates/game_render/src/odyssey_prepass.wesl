@@ -14,7 +14,7 @@ import bevy_pbr::prepass::io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_trace};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_trace, sand_tilt};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -210,7 +210,11 @@ struct SandOut {
 }
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SandOut {
+@if(NORMAL_PREPASS) {
+    let bed = sand_tilt(sand_bed(in.world_position.xyz), in.world_normal);
+} @else {
     let bed = sand_bed(in.world_position.xyz);
+}
     let point = sand_trace(in.world_position.xyz, bed);
     cut(in, front);
     var out: SandOut;

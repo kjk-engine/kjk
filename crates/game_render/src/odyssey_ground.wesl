@@ -431,7 +431,8 @@ fn ground_surface_at(
         // Keep the veil thin: any more of it smears the ripples of the
         // middle distance into streaks.
         sand_air = 0.17*sand_air + 0.45*(0.32*(divide.y+0.38*divide.x)
-            + 0.074+0.077*sand_summit)*scour*(1.0-smoothstep(0.15,0.66,eye.y));
+            + 0.074+0.077*sand_summit)*scour*(1.0-smoothstep(0.15,0.66,eye.y))
+            * (1.0-0.9*smoothstep(0.02,0.30,sand_shelter));
 
 }
     return out;

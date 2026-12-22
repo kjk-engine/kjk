@@ -4639,6 +4639,12 @@ impl Material for OdysseyMaterial {
             }
             if key.sand_relief {
                 fragment.shader_defs.push("SAND_RELIEF".into());
+                // The prepass has the mesh's normals only when it draws
+                // normals. Both passes must trace over the same tilt, or the
+                // sand fails this pass's depth test and shows holes.
+                if mesh_key.contains(bevy::pbr::MeshPipelineKey::NORMAL_PREPASS) {
+                    fragment.shader_defs.push("SAND_SMOOTH_TILT".into());
+                }
             }
             if key.rock_wall {
                 fragment.shader_defs.push("ROCK_WALL".into());

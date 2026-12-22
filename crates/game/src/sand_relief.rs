@@ -479,7 +479,7 @@ impl SandFloor<'_> {
         let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
         (
             size * down * down * (0.70 + 0.30 * down),
-            (1.0 - size * (0.06 + 0.10 * fall)) * (1.0 - 0.70 * bare),
+            (1.0 - size * (0.06 + 0.10 * fall)) * (1.0 - 0.45 * bare),
         )
     }
 

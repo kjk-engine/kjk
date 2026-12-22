@@ -215,6 +215,18 @@ fn sand_bed(w: vec3<f32>) -> vec3<f32> {
     return normalize(select(-n, n, n.y >= 0.0) + vec3<f32>(0.0, 1e-12, 0.0));
 }
 
+// The floor's tilt under a pixel: the mesh's smooth normal where it lies near
+// the face's own. It runs on across the edge between two faces, where the
+// faces' own planes would cut the ripples in two.
+fn sand_tilt(bed: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let size = dot(normal, normal);
+    if size < 1.0e-6 {
+        return bed;
+    }
+    let smooth_up = normal * inverseSqrt(size) * select(-1.0, 1.0, normal.y >= 0.0);
+    return normalize(mix(bed, smooth_up, smoothstep(0.90, 0.96, dot(bed, smooth_up))));
+}
+
 // The point the camera sees on the sand through the face's point `w`: the
 // view ray marched down from the top of the slab to its first crossing of
 // the sand, which is then halved eight times.
@@ -262,7 +274,7 @@ fn sand_resolved(p: vec2<f32>) -> f32 {
     let high = max(view.world_position.y - sand_eye_floor, 0.15);
     let run = pixel * length(vec2<f32>(range, high)) / high;
     let across = max(run * abs(dot(away, wind)) / range, pixel);
-    return 1.0 - smoothstep(0.022, 0.062, across);
+    return 1.0 - smoothstep(0.019, 0.054, across);
 }
 
 // The sand's normal at a world point seen from above, over the face `n`.

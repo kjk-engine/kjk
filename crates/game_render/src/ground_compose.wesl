@@ -437,7 +437,7 @@ fn sand_train(run: f32, spacing: f32, size: f32) -> vec3<f32> {
     // would step up and down there.
     let slip = size * smoothstep(0.0, 0.04, fall) * (1.0 - smoothstep(0.05, 0.92, fall));
     return vec3<f32>(size * down * down * (0.70 + 0.30 * down),
-        (1.0 - size * mix(0.06, 0.16, fall)) * (1.0 - 0.70 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
+        (1.0 - size * mix(0.06, 0.16, fall)) * (1.0 - 0.45 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
 }
 
 // Where the swells stand along and across the wind.
@@ -625,7 +625,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.026,0.068,span))*floor_share;
+    let resolve = (1.0 - smoothstep(0.023,0.060,span))*floor_share;
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -709,13 +709,13 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let tongue = sand_noise(p*vec2<f32>(0.075,0.31)+0.4*bend);
     let reach = smoothstep(0.004,0.023,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
     // The low swells (`sand_form`) stand at most ten centimetres high. They
-    // are lit as slopes ten to twenty-five times as steep, the high ones the
+    // are lit as slopes ten to twenty times as steep, the high ones the
     // steepest, by the suns' true directions. They
     // lie down on steep ground and behind the wrecks.
     let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
     let swell_share = select(0.0,1.0,ground.sand_shape.w > 0.0)*basin*(1.0-smoothstep(0.9,2.6,span));
     let reach_m = clamp(0.5*span,0.03,0.6);
-    let swell_grade = swell_share*(1.15+1.30*form.z)/(2.0*reach_m)*vec2<f32>(
+    let swell_grade = swell_share*(1.15+0.95*form.z)/(2.0*reach_m)*vec2<f32>(
         sand_form(local+vec2<f32>(reach_m,0.0)).x-sand_form(local-vec2<f32>(reach_m,0.0)).x,
         sand_form(local+vec2<f32>(0.0,reach_m)).x-sand_form(local-vec2<f32>(0.0,reach_m)).x);
     sand_shelter = swell_share*form.z;

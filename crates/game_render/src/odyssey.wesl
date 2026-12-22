@@ -47,7 +47,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
 @if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, dune_direction};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_swell, sand_trace};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_swell, sand_tilt, sand_trace};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
 };
@@ -3818,7 +3818,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 // The sand is drawn where the trace through the face meets it
 // (`sand_relief.wesl`), at that point's depth, as the prepass wrote it.
 fn sand_seen(in: VertexOutput) -> VertexOutput {
+    // The prepass has to find the same point, so this takes the same tilt.
+@if(SAND_SMOOTH_TILT) {
+    let bed = sand_tilt(sand_bed(in.world_position.xyz), in.world_normal);
+} @else {
     let bed = sand_bed(in.world_position.xyz);
+}
     sand_base = bed;
     let terrain = safe_normalize(in.world_normal,bed);
     let land = select(bed,terrain,terrain.y>0.1);
