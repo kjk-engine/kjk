@@ -4642,9 +4642,14 @@ fn encode_entity_cold(entity: &EntityState, out: &mut Writer) {
     }
 }
 
+/// For how many entities `decode_entities` makes room before it has read them.
+const MOST_AT_ONCE: u32 = 512;
+
 fn decode_entities(input: &mut Reader, ids_end: u32) -> Result<Vec<EntityState>, DecodeError> {
     let count = input.u32()?;
-    let mut entities: Vec<EntityState> = Vec::new();
+    // An entity takes almost 7 kB, and a client keeps the last snapshots, so
+    // the list has no room that it does not need. The count can be a lie.
+    let mut entities: Vec<EntityState> = Vec::with_capacity(count.min(MOST_AT_ONCE) as usize);
     for _ in 0..count {
         let entity = decode_entity(input, entities.last(), ids_end)?;
         entities.push(entity);

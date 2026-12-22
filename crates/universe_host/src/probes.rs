@@ -8,7 +8,7 @@ mod rig;
 mod sessions;
 mod times;
 
-use std::thread;
+use std::{iter, sync::Mutex, thread};
 
 use net::probes::{Group, Probes};
 
@@ -20,33 +20,59 @@ pub type Session = (&'static str, fn(&mut Probes));
 
 /// The groups of probes in this crate, for `kjk net probes`.
 pub fn groups() -> Vec<Group> {
-    vec![("sessions with cells", || play(&sessions()))]
+    vec![
+        ("sessions with cells", || play(&sessions())),
+        ("a crowd with cells", || play(&[limits::CROWD])),
+    ]
 }
 
-/// Every session.
+/// Every session but the one with a crowd.
 pub fn sessions() -> Vec<Session> {
     [sessions::SESSIONS, changes::SESSIONS, limits::SESSIONS].concat()
 }
 
-/// Plays `sessions` at the same time, each on its own thread.
+/// How many sessions play at the same time. Each keeps the last worlds of its
+/// host to compare them with the clients' snapshots, and the largest needs
+/// 3 GB for them.
+const AT_ONCE: usize = 2;
+
+/// Plays `sessions`, [`AT_ONCE`] at a time. The checks are in the order of
+/// `sessions`.
 pub fn play(sessions: &[Session]) -> Probes {
-    let mut all = Probes::default();
-    thread::scope(|scope| {
-        let threads: Vec<_> = (sessions.iter())
-            .map(|(_, session)| {
-                scope.spawn(move || {
-                    let mut probes = Probes::default();
-                    session(&mut probes);
-                    probes
-                })
-            })
-            .collect();
-        for ((name, _), thread) in sessions.iter().zip(threads) {
-            match thread.join() {
-                Ok(probes) => all.extend(probes),
-                Err(_) => all.check(name, "the session ends", false, "it panicked".into()),
-            }
-        }
+    let waiting = Mutex::new(sessions.iter().enumerate());
+    let next = || waiting.lock().expect("no session panics here").next();
+    let mut played: Vec<_> = thread::scope(|scope| {
+        let play_some = || {
+            let some = iter::from_fn(next).map(|(at, (_, session))| (at, play_one(*session)));
+            some.collect::<Vec<_>>()
+        };
+        let threads: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(play_some)).collect();
+        let done = threads.into_iter().map(|thread| thread.join());
+        done.flat_map(|some| some.expect("no session panics here"))
+            .collect()
     });
+    played.sort_by_key(|(at, _)| *at);
+    let mut all = Probes::default();
+    for (at, probes) in played {
+        match probes {
+            Some(probes) => all.extend(probes),
+            None => all.check(
+                sessions[at].0,
+                "the session ends",
+                false,
+                "it panicked".into(),
+            ),
+        }
+    }
     all
+}
+
+/// The checks of one session, or `None` when it panicked.
+fn play_one(session: fn(&mut Probes)) -> Option<Probes> {
+    let thread = thread::spawn(move || {
+        let mut probes = Probes::default();
+        session(&mut probes);
+        probes
+    });
+    thread.join().ok()
 }

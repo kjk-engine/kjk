@@ -87,8 +87,9 @@ impl ClientCells {
         *self.errors.entry(what).or_default() += 1;
     }
 
-    /// Takes a cell into the set, or its new portals.
-    pub fn activate(&mut self, now: NetTime, told: CellActivate) {
+    /// Takes a cell into the set, or its new portals. The client keeps `ring`
+    /// snapshots of it.
+    fn activate(&mut self, now: NetTime, told: CellActivate, ring: usize) {
         let here = self.cells.get_mut(&told.cell);
         let epoch = here.as_ref().map(|cell| cell.ring.epoch());
         if let Some(cell) = here.filter(|_| told.only_portals(epoch)) {
@@ -98,7 +99,7 @@ impl ClientCells {
         let cell = ClientCell {
             frame: told.frame,
             portals: told.portals,
-            ring: ClientRing::new(told.epoch, CELL_RING),
+            ring: ClientRing::new(told.epoch, ring),
             join: CellJoin::new(told.epoch),
             parts: Assembly::default(),
             commands: BTreeMap::new(),
@@ -278,9 +279,9 @@ struct Classic {
 }
 
 impl Classic {
-    fn new(epoch: u16) -> Classic {
+    fn new(epoch: u16, ring: usize) -> Classic {
         Classic {
-            ring: ClientRing::new(epoch, CLIENT_RING),
+            ring: ClientRing::new(epoch, ring),
             fragments: Fragments::default(),
             parts: Assembly::default(),
             commands: BTreeMap::new(),
@@ -323,6 +324,27 @@ pub enum Loads {
     WrongEpoch,
 }
 
+/// How many snapshots a client keeps of each form.
+#[derive(Debug, Clone, Copy)]
+pub struct Rings {
+    classic: usize,
+    cell: usize,
+}
+
+impl Rings {
+    /// As the game's client.
+    pub const GAME: Rings = Rings {
+        classic: CLIENT_RING,
+        cell: CELL_RING,
+    };
+    /// For a probe with many clients in one process: 64 clients that fight need
+    /// 9 GB for the rings of the game.
+    pub const SHORT: Rings = Rings {
+        classic: 24,
+        cell: 24,
+    };
+}
+
 enum Way {
     /// The packets that came before the handshake's end wait.
     Shaking(Box<handshake::Client>, Vec<Vec<u8>>),
@@ -339,6 +361,7 @@ pub struct CellClient {
     pub switched: bool,
     pub seat: Option<Seat>,
     pub loads: Loads,
+    pub rings: Rings,
     /// The client sends no frames with commands, as if its game stood still.
     pub silent: bool,
     /// The host's word on the whole session in the newest datagram.
@@ -371,6 +394,7 @@ impl CellClient {
             switched: false,
             seat: None,
             loads: Loads::After(0),
+            rings: Rings::GAME,
             silent: false,
             universe: UniversePart::default(),
             prepared: Vec::new(),
@@ -501,7 +525,7 @@ impl CellClient {
         match message {
             Message::Welcome(welcome) => {
                 self.seat = Some(welcome.seat);
-                self.classic = Some(Classic::new(welcome.epoch));
+                self.classic = Some(Classic::new(welcome.epoch, self.rings.classic));
             }
             Message::Level(_) | Message::Lobby { .. } | Message::SaveCopy(_) => {}
             Message::Snapshot(payload) => self.rebuild_classic(&Payload::read(payload)),
@@ -509,7 +533,7 @@ impl CellClient {
             Message::CellPrepare(prepare) => self.prepared.push(prepare),
             Message::CellActivate(told) => {
                 let (cell, adopt) = (told.cell, told.adopt);
-                self.cells.activate(now, *told);
+                self.cells.activate(now, *told, self.rings.cell);
                 self.switched = true;
                 if adopt {
                     self.adopt(cell);
@@ -544,7 +568,7 @@ impl CellClient {
                 };
                 self.switched = false;
                 self.history.clear();
-                self.classic = Some(Classic::new(epoch));
+                self.classic = Some(Classic::new(epoch, self.rings.classic));
             }
             message => self.notices.push((now, None, words(&message))),
         }

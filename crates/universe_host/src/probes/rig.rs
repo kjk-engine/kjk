@@ -14,8 +14,9 @@ use collision::trig::atan2_deg;
 use net::codec::{CellRebuilt, CellState};
 use net::netem::{Conditions, Shaper};
 use net::probes::Probes;
-use net::session::cells_client::{CellClient, Made, Past};
+use net::session::cells_client::{CellClient, Made, Past, Rings};
 use net::session::cells_msg::CellPlace;
+use net::session::cells_rows::MAX_STATE_AGE;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
@@ -36,9 +37,9 @@ const FRAME_US: u64 = 8_000;
 /// A client's commands arrive this many ticks before their tick on a link
 /// without jitter.
 const LEAD: u64 = 3;
-/// How many ticks of its world the host's past has. A row is never sent from an
-/// older state.
-const PAST: u64 = 2_000;
+/// How many ticks of its world the host's past has. A row whose state is older
+/// is a fault.
+const PAST: u64 = 4 * MAX_STATE_AGE;
 /// How near a character comes to the place where it goes, in sim units.
 const NEAR: f32 = 6.0;
 /// The distance between the lanes in which the characters walk, in sim units.
@@ -526,8 +527,13 @@ impl Rig {
     pub fn join(&mut self) -> usize {
         let at = self.guests.len();
         let number = at as u32 + 1;
+        let mut client = CellClient::connect(self.now, number.into());
+        let is_crowd = self.server.seats() > 16;
+        if is_crowd {
+            client.rings = Rings::SHORT;
+        }
         self.guests.push(Guest {
-            client: CellClient::connect(self.now, number.into()),
+            client,
             peer: Peer::Local(number),
             up: Shaper::new(self.link, u64::from(number) * 2),
             down: Shaper::new(self.link, u64::from(number) * 2 + 1),
@@ -539,10 +545,12 @@ impl Rig {
             classic_at: None,
             frame_at: self.now,
             made: 0,
-            compares_every: match self.server.seats() {
-                _ if !self.compares => u32::MAX,
-                0..=16 => 1,
-                _ => 8,
+            compares_every: if !self.compares {
+                u32::MAX
+            } else if is_crowd {
+                8
+            } else {
+                1
             },
             compared: 0,
             waited: 0,

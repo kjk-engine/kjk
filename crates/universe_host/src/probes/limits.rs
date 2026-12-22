@@ -20,9 +20,11 @@ use super::rig::{Rig, Setup, begins, change_world};
 use super::sessions::{A, B, C, two_and_one};
 
 /// Every session of this file with its name.
+/// It needs more than 4 GB for its 64 clients, so it plays alone.
+pub const CROWD: Session = ("64 players who fight", crowd);
+
 pub const SESSIONS: &[Session] = &[
     ("a hostile client", hostile),
-    ("64 players who fight", crowd),
     ("the highest rate of a player", highest_rate),
     ("characters cross while many rows wait", many_rows),
     ("32 characters cross together", cross_together),
