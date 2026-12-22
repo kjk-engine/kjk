@@ -17,6 +17,7 @@ game.workspace = true
 game_render.workspace = true
 bevy.workspace = true
 console.workspace = true
+record.workspace = true
 vfs.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 

@@ -4084,6 +4084,7 @@ dependencies = [
  "console",
  "game",
  "game_render",
+ "record",
  "toml_edit",
  "vfs",
 ]

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
+use game_render::warmup::WarmupMesh;
 use game_render::water_falls::ReplacedEmitters;
 use kjk_game::area_builds::AreaBuilder;
 use kjk_game::heat_haze::HeatHazeMaterial;
@@ -90,7 +91,7 @@ impl Plugin for FiresPlugin {
                 (
                     follow.after(kjk_game::scene::SceneSpawn).run_if(changed),
                     tick,
-                    hang_air,
+                    hang_air.before(kjk_game::pipelines::WarmupStart),
                     face,
                 )
                     .chain(),
@@ -183,14 +184,16 @@ fn follow_file(mut now: ResMut<FiresNow>, mut seen: Local<Option<std::time::Syst
         *seen = None;
         return;
     };
-    let saved = std::fs::metadata(&fires.path)
-        .and_then(|m| m.modified())
-        .ok();
+    let Some(path) = fires.path.as_ref() else {
+        return;
+    };
+    let saved = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     if *seen == saved {
         return;
     }
     if seen.is_some() {
-        match file::again(&fires.path, &fires) {
+        let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        match read.and_then(|text| file::again(&text, &fires)) {
             Ok((places, glows)) => {
                 info!("fires: the file's looks are taken up again");
                 now.places = places;
@@ -263,6 +266,7 @@ fn hang_air(
             Transform::from_translation(middle),
             bevy::light::NotShadowCaster,
             SceneEntity,
+            WarmupMesh(&["heat_haze"]),
             HotAir,
         ));
     }

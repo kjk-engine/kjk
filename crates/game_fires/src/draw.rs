@@ -31,8 +31,8 @@ use bevy::render::render_resource::{
     ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, UniformBuffer, VertexState,
 };
-use bevy::render::settings::WgpuFeatures;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::settings::WgpuFeatures;
 use bevy::render::view::{
     ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
 };
@@ -184,7 +184,7 @@ struct Pipeline {
     fullscreen: FullscreenShader,
     march: CachedRenderPipelineId,
     ember_layout: BindGroupLayoutDescriptor,
-    ember: CachedRenderPipelineId,
+    ember: HashMap<TextureFormat, CachedRenderPipelineId>,
     lay: HashMap<TextureFormat, CachedRenderPipelineId>,
     smooth: Sampler,
     repeat: Sampler,
@@ -192,7 +192,10 @@ struct Pipeline {
 
 /// The pipeline that lays the fires over a view's own format.
 #[derive(Component)]
-struct LayPipeline(CachedRenderPipelineId);
+struct LayPipeline {
+    lay: CachedRenderPipelineId,
+    ember: CachedRenderPipelineId,
+}
 
 fn shader() -> Handle<Shader> {
     crate::SHADERS[0].handle()
@@ -290,34 +293,6 @@ fn init(
             ),
         ),
     );
-    let defs = vec![ShaderDefVal::from("FIRES_EMBERS")];
-    let ember = cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("fires_embers".into()),
-        layout: vec![ember_layout.clone()],
-        vertex: VertexState {
-            constants: Vec::new(),
-            shader: shader(),
-            shader_defs: defs.clone(),
-            entry_point: Some("speck_vertex".into()),
-            buffers: Vec::new(),
-        },
-        fragment: Some(FragmentState {
-            constants: Vec::new(),
-            shader: shader(),
-            shader_defs: defs,
-            entry_point: Some("speck".into()),
-            targets: vec![Some(ColorTargetState {
-                format: TextureFormat::Rgba16Float,
-                blend: over(BlendComponent {
-                    src_factor: BlendFactor::Zero,
-                    dst_factor: BlendFactor::SrcAlpha,
-                    operation: BlendOperation::Add,
-                }),
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        ..default()
-    });
     let linear = |mode: AddressMode| {
         device.create_sampler(&SamplerDescriptor {
             label: Some("fires"),
@@ -335,7 +310,7 @@ fn init(
         fullscreen: fullscreen.clone(),
         march,
         ember_layout,
-        ember,
+        ember: HashMap::new(),
         lay: HashMap::new(),
         smooth: linear(AddressMode::ClampToEdge),
         repeat: linear(AddressMode::Repeat),
@@ -384,9 +359,7 @@ fn upload(
             )
             .create_view(&TextureViewDescriptor::default())
     };
-    let sheet = |sheet: &Sheet, bytes: &[u8]| {
-        put(sheet.size, sheet.format, bytes)
-    };
+    let sheet = |sheet: &Sheet, bytes: &[u8]| put(sheet.size, sheet.format, bytes);
     card.volumes = fires
         .volumes
         .iter()
@@ -467,7 +440,12 @@ fn prepare(
     let pipeline = &mut *pipeline;
     for (entity, view) in &views {
         let format = view.target_format;
-        let id = *pipeline.lay.entry(format).or_insert_with(|| {
+        let blend = over(BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        });
+        let lay = *pipeline.lay.entry(format).or_insert_with(|| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("fires_lay".into()),
                 layout: vec![pipeline.lay_layout.clone()],
@@ -479,18 +457,40 @@ fn prepare(
                     entry_point: Some("lay".into()),
                     targets: vec![Some(ColorTargetState {
                         format,
-                        blend: over(BlendComponent {
-                            src_factor: BlendFactor::Zero,
-                            dst_factor: BlendFactor::One,
-                            operation: BlendOperation::Add,
-                        }),
+                        blend,
                         write_mask: ColorWrites::ALL,
                     })],
                 }),
                 ..default()
             })
         });
-        commands.entity(entity).insert(LayPipeline(id));
+        let ember = *pipeline.ember.entry(format).or_insert_with(|| {
+            let defs = vec![ShaderDefVal::from("FIRES_EMBERS")];
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("fires_embers".into()),
+                layout: vec![pipeline.ember_layout.clone()],
+                vertex: VertexState {
+                    constants: Vec::new(),
+                    shader: shader(),
+                    shader_defs: defs.clone(),
+                    entry_point: Some("speck_vertex".into()),
+                    buffers: Vec::new(),
+                },
+                fragment: Some(FragmentState {
+                    constants: Vec::new(),
+                    shader: shader(),
+                    shader_defs: defs,
+                    entry_point: Some("speck".into()),
+                    targets: vec![Some(ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                ..default()
+            })
+        });
+        commands.entity(entity).insert(LayPipeline { lay, ember });
     }
 }
 
@@ -633,8 +633,8 @@ fn pass(
     };
     let (Some(march), Some(ember), Some(lay)) = (
         compiled.render(&cache, pipeline.march),
-        compiled.render(&cache, pipeline.ember),
-        compiled.render(&cache, lay.0),
+        compiled.render(&cache, lay.ember),
+        compiled.render(&cache, lay.lay),
     ) else {
         return;
     };
@@ -676,16 +676,21 @@ fn pass(
     let longest = size.max_element().div_ceil(2).min(960) as f32;
     let shrink = longest / size.max_element() as f32;
     let half_size = (size.as_vec2() * shrink).round().as_uvec2().max(UVec2::ONE);
+    // The smoke is soft enough for three quarters of that.
+    let small = (half_size.as_vec2() * 0.75)
+        .round()
+        .as_uvec2()
+        .max(UVec2::ONE);
     let half = halves
         .entry(extracted.retained_view_entity)
         .or_insert_with(|| Half {
-            size: half_size,
-            view: half_picture(&device, half_size),
+            size: small,
+            view: half_picture(&device, small),
         });
-    if half.size != half_size {
+    if half.size != small {
         *half = Half {
-            size: half_size,
-            view: half_picture(&device, half_size),
+            size: small,
+            view: half_picture(&device, small),
         };
     }
 
@@ -715,7 +720,7 @@ fn pass(
             size.x as f32,
             size.y as f32,
         );
-        fire.half = Vec4::new(half_size.x as f32, half_size.y as f32, 0.0, 0.0);
+        fire.half = Vec4::new(small.x as f32, small.y as f32, 0.0, 0.0);
         let params = &mut card.params[*n];
         params.set(fire);
         params.write_buffer(&device, &queue);
@@ -828,13 +833,6 @@ fn pass(
             pass.set_bind_group(0, group, &[offset.offset]);
             pass.draw(0..36, 0..1);
         }
-        if !swarms.is_empty() {
-            pass.set_pipeline(ember);
-        }
-        for (group, count) in &swarms {
-            pass.set_bind_group(0, group, &[offset.offset]);
-            pass.draw(0..6, 0..*count);
-        }
     }
     {
         let mut pass = ctx
@@ -864,6 +862,24 @@ fn pass(
             to.y - from.y,
         );
         pass.draw(0..3, 0..1);
+        // The specks are finer than the smoke's picture, so they are drawn
+        // straight into the scene's.
+        if !swarms.is_empty() {
+            pass.set_pipeline(ember);
+            pass.set_viewport(
+                corner.x as f32,
+                corner.y as f32,
+                size.x as f32,
+                size.y as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(corner.x, corner.y, size.x, size.y);
+        }
+        for (group, count) in &swarms {
+            pass.set_bind_group(0, group, &[offset.offset]);
+            pass.draw(0..6, 0..*count);
+        }
     }
     time_span.end(ctx.command_encoder());
 }

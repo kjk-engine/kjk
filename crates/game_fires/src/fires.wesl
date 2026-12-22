@@ -53,7 +53,7 @@ struct Fire {
     fog: vec4<f32>,
     // The drawn part of the full picture in pixels: its corner and its size.
     bounds: vec4<f32>,
-    // xy the half picture's size.
+    // xy half the picture's size, which a speck's least width goes by.
     half: vec4<f32>,
 }
 
@@ -91,11 +91,9 @@ fn scene_z(pixel: vec2<f32>) -> f32 {
     return view.clip_from_view[3][2] / depth;
 }
 
+@if(!FIRES_EMBERS) {
 // The full picture's pixel whose depth a half-size pixel took.
 fn full_pixel(small: vec2<f32>) -> vec2<f32> {
-@if(FIRES_EMBERS) {
-    return embers.bounds.xy + floor(small * embers.bounds.zw / embers.half.xy);
-} @else {
     return fire.bounds.xy + floor(small * fire.bounds.zw / fire.half.xy);
 }
 }
@@ -103,7 +101,8 @@ fn full_pixel(small: vec2<f32>) -> vec2<f32> {
 @if(FIRES_EMBERS) {
 struct Speck {
     @builtin(position) clip: vec4<f32>,
-    @location(0) corner: vec2<f32>,
+    // Across it and along its way, and 1 for a spark drawn as a streak.
+    @location(0) corner: vec3<f32>,
     @location(1) @interpolate(flat) colour: vec4<f32>,
     // How far away it is along the view's axis.
     @location(2) @interpolate(flat) depth: f32,
@@ -117,6 +116,22 @@ fn random3(n: u32) -> vec3<f32> {
     return vec3<f32>(v & vec3<u32>(0xffffu)) / 65535.0;
 }
 
+// Where a speck is `age` seconds after it was born.
+fn speck_at(age: f32, first: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+    // The gas is fast at the fire and slows as it cools and the wind takes it.
+    let climb = embers.wind.w * (0.6 + 0.8 * r.z) * (1.0 - exp(-age * 0.55)) / 0.55;
+    let angle = r.x * 6.2831853;
+    let born = vec3<f32>(cos(angle), 0.0, sin(angle)) * sqrt(r.y) * embers.at.w;
+    let sway = age * 1.9 + first.z * 40.0;
+    let swirl = vec3<f32>(sin(sway * 1.3) + 0.5 * sin(sway * 3.1), 0.6 * sin(sway * 2.3), cos(sway * 1.1) + 0.5 * cos(sway * 2.7))
+        * embers.motion.y * min(age * 0.6, 1.0);
+    return embers.at.xyz + born + swirl + vec3<f32>(0.0, climb, 0.0)
+        + embers.wind.xyz * max(age - 0.8, 0.0);
+}
+
+// The seconds of its way that a glowing speck is drawn along.
+const TRAIL: f32 = 0.035;
+
 @vertex
 fn speck_vertex(@builtin(vertex_index) n: u32, @builtin(instance_index) id: u32) -> Speck {
     var out: Speck;
@@ -126,40 +141,51 @@ fn speck_vertex(@builtin(vertex_index) n: u32, @builtin(instance_index) id: u32)
     let r = random3(id * 977u + u32(floor(turns)) * 7919u);
     let share = fract(turns);
     let age = share * life * (0.6 + 0.4 * first.y);
-    // The gas is fast at the fire and slows as it cools and the wind takes it.
-    let climb = embers.wind.w * (0.6 + 0.8 * r.z) * (1.0 - exp(-age * 0.55)) / 0.55;
-    let angle = r.x * 6.2831853;
-    let born = vec3<f32>(cos(angle), 0.0, sin(angle)) * sqrt(r.y) * embers.at.w;
-    let sway = age * 1.9 + first.z * 40.0;
-    let swirl = vec3<f32>(sin(sway * 1.3) + 0.5 * sin(sway * 3.1), 0.6 * sin(sway * 2.3), cos(sway * 1.1) + 0.5 * cos(sway * 2.7))
-        * embers.motion.y * min(age * 0.6, 1.0);
-    let world = embers.at.xyz + born + swirl + vec3<f32>(0.0, climb, 0.0)
-        + embers.wind.xyz * max(age - 0.8, 0.0);
+    let head = speck_at(age, first, r);
+    // A glowing speck is a thin streak from near and a point from far away.
+    let point = embers.motion.z * (0.5 + first.z) * 0.5;
+    let pixel = 0.9 * max(distance(view.world_position, head), 0.1) / (view.clip_from_view[1][1] * embers.half.y);
+    let glows = max(embers.colour.r, max(embers.colour.g, embers.colour.b)) > 1.0;
+    let streak = select(0.0, 1.0 - smoothstep(0.8, 2.0, pixel / point), glows);
+    let trail = (head - speck_at(max(age - TRAIL, 0.0), first, r)) * streak;
+    let world = head - trail * 0.5;
     let to_eye = view.world_position - world;
     let away = max(length(to_eye), 0.1);
-    let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), to_eye) + vec3<f32>(1e-4, 0.0, 0.0));
-    let up = cross(to_eye / away, right);
+    let toward = to_eye / away;
+    // The way it flies as the eye sees it, or straight up when it hardly moves.
+    let across = trail - toward * dot(trail, toward);
+    let along = select(vec3<f32>(0.0, 1.0, 0.0), across, dot(across, across) > 1e-6);
+    let right = normalize(cross(along, toward) + vec3<f32>(1e-4, 0.0, 0.0));
+    let up = cross(toward, right);
     var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
-    out.corner = corners[min(n, 5u)];
+    out.corner = vec3<f32>(corners[min(n, 5u)], streak);
     // A speck smaller than a pixel is drawn a pixel wide and that much fainter.
-    let size = embers.motion.z * (0.5 + first.z) * 0.5;
-    let pixel = 0.9 * away / (view.clip_from_view[1][1] * embers.half.y);
-    let wide = max(size, pixel);
-    let share_of_pixel = min(size / wide, 1.0);
+    // Most streaks are fine, and a few are big.
+    let fine = embers.motion.z * (0.09 + 0.36 * pow(r.x, 7.0));
+    let wide = max(mix(point, fine, streak), pixel);
+    let share_of_pixel = min(point / wide, 1.0);
     let faint = share_of_pixel * share_of_pixel * (1.0 - smoothstep(45.0, 160.0, away) * 0.8);
-    let glimmer = 0.7 + 0.3 * sin(embers.motion.w * (9.0 + 8.0 * first.y) + first.x * 60.0);
-    let fade = smoothstep(0.0, 0.06, share) * (1.0 - smoothstep(0.45, 1.0, share));
-    out.colour = vec4<f32>(embers.colour.rgb * glimmer, embers.colour.w) * (fade * faint);
-    out.clip = view.clip_from_world * vec4<f32>(world + (right * out.corner.x + up * out.corner.y) * wide, 1.0);
+    let beat = embers.motion.w * (9.0 + 8.0 * first.y) + first.x * 60.0;
+    let glimmer = 0.7 + 0.3 * sin(beat) + 0.2 * streak * sin(beat * 2.7 + first.z * 9.0);
+    // A glowing speck reddens as it cools.
+    let cooled = mix(vec3<f32>(1.0), vec3<f32>(0.6, 0.3, 0.12), share * streak);
+    // Most streaks have dimmed long before their life is over.
+    let dims = mix(0.45, 0.1 + 0.5 * r.y * r.y, streak);
+    let fade = smoothstep(0.0, 0.06, share) * (1.0 - smoothstep(dims, mix(1.0, dims + 0.4, streak), share));
+    out.colour = vec4<f32>(embers.colour.rgb * cooled * glimmer, embers.colour.w) * (fade * faint);
+    out.clip = view.clip_from_world * vec4<f32>(world + right * out.corner.x * wide + up * out.corner.y * (wide + 0.5 * length(across) + 0.02 * streak), 1.0);
     out.depth = out.clip.w;
     return out;
 }
 
 @fragment
 fn speck(in: Speck) -> @location(0) vec4<f32> {
-    let round = saturate(1.0 - dot(in.corner, in.corner));
-    if round <= 0.0 || scene_z(full_pixel(floor(in.clip.xy))) < in.depth - 0.1 {
+    // A glowing speck has a bright head and thins out along its tail.
+    let ahead = in.corner.y * 0.5 + 0.5;
+    let at = vec2<f32>(in.corner.x / mix(1.0, 0.25 + 0.75 * ahead, in.corner.z), in.corner.y);
+    let round = saturate(1.0 - dot(at, at)) * mix(1.0, ahead * ahead, in.corner.z);
+    if round <= 0.0 || scene_z(in.clip.xy) < in.depth - 0.1 {
         discard;
     }
     return vec4<f32>(in.colour.rgb * round, 1.0 - in.colour.w * round);
@@ -328,6 +354,7 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let least = fire.cells.w * 0.9;
     var t = start + jitter * max(least, start * 0.006);
     var through = 1.0;
+    var shaded = 1.0;
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
     var depth = 0.0;
@@ -343,7 +370,9 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             t = max(min(edge.x, min(edge.y, edge.z)), t) + least * (0.05 + 0.9 * jitter);
             continue;
         }
-        let step = min(max(least, t * 0.006), max(end - t, 0.02));
+        // What lies behind thick smoke adds little, so the steps grow there.
+        let behind = 1.0 - through;
+        let step = min(max(least, t * 0.006) * (1.0 + 1.5 * behind * behind), max(end - t, 0.02));
         let gas = gas_at(p, a, b, share, t / fire.cells.w);
         if gas.smoke > 0.0 || gas.flame > 0.0 {
             let l0 = textureSampleLevel(light_tex, smooth_sampler,
@@ -355,10 +384,13 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             let sigma = gas.smoke * fire.play.w;
             // The baked light is too coarse for a billow's own shadow, so the
             // smoke a little nearer the suns shades it.
-            let toward = p + between_suns * (1.1 / fire.cells.w);
-            let shading = textureSampleLevel(smoke_tex, smooth_sampler,
-                in_sheet(toward, fire.cells.xyz, a, fire.across.x, fire.smoke_texel.xyz), 0.0).x;
-            let relief = exp(-shading * shading * fire.play.w * 0.9) * gas.open;
+            if through > 0.35 {
+                let toward = p + between_suns * (1.1 / fire.cells.w);
+                let shading = textureSampleLevel(smoke_tex, smooth_sampler,
+                    in_sheet(toward, fire.cells.xyz, a, fire.across.x, fire.smoke_texel.xyz), 0.0).x;
+                shaded = exp(-shading * shading * fire.play.w * 0.9);
+            }
+            let relief = shaded * gas.open;
             let light = (sun1 * l.x + sun2 * l.y) * relief + fire.sky.rgb * (l.z * gas.open)
                 + fire.glow.rgb * (l.w * flicker * gas.open);
             let gone = 1.0 - exp(-sigma * step);

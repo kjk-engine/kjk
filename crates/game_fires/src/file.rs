@@ -1,5 +1,5 @@
-//! An area's fires file, `fires/<module>.toml` in a mod folder, and the
-//! volumes it names. The latest mod in the load order that has the file wins.
+//! An area's fires file, `fires/<module>.toml` in a mod, and the volumes
+//! it names. The latest mod in the load order that has the file wins.
 //!
 //! `[[volume]]` is one burning place: `file` names its volume beside the
 //! fires file, and the other keys set how it is drawn (`Look`). A volume made
@@ -16,12 +16,14 @@
 //! each place, and which blocks of the box are empty.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::viewer::LoadedScene;
+use record::ModSource;
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 
 const MAGIC: &[u8; 8] = b"KJKVOL04";
 const WORDS: usize = 16;
@@ -125,8 +127,9 @@ pub struct Shimmer {
 
 /// An area's fires.
 pub struct AreaFires {
-    /// The fires file they were read from.
-    pub path: PathBuf,
+    /// The fires file they were read from, when it is a file of its own and
+    /// not one of a packed mod.
+    pub path: Option<PathBuf>,
     /// The names of the volumes' files, in the order of `volumes`.
     pub names: Vec<String>,
     pub volumes: Vec<Volume>,
@@ -140,13 +143,16 @@ pub struct AreaFires {
 
 pub fn read(scene: &LoadedScene) -> Option<AreaFires> {
     let relative = format!("fires/{}.toml", scene.area_data.area());
-    let path = scene
+    let source = scene
         .area_data
-        .mod_dirs()
-        .map(|dir| dir.join(&relative))
-        .filter(|path| path.is_file())
-        .last()?;
-    match parse(&path, scene) {
+        .mods()
+        .iter()
+        .rev()
+        .find(|source| match source {
+            ModSource::Dir(root) => root.join(&relative).is_file(),
+            ModSource::Archive(archive) => archive.entry(&relative).is_some(),
+        })?;
+    match parse(source, &relative, scene) {
         Ok(fires) => Some(fires),
         Err(why) => {
             warn!("fires {relative}: {why}");
@@ -155,8 +161,11 @@ pub fn read(scene: &LoadedScene) -> Option<AreaFires> {
     }
 }
 
-fn document(path: &Path) -> Result<toml_edit::DocumentMut, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+/// A file has a packed mod's limit in a mod folder too, so that a mod which
+/// works as a folder can be packed.
+const MOST_BYTES: u64 = MAX_ENTRY_UNCOMPRESSED as u64;
+
+fn document(text: &str) -> Result<toml_edit::DocumentMut, String> {
     text.parse().map_err(|e| format!("{e}"))
 }
 
@@ -171,10 +180,11 @@ fn tables<'a>(
         .flat_map(|array| array.iter())
 }
 
-/// The places and the lights of the file at `path`, when it names the files
-/// that `fires` holds, in the same order.
-pub fn again(path: &Path, fires: &AreaFires) -> Result<(Vec<Place>, Vec<Glow>), String> {
-    let document = document(path)?;
+/// The places and the lights of the fires file `text`, when it names the
+/// files that `fires` holds, in the same order.
+#[cfg(feature = "disk-shaders")]
+pub fn again(text: &str, fires: &AreaFires) -> Result<(Vec<Place>, Vec<Glow>), String> {
+    let document = document(text)?;
     let (names, places) = places(&document)?;
     if names != fires.names {
         return Err("another volume needs the area to load again".into());
@@ -254,14 +264,15 @@ fn glows(document: &toml_edit::DocumentMut) -> Vec<Glow> {
         .collect()
 }
 
-fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
-    let document = document(path)?;
-    let folder = path.parent().unwrap_or(Path::new("."));
+fn parse(source: &ModSource, relative: &str, scene: &LoadedScene) -> Result<AreaFires, String> {
+    let document = document(&source.read_to_string(relative, MOST_BYTES)?)?;
     let (names, places) = places(&document)?;
     let volumes = names
         .iter()
         .map(|name| {
-            let bytes = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            let bytes = source
+                .read_file(&format!("fires/{name}"), MOST_BYTES)
+                .map_err(|e| format!("{name}: {e}"))?;
             volume(bytes).map_err(|e| format!("{name}: {e}"))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -296,7 +307,10 @@ fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
         }
     }
     Ok(AreaFires {
-        path: path.to_path_buf(),
+        path: match source {
+            ModSource::Dir(root) => Some(root.join(relative)),
+            ModSource::Archive(_) => None,
+        },
         volumes,
         names,
         places,
@@ -405,7 +419,8 @@ impl Sheet {
     pub fn bytes(&self) -> u64 {
         let (width, height) = self.format.block_dimensions();
         let block = self.format.block_copy_size(None).unwrap_or(1);
-        u64::from(self.size.x / width) * u64::from(self.size.y / height)
+        u64::from(self.size.x / width)
+            * u64::from(self.size.y / height)
             * u64::from(self.size.z)
             * u64::from(block)
     }
