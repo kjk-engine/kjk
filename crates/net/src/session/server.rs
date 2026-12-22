@@ -573,6 +573,13 @@ pub struct ConnectionStats {
     pub actions_dropped: u64,
 }
 
+/// An encode job that runs for a connection.
+#[derive(Debug, Clone, Copy)]
+struct Encoding {
+    job_id: u64,
+    keyframe: bool,
+}
+
 /// One client.
 struct Connection {
     id: u64,
@@ -589,8 +596,8 @@ struct Connection {
     pinned: Option<Base>,
     /// A snapshot waits to go.
     due: bool,
-    /// Off-lock encode job id currently running for this connection.
-    encoding: Option<u64>,
+    /// The off-lock encode job that runs for this connection.
+    encoding: Option<Encoding>,
     every: u8,
     /// Subsequent fragments of a multi-fragment snapshot delta queued to go
     /// one every `FRAGMENT_PACE_US` so datagrams do not microburst.
@@ -2499,7 +2506,10 @@ impl Server {
         self.next_encode_id += 1;
         job.job_id = self.next_encode_id;
         job.entity_skips = conn.entity_skips.clone();
-        conn.encoding = Some(job.job_id);
+        conn.encoding = Some(Encoding {
+            job_id: job.job_id,
+            keyframe: job.is_keyframe(),
+        });
         Some(job)
     }
 
@@ -2512,7 +2522,8 @@ impl Server {
         let Some(slot) = self.connections[slot_idx].as_mut() else {
             return;
         };
-        if slot.conn.id != done.conn_id || slot.conn.encoding != Some(done.job_id) {
+        let running = slot.conn.encoding.map(|encoding| encoding.job_id);
+        if slot.conn.id != done.conn_id || running != Some(done.job_id) {
             return;
         }
         slot.conn.encoding = None;
@@ -3154,10 +3165,12 @@ fn with_view(
 }
 
 /// The player's next frame is a keyframe, and nothing it was sent before is
-/// a baseline until that keyframe starts.
+/// a baseline until that keyframe starts. A keyframe that is being encoded is
+/// kept: it is the one that the player is owed, and a peer that keeps asking
+/// cannot start another encode before it is done.
 fn owe_keyframe(connection: &mut Connection) {
     connection.keyframe_owed = true;
-    connection.encoding = None;
+    connection.encoding.take_if(|running| !running.keyframe);
     connection.pinned = None;
     connection.pinned_view = None;
     connection.sent_views.clear();
@@ -3167,9 +3180,10 @@ fn owe_keyframe(connection: &mut Connection) {
     connection.entity_skips.clear();
 }
 
-/// The player's next frame is a keyframe, which starts as soon as it can.
+/// The player's next frame is a new keyframe, which starts as soon as it can.
 fn keyframe_next(connection: &mut Connection) {
     owe_keyframe(connection);
+    connection.encoding = None;
     connection.keyframe_at = None;
     connection.due = true;
 }

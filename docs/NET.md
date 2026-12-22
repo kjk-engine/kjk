@@ -69,7 +69,7 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   snapshot may have up to 32 MiB (2,048 parts). A player who needs a larger
   one is removed, and is told its size and the limit. The host's own player
   gets a large snapshot in one message of at most 4 MiB.
-- The link keeps a record of its last 256 packets. A packet still in
+- The link keeps a record of its last 1,024 packets. A packet still in
   flight when its slot is taken is declared lost then, and the walks over
   the records (resend, loss, the oldest in flight) skip a slot that holds
   another packet. Before, a peer that went quiet for more than 256 of our

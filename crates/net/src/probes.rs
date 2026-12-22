@@ -172,6 +172,9 @@ struct Duo {
     /// Times a link's deadline was already past after it had sent all it
     /// would (a busy loop in a real driver).
     stalls: u64,
+    /// The program of link 1 stands still: it reads and sends nothing, and
+    /// what arrives waits.
+    still: bool,
 }
 
 const SESSION: u64 = 0x6b6a_6b5f_6e65_7431;
@@ -196,6 +199,7 @@ impl Duo {
             tap: Vec::new(),
             tap_limit: 0,
             stalls: 0,
+            still: false,
         }
     }
 
@@ -203,9 +207,14 @@ impl Duo {
         self.net.now()
     }
 
+    /// The links whose programs run.
+    fn awake(&self) -> std::ops::Range<usize> {
+        0..if self.still { 1 } else { 2 }
+    }
+
     /// Hands every datagram that arrived to its link.
     fn receive_all(&mut self) {
-        for side in 0..2 {
+        for side in self.awake() {
             while let Some(datagram) = self.net.recv(self.peers[side]) {
                 let seen = &mut self.seen[side];
                 match self.links[side].receive(datagram.at, &datagram.bytes) {
@@ -221,7 +230,7 @@ impl Duo {
     /// Sends everything both links have to send now.
     fn transmit(&mut self) {
         let now = self.now();
-        for side in 0..2 {
+        for side in self.awake() {
             while self.links[side].poll_transmit_into(now, &mut self.buf) {
                 self.digest.update(&self.buf);
                 if self.tap.len() < self.tap_limit {
@@ -241,7 +250,7 @@ impl Duo {
         if let Some(arrival) = self.net.next_arrival() {
             next = next.min(arrival);
         }
-        for link in &self.links {
+        for link in &self.links[self.awake()] {
             match link.next_deadline() {
                 Some(deadline) if deadline <= now => self.stalls += 1,
                 Some(deadline) => next = next.min(deadline),

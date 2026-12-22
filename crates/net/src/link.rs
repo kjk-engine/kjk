@@ -515,6 +515,14 @@ impl Budget {
 /// that filled on the path can drain. The loss during the rest is the path's
 /// own: it does not depend on the rate. When the path's own loss explains the
 /// windows that lowered the rate, the old rate comes back.
+///
+/// A window from which nothing arrived says nothing about the rate. The link was
+/// interrupted, or the peer stood still.
+///
+/// A calm window raises the rate a little. While the rate is below one that a
+/// calm window has shown to arrive, a calm window doubles it, so a player whose
+/// link was interrupted soon has the old rate again. If that rate fails again,
+/// the path has changed, and the rate is raised a little at a time.
 #[derive(Debug)]
 struct Rate {
     /// The configured rate, in bytes per second.
@@ -533,6 +541,10 @@ struct Rate {
     /// The last window, when it lost much.
     lossy: Option<RateWindow>,
     rest: Option<Rest>,
+    /// The highest rate that a calm window has shown to arrive, and whether the
+    /// rate was lowered since.
+    proven: u64,
+    failed: bool,
 }
 
 /// The reliable data of the packets sent in one stretch of time, in bytes of
@@ -600,6 +612,8 @@ impl Rate {
             own_loss: 0,
             lossy: None,
             rest: None,
+            proven: 0,
+            failed: false,
         }
     }
 
@@ -664,6 +678,10 @@ impl Rate {
             return None;
         }
         self.closed.pop_front();
+        if window.arrived == 0 {
+            self.lossy = None;
+            return None;
+        }
         if let Some(rest) = &mut self.rest {
             rest.total = rest.total.with(&window);
             if window.until < rest.until {
@@ -690,13 +708,24 @@ impl Rate {
                 return None;
             };
             window = first.with(&window);
+            if self.failed {
+                self.proven = 0;
+            }
+            self.failed = true;
             (MIN_RATE, Some((rate, window.loss())))
         } else if rtt > self.settled_rtt.max(least_rtt) + RATE_DELAY_US {
             self.settled_rtt = rtt;
             (MIN_DELAY_RATE, None)
         } else {
-            let raise = loss <= self.own_loss + RATE_CALM_LOSS && rate < self.most;
-            return raise.then(|| (rate * 103 / 100).min(self.most));
+            if loss > self.own_loss + RATE_CALM_LOSS {
+                return None;
+            }
+            if rate < self.proven {
+                return Some((rate * 2).min(self.proven));
+            }
+            self.proven = rate;
+            self.failed = false;
+            return (rate < self.most).then(|| (rate * 103 / 100).min(self.most));
         };
         self.rest = Some(Rest {
             until: now.plus(RATE_REST_US),

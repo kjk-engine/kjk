@@ -499,7 +499,7 @@ fn keyframes(server: &Server) -> u64 {
 // ---------------------------------------------------------------------------
 // The probes.
 
-/// D1. A guest's own packets are lost for 3 s while it plays on. It takes
+/// A guest's own packets are lost for 3 s while it plays on. It takes
 /// 300 actions meanwhile, more than its link's window has room for. Later it
 /// does so again while the host changes the module.
 fn client_window_full(probes: &mut Probes) {
@@ -546,7 +546,7 @@ fn client_window_full(probes: &mut Probes) {
     );
 }
 
-/// D2 (c). The host tells a player more than the link's window has room for,
+/// The host tells a player more than the link's window has room for,
 /// for 10 s, and every message arrives. The connection must stay open. When
 /// the player's acks stop, the queue does not move, and the connection must
 /// end.
@@ -578,7 +578,7 @@ fn stall_timer_progress(probes: &mut Probes) {
     );
 }
 
-/// D2 (d). 400 mines go off in 0.8 s while the link is down for a second.
+/// 400 mines go off in 0.8 s while the link is down for a second.
 fn effects_do_not_disconnect(probes: &mut Probes) {
     let mut table = Table::new(1, 0, 1_000_000, arena_then_ground());
     let guest = table.join(delayed(20), 0);
@@ -607,32 +607,48 @@ fn effects_do_not_disconnect(probes: &mut Probes) {
     );
 }
 
-/// D6. A peer asks for a keyframe 1,000 times in 10 s.
+/// A peer asks for a keyframe 1,000 times in 10 s. The host encodes on another
+/// thread, as the game does, and each encode takes 20 ms.
 fn resync_flood(probes: &mut Probes) {
-    let Some((mut server, hand, mut snapshot)) = loaded_host() else {
+    const ENCODE_US: u64 = 20_000;
+    let Some((mut server, mut hand, mut snapshot)) = loaded_host() else {
         probes.check("resync flood", "a loaded host", false, "none".into());
         return;
     };
-    let mut hands = [hand];
-    let mut now = NetTime(0);
-    let mut asked = 0;
-    let at = (&mut server, &mut hands[..], &mut snapshot);
-    walk(at, &mut now, 1_250, |server, hands, snapshot, now| {
-        if !snapshot.tick.is_multiple_of(5) {
-            asked += 1;
-            hands[0].send(server, now, &Message::Resync);
+    let mut started = 0;
+    let mut running = VecDeque::new();
+    for ms in 1..=10_000 {
+        let now = NetTime(ms * 1_000);
+        if now.0.is_multiple_of(TICK_US) {
+            snapshot.tick += 1;
+            snapshot.time_ms += TICK_US / 1_000;
+            server.stepped(now, &TickInput::default(), &snapshot);
         }
-    });
+        if ms.is_multiple_of(10) {
+            hand.send(&mut server, now, &Message::Resync);
+        }
+        while let Some(job) = server.poll_encode_job(now) {
+            started += u32::from(job.is_keyframe());
+            running.push_back((now.plus(ENCODE_US), job));
+        }
+        while let Some((_, job)) = running.pop_front_if(|(at, _)| *at <= now) {
+            server.finish_encode(now, job.run());
+        }
+        while let Some((_, bytes)) = server.poll_transmit_prepared(now, None) {
+            hand.take(now, &bytes);
+        }
+        hand.keep(&mut server, now);
+    }
     let sent = keyframes(&server);
     probes.check(
         "a flood of resyncs",
-        "1,000 resyncs in 10 s start at most 6 keyframes",
-        (1..=6).contains(&sent),
-        format!("{asked} resyncs, {sent} keyframes"),
+        "1,000 resyncs in 10 s start 3 to 6 encodes of a keyframe, and each keyframe is sent",
+        (3..=6).contains(&started) && sent >= 3,
+        format!("{started} encodes, {sent} keyframes sent"),
     );
 }
 
-/// D6. A commands frame sent before a `Resync` arrives after it and confirms
+/// A commands frame sent before a `Resync` arrives after it and confirms
 /// a snapshot from before it. The client waits for the keyframe it asked
 /// for, so the host must send one, now and at the next `Resync`.
 fn resync_then_old_confirm(probes: &mut Probes) {
@@ -665,7 +681,7 @@ fn resync_then_old_confirm(probes: &mut Probes) {
     );
 }
 
-/// D8. A `Loaded` names a snapshot that left the host's ring, 300 ticks
+/// A `Loaded` names a snapshot that left the host's ring, 300 ticks
 /// back. The host cannot compare it, so it sends a keyframe, unless the
 /// player has confirmed a newer snapshot of the same epoch since.
 fn loaded_unknown_tick(probes: &mut Probes) {
@@ -701,7 +717,7 @@ fn loaded_unknown_tick(probes: &mut Probes) {
     );
 }
 
-/// D9. A guest joins a world that has left a module, so it knows only the
+/// A guest joins a world that has left a module, so it knows only the
 /// digest of the modules left. The next install ends in a keyframe of the
 /// install's own tick.
 fn seat_commands_unique(probes: &mut Probes) {
@@ -744,7 +760,7 @@ fn midgame(seats: u8, wanderers: u16) -> Table {
     Table::of(world, seats, 30_000_000, vec![second, first])
 }
 
-/// D10. A guest of a session of five seats is not heard for 1.5 s. The host
+/// A guest of a session of five seats is not heard for 1.5 s. The host
 /// still has the snapshot the guest confirmed last, so it needs no keyframe.
 fn views_last_as_long_as_the_ring(probes: &mut Probes) {
     let mut table = Table::new(5, 8, 1_000_000, arena_then_ground());
@@ -767,7 +783,7 @@ fn views_last_as_long_as_the_ring(probes: &mut Probes) {
     );
 }
 
-/// D11. A player's window is full, with messages waiting behind it, and the
+/// A player's window is full, with messages waiting behind it, and the
 /// host owes the player a keyframe. Two notices of 3 MiB fill the window's
 /// bytes, and 256 short ones its messages.
 fn no_busy_loop(probes: &mut Probes) {
@@ -824,7 +840,7 @@ fn net_thread_wakes(mut server: Server, mut hand: Hand, mut snapshot: Snapshot) 
     (idle, jobs)
 }
 
-/// D12. A guest joins a session of six seats with moving creatures, and
+/// A guest joins a session of six seats with moving creatures, and
 /// builds its level while filtered snapshots arrive. It starts from one of
 /// those, which differs from the host's whole snapshot.
 fn filtered_join_agrees(probes: &mut Probes) {
@@ -843,7 +859,7 @@ fn filtered_join_agrees(probes: &mut Probes) {
     );
 }
 
-/// D13. While the host steps no tick, one player sends 100,000 actions, and
+/// While the host steps no tick, one player sends 100,000 actions, and
 /// then another player acts.
 fn action_flood(probes: &mut Probes) {
     const FLOOD: u32 = 100_000;
@@ -889,7 +905,7 @@ fn action_flood(probes: &mut Probes) {
     );
 }
 
-/// D14. Every snapshot is too large for its fragments, and the player's
+/// Every snapshot is too large for its fragments, and the player's
 /// commands miss their ticks. The clock reports that say so must still go.
 fn reports_with_large_snapshots(probes: &mut Probes) {
     let Some((mut server, hand, mut snapshot)) = loaded_host() else {
@@ -921,7 +937,7 @@ fn reports_with_large_snapshots(probes: &mut Probes) {
     );
 }
 
-/// D2 (a). Every difference is over 24 KB, on a link of 1 Mbps, which moves
+/// Every difference is over 24 KB, on a link of 1 Mbps, which moves
 /// five of them in a second.
 fn one_large_snapshot_in_flight(probes: &mut Probes) {
     const BYTES: usize = 24_000;
@@ -980,7 +996,7 @@ fn notice_passes_keyframe(probes: &mut Probes) {
     );
 }
 
-/// D5. A guest joins a world that keeps a module it left, on a link of
+/// A guest joins a world that keeps a module it left, on a link of
 /// 1.5 Mbps. Then the host changes the module. The guest builds the level
 /// for 2.5 s, and its first own frame must follow the resume at once.
 fn install_after_midgame_join(probes: &mut Probes) {
@@ -1012,7 +1028,7 @@ fn install_after_midgame_join(probes: &mut Probes) {
     );
 }
 
-/// D5. The players play an animation, which stops as they enter the next
+/// The players play an animation, which stops as they enter the next
 /// module. That is after the state that the host announces. The guest must go
 /// on from the state after it, as the host does.
 fn entering_changes_the_state(probes: &mut Probes) {
@@ -1148,7 +1164,7 @@ fn movie_after_a_join(probes: &mut Probes) {
     }
 }
 
-/// D7. A world of 6 MiB, more than one message has room for, and one of
+/// A world of 6 MiB, more than one message has room for, and one of
 /// 40 MiB, more than a client unpacks.
 fn large_worlds(probes: &mut Probes) {
     let run = |bytes: usize, us: u64| {
