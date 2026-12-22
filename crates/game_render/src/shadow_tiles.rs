@@ -69,7 +69,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::MeshIr;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid_handle;
@@ -371,7 +371,7 @@ pub struct Baked {
     cut: Option<AssetId<Image>>,
 }
 
-/// One mesh of a model as the scene spawned it: its place in the model's
+/// One mesh of a model as the scene spawned it: its place in the drawn
 /// meshes, its entity, its mesh, its material and whether it got a skin.
 pub(crate) struct SpawnedPart {
     pub part: usize,
@@ -381,15 +381,17 @@ pub(crate) struct SpawnedPart {
     pub skinned: bool,
 }
 
-/// Makes the shadow meshes of the model `ir` spawned at `root`, whose
-/// nodes are `nodes` and whose meshes are `parts`. The meshes that cast are
-/// grouped by the texture that cuts them, and each group of `LEAST_BAKED`
-/// or more becomes one shadow mesh. A danglymesh is left out, because its
-/// vertices move. So is a cut mesh with no texture coordinates.
+/// Makes the shadow meshes of the model spawned at `root`, whose nodes are
+/// `nodes`. `draw` is the list of meshes the model is drawn with, which is a
+/// mod's list where a mod replaces the model (`replacement`), and `parts`
+/// are the entities spawned for them. The meshes that cast are grouped by
+/// the texture that cuts them, and each group of `LEAST_BAKED` or more
+/// becomes one shadow mesh. A danglymesh is left out, because its vertices
+/// move. So is a cut mesh with no texture coordinates.
 pub(crate) fn bake(
     commands: &mut Commands,
     (meshes, materials): (&mut Assets<Mesh>, &Assets<OdysseyMaterial>),
-    (ir, nodes, root): (&ModelIr, &[Entity], Entity),
+    (draw, nodes, root): (&[MeshIr], &[Entity], Entity),
     parts: &[SpawnedPart],
 ) {
     let mut groups: Vec<(Option<AssetId<Image>>, Vec<&SpawnedPart>)> = Vec::new();
@@ -397,7 +399,7 @@ pub(crate) fn bake(
         let Some(cut) = materials.get(&part.material).and_then(casts) else {
             continue;
         };
-        let source = &ir.meshes[part.part];
+        let source = &draw[part.part];
         if source.dangly.is_some() || (cut.is_some() && source.uv1.len() != source.positions.len())
         {
             continue;
@@ -413,11 +415,11 @@ pub(crate) fn bake(
         if group.len() < LEAST_BAKED {
             continue;
         }
-        let Some(mesh) = shadow_mesh(ir, &group, cut.is_some(), &mut palette) else {
+        let Some(mesh) = shadow_mesh(draw, &group, cut.is_some(), &mut palette) else {
             continue;
         };
         for part in &group {
-            let joints = ir.meshes[part.part]
+            let joints = draw[part.part]
                 .skin
                 .as_ref()
                 .filter(|_| part.skinned)
@@ -444,8 +446,8 @@ pub(crate) fn bake(
     }
 }
 
-/// The meshes `parts` of the model `ir` joined into one shadow mesh. Each
-/// vertex names up to four of the model's nodes by their places in
+/// The meshes `parts` of the drawn meshes `draw` joined into one shadow
+/// mesh. Each vertex names up to four of the model's nodes by their places in
 /// `palette`, which grows as nodes are first named, and has a weight for
 /// each. It also has its place as each of the four nodes sees it: a
 /// skinned vertex's place taken through that joint's inverse bind pose,
@@ -456,7 +458,7 @@ pub(crate) fn bake(
 /// inverse bind pose that is not a plain placement, or a weighted joint the
 /// skin does not have.
 fn shadow_mesh(
-    ir: &ModelIr,
+    draw: &[MeshIr],
     parts: &[&SpawnedPart],
     cut: bool,
     palette: &mut Vec<usize>,
@@ -477,7 +479,7 @@ fn shadow_mesh(
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for part in parts {
-        let source = &ir.meshes[part.part];
+        let source = &draw[part.part];
         let first = places[0].len() as u32;
         let count = source.positions.len() as u32;
         match source.skin.as_ref().filter(|_| part.skinned) {
