@@ -12,8 +12,8 @@ use sim::rng::SimRng;
 use sim::script::State;
 use sim::script::dialogue::Pick;
 use sim::{
-    CellFrame, CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate, Universe, UniverseMode, WorldConfig, buttons,
+    CampaignIntent, CellFrame, CellId, CellWorld, Command, Level, Seat, SimWorld, Snapshot,
+    StepReason, TickInput, TickRate, Universe, UniverseMode, WorldConfig, buttons,
 };
 use vfs::Game;
 
@@ -325,6 +325,71 @@ fn cells_of(starts: &[Start], cells: u32) -> Universe {
     universe
 }
 
+/// The modules of each game that is installed, with the name of the game.
+fn starts_of_each_game() -> Vec<(Game, Vec<Start>)> {
+    approved_tests::init_stage_plugins();
+    let discovery = approved_tests::discovery();
+    let mut games = Vec::new();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        let modules = MODULES.iter().filter(|(of, _)| *of == game);
+        let starts: Vec<Start> = modules
+            .filter_map(|(game, name)| Start::of(&discovery, *game, name).ok())
+            .collect();
+        if starts.is_empty() {
+            println!("{game:?} skipped: it is not installed");
+        } else {
+            games.push((game, starts));
+        }
+    }
+    games
+}
+
+/// Every cell spends a credit in the same tick, again and again. When the party
+/// has one credit for each cell, nobody has to go back. When it has only one,
+/// every cell but the first goes back and does the tick again. The test prints
+/// how long a tick takes both ways.
+#[test]
+#[ignore = "prints times"]
+fn every_cell_takes_the_same_thing() {
+    const TICKS: u64 = 1_500;
+    for (game, starts) in starts_of_each_game() {
+        for (cells, classic) in [(3, false), (3, true), (16, false), (16, true)] {
+            let measure = |credits: u32| {
+                let mut universe = cells_of(&starts, cells);
+                let mut times = Vec::new();
+                for tick in 1..=TICKS {
+                    universe.with_cell_script_state_mut(CellId::ROOT, |state| {
+                        state.gold = credits as i32;
+                    });
+                    for cell in universe.active_cell_ids() {
+                        universe.queue_cell_intent(cell, CampaignIntent::GoldDelta(-1));
+                    }
+                    let at = starts[0].snapshot.tick + tick;
+                    let (input, msec) = (walk(tick, classic), TickRate::default().msec(tick));
+                    let begin = Instant::now();
+                    universe.step(at, &input, msec, StepReason::Authority);
+                    times.push(begin.elapsed().as_secs_f64() * 1e6);
+                    assert_eq!(universe.campaign().scripts.gold, 0, "tick {tick}");
+                }
+                times.sort_by(f64::total_cmp);
+                let [least, middle, most] =
+                    [0, times.len() / 2, times.len() * 99 / 100].map(|at| times[at]);
+                (universe.redone_ticks(), [least, middle, most])
+            };
+            for (credits, redone) in [(cells, 0), (1, u64::from(cells - 1) * TICKS)] {
+                let (count, [least, middle, most]) = measure(credits);
+                assert_eq!(count, redone, "{credits} credits for {cells} cells");
+                println!(
+                    "{game:?}, {cells} cells{}, {} cells go back: least {least:.0} us, \
+                     middle {middle:.0} us, 99 of 100 ticks below {most:.0} us",
+                    if classic { " in Classic mode" } else { "" },
+                    count / TICKS,
+                );
+            }
+        }
+    }
+}
+
 /// Experiment E4 of the M4 follow-up plan. The same cells step one after the
 /// other and side by side. They end every tick the same, and the test prints
 /// how long both take.
@@ -333,17 +398,7 @@ fn cells_of(starts: &[Start], cells: u32) -> Universe {
 fn many_cells_step_side_by_side() {
     const BLOCKS: usize = 40;
     const TICKS: u64 = 50;
-    approved_tests::init_stage_plugins();
-    let discovery = approved_tests::discovery();
-    for game in [Game::Kotor1, Game::Kotor2] {
-        let modules = MODULES.iter().filter(|(of, _)| *of == game);
-        let starts: Vec<Start> = modules
-            .filter_map(|(game, name)| Start::of(&discovery, *game, name).ok())
-            .collect();
-        if starts.is_empty() {
-            println!("{game:?} skipped: it is not installed");
-            continue;
-        }
+    for (game, starts) in starts_of_each_game() {
         for (cells, classic) in [2, 4, 8, 16].into_iter().zip([false, true].iter().cycle()) {
             let [mut one_by_one, mut together] = [(); 2].map(|()| cells_of(&starts, cells));
             one_by_one.set_threads(1);
