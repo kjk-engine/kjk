@@ -384,6 +384,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
             "project_quests": project_quests,
             "project_scripts": state.project_scripts,
             "script_errors": state.script_errors,
+            "sky_problems": crate::workspace::sky_problems(state).collect::<Vec<_>>(),
             "nav_links": project.area_file.links.iter().map(|link| serde_json::json!({
                 "kind": format!("{:?}", link.kind),
                 "from": link.from,
