@@ -4851,7 +4851,7 @@ impl Material for OdysseyMaterial {
                         key.water || key.fall != 0 || (key.liquid_surface && !key.depth_write)
                     }
                     "SCREEN_SPACE_AMBIENT_OCCLUSION" => occluded,
-                    "NORMAL_PREPASS" => ao_debug_normals,
+                    "NORMAL_PREPASS" => ao_debug_normals || key.sand_relief,
                     _ => true,
                 });
             if detail_normal {

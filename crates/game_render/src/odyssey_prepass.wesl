@@ -221,7 +221,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SandOut {
     var out: SandOut;
     out.depth = sand_depth(point);
 @if(NORMAL_PREPASS) {
-    out.normal = vec4<f32>(sand_normal(point.xz, sand_raised(bed, slope)) * 0.5 + 0.5, 1.0);
+    // The alpha marks the pixel as sand (`SAND_MARK` in `odyssey.wesl`).
+    out.normal = vec4<f32>(sand_normal(point.xz, sand_raised(bed, slope)) * 0.5 + 0.5, 1.0 / 3.0);
 }
 @if(MOTION_VECTOR_PREPASS) {
     let now = view.unjittered_clip_from_world * vec4<f32>(point, 1.0);

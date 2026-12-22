@@ -12,7 +12,7 @@ import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::mesh_functions::{get_world_from_local, get_tag};
 import kjk::lighting::{flash, fog};
 import kjk::tone::{decode, encode, decode_22, encode_22};
-@if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
+@if(AO_DEBUG_NORMALS || (SAND_RELIEF && NORMAL_PREPASS)) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(ENHANCED_LIGHTING) import bevy_pbr::render::shadows::fetch_directional_shadow;
 @if(ENHANCED_LIGHTING) import bevy_pbr::render::mesh_view_bindings::lights as plant_lights;
@@ -3858,6 +3858,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
 }
 @if(SAND_RELIEF) {
+// The alpha that the prepass writes beside the sand's normal. Every other
+// surface writes 1.
+const SAND_MARK: f32 = 1.0 / 3.0;
 // Set where the depth prepass found something else in front of this sand.
 var<private> sand_hidden: bool;
 
@@ -3887,7 +3890,13 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, depth: f32) -> vec3<f32> {
     let flip = vec2<f32>(1.0, -1.0);
     let floor_y = face.y - dot(found.xz - face.xz, bed.xz) / max(bed.y, 0.2)
         + sand_rise(found.xz * flip) - sand_rise(face.xz * flip);
-    sand_hidden = abs(found.y - floor_y - sand_lit(found.xz)) > 0.003 + 0.0008 * far;
+    let off = abs(found.y - floor_y - sand_lit(found.xz));
+@if(NORMAL_PREPASS && !MULTISAMPLED) {
+    let mark = textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).a;
+    sand_hidden = abs(mark - SAND_MARK) > 0.1 || off > 0.05;
+} @else {
+    sand_hidden = off > 0.006 + 0.0008 * far;
+}
     return select(found, face, sand_hidden);
 }
 }
