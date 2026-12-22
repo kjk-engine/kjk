@@ -35,8 +35,8 @@ use kjk_game::live_env;
 use kjk_game::look_file::Look;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
-use kjk_game::sky_file::Sky;
 use kjk_game::sky_file::traffic::{Kind, Lane, Path, Streak, Traffic};
+use kjk_game::sky_file::{Sky, ship_model};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 use kjk_game::surface::Surface;
 use kjk_game::viewer::LoadedScene;
@@ -148,11 +148,18 @@ struct Shapes {
     faces: Vec<Vec<(Vec3, f32)>>,
 }
 
+/// How many faces of a hull can flash, the largest ones.
+const MOST_FACES: usize = 24;
+
 impl Shapes {
     fn add(&mut self, corners: &Corners) {
         let at = |index: u32| Vec3::from_array(corners.at[index as usize]);
         for &[a, b, c] in corners.indices.as_chunks::<3>().0 {
-            let ship = corners.ship[a as usize] as usize;
+            let ship = corners.ship[a as usize];
+            if ship & FAR != 0 {
+                continue;
+            }
+            let ship = ship as usize;
             let far = at(a).length().max(at(b).length()).max(at(c).length());
             self.reach[ship] = self.reach[ship].max(far);
             let (low, high) = &mut self.boxes[ship];
@@ -207,16 +214,33 @@ struct Corners {
     indices: Vec<u32>,
 }
 
-/// Adds the meshes `model` (`room/node+node`) as ship `ship`, around the first
-/// node.
+/// Marks the corners of a ship's lighter version, in its number.
+const FAR: u32 = 1 << 31;
+
+/// Adds the ship `model` as ship `ship`: a mod's own, or a room's meshes
+/// (`room/node+node`) around the first node.
 fn add_room_model(
     scene: &LoadedScene,
     model: &str,
     ship: u32,
     fleets: &mut BTreeMap<String, Corners>,
 ) -> Result<(), String> {
-    let (room, nodes) = (model.split_once('/'))
-        .ok_or_else(|| format!("the model {model} is not written as room/node"))?;
+    let Some((room, nodes)) = model.split_once('/') else {
+        let own = (scene.area_data.ships().get(model))
+            .ok_or_else(|| format!("no mod has a ship {model} that reads"))?;
+        for (meshes, version) in [(&own.near, 0), (&own.far, FAR)] {
+            for mesh in meshes {
+                let corners = fleets.entry(ship_model::texture(mesh)).or_default();
+                let first = corners.at.len() as u32;
+                corners.at.extend(&mesh.positions);
+                corners.normal.extend(&mesh.normals);
+                corners.uv.extend(&mesh.uv1);
+                (corners.ship).extend(mesh.positions.iter().map(|_| ship | version));
+                (corners.indices).extend(mesh.indices.iter().map(|index| first + index));
+            }
+        }
+        return Ok(());
+    };
     let placed = (scene.rooms.iter())
         .find(|view| view.name.eq_ignore_ascii_case(room))
         .and_then(|view| view.model.map(|index| &scene.models[index]))
@@ -480,6 +504,10 @@ fn build(
     for corners in made.values() {
         shapes.add(corners);
     }
+    for faces in &mut shapes.faces {
+        faces.sort_by(|a, b| b.1.total_cmp(&a.1));
+        faces.truncate(MOST_FACES);
+    }
     if !made.is_empty() {
         let places = buffers.add(kjk_game::shader_data::buffer_of(&vec![
             ShipNow::default();
@@ -712,6 +740,10 @@ fn fly(
         } else {
             0.0
         };
+        // 1 for a mod's own model, and 2 when it has a lighter version.
+        let own = (kind.model.as_ref())
+            .and_then(|model| scene.0.area_data.ships().get(model))
+            .map_or(0.0, |own| if own.far.is_empty() { 1.0 } else { 2.0 });
         let turn = Vec4::from(turn);
         let was = last.get(ships.len()).filter(|(_, was)| *was == round);
         let (was_at, was_turn) = was.map_or((at.extend(0.0), turn), |(was, _)| {
@@ -727,7 +759,7 @@ fn fly(
                     kind.glint as f32,
                     shapes.reach.get(ships.len()).copied().unwrap_or(0.0),
                     there,
-                    0.0,
+                    own,
                 ),
             },
             round,

@@ -3031,8 +3031,8 @@ pub(crate) fn textures<'m>(
     textures_with(resolver, models, Vec::new())
 }
 
-/// The textures that only the meshes added by the mods' replacements name
-/// (`replacement::added_textures`).
+/// The textures that only the meshes added by the mods' replacements
+/// (`replacement::added_textures`) and the mods' ships name.
 fn added_textures(
     area_data: &crate::area_data::AreaData,
     rooms: &[RoomView],
@@ -3045,6 +3045,12 @@ fn added_textures(
         for (name, meshes) in crate::replacement::added_textures(area_data, &placed.ir, is_room) {
             let kind = if is_room { "room" } else { "model" };
             let user = format!("{meshes} meshes added to the {kind} {}", placed.ir.name);
+            names.entry(name).or_insert(user);
+        }
+    }
+    for (ship, model) in area_data.ships() {
+        for name in model.textures() {
+            let user = format!("the meshes of the ship {ship}");
             names.entry(name).or_insert(user);
         }
     }
