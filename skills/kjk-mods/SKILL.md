@@ -90,12 +90,16 @@ Over MCP, the group commands are the tools `group_new`, `group_rename`, `group_r
 
 ## Files that you may name
 
-`inspect`, `add`, `profile export`, `profile import`, `kjk mod new` and the `--file` of `batch` and `plan` accept only paths in these folders:
+`inspect`, `add`, `profile import`, `kjk mod new` and the `--file` of `batch` and `plan` accept only paths in these folders:
 - the player's Downloads folder;
 - kjk's mods folder (`<kjk>/mods/`);
 - My mods (`<kjk>/studio/projects/`).
 
 Any other path fails with `PATH_DENIED`, whether the file exists or not. A link that points outside these folders fails too. Ask the player to move the file into the Downloads folder. Over MCP, pass absolute paths.
+
+`profile export` makes one new file. Its name must end in `.kjkprofile`, it must be in the Downloads folder, and no file with that name may be there yet. It fails while AI access is off or paused.
+
+`profile import` refuses a file that is no kjk profile, that has more than 2,000 mods, or that is for another game than the one that you name with `--game`.
 
 In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`, names an entry of the library. Any other argument is a path.
 

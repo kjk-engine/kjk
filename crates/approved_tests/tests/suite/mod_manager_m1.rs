@@ -490,17 +490,20 @@ fn an_archive_named_like_the_game_folders_is_a_mod_of_its_own() {
     );
 }
 
-/// Review finding 9: a profile needs a name, and its slug stays short and
-/// free.
+/// Review finding 9: a profile needs a name of at most 64 characters, and
+/// its slug stays short and free.
 #[test]
 fn profile_names_need_text_and_slugs_stay_short() {
     let kjk = kjk("names");
-    let empty = [
-        ModCommand::ProfileNew {
-            name: "   ".into(),
-            game: "tsl".into(),
-            from: None,
-        },
+    let new = |name: &str| ModCommand::ProfileNew {
+        name: name.into(),
+        game: "tsl".into(),
+        from: None,
+    };
+    let long: String = "A very long profile name ".repeat(3)[..mod_manager::bus::NAME_MAX].into();
+    let refused = [
+        new("   "),
+        new(&format!("{long}x")),
         ModCommand::ProfileCopy {
             from: "default-tsl".into(),
             name: String::new(),
@@ -510,20 +513,15 @@ fn profile_names_need_text_and_slugs_stay_short() {
             name: " ".into(),
         },
     ];
-    for command in empty {
+    for command in refused {
         let refused = kjk
             .send(vec![command.clone()], true, None)
-            .expect_err("a profile needs a name");
+            .expect_err("no usable name");
         assert_eq!(refused.code, ErrorCode::BadRequest, "{command:?}");
     }
-    let long = "A very long profile name ".repeat(5);
     let slugs: Vec<String> = (0..2)
         .map(|_| {
-            let reply = kjk.run(vec![ModCommand::ProfileNew {
-                name: long.clone(),
-                game: "tsl".into(),
-                from: None,
-            }]);
+            let reply = kjk.run(vec![new(&long)]);
             reply.results[0]["profile"]
                 .as_str()
                 .expect("a slug")

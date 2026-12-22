@@ -33,6 +33,9 @@
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
 //!   (`count`), `issues`, `explain` (`code`, `mods` and an optional `file`) and
 //!   `inspect` (`path`).
+//! - `files` (`query`), which searches the names of the mods' files.
+//! - `profile_export` with `path`, the `.kjkprofile` file to write
+//!   ([`crate::export`]).
 //! - `folders` with an optional `library` (a folder to move the library to)
 //!   and `keep_downloads` (`true` or `false`). Only the player may change
 //!   them ([`crate::folders`]).

@@ -83,6 +83,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     renamed
 }
 
+/// Writes `bytes` to the new file `path`, and fails with `AlreadyExists` when
+/// there is a file, a folder or a link with that name. It first makes an
+/// empty file, which reserves the name, and then writes it with
+/// [`write_atomic`].
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(path)?;
+    let written = write_atomic(path, bytes);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
 /// Writes `value` as pretty JSON with [`write_atomic`].
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;

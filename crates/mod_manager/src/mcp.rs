@@ -668,10 +668,10 @@ impl Tool {
             .filter(|arg| arg.required)
             .map(|arg| arg.name)
             .collect();
-        // `access` can pause AI changes. `plan` only shows what its
-        // commands would change.
+        // `access` can pause AI changes, and `profile_export` writes a file.
+        // `plan` only shows what its commands would change.
         let reads = match self.does {
-            Does::Read(_) => self.name != "access",
+            Does::Read(_) => !["access", "profile_export"].contains(&self.name),
             Does::Lines { dry_run } => dry_run,
             Does::Change(_) => false,
         };
@@ -1268,10 +1268,10 @@ static TOOLS: [Tool; 43] = [
     ),
     read(
         "profile_export",
-        "Exports a profile to a .kjkprofile TOML file with no mod payloads and no local paths. The path must be in the Downloads folder, in kjk's mods folder or in My mods.",
+        "Exports a profile to a new .kjkprofile file. The file lists the mods and contains none of their files. The path must be in the Downloads folder, and no file may be there yet.",
         &[need(
             "path",
-            "The absolute path of the .kjkprofile file to write.",
+            "The absolute path of the new file. Its name must end in .kjkprofile.",
         )],
         true,
         |server, args, _| {

@@ -14,6 +14,7 @@ use vfs::Game;
 use vfs::profile::{IgnoredIssue, LayerKind, ManagerGroup, OrderRule, Profile, ProfileLayer};
 
 use crate::access::{Access, Caller, Mode};
+use crate::export::ProfileExport;
 use crate::import::{self, Limits, Progress};
 use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
@@ -394,6 +395,7 @@ impl Service {
         // the lock is taken. The copy waits in a staging folder, and it moves
         // into the library only when the whole request applies.
         let mut adding = Vec::new();
+        let mut imports = Vec::new();
         let mut adds = Vec::new();
         for cmd in &commands {
             match cmd {
@@ -403,7 +405,9 @@ impl Service {
                     adding.push(entry);
                 }
                 ModCommand::ProfileImport { path, .. } => {
-                    adds.push(crate::export::stamp(path)?);
+                    let export = crate::export::read_export(&self.file(path, ai)?)?;
+                    adds.push(export.stamp.clone());
+                    imports.push(export);
                 }
                 _ => {}
             }
@@ -483,8 +487,9 @@ impl Service {
         let active_before = active_slugs(&work.settings);
         let mut results = Vec::new();
         let mut added = added.into_iter();
+        let mut imports = imports.into_iter();
         for cmd in &commands {
-            results.push(work.dispatch(cmd, &mut added, &state)?);
+            results.push(work.dispatch(cmd, &mut added, &mut imports, &state)?);
         }
         let (profiles, settings) = work.changes()?;
         let target = work.target().ok().filter(|slug| work.exists(slug));
@@ -1112,13 +1117,26 @@ fn remove_entries(paths: &Paths, entries: &[Entry]) {
     }
 }
 
-/// A profile's name, without spaces at its ends. A profile needs a name.
-fn profile_name(name: &str) -> Result<String> {
-    let name = name.trim();
+/// The most characters that the name of a profile or a group keeps.
+pub const NAME_MAX: usize = 64;
+
+/// The name `name` of a `what`, such as a group, without control characters
+/// and without spaces at its ends. It needs one to [`NAME_MAX`] characters.
+pub(crate) fn short_name(name: &str, what: &str) -> Result<String> {
+    let name = untrusted::clean(name).trim().to_string();
     if name.is_empty() {
-        return Err(Error::bad("a profile needs a name"));
+        return Err(Error::bad(format!("a {what} needs a name")));
     }
-    Ok(name.to_string())
+    if name.chars().count() > NAME_MAX {
+        return Err(Error::bad(format!(
+            "a {what}'s name has at most {NAME_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+fn profile_name(name: &str) -> Result<String> {
+    short_name(name, "profile")
 }
 
 /// The issues of `after` that `before` did not have, and the issues of
@@ -1365,6 +1383,7 @@ impl<'a> Work<'a> {
         &mut self,
         cmd: &ModCommand,
         added: &mut impl Iterator<Item = (Entry, bool)>,
+        imports: &mut impl Iterator<Item = ProfileExport>,
         state: &State,
     ) -> Result<Value> {
         let changed = |changed: bool| -> Result<Value> { Ok(json!({ "changed": changed })) };
@@ -1461,7 +1480,7 @@ impl<'a> Work<'a> {
                     leave_groups(p, name);
                 }
                 p.manager.groups[index].mods.extend(names);
-                sort_group(p, index);
+                sort_groups(p);
                 Ok(())
             })?),
             ModCommand::Ungroup { mods } => changed(self.edit(|p| {
@@ -1509,15 +1528,29 @@ impl<'a> Work<'a> {
                 self.profiles.insert(slug.clone(), None);
                 Ok(json!({ "changed": true }))
             }
-            ModCommand::ProfileImport { path, name } => {
-                let export = crate::export::read_export(path)?;
+            ModCommand::ProfileImport { name, .. } => {
+                let export = imports.next().expect("each import has a file");
                 let mut profile = export.profile;
-                let chosen = profile_name(name.as_deref().unwrap_or(&profile.name))?;
+                if let Some(asked) = &self.target.game
+                    && let asked = game_of(asked)?
+                    && asked != profile.game
+                {
+                    return Err(Error::bad(format!(
+                        "the profile file is for {}, and you asked for a profile for {}.",
+                        issues::game_name(profile.game),
+                        issues::game_name(asked)
+                    )));
+                }
+                let in_file = untrusted::clean(&profile.name);
+                let chosen = match name {
+                    Some(name) => profile_name(name)?,
+                    None => profile_name(&in_file.chars().take(NAME_MAX).collect::<String>())?,
+                };
                 let slug = self.free_slug(&chosen)?;
                 profile.name = chosen.clone();
-                profile.manager.locked = false;
                 let (matched, missing) =
                     crate::export::resolve_import_layers(self.paths, &mut profile, &export.mods)?;
+                sort_groups(&mut profile);
                 self.put(&slug, &profile)?;
                 Ok(json!({
                     "changed": true,
@@ -1526,6 +1559,7 @@ impl<'a> Work<'a> {
                     "game": profile.game.key(),
                     "matched": matched,
                     "missing": missing,
+                    untrusted::KEY: untrusted::metadata([("name", in_file.into())]),
                 }))
             }
             ModCommand::LibraryDelete { key } => {
@@ -1931,7 +1965,7 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
 
 /// Checks that `raw_code` names a known warning code (`M2xx`) and returns
 /// its canonical upper-case spelling.
-fn warning_code(raw_code: &str) -> Result<&'static str> {
+pub(crate) fn warning_code(raw_code: &str) -> Result<&'static str> {
     let trimmed = raw_code.trim();
     match issues::known_code(trimmed) {
         Some(code) if issues::is_warning_code(code) => Ok(code),
@@ -2002,22 +2036,8 @@ fn unignore_warning(profile: &mut Profile, raw_code: &str, mods: &[String]) -> R
     Ok(())
 }
 
-/// The most characters that a group's name keeps.
-pub const GROUP_NAME_MAX: usize = 64;
-
-/// A group's name without control characters and without spaces at its
-/// ends. A group needs a name of at most [`GROUP_NAME_MAX`] characters.
 fn group_name(name: &str) -> Result<String> {
-    let name = untrusted::clean(name).trim().to_string();
-    if name.is_empty() {
-        return Err(Error::bad("a group needs a name"));
-    }
-    if name.chars().count() > GROUP_NAME_MAX {
-        return Err(Error::bad(format!(
-            "a group's name has at most {GROUP_NAME_MAX} characters"
-        )));
-    }
-    Ok(name)
+    short_name(name, "group")
 }
 
 /// The index of the group `name`: its exact name, or else its name in any
@@ -2069,16 +2089,14 @@ fn leave_groups(profile: &mut Profile, name: &str) {
     }
 }
 
-/// Puts the mods of the group `index` in load order.
-fn sort_group(profile: &mut Profile, index: usize) {
-    let place = |name: &String| {
-        (profile.layers.iter())
-            .position(|layer| layer.name == *name)
-            .unwrap_or(usize::MAX)
-    };
-    let mut mods = profile.manager.groups[index].mods.clone();
-    mods.sort_by_key(place);
-    profile.manager.groups[index].mods = mods;
+/// Puts the mods of each group in load order.
+fn sort_groups(profile: &mut Profile) {
+    let places: BTreeMap<&str, usize> = (profile.layers.iter().enumerate())
+        .map(|(index, layer)| (layer.name.as_str(), index))
+        .collect();
+    for group in &mut profile.manager.groups {
+        (group.mods).sort_by_key(|name| places.get(name.as_str()).copied().unwrap_or(usize::MAX));
+    }
 }
 
 /// The file that a `prefer` names: a path such as `override/spells.2da`,

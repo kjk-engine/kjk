@@ -414,13 +414,15 @@ pub enum ProfileManage {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Export a profile to a .kjkprofile TOML file with no mod payloads.
+    /// Export a profile to a .kjkprofile file. The file lists the mods and
+    /// contains none of their files.
     Export {
         path: PathBuf,
         #[command(flatten)]
         flags: Flags,
     },
-    /// Import a .kjkprofile TOML file as a new profile.
+    /// Import a .kjkprofile file as a new profile. kjk pauses the mods that
+    /// the library does not have.
     Import {
         path: PathBuf,
         #[arg(long)]
