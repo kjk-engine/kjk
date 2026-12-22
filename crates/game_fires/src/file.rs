@@ -19,10 +19,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::viewer::LoadedScene;
 
-const MAGIC: &[u8; 8] = b"KJKVOL03";
+const MAGIC: &[u8; 8] = b"KJKVOL04";
 const WORDS: usize = 16;
 const NUMBERS: usize = 12;
 
@@ -33,7 +34,7 @@ pub struct Sheet {
     pub size: UVec3,
     /// How many frames lie side by side along x.
     pub across: u32,
-    pub channels: u32,
+    pub format: TextureFormat,
 }
 
 /// A volume's file as read.
@@ -339,16 +340,33 @@ fn volume(mut bytes: Vec<u8>) -> Result<Volume, String> {
         .map(|n| f32::from_le_bytes(four(n)))
         .collect();
     let cells = UVec3::new(w[0], w[1], w[2]);
-    let sheet = |x, y, z, across, channels| Sheet {
+    let sheet = |x, y, z, across, format| Sheet {
         size: UVec3::new(x, y, z),
         across,
-        channels,
+        format,
+    };
+    let gas = if w[10] == 2 {
+        TextureFormat::Bc5RgUnorm
+    } else {
+        TextureFormat::Bc4RUnorm
     };
     let sheets = [
-        sheet(w[4], w[5], cells.z, w[6], w[10]),
-        sheet(w[14], w[15], cells.z / 4, w[14] / (cells.x / 4).max(1), 4),
-        sheet(w[7], w[8], cells.z / 2, w[9], 4),
-        sheet(w[11], w[12], cells.z.div_ceil(8), w[13], 1),
+        sheet(w[4], w[5], cells.z, w[6], gas),
+        sheet(
+            w[14],
+            w[15],
+            cells.z / 4,
+            w[14] / (cells.x / 4).max(1),
+            TextureFormat::Rgba8Unorm,
+        ),
+        sheet(w[7], w[8], cells.z / 2, w[9], TextureFormat::Bc7RgbaUnorm),
+        sheet(
+            w[11],
+            w[12],
+            cells.z.div_ceil(8),
+            w[13],
+            TextureFormat::R8Unorm,
+        ),
     ];
     let small =
         |s: &Sheet| s.size.min_element() > 0 && s.size.max_element() <= 2048 && s.across > 0;
@@ -357,6 +375,12 @@ fn volume(mut bytes: Vec<u8>) -> Result<Volume, String> {
     }
     if f.iter().any(|x| !x.is_finite()) || f[5] <= 0.0 || f[6] <= 0.0 {
         return Err("its numbers make no sense".into());
+    }
+    if sheets.iter().any(|s| {
+        let (width, height) = s.format.block_dimensions();
+        s.size.x % width != 0 || s.size.y % height != 0
+    }) {
+        return Err("its pictures do not fill whole blocks".into());
     }
     let size: u64 = sheets.iter().map(Sheet::bytes).sum();
     if (bytes.len() - head) as u64 != size {
@@ -379,6 +403,10 @@ fn volume(mut bytes: Vec<u8>) -> Result<Volume, String> {
 
 impl Sheet {
     pub fn bytes(&self) -> u64 {
-        self.size.as_u64vec3().element_product() * u64::from(self.channels)
+        let (width, height) = self.format.block_dimensions();
+        let block = self.format.block_copy_size(None).unwrap_or(1);
+        u64::from(self.size.x / width) * u64::from(self.size.y / height)
+            * u64::from(self.size.z)
+            * u64::from(block)
     }
 }

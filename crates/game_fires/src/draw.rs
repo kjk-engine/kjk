@@ -31,6 +31,7 @@ use bevy::render::render_resource::{
     ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, UniformBuffer, VertexState,
 };
+use bevy::render::settings::WgpuFeatures;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{
     ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
@@ -85,6 +86,7 @@ pub(crate) fn add(app: &mut App) {
 fn mark(
     now: Res<FiresNow>,
     mut can: ResMut<CanDraw>,
+    device: Option<Res<RenderDevice>>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
         (Entity, Has<Hdr>, &Msaa, Has<FiresView>),
@@ -95,7 +97,13 @@ fn mark(
     let able = cameras
         .iter()
         .any(|(_, hdr, msaa, _)| hdr && *msaa == Msaa::Off);
-    can.set_if_neq(CanDraw(able && !turned_off()));
+    // The volumes are packed, which a few old cards cannot read in 3D.
+    let packed = device.is_some_and(|device| {
+        device
+            .features()
+            .contains(WgpuFeatures::TEXTURE_COMPRESSION_BC_SLICED_3D)
+    });
+    can.set_if_neq(CanDraw(able && packed && !turned_off()));
     for (camera, hdr, msaa, marked) in &cameras {
         let on = now.fires.is_some() && hdr && *msaa == Msaa::Off;
         if on {
@@ -377,12 +385,7 @@ fn upload(
             .create_view(&TextureViewDescriptor::default())
     };
     let sheet = |sheet: &Sheet, bytes: &[u8]| {
-        let format = match sheet.channels {
-            1 => TextureFormat::R8Unorm,
-            2 => TextureFormat::Rg8Unorm,
-            _ => TextureFormat::Rgba8Unorm,
-        };
-        put(sheet.size, format, bytes)
+        put(sheet.size, sheet.format, bytes)
     };
     card.volumes = fires
         .volumes
