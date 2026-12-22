@@ -4164,6 +4164,7 @@ dependencies = [
  "lz4_flex",
  "main_shader",
  "map_build",
+ "record",
  "rules",
  "serde_json",
  "session",
@@ -4198,6 +4199,7 @@ name = "game_sky"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "console",
  "game",
  "game_render",
 ]

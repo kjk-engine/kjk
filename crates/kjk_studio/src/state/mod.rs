@@ -362,6 +362,7 @@ pub struct EditorState {
     pub(crate) show_far_haze: bool,
     pub(crate) far_haze: Option<crate::far_haze::Draft>,
     pub(crate) sky_draft: Option<crate::sky::SkyDraft>,
+    pub(crate) sky_lanes: crate::sky::lanes::Chosen,
     pub(crate) suns_now: kjk_game::sky_now::Suns,
     /// Why each of the project's scripts did not compile at the last save,
     /// by name, and how many times they have been compiled, so the script
@@ -686,6 +687,7 @@ impl EditorState {
             show_far_haze: false,
             far_haze: None,
             sky_draft: None,
+            sky_lanes: Default::default(),
             suns_now: Default::default(),
             script_errors: BTreeMap::new(),
             bake_misfit: None,

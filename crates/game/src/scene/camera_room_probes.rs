@@ -24,6 +24,10 @@ pub fn probes() -> Checks {
         ("inside_a_sky_only", inside_a_sky_only()),
         ("outside_every_room", outside_every_room()),
         ("controlled_in_another_room", controlled_in_another_room()),
+        (
+            "fog_reaches_what_a_mod_draws",
+            fog_reaches_what_a_mod_draws(),
+        ),
     ]
 }
 
@@ -70,13 +74,15 @@ fn rooms() -> (Vec<RoomView>, Culling) {
         room("d", &[], 0.0),
     ];
     let span = |x0: f32| Some((Vec3::new(x0, 0.0, 0.0), Vec3::new(x0 + 10.0, 10.0, 4.0)));
+    let bounds = vec![
+        span(0.0),
+        span(10.0),
+        span(20.0),
+        Some((Vec3::splat(-500.0), Vec3::splat(500.0))),
+    ];
     let culling = Culling {
-        bounds: vec![
-            span(0.0),
-            span(10.0),
-            span(20.0),
-            Some((Vec3::splat(-500.0), Vec3::splat(500.0))),
-        ],
+        drawn: bounds.clone(),
+        bounds,
         ..default()
     };
     (rooms, culling)
@@ -183,6 +189,30 @@ fn controlled_in_another_room() -> Result<String, String> {
         format!(
             "camera alone showed {camera_only:?}, with the controlled character in c {with_controlled:?}, \
              kept {kept:?}, outside {outside:?}; wanted [0, 1, 3], then all four three times"
+        ),
+    )
+}
+
+/// Fog that ends 8 m from an eye in room a hides room c, which a does not
+/// list and which starts 15 m away. A mod then draws meshes of room c up to
+/// 3 m from the eye, and c shows. An eye at
+/// room a's far wall stays in room a alone, although what c draws holds it
+/// too.
+fn fog_reaches_what_a_mod_draws() -> Result<String, String> {
+    let (rooms, mut culling) = rooms();
+    let eye = Vec3::new(5.0, 5.0, 1.6);
+    let c_shows = |culling: &Culling| culling.room_visible(&rooms, Some(&[0]), eye, 8.0, 2);
+    let before = c_shows(&culling);
+    culling.grow_drawn(2, (Vec3::new(8.0, 0.0, 0.0), Vec3::new(9.0, 10.0, 4.0)));
+    let after = c_shows(&culling);
+    culling.grow_drawn(2, (Vec3::new(-5.0, 0.0, 0.0), Vec3::new(9.0, 10.0, 4.0)));
+    let wall = Vec3::new(0.3, 5.0, 1.6);
+    let here = culling.eye_rooms(&rooms, wall);
+    check(
+        !before && after && here == Some(vec![0]),
+        format!(
+            "c shows {before} before and {after} after, at a's far wall in {here:?}; \
+             wanted false, true and [0]"
         ),
     )
 }

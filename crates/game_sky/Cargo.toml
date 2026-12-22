@@ -15,6 +15,7 @@ description = "The calculated sky of an area: its air, its suns and the ground b
 game.workspace = true
 game_render.workspace = true
 bevy.workspace = true
+console.workspace = true
 
 [features]
 probes = ["game/probes", "game_render/probes"]

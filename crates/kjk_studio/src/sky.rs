@@ -20,6 +20,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::state::EditorState;
 
+pub(crate) mod lanes;
+
 /// The area's sky file as the window has it.
 pub(crate) struct SkyDraft {
     /// The module it is of. Another module drawn lets the draft go.
@@ -112,6 +114,7 @@ pub(crate) enum Change {
     Place(String, f32, f32),
     AddSun,
     Remove(String),
+    Lane(lanes::LaneChange),
 }
 
 impl Change {
@@ -128,7 +131,7 @@ fn table_at<'a>(
     let words: Vec<&str> = place.split('.').collect();
     match words.as_slice() {
         [key] => Ok((document.as_table_mut(), key.to_string())),
-        [list @ ("sun" | "moon"), at, key] => Ok((
+        [list @ ("sun" | "moon" | "lane" | "ship"), at, key] => Ok((
             light_at(document, &format!("{list}.{at}"))?,
             key.to_string(),
         )),
@@ -144,7 +147,7 @@ fn table_at<'a>(
     }
 }
 
-/// The light `sun.1`, `sun.2`, `moon.1` and so on.
+/// The table `sun.1`, `moon.1`, `lane.2`, `ship.1` and so on.
 fn light_at<'a>(document: &'a mut DocumentMut, place: &str) -> Result<&'a mut Table, String> {
     let missing = || format!("The sky has no {}.", place.replace('.', " "));
     let (list, at) = place.split_once('.').ok_or_else(missing)?;
@@ -178,6 +181,7 @@ fn change_document(document: &mut DocumentMut, change: &Change) -> Result<(), St
                 .ok_or("`sun` is not a list")?
                 .push(table);
         }
+        Change::Lane(change) => lanes::change(document, change)?,
         Change::Remove(light) => {
             light_at(document, light)?;
             let (list, at) = light.split_once('.').ok_or("no such light")?;
@@ -277,7 +281,7 @@ pub(crate) fn show_draft(
 }
 
 /// What the `sky` commands take.
-const USAGE: &str = "sky set PLACE VALUE... (such as sky set air.dust 4, sky set sun.1.colour 0.7 0.6 0.5, sky set draw calculated), sky place sun.1 BEARING HEIGHT, sky add sun, sky remove sun.2, sky show, sky save or sky revert";
+const USAGE: &str = "sky set PLACE VALUE... (such as sky set air.dust 4, sky set sun.1.colour 0.7 0.6 0.5, sky set draw calculated), sky place sun.1 BEARING HEIGHT, sky add sun, sky add lane X Y Z, sky remove sun.2, sky point LANE POINT X Y Z, sky lane 2 or sky lane off, sky show, sky save or sky revert";
 
 /// `sky ...`, from the console and the agent link. Gives what to answer.
 pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String, String> {
@@ -294,6 +298,26 @@ pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String,
             return Ok("the sky is as its file has it".into());
         }
         ["add", "sun"] => Change::AddSun,
+        ["add", "lane", x, y, z] => {
+            Change::Lane(lanes::LaneChange::Add([read(x)?, read(y)?, read(z)?]))
+        }
+        ["lane", which] => {
+            state.sky_lanes.lane = which.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            state.sky_lanes.point = None;
+            state.sky_lanes.shown = true;
+            return Ok("the lane is chosen".into());
+        }
+        ["point", lane, point, x, y, z] => {
+            let index = |word: &str| {
+                (word.parse::<usize>().ok().and_then(|n| n.checked_sub(1)))
+                    .ok_or_else(|| format!("{word} is not a number from 1"))
+            };
+            Change::Lane(lanes::LaneChange::Move(
+                index(lane)?,
+                index(point)?,
+                [read(x)?, read(y)?, read(z)?],
+            ))
+        }
         ["remove", light] => Change::Remove(light.to_string()),
         ["place", light, bearing, height] => Change::Place(
             light.to_string(),
@@ -436,8 +460,19 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
                     ui.colored_label(egui::Color32::from_rgb(255, 110, 110), problem);
                 }
             });
+            ui.horizontal(|ui| {
+                let tab = &mut state.sky_lanes.shown;
+                ui.selectable_value(tab, false, "Sky");
+                ui.selectable_value(tab, true, "Traffic")
+                    .on_hover_text("The ships that fly over the area.");
+            });
+            ui.separator();
             ui.spacing_mut().slider_width = 180.0;
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                if state.sky_lanes.shown {
+                    lanes::section(ui, &mut changes, sky, &mut state.sky_lanes);
+                    return;
+                }
                 lights(ui, &mut changes, sky);
                 egui::CollapsingHeader::new("Soft light").show(ui, |ui| {
                     grid(ui, "sky soft light", |ui| {
