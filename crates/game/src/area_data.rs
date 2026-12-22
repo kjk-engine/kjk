@@ -211,6 +211,11 @@ impl AreaData {
         self.replacements.files.get(&key)
     }
 
+    /// Whether a mod has a file or a part for room `name` (`replacement`).
+    pub fn replaces_room(&self, name: &str) -> bool {
+        self.replacement_file(name, true).is_some() || !self.room_parts(name).is_empty()
+    }
+
     /// The parts of room `name` (`rooms/<room>/<part>.glb`, `replacement`),
     /// in the order of their names. For each part name the latest mod that
     /// has one wins.
