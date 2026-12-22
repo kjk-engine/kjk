@@ -69,13 +69,32 @@ pub(crate) struct VolLight {
 /// Extracted frame parameters consumed by `volumetrics.wesl`.
 #[derive(Resource, ExtractResource, Clone)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct VolumetricState {
+pub struct VolumetricState {
     pub(crate) sun_dir: Vec4,
     pub(crate) sun_color: Vec4,
     pub(crate) sun2_dir: Vec4,
     pub(crate) sun2_color: Vec4,
     pub(crate) light_count: u32,
     pub(crate) lights: [VolLight; MAX_LIGHTS],
+}
+
+impl VolumetricState {
+    /// The way toward each sun and the light its shafts gather on a metre of
+    /// way, at the options' strength, for what covers a calculated sky without
+    /// writing depth, as smoke does. This pass adds none there, since it finds
+    /// no depth and the sky holds its own air. Zero over KOTOR's sky, whose
+    /// rooms have a depth. The number is how far the shafts reach (metres).
+    pub fn shafts_before_sky(&self, strength: f32) -> ([(Vec3, Vec3); 2], f32) {
+        let suns = [
+            (self.sun_dir, self.sun_color),
+            (self.sun2_dir, self.sun2_color),
+        ];
+        let shafts = suns.map(|(way, colour)| {
+            let on = way.w * self.sun_color.w * strength * SUN_DENSITY;
+            (way.truncate(), colour.truncate() * on)
+        });
+        (shafts, MAX_DIST)
+    }
 }
 
 impl Default for VolumetricState {
