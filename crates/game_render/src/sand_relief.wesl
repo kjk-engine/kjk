@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, sand_ripples, sand_bank};
+import kjk::ground_compose::{ground, sand_ripples, sand_form};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
 // Bevy's clock, which the prints' ages are counted on: binding 11 of the
@@ -22,7 +22,7 @@ import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_recor
 
 // How far over the face the trace starts, in metres: over the highest
 // ripple with a print's spill on it.
-const SLAB_M: f32 = 0.125;
+const SLAB_M: f32 = 0.165;
 // The trace's steps a metre along the floor, and the most it takes.
 const TRACE_STEPS_M: f32 = 135.0;
 const TRACE_MOST: f32 = 768.0;
@@ -40,6 +40,8 @@ const SOLE_WIND_M: f32 = 0.055;
 // The face of the floor under the pixel before the trace, as the main
 // pass found it (`sand_bed`): the light reads the ripples' tilt from it.
 var<private> sand_base: vec3<f32>;
+// The height of the floor under the pixel, in world space.
+var<private> sand_eye_floor: f32;
 
 // The weights of a quadratic B-spline over three samples, `t` from the
 // middle one.
@@ -91,6 +93,11 @@ fn sand_rest(game: vec2<f32>) -> f32 {
     let phase = 84.0 * p.x + 2.4 * sin(5.1 * p.y + 7.0 * p.x) + 0.76 * sin(14.0 * p.y - 4.0 * p.x);
     let back = smoothstep(0.015, 0.14, grade) * (1.0 - smoothstep(0.68, 0.97, z));
     height += back * 0.5 * ground.sand_shape.z * sin(phase - 0.26 * cos(phase)) * (0.78 + 0.22 * sin(17.0 * p.x + 8.0 * p.y));
+    // The ripples obey the swells: strong on the long side, none on the steep
+    // one, where the loose sand lies flat.
+    if ground.sand_shape.w > 0.0 {
+        height = mix(0.0099 * s, height, sand_form(p).y);
+    }
     let camera = vec2<f32>(view.world_position.x, -view.world_position.z);
     return height * (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, edge))
         * (1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(game, camera)));
@@ -146,7 +153,7 @@ fn sand_swell(game: vec2<f32>) -> f32 {
     if ground.sand_shape.w == 0.0 || edge >= ground.sand_reach.y {
         return 0.0;
     }
-    return ground.sand_shape.w*sand_bank(p)
+    return ground.sand_shape.w*sand_form(p).x
         * (1.0-smoothstep(ground.sand_reach.x,ground.sand_reach.y,edge))
         * (1.0-smoothstep(ground.sand_reach.z,ground.sand_reach.w,distance(game,camera)));
 }
@@ -212,6 +219,7 @@ fn sand_bed(w: vec3<f32>) -> vec3<f32> {
 // view ray marched down from the top of the slab to its first crossing of
 // the sand, which is then halved eight times.
 fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
+    sand_eye_floor = w.y;
     if distance(view.world_position.xz, w.xz) > TRACE_REACH_M {
         return w;
     }
@@ -243,11 +251,30 @@ fn sand_trace(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     return w + ray * max(behind, 0.0);
 }
 
+// How much of the ripples a pixel can still tell apart at the world point
+// `p` seen from above: 1 near the camera, 0 where one pixel covers most of
+// the way from crest to crest. Looking along the crests keeps them longer.
+fn sand_resolved(p: vec2<f32>) -> f32 {
+    let away = p - view.world_position.xz;
+    let range = max(length(away), 0.01);
+    let wind = normalize(vec2<f32>(ground.hex_look.z, -ground.hex_look.w));
+    let pixel = range * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    let high = max(view.world_position.y - sand_eye_floor, 0.15);
+    let run = pixel * length(vec2<f32>(range, high)) / high;
+    let across = max(run * abs(dot(away, wind)) / range, pixel);
+    return 1.0 - smoothstep(0.040, 0.105, across);
+}
+
 // The sand's normal at a world point seen from above, over the face `n`.
+// Where a pixel covers whole ripples it eases into the normal of the swell.
 fn sand_normal(p: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
     let d = vec2<f32>(0.006, 0.0);
     let slope = vec3<f32>(sand_at(p - d) - sand_at(p + d), 0.0, sand_at(p - d.yx) - sand_at(p + d.yx)) / 0.012;
-    return normalize(n + slope * n.y);
+    let wide = vec2<f32>(0.16, 0.0);
+    let game = vec2<f32>(p.x, -p.y);
+    let broad = vec3<f32>(sand_swell(game - wide) - sand_swell(game + wide), 0.0,
+        sand_swell(game + wide.yx) - sand_swell(game - wide.yx)) / 0.32;
+    return normalize(n + mix(broad, slope, sand_resolved(p)) * n.y);
 }
 
 // The depth of the world point `p`, as the depth buffer holds it.
@@ -271,7 +298,8 @@ fn sand_sun(p: vec2<f32>, sun: vec3<f32>, bed: vec3<f32>) -> f32 {
         let block = sand_at(p + sun.xz * t) - h;
         visibility = min(visibility, 1.0 - smoothstep(0.001, 0.004 + 0.012 * t, block));
     }
-    return visibility;
+    // Past the size of a pixel only the ripples' average shadow is left.
+    return mix(0.95, visibility, sand_resolved(p));
 }
 
 // How much of the sky the sand at the world point `p` seen from above sees
@@ -348,5 +376,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);
     let sheltered = max(slip, hollow);
     let specular = cover * (1.0 - ground.sand_spill.w * smoothstep(0.06, 0.65, sheltered));
-    return vec2<f32>((shade + ground.sand_light.w * windward * back_light) * cover * grain_light, specular);
+    let lit = (shade + ground.sand_light.w * windward * back_light) * cover * grain_light;
+    let seen = sand_resolved(at);
+    return vec2<f32>(mix(0.93, lit, seen), mix(0.80, specular, seen));
 }

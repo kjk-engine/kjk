@@ -304,7 +304,10 @@ impl Sand {
             per_m: table.per_m,
             unit_m: positive("unit_m", table.unit_m)?,
             height: scale("height", table.height)?,
-            swell_m: metres("swell_m", table.swell_m)?,
+            swell_m: (0.0..=0.1)
+                .contains(&table.swell_m)
+                .then_some(table.swell_m)
+                .ok_or("`[sand]`: `swell_m` is from 0 to 0.1 m")?,
             edge_m,
             near_m: from_to("near_m", table.near_m)?,
             lip_round_m: metres("lip_round_m", table.lip_round_m)?,
@@ -450,11 +453,61 @@ pub struct SandFloor<'a> {
     pub prints: Option<&'a BootPrints>,
 }
 
+/// Where the low swells stand along and across the wind, as the constant of
+/// the same name in `ground_compose.wesl`.
+const SWELL_SHIFT_M: Vec2 = Vec2::new(-13.0, 9.0);
+
 impl SandFloor<'_> {
     /// The ripples' height at `game` with no print in them, in metres
     /// over the floor's face, as `sand_rest` in `sand_relief.wesl`.
     pub fn rest(&self, game: Vec2) -> f32 {
         self.ripple(game) + self.swell(game)
+    }
+
+    /// One train of low swells, as `sand_train` in `ground_compose.wesl`:
+    /// its height and how strong the ripples on it are.
+    fn train(run: f32, spacing: f32, size: f32) -> (f32, f32) {
+        let f = (run / spacing).rem_euclid(1.0);
+        if f < 0.78 {
+            let up = f / 0.78;
+            let keep =
+                1.0 - size * (0.72 * (1.0 - smooth(0.04, 0.34, f)) + 0.40 * smooth(0.60, 0.78, f));
+            return (size * up * up * (1.35 - 0.35 * up), keep.clamp(0.0, 1.0));
+        }
+        let down = (1.0 - f) / 0.22;
+        let fall = 1.0 - down;
+        (
+            size * down * down.sqrt() * (1.0 + 0.5 * fall),
+            (1.0 - size * (0.40 + 0.32 * fall))
+                * (1.0 - smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall)),
+        )
+    }
+
+    /// The low swells' height, from 0 to 1, and the ripples' strength, as
+    /// `sand_form` in `ground_compose.wesl`.
+    fn form(p: Vec2) -> (f32, f32) {
+        let Vec2 { x, y } = p + SWELL_SHIFT_M;
+        let bend = 1.7 * (0.17 * y + 0.9).sin()
+            + 1.5 * (0.079 * y - 0.047 * x + 1.3).sin()
+            + 0.55 * (0.43 * y - 0.11 * x + 2.1).sin()
+            + 0.24 * (1.07 * y + 0.33 * x).sin();
+        let a = smooth(
+            -0.60,
+            1.25,
+            0.85 * (0.27 * y + 0.21 * x + 0.6).sin() + 0.45 * (0.49 * y - 0.17 * x + 2.7).sin(),
+        );
+        let b = smooth(
+            -0.35,
+            1.30,
+            0.85 * (0.33 * y - 0.24 * x + 3.6).sin() + 0.45 * (0.58 * y + 0.15 * x + 0.2).sin(),
+        );
+        let large = Self::train(x + bend + 1.2 * (0.15 * x + 0.08 * y).sin(), 9.4, a);
+        let small = Self::train(
+            x - 0.21 * y + 0.7 * (0.38 * y + 1.7).sin() + 0.35 * (0.9 * y - 0.2 * x).sin(),
+            6.3,
+            b * (1.0 - 0.6 * a),
+        );
+        (0.8 * large.0 + 0.44 * small.0, large.1 * small.1)
     }
 
     // The print only displaces the loose surface. Keep the underlying
@@ -468,12 +521,7 @@ impl SandFloor<'_> {
         let x = rel.dot(self.wind);
         let y = rel.dot(self.wind.perp());
         let edge = x.abs().max(y.abs());
-        let bend = (0.91 * y + 0.31 * x).sin();
-        let phase = 2.45 * x + 1.37 * bend + 0.72 * (1.73 * y - 0.47 * x).sin();
-        let crest = 0.5 + 0.5 * (phase + 0.39 * phase.sin()).cos();
-        let spur = 0.5 + 0.5 * (3.53 * x - 1.86 * y + 1.26 * bend).cos();
-        let share = 0.65 + 0.31 * (0.69 * y - 0.54 * x).sin();
-        let lift = share * crest * crest + (1.0 - share) * spur * spur;
+        let lift = Self::form(Vec2::new(x, y)).0;
         s.swell_m
             * lift
             * (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
@@ -517,6 +565,9 @@ impl SandFloor<'_> {
             * s.small_ripples_m
             * (phase - 0.26 * phase.cos()).sin()
             * (0.78 + 0.22 * (17.0 * p.x + 8.0 * p.y).sin());
+        if s.swell_m > 0.0 {
+            height = 0.0099 * k + (height - 0.0099 * k) * Self::form(p).1;
+        }
         height
             * (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
             * (1.0 - smooth(s.near_m[0], s.near_m[1], game.distance(self.camera)))
