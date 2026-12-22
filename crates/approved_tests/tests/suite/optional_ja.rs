@@ -9,6 +9,7 @@ use session::lobby::{Collision, Lobby};
 use session::odyssey_anim::JaAssets;
 use sim::action::Action;
 use sim::combat::Sheath;
+use sim::combat::force::PendingCast;
 use sim::combat::grab::Grapple;
 use sim::combat::saber::blades::{Posed, Shown};
 use sim::combat::sheet::Sheet;
@@ -256,25 +257,35 @@ fn ja_free_save_and_area_transition_do_not_retrigger_reconcile() {
 
 /// A module that the party left keeps its characters as they were. When the
 /// combat mode changes, the moves of the old mode end there too, so that no
-/// character is in the middle of one when the party comes back. Without a
-/// change of the mode, the module left stays exactly the same. (proposed
-/// 2026-12-22, awaiting approval)
+/// character is in the middle of one when the party comes back. That
+/// includes a Force power of Classic combat whose cast point is still to
+/// come. Without a change of the mode, the module left stays exactly the
+/// same. (proposed 2026-12-22, awaiting approval)
 #[test]
 fn a_module_left_follows_a_change_of_the_combat_mode() {
     approved_tests::init_stage_plugins();
-    // Whether the save is made without Jedi Academy, whether it loads without
-    // it, whether the player then switches to Classic, and whether the moves
-    // of real-time combat end.
-    for (saved_without, loaded_without, switches, ends) in [
-        (false, true, false, true),
-        (false, false, true, true),
-        (false, false, false, false),
-        (true, true, false, false),
+    let play_classic = |world: &mut SimWorld, tick, active| {
+        let mut input = TickInput::default();
+        let mod_index = combat_rtwp::MOD_INDEX;
+        input.act(Seat(0), Action::SetModMode { mod_index, active });
+        step_at(world, tick, &input);
+        step_at(world, tick + 1, &TickInput::default())
+    };
+    // Whether the save is made without Jedi Academy, whether it is made in
+    // Classic, whether it loads without Jedi Academy, whether the player then
+    // switches between Classic and real-time combat, and whether the moves of
+    // the old mode end.
+    for (saved_without, saved_in_classic, loaded_without, switches, ends) in [
+        (false, false, true, false, true),
+        (false, false, false, true, true),
+        (false, true, false, true, true),
+        (false, false, false, false, false),
+        (true, true, true, false, false),
     ] {
-        let case = format!("{saved_without} {loaded_without} {switches}");
+        let case = format!("{saved_without} {saved_in_classic} {loaded_without} {switches}");
         let level = arena_level(AnimTable::stand_in(), saved_without);
         let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("a world");
-        let mut snapshot = step_at(&mut world, 1, &TickInput::default());
+        let mut snapshot = play_classic(&mut world, 1, saved_in_classic);
         let mut held = snapshot.entities[0];
         held.id = SimId(4000);
         let holder = SimId(4001);
@@ -284,6 +295,7 @@ fn a_module_left_follows_a_change_of_the_combat_mode() {
             ..Grapple::BLANK
         });
         fighter.force.gripped_by = Some(holder);
+        fighter.force.pending_cast = Some(PendingCast::BLANK);
         fighter.sheath = Sheath::Holstered;
         fighter.saber.out_until = snapshot.time_ms + 5000;
         held.player.as_mut().expect("a movement state").flags |= motion_flags::CARRIED;
@@ -306,15 +318,15 @@ fn a_module_left_follows_a_change_of_the_combat_mode() {
         let level = arena_level(AnimTable::stand_in(), loaded_without);
         let mut world = SimWorld::from_snapshot(&snapshot, level).expect("loads");
         if switches {
-            let mut input = TickInput::default();
-            let (mod_index, active) = (combat_rtwp::MOD_INDEX, true);
-            input.act(Seat(0), Action::SetModMode { mod_index, active });
-            step_at(&mut world, 2, &input);
-            step_at(&mut world, 3, &TickInput::default());
+            play_classic(&mut world, 3, !saved_in_classic);
         }
         let classic = world.active_sim_modes().caps;
-        let plays_classic = saved_without || ends;
-        assert_eq!(classic.contains(ModeCaps::COMBAT_ACTION), plays_classic);
+        let plays_classic = saved_in_classic != ends;
+        assert_eq!(
+            classic.contains(ModeCaps::COMBAT_ACTION),
+            plays_classic,
+            "{case}"
+        );
         let left = world.snapshot().stash.to_vec().remove(0).entities.remove(0);
         if !ends {
             assert_eq!(left, held, "{case}");
@@ -323,8 +335,10 @@ fn a_module_left_follows_a_change_of_the_combat_mode() {
         let fighter = left.fighter.expect("a fighter");
         assert_eq!(fighter.grapple, None, "{case}");
         assert_eq!(fighter.force.gripped_by, None, "{case}");
+        assert_eq!(fighter.force.pending_cast, None, "{case}");
         assert_eq!(fighter.sheath, Sheath::Fight, "{case}");
-        assert_eq!(fighter.saber.out_until, 0, "{case}");
+        // Only real-time combat has the timer that keeps a weapon out.
+        assert_eq!(fighter.saber.out_until == 0, plays_classic, "{case}");
         let flags = left.player.expect("a movement state").flags;
         assert_eq!(flags & motion_flags::CARRIED, 0, "{case}");
     }
