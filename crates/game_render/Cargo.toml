@@ -34,6 +34,7 @@ loose_wear.workspace = true
 session.workspace = true
 rules.workspace = true
 serde_json.workspace = true
+record = { workspace = true, optional = true }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 image.workspace = true
 lz4_flex.workspace = true
@@ -47,7 +48,7 @@ bevy_render = { version = "0.20.1", default-features = false, features = ["raw_v
 main_shader.workspace = true
 
 [features]
-probes = ["game/probes"]
+probes = ["game/probes", "dep:record"]
 disk-shaders = ["game/disk-shaders", "dep:shader_lookdev"]
 dlss = ["game/dlss"]
 

@@ -1046,14 +1046,15 @@ fn fight_light_rooms() {
 /// wall between two rooms shows what both rooms see. A sky's bounds do not
 /// count. Outside every room it is in none, and every room shows. Needs
 /// `--features rig`; no installs. (proposed 2026-11-15, #464; a fifth check
-/// proposed 2026-11-23, #638)
+/// proposed 2026-11-23, #638; a sixth check, for the fog and what a mod
+/// draws, proposed 2026-12-22)
 #[test]
 fn camera_rooms() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("camera_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("camera rooms", &kjk::probes::camera_rooms(), 5);
+    probed("camera rooms", &kjk::probes::camera_rooms(), 6);
 }
 
 /// What the capsule shadows send the shader (`kjk::probes::capsule_shadows`),

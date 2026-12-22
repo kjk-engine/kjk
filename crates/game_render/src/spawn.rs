@@ -32,14 +32,16 @@ use console::{AnimationTime, DumpFacts};
 use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::quad_list::{QuadList, Quads};
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
+use kjk_game::room_queries::corners;
 use kjk_game::scene::{
     AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights, ControlledAt,
     ControlledRoom, Culling, DrawnBlades, EncodedView, FlyCamera, LightsPicked, LiveBlade,
     LiveBlades, RetiredBlades, RoomOf, RoomsCulled, SceneContent, SceneEntity, SceneLights,
     SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, VariantImages, add_cut_culling,
     animate, animation_seconds, animator, blade_mesh, cull_rooms, fill_variant, find_controlled,
-    flipbook_images, fly, game_to_bevy, local_bounds, local_triangles, material_image,
-    minimized_frame, odyssey_mesh, placement, reserve_variant, room_at, to_mat4, within,
+    flipbook_images, fly, game_to_bevy, join, local_bounds, local_triangles, material_image,
+    mesh_bounds, minimized_frame, odyssey_mesh, placement, reserve_variant, room_at, to_mat4,
+    within,
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::Placed;
@@ -1107,6 +1109,9 @@ pub(crate) struct Spawner<'t> {
     /// which fight's lights reach them (`GpuLight::unseen`). `None` for any
     /// other model, whose meshes carry no tag.
     pub room: Option<usize>,
+    /// For each room with meshes that are not the game's own (replaced,
+    /// added or shaped by a bake), the box that holds them (game space).
+    pub modded_bounds: BTreeMap<usize, (Vec3, Vec3)>,
     /// The room spawned now has a floor, so it is neither a sky nor a
     /// backdrop. Each of its meshes that writes depth then gets an
     /// acceleration structure, which stops a fight's light under Ultra
@@ -1433,6 +1438,7 @@ impl<'t> Spawner<'t> {
             enhanced,
             tally: Tally::default(),
             room: None,
+            modded_bounds: BTreeMap::new(),
             walled: false,
             sky_room: false,
             sky_unlit: false,
@@ -1971,6 +1977,24 @@ impl<'t> Spawner<'t> {
                 .filter(|_| blown > 0.0)
                 .and_then(|winds| winds.get(part_index)?.clone())
                 .map(|wind| (wind, blown));
+            let modded = replaced.is_some()
+                || shaped.is_some()
+                || floor.is_some()
+                || dunes.is_some()
+                || refined.is_some();
+            if modded && let Some(room) = self.room {
+                let blown = (self.wind_part.as_ref())
+                    .and_then(|(wind, strength)| wind.bounds(&part.positions, *strength))
+                    .map(|held| {
+                        corners(held.min().into(), held.max().into()).map(|at| at.to_array())
+                    });
+                let at = blown.as_ref().map_or(&part.positions[..], |held| &held[..]);
+                if let Some(span) = mesh_bounds(placed, part.node, at) {
+                    (self.modded_bounds.entry(room))
+                        .and_modify(|held| *held = join(*held, span))
+                        .or_insert(span);
+                }
+            }
             // A mesh with lighter versions stays a mesh of its own, so that
             // each can be shown alone.
             let levels = (lighter.as_deref())
@@ -3723,7 +3747,6 @@ pub(crate) fn spawn_scene(
         warmup_module.0 = Some(kjk_game::pipelines::module_of(&loaded.name));
     }
     *culling = Culling::of_scene(loaded);
-    queries.reset(culling.bounds());
     let (images, mut stores) = assets.split();
     *loaded
         .images
@@ -4097,6 +4120,10 @@ pub(crate) fn spawn_scene(
         model_roots.push(model_root);
         node_entities.push(nodes);
     }
+    for (&room, &span) in &spawner.modded_bounds {
+        culling.grow_drawn(room, span);
+    }
+    queries.reset(culling.drawn_bounds());
     laps.lap("models (rock walls from their bake)");
     if let Some(shapes) = &spawner.wall_shapes
         && shapes.missed() > 0
@@ -5855,7 +5882,117 @@ pub fn visual_probes() -> sim::probe::Checks {
             "mesh cache shares one mesh among identical placeables",
             mesh_cache_dedup_probe(),
         ),
+        (
+            "a mod's larger room is asked about by the box it draws",
+            modded_room_box_probe(),
+        ),
     ]
+}
+
+/// Two rooms, each one triangle 1 m wide on a node 2 m along, in a model
+/// placed 10 m along. A mod's file moves the first room's triangle 40 m
+/// along and adds another 90 m along. After the scene's spawn the drawn box
+/// of that room holds KOTOR's triangle and both of the mod's, and the box
+/// the camera, the objects and the lights use is still KOTOR's. The room
+/// with no file keeps KOTOR's box for both. With the file gone and the scene
+/// spawned again, the first room's drawn box is KOTOR's again.
+// LevelData has private fields, so it cannot be built with `..Default::default()`.
+#[cfg(feature = "probes")]
+#[allow(clippy::field_reassign_with_default)]
+fn modded_room_box_probe() -> Result<String, String> {
+    use kjk_game::area_data::AreaData;
+    use kjk_game::level_data::LevelData;
+    use kjk_game::model_glb::{GlbMesh, write_glb};
+    use kjk_game::room_queries::RoomQueries;
+    use kjk_game::viewer::{LoadedScene, RoomView};
+
+    let folder = std::env::temp_dir().join(format!("kjk-modded-room-box-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("rooms")).map_err(|why| why.to_string())?;
+    let triangle = |extras: serde_json::Value, x: f32| GlbMesh {
+        name: "wall".into(),
+        material: "wall|".into(),
+        extras,
+        positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        indices: vec![0, 1, 2],
+        ..Default::default()
+    };
+    let file = write_glb(
+        &[
+            triangle(serde_json::json!({"kjk_index": 0}), 40.0),
+            triangle(serde_json::json!({"kjk_add": true, "template": 0}), 90.0),
+        ],
+        serde_json::json!({}),
+    );
+    let path = folder.join("rooms/big.glb");
+    std::fs::write(&path, file).map_err(|why| why.to_string())?;
+
+    let room_model = |name: &str| {
+        let mut wall = batching_probe_node("wall", None, 2.0);
+        wall.world[0][3] = 2.0;
+        let mut placed =
+            batching_probe_model(vec![wall], vec![batching_probe_mesh(0, 1.0)], Vec::new());
+        placed.ir.name = name.into();
+        placed.offset = [10.0, 0.0, 0.0];
+        placed
+    };
+    let room = |name: &str, model: usize| RoomView {
+        name: name.into(),
+        model: Some(model),
+        visible: Vec::new(),
+        sees_all: false,
+        floor: vec![[[10.0, 0.0, 0.0], [12.0, 0.0, 0.0], [10.0, 2.0, 0.0]]],
+        floor_error: None,
+    };
+    let mut level_data = LevelData::default();
+    level_data.mods = vec![record::ModSource::Dir(folder.clone())];
+    let scene = LoadedScene {
+        models: vec![room_model("big"), room_model("plain")],
+        rooms: vec![room("big", 0), room("plain", 1)],
+        textures: BTreeMap::from([("wall".to_string(), batching_probe_texture())]),
+        area_data: Arc::new(AreaData::load(&level_data, "area")),
+        ..Default::default()
+    };
+    let mut app = crate::render_hub::scene_app();
+    app.add_plugins(kjk_game::room_queries::RoomQueriesPlugin)
+        .init_resource::<SceneTextures>()
+        .init_resource::<Culling>()
+        .insert_resource(SceneContent(Box::new(scene)))
+        .add_systems(
+            Update,
+            spawn_scene.run_if(resource_exists_and_changed::<SceneContent>),
+        );
+    let boxes = |app: &App| {
+        let culling = app.world().resource::<Culling>();
+        (
+            culling.bounds().to_vec(),
+            culling.drawn_bounds().to_vec(),
+            app.world().resource::<RoomQueries>().asked_bounds(),
+        )
+    };
+    app.update();
+    let (own, drawn, asked) = boxes(&app);
+    let _ = std::fs::remove_dir_all(&folder);
+    app.world_mut().resource_mut::<SceneContent>().0.area_data =
+        Arc::new(AreaData::load(&level_data, "area"));
+    app.update();
+    let (_, drawn_after, asked_after) = boxes(&app);
+
+    let kotor = Some((Vec3::new(12.0, 0.0, 0.0), Vec3::new(13.0, 1.0, 0.0)));
+    let town = Some((Vec3::new(12.0, 0.0, 0.0), Vec3::new(101.0, 1.0, 0.0)));
+    sim::probe::check(
+        own == [kotor, kotor]
+            && drawn == [town, kotor]
+            && asked == [town, kotor]
+            && drawn_after == [kotor, kotor]
+            && asked_after == [kotor, kotor],
+        format!(
+            "own {own:?}, drawn {drawn:?}, asked {asked:?}, \
+             without the file {drawn_after:?}, asked {asked_after:?}"
+        ),
+    )
 }
 
 #[cfg(feature = "probes")]
