@@ -569,3 +569,35 @@ fn a_ship_that_stays_in_the_light_flashes_once_and_briefly() {
     let starts = (trembling.windows(2)).filter(|two| two[0] == 0.0 && two[1] > 0.0);
     assert!(starts.count() <= 1);
 }
+
+#[test]
+fn a_mods_own_ship_reads_with_its_lighter_version_and_a_broken_one_says_why() {
+    use kjk_game::model_glb::{GlbMesh, write_glb};
+    use kjk_game::sky_file::ship_model::ShipModel;
+    let mesh = |name: &str, extras: serde_json::Value| GlbMesh {
+        name: name.into(),
+        material: "My_Ship|".into(),
+        extras,
+        positions: vec![[0.0, 8.0, 0.0], [-3.0, -7.0, 0.0], [3.0, -7.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.5, 0.5]; 3],
+        uv2: Vec::new(),
+        indices: vec![0, 1, 2],
+        rise_m: Vec::new(),
+    };
+    let none = serde_json::json!({});
+    let far = serde_json::json!({ "far": true });
+    let file = write_glb(
+        &[mesh("hull", none.clone()), mesh("small", far.clone())],
+        none.clone(),
+    );
+    let ship = ShipModel::read(&file).unwrap();
+    assert_eq!((ship.near.len(), ship.far.len()), (1, 1));
+    // The nose stays +Y.
+    assert_eq!(ship.near[0].positions[0], [0.0, 8.0, 0.0]);
+    assert!(ship.textures().all(|name| name == "my_ship"));
+
+    let only_far = ShipModel::read(&write_glb(&[mesh("small", far)], none)).unwrap_err();
+    assert!(only_far.contains("without `far`"), "{only_far}");
+    assert!(ShipModel::read(b"not a model").is_err());
+}
