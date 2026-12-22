@@ -605,6 +605,10 @@ pub fn probes() -> sim::probe::Checks {
             free_order_probe(),
         ),
         ("a reduced texture leaves the pool", reduced_probe()),
+        (
+            "refused ray structures turn ray queries off",
+            crate::ray_structures::refused_structures_probe(),
+        ),
     ]
 }
 

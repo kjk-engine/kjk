@@ -93,7 +93,7 @@ use bevy::render::renderer::{
 };
 use bevy::render::settings::{Backends, WgpuFeatures};
 use bevy::render::storage::GpuShaderBuffer;
-use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp, RenderStartup};
+use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp};
 
 use crate::material::OdysseyMaterial;
 use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready};
@@ -614,34 +614,30 @@ impl Plugin for RayStructuresPlugin {
             .add_systems(Last, facts);
     }
 
-    /// Asks the render device whether it offers ray queries. With the
-    /// structures available, has Bevy make its vertex and index buffers so
-    /// that a structure can be built from them. Adds the systems that choose
-    /// whether the structures are traced and that build them. Bevy makes its
-    /// mesh allocator after this.
+    /// Asks the render device whether it offers ray queries, and makes the
+    /// structures when it does. With the structures made, has Bevy make its
+    /// vertex and index buffers so that a structure can be built from them.
+    /// Adds the systems that choose whether the structures are traced and
+    /// that build them. Bevy makes its mesh allocator after this.
     fn finish(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        let offered = render_app
-            .world()
-            .get_resource::<RenderDevice>()
-            .is_some_and(|device| {
-                device
-                    .features()
-                    .contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
-            });
-        let metal = render_app
-            .world()
+        let world = render_app.world();
+        let offered = world.get_resource::<RenderDevice>().is_some_and(|device| {
+            device
+                .features()
+                .contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
+        });
+        let metal = world
             .get_resource::<RenderAdapterInfo>()
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
-        let queries = RayQueries {
-            offered,
-            available: offered && asked() != Some(false),
-            traced: false,
-            held: false,
-            metal,
-        };
+        let (queries, structures) = choose_queries(offered, metal, || {
+            make_structures(
+                world.resource::<RenderDevice>(),
+                world.resource::<RenderQueue>(),
+            )
+        });
         kjk_game::render_options::set_available(queries.available);
         info!(
             offered = queries.offered,
@@ -651,7 +647,8 @@ impl Plugin for RayStructuresPlugin {
             "ray queries"
         );
         render_app.insert_resource(queries);
-        if queries.available {
+        if let Some(structures) = structures {
+            render_app.insert_resource(structures);
             // The skin-once pass reads the vertex buffers, and the
             // structures are built from them and the index buffers.
             render_app
@@ -659,7 +656,6 @@ impl Plugin for RayStructuresPlugin {
                 .get_resource_or_init::<MeshAllocatorSettings>()
                 .extra_buffer_usages |= BufferUsages::STORAGE | BufferUsages::BLAS_INPUT;
             render_app
-                .add_systems(RenderStartup, init)
                 .add_systems(
                     ExtractSchedule,
                     (
@@ -951,14 +947,58 @@ impl RayStructures {
     }
 }
 
+/// Whether ray queries are offered and available, and the structures when
+/// they are available. The structures are made (`make`) only when the card
+/// offers ray queries and `KJK_RAYS` is not `off`. When the card has no
+/// memory for them, ray queries are not available, so that the game draws
+/// without ray tracing, as with `KJK_RAYS=off`. Before, the structures were
+/// left out while the materials still waited for them, and the game drew
+/// nothing at all.
+fn choose_queries(
+    offered: bool,
+    metal: bool,
+    make: impl FnOnce() -> Option<RayStructures>,
+) -> (RayQueries, Option<RayStructures>) {
+    let structures = (offered && asked() != Some(false)).then(make).flatten();
+    let queries = RayQueries {
+        offered,
+        available: structures.is_some(),
+        traced: false,
+        held: false,
+        metal,
+    };
+    (queries, structures)
+}
+
+/// A card that offers ray queries, but has no memory for the structures,
+/// leaves ray queries unavailable, so that the materials do not wait for the
+/// structures. A card that does not offer them leaves them unavailable
+/// without trying to make the structures.
+#[cfg(feature = "probes")]
+pub(crate) fn refused_structures_probe() -> Result<String, String> {
+    let (refused, made) = choose_queries(true, false, || None);
+    let mut tried = false;
+    let (not_offered, _) = choose_queries(false, false, || {
+        tried = true;
+        None
+    });
+    sim::probe::check(
+        refused.offered && !refused.available && made.is_none() && !not_offered.available && !tried,
+        format!(
+            "refused structures: offered {}, available {} (wanted false); not offered: available {}, \
+             structures tried {tried}",
+            refused.offered, refused.available, not_offered.available
+        ),
+    )
+}
+
 /// Makes the top-level structure, the empty stand-in structure, and the
 /// numbers buffer. Builds both top-level structures empty once, as a structure
 /// must be built before a shader may read it.
 ///
-/// When the graphics card has no memory for any of them, the game draws
-/// without ray tracing, as with `KJK_RAYS=off`, and the refusal never
-/// reaches the program.
-fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
+/// When the graphics card has no memory for any of them, returns `None`, and
+/// the refusal never reaches the program.
+fn make_structures(device: &RenderDevice, queue: &RenderQueue) -> Option<RayStructures> {
     let tlas = |label, max_instances| {
         device.try_make(|| {
             device.wgpu_device().create_tlas(&CreateTlasDescriptor {
@@ -991,14 +1031,14 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
             target: "video_memory",
             "the graphics card had no memory for the ray tracing structures, so the game draws without ray tracing"
         );
-        return;
+        return None;
     };
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("ray_structures_first"),
     });
     encoder.build_acceleration_structures(&[], [&tlas, &empty_tlas]);
     queue.submit([encoder.finish()]);
-    commands.insert_resource(RayStructures {
+    Some(RayStructures {
         tlas,
         empty_tlas,
         numbers,
@@ -1019,7 +1059,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         merged_rooms: MergedRooms::default(),
         used: 0,
         frame: 0,
-    });
+    })
 }
 
 /// Lists the casting meshes of the shown placeables and doors, each with
