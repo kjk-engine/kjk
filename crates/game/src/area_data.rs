@@ -822,11 +822,8 @@ impl Part for WallsPart {
                 } else {
                     crate::surface_walls::file_of(root)?
                 };
-                let text = match std::fs::read_to_string(&file) {
-                    Ok(text) => text,
-                    // Whoever reads its entries says why it does not read.
-                    Err(_) => String::new(),
-                };
+                // Whoever reads its entries says why it does not read.
+                let text = std::fs::read_to_string(&file).unwrap_or(String::new());
                 Some((file, text))
             })
             .collect();
