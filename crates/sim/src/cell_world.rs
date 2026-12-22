@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use bevy_ecs::prelude::World;
+use bevy_ecs::query::Allow;
 use sim_core::{CellId, CellIds, DecodeError, SimId, SimRng};
-use sim_world::Streams;
+use sim_world::{Away, Id, Streams};
 
 use crate::campaign::CampaignState;
 use crate::components::ModComponentTables;
@@ -19,9 +20,10 @@ use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::notice::Notice;
 use crate::script::{CampaignScriptState, CellScriptState, State};
-use crate::snapshot::{EntityState, Snapshot};
-use crate::wire::{Reader, Writer};
-use crate::world::{Level, RewindPoint, SimWorld, StepReason, WorldConfig};
+use crate::snapshot::{EntityState, Snapshot, Stash};
+use crate::visitors::Visitors;
+use crate::wire::{Reader, Versions, Writer};
+use crate::world::{Level, Module, RewindPoint, SimWorld, StepReason, WorldConfig};
 
 /// Where a cell gets its random numbers and its ids from. What a stash, a save
 /// or a checkpoint keeps of a cell has them beside its snapshot, because the
@@ -45,6 +47,49 @@ impl CellSources {
             shared: SimRng::decode(input)?,
             authority: SimRng::decode(input)?,
             ids: CellIds::decode(input)?,
+        })
+    }
+}
+
+/// What a stash, a save or a checkpoint keeps of a cell beside its
+/// [`CellSources`].
+#[derive(Debug, Clone)]
+pub struct CellState {
+    /// Without the modules that the party left, because they are the campaign's.
+    pub snapshot: Snapshot,
+    pub scripts: CellScriptState,
+    /// The snapshot only has the names of their templates.
+    pub visitors: Visitors,
+}
+
+impl CellState {
+    /// The bytes of the snapshot, and those of the scripts with the visitors
+    /// after them.
+    pub(crate) fn encode(&self) -> [Vec<u8>; 2] {
+        let campaign = CampaignScriptState::default();
+        let scripts = State::join_campaign_cell(campaign, self.scripts.clone());
+        let mut out = Writer::default();
+        scripts.encode(&mut out);
+        out.bytes(&self.visitors.encode());
+        [self.snapshot.encode(), out.0]
+    }
+
+    /// Reads what [`Self::encode`] of a build with the formats `versions` wrote.
+    pub(crate) fn decode(
+        [snapshot, scripts]: [&[u8]; 2],
+        versions: Versions,
+    ) -> Result<Self, DecodeError> {
+        let mut found = versions;
+        let snapshot = Snapshot::decode_stored(snapshot, &mut found)?;
+        let mut input = Reader::new("cell scripts", scripts).with_versions(versions);
+        if found != versions {
+            return Err(input.invalid("format of the snapshot", 0));
+        }
+        let (_, scripts) = State::decode(&mut input)?.split_campaign_cell();
+        Ok(Self {
+            snapshot,
+            scripts,
+            visitors: Visitors::decode_as(input.rest(), versions)?,
         })
     }
 }
@@ -101,17 +146,21 @@ impl CellWorld {
     }
 
     /// Restores a cell of a universe from what a stash, a save or a checkpoint
-    /// kept of it: its snapshot, its scripts and its sources. The scripts'
-    /// campaign half is the universe's.
+    /// kept of it. The scripts' campaign half is the universe's.
     pub(crate) fn restore(
         cell_id: CellId,
-        (snapshot, scripts): (&Snapshot, CellScriptState),
+        state: CellState,
         sources: &CellSources,
         campaign: CampaignScriptState,
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
-        let mut sim = SimWorld::from_snapshot_with_rules(snapshot, level, rules)?;
+        let CellState {
+            snapshot,
+            scripts,
+            visitors,
+        } = state;
+        let mut sim = SimWorld::from_snapshot_with_visitors(&snapshot, &visitors, level, rules)?;
         sim.set_cell_id(cell_id);
         {
             let mut streams = sim.world.resource_mut::<Streams>();
@@ -130,6 +179,39 @@ impl CellWorld {
             authority: streams.authority,
             ids: self.sim.cell_ids(),
         }
+    }
+
+    /// What a stash, a save or a checkpoint keeps of this cell.
+    pub fn state(&mut self) -> CellState {
+        let mut snapshot = (*self.shared_snapshot()).clone();
+        snapshot.stash = Stash::default();
+        CellState {
+            snapshot,
+            scripts: self.split_script_state().1,
+            visitors: self.visitors(),
+        }
+    }
+
+    /// Those in this cell who came from another cell, and who left it for one.
+    /// Whoever sends this cell's snapshot has to send them too
+    /// ([`Visitors::encode`]), because no level but that of their first cell has
+    /// their templates.
+    pub fn visitors(&self) -> Visitors {
+        self.sim.world.resource::<Module>().instances.visitors()
+    }
+
+    /// Frees the numbers of the visitors who died or were destroyed. It is the
+    /// first thing in each step of the cell, so every machine does it at the
+    /// same time.
+    pub(crate) fn free_the_gone(&mut self) {
+        if !(self.sim.world.resource::<Module>().instances).has_visitors() {
+            return;
+        }
+        let world = &mut self.sim.world;
+        let mut all = world.query_filtered::<&Id, Allow<Away>>();
+        let living = all.iter(world).map(|id| id.0).collect();
+        let instances = &mut self.sim_mut().world.resource_mut::<Module>().instances;
+        instances.free_others(&living);
     }
 
     /// Wraps an existing [`SimWorld`] as a [`CellWorld`] with the given `cell_id`.
@@ -205,6 +287,7 @@ impl CellWorld {
         msec: u32,
         reason: StepReason,
     ) -> Snapshot {
+        self.free_the_gone();
         crate::step(self.sim_mut(), tick, input, msec, reason)
     }
 

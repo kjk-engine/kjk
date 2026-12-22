@@ -54,7 +54,7 @@ use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
-use crate::snapshot::{Kind, ModPause, Snapshot, Stash};
+use crate::snapshot::{Kind, ModPause, Snapshot, Spawned, Stash};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
@@ -227,6 +227,7 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
 /// Steps one cell. A script that an event queued names no cell, so it gets the
 /// cell it was queued in.
 fn step_cell(cell: &mut CellWorld, tick: u64, input: &TickInput, msec: u32, reason: StepReason) {
+    cell.free_the_gone();
     let id = cell.cell_id();
     let unnamed =
         |pending: &&mut Pending| pending.origin_cell == CellId::ROOT && id != CellId::ROOT;
@@ -676,6 +677,9 @@ impl Universe {
         let cell = self.cells.get_mut(&cell_id)?;
         let world = &mut cell.sim_mut().world;
         let sim_id = world.resource_mut::<NextId>().take()?;
+        if !(world.resource::<Module>().instances).has_room_for(sim_id) {
+            return None;
+        }
         let pos_m = [
             origin_units[0] * UNIT,
             origin_units[1] * UNIT,
@@ -685,15 +689,15 @@ impl Universe {
             crate::module::ObjectData::bare(crate::module::ObjectKind::Creature, tag, pos_m);
         facts.template = template.to_string();
         let facts = Arc::new(facts);
-        let obj_idx = world
-            .resource_mut::<crate::world::Module>()
-            .instances
-            .insert_rehomed(
-                crate::module::ObjectKind::Creature,
-                template.to_string(),
-                0.0,
-                Some(Arc::clone(&facts)),
-            );
+        // The level of the cell has no template for it either.
+        let made = Spawned {
+            kind: crate::module::ObjectKind::Creature,
+            template: template.to_string(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        };
+        let instances = &mut world.resource_mut::<Module>().instances;
+        let obj_idx = instances.arrive(sim_id, made, Some(Arc::clone(&facts)));
         let ps = crate::motion::MotionState::standing(origin_units, 0.0);
         let mut fighter = crate::combat::fighter::Fighter::fresh((hp / 100).max(1) as u16, 100);
         fighter.hp = hp;
@@ -768,7 +772,7 @@ impl Universe {
             .find(|(id, _)| id.0 == sim_id)
             .map(|(_, obj)| obj.index)?;
         world
-            .resource::<crate::world::Module>()
+            .resource::<Module>()
             .instances
             .get(idx)
             .map(|f| f.tag.clone())
@@ -865,13 +869,13 @@ impl Universe {
         let rules = self.rules();
         if let Some(stashed) = self.stashed_cells.get(&cell_id) {
             // A cell that does not come back stays in the stash.
-            let (snapshot, mut scripts) = stashed.decompress().map_err(|e| e.to_string())?;
+            let mut state = stashed.decompress().map_err(|e| e.to_string())?;
             // What the party gained and lost meanwhile was told in the cells
             // where it happened. This one starts from what the party has now.
-            scripts.watch.held = None;
+            state.scripts.watch.held = None;
             let cell = CellWorld::restore(
                 cell_id,
-                (&snapshot, scripts),
+                state,
                 &stashed.sources,
                 self.campaign.scripts.clone(),
                 level,
@@ -889,10 +893,10 @@ impl Universe {
         let config = WorldConfig { seats: 0, ..config };
         let none_left =
             |what: &dyn std::fmt::Display| format!("cannot activate cell {cell_id:?}: {what}");
+        let frame = frame.checked().map_err(|broken| none_left(&broken))?;
         let mut id_allocator = self.id_allocator.clone();
         let first_order = (id_allocator.open_orders())
             .ok_or_else(|| none_left(&"no numbers for its deferred commands are left"))?;
-        let frame = frame.checked().map_err(|broken| none_left(&broken))?;
         let underway = Underway {
             cell: cell_id,
             campaign: &self.campaign,
@@ -943,12 +947,9 @@ impl Universe {
             // What it changed since the last step stays with the others.
             self.merge_cells();
         }
-        let mut cell = self
-            .cells
-            .remove(&cell_id)
+        let cell = (self.cells.get_mut(&cell_id))
             .ok_or_else(|| format!("cell {:?} is not active", cell_id))?;
-        let snapshot = cell.shared_snapshot();
-        let (_, cell_scripts) = cell.split_script_state();
+        let state = cell.state();
         let frame = self
             .frames
             .get(&cell_id)
@@ -959,11 +960,12 @@ impl Universe {
             cell_id,
             frame,
             module_name,
-            &snapshot,
-            &cell_scripts,
+            &state,
             cell.sources(),
-        );
+        )
+        .map_err(|broken| format!("cannot demote cell {cell_id:?}: {broken}"))?;
         self.stashed_cells.insert(entry);
+        self.cells.remove(&cell_id);
         if self.primary_cell == cell_id
             && let Some(&first) = self.cells.keys().next()
         {
@@ -1898,7 +1900,11 @@ impl Universe {
         let Some(way) = frame_xform(&self.frames, src_id, dst_id) else {
             return false;
         };
-        if !self.cells.contains_key(&src_id) || !self.cells.contains_key(&dst_id) {
+        let Some(dst) = self.cells.get(&dst_id) else {
+            return false;
+        };
+        let room = &dst.sim().world.resource::<Module>().instances;
+        if !self.cells.contains_key(&src_id) || !room.has_room_for(sim_id) {
             return false;
         }
         let [src_velocity, dst_velocity] = [src_id, dst_id].map(|cell| {
@@ -1943,6 +1949,11 @@ impl Universe {
             src_motion.rebase(way);
             let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
             src_world.despawn(ecs_ent);
+            let mut module = src_world.resource_mut::<Module>();
+            let src_object = src_object.map(|object| {
+                let left = module.instances.leave(sim_id, object.index);
+                (object, left)
+            });
 
             let rehomed_history = src_world
                 .resource_mut::<History>()
@@ -2007,22 +2018,13 @@ impl Universe {
         // The arrival keeps its id. The cell's own counter stays where it is,
         // because each cell numbers only from what it leased (`B3`).
 
-        let reindexed_object = src_object.map(|mut obj| {
-            let tpl = obj
-                .facts
-                .as_ref()
-                .map(|f| f.template.clone())
-                .unwrap_or_else(String::new);
-            let yaw = state
-                .player
-                .map(|p| p.view[1])
-                .or_else(|| obj.facts.as_ref().map(|f| f.yaw))
-                .unwrap_or(0.0);
-            let new_idx = dst_world
-                .resource_mut::<crate::world::Module>()
-                .instances
-                .insert_rehomed(obj.kind, tpl, yaw, obj.facts.clone());
-            obj.index = new_idx;
+        // It takes its facts along, because this level has no template for it.
+        let reindexed_object = src_object.map(|(mut obj, left)| {
+            let (mut made, facts) = left.expect("every object is in the table of its cell");
+            made.yaw = state.player.map_or(made.yaw, |player| player.view[1]);
+            let instances = &mut dst_world.resource_mut::<Module>().instances;
+            obj.index = instances.arrive(sim_id, made, facts);
+            obj.facts = instances.facts(obj.index).cloned();
             obj
         });
 

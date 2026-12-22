@@ -1441,6 +1441,9 @@ crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim/src/universe_stash.rs MAX_CELL_BYTES  # the most bytes that a stored cell may take unpacked
+crates/sim/src/visitors.rs MAX_VISITORS  # the most visitors from other cells that one cell has
+crates/sim/src/visitors.rs MAX_VISITOR_BYTES  # the most bytes that are read as the visitors of one cell
 crates/sim_core/src/id.rs AREA_ID_BASE  # reserved SimId band start for area pseudo-IDs
 crates/sim_core/src/id.rs AREA_ID_MAX  # reserved SimId band end for area pseudo-IDs
 crates/sim_core/src/id.rs BODY_TAG_BIT  # high bit distinguishing tagged body handles from raw SimIds

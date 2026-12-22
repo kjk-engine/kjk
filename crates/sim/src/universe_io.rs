@@ -11,11 +11,11 @@ use sim_core::universe::{
 };
 use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
 
-use crate::cell_world::{CellSources, CellWorld};
+use crate::cell_world::{CellSources, CellState, CellWorld};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
-use crate::snapshot::{Kind, Snapshot, Stash};
+use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
@@ -36,32 +36,27 @@ pub const UNIVERSE_REC_FORMAT: u32 = 1;
 /// Standalone per-cell checkpoint/save unit (`Seam 5` / `M4-13`).
 ///
 /// Carries its own format version, BLAKE3 integrity digest, random streams and
-/// counters ([`CellSources`], `S14`), ECS [`Snapshot`], and [`CellScriptState`],
-/// so any single cell can be checkpointed, dropped, and restored independently.
+/// counters ([`CellSources`], `S14`) and its [`CellState`], so any single cell
+/// can be checkpointed, dropped, and restored independently.
 #[derive(Clone, Debug)]
 pub struct CellParts {
     pub cell_id: CellId,
     pub frame: CellFrame,
     pub sources: CellSources,
     pub snapshot_bytes: Vec<u8>,
+    /// The scripts, and after them those who came from another cell, if anybody
+    /// did (`CellState::encode`).
     pub cell_scripts_bytes: Vec<u8>,
     pub digest: [u8; 32],
+    /// The formats that the snapshot and the scripts are in.
+    versions: Versions,
 }
 
 impl CellParts {
     /// Captures a standalone [`CellParts`] checkpoint from a live [`CellWorld`].
     pub fn from_cell(cell: &mut CellWorld, frame: CellFrame) -> Self {
         let cell_id = cell.cell_id();
-        // M4 (Opus review): strip legacy campaign-wide `stash` so each CellParts stays O(1)!
-        let mut snap = cell.snapshot();
-        snap.stash = crate::snapshot::Stash::default();
-        let snapshot_bytes = snap.encode();
-        let (_, cell_scripts) = cell.split_script_state();
-        let full_scripts =
-            ScriptState::join_campaign_cell(CampaignScriptState::default(), cell_scripts);
-        let mut sw = Writer::default();
-        full_scripts.encode(&mut sw);
-        let cell_scripts_bytes = sw.0;
+        let [snapshot_bytes, cell_scripts_bytes] = cell.state().encode();
         let sources = cell.sources();
         let digest = Self::compute_digest(
             cell_id,
@@ -77,6 +72,7 @@ impl CellParts {
             snapshot_bytes,
             cell_scripts_bytes,
             digest,
+            versions: Versions::WRITTEN,
         }
     }
 
@@ -101,6 +97,7 @@ impl CellParts {
         let mut out = Writer::default();
         out.bytes(CELL_PARTS_MAGIC);
         out.u32(CELL_PARTS_FORMAT);
+        self.versions.encode(&mut out);
         self.encode_body(&mut out);
         out.0
     }
@@ -116,22 +113,21 @@ impl CellParts {
 
     /// Decodes a standalone [`CellParts`] and verifies its BLAKE3 integrity digest.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut r = Reader::new("CellParts", bytes).with_versions(Versions::THIS_BUILD);
+        let mut r = Reader::new("CellParts", bytes);
         r.header(CELL_PARTS_MAGIC, CELL_PARTS_FORMAT)?;
-        let parts = Self::decode_body(&mut r)?;
+        let versions = Versions::decode(&mut r)?;
+        let parts = Self::decode_body(&mut r, versions)?;
         r.finish()?;
         Ok(parts)
     }
 
-    pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode_body(r: &mut Reader<'_>, versions: Versions) -> Result<Self, DecodeError> {
         let cell_id = CellId(r.u32()?);
         let frame = decode_cell_frame(r)?;
         let sources = CellSources::decode(r)?;
         let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
-        let snap_len = r.u32()? as usize;
-        let snapshot_bytes = r.take(snap_len)?.to_vec();
-        let sc_len = r.u32()? as usize;
-        let cell_scripts_bytes = r.take(sc_len)?.to_vec();
+        let snapshot_bytes = r.section()?.to_vec();
+        let cell_scripts_bytes = r.section()?.to_vec();
         let expected = Self::compute_digest(
             cell_id,
             &frame,
@@ -153,35 +149,27 @@ impl CellParts {
             snapshot_bytes,
             cell_scripts_bytes,
             digest,
+            versions,
         })
     }
 
-    /// Decodes the embedded [`Snapshot`] and [`CellScriptState`].
-    pub fn decode_state(&self) -> Result<(Snapshot, CellScriptState), DecodeError> {
-        let snapshot = Snapshot::decode(&self.snapshot_bytes)?;
-        let mut sr = Reader::new("CellParts.scripts", &self.cell_scripts_bytes)
-            .with_versions(Versions::THIS_BUILD);
-        let full_scripts = ScriptState::decode(&mut sr)?;
-        let (_, cell_scripts) = full_scripts.split_campaign_cell();
-        Ok((snapshot, cell_scripts))
+    /// Decodes the embedded [`CellState`].
+    pub fn decode_state(&self) -> Result<CellState, DecodeError> {
+        CellState::decode(
+            [&self.snapshot_bytes, &self.cell_scripts_bytes],
+            self.versions,
+        )
     }
 
     /// Brings the cell back from `state`, what [`CellParts::decode_state`] read.
     fn restore(
         &self,
-        (snapshot, scripts): (Snapshot, CellScriptState),
+        state: CellState,
         campaign: CampaignScriptState,
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<CellWorld, InstallError> {
-        CellWorld::restore(
-            self.cell_id,
-            (&snapshot, scripts),
-            &self.sources,
-            campaign,
-            level,
-            rules,
-        )
+        CellWorld::restore(self.cell_id, state, &self.sources, campaign, level, rules)
     }
 }
 
@@ -213,6 +201,9 @@ pub struct UniverseHead {
     pub modules_left: Stash,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
+    /// The formats that the scripts, the modules left and the active cells are
+    /// in. Each stored cell has its own.
+    versions: Versions,
 }
 
 impl UniverseHead {
@@ -220,7 +211,7 @@ impl UniverseHead {
     fn campaign_scripts(&self) -> Result<CampaignScriptState, DecodeError> {
         let bytes = &self.campaign_scripts_bytes;
         let mut r =
-            Reader::new("UniverseHead.campaign_scripts", bytes).with_versions(Versions::THIS_BUILD);
+            Reader::new("UniverseHead.campaign_scripts", bytes).with_versions(self.versions);
         Ok(ScriptState::decode(&mut r)?.split_campaign_cell().0)
     }
 
@@ -233,6 +224,7 @@ impl UniverseHead {
     }
 
     pub(crate) fn encode_body(&self, out: &mut Writer) {
+        self.versions.encode(out);
         match self.mode {
             UniverseMode::SingleCell => {
                 out.u8(0);
@@ -291,7 +283,7 @@ impl UniverseHead {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut r = Reader::new("UniverseHead", bytes).with_versions(Versions::THIS_BUILD);
+        let mut r = Reader::new("UniverseHead", bytes);
         r.header(UNIVERSE_HEAD_MAGIC, UNIVERSE_HEAD_FORMAT)?;
         let head = Self::decode_body(&mut r)?;
         r.finish()?;
@@ -299,6 +291,7 @@ impl UniverseHead {
     }
 
     pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let versions = Versions::decode(r)?;
         let at = r.at();
         let mode = match (r.u8()?, r.u8()?) {
             (0, 1) => UniverseMode::SingleCell,
@@ -362,16 +355,15 @@ impl UniverseHead {
             portals.push(decode_portal(r)?);
         }
 
-        let cs_len = r.u32()? as usize;
-        let campaign_scripts_bytes = r.take(cs_len)?.to_vec();
-        let modules_left = Stash::decode(r.section()?)?;
+        let campaign_scripts_bytes = r.section()?.to_vec();
+        let modules_left = Stash::decode_stored(r.section()?, versions)?;
 
         let at = r.at();
         let active_count = r.u32()? as usize;
         (mode.check_active(active_count)).map_err(|broken| r.beyond(broken, at))?;
         let mut active_cells = BTreeMap::new();
         for _ in 0..active_count {
-            let parts = CellParts::decode_body(r)?;
+            let parts = CellParts::decode_body(r, versions)?;
             active_cells.insert(parts.cell_id, parts);
         }
 
@@ -403,6 +395,7 @@ impl UniverseHead {
             modules_left,
             active_cells,
             stashed,
+            versions,
         })
     }
 }
@@ -631,9 +624,10 @@ impl UniverseRecording {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut r = Reader::new("UniverseRecording", bytes).with_versions(Versions::THIS_BUILD);
+        let mut r = Reader::new("UniverseRecording", bytes);
         r.header(UNIVERSE_REC_MAGIC, UNIVERSE_REC_FORMAT)?;
         let initial_head = UniverseHead::decode_body(&mut r)?;
+        let mut r = r.with_versions(initial_head.versions);
         // A damaged file can name any count, so none of these is allocated for.
         let tick_count = r.u32()? as usize;
         let mut ticks = Vec::new();
@@ -894,6 +888,7 @@ impl Universe {
             modules_left: self.modules_left(),
             active_cells,
             stashed: self.incremental_stash().clone(),
+            versions: Versions::WRITTEN,
         }
     }
 
@@ -931,17 +926,16 @@ impl Universe {
         F: FnMut(CellId) -> Level,
     {
         // Decode all active cells first to inspect live seat placement for `M9`/`S13`.
-        let mut decoded_cells: BTreeMap<CellId, (Snapshot, CellScriptState, &CellParts)> =
-            BTreeMap::new();
+        let mut decoded_cells: BTreeMap<CellId, (CellState, &CellParts)> = BTreeMap::new();
         let mut seat_cells: BTreeMap<Seat, CellId> = BTreeMap::new();
         for (&cid, parts) in &head.active_cells {
-            let (snap, cs) = parts.decode_state().map_err(UniverseLoadError::Decode)?;
-            for ent in &snap.entities {
+            let state = parts.decode_state().map_err(UniverseLoadError::Decode)?;
+            for ent in &state.snapshot.entities {
                 if let Kind::Avatar(seat) = ent.kind {
                     seat_cells.insert(seat, cid);
                 }
             }
-            decoded_cells.insert(cid, (snap, cs, parts));
+            decoded_cells.insert(cid, (state, parts));
         }
 
         let occupied_set: BTreeSet<CellId> = seat_cells.values().copied().collect();
@@ -959,21 +953,21 @@ impl Universe {
 
         // Decode CampaignScriptState.
         let camp_scripts = head.campaign_scripts().map_err(UniverseLoadError::Decode)?;
-        let mut restore = |parts: &CellParts, state: (Snapshot, CellScriptState)| {
+        let mut restore = |parts: &CellParts, state: CellState| {
             let level = level_for_cell(parts.cell_id);
             (parts.restore(state, camp_scripts.clone(), level, Arc::clone(&rules)))
                 .map_err(|e| UniverseLoadError::Install(e.to_string()))
         };
 
         // Build primary cell first.
-        let (primary_snap, primary_cs, primary_parts) =
+        let (primary_state, primary_parts) =
             decoded_cells.remove(&head.primary_cell).ok_or_else(|| {
                 UniverseLoadError::Install(format!(
                     "primary cell {:?} missing from UniverseHead",
                     head.primary_cell
                 ))
             })?;
-        let primary_cell = restore(primary_parts, (primary_snap, primary_cs))?;
+        let primary_cell = restore(primary_parts, primary_state)?;
 
         let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
         universe.resume(head, camp_scripts.clone());
@@ -986,7 +980,8 @@ impl Universe {
         let mut downgraded_notice = None;
         if needs_downgrade {
             // Temporarily mount non-primary cells only if gathering split seats into primary.
-            for (cid, (snap, cs, parts)) in decoded_cells {
+            for (cid, (state, parts)) in decoded_cells {
+                let snap = &state.snapshot;
                 let has_seats = snap
                     .entities
                     .iter()
@@ -998,7 +993,7 @@ impl Universe {
                         .filter(|e| matches!(e.kind, Kind::Avatar(_)))
                         .map(|e| e.id)
                         .collect();
-                    let tmp = restore(parts, (snap, cs))?;
+                    let tmp = restore(parts, state)?;
                     universe.insert_restored_cell(cid, parts.frame, tmp);
                     for sid in seat_ids {
                         let _ = universe.rehome_entity(sid, cid, head.primary_cell);
@@ -1009,10 +1004,10 @@ impl Universe {
                         cid,
                         parts.frame,
                         String::new(),
-                        &snap,
-                        &cs,
+                        &state,
                         parts.sources,
-                    );
+                    )
+                    .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
                     universe.incremental_stash_mut().insert(entry);
                 }
             }
@@ -1025,8 +1020,8 @@ impl Universe {
                 "Downgraded MultiCell save to SingleCell due to incompatible mod(s): {mods}"
             ));
         } else {
-            for (cid, (snap, cs, parts)) in decoded_cells {
-                let cell = restore(parts, (snap, cs))?;
+            for (cid, (state, parts)) in decoded_cells {
+                let cell = restore(parts, state)?;
                 universe.insert_restored_cell(cid, parts.frame, cell);
             }
             if universe.mode().is_multi_cell() {

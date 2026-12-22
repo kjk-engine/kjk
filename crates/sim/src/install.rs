@@ -65,6 +65,8 @@ pub enum InstallError {
     WrongLevel { snapshot: String, level: String },
     /// A snapshot's object the level's module does not have.
     UnknownObject { id: SimId },
+    /// Those who came from another cell are not the ones of the snapshot.
+    OtherVisitors,
     /// The module was left in a state taken with other data than the
     /// level's (another install, another build).
     StashChanged { module: String },
@@ -101,6 +103,9 @@ impl fmt::Display for InstallError {
             ),
             InstallError::UnknownObject { id } => {
                 write!(f, "entity {} is no object of the level's module", id.0)
+            }
+            InstallError::OtherVisitors => {
+                f.write_str("the visitors of the cell do not fit the snapshot's objects")
             }
             InstallError::StashChanged { module } => {
                 write!(f, "{module} was left with other module data than this")

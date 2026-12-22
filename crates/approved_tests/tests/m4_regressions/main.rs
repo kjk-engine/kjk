@@ -4,6 +4,7 @@
 //! were cancelled halfway.
 
 mod anchors;
+mod broken;
 mod campaign;
 mod crossing;
 mod ids;
@@ -14,6 +15,7 @@ mod scripts;
 mod stops;
 mod threads;
 mod trades;
+mod visitors;
 
 use std::sync::Arc;
 

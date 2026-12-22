@@ -267,6 +267,13 @@ impl<'a> ByteReader<'a> {
         self.take(len)
     }
 
+    /// Every byte that is left.
+    pub fn rest(&mut self) -> &'a [u8] {
+        let rest = &self.bytes[self.at..];
+        self.at = self.bytes.len();
+        rest
+    }
+
     /// A string written by `Writer::string`.
     pub fn string(&mut self) -> Result<String, DecodeError> {
         let at = self.at;

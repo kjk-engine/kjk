@@ -92,13 +92,14 @@ pub mod universe;
 mod universe_crossing;
 pub mod universe_io;
 pub mod universe_stash;
+pub mod visitors;
 pub mod visuals;
 pub mod walk;
 mod wire;
 mod world;
 
 pub use campaign::CampaignState;
-pub use cell_world::{CellSources, CellWorld};
+pub use cell_world::{CellSources, CellState, CellWorld};
 pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{
@@ -150,6 +151,7 @@ pub use universe_io::{
     UniverseRecordedTick, UniverseRecording,
 };
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;
