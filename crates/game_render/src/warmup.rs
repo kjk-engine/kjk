@@ -69,7 +69,7 @@ use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
     WarmingUp, WarmupModule,
 };
-use kjk_game::scene::DormantCell;
+use kjk_game::scene::{DormantCell, RenderCell};
 use kjk_game::surface::Surface;
 use kjk_game::ui_material::{UiMaterial, UiParams};
 
@@ -948,8 +948,8 @@ pub(crate) fn start(
     mut meshes: ResMut<Assets<Mesh>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut materials: WarmMaterials,
-    odyssey: OdysseyEntity<Without<StandIn>>,
-    marked: Query<MarkedData, Without<StandIn>>,
+    odyssey: OdysseyEntity<(Without<StandIn>, Without<DormantCell>)>,
+    marked: Query<MarkedData, (Without<StandIn>, Without<DormantCell>)>,
     over: Option<Res<OverCharactersList>>,
     rainy: RainEntity,
     previous: Option<ResMut<Warmup>>,
@@ -1438,9 +1438,17 @@ fn extend(
     module: Option<Res<WarmupModule>>,
     odyssey: OdysseyEntity<(
         Without<StandIn>,
+        Without<DormantCell>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
     )>,
-    marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
+    marked: Query<
+        MarkedData,
+        (
+            Without<StandIn>,
+            Without<DormantCell>,
+            Or<(Added<Mesh3d>, Changed<WarmupMesh>)>,
+        ),
+    >,
     over: Option<Res<OverCharactersList>>,
 ) {
     if !warmup.scene || (odyssey.is_empty() && marked.is_empty()) {
@@ -1491,9 +1499,17 @@ fn learn(
     module: Option<Res<WarmupModule>>,
     odyssey: OdysseyEntity<(
         Without<StandIn>,
+        Without<DormantCell>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
     )>,
-    marked: Query<MarkedData, (Without<StandIn>, Or<(Added<Mesh3d>, Changed<WarmupMesh>)>)>,
+    marked: Query<
+        MarkedData,
+        (
+            Without<StandIn>,
+            Without<DormantCell>,
+            Or<(Added<Mesh3d>, Changed<WarmupMesh>)>,
+        ),
+    >,
     over: Option<Res<OverCharactersList>>,
     mut known: Local<HashSet<String>>,
 ) {
@@ -2008,6 +2024,12 @@ fn show_when_compiled(
             forecast.taken += 1;
         }
     }
+    // On macOS a pipeline compiled during play stops the picture, so only
+    // the pairs a creature on screen waits for are drawn. The others are
+    // remembered already, and the next loading screen compiles them.
+    if !LIVE_BACKGROUND {
+        later.clear();
+    }
     if urgent.is_empty() && later.is_empty() {
         return;
     }
@@ -2031,13 +2053,77 @@ fn show_when_compiled(
     }
 }
 
+/// Whether stand-ins may compile pipelines in the background lane during
+/// play. On macOS, Bevy creates each pipeline on the render thread
+/// (`PipelineCache::create_pipeline_task`), so such a compile would stop
+/// the picture for as long as it takes. There the pairs are only
+/// remembered, and the next loading screen compiles them.
+const LIVE_BACKGROUND: bool = !cfg!(target_os = "macos");
+
+/// What World Streaming's own staging of a hidden cell checks before it
+/// works during play (`cell_streamer::tick_cell_upload_queue`).
+#[derive(SystemParam)]
+struct PlayGates<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
+    presented: Option<Res<'w, kjk_game::sim_host::PresentedSnapshot>>,
+    loading: Option<Res<'w, kjk_game::sim_host::Loading>>,
+    gpu_load: Option<Res<'w, kjk_game::GpuLoad>>,
+}
+
+impl PlayGates<'_, '_> {
+    /// Whether the window is shown, no fight goes on, no loading screen is
+    /// up, the graphics card is not busy (`cell_streamer::GPU_THROTTLE_BPS`)
+    /// and the memory has room (`HardwareBudget::has_memory_headroom`).
+    fn open(&self) -> bool {
+        let minimized = self
+            .windows
+            .iter()
+            .any(|window| window.physical_width() == 0 || window.physical_height() == 0);
+        let fighting =
+            (self.presented.as_deref()).is_some_and(|presented| presented.0.current().in_combat);
+        let loading = self
+            .loading
+            .as_deref()
+            .is_some_and(|loading| loading.active);
+        let busy = kjk_game::gpu_pressure_bps(self.gpu_load.as_deref())
+            .is_some_and(|bps| bps >= crate::cell_streamer::GPU_THROTTLE_BPS);
+        !minimized
+            && !fighting
+            && !loading
+            && !busy
+            && kjk_game::hardware_budget::HardwareBudget::current().has_memory_headroom()
+    }
+}
+
+/// Whether hidden cell `cell` is lit as the area on screen is: by the same
+/// lighting mode, and both with baked lighting or both without. Those set
+/// the switches that the shaders are compiled with (`spawn`'s activation of
+/// a scene), so the pipelines of a cell lit otherwise would not be the
+/// ones its meshes draw with once the cell is on screen.
+fn lit_as_on_screen(scenes: &kjk_game::scene::ActiveScenes, cell: RenderCell) -> bool {
+    let (Some(scene), Some(primary)) = (scenes.get(cell), scenes.primary()) else {
+        return false;
+    };
+    scenes.primary_cell() != Some(cell)
+        && scene.lighting_mode == primary.lighting_mode
+        && scene.baked == primary.baked
+}
+
 /// Draws in the background lane the pairs of the meshes that World
 /// Streaming spawns into a hidden neighbouring cell (`DormantCell`). Nothing
 /// draws those meshes while their cell is hidden, so nothing else compiles
 /// their pipelines before the cell becomes the area on screen. With this,
 /// the area's warm-up then finds them compiled. The background lane leaves
-/// the urgent pipelines at least half of the compile threads. While a
-/// scene's warm-up runs, that warm-up draws these meshes too (`extend`).
+/// the urgent pipelines at least half of the compile threads.
+///
+/// The pairs wait while a scene's warm-up runs, and whenever World
+/// Streaming would wait too (`PlayGates`): while the window is minimized,
+/// a fight goes on, a loading screen is up, or the graphics card or the
+/// memory has no room. A cell that is on screen by then, that is gone, or
+/// that is lit otherwise than the area on screen (`lit_as_on_screen`) is
+/// skipped. The pairs of every hidden cell are remembered for its own
+/// module, so the loading screen of a later visit compiles them. On macOS
+/// nothing is drawn during play (`LIVE_BACKGROUND`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn warm_dormant(
     mut commands: Commands,
@@ -2052,32 +2138,61 @@ fn warm_dormant(
         ResMut<HeldStandIns>,
     ),
     features: kjk_game::scene_camera::SceneCameraFeatures,
-    (odyssey, marked): (
-        OdysseyEntity<(With<DormantCell>, Without<StandIn>, Added<Mesh3d>)>,
-        Query<MarkedData, (With<DormantCell>, Without<StandIn>, Added<Mesh3d>)>,
+    (added, odyssey, marked): (
+        Query<
+            (Entity, &kjk_game::scene::CellMember),
+            (With<DormantCell>, Without<StandIn>, Added<Mesh3d>),
+        >,
+        OdysseyEntity<(With<DormantCell>, Without<StandIn>)>,
+        Query<MarkedData, (With<DormantCell>, Without<StandIn>)>,
     ),
-    over: Option<Res<OverCharactersList>>,
+    (over, scenes, gates): (
+        Option<Res<OverCharactersList>>,
+        Option<Res<kjk_game::scene::ActiveScenes>>,
+        PlayGates,
+    ),
+    mut waiting: Local<Vec<(RenderCell, String)>>,
 ) {
     let Some(shapes) = shapes else {
         return;
     };
-    if (odyssey.is_empty() && marked.is_empty())
-        || warmup.as_deref().is_some_and(|warmup| warmup.scene)
-    {
+    let scenes = scenes.as_deref();
+    if !added.is_empty() {
+        let mut by_cell: HashMap<RenderCell, Vec<Entity>> = HashMap::new();
+        for (entity, member) in &added {
+            by_cell.entry(member.0).or_default().push(entity);
+        }
+        let over = over.as_deref().map_or(&[][..], |over| &over.0);
+        for (cell, entities) in by_cell {
+            let pairs = collect_pairs(
+                (&*meshes, &*shapes),
+                &materials.odyssey,
+                over,
+                odyssey.iter_many(entities.iter().copied()).flatten(),
+                marked.iter_many(entities.iter().copied()).flatten(),
+            );
+            if let Some(scene) = scenes.and_then(|scenes| scenes.get(cell))
+                && !scene.name.is_empty()
+            {
+                remember_pairs(&kjk_game::pipelines::module_of(&scene.name), &pairs);
+            }
+            if LIVE_BACKGROUND {
+                waiting.extend(pairs.into_iter().map(|pair| (cell, pair)));
+            }
+        }
+    }
+    if waiting.is_empty() || warmup.as_deref().is_some_and(|warmup| warmup.scene) || !gates.open() {
         return;
     }
-    let pairs = collect_pairs(
-        (&*meshes, &*shapes),
-        &materials.odyssey,
-        over.as_deref().map_or(&[][..], |over| &over.0),
-        odyssey.iter(),
-        marked.iter(),
-    );
     let camera_key = features.pipeline_key();
     let warm_camera = warmed.camera_key == Some(camera_key);
-    let missing: Vec<String> = pairs
-        .into_iter()
-        .filter(|pair| !(warm_camera && warmed.lines.contains(pair)))
+    let missing: Vec<String> = waiting
+        .drain(..)
+        .filter(|(cell, pair)| {
+            scenes.is_some_and(|scenes| lit_as_on_screen(scenes, *cell))
+                && !(warm_camera && warmed.lines.contains(pair))
+        })
+        .map(|(_, pair)| pair)
         .collect();
     if missing.is_empty() {
         return;
