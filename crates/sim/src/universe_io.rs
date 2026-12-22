@@ -342,8 +342,11 @@ impl UniverseHead {
         let frame_count = r.u32()? as usize;
         let mut frames = BTreeMap::new();
         for _ in 0..frame_count {
+            let at = r.at();
             let f = decode_cell_frame(r)?;
-            frames.insert(f.id, f);
+            if frames.insert(f.id, f).is_some() {
+                return Err(r.invalid("frame (its cell has another one)", at));
+            }
         }
 
         let portal_count = r.u32()? as usize;
@@ -373,6 +376,15 @@ impl UniverseHead {
         }
 
         let stashed = IncrementalStash::decode(r)?;
+        let twice = |id: &CellId| stashed.contains_key(id);
+        if active_cells.len() != active_count || active_cells.keys().any(twice) {
+            return Err(r.invalid("active cell (it is there twice)", at));
+        }
+        let sources = active_cells.values().map(|parts| &parts.sources);
+        let sources = sources.chain(stashed.iter().map(|(_, entry)| &entry.sources));
+        if (id_allocator.check_apart(sources.map(|sources| &sources.ids))).is_err() {
+            return Err(r.invalid("run of ids (it overlaps another one)", at));
+        }
         Ok(Self {
             mode,
             universe_seed,

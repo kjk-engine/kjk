@@ -228,8 +228,11 @@ impl IncrementalStash {
         let count = input.u32()? as usize;
         let mut entries = BTreeMap::new();
         for _ in 0..count {
+            let at = input.at();
             let entry = StashedCellEntry::decode_wire(input)?;
-            entries.insert(entry.cell_id, entry);
+            if entries.insert(entry.cell_id, entry).is_some() {
+                return Err(input.invalid("stored cell (it is there twice)", at));
+            }
         }
         Ok(Self { entries })
     }

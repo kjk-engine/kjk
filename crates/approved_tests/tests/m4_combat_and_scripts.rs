@@ -198,8 +198,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         );
     }
 
-    // Cell 0 is stored, and the event that came along from it has its turn.
-    // Cell 1 has no scripts, so nothing runs.
+    // Cell 0 is stored. The event that came along from it still waits, because an
+    // arena never runs scripts.
     let seat0_id = u
         .cell_mut(CellId(0))
         .unwrap()
@@ -214,8 +214,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let _ = u.step(2, &TickInput::default(), 8, StepReason::Authority);
     let st1_after = u.cell_script_state(CellId(1)).unwrap();
     assert!(
-        !st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
-        "an event of a script that cell 1 lacks goes when its turn comes"
+        st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
+        "an event outlives the cell it began in"
     );
 }
 

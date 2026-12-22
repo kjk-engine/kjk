@@ -22,7 +22,7 @@ pub use hash::SnapshotHash;
 pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use id_counter::{
     CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdSpan,
-    IdsExhausted, ItemIds, UniverseId,
+    IdsExhausted, IdsShared, ItemIds, UniverseId,
 };
 pub use limits::{OutOfLimits, within};
 pub use rng::SimRng;
