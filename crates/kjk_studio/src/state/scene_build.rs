@@ -767,7 +767,12 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
                     collision::nav::DEFAULT_WALK_RADIUS_M,
                 )
             } else {
-                collision::nav::NavMesh::build(&floor, radius)
+                collision::nav::NavMesh::build_unmeasured(
+                    &floor,
+                    radius,
+                    collision::nav::DEFAULT_WALK_RADIUS_M,
+                    collision::nav::SEAM_RISE,
+                )
             };
             if ja {
                 asset_ja::level_collision::mark_joined(&mut nav, &built.collision.level);
