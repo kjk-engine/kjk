@@ -10,7 +10,7 @@
 //! suns of its bake, and its light file's `[bake.sun]`.
 
 use bevy::math::Vec3;
-use toml_edit::{Item, Table};
+use toml_edit::{DocumentMut, Item, Table};
 
 /// The shader and the bake have room for two lights with shadows.
 pub const MOST_LIGHTS: usize = 2;
@@ -24,6 +24,12 @@ pub struct Light {
     /// file's `[bake.sun]` gives it: the linear light is its power 2.2.
     pub colour: [f64; 3],
     pub moon: bool,
+    /// How wide its disc is seen, in degrees.
+    pub size_deg: f64,
+    /// How bright its disc is against its light on a surface.
+    pub brightness: f64,
+    /// How bright the glow close around the disc is against the disc.
+    pub glow: f64,
 }
 
 impl Light {
@@ -39,8 +45,60 @@ impl Light {
     }
 }
 
-/// A sky file.
+/// The air of a calculated sky. 1 is the Earth's, where a key says how much.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Air {
+    /// The gas that makes a sky blue.
+    pub gas: f64,
+    /// What the gas's colour is times: 1, 1, 1 scatters as the Earth's.
+    pub gas_colour: [f64; 3],
+    pub gas_height_km: f64,
+    pub dust: f64,
+    /// The share of each colour that the dust scatters. It absorbs the rest.
+    pub dust_colour: [f64; 3],
+    pub dust_height_km: f64,
+    /// How far the dust scatters light on ahead, from 0 (to every side) to
+    /// just under 1. More makes a brighter, smaller haze around the suns.
+    pub dust_forward: f64,
+    pub ozone: f64,
+    /// How bright the sky is against the suns' light.
+    pub brightness: f64,
+    /// How far the suns that light the air are white, from 0 (their own
+    /// colour) to 1. A sun whose light on the ground was chosen warm would
+    /// otherwise turn the sky grey.
+    pub white_suns: f64,
+    pub planet_km: f64,
+}
+
+impl Default for Air {
+    fn default() -> Air {
+        Air {
+            gas: 1.0,
+            gas_colour: [1.0; 3],
+            gas_height_km: 8.0,
+            dust: 1.0,
+            dust_colour: [0.9; 3],
+            dust_height_km: 1.2,
+            dust_forward: 0.8,
+            ozone: 1.0,
+            brightness: 1.0,
+            white_suns: 0.0,
+            planet_km: 6360.0,
+        }
+    }
+}
+
+/// A colour that a part of the calculated sky is pulled to.
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pull {
+    /// The level that part of the sky shows at a strength of 1.
+    pub colour: [f64; 3],
+    /// From 0 (the calculated colour) to 1.
+    pub strength: f64,
+}
+
+/// A sky file.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
     /// The suns, then the moons.
     pub lights: Vec<Light>,
@@ -48,6 +106,43 @@ pub struct Sky {
     pub soft_light: Option<[f64; 3]>,
     /// Half the width of each light as the bake sees it, in radians.
     pub shadow_width: Option<f64>,
+    /// Whether the sky is calculated (`draw = "calculated"`) and drawn in
+    /// place of the rooms `replaces`. Without it the game's own sky stays.
+    pub calculated: bool,
+    /// The sky rooms that a calculated sky takes the place of.
+    pub replaces: Vec<String>,
+    pub air: Air,
+    /// The colour of the flat ground that reaches from the area to the
+    /// horizon.
+    pub ground: [f64; 3],
+    /// How far below the horizon the dust still hides that ground, in
+    /// degrees.
+    pub ground_veil_deg: f64,
+    /// The sky straight up, and how fast its pull fades toward the horizon.
+    pub top: Pull,
+    pub top_reach: f64,
+    /// The sky just over the horizon, and how high its pull reaches.
+    pub horizon: Pull,
+    pub horizon_height_deg: f64,
+}
+
+impl Default for Sky {
+    fn default() -> Sky {
+        Sky {
+            lights: Vec::new(),
+            soft_light: None,
+            shadow_width: None,
+            calculated: false,
+            replaces: Vec::new(),
+            air: Air::default(),
+            ground: [0.5; 3],
+            ground_veil_deg: 0.0,
+            top: Pull::default(),
+            top_reach: 0.5,
+            horizon: Pull::default(),
+            horizon_height_deg: 6.0,
+        }
+    }
 }
 
 fn vec3(numbers: [f64; 3]) -> Vec3 {
@@ -57,24 +152,24 @@ fn vec3(numbers: [f64; 3]) -> Vec3 {
 impl Sky {
     /// Reads the sky file `text`, with the text of its mod's presets.
     pub fn parse(text: &str, presets: Option<&str>) -> Result<Sky, String> {
-        let mut table = table_of(text)?;
-        if let Some(like) = table.remove("like") {
-            let name = like.as_str().ok_or("`like` is not a preset's name")?;
-            let presets = presets.ok_or_else(|| {
-                format!("`like` names the preset {name}, but the mod has no sky/presets.toml")
-            })?;
-            let presets = table_of(presets).map_err(|why| format!("sky/presets.toml: {why}"))?;
-            let preset = presets
-                .get(name)
-                .and_then(Item::as_table)
-                .ok_or_else(|| format!("sky/presets.toml has no preset {name}"))?;
-            fill(&mut table, preset);
-        }
-        Sky::of(&table)
+        Sky::of(document(text, presets)?.as_table())
     }
 
-    fn of(table: &Table) -> Result<Sky, String> {
-        known(table, "", &["sun", "moon", "soft_light", "shadow_width"])?;
+    /// The sky of a file whose preset is filled in (`document`).
+    pub fn of(table: &Table) -> Result<Sky, String> {
+        let top_keys = [
+            "sun",
+            "moon",
+            "soft_light",
+            "shadow_width",
+            "draw",
+            "replaces",
+            "air",
+            "ground",
+            "top",
+            "horizon",
+        ];
+        known(table, "", &top_keys)?;
         let mut lights = Vec::new();
         for (key, moon) in [("sun", false), ("moon", true)] {
             for entry in tables(table, key)? {
@@ -101,11 +196,52 @@ impl Sky {
                 Some(colour(item).ok_or("`soft_light` is not three numbers of 0 or more")?)
             }
         };
-        Ok(Sky {
+        let calculated = match table.get("draw").map(|item| item.as_str()) {
+            None | Some(Some("original")) => false,
+            Some(Some("calculated")) => true,
+            Some(_) => return Err("`draw` is not \"original\" or \"calculated\"".into()),
+        };
+        let mut sky = Sky {
             lights,
             soft_light,
             shadow_width,
-        })
+            calculated,
+            replaces: names(table, "replaces")?,
+            ..Default::default()
+        };
+        if let Some(air) = Keys::of(table, "air")? {
+            let own = &mut sky.air;
+            air.number("gas", &mut own.gas, 0.0..=50.0)?;
+            air.colour("gas_colour", &mut own.gas_colour)?;
+            air.number("gas_height_km", &mut own.gas_height_km, 0.1..=50.0)?;
+            air.number("dust", &mut own.dust, 0.0..=200.0)?;
+            air.share("dust_colour", &mut own.dust_colour)?;
+            air.number("dust_height_km", &mut own.dust_height_km, 0.05..=30.0)?;
+            air.number("dust_forward", &mut own.dust_forward, 0.0..=0.98)?;
+            air.number("ozone", &mut own.ozone, 0.0..=20.0)?;
+            air.number("brightness", &mut own.brightness, 0.0..=20.0)?;
+            air.number("white_suns", &mut own.white_suns, 0.0..=1.0)?;
+            air.number("planet_km", &mut own.planet_km, 500.0..=70_000.0)?;
+            air.done()?;
+        }
+        if let Some(ground) = Keys::of(table, "ground")? {
+            ground.colour("colour", &mut sky.ground)?;
+            ground.number("veil_deg", &mut sky.ground_veil_deg, 0.0..=90.0)?;
+            ground.done()?;
+        }
+        if let Some(top) = Keys::of(table, "top")? {
+            top.colour("colour", &mut sky.top.colour)?;
+            top.number("strength", &mut sky.top.strength, 0.0..=1.0)?;
+            top.number("reach", &mut sky.top_reach, 0.05..=8.0)?;
+            top.done()?;
+        }
+        if let Some(horizon) = Keys::of(table, "horizon")? {
+            horizon.colour("colour", &mut sky.horizon.colour)?;
+            horizon.number("strength", &mut sky.horizon.strength, 0.0..=1.0)?;
+            horizon.number("height_deg", &mut sky.horizon_height_deg, 0.1..=90.0)?;
+            horizon.done()?;
+        }
+        Ok(sky)
     }
 
     /// The numbers `kjk detail-bake --sun` takes: the first light's way and
@@ -119,6 +255,9 @@ impl Sky {
             toward: [0.0, 0.0, 1.0],
             colour: [0.0; 3],
             moon: false,
+            size_deg: 0.0,
+            brightness: 0.0,
+            glow: 0.0,
         };
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
@@ -163,7 +302,7 @@ impl Sky {
 /// Whether the light file `text` still names suns (`[bake.sun]`), which a
 /// sky file of the same area overrules.
 pub fn light_file_names_suns(text: &str) -> bool {
-    text.parse::<toml_edit::DocumentMut>()
+    text.parse::<DocumentMut>()
         .is_ok_and(|document| {
             document
                 .get("bake")
@@ -176,10 +315,27 @@ pub fn light_file_names_suns(text: &str) -> bool {
         })
 }
 
-fn table_of(text: &str) -> Result<Table, String> {
-    text.parse::<toml_edit::DocumentMut>()
-        .map(|document| document.as_table().clone())
-        .map_err(|error| error.to_string().trim_end().to_string())
+/// The sky file `text` with what it takes from its preset filled in, and
+/// without its `like`.
+pub fn document(text: &str, presets: Option<&str>) -> Result<DocumentMut, String> {
+    let read = |text: &str| {
+        text.parse::<DocumentMut>()
+            .map_err(|error| error.to_string().trim_end().to_string())
+    };
+    let mut document = read(text)?;
+    if let Some(like) = document.remove("like") {
+        let name = like.as_str().ok_or("`like` is not a preset's name")?;
+        let presets = presets.ok_or_else(|| {
+            format!("`like` names the preset {name}, but the mod has no sky/presets.toml")
+        })?;
+        let presets = read(presets).map_err(|why| format!("sky/presets.toml: {why}"))?;
+        let preset = presets
+            .get(name)
+            .and_then(Item::as_table)
+            .ok_or_else(|| format!("sky/presets.toml has no preset {name}"))?;
+        fill(document.as_table_mut(), preset);
+    }
+    Ok(document)
 }
 
 /// Gives `table` what it lacks of `preset`, table by table.
@@ -211,22 +367,115 @@ fn tables<'a>(table: &'a Table, key: &str) -> Result<Vec<&'a Table>, String> {
     }
 }
 
+fn names(table: &Table, key: &str) -> Result<Vec<String>, String> {
+    let Some(item) = table.get(key) else {
+        return Ok(Vec::new());
+    };
+    let wrong = || format!("`{key}` is not a list of names");
+    item.as_array()
+        .ok_or_else(wrong)?
+        .iter()
+        .map(|name| name.as_str().map(str::to_string).ok_or_else(wrong))
+        .collect()
+}
+
+/// A table of the file, whose keys are read one by one into what they set.
+/// `done` then refuses a key that nothing asked for.
+struct Keys<'a> {
+    table: &'a Table,
+    place: String,
+    asked: std::cell::RefCell<Vec<String>>,
+}
+
+impl<'a> Keys<'a> {
+    fn of(table: &'a Table, name: &str) -> Result<Option<Keys<'a>>, String> {
+        match table.get(name) {
+            None => Ok(None),
+            Some(Item::Table(own)) => Ok(Some(Keys::over(own, format!("[{name}]")))),
+            Some(_) => Err(format!("`{name}` is not written as [{name}]")),
+        }
+    }
+
+    fn over(table: &'a Table, place: String) -> Keys<'a> {
+        Keys {
+            table,
+            place,
+            asked: Default::default(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&'a Item> {
+        self.asked.borrow_mut().push(key.to_string());
+        self.table.get(key)
+    }
+
+    fn number(
+        &self,
+        key: &str,
+        into: &mut f64,
+        range: std::ops::RangeInclusive<f64>,
+    ) -> Result<(), String> {
+        if let Some(item) = self.get(key) {
+            *into = number(item).filter(|value| range.contains(value)).ok_or_else(|| {
+                format!(
+                    "{} `{key}` is not a number from {} to {}",
+                    self.place,
+                    range.start(),
+                    range.end()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn colour(&self, key: &str, into: &mut [f64; 3]) -> Result<(), String> {
+        if let Some(item) = self.get(key) {
+            *into = colour(item)
+                .ok_or_else(|| format!("{} `{key}` is not three numbers of 0 or more", self.place))?;
+        }
+        Ok(())
+    }
+
+    /// A colour whose parts are shares, from 0 to 1.
+    fn share(&self, key: &str, into: &mut [f64; 3]) -> Result<(), String> {
+        self.colour(key, into)?;
+        if into.iter().any(|part| *part > 1.0) {
+            return Err(format!("{} `{key}` has a part over 1", self.place));
+        }
+        Ok(())
+    }
+
+    fn done(&self) -> Result<(), String> {
+        let asked = self.asked.borrow();
+        let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+        known(self.table, &format!("{} ", self.place), &asked)
+    }
+}
+
 fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
-    known(table, &format!("[[{key}]] "), &["toward", "colour"])?;
-    let toward = table
+    let keys = Keys::over(table, format!("[[{key}]]"));
+    let toward = keys
         .get("toward")
         .and_then(numbers)
         .filter(|toward| vec3(*toward).length_squared() > 1e-6)
         .ok_or_else(|| format!("a [[{key}]] has no `toward` with three numbers"))?;
-    let colour = table
+    let colour = keys
         .get("colour")
         .and_then(colour)
         .ok_or_else(|| format!("a [[{key}]] has no `colour` with three numbers of 0 or more"))?;
-    Ok(Light {
+    let mut light = Light {
         toward,
         colour,
         moon,
-    })
+        size_deg: 0.53,
+        brightness: 40.0,
+        glow: 0.02,
+    };
+    keys.number("size_deg", &mut light.size_deg, 0.0..=60.0)?;
+    keys.number("brightness", &mut light.brightness, 0.0..=1000.0)?;
+    keys.number("glow", &mut light.glow, 0.0..=1.0)?;
+    keys.done()?;
+    Ok(light)
 }
 
 fn number(item: &Item) -> Option<f64> {

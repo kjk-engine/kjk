@@ -225,7 +225,13 @@ fn gather_volumetric_lights(
         }
     };
     let [(sun_dir, sun), (sun2_dir, sun2)] = suns.packed();
-    let (sun_color, sun2_color) = (compress_sun(sun), compress_sun(sun2));
+    // A calculated sky holds the suns' glow in the air already (w 1).
+    let own_glow = (sky.as_ref())
+        .and_then(|sky| sky.file())
+        .is_some_and(|file| file.calculated);
+    let own_glow = if own_glow { 1.0 } else { 0.0 };
+    let sun_color = compress_sun(sun).with_w(own_glow);
+    let sun2_color = compress_sun(sun2).with_w(own_glow);
 
     candidates.clear();
     // The fog grid lights the air from the lamps, so this pass keeps only

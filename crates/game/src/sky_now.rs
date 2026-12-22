@@ -113,10 +113,14 @@ pub enum Reader {
     /// the sun has moved.
     Grass,
     FarTrees,
+    /// The calculated sky, with its suns' discs.
+    Sky,
+    /// kjk Studio's Sky window.
+    Editor,
 }
 
 impl Reader {
-    pub const ALL: [Reader; 12] = [
+    pub const ALL: [Reader; 14] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -129,6 +133,8 @@ impl Reader {
         Reader::PlantShadows,
         Reader::Grass,
         Reader::FarTrees,
+        Reader::Sky,
+        Reader::Editor,
     ];
 }
 
@@ -209,6 +215,26 @@ impl SkyNow {
     }
 }
 
+/// The way (game space) toward a light at `bearing` degrees counterclockwise
+/// from east and `height` degrees over the horizon.
+pub fn light_placed(bearing: f32, height: f32) -> Vec3 {
+    let (bearing, height) = (bearing.to_radians(), height.to_radians());
+    Vec3::new(
+        height.cos() * bearing.cos(),
+        height.cos() * bearing.sin(),
+        height.sin(),
+    )
+}
+
+/// Where `light` stands, as `light_placed` takes it.
+pub fn light_seen_at(light: &crate::sky_file::Light) -> (f32, f32) {
+    let [x, y, z] = light.toward;
+    (
+        y.atan2(x).to_degrees() as f32,
+        z.atan2(x.hypot(y)).to_degrees() as f32,
+    )
+}
+
 /// Whether `now` stands more than `degrees` from `made_for`, or one of them
 /// is missing: what was stored for `made_for` is then made again.
 pub fn has_moved(made_for: Option<Vec3>, now: Option<Vec3>, degrees: f32) -> bool {
@@ -264,6 +290,15 @@ pub fn follow_scene(
     now.take(sky);
 }
 
+impl Reader {
+    /// Whether the reader keeps what it read. Particles read the suns each
+    /// time one is lit, so with none in view they have not read them lately
+    /// and still show no old sun.
+    pub fn keeps_suns(self) -> bool {
+        self != Reader::Particles
+    }
+}
+
 /// The suns and their readers in the state dump.
 fn state_facts(now: Res<SkyNow>, mut facts: ResMut<console::DumpFacts>) {
     if !facts.wanted() {
@@ -274,6 +309,8 @@ fn state_facts(now: Res<SkyNow>, mut facts: ResMut<console::DumpFacts>) {
         serde_json::json!({ "toward": way.to_array(), "colour": sun.colour.to_array() })
     };
     let (current, stale): (Vec<_>, Vec<_>) = now.readers().partition(|(_, current)| *current);
+    let (idle, stale): (Vec<_>, Vec<_>) =
+        (stale.into_iter()).partition(|(reader, _)| !reader.keeps_suns());
     let names = |readers: Vec<(Reader, bool)>| -> Vec<String> {
         readers
             .iter()
@@ -288,6 +325,7 @@ fn state_facts(now: Res<SkyNow>, mut facts: ResMut<console::DumpFacts>) {
             "revision": now.revision,
             "readers": names(current),
             "stale_readers": names(stale),
+            "idle_readers": names(idle),
         }),
     );
 }

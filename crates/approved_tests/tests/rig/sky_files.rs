@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use bevy::math::Vec3;
 use bevy::prelude::*;
-use bevy::render::storage::ShaderBuffer;
+use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use kjk_game::area_data::{AreaData, System};
 use kjk_game::level_data::LevelData;
 use kjk_game::scene::SceneContent;
@@ -75,6 +75,34 @@ fn a_wrong_file_is_refused_with_what_is_wrong() {
     let moon = sun.replace("sun", "moon");
     assert!(Sky::parse(&format!("{sun}{moon}"), None).is_ok());
     assert!(refused(&format!("{sun}{sun}{moon}")).contains("3 suns and moons"));
+}
+
+#[test]
+fn a_calculated_sky_takes_a_few_keys_and_keeps_the_rest() {
+    let read = |text: &str| Sky::parse(text, None);
+    assert!(!sky().calculated);
+    let own = "draw = \"calculated\"\nreplaces = [\"m18aa_05a\"]\n[air]\ndust = 4\n[top]\ncolour = [0, 0, 1]\n";
+    let sky = read(own).unwrap();
+    assert!(sky.calculated);
+    assert_eq!(sky.replaces, ["m18aa_05a"]);
+    assert_eq!((sky.air.dust, sky.air.gas), (4.0, 1.0));
+    assert_eq!((sky.top.colour, sky.top.strength), ([0.0, 0.0, 1.0], 0.0));
+    assert!(read("draw = \"painted\"").unwrap_err().contains("draw"));
+    assert!(
+        read("[air]\ndust = -1")
+            .unwrap_err()
+            .contains("[air] `dust`")
+    );
+    assert!(read("[air]\nsmog = 1").unwrap_err().contains("smog"));
+    assert!(
+        read("[air]\ndust_colour = [1, 1, 2]")
+            .unwrap_err()
+            .contains("over 1")
+    );
+    // A file's table is filled in from its preset key by key.
+    let preset = "[desert.air]\ndust = 3\nozone = 2\n";
+    let filled = Sky::parse("like = \"desert\"\n[air]\ndust = 5\n", Some(preset)).unwrap();
+    assert_eq!((filled.air.dust, filled.air.ozone), (5.0, 2.0));
 }
 
 #[test]
@@ -234,17 +262,19 @@ fn on_surfaces(app: &App, sun: Sun) -> bool {
         .resource::<Assets<ShaderBuffer>>()
         .get(&kjk_game::light_probes::AREA_PROBES)
         .unwrap();
-    let bytes = list.data.as_ref().unwrap();
+    let ShaderBufferData::Initialized { data: bytes, .. } = &list.data else {
+        return false;
+    };
     // `ProbeList`: two numbers and their padding, then the first sun.
-    let wanted: Vec<u8> = (sun
-        .way
-        .to_array()
-        .iter()
-        .chain(&[1.0])
-        .chain(&sun.colour.to_array()))
-    .flat_map(|number| number.to_le_bytes())
-    .collect();
-    bytes[16..16 + wanted.len()] == wanted[..]
+    let held = bytes[16..]
+        .chunks_exact(4)
+        .map(|number| f32::from_le_bytes(number.try_into().unwrap()));
+    let wanted = (sun.way.to_array().into_iter())
+        .chain([1.0])
+        .chain(sun.colour.to_array());
+    // The way is made a unit vector again, so its last digit may differ.
+    held.zip(wanted)
+        .all(|(held, wanted)| (held - wanted).abs() < 1e-5)
 }
 
 #[test]

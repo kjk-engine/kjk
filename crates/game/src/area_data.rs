@@ -352,6 +352,17 @@ impl AreaData {
         self.sky.file.as_ref()
     }
 
+    /// The area's sky file with its preset filled in (`sky_file::document`).
+    pub fn sky_document(&self) -> Option<Result<toml_edit::DocumentMut, String>> {
+        let file = self.sky.file.as_ref()?;
+        let presets = latest_file(std::slice::from_ref(&file.source), "sky", "presets", "toml");
+        let read = || {
+            let presets = presets.map(|file| text_of(&file)).transpose()?;
+            crate::sky_file::document(&text_of(file)?, presets.as_deref())
+        };
+        Some(read())
+    }
+
     /// Why the area's sky file and its light file disagree: both name suns.
     /// The sky's are used.
     pub fn sky_conflict(&self) -> Option<&str> {
