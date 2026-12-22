@@ -224,6 +224,24 @@ const KEYFRAME_EVERY_US: u64 = 2_000_000;
 const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
 pub const MAX_WAITING_ACTIONS: usize = 320;
+
+/// Drops the actions of each player over [`MAX_WAITING_ACTIONS`], the newest
+/// first. A host calls this for the actions that wait for the end of a break.
+/// It takes them out of the server in every tick that the break lets through,
+/// so the server's own limit does not count them. The host's own reports that
+/// a cell is ready always stay.
+pub fn limit_waiting(actions: &mut Vec<(Seat, Action)>) {
+    let mut waiting: BTreeMap<Seat, usize> = BTreeMap::new();
+    actions.retain(|(seat, action)| {
+        if matches!(action, Action::CellReady { .. }) {
+            return true;
+        }
+        let count = waiting.entry(*seat).or_default();
+        *count += 1;
+        *count <= MAX_WAITING_ACTIONS
+    });
+}
+
 /// Maximum in-flight reliable messages on a connection below which mod notices
 /// may still be queued (half of `link::MAX_IN_FLIGHT`).
 pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
