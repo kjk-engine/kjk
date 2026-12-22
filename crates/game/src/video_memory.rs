@@ -1453,25 +1453,41 @@ fn spare_probe() -> Result<String, String> {
 }
 
 /// The render error handler forgives out-of-memory errors in up to 8 frames
-/// in a row, counts errors of one frame once, and starts again after a
-/// frame without one.
+/// close together, and counts errors of one frame once. An error every 8th
+/// frame still ends the game after the 9th, and an error every 31st frame
+/// never does. Each part starts 10000 frames after the last, so that the
+/// count is back at 0.
 #[cfg(feature = "probes")]
 fn forgive_probe() -> Result<String, String> {
-    use crate::crash::{OUT_OF_MEMORY_FRAMES, forgive_out_of_memory};
+    use crate::crash::{OUT_OF_MEMORY_FORGET_EVERY, OUT_OF_MEMORY_FRAMES, forgive_out_of_memory};
     let start = u64::MAX / 2;
-    let run: Vec<bool> = (0..=u64::from(OUT_OF_MEMORY_FRAMES))
-        .map(|frame| forgive_out_of_memory(start + frame))
-        .collect();
-    let same_frame = forgive_out_of_memory(start + 100) && forgive_out_of_memory(start + 100);
-    let after_gap = forgive_out_of_memory(start + 102);
-    let forgiven = run.iter().filter(|forgiven| **forgiven).count();
+    let errors = u64::from(OUT_OF_MEMORY_FRAMES) + 1;
+    let every = |part: u64, gap: u64, count: u64| -> Vec<bool> {
+        (0..count)
+            .map(|error| forgive_out_of_memory(start + part * 10_000 + error * gap))
+            .collect()
+    };
+    let in_a_row = every(0, 1, errors);
+    let every_8th = every(1, 8, errors);
+    let rare = every(2, OUT_OF_MEMORY_FORGET_EVERY + 1, 4 * errors);
+    let same_frame = every(3, 0, 2);
+    let forgiven = |run: &[bool]| run.iter().filter(|forgiven| **forgiven).count();
+    let ends_after_8 =
+        |run: &[bool]| forgiven(run) == OUT_OF_MEMORY_FRAMES as usize && !run[run.len() - 1];
     sim::probe::check(
-        forgiven == OUT_OF_MEMORY_FRAMES as usize && !run[run.len() - 1] && same_frame && after_gap,
+        ends_after_8(&in_a_row)
+            && ends_after_8(&every_8th)
+            && forgiven(&rare) == rare.len()
+            && forgiven(&same_frame) == 2,
         format!(
-            "{forgiven} of {} frames in a row forgiven, the last one {}, two errors in one frame \
-             {same_frame}, after a gap {after_gap}",
-            run.len(),
-            run[run.len() - 1]
+            "forgiven: {} of {errors} frames in a row, {} of {errors} errors every 8th frame, {} of \
+             {} errors every {} frames, {} of 2 errors in one frame",
+            forgiven(&in_a_row),
+            forgiven(&every_8th),
+            forgiven(&rare),
+            rare.len(),
+            OUT_OF_MEMORY_FORGET_EVERY + 1,
+            forgiven(&same_frame)
         ),
     )
 }
