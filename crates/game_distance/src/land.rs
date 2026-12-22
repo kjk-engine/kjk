@@ -39,6 +39,8 @@ pub struct Piece {
     /// Stored levels, and how much of the place is rock.
     pub colours: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// How much of the haze it takes, for a landmark.
+    pub haze: Option<f32>,
 }
 
 pub struct Shaped {
@@ -412,6 +414,9 @@ impl<'a> Shaper<'a> {
                 }
                 if let Some(arc) = shape.arc {
                     inside = inside.min(into_arc(arc, bearing).to_radians() * way.length());
+                }
+                for gap in &shape.gaps {
+                    inside = inside.min(-into_arc(*gap, bearing).to_radians() * way.length());
                 }
                 let seed = seed.wrapping_add(17 * (n as u32 + 1));
                 let (height, stone) = match shape.kind {

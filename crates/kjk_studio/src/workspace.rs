@@ -103,6 +103,7 @@ impl Workspace for SceneWorkspace {
         crate::items::adventure_window(ctx, state, ui_state);
         crate::lighting::room_levels(ctx, state);
         crate::sky::window(ctx, state);
+        crate::far_haze::window(ctx, state);
     }
 }
 
