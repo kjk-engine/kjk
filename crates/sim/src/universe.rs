@@ -728,6 +728,11 @@ impl Universe {
     }
 
     /// Mutably accesses an active cell's [`crate::script::State`] via closure.
+    ///
+    /// Only a tick checks that two cells do not take the same thing. When this
+    /// spends the same credits or items in two cells before the next tick, both
+    /// spend them and the purse stops at 0. Change what the party has in one
+    /// cell only between two ticks.
     pub fn with_cell_script_state_mut<R>(
         &mut self,
         cell_id: CellId,
