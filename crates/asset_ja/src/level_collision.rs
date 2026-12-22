@@ -426,8 +426,9 @@ impl LevelCollision {
 /// joined (`NavMesh::build_stepped`), and so are floors that a narrow gap
 /// of [`BRIDGE`] metres or less parts (`NavMesh::bridge`). A KOTOR area
 /// that holds rooms cut from a Jedi Academy level is joined so too. What
-/// stands on the floor is not marked yet. `walk_radius` is the corner
-/// inset of scripted walkers (`NavProfile::Walkmesh`), metres.
+/// stands on the floor is not marked yet, and its walk corners and
+/// clearances are found when it is (`mark_joined`). `walk_radius` is the
+/// corner inset of scripted walkers (`NavProfile::Walkmesh`), metres.
 pub fn joined_nav(
     floor: &[[[f32; 3]; 3]],
     level: &collision::Level,
@@ -435,7 +436,7 @@ pub fn joined_nav(
     walk_radius: f32,
 ) -> collision::nav::NavMesh {
     let step = collision::player::STEP_HEIGHT * UNIT;
-    let mut mesh = collision::nav::NavMesh::build_stepped(floor, radius, walk_radius, step);
+    let mut mesh = collision::nav::NavMesh::build_unmeasured(floor, radius, walk_radius, step);
     mesh.bridge(level, BRIDGE, step);
     mesh
 }
