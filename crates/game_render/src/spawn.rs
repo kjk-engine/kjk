@@ -3726,6 +3726,16 @@ fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {
     textures.0.clear();
 }
 
+/// What `spawn_scene` shares with the systems that follow it: the scene's
+/// textures, the meshes with baked light, whether those keep their data, and
+/// the built materials' places on the graphics card.
+type SpawnShared<'w> = (
+    ResMut<'w, SceneTextures>,
+    ResMut<'w, BakedLightMeshes>,
+    Option<Res<'w, KeepBakeLitMeshes>>,
+    Option<ResMut<'w, kjk_game::surface_built::BuiltPlaces>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
@@ -3734,12 +3744,7 @@ pub(crate) fn spawn_scene(
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
-    (mut scene_textures, mut light_meshes, keep_lit, mut built_places): (
-        ResMut<SceneTextures>,
-        ResMut<BakedLightMeshes>,
-        Option<Res<KeepBakeLitMeshes>>,
-        Option<ResMut<kjk_game::surface_built::BuiltPlaces>>,
-    ),
+    (mut scene_textures, mut light_meshes, keep_lit, mut built_places): SpawnShared,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
