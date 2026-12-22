@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use collision::Body;
-use sim_core::SimId;
+use sim_core::{Rebase, RigidXform, SimId};
 
 use crate::combat::damage::FriendlyFire;
 use crate::math::Vec3;
+use crate::rebase::rebase_body;
 use crate::saber::blades::Sweep;
 use crate::world::Targets;
 
@@ -47,6 +48,15 @@ struct Pose {
     fence: Option<Fence>,
 }
 
+impl Rebase for Pose {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Some(body) = &mut self.body {
+            rebase_body(body, way);
+        }
+        self.fence.rebase(way);
+    }
+}
+
 /// Rolling per-character pose and blade history for lag compensation.
 #[derive(Resource, Default)]
 pub struct History {
@@ -69,6 +79,14 @@ pub struct RehomedHistory {
 pub struct Undo {
     slot: usize,
     poses: Vec<(SimId, Option<Pose>)>,
+}
+
+impl Rebase for History {
+    fn rebase(&mut self, way: RigidXform) {
+        for slots in self.poses.values_mut() {
+            slots.rebase(way);
+        }
+    }
 }
 
 impl History {
@@ -110,30 +128,9 @@ impl History {
     /// rebases every recorded `Body`, blade `Sweep`, and `Stand` origin by
     /// `xform` (`src -> dst`) so cross-seam lag rewinds hit identically to a
     /// single cell (`H10` / `S16`).
-    pub fn take_and_rebase(
-        &mut self,
-        id: SimId,
-        xform: sim_core::RigidXform,
-    ) -> Option<RehomedHistory> {
+    pub fn take_and_rebase(&mut self, id: SimId, xform: RigidXform) -> Option<RehomedHistory> {
         let mut slots = self.poses.remove(&id)?;
-        for slot in slots.iter_mut().flatten() {
-            if let Some(body) = &mut slot.body {
-                body.min = xform.apply_metres(body.min);
-                body.max = xform.apply_metres(body.max);
-            }
-            if let Some(fence) = &mut slot.fence {
-                for sweep in fence.blades.iter_mut().flatten() {
-                    sweep.now.muzzle = xform.apply_metres(sweep.now.muzzle);
-                    sweep.now.tip = xform.apply_metres(sweep.now.tip);
-                    if let Some(before) = &mut sweep.before {
-                        before.muzzle = xform.apply_metres(before.muzzle);
-                    }
-                }
-                if let Some(guard) = &mut fence.guard {
-                    guard.origin = xform.apply_units(guard.origin);
-                }
-            }
-        }
+        slots.rebase(xform);
         Some(RehomedHistory { slots })
     }
 

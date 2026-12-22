@@ -19,11 +19,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bevy::prelude::World as BevyWorld;
+use bevy::prelude::{Mut, World as BevyWorld};
 use collision::UNIT;
 use sim::{
-    CellFrame, CellId, Command, Level, PortalSpec, Seat, StepReason, TickInput, Universe,
-    UniverseRecording, WorldConfig,
+    CellFrame, CellId, Command, FramePos, Level, PortalSpec, Seat, StepReason, TickInput, Universe,
+    UniverseRecording, UniverseStep, WorldConfig,
 };
 use vfs::Game;
 
@@ -130,9 +130,15 @@ fn probe_m4_9_ja_action_presentation_continuity() -> Result<String, String> {
         .ok_or_else(|| "missing seat 0 player state".to_string())?
         .origin;
 
-    app_world
-        .resource_mut::<PresentedUniverse>()
-        .push_step(&step1, u.frames());
+    let present = |world: &mut BevyWorld, step: &UniverseStep, u: &Universe| {
+        world.resource_scope(|world, mut origin: Mut<RenderOrigin>| {
+            world
+                .resource_mut::<PresentedUniverse>()
+                .push_step(step, u.frames(), &mut origin);
+        });
+    };
+    present(&mut app_world, &step1, &u);
+    let place_before = FramePos::new(&u.frames()[&CellId(0)], pos_before.map(|c| c * UNIT));
 
     // Rehome avatar seamlessly across Cell 0 -> Cell 1 (elevation +64 units) and step.
     if !u.rehome_entity(avatar_id, CellId(0), CellId(1)) {
@@ -146,11 +152,12 @@ fn probe_m4_9_ja_action_presentation_continuity() -> Result<String, String> {
         .origin;
 
     // Ingest step 2, promote Cell 1 seamlessly, and verify cross-cell interpolation <= 1 cm!
+    present(&mut app_world, &step2, &u);
+    let place_after = FramePos::new(&u.frames()[&CellId(1)], pos_after.map(|c| c * UNIT));
     let promoted = {
-        let mut presented = app_world.resource_mut::<PresentedUniverse>();
-        presented.push_step(&step2, u.frames());
+        let presented = app_world.resource::<PresentedUniverse>();
         let interp_mid = presented
-            .interpolate_entity_metres(CellId(0), pos_before, CellId(1), pos_after, 0.5, CellId(1))
+            .interpolate_entity_metres(place_before, place_after, 0.5, CellId(1))
             .ok_or_else(|| "cross-cell interpolate_entity_metres returned None".to_string())?;
         // Convert pos_before into Cell 1 metres directly and check midpoint stays within 1 cm of trajectory.
         let xf = sim::frame_xform(u.frames(), CellId(0), CellId(1))
@@ -294,7 +301,7 @@ fn probe_m4_10_classic_rtwp_continuity() -> Result<String, String> {
     let mut presented = PresentedUniverse::default();
     let mut swap = make_scene_swap(12);
     let mut origin = RenderOrigin::default();
-    presented.push_step(&s2, u.frames());
+    presented.push_step(&s2, u.frames(), &mut origin);
     let _ = presented.promote_primary(CellId(1), Level::arena(), &mut swap, &mut origin);
     let _ = presented.promote_primary(CellId(0), Level::arena(), &mut swap, &mut origin);
     if swap.generation != 12 {

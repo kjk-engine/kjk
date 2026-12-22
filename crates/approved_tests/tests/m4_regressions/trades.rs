@@ -11,13 +11,11 @@ use sim::inventory::{Catalog, FIRST_ITEM, ItemFacts, Items, PARTY, Terms, Trade}
 use sim::notice::Notice;
 use sim::rng::SimRng;
 use sim::script::{MODULE, global};
-use sim::{
-    CampaignIntent, CellId, Command, Seat, SimId, Snapshot, SnapshotHash, StepReason, TickInput,
-    Universe,
-};
+use sim::{CampaignIntent, CellId, Command, Seat, SnapshotHash, StepReason, TickInput, Universe};
 
 use crate::{
-    A, B, C, avatar, call, commoner, edit, item, run_script, scripted, snapshot, step, universe,
+    A, B, C, avatar, call, commoner, edit, item, origin, run_script, scripted, snapshot, step,
+    universe,
 };
 
 /// An item that stacks, and one that does not. Each is worth one credit in a
@@ -151,13 +149,6 @@ fn refuses(notice: &Notice) -> bool {
             | Notice::CannotUse
             | Notice::Line(_)
     )
-}
-
-/// Where the player with the body `id` stands.
-fn origin(snapshot: &mut Snapshot, id: SimId) -> &mut [f32; 3] {
-    let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == id);
-    let player = body.and_then(|body| body.player.as_mut());
-    &mut player.expect("the player has a body").origin
 }
 
 /// A universe with one player in each cell, who trades with the cell's store.

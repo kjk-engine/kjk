@@ -394,4 +394,10 @@ pub trait CollisionWorld {
     fn level(&self) -> Option<&Level> {
         None
     }
+
+    /// Whether this world has nothing at all to run into, as open space. A
+    /// world that does not know says no.
+    fn is_empty(&self) -> bool {
+        false
+    }
 }

@@ -3,8 +3,8 @@
 
 [formats]
 snapshot = "Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`."
-save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A cell's frame keeps its origin in millimetres, what moves the origin, how time passes and how often the origin was moved. A universe keeps which ids each cell has, which ids are left, and until when a character that went through a portal may not go back."
-replay = "multi-cell `Action::InCell`/`ActivateCell`/`DemoteCell`/`DiscardCell` and optional universe stream, which marks the ticks in which a cell leased ids."
+save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A cell's frame keeps its origin in millimetres, what moves the origin, how time passes, how often the origin was moved and how far. A universe keeps which ids each cell has, which ids are left, how far the box of each portal was moved, and until when a character that went through a portal may not go back."
+replay = "multi-cell `Action::InCell`/`ActivateCell`/`DemoteCell`/`DiscardCell`/`RebaseFrame` and optional universe stream, which marks the ticks in which a cell leased ids."
 
 [migrations]
 snapshot = "old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`, `actors = [None, None]`"

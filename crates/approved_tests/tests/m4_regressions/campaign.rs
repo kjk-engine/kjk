@@ -1,7 +1,7 @@
 //! What the cells of a universe share: whatever happens in several of them in
 //! one tick must end as it would in one world.
 
-use sim::hooks::ComponentLifetime;
+use sim::hooks::{ComponentLifetime, ComponentPlaces};
 use sim::inventory::{Item, PARTY};
 use sim::rng::SimRng;
 use sim::script::State;
@@ -10,7 +10,9 @@ use sim::{
     UniverseLoadPolicy,
 };
 
-use crate::{A, B, C, Declares, MOD, arenas, avatar, edit, library, snapshot, step, universe};
+use crate::{
+    A, B, C, Declares, arenas, avatar, edit, library, rows, snapshot, step, universe, write_row,
+};
 
 /// One thing that scripts and players do to the campaign.
 #[derive(Debug, Clone)]
@@ -200,25 +202,23 @@ fn a_cell_that_returns_has_the_campaign_of_now() {
 /// where its character is. A row that is taken away is gone everywhere.
 #[test]
 fn component_writes_go_where_the_row_belongs() {
-    let level = || {
-        let game = ("game_wide", ComponentLifetime::Game);
-        Declares(vec![game, ("on_body", ComponentLifetime::Entity)]).level()
-    };
-    let mut universe = universe(&[(A, level()), (B, level())], 1);
+    let lasting = [
+        ("game_wide", ComponentLifetime::Game),
+        ("on_body", ComponentLifetime::Entity),
+    ];
+    let level = Declares(
+        lasting
+            .map(|(name, lasts)| (name, lasts, ComponentPlaces::NONE))
+            .into(),
+    )
+    .in_level(Level::arena());
+    let mut universe = universe(&[(A, level.clone()), (B, level)], 1);
     step(&mut universe, 1);
     let body = avatar(&mut universe, Seat(0));
     for (tick, bytes) in [(2, Some(vec![1, 2, 3, 4])), (3, None)] {
         for component in ["game_wide", "on_body"] {
             // Asked for in the cell where the character is not.
-            assert!(universe.queue_cell_intent(
-                B,
-                CampaignIntent::GameComponentWrite {
-                    mod_id: MOD.into(),
-                    component_id: component.into(),
-                    entity: body,
-                    bytes: bytes.clone(),
-                },
-            ));
+            write_row(&mut universe, B, component, body, bytes.clone());
         }
         step(&mut universe, tick);
         let row = bytes.map(|bytes| vec![(body, bytes)]);
@@ -228,11 +228,8 @@ fn component_writes_go_where_the_row_belongs() {
             (A, "on_body", row),
             (B, "on_body", None),
         ] {
-            let sections = snapshot(&mut universe, cell).mod_components;
-            let rows = (sections.iter().find(|s| s.component_id == component))
-                .map(|section| section.rows.clone())
-                .filter(|rows| !rows.is_empty());
-            assert_eq!(rows, expected, "{component} in {cell:?} at tick {tick}");
+            let there = rows(&mut universe, cell, component);
+            assert_eq!(there, expected, "{component} in {cell:?} at tick {tick}");
         }
     }
 }

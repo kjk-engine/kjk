@@ -1306,7 +1306,7 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
     let instances = Instances::in_snapshot(level, snapshot);
     for entity in &snapshot.entities {
         if let Kind::Object(kind, index) = entity.kind
-            && (instances.kind(index) != Some(kind) || level.module.is_none())
+            && instances.kind(index) != Some(kind)
         {
             return Err(InstallError::UnknownObject { id: entity.id });
         }

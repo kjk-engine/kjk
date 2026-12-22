@@ -7,6 +7,8 @@ mod campaign;
 mod crossing;
 mod ids;
 mod loading;
+mod origins;
+mod places;
 mod scripts;
 mod trades;
 
@@ -22,7 +24,7 @@ use sim::inventory::Item;
 use sim::script::{Library, Pending};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
-    UniverseStep, WorldConfig,
+    UniverseHead, UniverseLoadPolicy, UniverseStep, WorldConfig,
 };
 
 const A: CellId = CellId(0);
@@ -77,6 +79,32 @@ fn edit(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot
     let (level, scripts) = (sim.level().clone(), sim.script_state().clone());
     sim.restore_from(&snapshot, &level).expect("it restores");
     sim.set_script_state(scripts);
+}
+
+/// Where the player with the body `id` is, in sim units.
+fn origin(snapshot: &mut Snapshot, id: SimId) -> &mut [f32; 3] {
+    let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == id);
+    let player = body.and_then(|body| body.player.as_mut());
+    &mut player.expect("the player has a body").origin
+}
+
+fn save(universe: &mut Universe) -> UniverseHead {
+    UniverseHead::decode(&universe.to_head().encode()).expect("it reads back")
+}
+
+/// A universe whose cells all have the level `level`.
+fn load(head: &UniverseHead, level: &Level) -> Universe {
+    let policy = UniverseLoadPolicy::default();
+    (Universe::from_head(head, |_| level.clone(), policy))
+        .expect("it loads")
+        .universe
+}
+
+/// Whether two places in metres are less than a millimetre apart on each axis.
+fn close(at: [f32; 3], expected: [f32; 3]) -> bool {
+    at.iter()
+        .zip(expected)
+        .all(|(at, to)| (at - to).abs() < 1e-3)
 }
 
 fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
@@ -197,15 +225,50 @@ fn with_module(level: &Level, change: impl FnOnce(&mut sim::module::ModuleData))
     level.clone().with_module(data)
 }
 
-/// A mod that declares `components`, each with how long its rows last.
-struct Declares(Vec<(&'static str, sim::hooks::ComponentLifetime)>);
+/// A component of a mod: its name, how long its rows last, and where they store
+/// places.
+type Declared = (
+    &'static str,
+    sim::hooks::ComponentLifetime,
+    sim::hooks::ComponentPlaces,
+);
+
+/// A mod that declares some components.
+struct Declares(Vec<Declared>);
 
 const MOD: &str = "test.cells";
 
 impl Declares {
-    fn level(self) -> Level {
-        Level::arena().with_mods(Some(Arc::new(self)))
+    /// `level` with this mod.
+    fn in_level(self, level: Level) -> Level {
+        level.with_mods(Some(Arc::new(self)))
     }
+}
+
+/// Writes a row of a component of [`MOD`] on `entity`, as a mod in `cell` does.
+fn write_row(
+    universe: &mut Universe,
+    cell: CellId,
+    component: &str,
+    entity: SimId,
+    bytes: Option<Vec<u8>>,
+) {
+    let write = sim::CampaignIntent::GameComponentWrite {
+        mod_id: MOD.into(),
+        component_id: component.into(),
+        entity,
+        bytes,
+    };
+    assert!(universe.queue_cell_intent(cell, write));
+}
+
+/// The rows of a component of [`MOD`] in `cell`. `None` when there is no row.
+fn rows(universe: &mut Universe, cell: CellId, component: &str) -> Option<Vec<(SimId, Vec<u8>)>> {
+    let sections = snapshot(universe, cell).mod_components;
+    let section = sections.iter().find(|one| one.component_id == component);
+    section
+        .map(|section| section.rows.clone())
+        .filter(|rows| !rows.is_empty())
 }
 
 impl sim::hooks::ModHooks for Declares {
@@ -216,11 +279,12 @@ impl sim::hooks::ModHooks for Declares {
     fn hooks(&self) -> sim::hooks::Hooks {
         let mut hooks = sim::hooks::Hooks::default();
         hooks.mod_ids.insert(0, MOD.into());
-        for (index, (name, lifetime)) in (0..).zip(&self.0) {
+        for (index, (name, lifetime, places)) in (0..).zip(&self.0) {
+            (hooks.component_places).insert((0, index), places.clone());
             hooks.components.push(sim::hooks::ComponentDescriptor {
                 mod_id: MOD.into(),
                 component_id: (*name).into(),
-                size: sim::hooks::ComponentSize::Fixed(4),
+                size: sim::hooks::ComponentSize::Variable(512),
                 sync: sim::hooks::ComponentSync::AllPeers,
                 mod_index: 0,
                 local_index: index,

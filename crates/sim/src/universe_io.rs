@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::universe::{CellFrame, CrossingEntry, PortalSpec, UniverseMode};
+use sim_core::universe::{CellFrame, CrossingEntry, Portal, PortalSpec, RigidXform, UniverseMode};
 use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
 
 use crate::cell_world::{CellSources, CellWorld};
@@ -198,7 +198,7 @@ pub struct UniverseHead {
     /// Until which tick each entity that crossed a portal stays where it is.
     pub crossing_cooldown: BTreeMap<SimId, u64>,
     pub frames: BTreeMap<CellId, CellFrame>,
-    pub portals: Vec<PortalSpec>,
+    pub portals: Vec<Portal>,
     pub campaign_scripts_bytes: Vec<u8>,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
@@ -263,8 +263,8 @@ impl UniverseHead {
         }
 
         out.u32(self.portals.len() as u32);
-        for p in &self.portals {
-            encode_portal_spec(p, out);
+        for portal in &self.portals {
+            encode_portal(portal, out);
         }
 
         out.section(&self.campaign_scripts_bytes);
@@ -348,7 +348,7 @@ impl UniverseHead {
         }
         let mut portals = Vec::with_capacity(portal_count);
         for _ in 0..portal_count {
-            portals.push(decode_portal_spec(r)?);
+            portals.push(decode_portal(r)?);
         }
 
         let cs_len = r.u32()? as usize;
@@ -452,6 +452,11 @@ pub enum RecordedCellLifecycle {
     /// A stored cell is thrown away (`Universe::discard_stored_cell`).
     DiscardCell {
         cell: CellId,
+    },
+    /// The origin of a cell moved (`Universe::rebase_frame`).
+    RebaseFrame {
+        cell: CellId,
+        steps: [i32; 3],
     },
 }
 
@@ -571,6 +576,13 @@ impl UniverseRecording {
                         out.u8(3);
                         out.u32(cell.0);
                     }
+                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
+                        out.u8(4);
+                        out.u32(cell.0);
+                        for steps in steps {
+                            out.u32(*steps as u32);
+                        }
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -624,6 +636,10 @@ impl UniverseRecording {
                     }
                     3 => lifecycle.push(RecordedCellLifecycle::DiscardCell {
                         cell: CellId(r.u32()?),
+                    }),
+                    4 => lifecycle.push(RecordedCellLifecycle::RebaseFrame {
+                        cell: CellId(r.u32()?),
+                        steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
                     }),
                     _ => {
                         return Err(DecodeError::Invalid {
@@ -705,6 +721,9 @@ impl UniverseRecording {
                     RecordedCellLifecycle::DiscardCell { cell } => {
                         universe.discard_stored_cell(*cell)?;
                     }
+                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
+                        universe.rebase_frame(*cell, *steps)?;
+                    }
                 }
             }
             let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
@@ -751,8 +770,10 @@ impl UniverseRecording {
                 // Stop isolated crossing-free check at crossing boundaries (full replay verifies crossings).
                 break;
             }
-            // The universe leases the ids, so a cell alone cannot go on past that.
-            if rec.leased {
+            // The universe leases the ids and moves the origins, so a cell alone
+            // cannot go on past either.
+            let moved = |lifecycle: &RecordedCellLifecycle| matches!(lifecycle, RecordedCellLifecycle::RebaseFrame { cell, .. } if *cell == cell_id);
+            if rec.leased || rec.lifecycle.iter().any(moved) {
                 break;
             }
             let snap = cell.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
@@ -783,7 +804,8 @@ impl Universe {
     /// Restores a standalone [`CellParts`] checkpoint directly into this universe (`M4-13`).
     /// The cell goes on with the counters it has here, because it may have given
     /// out ids since the checkpoint. A cell that this universe does not have
-    /// leases new blocks, because the checkpoint's own may be in use.
+    /// leases new blocks, because the checkpoint's own may be in use. When the
+    /// origin of the cell has moved since, the places of the checkpoint move too.
     pub fn restore_cell_checkpoint(
         &mut self,
         parts: &CellParts,
@@ -793,6 +815,12 @@ impl Universe {
         let mut cell = parts
             .restore(state, self.campaign().scripts.clone(), level, self.rules())
             .map_err(|e| e.to_string())?;
+        let way = (self.frames().get(&parts.cell_id))
+            .map(|frame| frame.since(parts.frame.moved_steps))
+            .filter(|way| *way != RigidXform::IDENTITY);
+        if let Some(way) = way {
+            cell.sim_mut().rebase(way, self.campaign())?;
+        }
         let ids = self.cell_ids(parts.cell_id).unwrap_or(CellIds::EMPTY);
         cell.sim_mut().set_cell_ids(ids);
         self.insert_restored_cell(parts.cell_id, parts.frame, cell);
@@ -975,6 +1003,21 @@ impl Universe {
             downgraded_notice,
         })
     }
+}
+
+pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
+    encode_portal_spec(&portal.spec, out);
+    for mm in portal.moved.iter().flat_map(|moved| moved.delta_mm) {
+        out.u64(mm as u64);
+    }
+}
+
+fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
+    let mut portal = Portal::new(decode_portal_spec(r)?);
+    for mm in (portal.moved.iter_mut()).flat_map(|moved| &mut moved.delta_mm) {
+        *mm = r.u64()? as i64;
+    }
+    Ok(portal)
 }
 
 fn encode_portal_spec(p: &PortalSpec, out: &mut Writer) {

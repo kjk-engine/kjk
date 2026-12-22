@@ -175,6 +175,12 @@ pub enum UniverseStepCmd {
         generation: u64,
         cell_id: CellId,
     },
+    /// Moves the origin of a cell between two ticks (`Universe::rebase_frame`).
+    RebaseFrame {
+        generation: u64,
+        cell_id: CellId,
+        steps: [i32; 3],
+    },
     StepTick {
         generation: u64,
         tick: u64,
@@ -324,6 +330,18 @@ impl UniverseStepper {
         }
     }
 
+    /// Queues a move of the origin of `cell_id` by `steps` steps
+    /// (`Universe::rebase_frame`). The recording gets it with the next tick.
+    pub fn queue_rebase_frame(&mut self, cell_id: CellId, steps: [i32; 3]) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(UniverseStepCmd::RebaseFrame {
+                generation: self.generation,
+                cell_id,
+                steps,
+            });
+        }
+    }
+
     /// Queues one authority tick on the checked-in `Universe`.
     pub fn queue_step(&mut self, tick: u64, input: TickInput, msec: u32, reason: StepReason) {
         if !self.checked_in {
@@ -447,6 +465,27 @@ fn attempt<T>(
     done
 }
 
+/// Does `work` on the cell `cell_id` between two ticks ([`attempt`]), and reports
+/// its error for that cell.
+fn change_cell<T>(
+    current: &mut Option<(u64, Box<Universe>)>,
+    events: &Sender<UniverseWorkerEvent>,
+    (generation, cell_id): (u64, CellId),
+    doing: &str,
+    work: impl FnOnce(&mut Universe) -> Result<T, String>,
+) -> Option<T> {
+    let task = format!("{doing} cell {}", cell_id.0);
+    let done = attempt(current, events, generation, cell_id, &task, work)?;
+    done.map_err(|error| {
+        let _ = events.send(UniverseWorkerEvent::LifecycleError {
+            generation,
+            cell_id,
+            error,
+        });
+    })
+    .ok()
+}
+
 fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerEvent>) {
     let mut current: Option<(u64, Box<Universe>)> = None;
     let mut pending_lifecycle: Vec<RecordedCellLifecycle> = Vec::new();
@@ -473,56 +512,52 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 config,
                 digest,
             } => {
-                let task = format!("activating cell {}", cell_id.0);
-                let done = attempt(&mut current, &evt_tx, generation, cell_id, &task, |u| {
+                let cell = (generation, cell_id);
+                let done = change_cell(&mut current, &evt_tx, cell, "activating", |u| {
                     u.activate_cell(cell_id, frame, *level, *config)
                 });
-                match done {
-                    Some(Ok(())) => {
-                        pending_activate_us =
-                            pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);
-                        pending_lifecycle.push(RecordedCellLifecycle::ActivateCell {
-                            cell: cell_id,
-                            frame,
-                            digest,
-                        });
-                    }
-                    Some(Err(error)) => {
-                        let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
-                            generation,
-                            cell_id,
-                            error,
-                        });
-                    }
-                    None => {}
+                if done.is_some() {
+                    pending_activate_us =
+                        pending_activate_us.saturating_add(t0.elapsed().as_micros() as u64);
+                    pending_lifecycle.push(RecordedCellLifecycle::ActivateCell {
+                        cell: cell_id,
+                        frame,
+                        digest,
+                    });
                 }
             }
             UniverseStepCmd::DemoteCell {
                 generation,
                 cell_id,
             } => {
-                let task = format!("demoting cell {}", cell_id.0);
-                let done = attempt(&mut current, &evt_tx, generation, cell_id, &task, |u| {
+                let cell = (generation, cell_id);
+                let done = change_cell(&mut current, &evt_tx, cell, "demoting", |u| {
                     u.demote_cell(cell_id)
                         .map(|()| u.incremental_stash().universe_digest())
                 });
-                match done {
-                    Some(Ok(digest)) => {
-                        pending_demote_us =
-                            pending_demote_us.saturating_add(t0.elapsed().as_micros() as u64);
-                        pending_lifecycle.push(RecordedCellLifecycle::DemoteCell {
-                            cell: cell_id,
-                            digest,
-                        });
-                    }
-                    Some(Err(error)) => {
-                        let _ = evt_tx.send(UniverseWorkerEvent::LifecycleError {
-                            generation,
-                            cell_id,
-                            error,
-                        });
-                    }
-                    None => {}
+                if let Some(digest) = done {
+                    pending_demote_us =
+                        pending_demote_us.saturating_add(t0.elapsed().as_micros() as u64);
+                    pending_lifecycle.push(RecordedCellLifecycle::DemoteCell {
+                        cell: cell_id,
+                        digest,
+                    });
+                }
+            }
+            UniverseStepCmd::RebaseFrame {
+                generation,
+                cell_id,
+                steps,
+            } => {
+                let cell = (generation, cell_id);
+                let done = change_cell(&mut current, &evt_tx, cell, "moving the origin of", |u| {
+                    u.rebase_frame(cell_id, steps)
+                });
+                if done.is_some() {
+                    pending_lifecycle.push(RecordedCellLifecycle::RebaseFrame {
+                        cell: cell_id,
+                        steps,
+                    });
                 }
             }
             UniverseStepCmd::StepTick {

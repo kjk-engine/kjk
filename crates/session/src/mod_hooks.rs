@@ -25,8 +25,9 @@ use std::path::PathBuf;
 #[cfg(feature = "wasm-mods")]
 use sim::hooks::HookKey;
 use sim::hooks::{
-    ComponentDescriptor, ComponentLifetime, ComponentMirrorRule, ComponentSize, ComponentSync,
-    Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec, SimSettingValue,
+    ComponentDescriptor, ComponentLifetime, ComponentMirrorRule, ComponentPlaces, ComponentSize,
+    ComponentSync, Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec,
+    SimSettingValue,
 };
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
@@ -88,6 +89,9 @@ pub struct ModInputs {
     /// `(sim_mod_index, local_index)` (Phase F). Non-default (`Area` / `Game`)
     /// entries are populated here; omitted entries default to `Entity`.
     pub component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
+    /// Declared `[components.<id>].places` values, by the same keys. A
+    /// component without an entry does not say where its rows store places.
+    pub component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
 }
 
 impl ModInputs {
@@ -564,6 +568,7 @@ pub fn resolve_inputs_with_indices(
         pause_actions,
         sim_modes,
         component_lifetimes,
+        component_places: resolve_component_places(solved, sim_indices),
     })
 }
 
@@ -694,6 +699,22 @@ pub fn resolve_component_lifetimes_with_indices(
         }
     }
     out
+}
+
+/// The `[components.<id>].places` declarations across `solved`, by
+/// `(sim_mod_index, local_index)`.
+fn resolve_component_places(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> std::collections::BTreeMap<(u32, u16), ComponentPlaces> {
+    let mut places = std::collections::BTreeMap::new();
+    for &(load_index, pos) in sim_indices {
+        for (local_index, spec) in (0u16..).zip(&solved[pos].manifest.components) {
+            let declared = spec.places.clone().map(ComponentPlaces::At);
+            places.extend(declared.map(|at| ((load_index, local_index), at)));
+        }
+    }
+    places
 }
 
 /// Resolves all `[components.<id>]` declarations of `solved` in load order and
@@ -1004,6 +1025,7 @@ pub struct ProfileMods {
     sim_modes: Vec<SimModeSpec>,
     components: Vec<ComponentDescriptor>,
     component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
+    component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
     mirrors: Vec<ComponentMirrorRule>,
     kv_specs: Vec<sim::KvNamespaceSpec>,
     mod_records: Vec<sim::SavedModRecord>,
@@ -1405,6 +1427,7 @@ pub fn hooks_of_full_with_mirrors(
     let pause_actions = inputs.pause_actions.clone();
     let sim_modes = inputs.sim_modes.clone();
     let component_lifetimes = inputs.component_lifetimes.clone();
+    let component_places = inputs.component_places.clone();
     let components = components.to_vec();
     let mirrors = mirrors.to_vec();
     let mut mod_ids = std::collections::BTreeMap::new();
@@ -1447,6 +1470,7 @@ pub fn hooks_of_full_with_mirrors(
                 sim_modes,
                 components,
                 component_lifetimes,
+                component_places,
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
@@ -1478,6 +1502,7 @@ pub fn hooks_of_full_with_mirrors(
             sim_modes,
             components,
             component_lifetimes,
+            component_places,
             mirrors,
             kv_specs: Vec::new(),
             mod_records: Vec::new(),
@@ -1501,6 +1526,7 @@ pub fn hooks_of_full_with_mirrors(
                 sim_modes,
                 components,
                 component_lifetimes,
+                component_places,
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
@@ -1528,6 +1554,7 @@ impl ModHooks for ProfileMods {
             sim_modes: self.sim_modes.clone(),
             components: self.components.clone(),
             component_lifetimes: self.component_lifetimes.clone(),
+            component_places: self.component_places.clone(),
             mirrors: self.mirrors.clone(),
             kv_specs: self.kv_specs.clone(),
             mod_records: self.mod_records.clone(),

@@ -585,6 +585,16 @@ impl Level {
         self.module.as_ref()
     }
 
+    /// Whether nothing in this level has a place of its own, as in open space.
+    /// Only then can the origin of its cell move (`Universe::rebase_frame`).
+    pub fn is_open_space(&self) -> bool {
+        self.collision.is_empty()
+            && self.module.is_none()
+            && self.nav.is_none()
+            && self.minigame.is_none()
+            && self.arena.is_none()
+    }
+
     /// The level's name and digest.
     pub fn id(&self) -> LevelId {
         LevelId {

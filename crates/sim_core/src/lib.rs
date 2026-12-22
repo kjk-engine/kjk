@@ -26,8 +26,8 @@ pub use id_counter::{
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use universe::{
-    CellFrame, CellKind, CrossingEntry, FRAME_STEP_MM, FrameMotion, MAX_ACTIVE_CELLS_M4,
-    PortalSpec, RigidXform, TimeRule, UniverseMode, derive_cell_rng_streams, frame_xform,
-    world_origin_mm,
+    CellFrame, CellKind, CrossingEntry, FRAME_STEP_MM, FrameMotion, FramePos, MAX_ACTIVE_CELLS_M4,
+    Portal, PortalSpec, Rebase, RigidXform, TimeRule, UniverseMode, derive_cell_rng_streams,
+    frame_xform, world_origin_mm,
 };
 pub use wire::DecodeError;

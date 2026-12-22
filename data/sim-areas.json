@@ -94,6 +94,7 @@
       "universe_crossing",
       "universe_io",
       "universe_stash",
+      "rebase",
       "input",
       "action",
       "notice",

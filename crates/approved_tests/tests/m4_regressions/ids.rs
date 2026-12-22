@@ -6,23 +6,13 @@ use sim::rng::SimRng;
 use sim::{
     CampaignIdAllocator, CellId, CellIds, EntityIds, ID_BLOCK, IdKind, Level,
     RecordedCellLifecycle, Seat, SimId, Snapshot, StepReason, TickInput, Universe, UniverseHead,
-    UniverseLoadPolicy, UniverseRecording, WorldConfig,
+    UniverseRecording, WorldConfig,
 };
 use sim_core::wire::{ByteReader, Writer};
 
-use crate::{A, B, C, arenas, avatar, commoner, frame, portal, shot, snapshot, step, universe};
-
-fn save(universe: &mut Universe) -> UniverseHead {
-    UniverseHead::decode(&universe.to_head().encode()).expect("it reads back")
-}
-
-/// A universe whose cells all have the level `level`.
-fn load(head: &UniverseHead, level: &Level) -> Universe {
-    let policy = UniverseLoadPolicy::default();
-    (Universe::from_head(head, |_| level.clone(), policy))
-        .expect("it loads")
-        .universe
-}
+use crate::{
+    A, B, C, arenas, avatar, commoner, frame, load, portal, save, shot, snapshot, step, universe,
+};
 
 /// Starts `cell`, or brings it back, beside the cells that are there.
 fn enter(universe: &mut Universe, cell: CellId, level: Level) -> Result<(), String> {

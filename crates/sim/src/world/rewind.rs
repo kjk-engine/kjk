@@ -4,10 +4,15 @@
 //! again with the campaign that the first one left (`Universe`). It has to be
 //! exactly the cell that it was. Its [`Snapshot`] has the characters, the
 //! objects and most of the rest. A [`RewindPoint`] keeps what no snapshot has.
+//!
+//! The two together are everything that a cell has. When the origin of a cell
+//! moves, every place in them moves, and the cell goes back to the result
+//! ([`SimWorld::rebase`]).
 
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
+use sim_core::{Rebase, RigidXform};
 use sim_world::{Clock, NextId, Undo};
 
 use super::history::History;
@@ -16,6 +21,7 @@ use super::scripts::Scripts;
 use super::{Module, SimWorld, party};
 use crate::campaign::CampaignState;
 use crate::campaign_merge;
+use crate::hooks::Hooks;
 use crate::instance::Instances;
 use crate::notice::Notices;
 use crate::script::{CampaignScriptState, State};
@@ -100,6 +106,20 @@ resources! {
     }
 }
 
+impl Rebase for Beside {
+    fn rebase(&mut self, way: RigidXform) {
+        self.overlay.rebase(way);
+        self.hits.rebase(way);
+        self.blades.rebase(way);
+        self.casts.rebase(way);
+        self.script_casts.0.rebase(way);
+        self.shaped_casts.0.rebase(way);
+        for (_, at) in &mut self.launched.0 {
+            way.move_metres(at);
+        }
+    }
+}
+
 resources! {
     /// What a world made from a snapshot works out again, or has only in part.
     Exact {
@@ -180,5 +200,35 @@ impl SimWorld {
         self.world.insert_resource(scripts);
         campaign_merge::publish(now, &mut self.world);
         self.world.insert_resource(clock);
+    }
+
+    /// Moves every place of this world along `way`, because the origin of its
+    /// cell moved. Those of the `campaign` have moved already. An error says
+    /// which row of a mod component cannot move, and then nothing has changed.
+    pub(crate) fn rebase(
+        &mut self,
+        way: RigidXform,
+        campaign: &CampaignState,
+    ) -> Result<(), String> {
+        let mut snapshot = self.snapshot();
+        let hooks = self.world.resource::<Hooks>();
+        let sections = [
+            &mut snapshot.mod_components,
+            &mut snapshot.authority_components,
+        ];
+        for sections in sections.into_iter().filter(|rows| !rows.is_empty()) {
+            hooks.rebase_rows(sections, way)?;
+        }
+        snapshot.rebase(way);
+        self.world.resource_mut::<History>().rebase(way);
+        let next = self.world.resource::<Clock>().tick + 1;
+        let mut point = self.rewind_point(next, Arc::new(snapshot));
+        point.scripts.state.rebase(way);
+        point.beside.rebase(way);
+        self.rewind(point, &campaign.scripts, campaign);
+        for (_, notice) in &mut self.world.resource_mut::<Notices>().0 {
+            notice.rebase(way);
+        }
+        Ok(())
     }
 }

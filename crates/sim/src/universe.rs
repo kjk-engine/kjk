@@ -15,7 +15,7 @@ use std::sync::Arc;
 use collision::UNIT;
 use sim_core::hooks::{ComponentLifetime, ComponentSync};
 use sim_core::universe::{
-    CellFrame, CrossingEntry, FrameMotion, PortalSpec, RigidXform, UniverseMode,
+    CellFrame, CrossingEntry, FrameMotion, Portal, PortalSpec, Rebase, RigidXform, UniverseMode,
     derive_cell_rng_streams, frame_xform,
 };
 use sim_core::{CampaignIdAllocator, CellId, CellIds, IdKind, SimId, SimRng, SnapshotHash};
@@ -40,13 +40,14 @@ use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Sourc
 use crate::combat::fighter::Outcome;
 use crate::combat::sheet::flags;
 use crate::components::ModComponentTables;
+use crate::hooks::Hooks;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
-use crate::script::{CampaignScriptState, CellScriptState, Pending};
+use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
 use crate::snapshot::{Kind, ModPause, Snapshot};
-use crate::universe_crossing::{Baggage, Crossing};
-use crate::universe_io::UniverseHead;
+use crate::universe_crossing::Baggage;
+use crate::universe_io::{UniverseHead, encode_portal};
 use crate::universe_stash::encode_cell_frame;
 use crate::wire::Writer;
 use crate::world::falls::Lost;
@@ -87,7 +88,7 @@ pub struct Universe {
     campaign: CampaignState,
     id_allocator: CampaignIdAllocator,
     frames: BTreeMap<CellId, CellFrame>,
-    portals: Vec<PortalSpec>,
+    portals: Vec<Portal>,
     cells: BTreeMap<CellId, CellWorld>,
     stashed_cells: crate::universe_stash::IncrementalStash,
     seat_cells: BTreeMap<Seat, CellId>,
@@ -380,12 +381,13 @@ impl Universe {
         &self.frames
     }
 
-    pub fn portals(&self) -> &[PortalSpec] {
+    pub fn portals(&self) -> &[Portal] {
         &self.portals
     }
 
+    /// Adds a portal whose boxes are given in the frames as they are now.
     pub fn add_portal(&mut self, portal: PortalSpec) {
-        self.portals.push(portal);
+        self.portals.push(Portal::new(portal));
     }
 
     pub fn cell(&self, id: CellId) -> Option<&CellWorld> {
@@ -435,6 +437,9 @@ impl Universe {
         }
     }
 
+    /// Makes `cell` one of the active cells. `frame` is for a cell that this
+    /// universe does not know yet. For any other, the universe's own is newer,
+    /// because the origins that depend on a moved cell move with it.
     pub(crate) fn insert_restored_cell(
         &mut self,
         cell_id: CellId,
@@ -443,7 +448,7 @@ impl Universe {
     ) {
         campaign_merge::publish(&self.campaign, &mut cell.sim_mut().world);
         self.stashed_cells.remove(&cell_id);
-        self.frames.insert(cell_id, frame);
+        self.frames.entry(cell_id).or_insert(frame);
         self.cells.insert(cell_id, cell);
         self.tell_leased_end();
         self.rebuild_entity_index();
@@ -475,7 +480,7 @@ impl Universe {
         self.id_allocator.give_back(&entry.sources.ids);
         self.frames.remove(&cell_id);
         self.portals
-            .retain(|portal| ![portal.cell_a, portal.cell_b].contains(&cell_id));
+            .retain(|portal| ![portal.spec.cell_a, portal.spec.cell_b].contains(&cell_id));
         self.tell_leased_end();
         Ok(())
     }
@@ -868,16 +873,60 @@ impl Universe {
         Ok(())
     }
 
-    /// Rebases `cell_id`'s frame origin by `delta_mm` and bumps `rebase_count`.
-    pub fn rebase_frame(&mut self, cell_id: CellId, delta_mm: [i64; 3]) -> bool {
-        let Some(frame) = self.frames.get_mut(&cell_id) else {
-            return false;
-        };
-        for (dst, &d) in frame.origin_mm.iter_mut().zip(&delta_mm) {
-            *dst = dst.saturating_add(d);
+    /// Moves the origin of the active cell `cell_id` by `steps` steps of
+    /// [`sim_core::FRAME_STEP_MM`] on each axis. Everything stays where it is in
+    /// the universe: every place that is measured from the origin moves the
+    /// other way. A `f32` tells places far from the origin less exactly, so the
+    /// host does this for a cell of open space whose crafts have flown far away.
+    ///
+    /// It is refused, and nothing changes, when the origin follows an entity,
+    /// when the level has parts that stay where they were built, or when a mod
+    /// has a row whose places cannot move.
+    pub fn rebase_frame(&mut self, cell_id: CellId, steps: [i32; 3]) -> Result<(), String> {
+        let refused = |why: &str| format!("cannot move the origin of cell {cell_id:?}: {why}");
+        let too_far = || refused("it would be too far away");
+        if !self.mode.is_multi_cell() {
+            return Err(refused("this universe has one cell only"));
         }
-        frame.rebase_count = frame.rebase_count.wrapping_add(1);
-        true
+        let (Some(cell), Some(frame)) = (self.cells.get(&cell_id), self.frames.get(&cell_id))
+        else {
+            return Err(refused("it is not active"));
+        };
+        if frame.motion != FrameMotion::Fixed {
+            return Err(refused("it follows an entity"));
+        }
+        if frame.kind.has_static_level() || !cell.sim().level().is_open_space() {
+            return Err(refused("its level has parts that stay where they are"));
+        }
+        let mut frame = *frame;
+        let way = frame.move_origin(steps).ok_or_else(too_far)?;
+        let mut frames = self.frames.clone();
+        frames.insert(cell_id, frame);
+        // Theirs are measured from this one.
+        for child in (frames.values_mut()).filter(|frame| frame.parent == Some(cell_id)) {
+            for (mm, moved) in child.origin_mm.iter_mut().zip(way.delta_mm) {
+                *mm = mm.checked_add(moved).ok_or_else(too_far)?;
+            }
+        }
+
+        self.merge_outside_changes();
+        let mut campaign = self.campaign.clone();
+        let globals = &mut campaign.scripts;
+        for (name, (at, _)) in &mut globals.places {
+            let home = script::global(&globals.place_cells, name);
+            if *home.unwrap_or(&CellId::ROOT) == cell_id {
+                way.move_metres(at);
+            }
+        }
+        let cell = self.cells.get_mut(&cell_id).expect("the cell is active");
+        (cell.sim_mut().rebase(way, &campaign)).map_err(|why| refused(&why))?;
+        self.frames = frames;
+        for portal in &mut self.portals {
+            portal.move_box(cell_id, way);
+        }
+        self.campaign = campaign;
+        self.publish();
+        Ok(())
     }
 
     /// Rebuilds the canonical `entity_cells` and `seat_cells` index across all active cells.
@@ -1284,36 +1333,17 @@ impl Universe {
             );
         }
 
-        for portal in &self.portals {
-            if !portal.open {
-                continue;
-            }
-            for &(src, dst, min, max) in &[
-                (
-                    portal.cell_a,
-                    portal.cell_b,
-                    portal.a_to_b_min_units,
-                    portal.a_to_b_max_units,
-                ),
-                (
-                    portal.cell_b,
-                    portal.cell_a,
-                    portal.b_to_a_min_units,
-                    portal.b_to_a_max_units,
-                ),
-            ] {
-                let (Some(dst_cache), Some(to_neighbor), Some(from_neighbor)) = (
+        for portal in self.portals.iter().filter(|portal| portal.spec.open) {
+            let (one, other) = (portal.spec.cell_a, portal.spec.cell_b);
+            for (src, dst) in [(one, other), (other, one)] {
+                let (Some(dst_cache), Some(to_neighbor), Some(portal_entry_units)) = (
                     caches.get(&dst),
                     frame_xform(&self.frames, src, dst),
-                    frame_xform(&self.frames, dst, src),
+                    portal.middle(src),
                 ) else {
                     continue;
                 };
-                let portal_entry_units = [
-                    0.5 * (min[0] + max[0]),
-                    0.5 * (min[1] + max[1]),
-                    0.5 * (min[2] + max[2]),
-                ];
+                let from_neighbor = to_neighbor.inverse();
                 let seam_entities = dst_cache
                     .entities
                     .iter()
@@ -1333,7 +1363,7 @@ impl Universe {
                     .or_default()
                     .neighbors
                     .push(PortalNeighbor {
-                        portal_id: portal.id,
+                        portal_id: portal.spec.id,
                         neighbor_cell: dst,
                         to_neighbor,
                         from_neighbor,
@@ -1409,7 +1439,7 @@ impl Universe {
         let Some(applied) = &self.applied else {
             return;
         };
-        if self.cells.len() < 2 || !self.cells.values().any(CellWorld::changed) {
+        if !self.cells.values().any(CellWorld::changed) {
             return;
         }
         let mut fold = campaign_merge::Fold::default();
@@ -1620,14 +1650,15 @@ impl Universe {
         let mut pinned: BTreeSet<SimId> = BTreeSet::new();
 
         for portal in &portals {
-            if !portal.open {
+            let spec = &portal.spec;
+            if !spec.open {
                 continue;
             }
-            let owner = portal.band_owner();
-            let other = if owner == portal.cell_a {
-                portal.cell_b
+            let owner = spec.band_owner();
+            let other = if owner == spec.cell_a {
+                spec.cell_b
             } else {
-                portal.cell_a
+                spec.cell_a
             };
             if !self.cells.contains_key(&owner) || !self.cells.contains_key(&other) {
                 continue;
@@ -1698,7 +1729,7 @@ impl Universe {
                         let dy = pos_in_owner[1] - op[1];
                         let dz = pos_in_owner[2] - op[2];
                         dx * dx + dy * dy + dz * dz
-                            <= portal.band_half_depth_units * portal.band_half_depth_units
+                            <= spec.band_half_depth_units * spec.band_half_depth_units
                     });
                     if Self::is_in_active_seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
                         candidates.push(id.0);
@@ -1726,7 +1757,7 @@ impl Universe {
                         target_cell: owner,
                         source_cell: other,
                         sim_id,
-                        portal_id: portal.id,
+                        portal_id: spec.id,
                     });
                 }
             }
@@ -1745,13 +1776,12 @@ impl Universe {
         if src_id == dst_id {
             return false;
         }
-        let Some(xform) = frame_xform(&self.frames, src_id, dst_id) else {
+        let Some(way) = frame_xform(&self.frames, src_id, dst_id) else {
             return false;
         };
         if !self.cells.contains_key(&src_id) || !self.cells.contains_key(&dst_id) {
             return false;
         }
-        let way = Crossing(xform);
 
         let (
             mut state,
@@ -1787,23 +1817,25 @@ impl Universe {
             let src_benched = src_world.get::<Benched>(ecs_ent).map(|b| Benched(b.0));
             let src_away = src_world.get::<Away>(ecs_ent).is_some();
             let src_wanderer = src_world.get::<crate::world::Wanderer>(ecs_ent).copied();
-            let src_motion = src_world.get::<crate::world::Motion>(ecs_ent).copied();
+            let mut src_motion = src_world.get::<crate::world::Motion>(ecs_ent).copied();
+            src_motion.rebase(way);
             let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
             src_world.despawn(ecs_ent);
 
             let rehomed_history = src_world
                 .resource_mut::<History>()
-                .take_and_rebase(sim_id, xform);
-            let (all_peers_comp, authority_comp) = src_world
+                .take_and_rebase(sim_id, way);
+            let (mut all_peers_comp, mut authority_comp) = src_world
                 .resource_mut::<ModComponentTables>()
                 .take_non_game_entities(|id| id == sim_id);
+            let hooks = src_world.resource::<Hooks>();
+            hooks.rebase_crossing_rows(&mut all_peers_comp, way);
+            hooks.rebase_crossing_rows(&mut authority_comp, way);
             let mut nav_goal = src_world
                 .resource_mut::<crate::world::sim_v7::ModNavGoals>()
                 .0
                 .remove(&sim_id.0);
-            if let Some(ng) = &mut nav_goal {
-                ng.goal.point = way.units(ng.goal.point);
-            }
+            nav_goal.rebase(way);
             let facing_goal = src_world
                 .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
                 .0
@@ -1832,20 +1864,18 @@ impl Universe {
             )
         };
 
-        state.position = way.metres(state.position);
-        if let Some(p) = &mut state.player {
-            p.origin = way.units(p.origin);
-            p.takeoff_z = xform.apply_z_units(p.takeoff_z);
-            if matches!(p.ground, Some(sim_world::motion::Ground::Entity(_))) {
-                p.ground = None;
-            }
+        if let Some(p) = &mut state.player
+            && matches!(p.ground, Some(sim_world::motion::Ground::Entity(_)))
+        {
+            p.ground = None;
         }
         if let Some(fighter) = &mut state.fighter {
-            way.fighter(fighter);
+            // The path it walked belongs to the mesh of the cell it left. It
+            // finds a new one to its goal here.
+            fighter.mind.walker = None;
+            fighter.mind.yield_step = None;
         }
-        if let Some(m) = &mut state.missile {
-            m.base = way.units(m.base);
-        }
+        state.rebase(way);
 
         let dst = self.cells.get_mut(&dst_id).unwrap();
         let dst_world = &mut dst.sim_mut().world;
@@ -1879,7 +1909,7 @@ impl Universe {
             spawned.insert(obj);
         }
         if let Some(mut placed) = src_placed {
-            placed.0 = way.metres(placed.0);
+            placed.rebase(way);
             spawned.insert(placed);
         }
         if let Some(benched) = src_benched {
@@ -1891,8 +1921,7 @@ impl Universe {
         if let Some(w) = src_wanderer {
             spawned.insert(w);
         }
-        if let Some(mut m) = src_motion {
-            m.position = way.metres(m.position);
+        if let Some(m) = src_motion {
             spawned.insert(m);
         }
         if let Some(l) = src_lifetime {
@@ -1986,7 +2015,7 @@ impl Universe {
                     if let Some(dst_cell) = portal.crossing_target(src_cell, pos_units)
                         && active_set.contains(&dst_cell)
                     {
-                        if src_cell == portal.band_owner()
+                        if src_cell == portal.spec.band_owner()
                             && fighting
                                 .is_some_and(|f| Self::is_in_active_seam_engagement(&f.0, now_ms))
                         {
@@ -1996,7 +2025,7 @@ impl Universe {
                             target_cell: dst_cell,
                             source_cell: src_cell,
                             sim_id: id.0,
-                            portal_id: portal.id,
+                            portal_id: portal.spec.id,
                         });
                         break;
                     }
@@ -2025,14 +2054,14 @@ impl Universe {
 
     fn compute_universe_hash(&self, snapshots: &BTreeMap<CellId, Arc<Snapshot>>) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v4\0");
+        hasher.update(b"kjk-universe-hash-v5\0");
         hasher.update(&self.campaign.clock.tick.to_le_bytes());
         hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
         hasher.update(&self.campaign.scripts.gold.to_le_bytes());
         hasher.update(&u8::from(self.campaign.paused_by.is_some()).to_le_bytes());
-        // M12 (Opus review): fold the stash digest, the ids leased and left, and the
-        // active frames into the universe hash, so co-op peers see at once when one of
-        // them differs.
+        // M12 (Opus review): fold the stash digest, the ids leased and left, the
+        // frames and the portals into the universe hash, so co-op peers see at once
+        // when one of them differs.
         hasher.update(&self.stashed_cells.universe_digest());
         let mut facts = Writer::default();
         self.id_allocator.encode(&mut facts);
@@ -2047,6 +2076,10 @@ impl Universe {
         facts.u32(self.frames.len() as u32);
         for frame in self.frames.values() {
             encode_cell_frame(frame, &mut facts);
+        }
+        facts.u32(self.portals.len() as u32);
+        for portal in &self.portals {
+            encode_portal(portal, &mut facts);
         }
         hasher.update(&facts.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());

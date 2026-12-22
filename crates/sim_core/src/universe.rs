@@ -145,9 +145,11 @@ pub struct CellFrame {
     pub rot_reserved: [i32; 4],
     pub motion: FrameMotion,
     pub time: TimeRule,
-    /// How often the origin was moved (`Universe::rebase_frame`). A place
-    /// kept from before a move is recognised by it.
+    /// How often the origin was moved (`Universe::rebase_frame`).
     pub rebase_count: u32,
+    /// How far the origin was moved in all, in steps of `FRAME_STEP_MM`. A
+    /// place kept from before a move is converted with it ([`FramePos`]).
+    pub moved_steps: [i32; 3],
 }
 
 impl CellFrame {
@@ -167,6 +169,7 @@ impl CellFrame {
             motion: FrameMotion::Fixed,
             time: CellKind::Module.time_rule(),
             rebase_count: 0,
+            moved_steps: [0; 3],
         }
     }
 
@@ -185,6 +188,32 @@ impl CellFrame {
         self.kind = kind;
         self.time = kind.time_rule();
         self
+    }
+
+    /// Moves the origin by `steps` steps of `FRAME_STEP_MM` and returns the way
+    /// from the old frame to the new one. The frame does not change when one of
+    /// its numbers would no longer fit.
+    pub fn move_origin(&mut self, steps: [i32; 3]) -> Option<RigidXform> {
+        let then = self.moved_steps;
+        let mut moved = *self;
+        for (axis, step) in steps.into_iter().enumerate() {
+            let mm = i64::from(step) * FRAME_STEP_MM;
+            moved.origin_mm[axis] = moved.origin_mm[axis].checked_add(mm)?;
+            moved.moved_steps[axis] = moved.moved_steps[axis].checked_add(step)?;
+        }
+        moved.rebase_count = moved.rebase_count.wrapping_add(1);
+        *self = moved;
+        Some(self.since(then))
+    }
+
+    /// The way from this frame as it was when `moved_steps` was `then` to the
+    /// frame as it is now.
+    pub fn since(&self, then: [i32; 3]) -> RigidXform {
+        RigidXform {
+            delta_mm: std::array::from_fn(|axis| {
+                (i64::from(then[axis]) - i64::from(self.moved_steps[axis])) * FRAME_STEP_MM
+            }),
+        }
     }
 }
 
@@ -212,6 +241,14 @@ impl RigidXform {
         }
     }
 
+    /// This way, and then the way `next`.
+    #[must_use]
+    pub fn then(self, next: Self) -> Self {
+        Self {
+            delta_mm: std::array::from_fn(|axis| self.delta_mm[axis] + next.delta_mm[axis]),
+        }
+    }
+
     /// The step from the source frame to the target frame in sim units.
     pub fn delta_units(self) -> [f64; 3] {
         self.delta_mm.map(|mm| mm as f64 * 5.0 / MM_PER_5_UNITS)
@@ -232,8 +269,75 @@ impl RigidXform {
         Self::moved(at, self.delta_mm.map(|mm| mm as f64 / 1000.0))
     }
 
+    /// Moves a place that is kept in sim units.
+    pub fn move_units(self, at: &mut [f32; 3]) {
+        *at = self.apply_units(*at);
+    }
+
+    /// Moves a place that is kept in metres.
+    pub fn move_metres(self, at: &mut [f32; 3]) {
+        *at = self.apply_metres(*at);
+    }
+
     fn moved(at: [f32; 3], by: [f64; 3]) -> [f32; 3] {
         std::array::from_fn(|axis| (f64::from(at[axis]) + by[axis]) as f32)
+    }
+}
+
+/// A value that stores places of one cell's frame.
+///
+/// Every struct of the sim with such a place either implements this or is
+/// listed in `data/rules/not-places.txt` with the reason why it does not.
+pub trait Rebase {
+    /// Moves every place in this value along `way`, which leads to the frame
+    /// that it belongs to from now on. Directions, speeds and distances stay.
+    fn rebase(&mut self, way: RigidXform);
+}
+
+impl<T: Rebase> Rebase for Option<T> {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Some(value) = self {
+            value.rebase(way);
+        }
+    }
+}
+
+impl<T: Rebase> Rebase for [T] {
+    fn rebase(&mut self, way: RigidXform) {
+        for value in self {
+            value.rebase(way);
+        }
+    }
+}
+
+/// A place in a cell that is still known after the cell's origin has moved. It
+/// is for places that are kept outside of the cell, such as the picture's last
+/// ticks and packets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramePos {
+    pub cell: CellId,
+    /// `CellFrame::moved_steps` of the cell when the place was taken.
+    pub moved_steps: [i32; 3],
+    /// The place in that frame, in metres.
+    pub at: [f32; 3],
+}
+
+impl FramePos {
+    /// The place `at`, in metres, in `frame` as it is now.
+    pub fn new(frame: &CellFrame, at: [f32; 3]) -> Self {
+        Self {
+            cell: frame.id,
+            moved_steps: frame.moved_steps,
+            at,
+        }
+    }
+
+    /// The same place in the frame of `cell` as it is now, in metres.
+    pub fn seen_from(self, frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<[f32; 3]> {
+        let way = (frames.get(&self.cell)?)
+            .since(self.moved_steps)
+            .then(frame_xform(frames, self.cell, cell)?);
+        Some(way.apply_metres(self.at))
     }
 }
 
@@ -305,42 +409,98 @@ impl PortalSpec {
             self.cell_b
         }
     }
+}
 
-    /// Returns `Some(dst_cell)` when `pos_units` inside `src_cell` lies within this
-    /// open portal's crossing volume.
-    pub fn crossing_target(&self, src_cell: CellId, pos_units: [f32; 3]) -> Option<CellId> {
-        if !self.open {
-            return None;
+/// A portal in a universe. Its boxes stay as they were given. How far each has
+/// moved since stands beside them in whole millimetres, so a box that moves
+/// often is never rounded more than once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Portal {
+    pub spec: PortalSpec,
+    /// How far the box in `cell_a` and the one in `cell_b` have moved.
+    pub moved: [RigidXform; 2],
+}
+
+/// The box of a [`Portal`] in one of its two cells.
+struct PortalSide {
+    min: [f32; 3],
+    max: [f32; 3],
+    moved: RigidXform,
+    /// The cell on the other side.
+    other: CellId,
+}
+
+impl Portal {
+    pub const fn new(spec: PortalSpec) -> Self {
+        Self {
+            spec,
+            moved: [RigidXform::IDENTITY; 2],
         }
-        let (min, max, dst) = if src_cell == self.cell_a {
-            (self.a_to_b_min_units, self.a_to_b_max_units, self.cell_b)
-        } else if src_cell == self.cell_b {
-            (self.b_to_a_min_units, self.b_to_a_max_units, self.cell_a)
-        } else {
-            return None;
-        };
-        if (0..3).all(|i| pos_units[i] >= min[i] && pos_units[i] <= max[i]) {
-            Some(dst)
+    }
+
+    fn side(&self, cell: CellId) -> Option<PortalSide> {
+        let spec = &self.spec;
+        let [a, b] = self.moved;
+        if cell == spec.cell_a {
+            Some(PortalSide {
+                min: spec.a_to_b_min_units,
+                max: spec.a_to_b_max_units,
+                moved: a,
+                other: spec.cell_b,
+            })
+        } else if cell == spec.cell_b {
+            Some(PortalSide {
+                min: spec.b_to_a_min_units,
+                max: spec.b_to_a_max_units,
+                moved: b,
+                other: spec.cell_a,
+            })
         } else {
             None
         }
     }
 
+    /// Whether `at` in `cell` is at most `pad` units outside of the portal's
+    /// box there, and the cell on the other side.
+    fn reached(&self, cell: CellId, at: [f32; 3], pad: f32) -> Option<CellId> {
+        let side = self.side(cell).filter(|_| self.spec.open)?;
+        let at = side.moved.inverse().apply_units(at);
+        let inside =
+            |axis: usize| at[axis] >= side.min[axis] - pad && at[axis] <= side.max[axis] + pad;
+        (0..3).all(inside).then_some(side.other)
+    }
+
+    /// Moves the portal's box in `cell` along `way`.
+    pub fn move_box(&mut self, cell: CellId, way: RigidXform) {
+        for (side, moved) in [self.spec.cell_a, self.spec.cell_b]
+            .into_iter()
+            .zip(&mut self.moved)
+        {
+            if side == cell {
+                *moved = moved.then(way);
+            }
+        }
+    }
+
+    /// The middle of the portal's box in `cell` as it is now, in sim units.
+    pub fn middle(&self, cell: CellId) -> Option<[f32; 3]> {
+        let PortalSide {
+            min, max, moved, ..
+        } = self.side(cell)?;
+        Some(moved.apply_units(std::array::from_fn(|axis| 0.5 * (min[axis] + max[axis]))))
+    }
+
+    /// Returns `Some(dst_cell)` when `pos_units` inside `src_cell` lies within this
+    /// open portal's crossing volume.
+    pub fn crossing_target(&self, src_cell: CellId, pos_units: [f32; 3]) -> Option<CellId> {
+        self.reached(src_cell, pos_units, 0.0)
+    }
+
     /// Returns `true` when `pos_units` in `cell` lies within the expanded melee seam band
     /// (`band_half_depth_units` around the crossing box).
     pub fn in_seam_band(&self, cell: CellId, pos_units: [f32; 3]) -> bool {
-        if !self.open {
-            return false;
-        }
-        let (min, max) = if cell == self.cell_a {
-            (self.a_to_b_min_units, self.a_to_b_max_units)
-        } else if cell == self.cell_b {
-            (self.b_to_a_min_units, self.b_to_a_max_units)
-        } else {
-            return false;
-        };
-        let pad = crate::math::fmax(self.band_half_depth_units, 0.0);
-        (0..3).all(|i| pos_units[i] >= min[i] - pad && pos_units[i] <= max[i] + pad)
+        let pad = crate::math::fmax(self.spec.band_half_depth_units, 0.0);
+        self.reached(cell, pos_units, pad).is_some()
     }
 }
 

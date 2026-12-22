@@ -261,6 +261,9 @@ pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
     }
     out.u8(frame.time as u8);
     out.u32(frame.rebase_count);
+    for steps in frame.moved_steps {
+        out.u32(steps as u32);
+    }
 }
 
 pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, DecodeError> {
@@ -297,6 +300,11 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
     };
     let time = TimeRule::from_u8(input.u8()?).ok_or_else(|| wrong("TimeRule", input.at()))?;
     let rebase_count = input.u32()?;
+    let moved_steps = [
+        input.u32()? as i32,
+        input.u32()? as i32,
+        input.u32()? as i32,
+    ];
     Ok(CellFrame {
         id,
         parent,
@@ -306,5 +314,6 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         motion,
         time,
         rebase_count,
+        moved_steps,
     })
 }

@@ -7,8 +7,8 @@
 //! only) holds the party's memory of the Enemy Sighted pause and door delay.
 //! Every integer is encoded in little-endian byte order.
 
-use sim_core::ComponentRow;
 use sim_core::hooks::NO_ID;
+use sim_core::{ComponentRow, RigidXform};
 
 /// Local component index for `rtwp_actor`.
 pub const COMP_ACTOR: u16 = 0;
@@ -800,6 +800,35 @@ impl ActorState {
         }
         Some(s)
     }
+}
+
+/// Moves the places of an encoded `rtwp_actor` row along `way`: the points of
+/// its queued moves and powers, and where a pending throw goes. It returns
+/// `false` and leaves the row as it is when a point no longer fits into the
+/// `i16` that it is stored in.
+pub fn rebase_actor_row(row: &mut Vec<u8>, way: RigidXform) -> bool {
+    let Some(mut state) = ActorState::decode(row) else {
+        return true;
+    };
+    // Only a move always has a point. Any other action without one has zeros.
+    let has_point = |slot: &&mut Slot| slot.kind == kind::MOVE || slot.point_dm != [0; 3];
+    for slot in state.queue.iter_mut().filter(has_point) {
+        for (dm, mm) in slot.point_dm.iter_mut().zip(way.delta_mm) {
+            let moved = (i64::from(*dm) * 100 + 50).saturating_add(mm);
+            let Ok(moved) = i16::try_from(moved.div_euclid(100)) else {
+                return false;
+            };
+            *dm = moved;
+        }
+    }
+    if let Some(item) = &mut state.pending_item
+        && item.at_bits != [0; 3]
+    {
+        item.at_bits = way.apply_metres(item.at()).map(f32::to_bits);
+    }
+    row.clear();
+    row.extend_from_slice(state.encode_bytes().as_ref());
+    true
 }
 
 impl ComponentRow for ActorState {
