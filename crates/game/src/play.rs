@@ -395,6 +395,7 @@ pub fn compose(
     let mut weather = viewer::SceneWeather::default();
     let mut sound = None;
     let mut probes = Default::default();
+    let mut sky = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit, mut indirect_bake) = (false, false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
     let mut ground = None;
@@ -444,6 +445,7 @@ pub fn compose(
         notes.extend(module.creature_notes);
         sound = module.sound;
         probes = module.probes;
+        sky = module.sky;
         lightmaps = module.lightmaps;
         baked = module.baked;
         dark_unlit = module.dark_unlit;
@@ -504,6 +506,7 @@ pub fn compose(
         default_envmap: None,
         camera_styles: Default::default(),
         probes,
+        sky,
         lightmaps,
         baked,
         lighting_mode,

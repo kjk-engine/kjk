@@ -190,7 +190,8 @@ impl Plugin for ScenePlugin {
                     fly,
                     find_controlled,
                     cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
-                    pick_lights
+                    (pick_lights, sky_sun)
+                        .chain()
                         .in_set(LightsPicked)
                         .before(console::ConsoleQueue),
                     scroll_uvs,
@@ -4382,6 +4383,30 @@ fn lean_camera(add: On<Add<Camera>>, mut commands: Commands) {
     commands
         .entity(add.entity)
         .insert((ClusterConfig::None, NoIndirectDrawing));
+}
+
+/// The first sun of an area's sky file in place of the lamp that the light
+/// list takes for the sun (`LightList::of`), which the waterfalls read.
+fn sky_sun(
+    sky: Res<kjk_game::sky_now::SkyNow>,
+    mut area: ResMut<kjk_game::lights::AreaLights>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    if sky.file().is_none() {
+        return;
+    }
+    // A point so far off that every place of the area sees it the same way.
+    const FAR_M: f32 = 1.0e6;
+    let sun = sky.suns(kjk_game::sky_now::Reader::Waterfalls).first;
+    let (at, colour) = sun.map_or((Vec4::ZERO, Vec3::ZERO), |sun| {
+        ((sun.way * FAR_M).extend(1.0), sun.colour * 1.15)
+    });
+    let colour = colour.extend(area.0.sun_color.w);
+    if area.0.sun_pos_valid != at || area.0.sun_color != colour {
+        area.0.sun_pos_valid = at;
+        area.0.sun_color = colour;
+        area.upload(&mut buffers);
+    }
 }
 
 /// The lights that come and go beside the scene's own, as `pick_lights`

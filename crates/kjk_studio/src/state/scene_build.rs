@@ -245,6 +245,7 @@ pub(super) fn proving_ground_scene(
         default_envmap: None,
         camera_styles: Default::default(),
         probes: std::sync::Arc::new(kjk_game::light_probes::AreaProbes::default()),
+        sky: kjk_game::sky_now::SceneSky::default(),
         lightmaps: false,
         baked: false,
         lighting_mode,
@@ -1360,6 +1361,9 @@ fn apply_reload(
         if changed.has(System::Look) || changed.has(System::Lights) {
             how.push("the area is spawned again (redo scene)");
         }
+        if changed.has(System::Sky) {
+            how.push("the sky is taken up at once");
+        }
         if changed.has(System::Walls) {
             how.push(
                 "the rock is made again (redo materials, and redo walls when its shape changed)",
@@ -1387,6 +1391,16 @@ fn apply_reload(
             "; the {} files do not parse ({why}), so their last good state is kept",
             system.name()
         ));
+    }
+    if (changed.has(System::Sky) || changed.has(System::Lights))
+        && let Some(why) = state
+            .area_data
+            .as_deref()
+            .and_then(|data| data.sky_conflict())
+    {
+        let why = format!("Error: {why}.");
+        answer.push_str(&format!("; {why}"));
+        state.say(why);
     }
     for (system, why) in changed.refused() {
         state.say(format!(
@@ -1436,6 +1450,9 @@ pub(crate) fn apply_area_change(
     // Not a change of the scene: what spawns it again is a redo.
     let loaded = &mut scene.bypass_change_detection().0;
     loaded.area_data = std::sync::Arc::clone(&data);
+    if changed.has(System::Sky) {
+        loaded.sky.file = data.sky().filter(|_| !kjk_game::light_mode::classic());
+    }
     let mut walls = false;
     if changed.has(System::Look) || changed.has(System::Lights) {
         if changed.has(System::Look) {
@@ -1480,6 +1497,30 @@ pub(crate) fn apply_area_change(
     if walls {
         redos.ask(RedoKind::Walls);
     }
+}
+
+/// Keeps what of the sky file the shown bake was not made for, for the
+/// Problems panel, and says it when it changes.
+pub(crate) fn watch_bake_sky(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<SceneContent>>,
+    sky: Res<kjk_game::sky_now::SkyNow>,
+    swapped: Res<kjk_game::light_probes::ProbesSwapped>,
+) {
+    let Some(scene) = scene else { return };
+    if !(scene.is_changed() || sky.is_changed() || swapped.is_changed()) {
+        return;
+    }
+    let misfit = scene.0.sky.misfit();
+    if state.bake_misfit == misfit {
+        return;
+    }
+    if let Some(why) = &misfit {
+        state.say(format!(
+            "The bake no longer fits the area's sky: {why}. Bake the lighting again."
+        ));
+    }
+    state.bake_misfit = misfit;
 }
 
 /// How often the watcher reads the drawn area's remaster files again

@@ -104,6 +104,7 @@ use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
 
 use bevy::mesh::{MeshVertexAttribute, VertexFormat};
+use kjk_game::sky_now::{Reader, SkyNow, Suns};
 use kjk_game::display::Display;
 use kjk_game::grass_load::{FloraRedraw, FloraView, prepare};
 #[cfg(feature = "probes")]
@@ -1040,9 +1041,24 @@ fn probe_light_way(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> u32 {
     kjk_game::grass_blades::light_way_bits((way.normalize() * share).to_array())
 }
 
+/// Whether the suns differ enough from `held`, which the tufts' colours were
+/// worked out with, for the tufts to be made again.
+fn tufts_need(held: &Suns, now: &Suns) -> bool {
+    [(held.first, now.first), (held.second, now.second)]
+        .iter()
+        .any(|(held, now)| {
+            kjk_game::sky_now::has_moved(held.map(|s| s.way), now.map(|s| s.way), 2.0)
+                || held.map(|s| s.colour) != now.map(|s| s.colour)
+        })
+}
+
 /// Linear HDR irradiance for a tuft in a room without a lightmap, sampled from
 /// `AreaProbes` (or room ambient fallback when no probe is near).
-fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> [f32; 4] {
+fn unlightmapped_tuft_color(
+    (loaded, suns): (&LoadedScene, &Suns),
+    room: usize,
+    at: [f32; 3],
+) -> [f32; 4] {
     let probe_pos = Vec3::from_array(at) + Vec3::Z * 0.6;
     let sample = loaded.probes.rooms.get(room).and_then(|rp| {
         rp.blend(probe_pos).or_else(|| {
@@ -1078,11 +1094,10 @@ fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> 
             let indirect = sample.light[2] * 0.6
                 + (sample.light[0] + sample.light[1] + sample.light[4] + sample.light[5]) * 0.1;
             let mut sun_direct = Vec3::ZERO;
-            if let Some(sun) = loaded.probes.sun {
-                sun_direct += sun.colour * (sample.sun * sun.way.y.max(0.0));
-            }
-            if let Some((way, col)) = loaded.probes.sun2 {
-                sun_direct += col * (sample.sun2 * way.y.max(0.0));
+            for (sun, share) in [(suns.first, sample.sun), (suns.second, sample.sun2)] {
+                if let Some(sun) = sun {
+                    sun_direct += sun.colour * (share * sun.way.y.max(0.0));
+                }
             }
             indirect + sun_direct
         }
@@ -1265,14 +1280,22 @@ fn spawn(
     contact: Res<GrassContact>,
     redraw: Res<FloraRedraw>,
     mut generation: ResMut<flora_cull::FloraCullGeneration>,
+    (sky, mut lit_for): (Res<SkyNow>, Local<Option<Suns>>),
     mut spawned_enhanced: Local<Option<bool>>,
 ) {
     let Some(scene) = scene else { return };
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
-    if !scene.is_changed() && !redraw.is_changed() && *spawned_enhanced == Some(enhanced) {
+    let suns = sky.suns(Reader::Grass);
+    let sun_moved = lit_for.as_ref().is_some_and(|held| tufts_need(held, &suns));
+    if !scene.is_changed()
+        && !redraw.is_changed()
+        && !sun_moved
+        && *spawned_enhanced == Some(enhanced)
+    {
         return;
     }
     *spawned_enhanced = Some(enhanced);
+    *lit_for = None;
     generation.0 += 1;
     for patch in &old {
         commands.entity(patch).try_despawn();
@@ -1368,11 +1391,16 @@ fn spawn(
         });
         let vertex_lit =
             patch.lightmap.is_none() && loaded.lightmaps && !loaded.probes.rooms.is_empty();
+        if vertex_lit {
+            *lit_for = Some(suns);
+        }
         let colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
             patch
                 .tufts
                 .iter()
-                .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
+                .map(|tuft| {
+                    unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position)
+                })
                 .collect()
         });
         let material = GrassMaterial {
@@ -1465,7 +1493,13 @@ fn spawn(
                     let blade_colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
                         tufts
                             .iter()
-                            .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
+                            .map(|tuft| {
+                                unlightmapped_tuft_color(
+                                    (loaded, &suns),
+                                    patch.room,
+                                    tuft.position,
+                                )
+                            })
                             .collect()
                     });
                     let light_ways: Vec<u32> = tufts

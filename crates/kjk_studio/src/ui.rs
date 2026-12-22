@@ -389,6 +389,7 @@ pub(crate) fn register_systems(app: &mut App) {
         (
             state::watch_area,
             state::apply_area_change,
+            state::watch_bake_sky,
             state::redraw,
             state::apply_flora,
         )

@@ -361,6 +361,9 @@ pub struct EditorState {
     /// by name, and how many times they have been compiled, so the script
     /// viewer reads them again.
     pub(crate) script_errors: BTreeMap<String, String>,
+    /// What of the area's sky file the shown bake was not made for
+    /// (`watch_bake_sky`).
+    pub(crate) bake_misfit: Option<String>,
     pub(crate) script_round: u32,
     /// The scripts written in the script viewer, by name, as they are being
     /// edited (`script_edit`), and the names of the scripts in the
@@ -673,6 +676,7 @@ impl EditorState {
             room_measures: None,
             show_levels: false,
             script_errors: BTreeMap::new(),
+            bake_misfit: None,
             script_round: 0,
             drafts: BTreeMap::new(),
             project_scripts,

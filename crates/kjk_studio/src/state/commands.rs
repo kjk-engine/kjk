@@ -2109,11 +2109,17 @@ pub(super) fn start_bake(
             .map(|text| studio_core::levels::bake_entry(&text, &project.module))
             .map_err(|error| format!("bake.toml: {error}"))?,
     };
+    // A sky file owns the area's suns and its soft light.
+    let sky = state.area_data.as_ref().and_then(|data| data.sky());
+    if let Some(sky) = &sky {
+        entry.sun_args = sky.bake_args();
+    }
     // A module whose entry sets no sun takes the sun the project sets for
     // its area, seen from the middle of its floors. A new map's sun lit
     // its characters and none of its bake, and the owner's snowfield came
     // out of the bake evenly grey (24 November 2026).
     if entry.sun_args.is_none()
+        && sky.is_none()
         && let Some(sun) = state.editor.sun()
     {
         let (low, high) = (scene.rooms.iter())

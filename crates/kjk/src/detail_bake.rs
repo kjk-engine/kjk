@@ -170,6 +170,8 @@ fn bake_module(
 /// `data/lights/bake.toml` lays out an entry, or nothing where the light
 /// file has none. `tools/light-kinds/bake.sh` then reads it in place of
 /// `bake.toml`, as kjk Studio does (`studio_core::levels::light_file_entry`).
+/// An area with a sky file gets its suns and its soft light under
+/// `[sky.sun]`, which take the place of the entry's own.
 pub fn print_bake_settings(
     discovery: &Discovery,
     module: &str,
@@ -185,20 +187,31 @@ pub fn print_bake_settings(
         }
     };
     let area_data = kjk_game::area_data::AreaData::load(install.level_data(), &module);
-    let Some(text) = area_data.light_file() else {
-        return ExitCode::SUCCESS;
-    };
-    let Ok(document) = text.parse::<toml::Table>() else {
-        eprintln!("detail-bake: the light file of {module} is not TOML");
-        return ExitCode::FAILURE;
-    };
-    let Some(bake) = document.get("bake").filter(|bake| bake.is_table()) else {
-        return ExitCode::SUCCESS;
-    };
-    let mut modules = toml::Table::new();
-    modules.insert(module.clone(), bake.clone());
     let mut settings = toml::Table::new();
-    settings.insert("modules".into(), toml::Value::Table(modules));
+    if let Some(text) = area_data.light_file() {
+        let Ok(document) = text.parse::<toml::Table>() else {
+            eprintln!("detail-bake: the light file of {module} is not TOML");
+            return ExitCode::FAILURE;
+        };
+        if let Some(bake) = document.get("bake").filter(|bake| bake.is_table()) {
+            let mut modules = toml::Table::new();
+            modules.insert(module.clone(), bake.clone());
+            settings.insert("modules".into(), toml::Value::Table(modules));
+        }
+    }
+    if let Some(sky) = area_data.sky() {
+        if let Some(why) = area_data.sky_conflict() {
+            eprintln!("detail-bake: {why}");
+        }
+        let mut table = toml::Table::new();
+        if let Some(sun) = sky.bake_table().and_then(|text| text.parse::<toml::Table>().ok()) {
+            table.insert("sun".into(), toml::Value::Table(sun));
+        }
+        settings.insert("sky".into(), toml::Value::Table(table));
+    }
+    if settings.is_empty() {
+        return ExitCode::SUCCESS;
+    }
     let out = settings.to_string();
     outln!("{out}");
     ExitCode::SUCCESS
