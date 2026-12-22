@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use collision::UNIT;
 use net::session::Frame;
 use net::session::clock::{tick_at, time_us};
-use sim::{CellFrame, CellId, Presented, RigidXform, SimId, TickRate};
+use sim::{CellFrame, CellId, Presented, RigidXform, Seat, SimId, TickRate};
 
 use super::compared::World;
 
@@ -83,9 +84,26 @@ pub struct Seen {
     pub jump_m: f64,
 }
 
-/// What a player saw of the others, frame by frame.
+/// How well a player saw its own character, which its client moves ahead of the
+/// host.
+#[derive(Debug, Default)]
+pub struct Own {
+    pub frames: u32,
+    /// The farthest that it went between two frames, in metres.
+    pub step_m: f64,
+    /// The largest correction, in metres. The client hides it by and by.
+    pub correction_m: f64,
+}
+
+/// A place in the frame that a cell had at a tick.
+type Shown = ((CellId, u64), [f32; 3]);
+
+/// What a player saw, frame by frame.
 #[derive(Default)]
 pub struct Drawn {
+    pub own: Own,
+    /// Where the last frame had the player's own character.
+    own_last: Option<Shown>,
     /// The entities that every frame must have once, from the first frame on
     /// that has one of them, while the host has it.
     pub watched: BTreeSet<SimId>,
@@ -101,7 +119,36 @@ impl Drawn {
         *self.faults.entry(what).or_default() += 1;
     }
 
-    /// Looks at a frame of the cell form.
+    /// Looks at the player's own character in a frame of the cell form.
+    pub fn look_at_own(&mut self, frame: &Frame<'_>, past: &Worlds, seat: Seat) {
+        let Some(home) = frame.cell else {
+            return;
+        };
+        let ends = [frame.predicted.previous(), frame.predicted.current()];
+        let [Some(from), Some(to)] = ends.map(|end| end.body(seat)) else {
+            self.fault("a frame without the player's character");
+            return;
+        };
+        let part = frame.predicted.alpha();
+        let correction = frame.correction.map(|units| units * UNIT);
+        let at = [0, 1, 2].map(|axis| {
+            let way = to.position[axis] - from.position[axis];
+            from.position[axis] + way * part + correction[axis]
+        });
+        let of = (home, frame.remote.current().tick);
+        let us = shown_at(frame.remote);
+        // Where the cells are now, so that nothing moves with a cell.
+        let now = |(of, at)| in_universe(past, of, at, us);
+        if let Some((last, at)) = (self.own_last.and_then(now)).zip(now((of, at))) {
+            self.own.step_m = self.own.step_m.max(away(last, at));
+        }
+        self.own_last = Some((of, at));
+        self.own.frames += 1;
+        let correction = away(correction.map(f64::from), [0.0; 3]);
+        self.own.correction_m = self.own.correction_m.max(correction);
+    }
+
+    /// Looks at the watched entities in a frame of the cell form.
     pub fn look(&mut self, frame: &Frame<'_>, past: &Worlds) {
         let Some(home) = frame.cell.filter(|_| !self.watched.is_empty()) else {
             return;

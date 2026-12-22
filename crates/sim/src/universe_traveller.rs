@@ -28,13 +28,15 @@ use crate::world::scripts::Scripts;
 use crate::world::sim_v7::{ModFacingGoals, ModNavGoals};
 use crate::world::{Lifetime, Module, Motion, SimWorld, Wanderer};
 
+/// What an object was made from, and its facts. The level that the object goes to
+/// has no template for it.
+type Made = (Spawned, Option<Arc<ObjectData>>);
+
 /// An entity with everything that belongs to it. Its places are in the frame of
 /// the cell it goes to.
 pub(crate) struct Traveller {
     state: EntityState,
-    /// An object with what it was made from and its facts, because the level it
-    /// goes to has no template for it.
-    object: Option<(Object, (Spawned, Option<Arc<ObjectData>>))>,
+    object: Option<(Object, Made)>,
     placed: Option<Placed>,
     benched: Option<Benched>,
     away: Option<Away>,
@@ -199,6 +201,9 @@ impl Traveller {
 /// goes. `way` leads from the frame of the first cell to the frame of the
 /// second. `gained` is how much faster the first cell moves, in metres per
 /// second. Returns whether the character is in `into` now.
+///
+/// The client did not step `into`, so that world goes on from the clock of
+/// `from`. In a universe both have the same clock.
 pub fn take_through(
     from: &mut SimWorld,
     into: &mut SimWorld,
@@ -210,10 +215,11 @@ pub fn take_through(
     if !has_room || into.entity_state(id).is_some() {
         return false;
     }
-    let now_ms = into.world.resource::<Clock>().time_ms;
     let Some(traveller) = Traveller::leave(from, id, way) else {
         return false;
     };
-    traveller.arrive(into, gained, now_ms);
+    let clock = *from.world.resource::<Clock>();
+    into.world.insert_resource(clock);
+    traveller.arrive(into, gained, clock.time_ms);
     true
 }

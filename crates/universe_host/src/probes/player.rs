@@ -159,12 +159,14 @@ impl Player {
         self.load(now);
         if now >= self.frame_at {
             self.frame_at = now.plus(FRAME_US);
-            let command = steer(self.client.seat(), self.goal, self.place(), self.held);
+            let seat = self.client.seat();
+            let command = steer(seat, self.goal, self.place(), self.held);
             let begun = worked_us();
             let frame = self.client.frame(now, command);
             self.busy_us += worked_us() - begun;
-            if let Some(frame) = frame {
+            if let Some((frame, seat)) = frame.zip(seat) {
                 self.drawn.look(&frame, past);
+                self.drawn.look_at_own(&frame, past, seat);
             }
             self.timed(|client| drop(client.take_snapshots()));
             self.frames_us.push(std::mem::take(&mut self.busy_us));

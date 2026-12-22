@@ -930,6 +930,11 @@ impl SimWorld {
         self.cell_id
     }
 
+    /// The time after the last tick, in milliseconds.
+    pub fn time_ms(&self) -> u64 {
+        self.world.resource::<Clock>().time_ms
+    }
+
     /// Assigns this world's cell identity.
     pub fn set_cell_id(&mut self, cell_id: crate::CellId) {
         self.cell_id = cell_id;

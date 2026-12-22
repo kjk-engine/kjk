@@ -35,15 +35,20 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sim::action::Action;
-use sim::{Announcement, CellFrame, CellId, Level, Portal, Seat, Snapshot, TickInput, TickRate};
+use sim::{
+    Announcement, CellFrame, CellId, Level, Portal, Presented, RigidXform, Seat, Snapshot,
+    TickInput, TickRate,
+};
 
 use super::super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
     CellNotice, CellPrepare, Cells, MAX_CELLS, UniversePart, of_universe,
 };
 use super::super::crossings::ClientCrossings;
+use super::super::doorways::{Doorways, REST, Room};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
+use super::super::spots::{Framed, FramesAhead, Spot, moved};
 use super::pictures::{CellPicture, Known, Pictures};
 use super::{
     Client, ClientEvent, ClientStats, Failure, Kept, Memory, REBUILDS, RebaseOn, Session, State,
@@ -404,7 +409,7 @@ impl Record {
 /// The newest snapshot with the player's body (`Session::authority`).
 struct Home {
     cell: CellId,
-    snapshot: Arc<Snapshot>,
+    made: CellRebuilt,
     commands: TickInput,
 }
 
@@ -432,19 +437,16 @@ pub(super) struct CellSet {
     /// Something came since `Session::follow_cells`.
     changed: bool,
     pub(super) pictures: Pictures,
-    /// The picture that the caller got last (`Kept::rebuilt`).
-    given: Option<Given>,
+    /// The picture that the caller got last (`Kept::rebuilt`), if it is in the
+    /// frame that is shown now.
+    given: Option<[Arc<Snapshot>; 2]>,
+    /// The frame of the cell that the session was in before the cell form.
+    /// What was made in the classic form is in it.
+    adopted: Spot,
     /// The probes let the pieces of this cell get lost
     /// (`Client::lose_cell`).
     #[cfg(feature = "probes")]
     lost: Option<CellId>,
-}
-
-/// A picture of the cell with the player's body that the caller has.
-struct Given {
-    cell: CellId,
-    ends: [Arc<Snapshot>; 2],
-    frame: CellFrame,
 }
 
 /// The snapshots of the cells in the set.
@@ -523,7 +525,8 @@ impl CellSet {
         let found = match with_body.max() {
             Some((_, _, cell)) => Some(cell),
             None => {
-                let body = self.home.as_ref().and_then(|home| home.snapshot.body(seat));
+                let home = self.home.as_ref();
+                let body = home.and_then(|home| home.made.snapshot.body(seat));
                 if body.is_some_and(|body| self.crossings.waits(body.id)) {
                     return false;
                 }
@@ -533,18 +536,21 @@ impl CellSet {
                 last.or_else(|| all.iter().map(|(cell, _)| *cell).min())
             }
         };
-        let Some((cell, snapshot)) = all.into_iter().find(|(cell, _)| Some(*cell) == found) else {
+        let Some((cell, stay)) = found.and_then(|cell| Some((cell, self.stay(cell)?))) else {
             return false;
         };
+        let Some(made) = stay.ring.newest() else {
+            return false;
+        };
+        let tick = made.state.tick;
         let is_new = (self.home.as_ref())
-            .is_none_or(|home| home.cell != cell || home.snapshot.tick != snapshot.tick);
+            .is_none_or(|home| home.cell != cell || home.made.state.tick != tick);
         if is_new {
-            let stay = self.stay(cell);
-            let commands = stay.and_then(|stay| seat_commands_at(&stay.commands, snapshot.tick));
+            let commands = seat_commands_at(&stay.commands, tick);
             self.home = Some(Home {
                 cell,
-                commands: commands.cloned().unwrap_or_default(),
-                snapshot,
+                commands: commands.map_or_else(TickInput::default, TickInput::clone),
+                made: made.clone(),
             });
         }
         is_new
@@ -559,37 +565,40 @@ impl CellSet {
     }
 
     /// Moves the pictures on to the time `us` (`Pictures::draw`). `kept` gets
-    /// those of the cell with the player's body.
-    fn draw(&mut self, rate: TickRate, us: i64, kept: Option<&mut Kept>) {
-        let Some(home) = self.home() else {
-            return;
-        };
+    /// those of the cell that is shown, in the frame `view`.
+    fn draw(&mut self, rate: TickRate, us: i64, view: Spot, kept: Option<&mut Kept>) {
         let known = Known {
             rate,
             rings: rings(&self.records),
             crossings: &self.crossings,
         };
-        self.pictures.draw(&known, self.news, us, home);
-        let (Some(kept), Some((frame, ends))) = (kept, self.pictures.of(home)) else {
+        self.pictures.draw(&known, self.news, us, view);
+        let (Some(kept), Some(ends)) = (kept, self.pictures.of(view)) else {
             return;
         };
-        let given = self.given.replace(Given {
-            cell: home,
-            ends: ends.map(Arc::clone),
-            frame: *frame,
-        });
-        let mut had: Vec<&Arc<Snapshot>> = Vec::new();
-        if let Some(given) = &given {
-            let (last, next) = (given.ends[1].tick, ends[0].tick);
-            kept.move_all(known.way_between((given.cell, &given.frame), (home, frame), us));
-            kept.rebuilt.extend(known.between(home, frame, last, next));
-            had.extend(&given.ends);
+        let ends = ends.map(Arc::clone);
+        let given = self.given.replace(ends.clone());
+        let next = ends[0].tick;
+        match &given {
+            Some([_, last]) => (kept.rebuilt).extend(known.between(view, last.tick, next)),
+            // A caller that begins with this picture also needs the tick
+            // before it, because it can draw a little earlier.
+            None => kept.rebuilt.extend(known.before(view, next)),
         }
-        for end in ends {
-            if !had.iter().any(|had| Arc::ptr_eq(had, end)) {
+        for (at, end) in ends.iter().enumerate() {
+            let mut had = given.iter().flatten().chain(&ends[..at]);
+            if !had.any(|had| Arc::ptr_eq(had, end)) {
                 kept.rebuilt.push(end.clone());
-                had.push(end);
             }
+        }
+    }
+
+    /// `spot`, or the frame of the first cell for what was made in the classic
+    /// form.
+    fn known_spot(&self, spot: Spot) -> Spot {
+        match spot.cell {
+            Some(_) => spot,
+            None => self.adopted,
         }
     }
 
@@ -661,16 +670,149 @@ impl Session {
     /// classic form there is only that cell.
     pub(super) fn authority(&self) -> Option<&Arc<Snapshot>> {
         match self.cells() {
-            Some(set) => set.home.as_ref().map(|home| &home.snapshot),
+            Some(set) => set.home.as_ref().map(|home| &home.made.snapshot),
             None => self.bases.ring.newest().map(|newest| &newest.snapshot),
         }
+    }
+
+    /// The frame that the places of the authority are in.
+    pub(super) fn authority_spot(&self) -> Spot {
+        let home = self.cells().and_then(|set| set.home.as_ref());
+        home.map_or(Spot::default(), |home| Spot::of(&home.made.frame))
+    }
+
+    /// The frame that everything is shown in.
+    pub(super) fn view(&self) -> Spot {
+        let spot = match &self.play {
+            Some(play) => play.view,
+            None => self.authority_spot(),
+        };
+        self.cells().map_or(spot, |set| set.known_spot(spot))
+    }
+
+    /// Whether the two frames are the same.
+    pub(super) fn is_same_spot(&self, a: Spot, b: Spot) -> bool {
+        let is_same = |set: &CellSet| set.known_spot(a) == set.known_spot(b);
+        a == b || self.cells().is_some_and(is_same)
+    }
+
+    /// The way from the frame `from` to the frame `to` at `tick`.
+    pub(super) fn way(&self, from: Spot, to: Spot, tick: u64) -> Option<RigidXform> {
+        if from == to {
+            return Some(RigidXform::IDENTITY);
+        }
+        let set = self.cells()?;
+        let [from, to] = [from, to].map(|spot| set.known_spot(spot));
+        FramesAhead::of(self.rate, &rings(&set.records)).way(from, to, tick)
+    }
+
+    /// Shows everything in the frame `spot` from now on, and converts what is
+    /// shown. Returns whether the way there was known. If not, `predicted` is
+    /// still in the frame from before.
+    pub(super) fn look_from(&mut self, spot: Spot) -> bool {
+        let Some(play) = &self.play else {
+            return true;
+        };
+        let (was, predicted) = (play.view, &play.predicted);
+        let is_same = self.is_same_spot(was, spot);
+        let convert = |end: &Arc<Snapshot>| Some(moved(end, self.way(was, spot, end.tick)?));
+        let mut shown = None;
+        let mut kept_ticks = Vec::new();
+        let mut way = None;
+        if !is_same {
+            let ends = [predicted.previous_shared(), predicted.current_shared()].map(convert);
+            if let [Some(previous), Some(current)] = ends {
+                shown = Some(Presented::between(previous, current, predicted.alpha()));
+            }
+            let kept = self.kept.iter().flat_map(|kept| &kept.predicted);
+            kept_ticks = kept.filter_map(convert).collect();
+            way = self.way(was, spot, predicted.current().tick);
+        }
+        let Some(play) = &mut self.play else {
+            return true;
+        };
+        play.view = spot;
+        if is_same {
+            return true;
+        }
+        // The pictures of the host's snapshots are made again.
+        play.remote_pair = (u64::MAX, u64::MAX, 0);
+        if let Some(set) = &mut self.cells {
+            set.given = None;
+        }
+        if let Some(kept) = &mut self.kept {
+            let ends = shown.iter();
+            let ends = ends.flat_map(|shown| [shown.previous_shared(), shown.current_shared()]);
+            kept.predicted = ends.cloned().chain(kept_ticks).collect();
+            kept.rebuilt.clear();
+            kept.drop_earlier = true;
+            kept.moved = kept.moved.then(way.unwrap_or(RigidXform::IDENTITY));
+        }
+        let is_known = shown.is_some();
+        if let Some(shown) = shown {
+            play.predicted = shown;
+        }
+        is_known
+    }
+
+    /// The snapshots of `made` in the frame that is shown, without those whose
+    /// way there is not known.
+    pub(super) fn in_view(&self, made: Vec<Framed>) -> Vec<Arc<Snapshot>> {
+        let Some(view) = self.play.as_ref().map(|play| play.view) else {
+            return Vec::new();
+        };
+        let shown = |one: Framed| match one.spot == view {
+            true => Some(one.snapshot),
+            false => {
+                let way = self.way(one.spot, view, one.snapshot.tick)?;
+                Some(moved(&one.snapshot, way))
+            }
+        };
+        made.into_iter().filter_map(shown).collect()
+    }
+
+    /// The doorways around the player's body, for a rewind from the authority.
+    /// None in the classic form.
+    pub(super) fn doorways(&self) -> Option<Box<Doorways>> {
+        let set = self.cells()?;
+        let home = set.home.as_ref()?;
+        let room = |record: &Record| {
+            let stay = record.stay.as_ref()?;
+            let newest = stay.ring.newest()?;
+            let is_home = record.cell == home.cell;
+            if !is_home && !stay.told_loaded {
+                return None;
+            }
+            let is_open = |portal: &&Portal| set.universe.gates.contains(&portal.spec.id);
+            Some(Room {
+                spot: Spot::of(&newest.frame),
+                made: if is_home { &home.made } else { newest }.clone(),
+                level: record.level()?.clone(),
+                gates: stay.portals.iter().filter(is_open).cloned().collect(),
+                left: None,
+            })
+        };
+        let rooms: Vec<Room> = set.records.iter().filter_map(room).collect();
+        let is_home = |room: &Room| room.spot.cell == Some(home.cell);
+        let here = rooms.iter().position(is_home)?;
+        let own = super::own_id(&home.made.snapshot, self.seat);
+        let crossed = own.and_then(|own| set.crossings.last(own, home.made.state.tick));
+        Some(Box::new(Doorways {
+            own,
+            ahead: FramesAhead::of(self.rate, &rings(&set.records)),
+            rooms,
+            here,
+            rests_until: crossed.map_or(0, |tick| tick + REST),
+            rules: self.rules.clone(),
+            spares: Vec::new(),
+        }))
     }
 
     /// The seat commands of the authority snapshot of `tick`.
     pub(super) fn commands_of(&self, tick: u64) -> Option<&TickInput> {
         match self.cells() {
             Some(set) => (set.home.as_ref())
-                .filter(|home| home.snapshot.tick == tick)
+                .filter(|home| home.made.state.tick == tick)
                 .map(|home| &home.commands),
             None => seat_commands_at(&self.bases.seat_commands, tick),
         }
@@ -695,20 +837,20 @@ impl Session {
         self.play.is_none() && !waits && self.cells().is_none_or(is_ready)
     }
 
-    /// What is drawn at the time `us` of the cell with the player's body: the
-    /// host's snapshots before and after it, and a number that goes up when
-    /// the picture between the same two ticks changes.
+    /// What is drawn at the time `us` of the cell that is shown: the host's
+    /// snapshots before and after it, and a number that goes up when the
+    /// picture between the same two ticks changes.
     pub(super) fn draw(&mut self, us: i64) -> Around {
         let tick = tick_at(self.rate, us);
+        let view = self.view();
         let Some(set) = self.cells.as_deref_mut().filter(|set| set.active) else {
             let (before, after) = self.bases.ring.around(tick);
             let snapshot = |made: Option<&Rebuilt>| made.map(|made| made.snapshot.clone());
             return (snapshot(before), snapshot(after), 0);
         };
-        set.draw(self.rate, us, self.kept.as_mut());
+        set.draw(self.rate, us, view, self.kept.as_mut());
         let version = set.pictures.version;
-        let pair = set.home().and_then(|home| set.pictures.of(home));
-        let Some((_, [before, after])) = pair else {
+        let Some([before, after]) = set.pictures.of(view) else {
             return (None, None, version);
         };
         let before = Some(before.clone()).filter(|before| before.tick <= tick);
@@ -720,11 +862,12 @@ impl Session {
     /// host.
     pub(super) fn draw_newest(&mut self) {
         if let Some(tick) = self.cells().map(|set| set.newest) {
+            self.look_from(self.authority_spot());
             self.draw(time_us(self.rate, tick));
         }
     }
 
-    /// The cells besides the one with the player's body, as they are drawn.
+    /// The cells besides the one that is shown, as they are drawn.
     pub(super) fn other_pictures(&self) -> &[CellPicture] {
         self.cells().map_or(&[], |set| &set.pictures.others)
     }
@@ -754,7 +897,7 @@ impl Session {
         let commands = CellCommands {
             crossings: set.crossings.confirmed(),
             confirms: stays.filter_map(Stay::confirm).collect(),
-            cell: set.home().unwrap_or(CellId::ROOT),
+            cell: self.view().cell.unwrap_or(CellId::ROOT),
             run,
         };
         commands.put(&mut payload);
@@ -792,7 +935,7 @@ impl Session {
         let Some(set) = self.cells().filter(|_| !of_universe(&action)) else {
             return Some(Message::Action(action));
         };
-        let cell = set.home()?;
+        let cell = self.view().cell?;
         let epoch = set.epoch(cell)?;
         Some(Message::CellAction(CellAction {
             cell,
@@ -845,6 +988,7 @@ impl Session {
     /// portals. Returns whether an honest host could say so.
     fn activate(&mut self, now: NetTime, told: CellActivate) -> bool {
         let (cell, adopt, tick) = (told.cell, told.adopt, told.tick);
+        let spot = Spot::of(&told.frame);
         let drawn = self.drawn_tick(now);
         let level = self.level.clone();
         let set = self.cells.get_or_insert_default();
@@ -862,6 +1006,7 @@ impl Session {
         if adopt {
             record.loaded = level.map(Ok);
             record.scene = true;
+            set.adopted = spot;
         }
         set.newest = set.newest.max(tick);
         set.news += 1;
@@ -1023,20 +1168,36 @@ impl Session {
             return;
         }
         set.advance(drawn);
-        let moved = set.find_home(seat);
-        let home = set.home.as_ref().map(|home| home.snapshot.clone());
+        let is_new = set.find_home(seat);
+        let home = (set.home.as_ref()).map(|home| (home.cell, home.made.snapshot.clone()));
         let held = set
             .hold
-            .take_if(|tick| home.as_ref().is_some_and(|home| home.tick == *tick));
+            .take_if(|tick| (home.as_ref()).is_some_and(|(_, home)| home.tick == *tick));
         for loaded in set.loaded(needs_scene) {
             self.send(&Message::CellLoaded(loaded));
         }
-        self.fresh |= moved;
-        if let (Some(home), Some(tick)) = (home, held) {
+        self.fresh |= is_new;
+        let Some((cell, home)) = home else {
+            return;
+        };
+        let spot = self.authority_spot();
+        if let Some(tick) = held {
+            self.look_from(spot);
             self.draw(time_us(self.rate, tick));
             if let Some(play) = &mut self.play {
                 play.hold((*home).clone());
             }
+        }
+        // The cell that is shown can leave the set. The player then sees where
+        // the host has the body, and prediction begins again from there.
+        let is_here = |cell| self.cells().is_some_and(|set| set.stay(cell).is_some());
+        if self.playing() && is_here(cell) && !self.view().cell.is_some_and(is_here) {
+            self.look_from(spot);
+            if let Some(play) = &mut self.play {
+                play.show(home);
+                play.world = None;
+            }
+            super::rebase_now(self, now);
         }
     }
 
@@ -1094,9 +1255,10 @@ impl Client {
         })
     }
 
-    /// The cell with this player's body, in the cell form.
+    /// The cell with this player's body, in the cell form. While the client
+    /// predicts, the body can be there earlier than on the host.
     pub fn home_cell(&self) -> Option<CellId> {
-        self.session()?.cells()?.home()
+        self.session()?.view().cell
     }
 
     /// The snapshots of the cells that were rebuilt since the last call (with
@@ -1174,11 +1336,8 @@ impl Client {
             return;
         };
         let cell = notice.cell;
-        let set = session.cells();
-        let (epoch, home) = (
-            set.and_then(|set| set.epoch(cell)),
-            set.and_then(CellSet::home),
-        );
+        let epoch = session.cells().and_then(|set| set.epoch(cell));
+        let shown = session.view().cell;
         let event = match notice.admit(epoch) {
             Some(Message::Screen(screen)) => ClientEvent::Screen(screen),
             Some(Message::Sound(sound)) => ClientEvent::Sound(sound),
@@ -1198,7 +1357,7 @@ impl Client {
             }
             _ => return,
         };
-        self.events.push_back(match home == Some(cell) {
+        self.events.push_back(match shown == Some(cell) {
             true => event,
             false => ClientEvent::InCell {
                 cell,

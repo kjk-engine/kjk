@@ -405,8 +405,8 @@ pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)>
     } else {
         power
     };
-    (0..Powers::ROWS)
-        .filter(|row| powers.has(*row))
+    powers
+        .rows()
         .filter_map(|row| shapes.of_row(row).map(|(known, level)| (row, known, level)))
         .filter(|(_, known, _)| *known == chain)
         .max_by_key(|(_, _, level)| *level)

@@ -2,7 +2,8 @@
 //!
 //! `kjk net crafts` counts the bytes of a battle with many ships.
 //! `kjk net pilot` times the correction of a client that predicts in one
-//! cell while a second cell is active. `kjk net snapshot-time` times each
+//! cell while a second cell is active, and through the doorway between them.
+//! `kjk net snapshot-time` times each
 //! step from a world's snapshot to the world that a client restores.
 //! `kjk net host-time` times what a host with two cells does in a session.
 //!
@@ -14,17 +15,18 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use net::codec;
 use net::link::{Config, Link};
 use net::netem::{Conditions, Shaper};
+use net::probes::worked_us;
+use net::session::correct_probes::{Corrected, Correction, Corrections};
 use net::session::msg;
 use net::{NetTime, Peer};
 use serde_json::{Value, json};
 use sim::{
-    CellFrame, CellId, EntityPart, EntityState, Kind, Level, Parts, Recording, SimId, SimRng,
-    SimWorld, Snapshot, StepReason, TickInput,
+    CellFrame, CellId, EntityPart, EntityState, Kind, Level, Parts, Portal, PortalSpec, Recording,
+    Seat, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
 };
 
 use crate::sim_verbs::Installers;
@@ -581,10 +583,11 @@ fn times(mut all: Vec<f64>) -> (f64, f64) {
     (at(0.5), at(0.99))
 }
 
+/// How many milliseconds this thread worked on `work`.
 fn timed<T>(work: impl FnOnce() -> T) -> (f64, T) {
-    let start = Instant::now();
+    let start = worked_us();
     let out = std::hint::black_box(work());
-    (start.elapsed().as_secs_f64() * 1000.0, out)
+    ((worked_us() - start) / 1000.0, out)
 }
 
 // ----------------------------------------------------------------- pilot
@@ -629,43 +632,90 @@ impl Rigid {
     }
 }
 
-/// The snapshot with only the players and the `most` things nearest to the
-/// first one.
-fn near(snapshot: &Snapshot, most: usize) -> Snapshot {
-    let mut some = snapshot.clone();
-    let player = |body: &EntityState| matches!(body.kind, Kind::Avatar(_));
-    let own = some.entities.iter().find(|body| player(body));
-    let Some(own) = own.map(|body| body.position) else {
-        return some;
-    };
-    let far = |body: &EntityState| -> f32 {
-        let apart = (0..3).map(|i| (body.position[i] - own[i]).powi(2));
-        if player(body) { -1.0 } else { apart.sum() }
-    };
-    let players = some.entities.iter().filter(|body| player(body)).count();
-    some.entities.sort_by(|a, b| far(a).total_cmp(&far(b)));
-    some.entities.truncate(players + most);
-    some.entities.sort_by_key(|body| body.id);
-    some
+/// The first player's body in a snapshot.
+fn player_of(snapshot: &Snapshot) -> Option<(Seat, &EntityState)> {
+    (snapshot.entities.iter()).find_map(|body| match body.kind {
+        Kind::Avatar(seat) => Some((seat, body)),
+        _ => None,
+    })
 }
 
-/// Goes back to a snapshot and steps to where the client was.
-fn correct(
+/// Goes back to a snapshot of the whole cell and steps to where the client was,
+/// as the client of a session with one cell does.
+fn correct_all(
     world: &mut SimWorld,
     cell: &Played,
-    from: &Snapshot,
     base: usize,
     back: usize,
 ) -> Result<(), String> {
+    let from = &cell.snapshots[base];
     world
         .restore_from(from, &cell.level)
         .map_err(|error| error.to_string())?;
-    let first = from.tick;
-    let ticks = (first + 1..).zip(&cell.ticks[base..base + back]);
+    let ticks = (from.tick + 1..).zip(&cell.ticks[base..base + back]);
     for (tick, (input, msec)) in ticks {
         world.advance_only(tick, input, *msec, StepReason::Predict);
     }
     Ok(())
+}
+
+/// Half the size of the doorway that is put round the player's place, in sim
+/// units.
+const DOORWAY: f32 = 40.0;
+
+/// The correction that begins `bases` ticks after the starts of the two
+/// recordings. With `crosses`, the player goes through a doorway from the first
+/// cell into the second one in the middle of the repeated ticks, and comes out
+/// where the player of the second recording is.
+fn correct_near(
+    corrections: &mut Corrections,
+    cells: &[Played; 2],
+    bases: [usize; 2],
+    back: usize,
+    crosses: bool,
+) -> Result<Corrected, String> {
+    let [here, there] = [0, 1].map(|n| &cells[n].snapshots[bases[n]]);
+    let middle = &cells[0].snapshots[bases[0] + back / 2];
+    let (seat, body) = player_of(here).ok_or("no player in the first recording")?;
+    let (_, goes) = player_of(middle).ok_or("the player of the first recording is gone")?;
+    let (_, arrives) = player_of(there).ok_or("no player in the second recording")?;
+    let mm = |axis: usize| f64::from(goes.position[axis] - arrives.position[axis]) * 1000.0;
+    let origin = std::array::from_fn(|axis| mm(axis).round() as i64);
+    let ids = [CellId(0), CellId(1)];
+    let place = goes.player.as_ref().ok_or("the player has no body")?.origin;
+    let gate = Portal::new(PortalSpec {
+        id: 1,
+        cell_a: ids[0],
+        cell_b: ids[1],
+        a_to_b_min_units: place.map(|at| at - DOORWAY),
+        a_to_b_max_units: place.map(|at| at + DOORWAY),
+        b_to_a_min_units: [0.0; 3],
+        b_to_a_max_units: [0.0; 3],
+        band_half_depth_units: DOORWAY,
+        open: true,
+    });
+    let made = |snapshot: &Snapshot, frame| {
+        codec::CellRebuilt::adopted(&codec::Rebuilt::of(snapshot.clone()), frame, None)
+    };
+    // Both cells are at the same tick, as in one session.
+    let mut there = there.clone();
+    there.tick = here.tick;
+    let here_made = made(here, CellFrame::root(ids[0]));
+    let there_made = made(&there, CellFrame::at_mm(ids[1], origin));
+    let ticks = &cells[0].ticks[bases[0]..bases[0] + back];
+    let ticks: Vec<TickInput> = ticks.iter().map(|(input, _)| input.clone()).collect();
+    let plan = Correction {
+        cells: [
+            (&here_made, &cells[0].level),
+            (&there_made, &cells[1].level),
+        ],
+        gate: crosses.then_some((gate, here.tick + back as u64 / 2)),
+        seat,
+        own: body.id,
+        ticks: &ticks,
+    };
+    let made = corrections.make(&plan);
+    made.ok_or_else(|| "a cell has no world for the player".into())
 }
 
 pub fn pilot(
@@ -682,16 +732,11 @@ pub fn pilot(
             .map(|file| play(discovery, file, 6000).map_err(|e| format!("{}: {e}", file.display())));
         let [space, interior] = cells;
         let cells = [space?, interior?];
-        let mut worlds = Vec::new();
-        for cell in &cells {
-            if cell.ticks.len() < back + 2 {
-                return Err(format!("a recording has under {} ticks", back + 2));
-            }
-            worlds.push(
-                SimWorld::from_snapshot(&cell.snapshots[0], cell.level.clone())
-                    .map_err(|error| error.to_string())?,
-            );
+        if cells.iter().any(|cell| cell.ticks.len() < back + 2) {
+            return Err(format!("a recording has under {} ticks", back + 2));
         }
+        let mut world = SimWorld::from_snapshot(&cells[0].snapshots[0], cells[0].level.clone())
+            .map_err(|error| error.to_string())?;
         let mut spent: [Vec<f64>; 4] = Default::default();
         let mut ship = Rigid {
             at: [0.0; 3],
@@ -699,29 +744,23 @@ pub fn pilot(
             velocity: [0.0; 3],
             spin: [0.0; 3],
         };
+        let mut corrections = Corrections::default();
+        let (mut crossed, mut stepped) = (0, 0);
         for n in 0..count {
-            let base = |cell: &Played| n * 7919 % (cell.ticks.len() - back);
-            let again = |worlds: &mut Vec<SimWorld>, which: usize, from: Option<&Snapshot>| {
-                let (cell, at) = (&cells[which], base(&cells[which]));
-                let from = from.unwrap_or(&cell.snapshots[at]);
-                correct(&mut worlds[which], cell, from, at, back)
-            };
-            let (one, done) = timed(|| {
-                (0..back as u64).for_each(|tick| ship.step(tick));
-                again(&mut worlds, 0, None)
-            });
+            let bases = cells
+                .each_ref()
+                .map(|cell| n * 7919 % (cell.ticks.len() - back));
+            let (craft, ()) = timed(|| (0..back as u64).for_each(|tick| ship.step(tick)));
+            let mut near = |crosses| correct_near(&mut corrections, &cells, bases, back, crosses);
+            let stays = near(false)?;
+            let goes = near(true)?;
+            crossed += usize::from(goes.cell == Some(CellId(1)));
+            stepped = stepped.max(stays.entities).max(goes.entities);
+            let (whole, done) = timed(|| correct_all(&mut world, &cells[0], bases[0], back));
             done?;
-            let (other, done) = timed(|| again(&mut worlds, 1, None));
-            done?;
-            let at = base(&cells[0]);
-            let few = near(&cells[0].snapshots[at], 9);
-            let (some, done) = timed(|| again(&mut worlds, 0, Some(&few)));
-            done?;
-            let (alone, done) =
-                timed(|| worlds[0].restore_from(&cells[0].snapshots[at], &cells[0].level));
-            done.map_err(|error| error.to_string())?;
-            for (all, ms) in spent.iter_mut().zip([one, one + other, some, alone]) {
-                all.push(ms);
+            let all = [craft, stays.us / 1000.0, goes.us / 1000.0, whole];
+            for (list, ms) in spent.iter_mut().zip(all) {
+                list.push(ms);
             }
         }
         std::hint::black_box(&ship.at);
@@ -729,17 +768,18 @@ pub fn pilot(
             let all = cell.snapshots.iter().map(|snapshot| snapshot.entities.len());
             all.max().unwrap_or(0)
         });
-        let [one, both, some, restore] = spent.map(times);
+        let [craft, stays, goes, whole] = spent.map(times);
         outln!(
-            "{count} corrections of {back} ticks ({ping_ms} ms); at most {} and {} entities",
+            "{count} corrections of {back} ticks ({ping_ms} ms); at most {} and {} entities, of which the client steps at most {stepped}",
             entities[0],
             entities[1]
         );
+        outln!("{crossed} of the {count} corrections through a doorway end in the second cell");
         for (name, (middle, slow)) in [
-            ("only the ship's cell", one),
-            ("both cells", both),
-            ("the 9 nearest things", some),
-            ("the restore alone", restore),
+            ("in one cell", stays),
+            ("through a doorway", goes),
+            ("a craft instead", craft),
+            ("with the whole cell", whole),
         ] {
             outln!(
                 "{name:22} median {middle:7.3} ms, slowest 1% {slow:7.3} ms; on a weak PC {:7.2} and {:7.2}",
@@ -747,9 +787,11 @@ pub fn pilot(
                 slow * WEAK_PC
             );
         }
+        let is_fast = |(middle, slow): (f64, f64)| middle * WEAK_PC < 2.0 && slow * WEAK_PC < 4.0;
         Ok(json!({
-            "ticks": back, "entities": entities, "one_cell_ms": one, "both_cells_ms": both, "nearest_ms": some,
-            "restore_ms": restore, "good": one.0 * WEAK_PC < 2.0 && one.1 * WEAK_PC < 4.0,
+            "ticks": back, "entities": entities, "stepped": stepped, "crossed": crossed,
+            "one_cell_ms": stays, "doorway_ms": goes, "craft_ms": craft, "whole_cell_ms": whole,
+            "good": is_fast(stays) && is_fast(goes) && crossed > 0,
         }))
     };
     match measured() {

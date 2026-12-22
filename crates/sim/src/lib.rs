@@ -93,6 +93,7 @@ pub mod universe;
 mod universe_band;
 mod universe_crossing;
 pub mod universe_io;
+mod universe_near;
 pub mod universe_stash;
 mod universe_traveller;
 mod universe_waits;

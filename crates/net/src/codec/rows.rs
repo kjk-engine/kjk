@@ -34,7 +34,10 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use sim::{CellFrame, EntityPart, EntityState, FramePos, Parts, Redacted, SimId, Snapshot};
+use sim::{
+    CellFrame, EntityPart, EntityState, FramePos, Parts, Rebase, Redacted, RigidXform, SimId,
+    Snapshot,
+};
 
 use super::cell::put_part;
 use super::frame::proved;
@@ -406,6 +409,36 @@ impl CellRebuilt {
             moved_steps: seen.map_or(self.frame.moved_steps, |seen| seen.moved_steps),
             at: self.newest(entity)?.1.position,
         })
+    }
+
+    /// The snapshot with only what is near the player's body `own`
+    /// (`sim::interest::near`), each entity in the newest state seen. The
+    /// places are in the cell's frame as it is when its origin was moved by
+    /// `moved_steps`. So is `enters`, where the body enters the cell.
+    pub fn near(
+        &self,
+        own: Option<SimId>,
+        enters: Option<[f32; 3]>,
+        moved_steps: [i32; 3],
+    ) -> Snapshot {
+        let now = CellFrame {
+            moved_steps,
+            ..self.frame
+        };
+        let way = now.since(self.frame.moved_steps);
+        let enters = enters.map(|at| way.inverse().apply_metres(at));
+        let mut few = sim::interest::near(&self.snapshot, own, enters);
+        for entity in &mut few.entities {
+            let seen = self.place(entity.id).and_then(|at| self.seen_at(at));
+            if let Some(seen) = seen {
+                *entity = seen.snapshot.entities[seen.at];
+                entity.rebase(self.frame.since(seen.moved_steps));
+            }
+        }
+        if way != RigidXform::IDENTITY {
+            few.rebase(way);
+        }
+        few
     }
 
     /// The newest state of `entity` that the client has seen up to this

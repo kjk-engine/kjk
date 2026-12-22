@@ -54,8 +54,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sim::{
-    CellId, Command, EntityState, Level, Parts, Presented, Rebase, RigidXform, Seat, SimId,
-    SimWorld, Snapshot, SnapshotHash, TickInput, TickRate,
+    CellId, Command, EntityState, Level, Parts, Presented, RigidXform, Seat, SimId, SimWorld,
+    Snapshot, SnapshotHash, TickInput, TickRate,
 };
 
 pub mod cells;
@@ -71,7 +71,8 @@ use super::msg::{
 };
 use super::parts::{Assembly, CellPart, Fragments};
 pub use super::rebase::RebaseOn;
-use super::rebase::{self, Beside, Bolts, Done, Job, Rebaser, Steps};
+use super::rebase::{self, Beside, Bolts, Done, Job, Live, OwnTick, Rebaser, Steps};
+use super::spots::{Framed, Spot};
 use crate::codec::{
     Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Held, Rebuilt,
 };
@@ -199,36 +200,18 @@ impl Default for ClientConfig {
 ///
 /// With several active cells, `rebuilt` has the pictures of the cell with the
 /// player's body when they are drawn. One of a tick that an earlier call
-/// returned replaces that one.
+/// returned replaces that one. When the body is in another cell than before,
+/// or the origin of its cell moved, everything is in another frame, and
+/// `drop_earlier` is set. The last two ticks of each kind then come again.
 #[derive(Debug, Clone, Default)]
 pub struct Kept {
     pub rebuilt: Vec<Arc<Snapshot>>,
     pub predicted: Vec<Arc<Snapshot>>,
-    /// What an earlier call returned in `rebuilt` has to be moved so to fit,
-    /// because the body is in another cell or its cell's origin moved.
-    pub moved: RigidXform,
-    /// What an earlier call returned in `rebuilt` does not fit and has to be
-    /// dropped.
+    /// What earlier calls returned is in another frame and has to be dropped.
     pub drop_earlier: bool,
-}
-
-impl Kept {
-    /// Moves the host's snapshots, or drops them when the way is not known.
-    fn move_all(&mut self, way: Option<RigidXform>) {
-        match way {
-            None => {
-                self.drop_earlier = true;
-                self.rebuilt.clear();
-            }
-            Some(way) if way != RigidXform::IDENTITY => {
-                self.moved = self.moved.then(way);
-                for snapshot in &mut self.rebuilt {
-                    Arc::make_mut(snapshot).rebase(way);
-                }
-            }
-            Some(_) => {}
-        }
-    }
+    /// The way from the frame of the last call to this one, for places that the
+    /// caller keeps, such as the camera's.
+    pub moved: RigidXform,
 }
 
 /// What happened, for the caller.
@@ -554,7 +537,11 @@ struct Install {
 struct Play {
     /// The live world, home between frames' steps (`Beside`): away while
     /// it steps beside a frame, none once lost with a step thread.
-    world: Option<Box<SimWorld>>,
+    world: Option<Live>,
+    /// The frame that everything is shown in: `predicted`, `remote`,
+    /// `correction` and `Session::kept`. It is the one of the newest predicted
+    /// snapshot shown (`Session::look_from`).
+    view: Spot,
     /// The tick the live world stands at: `made` once its steps land.
     stepped: u64,
     /// Which world this is: a rewind or a step made for another (since
@@ -585,10 +572,8 @@ struct Play {
     /// The predicted clock's offset when each command was made, by tick
     /// modulo 128 (for the host's slack reports).
     offsets: [(u64, i64); 128],
-    /// This seat's avatar as predicted, the bolts in flight (creatures',
-    /// players'), and the 64-bit hash of its predicted-written `AllPeers` mod
-    /// component rows, by tick.
-    history: VecDeque<(u64, EntityState, Bolts, u64)>,
+    /// This seat's avatar as predicted, by tick.
+    history: VecDeque<OwnTick>,
     /// Mod IDs that export `kjk_move_tick` and declare `AllPeers` components.
     predicted_motion_mods: Arc<[String]>,
     /// Other seats' commands as last used by the host.
@@ -603,11 +588,14 @@ struct Play {
 }
 
 impl Play {
-    fn new(world: SimWorld, snapshot: &Snapshot, seat: Seat) -> Play {
+    /// `world` is the world of `snapshot`, whose places are in the frame
+    /// `view`.
+    fn new(world: SimWorld, snapshot: &Snapshot, view: Spot, seat: Seat) -> Play {
         let predicted_motion_mods: Arc<[String]> =
             Arc::from(world.hooks().predicted_motion_mod_ids());
         Play {
-            world: Some(Box::new(world)),
+            world: Some(Live::alone(Box::new(world))),
+            view,
             stepped: snapshot.tick,
             generation: next_generation(),
             pending: None,
@@ -654,14 +642,20 @@ impl Play {
     /// from it at the resume.
     fn hold(&mut self, held: Snapshot) {
         let tick = held.tick;
-        self.generation = next_generation();
-        self.pending = None;
         self.own.retain(|(at, ..)| *at <= tick);
-        self.history.retain(|(at, ..)| *at <= tick);
+        self.history.retain(|own| own.tick <= tick);
         self.made = self.made.min(tick);
         self.remote_pair = (tick, tick, 0);
         self.remote = Presented::new(held.clone());
-        self.predicted = Presented::new(held);
+        self.show(Arc::new(held));
+    }
+
+    /// Shows the host's snapshot until a new rewind lands. Everything that is
+    /// predicted now is for another world and is dropped.
+    fn show(&mut self, authority: Arc<Snapshot>) {
+        self.generation = next_generation();
+        self.pending = None;
+        self.predicted = Presented::shared(authority);
     }
 }
 
@@ -993,7 +987,7 @@ impl Client {
         };
         let play = session.play.as_ref();
         let cells = session.cells.as_ref().map(|set| set.memory());
-        let cells = cells.unwrap_or_default();
+        let cells = cells.unwrap_or(Memory::default());
         Memory {
             ring: session.bases.ring.len() + cells.ring,
             seat_commands: session.bases.seat_commands.len() + cells.seat_commands,
@@ -1888,6 +1882,7 @@ impl Client {
             return None;
         };
         let snapshot = snapshot.clone();
+        let view = session.authority_spot();
         let world = match SimWorld::from_snapshot_with_rules(
             &snapshot,
             level.clone(),
@@ -1904,7 +1899,7 @@ impl Client {
             tick: snapshot.tick,
             check: Check::of(&snapshot.hash()),
         };
-        session.play = Some(Play::new(world, &snapshot, session.seat));
+        session.play = Some(Play::new(world, &snapshot, view, session.seat));
         session.fresh = false;
         Some(loaded.to_bytes())
     }
@@ -1988,7 +1983,7 @@ impl Client {
                     .bases
                     .ring
                     .begin_epoch(epoch, Some(Rebuilt::of(after.clone())));
-                session.play = Some(Play::new(world, &after, session.seat));
+                session.play = Some(Play::new(world, &after, Spot::default(), session.seat));
                 session.fresh = false;
                 Some(loaded(check))
             }
@@ -2610,7 +2605,7 @@ impl Session {
         Some(Frame {
             predicted: &play.predicted,
             remote: &play.remote,
-            cell: self.cells().and_then(CellSet::home),
+            cell: self.view().cell,
             cells: self.other_pictures(),
             correction: play.correction,
             stepped,
@@ -2834,7 +2829,8 @@ fn next_generation() -> u64 {
 /// The other seats' commands the host used at `tick` (what prediction
 /// repeats for them), and this seat's.
 fn others_at(session: &Session, tick: u64) -> (TickInput, Option<Command>) {
-    let all = session.commands_of(tick).cloned().unwrap_or_default();
+    let none = TickInput::default();
+    let all = session.commands_of(tick).unwrap_or(&none);
     let mut others = TickInput::default();
     for (seat, command) in all.iter() {
         if seat != session.seat {
@@ -2874,10 +2870,11 @@ fn observe(session: &mut Session) {
     let (others, used_here) = others_at(session, tick);
     let predicted = play
         .history
-        .binary_search_by_key(&tick, |(at, ..)| *at)
+        .binary_search_by_key(&tick, |own| own.tick)
         .ok()
-        .map(|at| (play.history[at].1, play.history[at].2, play.history[at].3));
-    if let Some((_, bolts, _)) = predicted {
+        .map(|at| play.history[at]);
+    // With several active cells, prediction has only the bolts near the body.
+    if let Some(OwnTick { bolts, .. }) = predicted.filter(|_| session.cells().is_none()) {
         let host = Bolts::of(&newest);
         let stats = &mut session.stats;
         if host.creatures != bolts.creatures {
@@ -2887,16 +2884,17 @@ fn observe(session: &mut Session) {
         }
         stats.player_bolt_ticks += u64::from(host.players != bolts.players);
     }
-    let predicted = predicted.map(|(own, _, comp_hash)| (own, comp_hash));
-    if let (Some((predicted, predicted_comp_hash)), Some(id)) = (predicted, play.own_id) {
+    if let (Some(predicted), Some(id)) = (predicted, play.own_id) {
         let host = newest.get(id);
-        let entity_differs = host.is_none_or(|host| !predict_key_eq(host, &predicted));
+        let elsewhere = !session.is_same_spot(predicted.spot, session.authority_spot());
+        let entity_differs =
+            elsewhere || host.is_none_or(|host| !predict_key_eq(host, &predicted.state));
         let comp_differs = !play.predicted_motion_mods.is_empty()
             && sim::components::hash_entity_sections(
                 &newest.mod_components,
                 id,
                 &play.predicted_motion_mods,
-            ) != predicted_comp_hash;
+            ) != predicted.components;
         session.stats.compared += 1;
         if entity_differs || comp_differs {
             session.differs = true;
@@ -3067,23 +3065,32 @@ fn start_rebase(session: &mut Session, now: NetTime) {
     ) else {
         return;
     };
-    let base = newest.clone();
-    let (others, _) = others_at(session, base.tick);
-    let spare = session.rebaser.take_spare();
+    let base = Framed {
+        spot: session.authority_spot(),
+        snapshot: newest.clone(),
+    };
+    let doorways = session.doorways();
+    if doorways.is_none() && session.cells().is_some() {
+        return;
+    }
+    let tick = base.snapshot.tick;
+    let (others, _) = others_at(session, tick);
+    let spares = session.rebaser.take_spares();
     let job = Job {
         generation: play.generation,
-        own_id: own_id(&base, session.seat),
+        own_id: own_id(&base.snapshot, session.seat),
+        doorways,
         own: play
             .own
             .iter()
-            .filter(|(at, ..)| *at > base.tick)
+            .filter(|(at, ..)| *at > tick)
             .copied()
             .collect(),
         to: play.made,
         predicted_motion_mods: Arc::clone(&play.predicted_motion_mods),
         full_from: session.view_from.min(play.made.saturating_sub(1)),
-        worked: play.world.as_deref().map(SimWorld::worked_out),
-        spare,
+        worked: play.world.as_ref().map(|live| live.world.worked_out()),
+        spares,
         base,
         level,
         rules: Arc::clone(&session.rules),
@@ -3183,9 +3190,9 @@ fn failed(session: &mut Session, lost_before: bool) -> bool {
 
 /// A rewind landed and not shown yet (`Play::pending`).
 struct Pending {
-    base: Arc<Snapshot>,
+    base: Framed,
     /// Its whole snapshots, from the view's tick on.
-    snapshots: Vec<Arc<Snapshot>>,
+    snapshots: Vec<Framed>,
     /// How far this seat's body moved in it, at the tick it reached
     /// (units), when it did not start prediction or switch the body.
     moved: Option<[f32; 3]>,
@@ -3198,52 +3205,49 @@ struct Pending {
 /// so the view never meets a world behind the one it drew
 /// (`finish_rewind`). One made for another world is dropped.
 fn apply(session: &mut Session, done: Done, starting: bool) {
-    let Some(play) = session.play.as_mut() else {
+    let Some(play) = session.play.as_ref() else {
         return;
     };
     if done.generation != play.generation {
         session.stats.rewinds_dropped += 1;
         return;
     }
-    let tick = done.base.tick;
+    let tick = done.base.snapshot.tick;
     let reached = done.made;
     // The seat took a body, or lost it (I30 P2–P5): what was predicted of
     // the old one compares with nothing, and the new one is drawn where it
     // is, uncorrected.
     let switched = done.own_id != play.own_id;
-    // Where the body was predicted at the tick reached, before and now.
-    let at = |history: &VecDeque<(u64, EntityState, Bolts, u64)>| {
-        history
-            .iter()
-            .find(|(at, ..)| *at == reached)
-            .map(|(_, entity, _, _)| entity.position)
-    };
-    let before = at(&play.history);
-    let after = done
-        .history
-        .iter()
-        .find(|(at, ..)| *at == reached)
-        .map(|(_, entity, _, _)| entity.position)
+    // Where the body was predicted at the tick reached, before and now. Both
+    // places are in the frame of the second.
+    let at_reached = |own: &&OwnTick| own.tick == reached;
+    let before = play.history.iter().find(at_reached);
+    let after = (done.history.iter().find(at_reached))
+        .map(|own| (own.spot, own.state.position))
         .or_else(|| {
-            (reached == tick)
-                .then(|| done.own_id.and_then(|id| done.base.get(id)))
-                .flatten()
-                .map(|entity| entity.position)
+            let Framed { spot, snapshot } = &done.base;
+            let body = done.own_id.filter(|_| reached == tick)?;
+            Some((*spot, snapshot.get(body)?.position))
         });
     let moved = match (before, after) {
-        (Some(before), Some(after)) if !starting && !switched => {
-            Some(std::array::from_fn(|axis| {
-                (before[axis] - after[axis]) * UNITS_PER_METRE
-            }))
+        (Some(before), Some((spot, after))) if !starting && !switched => {
+            let way = session.way(before.spot, spot, reached);
+            way.map(|way| {
+                let before = way.apply_metres(before.state.position);
+                std::array::from_fn(|axis| (before[axis] - after[axis]) * UNITS_PER_METRE)
+            })
         }
         _ => None,
     };
-    let mut world = done.world;
+    let Some(play) = session.play.as_mut() else {
+        return;
+    };
+    let mut live = done.live;
     if let Some(mut old) = play.world.take() {
-        world.keep_worked_out(&mut old);
-        session.rebaser.give_spare(old);
+        live.world.keep_worked_out(&mut old.world);
+        session.rebaser.give_spares(old);
     }
-    play.world = Some(world);
+    play.world = Some(live);
     play.stepped = reached;
     if switched {
         play.history.clear();
@@ -3258,16 +3262,11 @@ fn apply(session: &mut Session, done: Done, starting: bool) {
     let mut history: VecDeque<_> = play
         .history
         .iter()
-        .filter(|(at, ..)| *at == tick)
+        .filter(|own| own.tick == tick)
         .copied()
         .collect();
     history.extend(done.history);
-    history.extend(
-        play.history
-            .iter()
-            .filter(|(at, ..)| *at > reached)
-            .copied(),
-    );
+    history.extend(play.history.iter().filter(|own| own.tick > reached));
     while history.len() > OWN {
         history.pop_front();
     }
@@ -3307,7 +3306,7 @@ fn send_beside(session: &mut Session, now: NetTime) {
         }
         return;
     }
-    let Some(world) = play.world.take() else {
+    let Some(live) = play.world.take() else {
         return;
     };
     let ticks = (play.stepped + 1..=play.made)
@@ -3321,7 +3320,7 @@ fn send_beside(session: &mut Session, now: NetTime) {
         .collect();
     session.beside.send(Steps {
         generation: play.generation,
-        world,
+        live,
         ticks,
         #[cfg(feature = "probes")]
         die: std::mem::take(&mut session.die.1),
@@ -3347,49 +3346,66 @@ fn land_beside(session: &mut Session, now: NetTime) {
         }
         return;
     };
+    let shown_here = session.is_same_spot(stepped.live.spot(), session.view());
     let Some(play) = session.play.as_mut() else {
         return;
     };
     if stepped.generation != play.generation {
         // Kept only while this world has none (a hold's): a rewind
-        // replaces it before anything steps it again.
-        if play.world.is_none() {
+        // replaces it before anything steps it again. The world of a cell
+        // that is not shown any more is not kept.
+        if play.world.is_none() && shown_here {
             if let Some(last) = stepped.snapshots.last() {
-                play.stepped = last.tick;
+                play.stepped = last.snapshot.tick;
             }
-            play.world = Some(stepped.world);
+            play.world = Some(stepped.live);
         }
         return;
     }
-    play.world = Some(stepped.world);
-    let mut landed = Vec::with_capacity(stepped.snapshots.len());
-    for snapshot in stepped.snapshots {
-        play.stepped = snapshot.tick;
-        remember(play, &snapshot);
-        landed.push(Arc::new(snapshot));
+    play.world = Some(stepped.live);
+    for made in &stepped.snapshots {
+        play.stepped = made.snapshot.tick;
+        remember(play, made);
     }
-    finish_rewind(session, landed);
+    finish_rewind(session, stepped.snapshots);
 }
 
 /// Shows the new predictions: a rewind's waiting (`Play::pending`) and the
 /// steps that followed it, together, its correction with them; or the
 /// steps alone.
-fn finish_rewind(session: &mut Session, landed: Vec<Arc<Snapshot>>) {
+fn finish_rewind(session: &mut Session, landed: Vec<Framed>) {
     let Some(play) = session.play.as_mut() else {
         return;
     };
     let Some(pending) = play.pending.take() else {
+        let mut fits = landed
+            .last()
+            .is_none_or(|last| session.look_from(last.spot));
+        let landed = session.in_view(landed);
+        let Some(play) = session.play.as_mut() else {
+            return;
+        };
         for snapshot in landed {
             if let Some(kept) = &mut session.kept {
                 kept.predicted.push(snapshot.clone());
             }
-            play.predicted.push_shared(snapshot);
+            match std::mem::replace(&mut fits, true) {
+                true => play.predicted.push_shared(snapshot),
+                false => play.predicted = Presented::shared(snapshot),
+            }
         }
         return;
     };
-    let tick = pending.base.tick;
+    let tick = pending.base.snapshot.tick;
+    let base_spot = pending.base.spot;
     let mut shown = pending.snapshots;
     shown.extend(landed);
+    session.look_from(shown.last().map_or(base_spot, |last| last.spot));
+    let shown = session.in_view(shown);
+    let base = session.in_view(vec![pending.base]).pop();
+    let Some(play) = session.play.as_mut() else {
+        return;
+    };
     // The same two ticks as before, blended the same: only a real
     // difference moves what is drawn.
     let alpha = play.predicted.alpha();
@@ -3398,14 +3414,16 @@ fn finish_rewind(session: &mut Session, landed: Vec<Arc<Snapshot>>) {
         presented.push_shared(b.clone());
         presented
     };
-    play.predicted = match shown.as_slice() {
-        [] if play.predicted.previous().tick + 1 == tick => {
-            pair(play.predicted.previous_shared(), &pending.base)
+    // Without an earlier tick in the same frame there is one snapshot to show.
+    play.predicted = match (shown.as_slice(), &base) {
+        ([], Some(base)) if play.predicted.previous().tick + 1 == tick => {
+            pair(play.predicted.previous_shared(), base)
         }
-        [] => Presented::shared(pending.base.clone()),
-        [only] if only.tick == tick + 1 => pair(&pending.base, only),
-        [only] => Presented::shared(only.clone()),
-        [.., previous, current] => pair(previous, current),
+        ([], Some(base)) => Presented::shared(base.clone()),
+        ([], None) => return,
+        ([only], Some(base)) if only.tick == tick + 1 => pair(base, only),
+        ([only], _) => Presented::shared(only.clone()),
+        ([.., previous, current], _) => pair(previous, current),
     };
     play.predicted.set_alpha(alpha);
     if let Some(kept) = &mut session.kept {
@@ -3430,24 +3448,14 @@ fn finish_rewind(session: &mut Session, landed: Vec<Arc<Snapshot>>) {
 }
 
 /// Keeps this seat's avatar as predicted at the snapshot's tick.
-fn remember(play: &mut Play, snapshot: &Snapshot) {
-    let Some(id) = play.own_id else {
+fn remember(play: &mut Play, made: &Framed) {
+    let Some(own) = OwnTick::of(made, play.own_id, &play.predicted_motion_mods) else {
         return;
     };
-    let Some(own) = snapshot.get(id) else {
-        return;
-    };
-    let tick = snapshot.tick;
-    while play.history.back().is_some_and(|(at, ..)| *at >= tick) {
+    while (play.history.back()).is_some_and(|last| last.tick >= own.tick) {
         play.history.pop_back();
     }
-    let comp_hash = sim::components::hash_entity_sections(
-        &snapshot.mod_components,
-        id,
-        &play.predicted_motion_mods,
-    );
-    play.history
-        .push_back((tick, *own, Bolts::of(snapshot), comp_hash));
+    play.history.push_back(own);
     while play.history.len() > OWN {
         play.history.pop_front();
     }

@@ -37,11 +37,14 @@ pub(crate) mod cells_probes;
 pub mod cells_rows;
 pub mod client;
 pub mod clock;
+#[cfg(feature = "probes")]
+pub mod correct_probes;
 pub mod crossings;
 #[cfg(feature = "probes")]
 pub mod crowd;
 #[cfg(feature = "probes")]
 pub mod digest;
+mod doorways;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
@@ -55,6 +58,7 @@ pub mod rewind_probes;
 pub mod server;
 #[cfg(feature = "probes")]
 pub mod sessions;
+mod spots;
 
 use crate::NetTime;
 use crate::handshake::Refusal;

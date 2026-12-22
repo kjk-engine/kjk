@@ -25,7 +25,7 @@ pub const SESSIONS: &[Session] = &[
 
 /// Waits until the client of each player has these cells, and no others, and
 /// the host knows it.
-fn wait_ready(rig: &mut Rig, seat: u8, cells: &[CellId]) -> f64 {
+pub fn wait_ready(rig: &mut Rig, seat: u8, cells: &[CellId]) -> f64 {
     let what = format!("player {seat} has the cells {cells:?}");
     rig.wait_for(&what, |rig| {
         let mut players = rig.players.iter();
@@ -264,7 +264,7 @@ fn crossings(probes: &mut Probes) {
 
 /// Everybody walks through the doorway and back until there were `crossings`.
 /// `each` is called ten times in a second.
-fn cross(rig: &mut Rig, crossings: u32, mut each: impl FnMut(&mut [Player])) {
+pub fn cross(rig: &mut Rig, crossings: u32, mut each: impl FnMut(&mut [Player])) {
     let until = rig.host.tick() + 40_000;
     while rig.crossings < crossings && rig.host.tick() < until {
         for seat in 0..rig.server.seats() {

@@ -22,6 +22,8 @@
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::doorways::{Doorways, Spares, world_of};
+use super::spots::{Framed, Spot};
 use crate::worker::{NotifyOnDrop, PendingSignal, WaitSignal};
 
 use sim::{
@@ -87,19 +89,120 @@ pub(super) fn tick_input(others: &TickInput, seat: Seat, own: Option<(Command, u
     input
 }
 
+/// The world that prediction steps. In a session with several active cells it
+/// also has the doorways around this seat's body, and `world` is another one
+/// after the body went through one of them.
+pub(super) struct Live {
+    pub world: Box<SimWorld>,
+    pub doorways: Option<Box<Doorways>>,
+}
+
+impl Live {
+    /// The world of a session with one cell.
+    pub fn alone(world: Box<SimWorld>) -> Live {
+        Live {
+            world,
+            doorways: None,
+        }
+    }
+
+    pub fn spot(&self) -> Spot {
+        (self.doorways.as_ref()).map_or(Spot::default(), |doorways| doorways.spot())
+    }
+
+    /// One tick, and a snapshot after it.
+    fn step(&mut self, tick: u64, input: &TickInput, msec: u32) -> Framed {
+        let mut snapshot = step(&mut self.world, tick, input, msec, StepReason::Predict);
+        if let Some(doorways) = &mut self.doorways
+            && let Some(own) = doorways.own.and_then(|own| snapshot.get(own))
+            && doorways.follow(&mut self.world, tick, own)
+        {
+            snapshot = self.world.snapshot();
+        }
+        Framed {
+            spot: self.spot(),
+            snapshot: Arc::new(snapshot),
+        }
+    }
+
+    /// One tick with no snapshot made. Returns the state of `own` after it.
+    fn advance(
+        &mut self,
+        tick: u64,
+        input: &TickInput,
+        msec: u32,
+        own: Option<SimId>,
+    ) -> Option<EntityState> {
+        self.world
+            .advance_only(tick, input, msec, StepReason::Predict);
+        let state = self.world.entity_state(own?)?;
+        if let Some(doorways) = &mut self.doorways
+            && doorways.follow(&mut self.world, tick, &state)
+        {
+            return self.world.entity_state(state.id);
+        }
+        Some(state)
+    }
+
+    /// The worlds in it, for later rewinds.
+    pub fn into_worlds(self) -> Spares {
+        let mut worlds = vec![self.world];
+        if let Some(doorways) = self.doorways {
+            worlds.extend(doorways.rooms.into_iter().filter_map(|room| room.left));
+            worlds.extend(doorways.spares);
+        }
+        worlds
+    }
+}
+
+/// This seat's body after a predicted tick, and what else of that tick is
+/// compared with the host's snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OwnTick {
+    pub tick: u64,
+    pub spot: Spot,
+    pub state: EntityState,
+    pub bolts: Bolts,
+    /// The hash of the body's rows of mod components that prediction writes.
+    pub components: u64,
+}
+
+impl OwnTick {
+    /// None when the snapshot does not have `own`. `mods` are the mods whose
+    /// components prediction writes.
+    pub fn of(made: &Framed, own: Option<SimId>, mods: &[String]) -> Option<OwnTick> {
+        let Framed { spot, snapshot } = made;
+        let state = *snapshot.get(own?)?;
+        Some(OwnTick {
+            tick: snapshot.tick,
+            spot: *spot,
+            bolts: Bolts::of(snapshot),
+            components: sim::components::hash_entity_sections(
+                &snapshot.mod_components,
+                state.id,
+                mods,
+            ),
+            state,
+        })
+    }
+}
+
 /// A rewind to make.
 pub(super) struct Job {
     /// The world it is for (`Play::generation`).
     pub generation: u64,
-    pub base: Arc<Snapshot>,
+    pub base: Framed,
     pub level: Level,
     /// Runtime rulebook used when rebuilding fallback prediction worlds.
     pub rules: Arc<sim::RuleBook>,
+    /// The doorways around this seat's body, in a session with several active
+    /// cells. The rewind then begins with what is near the body in `base`.
+    pub doorways: Option<Box<Doorways>>,
     /// What the world it replaces worked out (`SimWorld::worked_out`),
     /// when that world was home.
     pub worked: Option<WorkedOut>,
-    /// Recycled allocation from the previously replaced prediction world.
-    pub spare: Option<Box<SimWorld>>,
+    /// Recycled allocations of the prediction worlds replaced before.
+    pub spares: Spares,
     pub seat: Seat,
     /// This seat's body in `base`.
     pub own_id: Option<SimId>,
@@ -124,36 +227,40 @@ pub(super) struct Job {
 /// A rewind made.
 pub(super) struct Done {
     pub generation: u64,
-    pub base: Arc<Snapshot>,
+    pub base: Framed,
     pub others: TickInput,
     pub own_id: Option<SimId>,
-    pub world: Box<SimWorld>,
+    pub live: Live,
     /// The tick the world stands at: `to`, or the base's when it was newer.
     pub made: u64,
-    /// This seat's body, the bolts, and the predicted-component hash at each tick stepped.
-    pub history: Vec<(u64, EntityState, Bolts, u64)>,
+    /// This seat's body at each tick stepped.
+    pub history: Vec<OwnTick>,
     /// The ticks from `full_from` on, in order.
-    pub snapshots: Vec<Arc<Snapshot>>,
+    pub snapshots: Vec<Framed>,
 }
 
 /// Makes `job`: `None` when the snapshot does not restore in its level.
-pub(super) fn run(job: Job) -> Option<Done> {
+pub(super) fn run(mut job: Job) -> Option<Done> {
     #[cfg(feature = "probes")]
     assert!(!job.die, "a rewind's thread dies (the probes asked)");
-    let mut world = match job.spare {
-        Some(mut world) => {
-            if world.restore_from(&job.base, &job.level).is_ok() {
-                *world
-            } else {
-                SimWorld::from_snapshot_with_rules(&job.base, job.level, job.rules).ok()?
-            }
+    let world = match &mut job.doorways {
+        Some(doorways) => {
+            doorways.spares = job.spares;
+            doorways.begin()?
         }
-        None => SimWorld::from_snapshot_with_rules(&job.base, job.level, job.rules).ok()?,
+        None => {
+            let base = &job.base.snapshot;
+            world_of(base, &job.level, &job.rules, &mut job.spares)?
+        }
+    };
+    let mut live = Live {
+        world,
+        doorways: job.doorways,
     };
     if let Some(worked) = job.worked {
-        world.use_worked_out(worked);
+        live.world.use_worked_out(worked);
     }
-    let base = job.base.tick;
+    let base = job.base.snapshot.tick;
     let made = job.to.max(base);
     let own = |tick: u64| {
         job.own
@@ -167,30 +274,22 @@ pub(super) fn run(job: Job) -> Option<Done> {
         let input = tick_input(&job.others, job.seat, own(tick));
         let msec = job.rate.msec(tick);
         if tick >= job.full_from {
-            let snapshot = step(&mut world, tick, &input, msec, StepReason::Predict);
-            if let Some(id) = job.own_id
-                && let Some(entity) = snapshot.get(id)
-            {
-                let comp_hash = sim::components::hash_entity_sections(
-                    &snapshot.mod_components,
-                    id,
+            let stepped = live.step(tick, &input, msec);
+            let own = OwnTick::of(&stepped, job.own_id, &job.predicted_motion_mods);
+            history.extend(own);
+            snapshots.push(stepped);
+        } else if let Some(state) = live.advance(tick, &input, msec, job.own_id) {
+            history.push(OwnTick {
+                tick,
+                spot: live.spot(),
+                bolts: Bolts::of_world(&mut live.world),
+                components: sim::components::hash_entity_all_peers(
+                    live.world.mod_components(),
+                    state.id,
                     &job.predicted_motion_mods,
-                );
-                history.push((tick, *entity, Bolts::of(&snapshot), comp_hash));
-            }
-            snapshots.push(Arc::new(snapshot));
-        } else {
-            world.advance_only(tick, &input, msec, StepReason::Predict);
-            if let Some(id) = job.own_id
-                && let Some(entity) = world.entity_state(id)
-            {
-                let comp_hash = sim::components::hash_entity_all_peers(
-                    world.mod_components(),
-                    id,
-                    &job.predicted_motion_mods,
-                );
-                history.push((tick, entity, Bolts::of_world(&mut world), comp_hash));
-            }
+                ),
+                state,
+            });
         }
     }
     Some(Done {
@@ -198,7 +297,7 @@ pub(super) fn run(job: Job) -> Option<Done> {
         base: job.base,
         others: job.others,
         own_id: job.own_id,
-        world: Box::new(world),
+        live,
         made,
         history,
         snapshots,
@@ -209,7 +308,7 @@ pub(super) fn run(job: Job) -> Option<Done> {
 /// its input and length.
 pub(super) struct Steps {
     pub generation: u64,
-    pub world: Box<SimWorld>,
+    pub live: Live,
     pub ticks: Vec<(u64, TickInput, u32)>,
     /// As `Job::die`.
     #[cfg(feature = "probes")]
@@ -220,21 +319,19 @@ pub(super) struct Steps {
 /// draws and follows every one).
 pub(super) struct Stepped {
     pub generation: u64,
-    pub world: Box<SimWorld>,
-    pub snapshots: Vec<Snapshot>,
+    pub live: Live,
+    pub snapshots: Vec<Framed>,
 }
 
 fn step_all(mut job: Steps) -> Stepped {
     #[cfg(feature = "probes")]
     assert!(!job.die, "a step thread dies (the probes asked)");
-    let snapshots = job
-        .ticks
-        .iter()
-        .map(|(tick, input, msec)| step(&mut job.world, *tick, input, *msec, StepReason::Predict))
+    let snapshots = (job.ticks.iter())
+        .map(|(tick, input, msec)| job.live.step(*tick, input, *msec))
         .collect();
     Stepped {
         generation: job.generation,
-        world: job.world,
+        live: job.live,
         snapshots,
     }
 }
@@ -366,6 +463,10 @@ impl Beside {
     }
 }
 
+/// The most worlds kept for later rewinds: one for the cell with this seat's
+/// body, and one for the cell behind a doorway.
+const MOST_SPARES: usize = 2;
+
 /// Where a client's rewinds run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RebaseOn {
@@ -383,7 +484,8 @@ pub(super) struct Rebaser {
     /// The job given and not landed yet.
     busy: bool,
     ready: Option<Option<Done>>,
-    spare: Option<Box<SimWorld>>,
+    /// At most `MOST_SPARES`.
+    spares: Spares,
     thread: Option<Worker<(u64, Job), Option<Done>>>,
     signal: WaitSignal,
     seq: u64,
@@ -398,7 +500,7 @@ impl Rebaser {
             on,
             busy: false,
             ready: None,
-            spare: None,
+            spares: Vec::new(),
             thread: None,
             signal: WaitSignal::new(),
             seq: 0,
@@ -406,12 +508,14 @@ impl Rebaser {
         }
     }
 
-    pub fn give_spare(&mut self, world: Box<SimWorld>) {
-        self.spare = Some(world);
+    /// Keeps the worlds of `old` for later rewinds.
+    pub fn give_spares(&mut self, old: Live) {
+        self.spares.extend(old.into_worlds());
+        self.spares.truncate(MOST_SPARES);
     }
 
-    pub fn take_spare(&mut self) -> Option<Box<SimWorld>> {
-        self.spare.take()
+    pub fn take_spares(&mut self) -> Spares {
+        std::mem::take(&mut self.spares)
     }
 
     /// A job is under way or its result not taken yet.

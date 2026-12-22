@@ -21,6 +21,7 @@ use net::session::cells_msg::CellPlace;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
+use sim::combat::sheet::Sheet;
 use sim::interest::AddedInterest;
 use sim::{
     Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, RecordedCellLifecycle,
@@ -77,6 +78,8 @@ pub struct Setup {
     pub added: AddedInterest,
     /// The tick after which the origin of a cell moves, and by how many steps.
     pub moves: Vec<(u64, CellId, [i32; 3])>,
+    /// What each character begins with.
+    pub sheet: Sheet,
 }
 
 impl Setup {
@@ -102,6 +105,7 @@ impl Setup {
             cells,
             added: AddedInterest::default(),
             moves: Vec::new(),
+            sheet: WorldConfig::one_seat().sheet,
         }
     }
 
@@ -115,6 +119,7 @@ impl Setup {
             seats: self.seats,
             wanderers: planned.wanderers,
             spawn: SPAWN,
+            sheet: self.sheet,
             ..WorldConfig::one_seat()
         };
         let (begun, level) = (config(&self.cells[0]), self.cells[0].level.clone());

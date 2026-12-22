@@ -1,6 +1,7 @@
 //! The evidence for the host's loop: whole sessions with several active cells
 //! (`rig`), part of `kjk net probes`.
 
+mod ahead;
 mod changes;
 mod compared;
 mod drawn;
@@ -32,6 +33,7 @@ pub fn sessions() -> Vec<Session> {
         changes::SESSIONS,
         limits::SESSIONS,
         players::SESSIONS,
+        ahead::SESSIONS,
     ]
     .concat()
 }

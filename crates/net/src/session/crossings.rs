@@ -215,6 +215,13 @@ impl ClientCrossings {
         known.any(|(crossing, step)| crossing.entity == entity && *step == Step::Waits)
     }
 
+    /// The tick of the last known crossing of `entity` up to `tick`.
+    pub fn last(&self, entity: SimId, tick: u64) -> Option<u64> {
+        let known = self.known.values().map(|(crossing, _)| crossing);
+        let of = known.filter(|crossing| crossing.entity == entity && crossing.tick <= tick);
+        of.map(|crossing| crossing.tick).max()
+    }
+
     /// The crossings of `entity` in their order, and whether each is applied.
     fn of(&self, entity: SimId) -> Vec<(Crossing, bool)> {
         (self.known.values())

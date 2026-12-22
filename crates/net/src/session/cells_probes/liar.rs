@@ -5,9 +5,10 @@
 //! The host here sends one cell that runs, as an honest one would. Between its
 //! honest messages it sends others: one trick of a table, or random ones.
 
+use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
-use sim::{CellFrame, CellId, Command, Level, Seat, SimRng, TickInput};
+use sim::{CellFrame, CellId, Command, Level, Portal, PortalSpec, Seat, SimRng, TickInput};
 
 use super::viewer::{EPOCH, bytes_of};
 use super::{Sample, message, notice, sends::Running, snapshots};
@@ -30,6 +31,8 @@ const HOST: Peer = Peer::Local(0);
 const PLAYER: Peer = Peer::Local(1);
 /// The cell with the player's body.
 const HOME: CellId = CellId(1);
+/// The cell next to it.
+const OTHER: CellId = CellId(2);
 /// The tick at which the player joins.
 const FIRST: u64 = 100;
 /// The sends of a tape. The host sends every second tick.
@@ -88,6 +91,10 @@ struct Liar<'a> {
     client: Client,
     /// The client asks for a keyframe.
     asks: bool,
+    /// The doorways that are open for the player.
+    gates: Vec<u32>,
+    /// The cells that the client showed as the one with the character.
+    shown: BTreeSet<CellId>,
     ended: Option<Refusal>,
     /// The most that the client kept.
     most: Memory,
@@ -120,9 +127,11 @@ impl<'a> Liar<'a> {
             tape,
             at: 0,
             now,
-            link: Link::with_config(session.unwrap_or_default(), now, Config::loopback()),
+            link: Link::with_config(session.unwrap_or(0), now, Config::loopback()),
             client,
             asks: true,
+            gates: Vec::new(),
+            shown: BTreeSet::new(),
             ended: None,
             most: Memory::default(),
         };
@@ -158,7 +167,7 @@ impl<'a> Liar<'a> {
             adopt: false,
             tick,
             frame: CellFrame::at_mm(cell, [0; 3]),
-            portals: Vec::new(),
+            portals: vec![everywhere()],
             level: None,
         }
     }
@@ -212,6 +221,19 @@ impl<'a> Liar<'a> {
         }
     }
 
+    /// Sends a second cell, which has the character too, and opens the doorway
+    /// that is everywhere.
+    fn open_everywhere(&mut self) {
+        let tick = self.tick();
+        self.prepare(OTHER, true);
+        self.activate(self.activation(OTHER, 2, tick));
+        let mut there = Running::new(OTHER.0, 4);
+        there.stand(tick);
+        let bytes = bytes_of(&there.state, None, &mut RowCache::default());
+        self.parts(OTHER, 2, tick, &bytes);
+        self.gates = vec![1];
+    }
+
     /// Makes the next honest send. Two frames of the client follow.
     fn turn(&mut self) {
         let Some(sent) = self.tape.0.get(self.at) else {
@@ -220,7 +242,11 @@ impl<'a> Liar<'a> {
         self.at += 1;
         match self.asks {
             true => self.parts(HOME, EPOCH, sent.tick, &sent.keyframe),
-            false => self.change(&universe(sent.tick), EPOCH, &sent.change),
+            false => {
+                let gates = self.gates.clone();
+                let universe = universe(sent.tick);
+                self.change(&UniversePart { gates, ..universe }, EPOCH, &sent.change);
+            }
         }
         self.exchange();
         self.exchange();
@@ -248,7 +274,8 @@ impl<'a> Liar<'a> {
                 _ => {}
             }
         }
-        self.client.frame(now, Command::default());
+        let frame = self.client.frame(now, Command::default());
+        self.shown.extend(frame.and_then(|frame| frame.cell));
         while let Some((_, bytes)) = self.client.poll_transmit(now) {
             let Ok(received) = self.link.receive(now, &bytes) else {
                 continue;
@@ -273,6 +300,23 @@ impl<'a> Liar<'a> {
     }
 }
 
+/// A doorway from the home cell to another one. The character is in it wherever
+/// it is.
+fn everywhere() -> Portal {
+    let [min, max] = [[-1e6; 3], [1e6; 3]];
+    Portal::new(PortalSpec {
+        id: 1,
+        cell_a: HOME,
+        cell_b: OTHER,
+        a_to_b_min_units: min,
+        a_to_b_max_units: max,
+        b_to_a_min_units: min,
+        b_to_a_max_units: max,
+        band_half_depth_units: 160.0,
+        open: true,
+    })
+}
+
 /// What an honest host says of the whole session.
 fn universe(tick: u64) -> UniversePart {
     UniversePart {
@@ -294,9 +338,14 @@ enum Then {
     Counts(fn(&ClientStats) -> u64),
     /// It plays on.
     PlaysOn,
+    /// It plays on, and shows the character in this cell for a while.
+    Shows(CellId),
 }
 
-const TRICKS: &[(&str, fn(&mut Liar<'_>), Then)] = &[
+/// What a trick is called, what the host does, and what the client does then.
+type Trick = (&'static str, fn(&mut Liar<'_>), Then);
+
+const TRICKS: &[Trick] = &[
     (
         "an activation in the year 2300",
         |liar| liar.activate(liar.activation(CellId(2), 2, 1 << 41)),
@@ -441,6 +490,11 @@ const TRICKS: &[(&str, fn(&mut Liar<'_>), Then)] = &[
         },
         Then::PlaysOn,
     ),
+    (
+        "a doorway round everything, and the character on both sides of it",
+        |liar| liar.open_everywhere(),
+        Then::Shows(OTHER),
+    ),
 ];
 
 fn tricks(probes: &mut Probes, tape: &Tape) {
@@ -458,6 +512,7 @@ fn tricks(probes: &mut Probes, tape: &Tape) {
             Then::Ends => matches!(liar.ended, Some(Refusal::Kicked(_))),
             Then::Counts(count) => count(&stats) > count(&before) && liar.goes_on(),
             Then::PlaysOn => liar.goes_on(),
+            Then::Shows(cell) => liar.goes_on() && liar.shown.contains(cell),
         };
         if !honest || !right {
             let (ended, last) = (&liar.ended, liar.tick());
@@ -565,6 +620,9 @@ fn random_lies(probes: &mut Probes, tape: &Tape) {
         let mut rng = SimRng::new(83, session);
         let played = quietly(AssertUnwindSafe(|| {
             let mut liar = Liar::new(tape);
+            if session % 2 == 0 {
+                liar.open_everywhere();
+            }
             let mut told = 0;
             while liar.ended.is_none() && liar.at < SENDS {
                 for _ in 0..rng.below(3) {
