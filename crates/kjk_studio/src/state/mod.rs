@@ -360,6 +360,7 @@ pub struct EditorState {
     /// Whether the Sky window is shown, and its changes (`sky`).
     pub(crate) show_sky: bool,
     pub(crate) sky_draft: Option<crate::sky::SkyDraft>,
+    pub(crate) sky_lanes: crate::sky::lanes::Chosen,
     pub(crate) suns_now: kjk_game::sky_now::Suns,
     /// Why each of the project's scripts did not compile at the last save,
     /// by name, and how many times they have been compiled, so the script
@@ -682,6 +683,7 @@ impl EditorState {
             show_levels: false,
             show_sky: false,
             sky_draft: None,
+            sky_lanes: Default::default(),
             suns_now: Default::default(),
             script_errors: BTreeMap::new(),
             bake_misfit: None,
