@@ -704,6 +704,7 @@ pub fn install(
     app.insert_resource(SceneSwap {
         generation: 0,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: level.clone(),
         scene: false,
@@ -1034,6 +1035,7 @@ pub(crate) fn advance(
                 *swap = SceneSwap {
                     generation: 1,
                     session_generation: joined.session_generation,
+                    cell_rev: swap.cell_rev,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
@@ -1169,6 +1171,7 @@ pub(crate) fn advance(
                 *swap = SceneSwap {
                     generation: joined.generation,
                     session_generation: joined.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: joined.level.clone(),
                     scene,

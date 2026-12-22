@@ -1188,8 +1188,13 @@ fn locals_go_with_the_companion() -> Result<String, String> {
     const COUNTED: i32 = 42;
     let (mut world, level, standing) = switch_world(1, false)?;
     let mut state = world.script_state().clone();
-    state.locals.insert((standing.0, 0, SAID), 1);
-    state.locals.insert((standing.0, 1, COUNT), COUNTED);
+    state
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(standing.0), 0, SAID), 1);
+    state.locals.insert(
+        (crate::LocalOwnerKey::Entity(standing.0), 1, COUNT),
+        COUNTED,
+    );
     world.set_script_state(state);
     run(&mut world, 1, 0);
     world
@@ -1210,7 +1215,9 @@ fn locals_go_with_the_companion() -> Result<String, String> {
     let made = remake(&mut world, standing.0).ok_or("no companion made")?;
     let made_has = locals(&world, made);
     let mut state = world.script_state().clone();
-    state.locals.insert((made, 0, SAID_LATER), 1);
+    state
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(made), 0, SAID_LATER), 1);
     world.set_script_state(state);
     let again = remake(&mut world, made).ok_or("no companion made again")?;
     let first = vec![(0, SAID, 1), (1, COUNT, COUNTED)];

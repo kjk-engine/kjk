@@ -963,7 +963,11 @@ fn objects_check() -> Result<String, String> {
     let shown = read.iter().any(|notice| {
         matches!(notice, Notice::Show(Screen::Datapad { template }) if template == "qu_fakewill")
     });
-    let marked = world.script_state().locals.get(&(id, 0, 94)) == Some(&1);
+    let marked = world
+        .script_state()
+        .locals
+        .get(&(crate::LocalOwnerKey::Entity(id), 0, 94))
+        == Some(&1);
     check(
         gate == Some(0) && sound == Some([1.0, 2.0, 3.0]) && pitch == ["0.25"] && shown && marked,
         format!(

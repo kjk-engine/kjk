@@ -173,6 +173,8 @@ pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
+#[cfg(feature = "probes")]
+pub mod m4_stream_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "checks")]
@@ -206,6 +208,7 @@ pub mod play_view;
 mod power_fx;
 pub mod preload;
 pub mod prepasses;
+pub mod presented_universe;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
 pub mod profile;
@@ -221,6 +224,7 @@ pub mod screens;
 pub mod scripted_input;
 pub mod splash;
 pub mod stream_loader;
+pub mod stream_policy;
 #[cfg(feature = "probes")]
 pub mod stream_probes;
 pub mod sun;
@@ -229,6 +233,7 @@ pub mod surroundings;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
+pub mod universe_worker;
 pub mod view_mods;
 pub mod vram_pool;
 pub mod water_sdf;

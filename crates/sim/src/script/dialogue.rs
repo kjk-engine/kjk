@@ -525,6 +525,130 @@ pub struct Talk {
     pub picked: Option<PickedReply>,
 }
 
+/// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCampaign {
+    pub tokens: BTreeMap<i32, String>,
+    pub next: u32,
+    pub heard: BTreeMap<u32, u8>,
+    pub quiet: BTreeSet<u8>,
+    pub screens: BTreeSet<u8>,
+    pub hide_replies: bool,
+}
+
+/// Per-cell fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCell {
+    pub conversations: Vec<Conversation>,
+    pub asked: Vec<Start>,
+    pub barks: Vec<Bark>,
+    pub(super) running: Option<ObjectId>,
+    pub(super) current: Option<u32>,
+    pub(super) user: Option<ObjectId>,
+    pub(super) ending: Option<ObjectId>,
+    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub(super) missed_script: BTreeMap<u32, String>,
+    pub(crate) hurt: Vec<ObjectId>,
+    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub picked: Option<PickedReply>,
+}
+
+impl Talk {
+    /// Exhaustively splits [`Talk`] into its campaign-global and per-cell halves.
+    pub fn split_campaign_cell(self) -> (TalkCampaign, TalkCell) {
+        let Talk {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = self;
+        (
+            TalkCampaign {
+                tokens,
+                next,
+                heard,
+                quiet,
+                screens,
+                hide_replies,
+            },
+            TalkCell {
+                conversations,
+                asked,
+                barks,
+                running,
+                current,
+                user,
+                ending,
+                pending_entry,
+                missed_script,
+                hurt,
+                released,
+                picked,
+            },
+        )
+    }
+
+    /// Rejoins [`TalkCampaign`] and [`TalkCell`] losslessly into [`Talk`].
+    pub fn join_campaign_cell(campaign: TalkCampaign, cell: TalkCell) -> Self {
+        let TalkCampaign {
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+        } = campaign;
+        let TalkCell {
+            conversations,
+            asked,
+            barks,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = cell;
+        Self {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        }
+    }
+}
+
 /// Why a seat let go of the body it drove (`world::drivers`), for the
 /// conversation that body stands in (R12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

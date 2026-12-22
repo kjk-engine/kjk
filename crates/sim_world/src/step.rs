@@ -26,7 +26,7 @@ pub enum StepReason {
 }
 
 /// The step's tick, elapsed time, step length, and execution reason.
-#[derive(Resource)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Clock {
     pub tick: u64,
     pub time_ms: u64,

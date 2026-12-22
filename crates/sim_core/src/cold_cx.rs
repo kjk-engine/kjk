@@ -197,12 +197,15 @@ impl KvNamespaceSpec {
 }
 
 /// Authority-only deferred event persisted across ticks in `Snapshot` and
-/// covered by `Snapshot::authority_hash()` (used by PR 4.5 `ModEventBus`).
+/// covered by `Snapshot::authority_hash()` (used by PR 4.5 `ModEventBus` & Seam 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredModEvent {
     pub emitter_mod_index: u32,
     pub emitter_priority: i32,
     pub sequence: u32,
+    pub tick: u64,
+    pub cell: crate::CellId,
+    pub actors: [Option<SimId>; 2],
     pub topic: String,
     pub payload: Vec<u8>,
 }
@@ -455,6 +458,46 @@ impl<'a> ColdCx<'a> {
             emitter_mod_index: self.mod_index,
             emitter_priority: self.priority,
             sequence: seq,
+            tick: 0,
+            cell: crate::CellId::ROOT,
+            actors: [None, None],
+            topic,
+            payload,
+        });
+        self.undo.push(ColdUndoEntry::EventPushed);
+        Ok(())
+    }
+
+    /// Emits a Seam 6 cell- and actor-qualified deferred event (`PR 4.0b`).
+    pub fn emit_event_in(
+        &mut self,
+        tick: u64,
+        cell: crate::CellId,
+        actors: [Option<SimId>; 2],
+        topic: String,
+        payload: Vec<u8>,
+    ) -> Result<(), String> {
+        if topic.is_empty() || topic.len() > MAX_EVENT_TOPIC_BYTES {
+            return Err(format!(
+                "event topic length {} outside 1..={MAX_EVENT_TOPIC_BYTES}",
+                topic.len()
+            ));
+        }
+        if payload.len() > MAX_EVENT_PAYLOAD_BYTES {
+            return Err(format!(
+                "event payload length {} exceeds {MAX_EVENT_PAYLOAD_BYTES}",
+                payload.len()
+            ));
+        }
+        let seq = self.event_seq;
+        self.event_seq = self.event_seq.saturating_add(1);
+        self.backend.push_event(DeferredModEvent {
+            emitter_mod_index: self.mod_index,
+            emitter_priority: self.priority,
+            sequence: seq,
+            tick,
+            cell,
+            actors,
             topic,
             payload,
         });

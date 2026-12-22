@@ -1,0 +1,11 @@
+# Milestone 4: World Streaming multi-cell sim runtime, Seam 5 save/replay,
+# Seam 6 event envelope, typed LocalOwnerKey, and cell-qualified targets/closures.
+
+[formats]
+snapshot = "Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`."
+save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash."
+replay = "multi-cell `Action::InCell`/`ActivateCell`/`DemoteCell` and optional universe stream."
+
+[migrations]
+snapshot = "old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`, `actors = [None, None]`"
+save = "old saves decode u32 `locals` keys into `LocalOwnerKey::Entity`/`LegacyHash` (resolving live item IDs), default `origin_cell = CellId(0)` and `location`/`place` cells to `CellId(0)`, and load as single-cell"

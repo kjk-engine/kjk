@@ -324,6 +324,9 @@ pub fn description() -> ModeDescription {
             local_index: COMP_PARTY,
             size: ComponentSize::Fixed(PARTY_BYTES as u16),
             sync: ComponentSync::AuthorityOnly,
+            // A module transition drops `Area` rows, which resets `enemy_seen` and
+            // `door_until_ms`. The row lives on the party member, so when that
+            // member walks through a portal into another cell, the row goes along.
             lifetime: ComponentLifetime::Area,
         })
         .with_pause_action_tags(&[

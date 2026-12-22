@@ -579,6 +579,7 @@ fn cast_shadows(
     globals: Query<(&GlobalTransform, &InheritedVisibility)>,
     nodes: Query<&GlobalTransform>,
     mut casters: ResMut<crate::shadows::Casters>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut plain: Local<BTreeMap<usize, Option<(Vec3, Vec3)>>>,
     mut last_rev: Local<u64>,
 ) {
@@ -606,12 +607,11 @@ fn cast_shadows(
             && let Some(doll_ref) = doll
             && let Some((solids, pos_nodes)) = view.cast.ragdolls.shadow_solids(id)
         {
-            let to_bevy = game_to_bevy();
             let mut by_island: Vec<(u8, Entity, Vec<Capsule>)> = Vec::new();
             for (island, orig_part, side, frame, solid) in solids {
                 let (a, b, radius) = crate::shadows::capsule_of(&solid);
-                let wa = to_bevy * frame.point(a);
-                let wb = to_bevy * frame.point(b);
+                let wa = crate::scene::to_bevy_world(frame.point(a), origin.as_deref());
+                let wb = crate::scene::to_bevy_world(frame.point(b), origin.as_deref());
                 let radius = radius * SHADOW_WIDER + SHADOW_WIDER_BY;
                 let capsule = (wa, wb, radius);
                 let caster_root = if island == 0 {
@@ -3014,9 +3014,13 @@ fn draw(
         Projection::Perspective(perspective) => Some(1.0 / (perspective.fov / 2.0).tan()),
         _ => None,
     });
-    view.close = view
-        .cast
-        .nearest(&view.history, target, (eye, sees.as_ref(), zoom), view.me);
+    view.close = view.cast.nearest(
+        &view.history,
+        target,
+        (eye, sees.as_ref(), zoom),
+        view.me,
+        origin.as_deref(),
+    );
     let shown_ms = view.render_ms;
     while view.render_ms + 1e-6 < target {
         let next = (view.render_ms + STEP_MS).min(target);

@@ -783,6 +783,7 @@ fn occlude_and_swap_probe() -> Result<String, String> {
         .insert_resource(SceneSwap {
             generation: 1,
             session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: sim::Level::arena(),
             scene: true,

@@ -459,7 +459,19 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
+    (
+        talking,
+        world_held,
+        made_walls,
+        rules,
+        rulebook,
+        hooks,
+        modes,
+        inputs,
+        personas,
+        party_view,
+        portal_neighbors,
+    ): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -469,6 +481,8 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<Res<sim_world::PortalNeighborView>>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -1632,12 +1646,32 @@ pub(super) fn think(
             .or(unmanned(avatar).then_some(super::LEADER_SEAT))
             .filter(|seat| led(*seat) != Some(id.0))
             .and_then(|seat| {
-                seen.iter().find(|entry| match led(seat) {
-                    Some(body) => entry.id == body,
-                    None => entry.seat == Some(seat),
-                })
-            })
-            .map(|entry| entry.ps);
+                seen.iter()
+                    .find(|entry| match led(seat) {
+                        Some(body) => entry.id == body,
+                        None => entry.seat == Some(seat),
+                    })
+                    .map(|entry| entry.ps)
+                    .or_else(|| {
+                        // Portal-aware companion follow (`PR 4.1b` / `H4` / `M4-10`):
+                        // when the leader crossed into an adjacent active cell, route
+                        // toward the connecting portal entry point so followers cross seamlessly.
+                        let pv = party_view.as_deref()?;
+                        let pn = portal_neighbors.as_deref()?;
+                        let leader_cell = match led(seat) {
+                            Some(body) => pv.entities.get(&body).map(|e| e.cell),
+                            None => pv.seat_cells.get(&seat).copied(),
+                        }?;
+                        let nbr = pn
+                            .neighbors
+                            .iter()
+                            .find(|n| n.neighbor_cell == leader_cell)?;
+                        let mut virtual_ps = *ps;
+                        virtual_ps.origin = nbr.portal_entry_units;
+                        virtual_ps.velocity = [0.0; 3];
+                        Some(virtual_ps)
+                    })
+            });
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });

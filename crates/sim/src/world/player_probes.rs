@@ -562,7 +562,11 @@ fn tell_player(asm: &mut script_ncs::probes::Asm) {
 /// The player's local number `TOLD`, as the probes' scripts left it.
 fn player_local(world: &SimWorld, me: Option<u32>) -> Option<i32> {
     let me = me?;
-    world.script_state().locals.get(&(me, 1, TOLD)).copied()
+    world
+        .script_state()
+        .locals
+        .get(&(crate::LocalOwnerKey::Entity(me), 1, TOLD))
+        .copied()
 }
 
 /// A class `AddMultiClass` gives counts at once: the same script's

@@ -38,6 +38,7 @@ pub mod portraits;
 pub mod recording_source;
 pub mod rows;
 mod sheets;
+mod sim_bounds;
 pub mod view_rig;
 pub mod workshop;
 
@@ -526,6 +527,7 @@ pub struct AreaCache {
     build_count: AtomicU64,
     imported: Option<Arc<imported::Imported>>,
     bakes: Option<Bakes>,
+    sim_bounds: sim_bounds::SimBoundsCache,
 }
 
 impl Default for AreaCache {
@@ -639,6 +641,7 @@ impl AreaCache {
             build_count: AtomicU64::new(0),
             imported: None,
             bakes: None,
+            sim_bounds: sim_bounds::SimBoundsCache::default(),
         }
     }
 
@@ -692,6 +695,7 @@ impl AreaCache {
         if let Ok(mut areas) = self.areas.lock() {
             areas.retain(|c| Arc::strong_count(&c.area.collision) > 1);
         }
+        self.sim_bounds.clear();
     }
 
     /// A cache whose plans take `imported` (the import step's products for
@@ -1079,7 +1083,7 @@ impl AreaCache {
             return Err(PlanError::Cancelled);
         }
         let module = request.module.as_str();
-        let ir = ModuleIr::build(module, source)
+        let ir = ModuleIr::build_for_sim(module, source)
             .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
         if rules::task_budget::is_cancelled() {
             return Err(PlanError::Cancelled);
@@ -1164,7 +1168,7 @@ pub fn placements(
     request: &Request,
 ) -> Result<(sim::module::ModuleData, usize), PlanError> {
     let module = request.module.as_str();
-    let ir = ModuleIr::build(module, source)
+    let ir = ModuleIr::build_for_sim(module, source)
         .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
     let area = entry_area(&ir, module)?;
     let talk = source.talk();
@@ -1267,7 +1271,7 @@ pub fn plan_with_additions(
     }
     let started = Instant::now();
     let module = request.module.as_str();
-    let ir = ModuleIr::build(module, source)
+    let ir = ModuleIr::build_for_sim(module, source)
         .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
     if rules::task_budget::is_cancelled() {
         return Err(PlanError::Cancelled);
@@ -1282,8 +1286,14 @@ pub fn plan_with_additions(
     let (mut data, overridden) =
         objects::module_data(&request.game, &ir, area, &links, talk.as_deref())
             .map_err(PlanError::Data)?;
-    doors::fill(source, &mut data, &ir.areas[area]);
-    let mut tables = sheets::Tables::new(source);
+    let bounds_ctx = cache.map(|c| sim_bounds::SimBoundsCtx {
+        cache: &c.sim_bounds,
+        bakes: c.bakes.as_ref(),
+        game: request.game.as_str(),
+        module,
+    });
+    doors::fill(source, &mut data, &ir.areas[area], bounds_ctx);
+    let mut tables = sheets::Tables::with_bounds(source, bounds_ctx);
     // The creature templates the module's creatures and the party and
     // scripts are made from. With the import step's products only the
     // module's own templates are read, and those that name an item the
@@ -1352,7 +1362,7 @@ pub fn plan_with_additions(
     }
     let run_scripts = || {
         let started = Instant::now();
-        let mut tables = sheets::Tables::new(source);
+        let mut tables = sheets::Tables::with_bounds(source, bounds_ctx);
         // The placeable templates scripts may make: the module's own
         // (a party's backpack, Kashyyyk's lift basket); the install's
         // shared ones its scripts name join once the library says which.
@@ -1377,7 +1387,12 @@ pub fn plan_with_additions(
         // (the galaxy map's travel), and the area's minigame's hooks.
         let minigame = area_ir.minigame.as_ref().map(|game| {
             let per_player_hp = encounters::per_player_hp(&changes);
-            minigame::rules(source, game, per_player_hp)
+            match bounds_ctx {
+                Some(ctx) => ctx.minigame(module, per_player_hp.to_bits(), || {
+                    minigame::rules(source, game, per_player_hp)
+                }),
+                None => minigame::rules(source, game, per_player_hp),
+            }
         });
         let made = || creatures.iter().chain(placeables.iter());
         let hooked: Vec<String> = made()
@@ -1412,6 +1427,7 @@ pub fn plan_with_additions(
                 (&spoken, &carried),
                 voices,
                 bakes.map(|bakes| (bakes, request)),
+                bounds_ctx,
             )
         };
         let mut library = gather(hooked.clone());

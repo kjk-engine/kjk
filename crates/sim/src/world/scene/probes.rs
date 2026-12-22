@@ -5680,6 +5680,7 @@ fn orphaned_fade_lifts_on_end() -> Found {
                 },
                 ai: true,
                 code: None,
+                origin_cell: crate::CellId::ROOT,
             },
             started_ms: None,
         });
@@ -5733,6 +5734,7 @@ fn delayed_story_work_holds_fade_on_end() -> Found {
             ai: false,
             code: None,
             bench: false,
+            origin_cell: crate::CellId::ROOT,
         });
     ground.cutscene()?;
     ground.idle(3000);
@@ -5798,6 +5800,7 @@ fn dropped_delayed_lifts_orphaned_fade() -> Found {
                 ai: false,
                 code: None,
                 bench: false,
+                origin_cell: crate::CellId::ROOT,
             });
         ground.idle(u64::from(LIFT_MS) + 200);
         let fade = ground.last.fade.ok_or("no fade")?;

@@ -412,7 +412,9 @@ impl Engine<'_> {
                 let template = self.state.items.get(&item.0).map(|i| i.template.clone());
                 match template {
                     Some(template) => {
-                        self.state.locals.insert((item.0, 0, DATAPAD_READ), 1);
+                        self.state
+                            .locals
+                            .insert((crate::LocalOwnerKey::Entity(item.0), 0, DATAPAD_READ), 1);
                         self.tell_all(Notice::Show(Screen::Datapad { template }))
                     }
                     None => Value::Int(0),
