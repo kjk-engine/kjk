@@ -3141,11 +3141,18 @@ pub fn probes() -> sim::probe::Checks {
     // `odyssey_fitted_lights.wesl`). All of it is kept up to full light. Above
     // that, more light never makes the character darker and never passes the
     // most. The numbers and the formula are read from the shaders themselves.
-    let source = |file: &str| {
-        std::fs::read_to_string(format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR")))
-            .unwrap_or_default()
+    let source =
+        |file: &str| std::fs::read_to_string(format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR")));
+    let (bindings, shader) = match (
+        source("odyssey_bindings.wesl"),
+        source("odyssey_fitted_lights.wesl"),
+    ) {
+        (Ok(bindings), Ok(shader)) => (bindings, shader),
+        (bindings, shader) => {
+            let why = format!("{:?} {:?}", bindings.err(), shader.err());
+            return vec![("the shaders of the lamps' light can be read", Err(why))];
+        }
     };
-    let bindings = source("odyssey_bindings.wesl");
     let number = |name: &str| -> f32 {
         (bindings.lines())
             .find_map(|line| line.strip_prefix(&format!("const {name}: f32 = ")))
@@ -3155,7 +3162,7 @@ pub fn probes() -> sim::probe::Checks {
     let (full, most) = (number("CHAR_LAMPS_FULL"), number("CHAR_LAMPS_MOST"));
     let formula =
         "return (CHAR_LAMPS_FULL + room * (1.0 - exp((CHAR_LAMPS_FULL - level) / room))) / level;";
-    let same_formula = source("odyssey_fitted_lights.wesl").contains(formula);
+    let same_formula = shader.contains(formula);
     let shown = |level: f32| {
         if level <= full {
             level

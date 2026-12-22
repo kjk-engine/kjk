@@ -179,6 +179,9 @@ fn detail_bake(
         if let Some(most) = plan.entry.most {
             bake.arg("--most").arg(most.to_string());
         }
+        if let Some(most) = plan.entry.models_most {
+            bake.arg("--models-most").arg(most.to_string());
+        }
         if let Some(floor) = plan.entry.floor {
             bake.arg("--floor").arg(floor.to_string());
         }

@@ -16,11 +16,12 @@
 # for each room), and the bake under bake/<label>.
 # KJK_BAKE_SUN, where it is set, is the area's sun for detail-bake's --sun,
 # and KJK_BAKE_SKYLIGHTS its skylights for --skylights. KJK_BAKE_EVEN is
-# the module's other flags: --no-even, --fill-stored, --least and --most.
+# the module's other flags: --no-even, --fill-stored, --least, --most and
+# --models-most.
 # bake.sh sets it from data/lights/bake.toml.
 # The bake has the placeables block rays and lights them at their vertices
 # (--placeables --placeable-light), as canon/canon.sh does.
-[ $# -eq 6 ] || [ $# -eq 7 ] || { sed -n '2,22p' "$0"; exit 2; }
+[ $# -eq 6 ] || [ $# -eq 7 ] || { sed -n '2,23p' "$0"; exit 2; }
 . "$(dirname "$0")/bake-env.sh" "$1"
 module=$2 game=$3 label=$4
 cd "$HERE" || exit 1

@@ -85,6 +85,10 @@ pub struct BakeEntry {
     /// `--most`), where the entry sets them.
     pub least: Option<f32>,
     pub most: Option<f32>,
+    /// The most a room's lamps are scaled by in the light that characters,
+    /// doors and placeables take (`models_most`, `--models-most`), where the
+    /// entry sets it.
+    pub models_most: Option<f32>,
     /// The least share of its stored linear light each texel of a baked
     /// lightmap shows in the game (`floor`, `--floor`). The bake then
     /// writes `floor.txt` beside its lightmaps.
@@ -177,6 +181,7 @@ pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
         fill_stored: text("fill").as_deref() == Some("stored"),
         least: number("least"),
         most: number("most"),
+        models_most: number("models_most"),
         floor: number("floor"),
         every_room: flag("every_room"),
         stored_backdrop: text("backdrop").as_deref() == Some("stored"),
