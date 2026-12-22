@@ -22,8 +22,8 @@
 //!   `AssetEvent::Modified` immediately invalidates its pool entry, and the
 //!   pool is bypassed whenever `KeepSceneTexturePixels` is present.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
 
 use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::prelude::*;
@@ -111,6 +111,50 @@ pub fn record_mutated_image_asset(id: AssetId<Image>) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(id);
+}
+
+/// The most images whose key [`record_unpooled_image`] keeps. One area makes
+/// a few hundred, and only the current area's images are ever reduced.
+const UNPOOLED_KEPT: usize = 4096;
+
+/// The keys of material images made outside the pool, oldest first.
+#[derive(Default)]
+struct UnpooledKeys {
+    keys: HashMap<AssetId<Image>, TexturePoolKey>,
+    order: VecDeque<AssetId<Image>>,
+}
+
+static UNPOOLED_KEYS: LazyLock<Mutex<UnpooledKeys>> = LazyLock::new(Mutex::default);
+
+/// Records the key of the material image `id`, which `SharedImages` made or
+/// handed out without the pool knowing it. A texture too large to stage is
+/// made this way. When the renderer draws such an image smaller, the video
+/// memory pressure system needs its key to make it whole again.
+pub fn record_unpooled_image(id: AssetId<Image>, key: TexturePoolKey) {
+    let mut kept = UNPOOLED_KEYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.keys.insert(id, key).is_none() {
+        kept.order.push_back(id);
+    }
+    while kept.order.len() > UNPOOLED_KEPT {
+        if let Some(oldest) = kept.order.pop_front() {
+            kept.keys.remove(&oldest);
+        }
+    }
+}
+
+/// The key of the image `id`: the pool's when the pool knows the image, else
+/// the one [`record_unpooled_image`] kept.
+pub fn image_key(pool: &AssetTexturePool, id: AssetId<Image>) -> Option<TexturePoolKey> {
+    pool.key_of(id).cloned().or_else(|| {
+        UNPOOLED_KEYS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys
+            .get(&id)
+            .cloned()
+    })
 }
 
 fn drain_mutated_image_assets() -> Vec<AssetId<Image>> {

@@ -29,7 +29,7 @@ use kjk_game::sim_host::SceneSwap;
 use kjk_game::video_memory::{self, Pressure};
 use kjk_game::vram_pool::{
     AssetTexturePool, CellVramLedger, ImageBuilder, StreamSlot, TexturePoolKey, TextureProvenance,
-    image_vram_bytes,
+    image_key, image_vram_bytes,
 };
 use vfs::resolver::{LocationCacheKey, Resolver};
 
@@ -159,8 +159,8 @@ pub fn note_reduced(
             .asset_bytes(texture.id)
             .unwrap_or(texture.bytes as usize);
         ledger.update_asset_bytes(texture.id, texture.bytes as usize);
-        if let Some(key) = pool.key_of(texture.id) {
-            keys.0.insert(texture.id, key.clone());
+        if let Some(key) = image_key(pool, texture.id) {
+            keys.0.insert(texture.id, key);
         }
         pool.invalidate_asset(texture.id);
         let entry = list.0.entry(texture.id).or_insert(ReducedTexture {
@@ -356,7 +356,7 @@ impl Textures<'_> {
             .collect();
         candidates.sort_unstable_by_key(|&(bytes, _)| std::cmp::Reverse(bytes));
         for (bytes, id) in candidates {
-            let Some(key) = self.keys.0.get(&id).or_else(|| pool.key_of(id)).cloned() else {
+            let Some(key) = (self.keys.0.get(&id).cloned()).or_else(|| image_key(pool, id)) else {
                 continue;
             };
             let dropped = self.reduced.0.get(&id).map_or(0, |entry| entry.dropped) + 1;
@@ -627,25 +627,31 @@ fn free_order_probe() -> Result<String, String> {
 
 /// A texture the renderer made smaller is counted at its new size in the
 /// ledger, leaves the texture pool so that no other cell reuses it, and
-/// keeps its pool key, so that it can be made whole again.
+/// keeps its pool key, so that it can be made whole again. A texture that
+/// the scene made outside the pool, as it makes a texture too large to
+/// stage, keeps its key too.
 #[cfg(feature = "probes")]
 fn reduced_probe() -> Result<String, String> {
     let mut images = Assets::<Image>::default();
     let mut pool = AssetTexturePool::default();
     let mut ledger = CellVramLedger::default();
-    let handle = images.add(Image::default());
-    let id = handle.id();
+    let id = images.add(Image::default()).id();
     pool.register_live(probe_key(7), id, 64 * MIB);
     ledger.record_slot_texture(StreamSlot(1), id, 64 * MIB);
+    let shared = kjk_game::scene::SharedImages::default();
+    shared.set_provenance("vram_probe_8", TextureProvenance::Synthetic(8));
+    let texture = crate::m2_stream_probes::make_rgba_tex(64, 64, [9, 9, 9, 255], false);
+    let unpooled = shared.image("vram_probe_8", &texture, &mut images).id();
     let mut list = ReducedTextures::default();
     let mut keys = ReducedKeys::default();
+    let reduced = |id| video_memory::Reduced {
+        id,
+        size: UVec2::splat(2048),
+        bytes: 16 * MIB as u64,
+        dropped: 1,
+    };
     note_reduced(
-        [video_memory::Reduced {
-            id,
-            size: UVec2::splat(2048),
-            bytes: 16 * MIB as u64,
-            dropped: 1,
-        }],
+        [reduced(id), reduced(unpooled)],
         &mut list,
         &mut keys,
         &mut pool,
@@ -655,14 +661,16 @@ fn reduced_probe() -> Result<String, String> {
     let entry = list.0.get(&id).copied();
     let in_pool = pool.key_of(id).is_some();
     let kept_key = keys.0.get(&id) == Some(&probe_key(7));
+    let unpooled_key = keys.0.get(&unpooled).map(|key| key.name.clone());
     sim::probe::check(
         counted == Some(16)
             && entry.is_some_and(|entry| entry.full_bytes == 64 * MIB && entry.dropped == 1)
             && !in_pool
-            && kept_key,
+            && kept_key
+            && unpooled_key.as_deref() == Some("vram_probe_8"),
         format!(
             "ledger MiB {counted:?} (wanted 16), listed {entry:?}, still in the pool {in_pool}, \
-             key kept {kept_key}"
+             key kept {kept_key}, key of the texture made outside the pool {unpooled_key:?}"
         ),
     )
 }
