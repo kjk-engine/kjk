@@ -4,7 +4,7 @@
 // canvas's update pass (`ground_canvas.wesl`) runs the same functions, so the
 // canvas cannot drift from what the floor draws.
 
-@if(SAND_RELIEF) import kjk::sand_switches::{STORED_RISE, STORED_SLOPES};
+@if(SAND_RELIEF) import kjk::sand_switches::{STORED_NOISE, STORED_RISE, STORED_SLOPES};
 
 @if(GROUND_LAYERS) {
 // `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
@@ -162,6 +162,10 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // The raised swells (`sand_rise`) over the whole ground that they reach, in
 // game X and Y: their height in metres, then `sand_rise_slope`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(82) var sand_rises: texture_2d<f32>;
+// The random value of each cell of the two noises, `ground_hash` in x and
+// `sand_hash` in y, for the cells from -512 to 511. Farther out they repeat.
+@group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_cells: texture_2d<f32>;
+const SAND_CELLS: f32 = 1024.0;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -174,6 +178,12 @@ fn ground_value_noise(p: vec2<f32>) -> f32 {
     let cell = floor(p);
     let f = p - cell;
     let u = f * f * (3.0 - 2.0 * f);
+@if(SAND_RELIEF) {
+    if STORED_NOISE {
+        let h = textureGather(0, sand_cells, ground_surface_sampler, (cell + 1.0) / SAND_CELLS);
+        return mix(mix(h.w, h.z, u.x), mix(h.x, h.y, u.x), u.y);
+    }
+}
     let at = vec2<i32>(cell);
     let a = ground_hash(at);
     let b = ground_hash(at + vec2<i32>(1, 0));
@@ -358,6 +368,14 @@ fn sand_noise(p: vec2<f32>) -> f32 {
     // Hash four neighbouring cells before interpolation. The fractional
     // part is taken before the products so millimetre cells stay distinct.
     let cell = floor(p);
+@if(SAND_RELIEF) {
+    if STORED_NOISE {
+        let kept = textureGather(1, sand_cells, ground_surface_sampler, (cell + 1.0) / SAND_CELLS);
+        let part = p - cell;
+        let ease = part * part * (3.0 - 2.0 * part);
+        return mix(mix(kept.w, kept.z, ease.x), mix(kept.x, kept.y, ease.x), ease.y);
+    }
+}
     let xy = fract(cell.xyxy * vec4<f32>(0.1031, 0.0973, 0.1031, 0.0973)
         + vec4<f32>(0.0, 0.0, 0.1031, 0.0973));
     let x = xy.xzxz;
@@ -366,6 +384,12 @@ fn sand_noise(p: vec2<f32>) -> f32 {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
+}
+
+// The random value of one cell of `sand_noise`.
+fn sand_hash(cell: vec2<f32>) -> f32 {
+    let at = fract(cell * vec2<f32>(0.1031, 0.0973));
+    return fract((at.x + 17.73) * (at.y + 31.32) * (at.x + at.y + 1.71));
 }
 
 fn sand_bands(p: vec2<f32>, width: f32) -> vec4<f32> {

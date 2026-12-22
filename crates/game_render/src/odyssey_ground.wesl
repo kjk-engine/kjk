@@ -455,7 +455,9 @@ fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let path = clamp(-dot(eye.xz,sun.xz)/max(0.001,length(eye.xz)*length(sun.xz)),0.0,1.0);
     let focus = pow(path,19.0);
     let projected = max(length(dx),length(dy));
-    if projected > 0.39 || incidence == 0.0 { return 0.0; }
+    let distance_m = distance(p,view.world_position.xz*vec2<f32>(1.0,-1.0));
+    // Under this focus the brightest cluster stays under a thousandth.
+    if projected > 0.39 || incidence == 0.0 || distance_m >= 22.0 || focus < 0.00001 { return 0.0; }
     let turn = mat2x2<f32>(vec2<f32>(0.6,0.8),vec2<f32>(-0.8,0.6));
     let near = quartz_cluster(p,dx,dy,n,h,139.0)
         + quartz_cluster(turn*p,turn*dx,turn*dy,n,h,65.0);
@@ -464,7 +466,6 @@ fn ground_sparkle(eye: vec3<f32>, sun: vec3<f32>, normal: vec3<f32>) -> f32 {
     let far = quartz_cluster(p,dx,dy,n,h,8.3)
         + quartz_cluster(turn*p,turn*dx,turn*dy,n,h,4.1);
     let clusters = near + middle + far*smoothstep(0.004,0.018,projected);
-    let distance_m = distance(p,view.world_position.xz*vec2<f32>(1.0,-1.0));
     let exposure = (0.42 + 0.58*smoothstep(0.65,0.99,n.y))
         * (1.0-smoothstep(10.0,22.0,distance_m));
     // Reduce only the outer tail, where a bright cluster can read

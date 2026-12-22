@@ -4,7 +4,7 @@
 // them through `sand_relief.wesl`.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::ground_compose::{SLOPE_RANGE, ground, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
+import kjk::ground_compose::{SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
 import kjk::sand_relief::{SUN_RANGE, SUN_TILT, sand_ripple};
 
 // Each sun's way in world space. w is 1 where there is such a sun.
@@ -47,6 +47,14 @@ fn draw_forms(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn draw_rises(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(sand_rise_exact(ground.sand_field.xy + (in.uv - 0.5) * 2.0 * ground.sand_rise[0].z), 0.0);
+}
+
+// The random values of the noises' cells.
+@fragment
+fn draw_cells(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let at = floor(in.position.xy);
+    let cell = select(at - SAND_CELLS, at, at < vec2<f32>(0.5 * SAND_CELLS));
+    return vec4<f32>(ground_hash(vec2<i32>(cell)), sand_hash(cell), 0.0, 0.0);
 }
 
 // The field's own height over `sand_layer.y` and its slope (`sand_deposit`),

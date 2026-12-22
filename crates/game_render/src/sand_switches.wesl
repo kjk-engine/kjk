@@ -16,3 +16,5 @@ const STORED_SHADE: bool = true;
 const STORED_SLOPES: bool = true;
 // The raised swells' height and slope come from their map.
 const STORED_RISE: bool = true;
+// The noises read their cells' random values from a map.
+const STORED_NOISE: bool = true;

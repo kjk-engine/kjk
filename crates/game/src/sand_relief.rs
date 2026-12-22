@@ -36,21 +36,72 @@ pub const SAND_FORMS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f
 pub const SAND_SLOPES: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d03");
 pub const SAND_SUNS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d04");
 pub const SAND_RISES: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d06");
+/// The random values of the sand's noises, a square of `CELLS_SIDE` cells.
+pub const SAND_CELLS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d07");
+pub const CELLS_SIDE: u32 = 1024;
 
-/// Each map with its format, how many of the field's samples one texel covers
-/// along a side, and whether it has smaller copies.
-pub const SAND_MAPS: [(Handle<Image>, TextureFormat, u32, bool); 5] = [
-    (SAND_TOPS, TextureFormat::R16Float, 1, false),
-    (SAND_FORMS, TextureFormat::Rgba16Float, 4, false),
-    (SAND_SLOPES, TextureFormat::Rgb10a2Unorm, 2, true),
-    (SAND_SUNS, TextureFormat::Rgba8Unorm, 2, false),
-    (SAND_RISES, TextureFormat::Rgba16Float, 4, false),
+/// How many texels a map of the sand has along a side.
+#[derive(Clone, Copy, Debug)]
+pub enum MapSide {
+    /// One for each this many samples of the field.
+    PerSamples(u32),
+    Fixed(u32),
+}
+
+impl MapSide {
+    /// The texels for a field of `side` samples.
+    pub fn texels(self, side: u32) -> u32 {
+        match self {
+            MapSide::PerSamples(samples) => (side / samples).max(1),
+            MapSide::Fixed(texels) => texels,
+        }
+    }
+}
+
+/// Each map with its format, its side, and whether it has smaller copies.
+pub const SAND_MAPS: [(Handle<Image>, TextureFormat, MapSide, bool); 6] = [
+    (
+        SAND_TOPS,
+        TextureFormat::R16Float,
+        MapSide::PerSamples(1),
+        false,
+    ),
+    (
+        SAND_FORMS,
+        TextureFormat::Rgba16Float,
+        MapSide::PerSamples(4),
+        false,
+    ),
+    (
+        SAND_SLOPES,
+        TextureFormat::Rgb10a2Unorm,
+        MapSide::PerSamples(2),
+        true,
+    ),
+    (
+        SAND_SUNS,
+        TextureFormat::Rgba8Unorm,
+        MapSide::PerSamples(2),
+        false,
+    ),
+    (
+        SAND_RISES,
+        TextureFormat::Rgba16Float,
+        MapSide::PerSamples(4),
+        false,
+    ),
+    (
+        SAND_CELLS,
+        TextureFormat::Rg16Float,
+        MapSide::Fixed(CELLS_SIDE),
+        false,
+    ),
 ];
 
 /// The sand's maps for a field of `side` samples, empty until they are drawn.
 /// Without a sand each is one texel. The suns' map stays one texel here, as
 /// only a low sun needs it (`Ground::sand_low_sun_deg`).
-pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 5] {
+pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 6] {
     SAND_MAPS.map(|(handle, ..)| {
         let side = side.filter(|_| handle != SAND_SUNS);
         let image = map(&handle, side);
@@ -60,11 +111,11 @@ pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 5] {
 
 /// The sand's map `handle` for a field of `side` samples, or one texel.
 pub fn map(handle: &Handle<Image>, side: Option<u32>) -> Image {
-    let (_, format, share, smaller) = SAND_MAPS
+    let (_, format, texels, smaller) = SAND_MAPS
         .into_iter()
         .find(|(map, ..)| map == handle)
         .expect("one of the sand's maps");
-    let side = side.map_or(1, |side| (side / share).max(1));
+    let side = side.map_or(1, |side| texels.texels(side));
     let mut image = Image::new_uninit(
         Extent3d {
             width: side,

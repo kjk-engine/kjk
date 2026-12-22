@@ -44,6 +44,7 @@ const FORMS: usize = 1;
 const SLOPES: usize = 2;
 const SUNS: usize = 3;
 const RISES: usize = 4;
+const CELLS: usize = 5;
 
 /// The two suns' ways in world space, w 1 where there is one.
 #[derive(Resource, ExtractResource, Clone, Default, PartialEq)]
@@ -147,7 +148,7 @@ struct Pipelines {
     empty: BindGroupLayoutDescriptor,
     heights: BindGroupLayoutDescriptor,
     larger: BindGroupLayoutDescriptor,
-    draw: [CachedRenderPipelineId; 5],
+    draw: [CachedRenderPipelineId; 6],
     smaller: CachedRenderPipelineId,
     smooth: Sampler,
     suns: Buffer,
@@ -220,6 +221,7 @@ fn init(
         pipeline("draw_slopes", SLOPES, from_field()),
         pipeline("draw_suns", SUNS, from_heights()),
         pipeline("draw_rises", RISES, from_field()),
+        pipeline("draw_cells", CELLS, from_field()),
     ];
     let smaller = pipeline("smaller", SLOPES, vec![larger.clone()]);
     commands.insert_resource(Pipelines {
@@ -284,9 +286,9 @@ fn draw(
     let fits = SAND_MAPS
         .iter()
         .zip(&maps)
-        .all(|((handle, _, share, _), map)| {
+        .all(|((handle, _, texels, _), map)| {
             let width = map.texture.width();
-            width == (side / share).max(1) || (*handle == SAND_SUNS && width == 1)
+            width == texels.texels(side) || (*handle == SAND_SUNS && width == 1)
         });
     if side < 3 || !fits {
         return;
@@ -349,7 +351,9 @@ fn draw(
     let encoder = ctx.command_encoder();
     // The suns' map is one texel while no sun is low.
     let low = maps[SUNS].texture.width() > 1;
-    let shapes = [TOPS, FORMS, SLOPES, RISES].into_iter().filter(|_| again);
+    let shapes = [TOPS, FORMS, SLOPES, RISES, CELLS]
+        .into_iter()
+        .filter(|_| again);
     for map in shapes.chain([SUNS].into_iter().filter(|_| low)) {
         let target = level(maps[map], 0);
         let first = if map == SUNS { &heights } else { &empty };
