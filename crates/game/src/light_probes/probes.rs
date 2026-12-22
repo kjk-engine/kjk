@@ -51,23 +51,33 @@ fn fallback_room_brightness() -> Result<String, String> {
     let indoor_sample = indoor
         .light_at(&rooms, Some(0), at)
         .map_err(|e| format!("indoor fallback: {e:?}"))?;
-    let indoor_particle = super::particle_light(&indoor, (&rooms, Some(0)), at, &[], true)
-        .ok_or("indoor fallback particle light missing")?;
+    let indoor_particle = super::particle_light(
+        &indoor,
+        (&rooms, Some(0)),
+        at,
+        (&crate::sky_now::SkyNow::default(), &[]),
+        true,
+    )
+    .ok_or("indoor fallback particle light missing")?;
     // Sunlit hybrid baked area (`curve: Vec3::ONE`, `sun.colour` set)
     let sunlit = AreaProbes {
         rooms: vec![make_rp()],
-        sun: Some(super::ProbeSun {
-            way: Vec3::Y,
-            colour: Vec3::splat(2.0),
-            curve: Vec3::ONE,
-        }),
         hybrid: true,
         ..AreaProbes::default()
     };
+    let mut sky = crate::sky_now::SkyNow::default();
+    sky.set_suns(crate::sky_now::Suns {
+        first: Some(super::Sun {
+            way: Vec3::Y,
+            colour: Vec3::splat(2.0),
+        }),
+        second: None,
+        curve: Some(Vec3::ONE),
+    });
     let sunlit_sample = sunlit
         .light_at(&rooms, Some(0), at)
         .map_err(|e| format!("sunlit fallback: {e:?}"))?;
-    let sunlit_particle = super::particle_light(&sunlit, (&rooms, Some(0)), at, &[], true)
+    let sunlit_particle = super::particle_light(&sunlit, (&rooms, Some(0)), at, (&sky, &[]), true)
         .ok_or("sunlit fallback particle light missing")?;
     // Stored half-level 0.4 * GAIN (2.0) = 0.8 in both indoor and sunlit fallback rooms.
     let ok = !indoor_sample.hybrid

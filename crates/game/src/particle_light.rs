@@ -42,6 +42,7 @@ use crate::light_probes::{self, AreaProbes, Mode};
 use crate::lights::{AreaLights, GpuLight};
 use crate::model_fx::{ModelFx, RoomLightAt, Spray};
 use crate::scene::{Culling, SceneContent, SceneLights};
+use crate::sky_now::SkyNow;
 use crate::viewer::{EffectBlend, LoadedScene};
 
 /// `KJK_PARTICLE_LIGHT`, read once. Any value but `off` leaves the room's
@@ -72,6 +73,7 @@ pub struct ParticleLight<'w> {
     culling: Option<Res<'w, Culling>>,
     area: Option<Res<'w, AreaLights>>,
     lamps: Option<Res<'w, SceneLights>>,
+    sky: Option<Res<'w, SkyNow>>,
 }
 
 /// The room's light of a scene whose particles take it this frame.
@@ -79,6 +81,7 @@ struct Lookup<'a> {
     loaded: &'a LoadedScene,
     culling: &'a Culling,
     lamps: &'a [GpuLight],
+    sky: &'a SkyNow,
 }
 
 impl Lookup<'_> {
@@ -91,7 +94,7 @@ impl Lookup<'_> {
             &self.loaded.probes,
             (&self.loaded.rooms, room),
             at,
-            self.lamps,
+            (self.sky, self.lamps),
             self.loaded.baked,
         )
     }
@@ -109,6 +112,7 @@ impl ParticleLight<'_> {
                 .lamps
                 .as_deref()
                 .map_or(&[][..], |lamps| lamps.all.as_slice()),
+            sky: self.sky.as_deref()?,
         })
     }
 
@@ -287,7 +291,13 @@ pub fn probes() -> crate::probe_kit::Checks {
 
     let room_at = |level: f32| probed_area(&[(0.0, level)]);
     let light_in = |level: f32| {
-        light_probes::particle_light(&room_at(level), (&[], Some(0)), Vec3::Z, &[], false)
+        light_probes::particle_light(
+            &room_at(level),
+            (&[], Some(0)),
+            Vec3::Z,
+            (&SkyNow::default(), &[]),
+            false,
+        )
     };
     let near = |a: Vec3, b: Vec3, within: f32| (a - b).abs().max_element() <= within;
     let first = |colours: &[[f32; 3]]| colours.first().copied().map_or(Vec3::NAN, Vec3::from);
@@ -362,8 +372,13 @@ pub fn probes() -> crate::probe_kit::Checks {
         ),
     ));
     // No probe in the area: the particle keeps the area's flat ambient.
-    let none =
-        light_probes::particle_light(&AreaProbes::default(), (&[], Some(0)), Vec3::Z, &[], false);
+    let none = light_probes::particle_light(
+        &AreaProbes::default(),
+        (&[], Some(0)),
+        Vec3::Z,
+        (&SkyNow::default(), &[]),
+        false,
+    );
     checks.push((
         "no_probe_keeps_area_light",
         check(none.is_none(), format!("{none:?}")),
@@ -371,7 +386,9 @@ pub fn probes() -> crate::probe_kit::Checks {
     // Smoke 4 m above the floor takes the light of the probes under it.
     // Smoke 3 m across the floor from the nearest probe takes none.
     let hall = room_at(0.5);
-    let read = |at: Vec3| light_probes::particle_light(&hall, (&[], Some(0)), at, &[], false);
+    let read = |at: Vec3| {
+        light_probes::particle_light(&hall, (&[], Some(0)), at, (&SkyNow::default(), &[]), false)
+    };
     let (high, aside) = (
         read(Vec3::new(0.0, 0.0, 4.0)),
         read(Vec3::new(4.0, 0.0, 1.0)),
@@ -401,7 +418,13 @@ fn sprite_probes() -> crate::probe_kit::Checks {
     let light = |at: Vec3| {
         let at = light_probes::to_game(at);
         let room = usize::from(at.x > 5.0);
-        light_probes::particle_light(&area, (&[], Some(room)), at, &[], false)
+        light_probes::particle_light(
+            &area,
+            (&[], Some(room)),
+            at,
+            (&SkyNow::default(), &[]),
+            false,
+        )
     };
     let nowhere = |_: Vec3| None;
     let bits = ENHANCED_BIT | LINEAR_MAIN_BIT | SOFT_PARTICLES_BIT;

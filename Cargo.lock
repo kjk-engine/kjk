@@ -292,6 +292,7 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy",
  "bevy_asset",
  "bevy_ecs",
  "bevy_shader",
@@ -4166,6 +4167,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_sky"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "game",
+ "game_render",
+]
+
+[[package]]
 name = "game_water"
 version = "0.0.0"
 dependencies = [
@@ -5137,6 +5147,7 @@ dependencies = [
  "game_fires",
  "game_grass",
  "game_impostors",
+ "game_sky",
  "game_water",
  "kjk",
 ]
@@ -7922,6 +7933,7 @@ dependencies = [
  "game_fires",
  "game_grass",
  "game_impostors",
+ "game_sky",
  "game_water",
  "kjk_studio",
  "libc",

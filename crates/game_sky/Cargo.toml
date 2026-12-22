@@ -1,0 +1,24 @@
+[package]
+name = "game_sky"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The calculated sky of an area: its air, its suns and the ground beyond it, drawn in place of the game's sky room."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`).
+
+[dependencies]
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+
+[features]
+probes = ["game/probes", "game_render/probes"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

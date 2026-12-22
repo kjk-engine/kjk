@@ -46,7 +46,7 @@ use kjk_game::prepasses::{
 };
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{BladeLights, SceneContent, SceneLights};
+use kjk_game::scene::{BladeLights, SceneLights};
 
 const SHADER: Handle<Shader> = crate::shaders::VOLUMETRICS.handle();
 const MAX_LIGHTS: usize = 32;
@@ -69,13 +69,32 @@ pub(crate) struct VolLight {
 /// Extracted frame parameters consumed by `volumetrics.wesl`.
 #[derive(Resource, ExtractResource, Clone)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct VolumetricState {
+pub struct VolumetricState {
     pub(crate) sun_dir: Vec4,
     pub(crate) sun_color: Vec4,
     pub(crate) sun2_dir: Vec4,
     pub(crate) sun2_color: Vec4,
     pub(crate) light_count: u32,
     pub(crate) lights: [VolLight; MAX_LIGHTS],
+}
+
+impl VolumetricState {
+    /// The way toward each sun and the light its shafts gather on a metre of
+    /// way, at the options' strength, for what covers a calculated sky without
+    /// writing depth, as smoke does. This pass adds none there, since it finds
+    /// no depth and the sky holds its own air. Zero over KOTOR's sky, whose
+    /// rooms have a depth. The number is how far the shafts reach (metres).
+    pub fn shafts_before_sky(&self, strength: f32) -> ([(Vec3, Vec3); 2], f32) {
+        let suns = [
+            (self.sun_dir, self.sun_color),
+            (self.sun2_dir, self.sun2_color),
+        ];
+        let shafts = suns.map(|(way, colour)| {
+            let on = way.w * self.sun_color.w * strength * SUN_DENSITY;
+            (way.truncate(), colour.truncate() * on)
+        });
+        (shafts, MAX_DIST)
+    }
 }
 
 impl Default for VolumetricState {
@@ -176,7 +195,7 @@ fn mark(
 fn gather_volumetric_lights(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
-    scene: Option<Res<SceneContent>>,
+    sky: Option<Res<kjk_game::sky_now::SkyNow>>,
     fitted: Res<FittedVolumeLights>,
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
@@ -208,34 +227,28 @@ fn gather_volumetric_lights(
         .as_ref()
         .and_then(|air| air.air.as_ref())
         .map_or(Vec3::ONE, |air| air.colour);
-    let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = scene.as_ref() {
-        let has_both = loaded.0.probes.sun.is_some() && loaded.0.probes.sun2.is_some();
-        let sun_scale = if has_both { 0.62 } else { 1.0 };
-        let compress_sun = |rgb: Vec3| -> Vec4 {
-            let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
-            if luma <= 1e-4 {
-                Vec4::ZERO
-            } else {
-                (rgb * (sun_scale / (1.0 + luma * 0.85)) * air_colour).extend(0.0)
-            }
-        };
-        let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
-            (
-                sun.way.normalize_or_zero().extend(1.0),
-                compress_sun(sun.colour),
-            )
-        });
-        let s2 = loaded
-            .0
-            .probes
-            .sun2
-            .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
-                (way.normalize_or_zero().extend(1.0), compress_sun(col))
-            });
-        (s1.0, s1.1, s2.0, s2.1)
+    let suns = sky.as_ref().map_or_else(Default::default, |sky| {
+        sky.suns(kjk_game::sky_now::Reader::SunShafts)
+    });
+    let sun_scale = if suns.first.is_some() && suns.second.is_some() {
+        0.62
     } else {
-        (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
+        1.0
     };
+    let compress_sun = |rgb: Vec4| -> Vec4 {
+        let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
+        if luma <= 1e-4 {
+            Vec4::ZERO
+        } else {
+            (rgb.truncate() * (sun_scale / (1.0 + luma * 0.85)) * air_colour).extend(0.0)
+        }
+    };
+    let [(sun_dir, sun), (sun2_dir, sun2)] = suns.packed();
+    // A calculated sky holds the suns' glow in the air already (w 1).
+    let own_glow = (sky.as_ref()).is_some_and(|sky| sky.calculated().is_some());
+    let own_glow = if own_glow { 1.0 } else { 0.0 };
+    let sun_color = compress_sun(sun).with_w(own_glow);
+    let sun2_color = compress_sun(sun2).with_w(own_glow);
 
     candidates.clear();
     // The fog grid lights the air from the lamps, so this pass keeps only

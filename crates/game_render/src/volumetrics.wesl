@@ -28,7 +28,7 @@ struct VolumetricUniform {
     bounds: vec4<u32>,
     // xyz: dir toward sun 1, w: 1.0 if active else 0.0.
     sun_dir: vec4<f32>,
-    // rgb: linear sun 1 color.
+    // rgb: linear sun 1 color, w: 1.0 when the sky draws the suns' glow itself.
     sun_color: vec4<f32>,
     // xyz: dir toward sun 2, w: 1.0 if active else 0.0.
     sun2_dir: vec4<f32>,
@@ -228,10 +228,10 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var scatter = vec3<f32>(0.0);
     if is_sky {
         if has_sun1 {
-            scatter = scatter + vol.sun_color.rgb * (pow(max(sun1_cos, 0.0), 10.0) * 0.08);
+            scatter = scatter + vol.sun_color.rgb * (pow(max(sun1_cos, 0.0), 10.0) * 0.08 * (1.0 - vol.sun_color.w));
         }
         if has_sun2 {
-            scatter = scatter + vol.sun2_color.rgb * (pow(max(sun2_cos, 0.0), 10.0) * 0.08);
+            scatter = scatter + vol.sun2_color.rgb * (pow(max(sun2_cos, 0.0), 10.0) * 0.08 * (1.0 - vol.sun_color.w));
         }
     } else {
         let jitter = ign_noise(in.position.xy, f32(vol.counts.x & 63u));

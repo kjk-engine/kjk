@@ -3,7 +3,8 @@
 //!
 //! The systems are the flora (`flora/<area>.toml` and its sheet of plant
 //! pictures), the look (`looks/<area>.toml` and the picture of the area's
-//! surroundings, `env/<area>.png`), the light file (`lights/<area>.toml`)
+//! surroundings, `env/<area>.png`), the sky (`sky/<area>.toml` and its mod's
+//! `sky/presets.toml`), the light file (`lights/<area>.toml`)
 //! the replacements of rooms and models (`rooms/<room>.glb`, the rooms'
 //! parts `rooms/<room>/<part>.glb` and `models/<model>.glb`), and the rock
 //! walls with their baked shapes (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
@@ -46,6 +47,7 @@ use crate::look_file::Look;
 pub enum System {
     Flora,
     Look,
+    Sky,
     Lights,
     Replacements,
     Ground,
@@ -60,6 +62,7 @@ impl System {
         match self {
             System::Flora => "flora",
             System::Look => "look",
+            System::Sky => "sky",
             System::Lights => "lights",
             System::Replacements => "replacements",
             System::Ground => "ground",
@@ -126,12 +129,15 @@ pub struct AreaData {
     mods: Arc<[ModSource]>,
     flora: FloraPart,
     look: LookPart,
+    sky: SkyPart,
     lights: LightsPart,
     replacements: ReplacementsPart,
     ground: GroundPart,
     walls: WallsPart,
     water: WaterPart,
     model_files: ModelFilesPart,
+    /// Why the sky file and the light file disagree (`sky_conflict`).
+    sky_conflict: Option<String>,
     /// The systems whose fresh files a reload refused, by system: the print
     /// of the refused files and why. The last good state of each is kept.
     refused: BTreeMap<System, (u64, String)>,
@@ -143,9 +149,10 @@ impl AreaData {
     pub fn load(level_data: &LevelData, area: &str) -> AreaData {
         let area = area.trim().to_ascii_lowercase();
         let mods: Arc<[ModSource]> = level_data.mods.clone().into();
-        let data = AreaData {
+        let mut data = AreaData {
             flora: FloraPart::read(&mods, &area),
             look: LookPart::read(&mods, &area),
+            sky: SkyPart::read(&mods, &area),
             lights: LightsPart::read(&mods, &area),
             replacements: ReplacementsPart::read(&mods, &area),
             ground: GroundPart::read(&mods, &area),
@@ -154,12 +161,15 @@ impl AreaData {
             model_files: ModelFilesPart::read(&mods, &area),
             area,
             mods,
+            sky_conflict: None,
             refused: BTreeMap::new(),
         };
+        data.sky_conflict = data.find_sky_conflict();
         // The flora's, the ground's and the walls' users say their own
         // problems when they read the files.
         for (system, why) in [
             (System::Look, data.look.problem()),
+            (System::Sky, data.sky.problem()),
             (System::Lights, data.lights.problem()),
             (System::Water, data.water.problem()),
         ] {
@@ -167,12 +177,16 @@ impl AreaData {
                 bevy::log::warn!("area data: {} {}: {why}", data.area, system.name());
             }
         }
+        if let Some(why) = data.sky_conflict() {
+            bevy::log::error!("area data: {}: {why}", data.area);
+        }
         bevy::log::info!(
-            "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements, ground {}, water {}",
+            "area data: {} from {} mods: flora {}, look {}, sky {}, lights {}, {} replacements, ground {}, water {}",
             data.area,
             data.mods.len(),
             data.flora.file.is_some(),
             data.look.look.is_some(),
+            data.sky.sky.is_some(),
             data.lights.text.is_some(),
             data.replacements.files.len(),
             data.ground.file.is_some(),
@@ -191,6 +205,7 @@ impl AreaData {
         let refused = &mut self.refused;
         renew(&mut self.flora, (mods, area), refused, &mut changed);
         renew(&mut self.look, (mods, area), refused, &mut changed);
+        renew(&mut self.sky, (mods, area), refused, &mut changed);
         renew(&mut self.lights, (mods, area), refused, &mut changed);
         renew(&mut self.replacements, (mods, area), refused, &mut changed);
         renew(&mut self.ground, (mods, area), refused, &mut changed);
@@ -198,9 +213,16 @@ impl AreaData {
         renew(&mut self.water, (mods, area), refused, &mut changed);
         renew(&mut self.model_files, (mods, area), refused, &mut changed);
         changed.systems.sort();
+        if changed.has(System::Sky) || changed.has(System::Lights) {
+            self.sky_conflict = self.find_sky_conflict();
+            if let Some(why) = &self.sky_conflict {
+                bevy::log::error!("area data: {}: {why}", self.area);
+            }
+        }
         for (system, why) in &changed.refused {
             bevy::log::warn!(
-                "area data: {area} {}: {why}. Its last good state is kept",
+                "area data: {} {}: {why}. Its last good state is kept",
+                self.area,
                 system.name()
             );
         }
@@ -318,6 +340,44 @@ impl AreaData {
     /// `surroundings`), when a mod has one.
     pub fn probes_file(&self) -> Option<&ModFileRef> {
         self.look.probes.as_ref()
+    }
+
+    /// The area's sky file (`sky_file`), when it has one that parses.
+    pub fn sky(&self) -> Option<Arc<crate::sky_file::Sky>> {
+        self.sky.sky.clone()
+    }
+
+    /// The area's sky file on disk or in its packed mod, and its text.
+    pub fn sky_file(&self) -> Option<&ModFileRef> {
+        self.sky.file.as_ref()
+    }
+
+    /// The area's sky file with its preset filled in (`sky_file::document`).
+    pub fn sky_document(&self) -> Option<Result<toml_edit::DocumentMut, String>> {
+        let file = self.sky.file.as_ref()?;
+        let presets = latest_file(std::slice::from_ref(&file.source), "sky", "presets", "toml");
+        let read = || {
+            let presets = presets.map(|file| text_of(&file)).transpose()?;
+            crate::sky_file::document(&text_of(file)?, presets.as_deref())
+        };
+        Some(read())
+    }
+
+    /// Why the area's sky file and its light file disagree: both name suns.
+    /// The sky's are used.
+    pub fn sky_conflict(&self) -> Option<&str> {
+        self.sky_conflict.as_deref()
+    }
+
+    fn find_sky_conflict(&self) -> Option<String> {
+        let file = self.sky.file.as_ref().filter(|_| self.sky.sky.is_some())?;
+        crate::sky_file::light_file_names_suns(self.light_file()?).then(|| {
+            format!(
+                "the light file lights/{}.toml still names suns in [bake.sun], and the sky file {} owns them. The sky file's suns are used. Remove `toward`, `colour`, `sky`, `toward2`, `colour2` and `width` from [bake.sun]",
+                self.area,
+                file.label()
+            )
+        })
     }
 
     /// The text of the area's light file (`fitted_lights`), when a mod has
@@ -971,6 +1031,56 @@ impl Part for LookPart {
             look,
             surroundings,
             probes,
+            print: hasher.finish(),
+            problem,
+        }
+    }
+
+    fn print(&self) -> u64 {
+        self.print
+    }
+
+    fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+}
+
+/// The sky file (`sky/<area>.toml`, `sky_file`), with the presets of the
+/// mod that has it (`sky/presets.toml`).
+#[derive(Clone, Default)]
+struct SkyPart {
+    file: Option<ModFileRef>,
+    sky: Option<Arc<crate::sky_file::Sky>>,
+    print: u64,
+    problem: Option<String>,
+}
+
+impl Part for SkyPart {
+    const SYSTEM: System = System::Sky;
+
+    fn read(mods: &[ModSource], area: &str) -> SkyPart {
+        let mut hasher = DefaultHasher::new();
+        let Some(file) = latest_file(mods, "sky", area, "toml") else {
+            return SkyPart {
+                print: hasher.finish(),
+                ..Default::default()
+            };
+        };
+        let presets = latest_file(std::slice::from_ref(&file.source), "sky", "presets", "toml")
+            .map(|file| text_of(&file));
+        let text = text_of(&file);
+        (file.label(), &text, &presets).hash(&mut hasher);
+        let read = text.and_then(|text| {
+            let presets = presets.transpose()?;
+            crate::sky_file::Sky::parse(&text, presets.as_deref())
+        });
+        let (sky, problem) = match read {
+            Ok(sky) => (Some(Arc::new(sky)), None),
+            Err(why) => (None, Some(format!("sky file {}: {why}", file.label()))),
+        };
+        SkyPart {
+            file: Some(file),
+            sky,
             print: hasher.finish(),
             problem,
         }
