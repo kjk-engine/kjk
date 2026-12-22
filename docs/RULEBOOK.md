@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `6712fb1fe82f6823`.
+Edition `3446ee091abfc27c`.
 
 ## Contents
 
@@ -1465,7 +1465,7 @@ A blaster bolt can be deflected by a lightsaber.
 
 ### <a id="weapons-pistol"></a>Blaster Pistols
 
-Fires one shot every 0.8 seconds. Dual-wielding pistols alternates hands, firing twice as fast. Each pistol also gains up to +3 to hit to cancel two-weapon penalties, never raising the total attack modifier above 0.
+Fires one shot every 0.8 seconds. A character with a pistol in each hand fires them in turn, twice as fast as one pistol. Each pistol also gains up to +3 to hit, which can only cancel the penalties of fighting with two weapons.
 
 <a id="weapons-pistol-refire-ms"></a>**Rate of Fire** = **0.8 seconds** (`800 ms`) · `weapons.pistol.refire_ms`
 
@@ -1483,7 +1483,7 @@ In KOTOR, a character with two pistols attacks once with each hand every round.
 
 <a id="weapons-pistol-pair-aim"></a>**Two Pistols' Aim** = **3 points** · `weapons.pistol.pair_aim`
 
-A character with a pistol in each hand gains up to +3 to hit with each pistol. The bonus can only cancel two-weapon penalties. It never raises a pistol's total attack modifier above 0.
+A character with a pistol in each hand gains up to +3 to hit with each pistol. The bonus can only cancel the penalties of fighting with two weapons. It never makes two pistols more accurate than one.
 
 In playtests, two pistols missed too often under KOTOR's two-weapon fighting penalties alone. The owner asked for about 15% more hits. Each point of attack bonus adds 5% to the chance to hit, because the attack roll is a d20.
 
