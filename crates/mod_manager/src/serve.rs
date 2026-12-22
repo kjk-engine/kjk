@@ -120,6 +120,11 @@ pub fn start_error_line(error: &Error) -> String {
 /// - `play_game`: `kjk --game k1` and `kjk --game tsl` open the main menu of
 ///   that game.
 /// - `check`: the `check` request runs the full check of a profile.
+/// - `game_setup`: `list` sends the block `setup` ([`crate::setup`]). The
+///   commands `combat_mode`, `workshop_item` and `workshop_move` change it,
+///   beside `foundation`. The reply to a change or a dry run lists the mods
+///   that the change pauses in `pauses`, and those that it brings back in
+///   `resumes`.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -136,6 +141,7 @@ pub const FEATURES: &[&str] = &[
     "profile_export_import",
     "play_game",
     "check",
+    "game_setup",
 ];
 
 /// How often the watcher reads the revision, in addition to the file

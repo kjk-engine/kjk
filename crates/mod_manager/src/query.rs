@@ -16,6 +16,7 @@ use crate::bus::{Service, Target};
 use crate::issues::{Health, Issue};
 use crate::library::{self, Entry};
 use crate::scan::{self, Checks};
+use crate::setup::{self, Setup};
 use crate::store::{self, Revision, State};
 use crate::{Error, Paths, Result, fsio, live, untrusted};
 
@@ -121,6 +122,9 @@ pub struct Listing {
     /// them. Each group lists its mods in load order. A mod is in at most
     /// one group.
     pub groups: Vec<Group>,
+    /// The game, Jedi Academy, the Override folder and the Steam Workshop
+    /// items in this profile.
+    pub setup: Setup,
 }
 
 /// A group of mods in `list` (`[[manager.groups]]` in the profile).
@@ -167,6 +171,7 @@ pub fn list(service: &Service, target: &Target) -> Result<Listing> {
             .collect(),
         health,
         issues: found,
+        setup: setup::read(paths, &profile),
         profile: slug,
     })
 }

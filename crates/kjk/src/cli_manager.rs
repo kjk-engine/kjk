@@ -22,6 +22,7 @@ use mod_manager::issues::{self, DigestCache, Health, Issue};
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
+use mod_manager::setup::Setup;
 use mod_manager::store::State;
 use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, access,
@@ -640,6 +641,50 @@ fn with_check_note(text: String, health: &Health, game: &str) -> String {
     }
 }
 
+/// The Game setup of a profile as text.
+fn setup_lines(setup: &Setup) -> Vec<String> {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    let ja = &setup.jedi_academy;
+    let mut lines = vec![format!(
+        "Jedi Academy: {}{}",
+        match ja.state {
+            "missing" => "kjk cannot find it",
+            state => state,
+        },
+        match ja.mods.as_slice() {
+            [] => String::new(),
+            mods => format!(". These mods need it: {}", mods.join(", ")),
+        }
+    )];
+    if let Some(mode) = &setup.game.combat_mode {
+        lines.push(format!("Combat mode: {}", untrusted::clean(mode)));
+    }
+    lines.push(format!(
+        "Override folder: {}, {}",
+        on_off(setup.override_folder.on),
+        counted(setup.override_folder.files, "file")
+    ));
+    if setup.workshop.supported {
+        lines.push(format!(
+            "Steam Workshop: {}, {}",
+            on_off(setup.workshop.on),
+            counted(setup.workshop.items.len(), "item")
+        ));
+        lines.extend(setup.workshop.items.iter().map(|item| {
+            let title = item
+                .title
+                .map_or_else(String::new, |title| format!(", {title}"));
+            format!(
+                "{:>5}. [{}] {}{title}",
+                item.place,
+                on_off(item.on),
+                item.id
+            )
+        }));
+    }
+    lines
+}
+
 fn reply_text(reply: &Reply) -> String {
     let mut lines = Vec::new();
     if let Some(waiting) = &reply.pending {
@@ -776,6 +821,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                         ""
                     }
                 )];
+                lines.extend(setup_lines(&listing.setup));
                 for (n, row) in listing.mods.iter().enumerate() {
                     let mut line = format!(
                         "{:>3}. {} {} ({})",

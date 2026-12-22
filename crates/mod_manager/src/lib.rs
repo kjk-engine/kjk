@@ -42,6 +42,7 @@ pub mod query;
 pub mod readme;
 pub mod scan;
 pub mod serve;
+pub mod setup;
 pub mod slug;
 pub mod store;
 pub mod text;
