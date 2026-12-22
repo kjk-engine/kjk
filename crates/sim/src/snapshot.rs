@@ -1894,9 +1894,11 @@ impl Snapshot {
     /// all, every pose drops its played parts and every part that names a
     /// frame at or past `lent` (`Posed::drop_played`). `lent` is the first
     /// frame the new level's skeleton does not own, so no part is left on a
-    /// frame the old sets lent. The fighters in the area, those departing
-    /// and those in the modules left are all fitted. Returns the names of
-    /// the sets that are gone.
+    /// frame the old sets lent. A level without a skeleton owns no frame
+    /// (`lent` is 0), as when a save made with Jedi Academy is loaded
+    /// without it. Every pose is dropped there, whatever the sets are. The
+    /// fighters in the area, those departing and those in the modules left
+    /// are all fitted. Returns the names of the sets that are gone.
     pub fn fit_stances(
         &mut self,
         was: &[(String, [u8; 32])],
@@ -1937,6 +1939,7 @@ impl Snapshot {
                 .map(number)
                 .filter(|&queued| queued != 0 || f.stance_queued == Some(0));
             changed |= set != f.stance_set || queued != f.stance_queued;
+            changed |= lent <= 0 && f.pose != Default::default();
             f.stance_set = set;
             f.stance_queued = queued;
         }
