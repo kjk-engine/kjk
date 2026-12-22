@@ -1954,7 +1954,7 @@ impl<'t> Spawner<'t> {
             crate::shadow_tiles::bake(
                 commands,
                 (&mut *stores.meshes, &*stores.materials),
-                (&placed.ir, &nodes, model_root),
+                (draw, &nodes, model_root),
                 &parts,
             );
         }

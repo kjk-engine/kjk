@@ -194,12 +194,26 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
         .ok_or_else(|| "the file ends before the data it says it holds".to_string())
 }
 
+/// The refusal of a file whose values do not all lie in its buffer.
+const PAST_THE_END: &str = "the file has an accessor that reaches past the end of its buffer";
+
+/// The number `key` of `of`, or `without` when it has none. It is refused when
+/// this machine cannot address it.
+fn place(of: &Value, key: &str, without: usize) -> Result<usize, String> {
+    match of[key].as_u64() {
+        Some(number) => usize::try_from(number).map_err(|_| PAST_THE_END.to_string()),
+        None => Ok(without),
+    }
+}
+
 /// Reads accessor `index` as rows of `width` numbers (floats or integers).
+/// The whole accessor is checked against the buffer first, so a damaged file
+/// is refused before memory is reserved for the number of rows it names.
 fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<Vec<f64>, String> {
     let acc = &doc["accessors"][index];
     let count = acc["count"]
         .as_u64()
-        .ok_or("the file has an accessor without a count of its values")? as usize;
+        .ok_or("the file has an accessor without a count of its values")?;
     let ctype = acc["componentType"].as_u64().unwrap_or(5126);
     let view = &doc["bufferViews"][acc["bufferView"]
         .as_u64()
@@ -215,18 +229,32 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
             ));
         }
     };
-    let base = view["byteOffset"].as_u64().unwrap_or(0) as usize
-        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let stride = view["byteStride"]
-        .as_u64()
-        .map_or(size * width, |s| s as usize);
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let count = usize::try_from(count).map_err(|_| PAST_THE_END.to_string())?;
+    let row_size = size * width;
+    let stride = place(view, "byteStride", row_size)?;
+    if stride < row_size {
+        return Err(format!(
+            "the file has an accessor whose rows of {row_size} bytes lie {stride} bytes apart, so they overlap"
+        ));
+    }
+    let base = place(view, "byteOffset", 0)?
+        .checked_add(place(acc, "byteOffset", 0)?)
+        .ok_or(PAST_THE_END)?;
+    let end = (count - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(base)?.checked_add(row_size))
+        .ok_or(PAST_THE_END)?;
+    if end > bin.len() {
+        return Err(PAST_THE_END.into());
+    }
     let mut out = Vec::with_capacity(count * width);
     for row in 0..count {
         for k in 0..width {
             let at = base + row * stride + k * size;
-            let b = bin
-                .get(at..at + size)
-                .ok_or("the file has an accessor that reaches past the end of its buffer")?;
+            let b = &bin[at..at + size];
             out.push(match ctype {
                 5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
