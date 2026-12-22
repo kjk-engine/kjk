@@ -347,8 +347,14 @@ fn prepare(
     frame: Res<SkyHazeFrame>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
-    mut hazes: ResMut<ViewHazes>,
+    (live_views, mut hazes, mut pending): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        ResMut<ViewHazes>,
+        ResMut<SkyHazePending>,
+    ),
 ) {
+    kjk_game::view_cache::prune(&mut hazes.0, live_views.as_deref());
+    kjk_game::view_cache::prune(&mut pending.0, live_views.as_deref());
     if frame.look.is_none() || views.is_empty() {
         // An area without a haze, or a view without volumetrics, lets the
         // views' textures go.

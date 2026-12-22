@@ -5,7 +5,8 @@
 //! GPU to draw: how many lights are listed, how many characters cast
 //! shadows, their capsules, the shadow tiles, the placeables' boxes and
 //! kept tiles, the pipelines still compiling, the samples a pixel takes,
-//! the size the scene is drawn at, and the GPU memory wgpu has allocated.
+//! the size the scene is drawn at, the GPU memory wgpu has allocated, the
+//! video memory budget, and how many textures were made smaller to fit it.
 //! The last `FRAMES` frames stay in memory. Nothing is written while the
 //! game runs. When the render device is lost, `crash.txt` gets them all
 //! (`crash::write_crash`'s callers), and so does the bug report that
@@ -61,9 +62,15 @@ pub enum Fact {
     L0TilesDrawn,
     /// Layer 0 dynamic character shadow tiles reused from cache this frame.
     L0TilesReused,
+    /// The card's video memory budget, in MiB (0 where the card reports
+    /// none, `video_memory`).
+    VideoBudget,
+    /// The textures made smaller than their image so that they fit in
+    /// video memory, since the game started.
+    TexturesReduced,
 }
 
-const ALL: [Fact; 17] = [
+const ALL: [Fact; 19] = [
     Fact::Lights,
     Fact::Casters,
     Fact::Capsules,
@@ -81,6 +88,8 @@ const ALL: [Fact; 17] = [
     Fact::ShadowAtlasKib,
     Fact::L0TilesDrawn,
     Fact::L0TilesReused,
+    Fact::VideoBudget,
+    Fact::TexturesReduced,
 ];
 
 impl Fact {
@@ -103,6 +112,8 @@ impl Fact {
             Fact::ShadowAtlasKib => "shadow_atlas_kib",
             Fact::L0TilesDrawn => "l0_tiles_drawn",
             Fact::L0TilesReused => "l0_tiles_reused",
+            Fact::VideoBudget => "vram_budget_mib",
+            Fact::TexturesReduced => "textures_reduced",
         }
     }
 }
@@ -208,7 +219,8 @@ fn keep_frame(
 /// allocation to answer, so it is not asked every frame.
 const MEMORY_EVERY: u32 = 120;
 
-/// Notes the pipelines still compiling, and now and then the GPU memory.
+/// Notes the pipelines still compiling, and now and then the GPU memory,
+/// the video memory budget and the textures made smaller to fit it.
 fn note_render_world(
     cache: Res<bevy::render::render_resource::PipelineCache>,
     device: Res<bevy::render::renderer::RenderDevice>,
@@ -221,6 +233,13 @@ fn note_render_world(
             .generate_allocator_report()
             .map_or(0, |report| report.total_allocated_bytes / (1024 * 1024));
         note(Fact::GpuMemory, u32::try_from(mib).unwrap_or(u32::MAX));
+        let budget = crate::video_memory::latest().map_or(0, |(budget, _)| budget);
+        note(Fact::VideoBudget, u32::try_from(budget).unwrap_or(u32::MAX));
+        let reduced = bevy::render::texture::textures_reduced();
+        note(
+            Fact::TexturesReduced,
+            u32::try_from(reduced).unwrap_or(u32::MAX),
+        );
     }
     *frame = frame.wrapping_add(1);
 }

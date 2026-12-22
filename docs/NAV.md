@@ -27,6 +27,18 @@ cave, and shut a third of the routes). It bakes in under 10 ms, and is kept
 with the area's collision in the store (`area-v6`). `sim::Level::nav` carries it; its digest joins the level's and the
 transition announcement's (`Mismatch::Nav`).
 
+**Finding a face.** The mesh finds the faces under a point through a grid
+of 2 m cells, seen from above. A face is kept in every cell that its box
+touches. A face whose box touches more than 4,096 cells (128 m by 128 m)
+is kept in a coarser level of the grid instead. The cells of that level
+are 32 times as wide, and a face too wide for it goes to the next coarser
+level (`collision::nav::cells`). A look at a cell meets the same faces, in
+the same order, as one grid of 2 m cells holding every face would. The
+floor of K1's turret area after Taris (`m12ab`) is two faces 3.9 km
+across. In one grid of 2 m cells they filled 3.9 million cells, and in the
+coarse level they fill 7,688 (probes `turret_face_nav_grid` and
+`nav_grid_levels`).
+
 **A route.** A* over faces (whole-millimetre costs, ties to the lower
 face), over faces whose entity the caller lets by and not covered (the
 start's and the goal's always: one stands in a doorway, or walks up to a

@@ -10,9 +10,68 @@ use wgpu::{
     BindGroupLayoutEntry, BufferAsyncError, BufferBindingType, PollError, PollStatus,
 };
 
+use std::{
+    sync::{Mutex, PoisonError, RwLock},
+    time::{Duration, Instant},
+};
+use wgpu::ErrorFilter;
+
 wgpu_wrapper! {
     #[derive(Clone)]
     struct WgpuDevice(wgpu::Device);
+}
+
+/// kjk: called whenever the driver refuses an allocation that the renderer
+/// caught, so that the program frees memory (`set_allocation_refused`).
+static ALLOCATION_REFUSED: RwLock<Option<fn()>> = RwLock::new(None);
+
+/// kjk: sets what is called when the driver refuses an allocation that the
+/// renderer caught (`RenderDevice::try_make`, and the textures of images),
+/// or takes it away with `None`.
+pub fn set_allocation_refused(hook: Option<fn()>) {
+    *ALLOCATION_REFUSED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// kjk: tells the program that the driver refused an allocation.
+pub fn note_refusal() {
+    let hook = *ALLOCATION_REFUSED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// kjk: the spare buffer (`RenderDevice::keep_spare`), and its size.
+static SPARE: Mutex<Option<wgpu::Buffer>> = Mutex::new(None);
+const SPARE_BYTES: u64 = 32 << 20;
+
+/// kjk: frees the spare buffer, so that its memory can take a buffer the
+/// driver refused. The graphics card never used the buffer, so its memory
+/// is free at once.
+pub fn free_spare() {
+    if let Some(spare) = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        spare.destroy();
+    }
+}
+
+/// kjk: whether the spare buffer is kept (`RenderDevice::keep_spare`).
+pub fn has_spare() -> bool {
+    SPARE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
+/// kjk: true when the error scope caught an error, which for an
+/// out-of-memory scope means the driver refused what was asked in it.
+pub fn refused(scope: wgpu::ErrorScopeGuard) -> bool {
+    matches!(
+        bevy_tasks::futures::now_or_never(scope.pop()),
+        Some(Some(_))
+    )
 }
 
 /// This GPU device is responsible for the creation of most rendering and compute resources.
@@ -224,6 +283,154 @@ impl RenderDevice {
     pub fn create_buffer_with_data(&self, desc: &wgpu::util::BufferInitDescriptor) -> Buffer {
         let wgpu_buffer = self.device.create_buffer_init(desc);
         Buffer::from(wgpu_buffer)
+    }
+
+    /// kjk: what `make` makes, or `None` when the driver has no memory for
+    /// it. `make` runs inside an out-of-memory error scope, so a refusal
+    /// never reaches the program as an error, and the invalid object a
+    /// refusal leaves is never handed out. After a refusal the program is
+    /// told once (`set_allocation_refused`), the graphics card finishes the
+    /// frames it was given so that resources dropped meanwhile are freed
+    /// (`settle`), and `make` is tried once more.
+    pub fn try_make<T>(&self, make: impl FnMut() -> T) -> Option<T> {
+        self.try_make_freeing(make, || {})
+    }
+
+    /// kjk: [`Self::try_make`], with `free` called before the second try.
+    fn try_make_freeing<T>(&self, mut make: impl FnMut() -> T, free: impl FnOnce()) -> Option<T> {
+        let mut attempt = || {
+            let scope = self.device.push_error_scope(ErrorFilter::OutOfMemory);
+            let made = make();
+            (!refused(scope)).then_some(made)
+        };
+        if let Some(made) = attempt() {
+            return Some(made);
+        }
+        note_refusal();
+        free();
+        self.settle();
+        attempt()
+    }
+
+    /// kjk: [`Self::create_buffer`], or `None` when the driver has no memory
+    /// for the buffer (`try_make`).
+    pub fn try_create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Option<Buffer> {
+        self.try_make(|| self.device.create_buffer(desc))
+            .map(Buffer::from)
+    }
+
+    /// kjk: [`Self::create_buffer`] for a buffer whose users count on its
+    /// whole size, such as the buffers that Bevy's buffer vectors grow. When
+    /// the driver refuses it, the spare buffer is freed (`keep_spare`) and
+    /// the buffer is tried once more. When that is refused too, the buffer is
+    /// made as Bevy makes it, and the refusal reaches the render error
+    /// handler, as it does on an unchanged renderer. A buffer smaller than
+    /// its users count on is never handed out, so no draw or copy can reach
+    /// past its end (issue 1310).
+    pub fn create_buffer_freeing(&self, desc: &wgpu::BufferDescriptor) -> Buffer {
+        self.try_make_freeing(|| self.device.create_buffer(desc), free_spare)
+            .map(Buffer::from)
+            .unwrap_or_else(|| self.create_buffer(desc))
+    }
+
+    /// kjk: [`Self::create_buffer_with_data`], with the spare buffer freed
+    /// on a refusal, as [`Self::create_buffer_freeing`] does.
+    pub fn create_buffer_with_data_freeing(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+    ) -> Buffer {
+        self.buffer_with_data(desc, free_spare)
+            .unwrap_or_else(|| self.create_buffer_with_data(desc))
+    }
+
+    /// kjk: makes the spare buffer when there is none. Its 32 MiB are kept
+    /// only so that they can be freed at once when the driver refuses a
+    /// buffer that must be made at its size (`create_buffer_freeing`). The
+    /// program calls this while memory is not short. A refusal of the spare
+    /// buffer itself is not counted.
+    pub fn keep_spare(&self) {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.is_some() {
+            return;
+        }
+        let scope = self.device.push_error_scope(ErrorFilter::OutOfMemory);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kjk spare memory"),
+            size: SPARE_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !refused(scope) {
+            *spare = Some(buffer);
+        }
+    }
+
+    /// kjk: [`Self::create_texture`], or `None` when the driver has no
+    /// memory for the texture (`try_make`).
+    pub fn try_create_texture(&self, desc: &wgpu::TextureDescriptor) -> Option<Texture> {
+        self.try_make(|| self.device.create_texture(desc))
+            .map(Texture::from)
+    }
+
+    /// kjk: [`Self::create_buffer_with_data`], or `None` when the driver has
+    /// no memory for the buffer. The buffer is made mapped, as wgpu's
+    /// `create_buffer_init` makes it, and its data is written only once it
+    /// was made: the mapping of a refused buffer would panic.
+    pub fn try_create_buffer_with_data(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+    ) -> Option<Buffer> {
+        self.buffer_with_data(desc, || {})
+    }
+
+    /// kjk: [`Self::try_create_buffer_with_data`], with `free` called before
+    /// the second try.
+    fn buffer_with_data(
+        &self,
+        desc: &wgpu::util::BufferInitDescriptor,
+        free: impl FnOnce(),
+    ) -> Option<Buffer> {
+        let len = desc.contents.len() as u64;
+        let align = wgpu::COPY_BUFFER_ALIGNMENT;
+        let mapped = wgpu::BufferDescriptor {
+            label: desc.label,
+            size: if len == 0 {
+                0
+            } else {
+                len.next_multiple_of(align).max(align)
+            },
+            usage: desc.usage,
+            mapped_at_creation: len > 0,
+        };
+        let buffer =
+            Buffer::from(self.try_make_freeing(|| self.device.create_buffer(&mapped), free)?);
+        if len > 0 {
+            let Ok(mut view) = buffer.slice(..).get_mapped_range_mut() else {
+                return None;
+            };
+            view.slice(..desc.contents.len())
+                .copy_from_slice(desc.contents);
+            drop(view);
+            buffer.unmap();
+        }
+        Some(buffer)
+    }
+
+    /// kjk: lets the graphics card finish the frames it was given, for at
+    /// most 500 ms and at most once every 8 ms, so that the memory of the
+    /// resources dropped meanwhile is free before an allocation is tried
+    /// again.
+    pub fn settle(&self) {
+        static SETTLED: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut settled = SETTLED.lock().unwrap_or_else(PoisonError::into_inner);
+        if settled.is_some_and(|at| at.elapsed() < Duration::from_millis(8)) {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_millis(500)),
+        });
+        *settled = Some(Instant::now());
     }
 
     /// Creates a new [`Texture`] and initializes it with the specified data.

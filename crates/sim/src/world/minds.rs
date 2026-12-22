@@ -1288,12 +1288,16 @@ pub(super) fn think(
         let mine = faction_of(fighter, &me);
         let me_now = crate::combat::effects::sheet_now_with_rules(me, fighter, now, rulebook);
         // What its powers cost it where it stands (hundredths; TSL's
-        // adjustments, `ModuleData::power_cost`).
+        // adjustments, `ModuleData::power_cost`). None for one the items it
+        // wears bar: the cast would do nothing, so it chooses another.
         let party = super::in_party(avatar, fighter);
         let place = crate::math::scale(ps.origin, collision::UNIT);
         let library = level.0.scripts().map(|library| &**library);
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
+            if module.power_barred(row, me_now.gear.force_items) {
+                return None;
+            }
             module
                 .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
@@ -1663,10 +1667,10 @@ pub(super) fn think(
         {
             mind.task = Task::Idle;
         }
-        // While the world is held a companion keeps no formation (S4): it
-        // neither follows nor chases, and stands. A script's move still
-        // moves it (below).
-        if world_held && follows && matches!(mind.task, Task::Follow | Task::Chase) {
+        // While the world is held or this creature stands in a conversation, a
+        // companion keeps no formation (S4): it neither follows nor chases,
+        // and stands. A script's move still moves it (below).
+        if in_scene(id.0) && follows && matches!(mind.task, Task::Follow | Task::Chase) {
             mind.task = Task::Idle;
         }
         if mind.task != Task::Engage {

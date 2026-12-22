@@ -47,6 +47,8 @@ pub struct CameraPipelineKey {
     volumetrics: bool,
     exposure: bool,
     rt_direct: bool,
+    rt_direct_in_shaders: bool,
+    compute_shadow_rays_in_shaders: bool,
     rt_gi: bool,
     fitted_in_shaders: bool,
 }
@@ -228,6 +230,8 @@ impl SceneCameraFeatures<'_> {
             volumetrics: d.vol_on,
             exposure: d.exposure_on,
             rt_direct: d.rt_direct_on,
+            rt_direct_in_shaders: crate::render_options::rt_direct_in_shaders(),
+            compute_shadow_rays_in_shaders: crate::render_options::compute_shadow_rays_in_shaders(),
             rt_gi: d.rt_gi_on,
             fitted_in_shaders: crate::light_mode::in_shaders(),
         }

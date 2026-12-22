@@ -1117,6 +1117,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         weapons,
         powers,
         hud,
+        forecast,
     } = loaded;
     info!(target: "session", "installed");
     crate::sim_host::log_undeclared_globals(&sim.level);
@@ -1140,6 +1141,14 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     }
     crate::scene_camera::replace_camera(world, &scene);
     crate::scene::set_primary_scene_world(world, Box::new(scene));
+    // An area change sets the forecast at its commit (`sim_host`). The
+    // first area of a session sets it here, and a session without one
+    // drops the last session's.
+    if let Some(forecast) = forecast {
+        world.insert_resource(forecast);
+    } else {
+        world.remove_resource::<crate::made::Forecast>();
+    }
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);
     crate::fight_effects::install(world, effects);

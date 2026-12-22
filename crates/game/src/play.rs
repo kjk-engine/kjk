@@ -131,6 +131,9 @@ pub struct Loaded {
     pub weapons: crate::weapon_sounds::WeaponSounds,
     pub powers: crate::force_fx::Setup,
     pub hud: crate::hud::HudSetup,
+    /// The creatures that play may make in the first module, from its plan
+    /// (`made::Forecast`). A stage that no plan installs has none.
+    pub forecast: Option<crate::made::Forecast>,
 }
 
 /// The party's bodies (body, head) the seats take in turn until the party
@@ -1307,6 +1310,8 @@ pub fn load_for(
     let hud = timed("hud", || {
         crate::hud::load(discovery, stage_game, stage.installer.clone())
     });
+    let forecast = (stage.plan.as_ref())
+        .map(|plan| crate::made::Forecast::new(stage.level.name(), plan.facts.made.clone()));
     crate::launch_times::mark("loaded");
     Ok(Loaded {
         scene,
@@ -1318,6 +1323,7 @@ pub fn load_for(
         weapons: weapon_sounds,
         powers,
         hud,
+        forecast,
     })
 }
 

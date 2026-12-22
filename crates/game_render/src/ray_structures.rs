@@ -93,7 +93,7 @@ use bevy::render::renderer::{
 };
 use bevy::render::settings::{Backends, WgpuFeatures};
 use bevy::render::storage::GpuShaderBuffer;
-use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp, RenderStartup};
+use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp};
 
 use crate::material::OdysseyMaterial;
 use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready};
@@ -351,9 +351,12 @@ const PROP_MASK: u8 = 4;
 /// hardware-opaque query against `ROOM_MASK | DOOR_MASK` (`10`).
 const DOOR_MASK: u8 = 8;
 
-/// Extra mask bit carried only by characters (`MASK | CHAR_MASK = 17`) so
-/// character-only rays (such as baked-room fitted light shadows) skip
-/// placeables and doors in hardware BVH traversal.
+/// Base mask bit carried only by characters (`bits 4..=7`, 4 buckets indexed
+/// by `caster_slot & 3` combined with `MASK` -> `0x11, 0x21, 0x41, 0x81`).
+/// Splitting characters across 4 hardware TLAS mask buckets lets shadow rays
+/// skip ~75% of non-eligible characters in hardware BVH traversal before
+/// entering their BLAS or candidate intersection callbacks, while `RAY_WALLS`
+/// (`3`) still hits all characters via `MASK`.
 const CHAR_MASK: u8 = 16;
 
 /// Render-side streaming slot owner for a ray-traced room mesh or prop/door
@@ -371,15 +374,15 @@ pub struct PrimaryRaySlot(pub StreamSlot);
 pub struct DoorModel;
 
 /// One casting mesh of a placeable or a door: its owning slot, mesh, where it
-/// is placed, its instance's number, and whether it is opaque. A mesh cut by a
-/// texture is not opaque.
+/// is placed, and its instance's number. All prop/door geometries are built
+/// non-opaque (`AccelerationStructureGeometryFlags::empty()`) so shadow rays
+/// can filter candidates in `ray_blocks` without `RAY_FLAG_FORCE_NO_OPAQUE`.
 #[derive(Clone, Copy, Debug)]
 struct PropDraw {
     slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: Mat4,
     number: u32,
-    opaque: bool,
 }
 
 /// The placeables' and doors' meshes the main world lists each frame. The
@@ -611,34 +614,30 @@ impl Plugin for RayStructuresPlugin {
             .add_systems(Last, facts);
     }
 
-    /// Asks the render device whether it offers ray queries. With the
-    /// structures available, has Bevy make its vertex and index buffers so
-    /// that a structure can be built from them. Adds the systems that choose
-    /// whether the structures are traced and that build them. Bevy makes its
-    /// mesh allocator after this.
+    /// Asks the render device whether it offers ray queries, and makes the
+    /// structures when it does. With the structures made, has Bevy make its
+    /// vertex and index buffers so that a structure can be built from them.
+    /// Adds the systems that choose whether the structures are traced and
+    /// that build them. Bevy makes its mesh allocator after this.
     fn finish(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        let offered = render_app
-            .world()
-            .get_resource::<RenderDevice>()
-            .is_some_and(|device| {
-                device
-                    .features()
-                    .contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
-            });
-        let metal = render_app
-            .world()
+        let world = render_app.world();
+        let offered = world.get_resource::<RenderDevice>().is_some_and(|device| {
+            device
+                .features()
+                .contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
+        });
+        let metal = world
             .get_resource::<RenderAdapterInfo>()
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
-        let queries = RayQueries {
-            offered,
-            available: offered && asked() != Some(false),
-            traced: false,
-            held: false,
-            metal,
-        };
+        let (queries, structures) = choose_queries(offered, metal, || {
+            make_structures(
+                world.resource::<RenderDevice>(),
+                world.resource::<RenderQueue>(),
+            )
+        });
         kjk_game::render_options::set_available(queries.available);
         info!(
             offered = queries.offered,
@@ -648,7 +647,8 @@ impl Plugin for RayStructuresPlugin {
             "ray queries"
         );
         render_app.insert_resource(queries);
-        if queries.available {
+        if let Some(structures) = structures {
+            render_app.insert_resource(structures);
             // The skin-once pass reads the vertex buffers, and the
             // structures are built from them and the index buffers.
             render_app
@@ -656,7 +656,6 @@ impl Plugin for RayStructuresPlugin {
                 .get_resource_or_init::<MeshAllocatorSettings>()
                 .extra_buffer_usages |= BufferUsages::STORAGE | BufferUsages::BLAS_INPUT;
             render_app
-                .add_systems(RenderStartup, init)
                 .add_systems(
                     ExtractSchedule,
                     (
@@ -666,7 +665,8 @@ impl Plugin for RayStructuresPlugin {
                 )
                 .add_systems(
                     RenderGraph,
-                    build
+                    (build, publish_slot_bytes)
+                        .chain()
                         .in_set(RenderGraphSystems::Render)
                         .after(crate::shadow_tiles::draw)
                         .before(bevy::core_pipeline::schedule::camera_driver),
@@ -741,10 +741,23 @@ struct Still {
 /// Stable identity of one posed or swayed character mesh: `(owner_model, mesh, ordinal)`.
 type PosedKey = (u32, AssetId<Mesh>, u16);
 
-/// A character's mesh's structure, built from the placed vertices. Keyed by
-/// stable `(owner_model, mesh, ordinal)` so shifting `SkinOnce` offsets never
-/// invalidates the BLAS handle. `first` is its current first vertex in the
-/// vertex buffer, and `shown` is the last frame an instance used it.
+/// One skinned mesh geometry inside a character's merged `PosedGroup` BLAS.
+struct PosedGeom {
+    mesh: AssetId<Mesh>,
+    first: u32,
+    size: BlasTriangleGeometrySizeDescriptor,
+}
+
+/// All posed skinned meshes of one character merged into a single multi-geometry BLAS.
+struct PosedGroup {
+    geoms: Vec<PosedGeom>,
+    blas: Blas,
+    built: bool,
+    shown: u32,
+}
+
+/// A swaying character mesh's structure, built from the placed vertices. Keyed by
+/// stable `(owner_model, mesh, ordinal)` so shifting offsets never invalidates the BLAS handle.
 struct Posed {
     mesh: AssetId<Mesh>,
     first: u32,
@@ -778,15 +791,14 @@ struct Part {
 }
 
 /// A placeable's mesh as it stands this frame: its owning slot, mesh, where it
-/// is placed, its number, and whether it is opaque. A mesh with the same key on
-/// two frames stood still between them.
+/// is placed, and its number. A mesh with the same key on two frames stood
+/// still between them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PropKey {
     slot: StreamSlot,
     mesh: AssetId<Mesh>,
     placed: [u32; 16],
     number: u32,
-    opaque: bool,
 }
 
 impl PropKey {
@@ -796,7 +808,6 @@ impl PropKey {
             mesh: prop.mesh,
             placed: prop.placed.to_cols_array().map(f32::to_bits),
             number: prop.number,
-            opaque: prop.opaque,
         }
     }
 }
@@ -850,6 +861,23 @@ struct SlotMergedRooms {
     seen: u64,
     /// The listed room meshes in this slot that could not be merged.
     unfit: usize,
+    /// Whether the driver refused a chunk of the build in progress, so that
+    /// the slot is built again instead of counting as built (`finish_chunks`).
+    refused: bool,
+}
+
+impl SlotMergedRooms {
+    /// Ends a build whose last part is done. A build with a part the driver
+    /// refused does not count as built, so that the slot is built again
+    /// `STABLE_FRAMES` frames after `frame`, once memory may be free.
+    fn finish(&mut self, built: Option<(u64, usize)>, frame: u32) {
+        if std::mem::take(&mut self.refused) {
+            self.built = None;
+            self.since = frame;
+        } else {
+            self.built = built;
+        }
+    }
 }
 
 /// All active `StreamSlot`s' merged room structures.
@@ -858,6 +886,10 @@ struct MergedRooms {
     slots: BTreeMap<StreamSlot, SlotMergedRooms>,
     /// Primary slot last used when uploading `room_geoms` (`NO_ROOM` tagging).
     last_primary: StreamSlot,
+    /// Whether the room triangle table was too small for every room, because
+    /// the driver refused a larger one. The table is then written again
+    /// every `STABLE_FRAMES` frames, which tries the larger table again.
+    room_tris_short: bool,
 }
 
 /// The structures the rays are traced against.
@@ -878,7 +910,7 @@ pub struct RayStructures {
     room_tris: Buffer,
     /// Allocated triangle capacity of `room_tris`.
     room_tris_cap: usize,
-    posed: HashMap<PosedKey, Posed>,
+    posed: HashMap<u32, PosedGroup>,
     swayed: HashMap<PosedKey, Posed>,
     last_skinned: Option<BufferId>,
     last_sway: Option<BufferId>,
@@ -936,46 +968,98 @@ impl RayStructures {
     }
 }
 
+/// Whether ray queries are offered and available, and the structures when
+/// they are available. The structures are made (`make`) only when the card
+/// offers ray queries and `KJK_RAYS` is not `off`. When the card has no
+/// memory for them, ray queries are not available, so that the game draws
+/// without ray tracing, as with `KJK_RAYS=off`. Before, the structures were
+/// left out while the materials still waited for them, and the game drew
+/// nothing at all.
+fn choose_queries(
+    offered: bool,
+    metal: bool,
+    make: impl FnOnce() -> Option<RayStructures>,
+) -> (RayQueries, Option<RayStructures>) {
+    let structures = (offered && asked() != Some(false)).then(make).flatten();
+    let queries = RayQueries {
+        offered,
+        available: structures.is_some(),
+        traced: false,
+        held: false,
+        metal,
+    };
+    (queries, structures)
+}
+
+/// A card that offers ray queries, but has no memory for the structures,
+/// leaves ray queries unavailable, so that the materials do not wait for the
+/// structures. A card that does not offer them leaves them unavailable
+/// without trying to make the structures.
+#[cfg(feature = "probes")]
+pub(crate) fn refused_structures_probe() -> Result<String, String> {
+    let (refused, made) = choose_queries(true, false, || None);
+    let mut tried = false;
+    let (not_offered, _) = choose_queries(false, false, || {
+        tried = true;
+        None
+    });
+    sim::probe::check(
+        refused.offered && !refused.available && made.is_none() && !not_offered.available && !tried,
+        format!(
+            "refused structures: offered {}, available {} (wanted false); not offered: available {}, \
+             structures tried {tried}",
+            refused.offered, refused.available, not_offered.available
+        ),
+    )
+}
+
 /// Makes the top-level structure, the empty stand-in structure, and the
 /// numbers buffer. Builds both top-level structures empty once, as a structure
 /// must be built before a shader may read it.
-fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
-    let tlas = device.wgpu_device().create_tlas(&CreateTlasDescriptor {
-        label: Some("ray_structures"),
-        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: AccelerationStructureUpdateMode::Build,
-        max_instances: INSTANCES as u32,
-    });
-    let empty_tlas = device.wgpu_device().create_tlas(&CreateTlasDescriptor {
-        label: Some("ray_structures_empty"),
-        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: AccelerationStructureUpdateMode::Build,
-        max_instances: 0,
-    });
-    let numbers = device.create_buffer(&BufferDescriptor {
-        label: Some("ray_structures_numbers"),
-        size: (NUMBERS * 4) as u64,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let room_geoms = device.create_buffer(&BufferDescriptor {
-        label: Some("ray_structures_room_geoms"),
-        size: (ROOM_GEOMS * 8) as u64,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let room_tris = device.create_buffer(&BufferDescriptor {
-        label: Some("ray_structures_room_tris"),
-        size: (INITIAL_ROOM_TRIS as u64) * ROOM_TRI_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+///
+/// When the graphics card has no memory for any of them, returns `None`, and
+/// the refusal never reaches the program.
+fn make_structures(device: &RenderDevice, queue: &RenderQueue) -> Option<RayStructures> {
+    let tlas = |label, max_instances| {
+        device.try_make(|| {
+            device.wgpu_device().create_tlas(&CreateTlasDescriptor {
+                label: Some(label),
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+                max_instances,
+            })
+        })
+    };
+    let storage = |label, size| {
+        device.try_create_buffer(&BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let (Some(tlas), Some(empty_tlas), Some(numbers), Some(room_geoms), Some(room_tris)) = (
+        tlas("ray_structures", INSTANCES as u32),
+        tlas("ray_structures_empty", 0),
+        storage("ray_structures_numbers", (NUMBERS * 4) as u64),
+        storage("ray_structures_room_geoms", (ROOM_GEOMS * 8) as u64),
+        storage(
+            "ray_structures_room_tris",
+            (INITIAL_ROOM_TRIS as u64) * ROOM_TRI_BYTES,
+        ),
+    ) else {
+        warn!(
+            target: "video_memory",
+            "the graphics card had no memory for the ray tracing structures, so the game draws without ray tracing"
+        );
+        return None;
+    };
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("ray_structures_first"),
     });
     encoder.build_acceleration_structures(&[], [&tlas, &empty_tlas]);
     queue.submit([encoder.finish()]);
-    commands.insert_resource(RayStructures {
+    Some(RayStructures {
         tlas,
         empty_tlas,
         numbers,
@@ -996,7 +1080,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         merged_rooms: MergedRooms::default(),
         used: 0,
         frame: 0,
-    });
+    })
 }
 
 /// Lists the casting meshes of the shown placeables and doors, each with
@@ -1070,18 +1154,18 @@ fn gather_props(
                 continue;
             }
             // A mesh casts as it does into a kept tile.
-            let Some(cut) = materials
+            if materials
                 .get(&material.0)
                 .and_then(crate::shadow_tiles::casts)
-            else {
+                .is_none()
+            {
                 continue;
-            };
+            }
             props.0.push(PropDraw {
                 slot,
                 mesh: mesh.id(),
                 placed: to_local * placed.to_matrix(),
                 number,
-                opaque: cut.is_none(),
             });
         }
     }
@@ -1452,9 +1536,87 @@ fn source_of<'a>(
     })
 }
 
-/// A new bottom-level structure for one mesh of `size`.
-fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fast: bool) -> Blas {
+/// The bytes a built structure takes per triangle. Vulkan drivers build them
+/// in 64 to 112 bytes a triangle, so this errs on the large side.
+const BLAS_BYTES_PER_TRIANGLE: u64 = 96;
+
+/// The estimated video memory of each slot's merged structures of rooms and
+/// placeables, as the render world last built them (`publish_slot_bytes`).
+static SLOT_BYTES: std::sync::Mutex<Option<BTreeMap<StreamSlot, usize>>> =
+    std::sync::Mutex::new(None);
+
+/// The estimated bytes of one merged structure: its triangles and its
+/// buffer of transforms.
+fn part_bytes(part: &Part) -> usize {
+    usize::try_from(part.triangles * BLAS_BYTES_PER_TRIANGLE + part.transforms.size())
+        .unwrap_or(usize::MAX)
+}
+
+/// Publishes each slot's estimated structure bytes for the main world's
+/// ledger (`take_slot_bytes`, `CellVramLedger::set_slot_blas_bytes`). The
+/// structures change every frame they are built, so the bytes are published
+/// only when the count of merged structures or their bytes changed.
+fn publish_slot_bytes(
+    structures: Option<Res<RayStructures>>,
+    mut published: Local<(usize, usize)>,
+) {
+    let Some(structures) = structures.filter(|structures| structures.is_changed()) else {
+        return;
+    };
+    let rooms = structures
+        .merged_rooms
+        .slots
+        .iter()
+        .flat_map(|(slot, entry)| entry.parts.iter().map(move |part| (*slot, part)));
+    let props = structures
+        .merged_props
+        .iter()
+        .flat_map(|merged| merged.chunks.iter().flatten())
+        .map(|chunk| (chunk.slot, &chunk.part));
+    let parts = || rooms.clone().chain(props.clone());
+    let now = parts().fold((0, 0), |(count, total), (_, part)| {
+        (count + 1, total + part_bytes(part))
+    });
+    if now == *published {
+        return;
+    }
+    *published = now;
+    let mut bytes: BTreeMap<StreamSlot, usize> = BTreeMap::new();
+    for (slot, part) in parts() {
+        *bytes.entry(slot).or_default() += part_bytes(part);
+    }
+    *SLOT_BYTES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bytes);
+}
+
+/// The structure bytes of each slot published since the last call.
+pub fn take_slot_bytes() -> Option<BTreeMap<StreamSlot, usize>> {
+    SLOT_BYTES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// A new bottom-level structure for one or more geometries of `sizes`, or
+/// `None` when the graphics card has no memory for it
+/// (`RenderDevice::try_make`). The meshes are then left out of the rays this
+/// frame and tried again on the next.
+fn new_blas_multi(
+    device: &RenderDevice,
+    sizes: &[BlasTriangleGeometrySizeDescriptor],
+    fast: bool,
+) -> Option<Blas> {
+    let blas = device.try_make(|| make_blas(device, sizes, fast))?;
     BLAS_CREATED.fetch_add(1, Ordering::Relaxed);
+    Some(blas)
+}
+
+fn make_blas(
+    device: &RenderDevice,
+    sizes: &[BlasTriangleGeometrySizeDescriptor],
+    fast: bool,
+) -> Blas {
     device.wgpu_device().create_blas(
         &CreateBlasDescriptor {
             label: Some("ray_structures_mesh"),
@@ -1471,9 +1633,19 @@ fn new_blas(device: &RenderDevice, size: &BlasTriangleGeometrySizeDescriptor, fa
             },
         },
         BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![size.clone()],
+            descriptors: sizes.to_vec(),
         },
     )
+}
+
+/// A new bottom-level structure for one mesh of `size`, or `None` when the
+/// graphics card has no memory for it (`new_blas_multi`).
+fn new_blas(
+    device: &RenderDevice,
+    size: &BlasTriangleGeometrySizeDescriptor,
+    fast: bool,
+) -> Option<Blas> {
+    new_blas_multi(device, std::slice::from_ref(size), fast)
 }
 
 /// The mesh `id` as one geometry of a merged structure, placed by `placed`.
@@ -1505,34 +1677,39 @@ fn geometries_per(device: &RenderDevice) -> usize {
 }
 
 /// Builds one merged `Part` for `inputs` at numbers-buffer offset `base`.
+/// `None` when the graphics card has no memory for its transforms or its
+/// structure (`RenderDevice::try_make`). The caller then leaves those meshes
+/// out of the rays for now, and the refusal never reaches the program.
 fn merged_one_part(
     device: &RenderDevice,
     inputs: &[Input],
     (base, metal): (u32, bool),
     label: &'static str,
-) -> Part {
+) -> Option<Part> {
     let mut bytes = Vec::with_capacity(inputs.len() * MATRIX_BYTES as usize);
     for input in inputs {
         bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
     }
-    let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
+    let transforms = device.try_create_buffer_with_data(&BufferInitDescriptor {
         label: Some(label),
         contents: &bytes,
         usage: BufferUsages::BLAS_INPUT,
-    });
+    })?;
+    let blas = device.try_make(|| {
+        device.wgpu_device().create_blas(
+            &CreateBlasDescriptor {
+                label: Some(label),
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE
+                    | AccelerationStructureFlags::USE_TRANSFORM,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: inputs.iter().map(|input| input.size.clone()).collect(),
+            },
+        )
+    })?;
     BLAS_CREATED.fetch_add(1, Ordering::Relaxed);
-    let blas = device.wgpu_device().create_blas(
-        &CreateBlasDescriptor {
-            label: Some(label),
-            flags: AccelerationStructureFlags::PREFER_FAST_TRACE
-                | AccelerationStructureFlags::USE_TRANSFORM,
-            update_mode: AccelerationStructureUpdateMode::Build,
-        },
-        BlasGeometrySizeDescriptors::Triangles {
-            descriptors: inputs.iter().map(|input| input.size.clone()).collect(),
-        },
-    );
-    Part {
+    Some(Part {
         blas,
         transforms,
         geometries: inputs.len() as u32,
@@ -1541,7 +1718,7 @@ fn merged_one_part(
             .map(|input| u64::from(input.size.index_count.unwrap_or(0) / 3))
             .sum(),
         base,
-    }
+    })
 }
 
 /// The entry that builds one merged `part` from `inputs`.
@@ -1645,7 +1822,7 @@ fn settle_props(
             {
                 continue;
             }
-            if source_of(prop.mesh, buffers, None, prop.opaque)
+            if source_of(prop.mesh, buffers, None, false)
                 .is_some_and(|source| source.vertices.is_some())
             {
                 to_add.push((key, *prop));
@@ -1686,7 +1863,7 @@ fn settle_props(
                 merged.member_chunk.remove(&key);
                 continue;
             };
-            let Some(input) = input_of(prop.mesh, buffers, prop.opaque, rows(prop.placed)) else {
+            let Some(input) = input_of(prop.mesh, buffers, false, rows(prop.placed)) else {
                 merged.member_chunk.remove(&key);
                 continue;
             };
@@ -1696,7 +1873,14 @@ fn settle_props(
         }
         if !inputs.is_empty() {
             let base = (from + chunk_idx * chunk_cap) as u32;
-            let part = merged_one_part(device, &inputs, (base, metal), label);
+            let Some(part) = merged_one_part(device, &inputs, (base, metal), label) else {
+                // No memory for the chunk: its meshes are merged again
+                // later, as newly settled ones.
+                for key in &keys {
+                    merged.member_chunk.remove(key);
+                }
+                continue;
+            };
             queue.write_buffer(numbers, u64::from(base) * 4, &written);
             merged.chunks[chunk_idx] = Some(PropChunk {
                 slot: old.slot,
@@ -1744,8 +1928,7 @@ fn settle_props(
                 let Some((key, prop)) = remaining.next() else {
                     break;
                 };
-                let Some(input) = input_of(prop.mesh, buffers, prop.opaque, rows(prop.placed))
-                else {
+                let Some(input) = input_of(prop.mesh, buffers, false, rows(prop.placed)) else {
                     continue;
                 };
                 merged.member_chunk.insert(key, chunk_idx);
@@ -1755,7 +1938,12 @@ fn settle_props(
             }
             if !inputs.is_empty() {
                 let base = (from + chunk_idx * chunk_cap) as u32;
-                let part = merged_one_part(device, &inputs, (base, metal), label);
+                let Some(part) = merged_one_part(device, &inputs, (base, metal), label) else {
+                    for key in &keys {
+                        merged.member_chunk.remove(key);
+                    }
+                    break;
+                };
                 queue.write_buffer(numbers, u64::from(base) * 4, &written);
                 merged.chunks[chunk_idx] = Some(PropChunk {
                     slot: chunk_slot,
@@ -1791,7 +1979,8 @@ fn settle_rooms(
     (device, queue): (&RenderDevice, &RenderQueue),
     surfaces: (&Buffer, &mut Buffer, &mut usize),
 ) -> Vec<(StreamSlot, usize, Vec<Input>)> {
-    let mut table_dirty = merged.last_primary != primary_slot;
+    let mut table_dirty = merged.last_primary != primary_slot
+        || (merged.room_tris_short && frame.is_multiple_of(STABLE_FRAMES));
     merged.last_primary = primary_slot;
 
     // 1. Immediately drop slots whose room lists disappeared.
@@ -1834,6 +2023,7 @@ fn settle_rooms(
             entry.seen = generation;
             entry.pending_chunks.clear();
             entry.in_progress = None;
+            entry.refused = false;
             if !entry.meshes.is_empty()
                 && !rooms.iter().any(|room| entry.meshes.contains(&room.mesh))
             {
@@ -1861,20 +2051,26 @@ fn settle_rooms(
                     }
                 }
                 if !inputs.is_empty() {
-                    let part = merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms");
-                    let part_idx = entry.parts.len();
-                    entry.parts.push(part);
-                    for r in &kept {
-                        entry.meshes.insert(r.mesh);
+                    if let Some(part) =
+                        merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms")
+                    {
+                        let part_idx = entry.parts.len();
+                        entry.parts.push(part);
+                        for r in &kept {
+                            entry.meshes.insert(r.mesh);
+                        }
+                        entry.built_rooms.extend(kept);
+                        built_entries.push((slot, part_idx, inputs));
+                        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                        non_primary_built_this_frame += 1;
+                        table_dirty = true;
+                    } else {
+                        entry.refused = true;
                     }
-                    entry.built_rooms.extend(kept);
-                    built_entries.push((slot, part_idx, inputs));
-                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
-                    non_primary_built_this_frame += 1;
-                    table_dirty = true;
                 }
                 if entry.pending_chunks.is_empty() {
-                    entry.built = entry.in_progress.take();
+                    let built = entry.in_progress.take();
+                    entry.finish(built, frame);
                 }
             }
             continue;
@@ -1921,6 +2117,7 @@ fn settle_rooms(
         // so demoting a slot later never double-registers old chunks in the TLAS.
         entry.pending_chunks.clear();
         entry.in_progress = None;
+        entry.refused = false;
 
         if is_primary || inputs.len() <= per {
             let chunk_size = per.max(1);
@@ -1929,8 +2126,12 @@ fn settle_rooms(
             while input_iter.len() > 0 {
                 let chunk_inputs: Vec<Input> = input_iter.by_ref().take(chunk_size).collect();
                 let chunk_rooms: Vec<RoomDraw> = room_iter.by_ref().take(chunk_size).collect();
-                let part =
-                    merged_one_part(device, &chunk_inputs, (0, metal), "ray_structures_rooms");
+                let Some(part) =
+                    merged_one_part(device, &chunk_inputs, (0, metal), "ray_structures_rooms")
+                else {
+                    entry.refused = true;
+                    continue;
+                };
                 let part_idx = entry.parts.len();
                 entry.parts.push(part);
                 for r in &chunk_rooms {
@@ -1942,7 +2143,7 @@ fn settle_rooms(
                     non_primary_built_this_frame += 1;
                 }
             }
-            entry.built = Some(wanted);
+            entry.finish(Some(wanted), frame);
             if !entry.parts.is_empty() {
                 ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
             }
@@ -1965,23 +2166,28 @@ fn settle_rooms(
                     }
                 }
                 if !first_inputs.is_empty() {
-                    let part =
-                        merged_one_part(device, &first_inputs, (0, metal), "ray_structures_rooms");
-                    let part_idx = entry.parts.len();
-                    entry.parts.push(part);
-                    for r in &first_kept {
-                        entry.meshes.insert(r.mesh);
+                    if let Some(part) =
+                        merged_one_part(device, &first_inputs, (0, metal), "ray_structures_rooms")
+                    {
+                        let part_idx = entry.parts.len();
+                        entry.parts.push(part);
+                        for r in &first_kept {
+                            entry.meshes.insert(r.mesh);
+                        }
+                        entry.built_rooms.extend(first_kept);
+                        built_entries.push((slot, part_idx, first_inputs));
+                        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+                        non_primary_built_this_frame += 1;
+                        table_dirty = true;
+                    } else {
+                        entry.refused = true;
                     }
-                    entry.built_rooms.extend(first_kept);
-                    built_entries.push((slot, part_idx, first_inputs));
-                    ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
-                    non_primary_built_this_frame += 1;
-                    table_dirty = true;
                 }
             }
             entry.pending_chunks = chunks;
             if entry.pending_chunks.is_empty() {
-                entry.built = entry.in_progress.take();
+                let built = entry.in_progress.take();
+                entry.finish(built, frame);
             }
         }
     }
@@ -2058,14 +2264,22 @@ fn settle_rooms(
         let total_tris = tri_cursor as usize;
         if total_tris > *room_tris_cap {
             let new_cap = total_tris.next_power_of_two().max(INITIAL_ROOM_TRIS);
-            *room_tris = device.create_buffer(&BufferDescriptor {
+            // Without memory for the larger table, the old one stays and
+            // takes what fits: the rooms past it read clamped data in the
+            // shader (`rt_gi.wesl` clamps every index to the table) until
+            // the larger table is made (`room_tris_short`).
+            if let Some(grown) = device.try_create_buffer(&BufferDescriptor {
                 label: Some("ray_structures_room_tris"),
                 size: (new_cap as u64) * ROOM_TRI_BYTES,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            });
-            *room_tris_cap = new_cap;
+            }) {
+                *room_tris = grown;
+                *room_tris_cap = new_cap;
+            }
         }
+        merged.room_tris_short = total_tris > *room_tris_cap;
+        tri_bytes.truncate(*room_tris_cap * ROOM_TRI_BYTES as usize);
         if !tri_bytes.is_empty() {
             queue.write_buffer(room_tris, 0, &tri_bytes);
         }
@@ -2132,7 +2346,7 @@ pub(crate) fn build(
     };
     // Each instance: which structure, where it is placed, and its number.
     enum Of {
-        Posed(PosedKey),
+        Posed(u32),
         Swayed(PosedKey),
         Still(AssetId<Mesh>),
         Props(usize, usize),
@@ -2155,55 +2369,34 @@ pub(crate) fn build(
     let mut character_triangles = 0u64;
     let mut rigid = 0u64;
     let mut active_posed = 0u64;
-    // Dirty or unbuilt character pieces to rebuild this frame: (key, first_index).
-    let mut character_to_build: Vec<(PosedKey, u32)> = Vec::new();
+    // Dirty or unbuilt character pieces to rebuild this frame.
+    let mut character_to_build: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut swayed_to_build: Vec<(PosedKey, u32)> = Vec::new();
+    type PosedOwnerEntry = (PosedKey, PosedGeom, u32, bool);
+    let mut posed_by_owner: HashMap<u32, (u32, Vec<PosedOwnerEntry>)> = HashMap::new();
     for piece in pieces {
         match piece.placed {
             RayPlaced::Posed { first, count } => {
-                let Some(source) = skinned.and_then(|_| {
-                    source_of(piece.mesh, buffers, Some((first, count)), piece.opaque)
-                }) else {
+                let Some(source) = skinned
+                    .and_then(|_| source_of(piece.mesh, buffers, Some((first, count)), false))
+                else {
                     unfit += 1;
                     continue;
                 };
-                let key = piece.key;
-                let need_build = if let Some(held) = structures.posed.get_mut(&key)
-                    && held.size == source.size
-                {
-                    let offset_changed = held.first != first;
-                    held.first = first;
-                    held.shown = frame;
-                    !held.built || piece.dirty || offset_changed || skinned_changed
-                } else {
-                    if structures.posed.contains_key(&key) {
-                        BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
-                    }
-                    structures.posed.insert(
-                        key,
-                        Posed {
-                            mesh: piece.mesh,
-                            first,
-                            blas: new_blas(&device, &source.size, true),
-                            size: source.size,
-                            built: false,
-                            shown: frame,
-                        },
-                    );
-                    true
-                };
-                if need_build {
-                    character_to_build.push((key, source.indices.1));
-                }
-                if let Some(held) = structures.posed.get(&key) {
-                    character_triangles += u64::from(held.size.index_count.unwrap_or(0) / 3);
-                }
-                active_posed += 1;
-                push_cand(
-                    primary_slot,
-                    TlasKind::Character,
-                    (Of::Posed(key), IDENTITY, piece.number),
-                );
+                let owner = piece.key.0;
+                let entry = posed_by_owner
+                    .entry(owner)
+                    .or_insert_with(|| (piece.number, Vec::new()));
+                entry.1.push((
+                    piece.key,
+                    PosedGeom {
+                        mesh: piece.mesh,
+                        first,
+                        size: source.size,
+                    },
+                    source.indices.1,
+                    piece.dirty,
+                ));
             }
             RayPlaced::Swayed {
                 matrix,
@@ -2213,14 +2406,15 @@ pub(crate) fn build(
                 let Some(&placed) = matrices.get(matrix as usize) else {
                     continue;
                 };
-                let Some(source) = sway_list.and_then(|_| {
-                    source_of(piece.mesh, buffers, Some((first, count)), piece.opaque)
-                }) else {
+                let Some(source) = sway_list
+                    .and_then(|_| source_of(piece.mesh, buffers, Some((first, count)), false))
+                else {
                     unfit += 1;
                     continue;
                 };
                 let key = piece.key;
                 let need_build = if let Some(held) = structures.swayed.get_mut(&key)
+                    && held.mesh == piece.mesh
                     && held.size == source.size
                 {
                     let offset_changed = held.first != first;
@@ -2228,6 +2422,10 @@ pub(crate) fn build(
                     held.shown = frame;
                     !held.built || sway_moved || piece.dirty || offset_changed || sway_changed
                 } else {
+                    let Some(blas) = new_blas(&device, &source.size, true) else {
+                        unfit += 1;
+                        continue;
+                    };
                     if structures.swayed.contains_key(&key) {
                         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
                     }
@@ -2236,7 +2434,7 @@ pub(crate) fn build(
                         Posed {
                             mesh: piece.mesh,
                             first,
-                            blas: new_blas(&device, &source.size, true),
+                            blas,
                             size: source.size,
                             built: false,
                             shown: frame,
@@ -2260,13 +2458,7 @@ pub(crate) fn build(
                 let Some(&placed) = matrices.get(matrix as usize) else {
                     continue;
                 };
-                if still_structure(
-                    (&mut structures.still, frame),
-                    piece.mesh,
-                    buffers,
-                    piece.opaque,
-                    &device,
-                ) {
+                if still_structure((&mut structures.still, frame), piece.mesh, buffers, &device) {
                     push_cand(
                         primary_slot,
                         TlasKind::Character,
@@ -2278,6 +2470,92 @@ pub(crate) fn build(
                 }
             }
         }
+    }
+    let mut posed_owners: Vec<(u32, (u32, Vec<PosedOwnerEntry>))> =
+        posed_by_owner.into_iter().collect();
+    posed_owners.sort_unstable_by_key(|(owner, _)| *owner);
+    for (owner, (number, mut entries)) in posed_owners {
+        entries.sort_unstable_by_key(|(key, ..)| *key);
+        if entries.len() > per {
+            let dropped = entries.len() - per;
+            unfit += dropped as u64;
+            warn_once!(
+                owner,
+                dropped,
+                per,
+                "ray_structures: character owner exceeded device max_blas_geometry_count"
+            );
+            entries.truncate(per);
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        // Require matching mesh IDs as well as descriptor sizes so swapping a
+        // mesh with identical vertex/index counts never runs an invalid in-place
+        // BLAS refit (`PreferUpdate`) against different index topology.
+        let same_layout = structures.posed.get(&owner).is_some_and(|held| {
+            held.geoms.len() == entries.len()
+                && held
+                    .geoms
+                    .iter()
+                    .zip(entries.iter())
+                    .all(|(h, (_, g, _, _))| h.mesh == g.mesh && h.size == g.size)
+        });
+        let need_build = if same_layout {
+            let held = structures.posed.get_mut(&owner).unwrap();
+            let mut changed = false;
+            for (h, (_, g, _, dirty)) in held.geoms.iter_mut().zip(entries.iter()) {
+                if h.first != g.first || *dirty {
+                    changed = true;
+                }
+                h.first = g.first;
+            }
+            held.shown = frame;
+            !held.built || changed || skinned_changed
+        } else {
+            let sizes: Vec<BlasTriangleGeometrySizeDescriptor> =
+                entries.iter().map(|(_, g, _, _)| g.size.clone()).collect();
+            let Some(blas) = new_blas_multi(&device, &sizes, true) else {
+                unfit += entries.len() as u64;
+                continue;
+            };
+            if structures.posed.contains_key(&owner) {
+                BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+            let geoms: Vec<PosedGeom> = entries
+                .iter()
+                .map(|(_, g, _, _)| PosedGeom {
+                    mesh: g.mesh,
+                    first: g.first,
+                    size: g.size.clone(),
+                })
+                .collect();
+            structures.posed.insert(
+                owner,
+                PosedGroup {
+                    geoms,
+                    blas,
+                    built: false,
+                    shown: frame,
+                },
+            );
+            true
+        };
+        if need_build {
+            let first_indices: Vec<u32> = entries.iter().map(|(_, _, fi, _)| *fi).collect();
+            character_to_build.push((owner, first_indices));
+        }
+        if let Some(held) = structures.posed.get(&owner) {
+            for g in &held.geoms {
+                character_triangles += u64::from(g.size.index_count.unwrap_or(0) / 3);
+            }
+            active_posed += held.geoms.len() as u64;
+        }
+        push_cand(
+            primary_slot,
+            TlasKind::Character,
+            (Of::Posed(owner), IDENTITY, number),
+        );
     }
     let posed_before = structures.posed.len();
     structures
@@ -2315,13 +2593,7 @@ pub(crate) fn build(
         {
             continue;
         }
-        if still_structure(
-            (&mut structures.still, frame),
-            prop.mesh,
-            buffers,
-            prop.opaque,
-            &device,
-        ) {
+        if still_structure((&mut structures.still, frame), prop.mesh, buffers, &device) {
             let origin = structures.slot_origin(prop.slot);
             let world_mat = if origin.is_identity() {
                 prop.placed
@@ -2427,14 +2699,17 @@ pub(crate) fn build(
 
     // Mark every BLAS that will be built in the coalesced pass below as built
     // before populating TLAS slots so TLAS and all BLASes build in one call.
-    let mut valid_char_builds: Vec<(PosedKey, u32)> = Vec::new();
+    let mut valid_char_builds: Vec<(u32, Vec<u32>)> = Vec::new();
     if skinned.is_some() {
-        for (key, first_index) in character_to_build {
-            if let Some(held) = structures.posed.get_mut(&key)
-                && allocator.mesh_index_slice(&held.mesh).is_some()
+        for (owner, first_indices) in character_to_build {
+            if let Some(held) = structures.posed.get_mut(&owner)
+                && held
+                    .geoms
+                    .iter()
+                    .all(|g| allocator.mesh_index_slice(&g.mesh).is_some())
             {
                 held.built = true;
-                valid_char_builds.push((key, first_index));
+                valid_char_builds.push((owner, first_indices));
             }
         }
     }
@@ -2490,7 +2765,8 @@ pub(crate) fn build(
             } else if number & (PROP | MERGED) != 0 {
                 MASK | PROP_MASK
             } else {
-                MASK | CHAR_MASK
+                let slot = (number >> 10) & 63;
+                MASK | (CHAR_MASK << (slot & 3))
             };
             let blas = match of {
                 Of::Posed(key) => posed
@@ -2536,23 +2812,29 @@ pub(crate) fn build(
             + room_inputs.len(),
     );
     if let Some(skinned) = skinned {
-        for (key, first_index) in &valid_char_builds {
-            if let Some(held) = posed.get(key)
-                && let Some(indices) = allocator.mesh_index_slice(&held.mesh)
-            {
-                all_blas.push(BlasBuildEntry {
-                    blas: &held.blas,
-                    geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
-                        size: &held.size,
-                        vertex_buffer: skinned,
-                        first_vertex: held.first,
-                        vertex_stride: skin_once::PLACED,
-                        index_buffer: Some(indices.buffer),
-                        first_index: Some(*first_index),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    }]),
-                });
+        for (owner, first_indices) in &valid_char_builds {
+            if let Some(held) = posed.get(owner) {
+                let mut geoms = Vec::with_capacity(held.geoms.len());
+                for (g, &first_index) in held.geoms.iter().zip(first_indices.iter()) {
+                    if let Some(indices) = allocator.mesh_index_slice(&g.mesh) {
+                        geoms.push(BlasTriangleGeometry {
+                            size: &g.size,
+                            vertex_buffer: skinned,
+                            first_vertex: g.first,
+                            vertex_stride: skin_once::PLACED,
+                            index_buffer: Some(indices.buffer),
+                            first_index: Some(first_index),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        });
+                    }
+                }
+                if geoms.len() == held.geoms.len() {
+                    all_blas.push(BlasBuildEntry {
+                        blas: &held.blas,
+                        geometry: BlasGeometries::TriangleGeometries(geoms),
+                    });
+                }
             }
         }
     }
@@ -2740,15 +3022,16 @@ fn forget(structures: &mut RayStructures, ctx: &mut RenderContext) {
 }
 
 /// Makes the structure of the mesh `id` with no skin in `held` if there is
-/// none yet, to be built this frame. False when the mesh cannot have one.
+/// none yet, to be built this frame. Always built non-opaque so candidate
+/// filtering in `ray_blocks` runs without `RAY_FLAG_FORCE_NO_OPAQUE` (rooms
+/// use `settle_rooms` with `OPAQUE`). False when the mesh cannot have one.
 fn still_structure(
     (held, frame): (&mut HashMap<AssetId<Mesh>, Still>, u32),
     id: AssetId<Mesh>,
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
-    opaque: bool,
     device: &RenderDevice,
 ) -> bool {
-    let Some(source) = source_of(id, buffers, None, opaque) else {
+    let Some(source) = source_of(id, buffers, None, false) else {
         return false;
     };
     // A mesh written anew with another size gets a new structure.
@@ -2758,13 +3041,16 @@ fn still_structure(
     {
         return true;
     }
+    let Some(blas) = new_blas(device, &source.size, false) else {
+        return false;
+    };
     if held.contains_key(&id) {
         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
     }
     held.insert(
         id,
         Still {
-            blas: new_blas(device, &source.size, false),
+            blas,
             size: source.size,
             built: false,
             shown: frame,

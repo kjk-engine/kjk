@@ -292,7 +292,7 @@ fn window_facts(world: &mut World) -> Option<WindowFacts> {
 /// as DXGI reports it. Windows reports it for a card that kjk draws with
 /// through Vulkan as well as through DirectX.
 #[cfg(windows)]
-fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
+pub(crate) fn video_memory(vendor: u32, device: u32) -> Option<VideoMemory> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
         IDXGIAdapter3, IDXGIFactory1,
@@ -656,6 +656,24 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
                 out,
                 "Presented frames averaged {:.1} FPS (present interval p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms).",
                 fps, p50, p95, p99, max,
+            );
+        }
+        if let (Some(p50), Some(p95), Some(max)) = (
+            fg.telemetry.fg_gpu_p50_ms,
+            fg.telemetry.fg_gpu_p95_ms,
+            fg.telemetry.fg_gpu_max_ms,
+        ) {
+            let _ = writeln!(
+                out,
+                "Frame generation GPU passes took {:.2} ms at the median, {:.2} ms at the 95th percentile, and {:.2} ms at most.",
+                p50, p95, max,
+            );
+        }
+        if let Some(pacer_ms) = fg.telemetry.pacer_interval_ms {
+            let _ = writeln!(
+                out,
+                "The frame generation pacer targeted a {:.2} ms half-frame interval and reset {} times.",
+                pacer_ms, fg.telemetry.pacer_resets,
             );
         }
     }

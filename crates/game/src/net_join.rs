@@ -633,6 +633,8 @@ pub(crate) struct Joined {
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
     folder: std::path::PathBuf,
     ended: Option<String>,
+    /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
+    pub(crate) rejoining: bool,
     left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
@@ -732,6 +734,7 @@ pub fn install(
         rebuilt,
         folder,
         ended: None,
+        rejoining: false,
         left: false,
         frames: 0,
         facts: serde_json::Value::Null,
@@ -1041,6 +1044,7 @@ pub(crate) fn advance(
                 };
             }
             ClientEvent::Rejoining { .. } => {
+                joined.rejoining = true;
                 warn!(target: "net", "the connection to the host timed out: joining again");
                 if let Some(told) = told.as_deref_mut() {
                     told.0
@@ -1053,6 +1057,7 @@ pub(crate) fn advance(
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
             ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+                joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
@@ -1068,6 +1073,8 @@ pub(crate) fn advance(
                 joined.ended = Some(why);
             }
             ClientEvent::Welcome(welcome) => {
+                joined.rejoining = false;
+                own.followed = None;
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if welcome.epoch != joined.welcome_epoch {
                     joined.welcome_epoch = welcome.epoch;
@@ -1096,8 +1103,13 @@ pub(crate) fn advance(
                 };
                 let mut client = joined.joining.client();
                 match (&request, &joined.lifecycle) {
-                    _ if same => client.provide_level(now, Ok(joined.level.clone())),
+                    _ if same => {
+                        client.provide_level(now, Ok(joined.level.clone()));
+                        drop(client);
+                        joined.joining.wake();
+                    }
                     (LevelRequest::Module(announcement), Some(lifecycle)) => {
+                        drop(client);
                         joined.job = Some(Job::spawn(
                             lifecycle.installer.clone(),
                             planned(&InstallRequest::of(announcement)),
@@ -1108,7 +1120,9 @@ pub(crate) fn advance(
                         ));
                     }
                     _ => {
-                        client.provide_level(now, Err("the host's level is not this run's".into()))
+                        client.provide_level(now, Err("the host's level is not this run's".into()));
+                        drop(client);
+                        joined.joining.wake();
                     }
                 }
             }
@@ -1130,6 +1144,7 @@ pub(crate) fn advance(
                 }
             }
             ClientEvent::Ended(why) => {
+                joined.rejoining = false;
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
@@ -1146,6 +1161,12 @@ pub(crate) fn advance(
             Ok(prepared) => {
                 joined.level = prepared.plan.level.clone();
                 log_built(&joined.level);
+                // The creatures that play may make in the new area, as the
+                // host's area change sets them (`sim_host`).
+                commands.insert_resource(crate::made::Forecast::new(
+                    joined.level.name(),
+                    prepared.plan.facts.made.clone(),
+                ));
                 let mut client = joined.joining.client();
                 // Held back until the new area is drawn (`unseen` above).
                 client.hold_loaded(picture.is_some());
@@ -1439,6 +1460,11 @@ pub(crate) fn advance(
     if stepped > 0 || dialog_woke {
         joined.joining.wake();
     }
+    crate::crash::note_play(
+        presented.0.current(),
+        &joined.level,
+        Some(joined.joining.seat),
+    );
     if let Some(file) = &mut joined.rebuilt {
         for (epoch, tick, hash) in audit {
             let _ = writeln!(file, "{epoch} {tick} {hash}");

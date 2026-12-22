@@ -419,6 +419,62 @@ pub fn probes() -> sim::probe::Checks {
             "motion_proxy recovers a fresh proxy after its source mesh is held and restored",
             crate::motion_proxy::held_mesh_proxy_restore_probe(),
         ),
+        (
+            "a mesh and a motion proxy stay out of the prepass while their main pass compiles",
+            crate::prepass_wait::wait_probe(),
+        ),
+        (
+            "a creature made in play waits out of sight for its meshes' pipelines for 150 ms at most",
+            crate::warmup::held_probe(),
+        ),
+        (
+            "a pair drawn by a stand-in counts as compiled once all the stand-in's pipelines are, and a failed one is not drawn again",
+            crate::warmup::settle_probe(),
+        ),
+        (
+            "a stand-in waits for its prepass pipeline too, fails with a refused one, and is stuck only after 30 seconds",
+            crate::substitute::watch_probe(),
+        ),
+        (
+            "a mesh made in play is drawn as the nearest substitute whose pipelines are compiled",
+            crate::substitute::substitute_probe(),
+        ),
+        (
+            "a pipeline only background stand-ins draw with is created in the background lane, and stays there while queued",
+            crate::lanes::lane_probe(),
+        ),
+        (
+            "a creature shown after it waited hangs under the scene's root with its transform",
+            crate::warmup::show_probe(),
+        ),
+        (
+            "every forecast set is looked up, also one set over the last area's",
+            crate::warmup::forecast_probe(),
+        ),
+        (
+            "a forecast notes its reads as they go, and the next visit goes on where the last one ended",
+            crate::warmup::forecast_partial_probe(),
+        ),
+        (
+            "a keyed alpha leaves a substitute alone while the look wanted is the material's own",
+            crate::substitute::keyed_look_probe(),
+        ),
+        (
+            "a material drawn from both sides stays so after its substitute is put back",
+            crate::substitute::both_sides_probe(),
+        ),
+        (
+            "a lasting copy of a material drawn as a substitute has the material's own look",
+            crate::substitute::copy_probe(),
+        ),
+        (
+            "a material made anew while drawn as a substitute keeps its new look",
+            crate::substitute::made_anew_probe(),
+        ),
+        (
+            "a plain substitute of a creature wet through its roughness map is dry",
+            crate::substitute::wet_plain_probe(),
+        ),
     ]
 }
 

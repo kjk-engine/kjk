@@ -349,7 +349,9 @@ impl Step<'_, '_> {
         }
         let unlit = !arms.fighter.saber.on;
         if unlit {
-            self.unlit_step(arms);
+            if self.unlit_step(arms, blade) {
+                return;
+            }
         } else if self.lit_step(arms, blade, pair) {
             return;
         }
@@ -633,8 +635,11 @@ impl Step<'_, '_> {
     }
 
     /// The unlit blade: ready (unless a put-away still plays), the torso
-    /// with the legs, and an attack lights it once the timer is out.
-    fn unlit_step(&mut self, arms: &mut Arms) {
+    /// with the legs, and an attack lights it once the timer is out. A ready
+    /// Force-power saber throw ignites and throws on the same step so a quick
+    /// tap or low-ready press never loops in a draw flourish. Returns true when
+    /// a throw launched on this step.
+    fn unlit_step(&mut self, arms: &mut Arms, blade: Blade) -> bool {
         let putting_away = arms.fighter.saber.current_move == PUTAWAY && self.ps.torso.timer > 0;
         if !(arms.fighter.saber.current_move == READY || putting_away) {
             self.begin_saber_move(arms, READY);
@@ -642,7 +647,16 @@ impl Step<'_, '_> {
         if self.ps.torso.timer <= 0 {
             self.torso_follows_legs();
         }
-        let wants = self.either_held() || self.power_throw(arms);
+        if self.can_power_throw_now(arms) {
+            self.cut_put_away(arms);
+            if arms.fighter.weapon_wait_ms < 1 {
+                self.ignite(arms);
+                if self.throw(arms, blade) {
+                    return true;
+                }
+            }
+        }
+        let wants = self.either_held();
         if putting_away && wants {
             arms.fighter.weapon_wait_ms = 0;
             self.ps.torso.timer = 0;
@@ -653,6 +667,7 @@ impl Step<'_, '_> {
         if arms.fighter.weapon_wait_ms > 0 {
             arms.fighter.weapon_wait_ms -= self.ms;
         }
+        false
     }
 
     /// The lit blade's checks before anything new: out of the hand, the
@@ -772,19 +787,7 @@ impl Step<'_, '_> {
             && fighter.force.gripped_by.is_none()
             && !fighter.force.stunned(self.time_ms)
             && fighter.fp >= known.cost;
-        if !can {
-            return false;
-        }
-        let (ahead, _, _) = math::angle_vectors(self.ps.view);
-        let o = self.ps.origin;
-        let half = [self.rules.saber_throw.hits.half_size; 3];
-        let hit = self.trace(
-            o,
-            math::mad(o, self.rules.saber_throw.out.clear_ahead, ahead),
-            math::scale(half, -1.0),
-            half,
-        );
-        if hit.fraction < 1.0 || hit.all_solid {
+        if !can || !self.has_throw_room() {
             return false;
         }
         arms.fighter.fp -= known.cost;
@@ -879,7 +882,10 @@ impl Step<'_, '_> {
     /// swing) on the ground with both attacks held and no keys, and the
     /// Force to pay for it. The pair's kata sends both blades about the
     /// body, so it is a Force user's alone (stamina pays for the others).
-    /// A pair with its second saber off has no kata (`Kit::secondary`).
+    /// A pair with its second saber off makes the kata of the single style
+    /// it fights in, at the same cost. Jedi Academy refuses that pair a
+    /// kata (`Kit::secondary`), and kjk allows it by the owner's decision
+    /// for issue 1286.
     fn kata_possible(&mut self, arms: &Arms) -> bool {
         let saber = &arms.fighter.saber;
         let Some(style) = saber.style else {
@@ -887,7 +893,6 @@ impl Step<'_, '_> {
         };
         let current = saber.current_move;
         (style != Style::Dual || arms.kit.max_fp > 0)
-            && !arms.kit.secondary(arms.fighter.hand, saber)
             && (current == READY || current.start())
             && !current.kata()
             && !is_kata(self.ps.legs.anim)

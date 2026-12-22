@@ -103,10 +103,15 @@ impl Plugin for ScenePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 Render,
-                keep_encoded_views
-                    .in_set(RenderSystems::CreateViews)
-                    .after(ResolveCompositingSpaces)
-                    .before(prepare_view_targets),
+                (
+                    keep_encoded_views
+                        .in_set(RenderSystems::CreateViews)
+                        .after(ResolveCompositingSpaces)
+                        .before(prepare_view_targets),
+                    crate::vram_pressure::reextract_late_meshes
+                        .in_set(RenderSystems::PrepareMeshes)
+                        .after(bevy::pbr::collect_meshes_for_gpu_building),
+                ),
             );
         }
         app.add_plugins(kjk_game::visual_settings::VisualSettingsPlugin)
@@ -150,6 +155,7 @@ impl Plugin for ScenePlugin {
             ))
             .add_plugins((
                 kjk_game::detail_normals::DetailNormalsPlugin,
+                crate::shadow_rays::ShadowRaysPlugin,
                 kjk_game::surroundings::SurroundingsPlugin,
             ))
             .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
@@ -163,9 +169,14 @@ impl Plugin for ScenePlugin {
                 // `tick_cell_teardown_queue` drains departing cells (immediately for
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
+                    crate::vram_pressure::enforce_vram_pressure,
                     apply_render_origin_rebase,
                     (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
+                    crate::vram_pressure::promote_reduced,
+                    crate::vram_pressure::rebind_replaced,
+                    crate::vram_pressure::rebind_material::<OdysseyMaterial>,
+                    crate::vram_pressure::rebind_material::<crate::shell::ShellMaterial>,
                     crate::warmup::start
                         .in_set(kjk_game::pipelines::WarmupStart)
                         .run_if(primary_scene_changed),
@@ -180,6 +191,9 @@ impl Plugin for ScenePlugin {
             .init_resource::<ActiveWaterSdfParams>()
             .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
+            .init_resource::<crate::vram_pressure::ReducedTextures>()
+            .init_resource::<crate::vram_pressure::ReducedKeys>()
+            .init_resource::<crate::vram_pressure::ReplacedImages>()
             .init_resource::<Culling>()
             .init_resource::<SceneTextures>()
             .init_resource::<BakedLightMeshes>()
@@ -263,10 +277,25 @@ impl Plugin for ScenePlugin {
             });
         let gpu_class = kjk_game::hardware_budget::GpuStreamingClass::detect(
             adapter_info.as_ref(),
+            app.world().get_resource::<RenderDevice>(),
             blocks,
             max_side,
         );
         app.world_mut().insert_resource(gpu_class);
+        // On a card with little memory, a mesh buffer grows to at most
+        // 64 MiB, and a mesh of over 32 MiB gets a buffer of its own. With
+        // Bevy's 512 MiB, a growing buffer needed the old and the new buffer
+        // at once, up to 1.3 GiB in one piece.
+        if gpu_class.low_vram
+            && let Some(mut settings) = app.get_sub_app_mut(RenderApp).and_then(|render| {
+                render
+                    .world_mut()
+                    .get_resource_mut::<bevy::render::mesh::allocator::MeshAllocatorSettings>()
+            })
+        {
+            settings.slab_allocator_settings.max_slab_size = 64 << 20;
+            settings.slab_allocator_settings.large_threshold = 32 << 20;
+        }
         if !blocks {
             info!("no BC texture formats on this GPU: DXT textures are decoded to RGBA8");
         }
@@ -1423,6 +1452,7 @@ impl<'t> Spawner<'t> {
             if let Some(ledger) = ledger.as_deref_mut() {
                 ledger.record_slot_texture(slot, handle.id(), bytes);
             }
+            kjk_game::video_memory::note_pending_image(images, handle.id());
             if let Some(pk) = pkey {
                 static_entries.push((pk, handle.id(), bytes));
             }
@@ -1439,6 +1469,7 @@ impl<'t> Spawner<'t> {
                     if let Some(ledger) = ledger.as_deref_mut() {
                         ledger.record_slot_texture(slot, fb_handle.id(), fb_bytes);
                     }
+                    kjk_game::video_memory::note_pending_image(images, fb_handle.id());
                     if let Some(pk) = pk {
                         static_entries.push((pk, fb_handle.id(), fb_bytes));
                     }
@@ -3377,10 +3408,13 @@ pub(crate) fn spawn_cells(
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut streaming: StreamingSpawnState,
 ) {
+    // A hidden neighbour waits while video memory is short, so that its
+    // textures do not take the room that freeing just made.
+    let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
-            CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
+            CellRenderState::PendingSpawn { hidden } if !(hidden && short) => Some((cell, hidden)),
             _ => None,
         })
         .collect();
@@ -4230,7 +4264,7 @@ pub(crate) fn apply_render_origin_rebase(
 /// Bundled area-global resources updated ONLY by [`activate_area`] when the
 /// primary cell changes (`B4`).
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct ActivateAreaState<'w> {
+pub(crate) struct ActivateAreaState<'w, 's> {
     culling: Option<ResMut<'w, Culling>>,
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
@@ -4245,6 +4279,15 @@ pub(crate) struct ActivateAreaState<'w> {
     teardown_queue: Option<Res<'w, crate::cell_streamer::CellTeardownQueue>>,
     warmup_module: Option<ResMut<'w, kjk_game::pipelines::WarmupModule>>,
     material_animated: Option<ResMut<'w, crate::material::Animated>>,
+    lighting_mode: Option<Res<'w, kjk_game::rolloff::LightingMode>>,
+    visual_settings: Option<Res<'w, kjk_game::visual_settings::VisualSettings>>,
+    ray_queries: Option<Res<'w, kjk_game::render_options::RayQueries>>,
+    camera_flags: Query<
+        'w,
+        's,
+        (Has<bevy::camera::Hdr>, &'static Msaa),
+        kjk_game::lifecycle_view::SceneCamera,
+    >,
     facts: Option<ResMut<'w, DumpFacts>>,
 }
 
@@ -4345,6 +4388,13 @@ pub(crate) fn activate_area(
         r.0 = slot;
     }
     if let Some(ledger) = state.ledger.as_deref_mut() {
+        // A cell that was the primary one and now waits hidden is unpinned,
+        // so that video memory pressure can evict it.
+        for (cell, other) in scenes.iter() {
+            if *cell != primary_cell && other.state == CellRenderState::ResidentHidden {
+                ledger.set_slot_pinned(cell.slot(), false);
+            }
+        }
         ledger.touch_slot(slot, true);
     }
 
@@ -4414,10 +4464,42 @@ pub(crate) fn activate_area(
         // Camera far plane
         kjk_game::scene_camera::apply_area_far_plane(loaded, &mut cameras);
 
-        // Lighting mode & fitted lights grid
+        // Lighting mode, fitted lights grid & RT direct / compute shadow ray shader keys
+        // (updated before `WarmupStart` so `CameraPipelineKey` and stand-ins warm the exact variants).
         let fitted_before = kjk_game::light_mode::in_shaders();
+        let rt_direct_before = kjk_game::render_options::rt_direct_in_shaders();
+        let compute_shadows_before = kjk_game::render_options::compute_shadow_rays_in_shaders();
         kjk_game::light_mode::note_scene_mode(loaded.lighting_mode);
-        if kjk_game::light_mode::in_shaders() != fitted_before {
+        if let Some(lighting) = state.lighting_mode.as_deref() {
+            let traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
+            let active_visual = kjk_game::visual_settings::active(state.visual_settings.as_deref());
+            let rt_direct = kjk_game::rolloff::rt_direct_active_for(
+                *lighting,
+                loaded.baked,
+                traced,
+                active_visual.rt_direct,
+            );
+            kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+            let (cam_hdr, cam_msaa_off) = state
+                .camera_flags
+                .iter()
+                .next()
+                .map(|(hdr, msaa)| (hdr, *msaa == Msaa::Off))
+                .unwrap_or((lighting.enhanced(), true));
+            let compute_shadows = kjk_game::render_options::compute_shadow_rays_active_for(
+                traced,
+                lighting.enhanced(),
+                kjk_game::light_mode::in_shaders(),
+                kjk_game::shadows::shadow_debug_active(),
+                cam_hdr,
+                cam_msaa_off,
+            );
+            kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
+        }
+        if kjk_game::light_mode::in_shaders() != fitted_before
+            || kjk_game::render_options::rt_direct_in_shaders() != rt_direct_before
+            || kjk_game::render_options::compute_shadow_rays_in_shaders() != compute_shadows_before
+        {
             for _ in materials.iter_mut() {}
         }
         if kjk_game::light_mode::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
@@ -4910,27 +4992,50 @@ pub(crate) fn promoted_surface(
 /// Rebuilds mode-swapped materials in place (with lazy cutout diffuse variant
 /// upload/release so inactive cutout textures stay out of GPU memory) and
 /// re-specializes shader keys when `LightingMode` or `RayQueries::traced` changes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_lighting_mode_materials(
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<kjk_game::render_options::RayQueries>>,
     scenes: Option<Res<ActiveScenes>>,
+    cameras: Query<(Has<bevy::camera::Hdr>, &Msaa), kjk_game::lifecycle_view::SceneCamera>,
     mut moving: ResMut<AnimatedMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut last_state: Local<Option<(bool, bool)>>,
+    mut last_state: Local<Option<(bool, bool, bool, bool)>>,
 ) {
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
+    let baked = scenes
+        .as_deref()
+        .and_then(ActiveScenes::primary)
+        .is_some_and(|s| s.baked);
+    let active_visual = kjk_game::visual_settings::active(visual.as_deref());
+    let rt_direct =
+        kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);
+    let fitted = kjk_game::light_mode::in_shaders();
+    let shadow_debug = kjk_game::shadows::shadow_debug_active();
+    let compute_shadows = cameras.iter().any(|(hdr, msaa)| {
+        kjk_game::render_options::compute_shadow_rays_active_for(
+            traced,
+            enhanced,
+            fitted,
+            shadow_debug,
+            hdr,
+            *msaa == Msaa::Off,
+        )
+    });
     let prev = *last_state;
-    if prev == Some((enhanced, traced)) {
+    if prev == Some((enhanced, traced, rt_direct, compute_shadows)) {
         return;
     }
-    *last_state = Some((enhanced, traced));
+    *last_state = Some((enhanced, traced, rt_direct, compute_shadows));
     kjk_game::rolloff::set_enhanced_in_shaders(enhanced);
     kjk_game::render_options::set_traced_in_shaders(traced);
-    if let Some((was_enhanced, _)) = prev
+    kjk_game::render_options::set_rt_direct_in_shaders(rt_direct);
+    kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
+    if let Some((was_enhanced, _, _, _)) = prev
         && was_enhanced != enhanced
     {
         for entry in &mut moving.mode_swapped {
