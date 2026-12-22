@@ -38,10 +38,10 @@ use kjk_game::passes::RtDirectEnabled;
 
 use crate::ray_structures::RayStructures;
 use kjk_game::lifecycle_view::SceneCamera;
-use kjk_game::light_probes::fallback_suns;
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, rt_direct_active_for};
 use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::sky_now::{Reader, SkyNow};
 
 const SHADER: Handle<Shader> = crate::shaders::RT_DIRECT.handle();
 
@@ -143,7 +143,7 @@ fn update_state(
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
     scene: Option<Res<SceneContent>>,
-    scene_lights: Option<Res<SceneLights>>,
+    (scene_lights, sky): (Option<Res<SceneLights>>, Option<Res<SkyNow>>),
     cameras: Query<(Entity, Has<bevy::camera::Hdr>, &Msaa, Has<RtDirectEnabled>), SceneCamera>,
     mut last_gen: Local<(u32, bool)>,
     mut state: ResMut<RtDirectState>,
@@ -185,35 +185,11 @@ fn update_state(
         return;
     }
 
-    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = scene.as_ref() {
-        if let Some(sun) = loaded.0.probes.sun {
-            let s2 = loaded
-                .0
-                .probes
-                .sun2
-                .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
-                    (way.normalize_or_zero().extend(1.0), col.extend(0.0))
-                });
-            (
-                sun.way.normalize_or_zero().extend(1.0),
-                sun.colour.extend(0.0),
-                s2.0,
-                s2.1,
-            )
-        } else if let Some(lights) = scene_lights.as_ref() {
-            let (fb1, fb2) = fallback_suns(&lights.all);
-            (
-                fb1.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
-                fb1.map_or(Vec4::ZERO, |(_, col)| col.extend(0.0)),
-                fb2.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
-                fb2.map_or(Vec4::ZERO, |(_, col)| col.extend(0.0)),
-            )
-        } else {
-            (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
-        }
-    } else {
-        (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
-    };
+    let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
+    let suns = (sky.as_ref().filter(|_| scene.is_some())).map_or_else(Default::default, |sky| {
+        sky.suns_or(Reader::TracedSuns, lamps)
+    });
+    let [(sun1_dir_on, sun1_col), (sun2_dir_on, sun2_col)] = suns.packed();
 
     state.active = true;
     state.force_baked = baked;

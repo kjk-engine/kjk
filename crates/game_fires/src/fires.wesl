@@ -51,6 +51,12 @@ struct Fire {
     fog_colour: vec4<f32>,
     // x where the fog starts, y where it is whole, z the clock, w the frame's number.
     fog: vec4<f32>,
+    // The way toward each sun (Bevy space) and the light its shafts gather on
+    // a metre (`VolumetricState::shafts_before_sky`), w how far they reach.
+    shaft1_way: vec4<f32>,
+    shaft1: vec4<f32>,
+    shaft2_way: vec4<f32>,
+    shaft2: vec4<f32>,
     // The drawn part of the full picture in pixels: its corner and its size.
     bounds: vec4<f32>,
     // xy half the picture's size, which a speck's least width goes by.
@@ -243,6 +249,15 @@ fn flame_colour(h: f32) -> vec3<f32> {
     return mix(mix(edge, body, smoothstep(0.1, 0.45, h)), core, smoothstep(0.72, 1.0, h));
 }
 
+// The light of one sun's shafts along `ray`, on a metre of way, as
+// `volumetrics.wesl` has it.
+fn shaft(ray: vec3<f32>, way: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    let cosine = dot(ray, way);
+    let g = 0.76;
+    let lobe = (1.0 - g * g) / (4.0 * 3.14159265 * pow(max(1.0 + g * g - 2.0 * g * cosine, 1e-4), 1.5));
+    return light * (min(lobe, 1.35) * smoothstep(0.05, 0.72, cosine));
+}
+
 struct Gas {
     smoke: f32,
     flame: f32,
@@ -419,6 +434,13 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let own = pow(clamp(sum / whole, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
         let over = max(sum - vec3<f32>(whole), vec3<f32>(0.0)) * (1.0 - fog);
         sum = pow(mix(own, fire.fog_colour.rgb, fog), vec3<f32>(2.2)) * whole + over;
+    }
+    // Over an empty sky `volumetrics.wesl` adds no light to the air before the
+    // smoke. It fades from 0.6 of its reach on, so it gathers 0.8 of it.
+    if scene > 1e5 {
+        let gathered = min(depth / weight, fire.shaft1_way.w * 0.8);
+        let air = shaft(ray, fire.shaft1_way.xyz, fire.shaft1.rgb) + shaft(ray, fire.shaft2_way.xyz, fire.shaft2.rgb);
+        sum += min(air * gathered, vec3<f32>(0.15)) * (1.0 - through);
     }
     return vec4<f32>(min(sum, vec3<f32>(600.0)), through);
 }

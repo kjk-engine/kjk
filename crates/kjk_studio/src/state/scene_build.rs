@@ -245,6 +245,7 @@ pub(super) fn proving_ground_scene(
         default_envmap: None,
         camera_styles: Default::default(),
         probes: std::sync::Arc::new(kjk_game::light_probes::AreaProbes::default()),
+        sky: kjk_game::sky_now::SceneSky::default(),
         lightmaps: false,
         baked: false,
         lighting_mode,
@@ -1339,6 +1340,11 @@ fn apply_reload(
         kjk_game::viewer::forget_files(&paths);
         state.setup.resolver = data.with_model_files(&state.setup.resolver);
     }
+    // A sky file changed on disk takes the place of what the Sky window has.
+    // `sky::show_draft` hands the new one to the scene.
+    if changed.has(System::Sky) {
+        state.sky_draft = None;
+    }
     // Kept whatever changed, as it holds which broken files were reported.
     state.area_data = Some(std::sync::Arc::new(data));
     let mut answer = if changed.is_empty() {
@@ -1359,6 +1365,9 @@ fn apply_reload(
         }
         if changed.has(System::Look) || changed.has(System::Lights) {
             how.push("the area is spawned again (redo scene)");
+        }
+        if changed.has(System::Sky) {
+            how.push("the sky is taken up at once");
         }
         if changed.has(System::Walls) {
             how.push(
@@ -1387,6 +1396,16 @@ fn apply_reload(
             "; the {} files do not parse ({why}), so their last good state is kept",
             system.name()
         ));
+    }
+    if (changed.has(System::Sky) || changed.has(System::Lights))
+        && let Some(why) = state
+            .area_data
+            .as_deref()
+            .and_then(|data| data.sky_conflict())
+    {
+        let why = format!("Error: {why}.");
+        answer.push_str(&format!("; {why}"));
+        state.say(why);
     }
     for (system, why) in changed.refused() {
         state.say(format!(
@@ -1480,6 +1499,30 @@ pub(crate) fn apply_area_change(
     if walls {
         redos.ask(RedoKind::Walls);
     }
+}
+
+/// Keeps what of the sky file the shown bake was not made for, for the
+/// Problems panel, and says it once when the bake stops fitting.
+pub(crate) fn watch_bake_sky(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<SceneContent>>,
+    sky: Res<kjk_game::sky_now::SkyNow>,
+    swapped: Res<kjk_game::light_probes::ProbesSwapped>,
+) {
+    let Some(scene) = scene else { return };
+    if !(scene.is_changed() || sky.is_changed() || swapped.is_changed()) {
+        return;
+    }
+    let misfit = scene.0.sky.misfit();
+    if state.bake_misfit == misfit {
+        return;
+    }
+    if let (Some(why), None) = (&misfit, &state.bake_misfit) {
+        state.say(format!(
+            "The bake no longer fits the area's sky: {why}. Bake the lighting again."
+        ));
+    }
+    state.bake_misfit = misfit;
 }
 
 /// How often the watcher reads the drawn area's remaster files again

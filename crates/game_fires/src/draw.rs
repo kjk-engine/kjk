@@ -39,12 +39,14 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
+use game_render::volumetrics::VolumetricState;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::passes::VolumetricsPass;
 use kjk_game::prepasses::{
     DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds,
 };
 use kjk_game::scene::game_to_bevy;
+use kjk_game::visual_settings::VisualSettings;
 
 use crate::file::{AreaFires, Place, Sheet, Volume};
 use crate::{CanDraw, FiresNow};
@@ -150,6 +152,10 @@ struct FireParams {
     glow: Vec4,
     fog_colour: Vec4,
     fog: Vec4,
+    shaft1_way: Vec4,
+    shaft1: Vec4,
+    shaft2_way: Vec4,
+    shaft2: Vec4,
     bounds: Vec4,
     half: Vec4,
 }
@@ -613,6 +619,7 @@ fn pass(
     view: ViewQuery<FiresViewData, With<FiresView>>,
     pipeline: Option<Res<Pipeline>>,
     now: Res<FiresNow>,
+    (air, visual): (Option<Res<VolumetricState>>, Option<Res<VisualSettings>>),
     mut card: ResMut<OnCard>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
@@ -671,6 +678,10 @@ fn pass(
     }
     drawn.sort_by(|a, b| b.1.total_cmp(&a.1));
 
+    let strength = kjk_game::visual_settings::active(visual.as_deref()).volumetrics_strength;
+    let (shafts, reach) =
+        (air.as_deref()).map_or_else(Default::default, |air| air.shafts_before_sky(strength));
+
     // As for the sun's shafts, no more than half of 1080p: smoke has no
     // finer detail to show on a larger screen.
     let longest = size.max_element().div_ceil(2).min(960) as f32;
@@ -714,6 +725,10 @@ fn pass(
             *turned,
             frame.0,
         );
+        [
+            (fire.shaft1_way, fire.shaft1),
+            (fire.shaft2_way, fire.shaft2),
+        ] = shafts.map(|(way, colour)| (way.extend(reach), colour.extend(0.0)));
         fire.bounds = Vec4::new(
             corner.x as f32,
             corner.y as f32,

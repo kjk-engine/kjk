@@ -28,11 +28,11 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
-use kjk_game::light_probes::fallback_suns;
 use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
 use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::sky_now::{Reader, SkyNow};
 
 /// The material group the ground's own bindings sit in, the last of a map's
 /// four groups.
@@ -81,22 +81,15 @@ impl Plugin for SandMapsPlugin {
 /// which takes its memory only while one of them is low.
 fn find_suns(
     scene: Res<SceneContent>,
+    sky: Res<SkyNow>,
     lights: Option<Res<SceneLights>>,
     mut suns: ResMut<SandSuns>,
     mut images: ResMut<Assets<Image>>,
     mut held: Local<Option<u32>>,
 ) {
-    let probes = &scene.0.probes;
-    let (sun, sun2) = match (probes.sun, lights) {
-        (Some(sun), _) => (Some(sun.way), probes.sun2.map(|(way, _)| way)),
-        (None, Some(lights)) => {
-            let (sun, sun2) = fallback_suns(&lights.all);
-            (sun.map(|(way, _)| way), sun2.map(|(way, _)| way))
-        }
-        (None, None) => (None, None),
-    };
-    let way = |way: Option<Vec3>| way.map_or(Vec4::ZERO, |way| way.normalize_or_zero().extend(1.0));
-    suns.set_if_neq(SandSuns([way(sun), way(sun2)]));
+    let lamps = lights.as_ref().map_or(&[][..], |lights| &lights.all[..]);
+    let now = sky.suns_or(Reader::Sand, lamps);
+    suns.set_if_neq(SandSuns(now.packed().map(|(way, _)| way)));
     let side = scene.0.ground.as_ref().and_then(|g| {
         let low = g.ground.sand_low_sun();
         let suns = suns.0.iter().any(|sun| sun.w > 0.5 && sun.y < low);

@@ -643,6 +643,8 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
         };
         ui.checkbox(&mut state.show_lights, lights_label);
         ui.checkbox(&mut state.show_levels, "Room brightness");
+        ui.checkbox(&mut state.show_sky, "Sky")
+            .on_hover_text("The suns, the air and the colors of the area's sky.");
         ui.separator();
         let baking = state.bake_job.is_some();
         // A kept bake made before the lights were changed.

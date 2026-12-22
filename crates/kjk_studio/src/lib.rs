@@ -40,6 +40,7 @@ mod rest;
 mod script_edit;
 mod script_view;
 mod scripts_ws;
+mod sky;
 mod state;
 mod theme;
 mod thumbs;
